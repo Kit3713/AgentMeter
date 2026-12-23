@@ -2,6 +2,23 @@
 
 This source target uses Qt 6.8 or newer, CMake 3.21+, a C++17 compiler, and the SQLite driver shipped with Qt. Use the open-source shared Qt build with Widgets, Concurrent, Network and SQL. The charts use QPainter. AgentMeter code remains under the repository MIT license. Qt and its plugins retain their own licenses. Before distributing binaries, check [Qt’s licensing terms](https://doc.qt.io/qt-6/licensing.html) and [LGPL obligations](https://www.qt.io/development/open-source-lgpl-obligations) for the exact modules, include required notices, license texts and corresponding library source access, and allow users to replace the libraries. No Qt runtime is vendored in the source tree.
 
+## Run a packaged build
+
+Download from [GitHub Releases](https://github.com/Kit3713/AgentMeter/releases/latest) and compare SHA256SUMS. No Qt SDK is required.
+
+**Windows 10/11 x64** — Run the unsigned Setup EXE. The per-user installer adds a Start menu shortcut. The CLI is installed alongside the app at `%LOCALAPPDATA%\Programs\AgentMeter\agentmeter.exe` by default. Quit the dashboard before updating.
+
+**Linux x86-64** — Target Ubuntu 24.04 or compatible, with X11 or XWayland, standard desktop graphics libraries and libxcb-cursor0. In the download directory run
+
+~~~sh
+chmod +x AgentMeter-0.4.1-Linux-x86_64.AppImage
+./AgentMeter-0.4.1-Linux-x86_64.AppImage
+~~~
+
+If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.4.1-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
+
+The Qt application is written in [C++](main.cpp) and shares native code in [SharedCore](../SharedCore). See [packaging scripts](../Packaging/Qt) and the [CI workflow](../.github/workflows/check.yml). Packaged builds include shared Qt libraries, notices and licenses. The matching Qt Base source archive is a separate release download for developers.
+
 ## Build and launch
 
 Use the Qt environment for your compiler, or pass the Qt kit directory as CMAKE_PREFIX_PATH. Run these commands from the repository root.
@@ -18,7 +35,7 @@ ctest --test-dir build-desktop -C Release --output-on-failure
 | Linux | ./AgentMeterDesktop | ./AgentMeterDesktop |
 | macOS | AgentMeterDesktop.app | AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop |
 
-The Qt runtime, platform plugins and SQLite plugin must be available. For single-configuration generators omit Release/ on Windows. Native Windows and Linux deployment still needs testing. For an additional isolated CLI check on Linux or macOS, run python3 Desktop/check.py followed by the executable path.
+The Qt runtime, platform plugins and SQLite plugin must be available. For single-configuration generators omit Release/ on Windows. CI runs the installed Windows app and Linux AppImage. Physical hardware and desktop configurations may differ. For an additional isolated CLI check on Linux or macOS, run python3 Desktop/check.py followed by the executable path.
 
 ## First run
 

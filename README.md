@@ -6,7 +6,7 @@
 [![Latest release](https://img.shields.io/github/v/release/Kit3713/AgentMeter)](https://github.com/Kit3713/AgentMeter/releases/latest)
 [![MIT license](https://img.shields.io/badge/license-MIT-4cd6c2)](LICENSE)
 
-Find the coding session consuming tokens, the compiler driving up CPU use, or the model server holding memory. AgentMeter puts local token records and measured process activity in one native macOS dashboard. Agents can query the same data from the terminal without calling a model.
+Find the coding session consuming tokens, the compiler driving up CPU use, or the model server holding memory. AgentMeter puts local token records and measured process activity in the native macOS dashboard or the C++/Qt desktop app for Windows and Linux. Agents can query the same data from the terminal without calling a model.
 
 Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://github.com/abc3-Mac). We welcome questions, measurements, patches and new integrations.
 
@@ -25,9 +25,17 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 **Usage sources** include Codex, Claude Code, Antigravity, Grok and compatible JSONL records. **Runtime detection** is independent of provider quotas and token logs.
 
-## Desktop development builds
+## Windows, Linux and macOS downloads
 
-The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. The release includes a native Mac installer. Qt builds are available from source.
+The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. Windows and Linux packages include the Qt runtime and SQLite plugin. No developer tools are required.
+
+| Platform | Download v0.4.1 | Launch |
+|---|---|---|
+| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.1/AgentMeter-0.4.1-Windows-x64-Setup.exe) | Install for your account and open AgentMeter from Start. The EXE is unsigned. |
+| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.1/AgentMeter-0.4.1-Linux-x86_64.AppImage) | Mark executable and launch on a recent X11 or XWayland desktop. See [Linux requirements](Desktop/README.md). |
+| Apple silicon | [Native installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.1/AgentMeter-0.4.1-macOS-arm64.pkg) | Open the PKG on macOS 14 or later. |
+
+Check SHA256SUMS on the release page. The Qt packages are early builds. Report platform-specific issues with your OS version and sanitized steps.
 
 On macOS, customize **Settings → Menu bar & widgets**. Select the providers, ring limit, two menu readings and four desktop readings. Right-click the menu bar for the full list. The collector keeps running when you hide a ring. Enable the desktop panel to see its widgets.
 
@@ -48,7 +56,7 @@ The Mac app requires Apple silicon and macOS 14 or newer. [Open the latest relea
 ### Build from source
 
 ```sh
-git clone --branch v0.4.0 --depth 1 https://github.com/Kit3713/AgentMeter.git
+git clone --branch v0.4.1 --depth 1 https://github.com/Kit3713/AgentMeter.git
 cd AgentMeter
 bash test.sh
 bash build.sh

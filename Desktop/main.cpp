@@ -979,6 +979,7 @@ public:
 
 int selfTest()
 {
+    if (!QSqlDatabase::isDriverAvailable("QSQLITE")) return 40;
     QTemporaryDir dir;
     if (!dir.isValid()) return 1;
     QSettings::setDefaultFormat(QSettings::IniFormat);

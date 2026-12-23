@@ -1,0 +1,4 @@
+Desktop/*.cpp linguist-detectable=true linguist-language=C++
+Desktop/*.h linguist-detectable=true linguist-language=C++
+SharedCore/include/*.h linguist-detectable=true linguist-language=C
+*.sh text eol=lf

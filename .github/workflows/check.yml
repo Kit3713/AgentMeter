@@ -41,7 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth desktop-file-utils
       - uses: jurplel/install-qt-action@v4
         with:
           # Older Qt Mac kits link the AGL framework removed from the current SDK.
@@ -59,3 +59,22 @@ jobs:
           python3 Desktop/check.py build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
       - if: runner.os == 'Linux'
         run: python3 Desktop/check.py build-desktop/AgentMeterDesktop
+
+      - name: Fetch matching Qt Base sources and notices
+        if: runner.os != 'macOS'
+        shell: bash
+        run: curl --fail --location --retry 3 https://codeload.github.com/qt/qtbase/tar.gz/refs/tags/v6.8.3 -o qtbase-6.8.3.tar.gz
+      - name: Install and test the Windows setup executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./Packaging/Qt/windows.ps1
+      - name: Build and test the Linux AppImage
+        if: runner.os == 'Linux'
+        run: bash Packaging/Qt/linux.sh
+      - uses: actions/upload-artifact@v4
+        if: runner.os != 'macOS'
+        with:
+          name: AgentMeter-${{ runner.os }}-x64
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error

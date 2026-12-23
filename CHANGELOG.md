@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 · Downloadable Qt desktops
+
+- Add a per-user Windows x64 installer with Start menu shortcut and CLI.
+- Add a Linux x86-64 AppImage for X11 and XWayland, with headless CLI support.
+- Run the packaged apps in CI and check Qt platform plugins, SQLite, IPC and command-line queries.
+- Keep the native Apple silicon app and its CLI at the same release version.
+
 ## 0.4.0 · Fleet, provider dashboards and shared desktop metrics
 
 - Edit the offline token price catalog, add model IDs and restore defaults from Mac Settings or Qt Customize.
