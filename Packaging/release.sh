@@ -1,0 +1,53 @@
+#!/bin/bash
+# An unsigned local installer by default. Use --notarize only with configured Developer ID credentials.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+app=AgentMeter.app
+version=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Info.plist)
+base="AgentMeter-$version-macOS-$(uname -m)"
+out="$PWD/outputs/v$version"
+mode="${1:-local}"
+case "$mode" in
+  --notarize)
+    : "${APP_IDENTITY:?Set the Developer ID Application identity}"
+    : "${INSTALLER_IDENTITY:?Set the Developer ID Installer identity}"
+    : "${NOTARY_PROFILE:?Set an existing notarytool keychain profile name}"
+    export APP_IDENTITY
+    ;;
+  local) unset APP_IDENTITY ;;
+  *) echo 'Usage: bash Packaging/release.sh [--notarize]' >&2; exit 1 ;;
+esac
+bash test.sh
+bash build.sh
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+mkdir -p "$scratch/root/Applications"
+ditto --norsrc --noextattr --noqtn "$app" "$scratch/root/Applications/$app"
+cd "$scratch"
+if [[ "$mode" == --notarize ]]; then
+  ditto -c -k --keepParent "root/Applications/$app" upload.zip
+  xcrun notarytool submit upload.zip --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "root/Applications/$app"
+  xcrun stapler validate "root/Applications/$app"
+  spctl --assess --type execute "root/Applications/$app"
+fi
+codesign --verify --deep --strict "root/Applications/$app"
+ditto -c -k --keepParent "root/Applications/$app" "$base.zip"
+pkgbuild --analyze --root root components.plist
+/usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' components.plist 2>/dev/null || /usr/libexec/PlistBuddy -c 'Add :0:BundleIsRelocatable bool false' components.plist
+options=()
+if [[ "$mode" == --notarize ]]; then options=(--sign "$INSTALLER_IDENTITY" --timestamp); fi
+pkgbuild --root root --component-plist components.plist --install-location / \
+  --identifier io.github.kit3713.AgentMeter --version "$version" ${options[@]+"${options[@]}"} "$base.pkg"
+if [[ "$mode" == --notarize ]]; then
+  xcrun notarytool submit "$base.pkg" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$base.pkg"
+  xcrun stapler validate "$base.pkg"
+  spctl --assess --type install "$base.pkg"
+fi
+pkgutil --expand-full "$base.pkg" unpacked
+codesign --verify --deep --strict "unpacked/Payload/Applications/$app"
+diff -qr "root/Applications/$app" "unpacked/Payload/Applications/$app"
+shasum -a 256 "$base.pkg" "$base.zip" > SHA256SUMS
+mkdir -p "$out"
+cp "$base.pkg" "$base.zip" SHA256SUMS "$out/"

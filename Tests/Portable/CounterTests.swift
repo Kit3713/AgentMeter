@@ -41,4 +41,40 @@ final class CounterTests: XCTestCase {
     gap.seconds = 120
     XCTAssertNil(tracker.update(rows,load:gap,monitor:5,children:true).load.machineShare)
   }
+  func testLocalEngineAttribution() {
+    for (name, label) in [("LM Studio", "LM Studio"), ("LLMSTER.EXE", "LM Studio"),
+      ("ollama_llama_server", "Ollama"), ("llama-server", "llama.cpp"),
+      ("mlx_lm.server", "MLX"), ("vllm", "vLLM"), ("local-ai", "LocalAI"),
+      ("koboldcpp.exe", "KoboldCpp"), ("gpt4all-chat", "GPT4All")] {
+      XCTAssertEqual(ProcessTracker.brand(name), label)
+      XCTAssertTrue(LocalEngine.isLocal(label))
+    }
+    for name in ["server", "node", "mlx", "python", "lms", "python3", "not-ollama",
+                 "llama-server-test", "ollama log", "llamafile-helper", "llama"] {
+      XCTAssertNil(ProcessTracker.brand(name))
+    }
+    func counter(_ pid: Int, _ parent: Int, _ name: String) -> Counter {
+      Counter(pid: pid, parent: parent, born: UInt64(pid), name: name,
+        cpu: 0, memory: 100, read: nil, written: 0)
+    }
+    let load = Load(t: 20, seconds: 2, cores: 8, physical: 100000, systemCPU: 80, swap: nil,
+      thermal: "Unknown", diskRead: nil, diskWrite: nil, direct: nil, children: nil, other: nil,
+      visible: 7, sampled: 0)
+    var p = ProcessTracker()
+    var rows = [1: counter(1,0,"codex"), 2: counter(2,1,"ollama"), 3: counter(3,2,"python"),
+      4: counter(4,2,"llama-server"), 5: counter(5,4,"claude"), 6: counter(6,0,"AgentMeter"),
+      7: counter(7,6,"ollama")]
+    let first = p.update(rows,load:load,monitor:6,children:true)
+    XCTAssertNil(cpuSum(first.localRows))
+    for id in 1...7 { rows[id]?.cpu = 1; rows[id]?.written = 200 }
+    let impact = p.update(rows,load:load,monitor:6,children:true)
+    XCTAssertEqual(impact.localRows.map(\.id), [2,3,4])
+    XCTAssertEqual(impact.localClients("cpu").map(\.id), ["Ollama", "llama.cpp"])
+    XCTAssertEqual(impact.load.share(cpuSum(impact.localRows)), 18.75)
+    XCTAssertEqual(impact.load.machineShare, 31.25)
+    XCTAssertEqual(measuredSum(impact.localRows.map(\.written)), 600)
+    XCTAssertEqual(impact.load.written,1000)
+    let direct = p.update(rows,load:load,monitor:6,children:false)
+    XCTAssertEqual(direct.localRows.map(\.id), [2,4])
+  }
 }

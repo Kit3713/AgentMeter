@@ -50,12 +50,13 @@ struct Setup: View {
           Text("Claude Code • projects").tag(1)
           Text("Antigravity • conversations").tag(2)
           Text("Grok • sessions").tag(4)
+          Text("Local AI • usage JSONL").tag(6)
           Text("Other • AgentMeter JSONL").tag(5)
         }.frame(width: 285)
         Button("Choose folder…") { pick() }
       }
       Text(
-        "Choose a separate log folder per account. For other tools, use a dedicated folder of normalized JSONL files. No logins or API keys."
+        "Use a separate folder per account. Local AI accepts JSONL usage summaries. Avoid adding the same traffic twice."
       ).font(.callout).foregroundStyle(.secondary)
       if !store.note.isEmpty { Text(store.note).foregroundStyle(.orange) }
       HStack {

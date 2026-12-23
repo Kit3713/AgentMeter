@@ -10,7 +10,11 @@ final class Collector {
   var queueFiles = [URL](), positions = [String: Int](), changes = [String: Int]()
   var scanned = 0, lastScan = 0, lastPoll = 0
   let defaults = UserDefaults.standard
-  var interval: Int { max(3, min(60, defaults.integer(forKey: "interval"))) }
+  var hidden = false
+  var interval: Int {
+    let floor = hidden && defaults.bool(forKey:"eco") ? 15 : 3
+    return max(floor, min(60, defaults.integer(forKey: "interval")))
+  }
   func position(_ key: String, _ value: Int) {
     if positions[key] != value {
       positions[key] = value
@@ -348,6 +352,9 @@ final class Collector {
     }
     result.seconds = items.reduce(0) { $0 + $1.seconds }
     result.cpu = mean(\.cpu)
+    result.runtimeCPU = mean(\.runtimeCPU)
+    result.runtimeRead = total(\.runtimeRead)
+    result.runtimeWritten = total(\.runtimeWritten)
     result.directCPU = mean(\.directCPU)
     result.childCPU = mean(\.childCPU)
     result.peakCPUPercent = items.compactMap { $0.machineShare }.max()

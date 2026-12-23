@@ -1,3 +1,4 @@
+#if os(macOS)
 import Darwin
 import Foundation
 import IOKit
@@ -103,3 +104,4 @@ final class MacProbe {
       records, load: l, monitor: Int(getpid()), children: children, extra: extra)
   }
 }
+#endif

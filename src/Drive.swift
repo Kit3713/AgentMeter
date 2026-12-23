@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import IOKit
 
@@ -22,3 +23,4 @@ enum Drive {
     return (r, w)
   }
 }
+#endif

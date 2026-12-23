@@ -119,7 +119,7 @@ struct Source: Codable, Equatable {
     guard let data = try? Data(contentsOf: file),
       let list = try? JSONDecoder().decode([Source].self, from: data), list.count >= 5,
       list.count <= 32, Array(list.prefix(5).map { $0.kind }) == [0, 1, 2, 3, 4],
-      list.allSatisfy({ (0...5).contains($0.kind) })
+      list.allSatisfy({ (0...6).contains($0.kind) })
     else { return defaults }
     return list
   }
@@ -129,6 +129,7 @@ struct Source: Codable, Equatable {
     Source.defaults + [
       Source(label: "Development", key: "P6", kind: 0, path: "/fake/dev", enabled: true),
       Source(label: "Other", key: "P7", kind: 5, path: "/fake/custom", enabled: true),
+      Source(label: "Local test", key: "P8", kind: 6, path: "/fake/runtime", enabled: true),
     ]
 #else
   let sources = Source.load()

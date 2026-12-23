@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 let badges = sources.map {
-  [["codex"], ["claude"], ["antigravity", "gemini"], ["antigravity", "claude"], ["grok"], []][
+  [["codex"], ["claude"], ["antigravity", "gemini"], ["antigravity", "claude"], ["grok"], [], []][
     $0.kind]
 }
 private let images: [String: NSImage] = {

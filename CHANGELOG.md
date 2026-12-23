@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 · Local AI and machine reports
+
+- A Local AI page with runtime impact charts, process drill-down and optional usage summaries.
+- A headless reporter for macOS and Linux with opt-in folder sharing and freshness checks.
+- Freeze live measurements for inspection, trace parent processes and reduce hidden refresh frequency.
+- A compact `brief` command, runtime filters and historical core-seconds.
+- A Finder icon, macOS installer packaging, contribution guide and issue templates.
+
+
 ## 0.2.0 · Task Manager for AI
 
 - Whole-machine CPU percentages, equivalent cores, separate client and tool contributions, coverage counts, process search and linked PID details.

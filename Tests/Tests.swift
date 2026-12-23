@@ -7,6 +7,7 @@ import SQLite3
     try testGroupSwitch()
     testFutureEvent()
     testImpact()
+    testLocal()
     let h = History()
     let reader = LogReader(h)
     let base = midnight(epoch(), -1) + 43200
@@ -67,7 +68,7 @@ import SQLite3
     h.observe(Sample(provider: 0, minutes: 10080, used: 50, reset: base + 86400, time: base))
     let d = h.snapshot()
     let s = d.meter
-    precondition(s.today.map { $0.total } == [530, 51, 7, 5, 0, 0, 0])
+    precondition(s.today.map { $0.total } == [530, 51, 7, 5, 0, 0, 0, 0])
     precondition(s.totalToday == 593 && sum(s.today).uncached == 128)
     precondition(sum(s.today).reasoning == 15 && sum(s.today).write == 12)
     precondition(s.risk(0, 10080) == base + 9000)
@@ -93,7 +94,7 @@ import SQLite3
       reader.other(try JSONSerialization.data(withJSONObject: generic), "other", 6)
     }
     let after = h.snapshot()
-    precondition(after.meter.today.map { $0.total } == [530, 51, 7, 5, 140, 265, 15])
+    precondition(after.meter.today.map { $0.total } == [530, 51, 7, 5, 140, 265, 15, 0])
     precondition(after.time.rows("5m").map { $0.total }.reduce(0, +) == 1013)
     precondition(after.activity["session1"]?.delta == 45)
     precondition(after.activity["session1"]?.current.value("cache-rate") == 88)
@@ -190,6 +191,23 @@ import SQLite3
     precondition(both != AGReader.cursor(2, gemini: true, other: false))
     precondition(both != AGReader.cursor(3, gemini: false, other: true))
     print("PASS • stable Antigravity usage and sessions across provider toggles")
+  }
+  static func testLocal() {
+    let h = History()
+    let now = h.now - 5
+    let ts = ISO8601DateFormatter().string(from:dateAt(now))
+    let reader = LogReader(h)
+    let a: ObjectMap = ["model":"foo:1b", "done":true, "created_at":ts, "eval_count":15,
+      "prompt_eval_count":12, "response":"ignored"]
+    let b: ObjectMap = ["id":"sample", "model":"model-1", "created":now,
+      "usage":["prompt_tokens":25,"completion_tokens":4,"prompt_tokens_details":["cached_tokens":21]]]
+    for item in [a,a,b,b] {
+      reader.other(try! JSONSerialization.data(withJSONObject:item),"test",7)
+    }
+    reader.local(["model":"unsupported","created":now,"id":"bad","input":-42,"output":5],7)
+    let total = sum(h.pending.map { $0.1.counts })
+    precondition(h.pending.count == 2 && total.fresh == 16 && total.output == 19 && total.cached == 21)
+    print("PASS • local model usage, cache subsets, invalid data and duplicate responses")
   }
   static func testImpact() {
     let load = Load(

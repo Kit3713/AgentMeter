@@ -7,6 +7,7 @@ import Foundation
     let args = Array(CommandLine.arguments.dropFirst())
     if arg == "help" || args.contains("--help") || args.contains("-h") {
       let topic = arg == "help" ? args.dropFirst().first ?? "" : arg
+      if !args.contains("--json") && ["machines","report"].contains(topic) { print(MachineCommand.guide); return }
       if !args.contains("--json") && ["impact", "disk", "diagnose"].contains(topic) {
         print(ProcessReport.guide)
         return
@@ -17,7 +18,8 @@ import Foundation
     guard arg.isEmpty || Report.commands.contains(arg) else { Report.fail("Try agentmeter --help") }
     switch arg {
     case "query", "impact": break
-    case "disk", "diagnose":
+    case "machines","report": MachineCommand.run(args); return
+    case "brief","disk", "diagnose":
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
         Report.fail("Expected agentmeter \(arg) [--json]. Try agentmeter impact --help.")
       }
@@ -100,6 +102,7 @@ import Foundation
       "input:\(c.fresh) cached:\(c.cached) out:\(c.output) total:\(c.total) excl-cache:\(c.uncached) of-input-write:\(c.write.map(String.init) ?? "?") of-out-thinking:\(c.reasoning.map(String.init) ?? "?")"
     }
     switch arg {
+    case "brief": Brief.run(args,s)
     case "query":
       if stale { Report.fail("Stale snapshot. Open AgentMeter.", 2) }
       Report.run(Array(args.dropFirst()), s)
@@ -182,5 +185,81 @@ import Foundation
       exit(1)
     }
     if stale { exit(2) }
+  }
+}
+
+struct Brief {
+  static func run(_ args: [String], _ meter: Meter) {
+    guard args == ["brief"] || args == ["brief", "--json"] else {
+      Report.fail("Usage: agentmeter brief [--json]")
+    }
+    let now = epoch()
+    guard (now - 90...now + 10).contains(meter.updated) else {
+      Report.fail("Stale snapshot. Open AgentMeter.", 2)
+    }
+    let snapshot = try? JSONDecoder().decode(Impact.self, from: Data(contentsOf: Impact.file))
+    let live = snapshot.flatMap { (now - 90...now + 10).contains($0.load.t) ? $0 : nil }
+    let notices = (live?.notes ?? ["Resource sampling disabled, unavailable or stale."]) + meter.signals
+    let shown = Array(notices.prefix(2))
+    let more = notices.count - shown.count
+    var result: [String: Any] = [
+      "usageAgeSeconds": max(0, now - meter.updated), "recent": meter.recent.count,
+      "tokensPerMinute": meter.perMinute, "impactFresh": live != nil,
+      "notes": shown, "moreNotes": more,
+    ]
+    var lines = ["recent=\(meter.recent.count) pace=\(meter.perMinute) tokens/min"]
+    if let live {
+      let l = live.load
+      let local = l.share(cpuSum(live.localRows))
+      let writes = perSecond(l.written, l.seconds)
+      let measured = l.measuredCPU ?? live.rows.filter { $0.cpu != nil }.count
+      let age = max(0, now - l.t)
+      result["ageSeconds"] = age
+      result["systemCPUPercent"] = l.systemCPU
+      result["aiCPUPercent"] = l.machineShare
+      result["directCPUPercent"] = l.share(l.directCPU)
+      result["childCPUPercent"] = l.share(l.childCPU)
+      result["localRuntimeCPUPercent"] = local
+      result["measuredCPU"] = measured
+      result["linked"] = live.rows.count
+      result["memoryBytes"] = l.memory
+      result["writeBytesPerSecond"] = writes
+      lines.append("age=\(age)s CPU system=\(pct(l.systemCPU)) AI=\(pct(l.machineShare)) direct=\(pct(l.share(l.directCPU))) tools=\(pct(l.share(l.childCPU))) localSubset=\(pct(local)) measured=\(measured)/\(live.rows.count)")
+      lines.append("AI RAM=\(bytes(l.memory)) writes=\(bytes(writes))/s")
+      var top = [[String: Any]]()
+      func leader(_ metric: String, _ label: String, _ value: (ImpactRow) -> Double) {
+        guard let r = live.rows.max(by: { value($0) < value($1) }), value(r) > 0 else { return }
+        let link = r.child ? "child" : "direct"
+        let formatted: String
+        var row: [String: Any] = [
+          "provider": r.provider, "process": r.name, "pid": r.id, "rootPID": r.root, "link": link,
+        ]
+        if metric == "cpuPercent" {
+          row[metric] = l.share(r.cpu)
+          formatted = pct(l.share(r.cpu))
+        } else if metric == "memoryBytes" {
+          row[metric] = r.memory
+          formatted = bytes(r.memory)
+        } else {
+          guard let rate = perSecond(r.written, l.seconds) else { return }
+          row[metric] = rate
+          formatted = bytes(rate) + "/s"
+        }
+        top.append(row)
+        let source = r.child ? "child of \(r.root)" : "direct"
+        lines.append("top \(label)=\(formatted) \(r.provider) \(r.name) pid=\(r.id) \(source)")
+      }
+      leader("cpuPercent", "CPU") { $0.cpu ?? 0 }
+      leader("memoryBytes", "RAM") { Double($0.memory ?? 0) }
+      leader("writeBytesPerSecond", "writes") { Double($0.written ?? 0) }
+      result["top"] = top
+    }
+    if args.contains("--json") {
+      Report.json(result)
+    } else {
+      lines += shown
+      if more > 0 { lines.append("+\(more) more · agentmeter diagnose") }
+      print(lines.joined(separator: "\n"))
+    }
   }
 }

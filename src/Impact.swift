@@ -17,6 +17,7 @@ struct Load: Codable {
   var direct: Int?, children: Int?, other: Int?, visible: Int, sampled: Int
   var directCPU: Double?, childCPU: Double?, peakCPUPercent: Double?, peakMemoryBytes: Int?
   var measuredCPU: Int?, linked: Int?
+  var runtimeCPU: Double?, runtimeMemory: Int?, runtimeRead: Int?, runtimeWritten: Int?
   var monitorCPU: Double?, monitorMemory: Int?, monitorWrites: Int?
 }
 struct ClientLoad: Codable, Identifiable {
@@ -86,13 +87,11 @@ struct ProcessTracker {
       return "Antigravity"
     case "grok", "grok-cli": return "Grok"
     case "cursor", "cursor helper", "cursor helper (renderer)": return "Cursor"
-    case "ollama", "ollama_llama_server": return "Ollama"
     case "opencode": return "OpenCode"
-    case "lm studio": return "LM Studio"
     case "windsurf": return "Windsurf"
     case "gemini", "gemini-cli": return "Gemini"
     case "chatgpt": return "ChatGPT"
-    default: return nil
+    default: return LocalEngine.brand(name)
     }
   }
   mutating func update(
@@ -165,6 +164,11 @@ struct ProcessTracker {
     l.childCPU = cpuSum(tools)
     l.linked = rows.count
     l.measuredCPU = pc.count
+    let local = rows.filter { $0.isLocal }
+    l.runtimeCPU = cpuSum(local)
+    l.runtimeMemory = measuredSum(local.map { $0.memory })
+    l.runtimeRead = measuredSum(local.map { $0.read })
+    l.runtimeWritten = measuredSum(local.map { $0.written })
     l.peakCPUPercent = l.machineShare
     l.peakMemoryBytes = l.memory
     if let ai = l.machineShare, let system = l.systemCPU, ai > system + 3 {
@@ -255,7 +259,7 @@ struct ProcessReport {
     agentmeter impact --since 1h|today|7d|month|all [--until YYYY-MM-DD] [--json]
     agentmeter disk [--json]
     agentmeter diagnose [--json]
-    Live impact filters: --scope all|direct|children, --pid N (one process).
+    Live impact filters: --scope all|direct|children|local, --pid N (one process).
     CPU% is share of machine capacity. Cores are average logical cores in use.
     JSON cpuPercent is machine share, cpuCores is cores used, cpu is legacy % per core.
     load is global. matched includes all filtered rows before --limit.
@@ -268,7 +272,7 @@ struct ProcessReport {
     let json = args.contains("--json")
     if cmd == "diagnose" {
       guard args.dropFirst().allSatisfy({$0 == "--json"}) else { Report.fail(guide) }
-      let fresh = impact.flatMap { abs($0.load.t - epoch()) <= 90 ? $0 : nil }
+      let fresh = impact.flatMap { (epoch()-90...epoch()+10).contains($0.load.t) ? $0 : nil }
       let notices = meter.signals + (fresh?.notes ?? ["Resource counters disabled, stale or unavailable"])
       if json {
         Report.json(["updated": meter.updated, "notes": notices])
@@ -293,7 +297,7 @@ struct ProcessReport {
       if a == "--json" { continue }
       guard cmd == "impact", let v = it.next(), !v.hasPrefix("--"), !v.isEmpty else { Report.fail(guide) }
       if a != "--since" && a != "--until" { liveOptions = true }
-      if a == "--scope", ["direct","children","all"].contains(v) {
+      if a == "--scope", ["direct","children","all","local"].contains(v) {
         scope = v
       } else if a == "--pid", let i = Int(v), i > 0 {
         pid = i
@@ -328,8 +332,15 @@ struct ProcessReport {
       let direct = measuredSum(s.map { $0.direct })
       let child = measuredSum(s.map { $0.children })
       let written = measuredSum(s.map { $0.written })
+      let runtime = s.filter { $0.runtimeCPU != nil || $0.runtimeMemory != nil }
+      let runtimeSeconds = runtime.filter { $0.runtimeCPU != nil }.reduce(0.0) { $0 + $1.seconds }
+      let coreSeconds = runtime.reduce(0.0) { $0 + ($1.runtimeCPU ?? 0) * $1.seconds / 100 }
+      let runtimeWrites = measuredSum(runtime.map { $0.runtimeWritten })
       if json {
         let answer: [String: Any] = [
+          "runtimeObservedSeconds": runtimeSeconds, "runtimeCoreSeconds": coreSeconds,
+          "runtimeRead": measuredSum(runtime.map { $0.runtimeRead }) as Any,
+          "runtimeWritten": runtimeWrites as Any,
           "from": start, "until": end, "observedSeconds": seconds, "samples": s.count,
           "averageCPUPercent": Load.averageCPU(s) as Any, "peakCPUPercent": peak as Any, "peakMemoryBytes": ram as Any, "read": read as Any,
           "written": written as Any, "direct": direct as Any, "children": child as Any,
@@ -340,17 +351,20 @@ struct ProcessReport {
           "Observed", duration(Int(seconds)), "avg AI CPU", pct(Load.averageCPU(s)), "peak AI CPU", pct(peak), "peak memory", bytes(ram),
           "read", bytes(read), "written", bytes(written), "clients", bytes(direct), "children",
           bytes(child))
+        if runtimeSeconds > 0 {
+          print("Local runtime subset",String(format:"%.1f",coreSeconds),"core-seconds over",duration(Int(runtimeSeconds)),"written",bytes(runtimeWrites))
+        }
       }
       return
     }
-    guard let impact, abs(impact.load.t - epoch()) <= 90 else {
+    guard let impact, (epoch()-90...epoch()+10).contains(impact.load.t) else {
       Report.fail("Resource sampling disabled, unavailable or stale.", 2)
     }
     let l = impact.load
     let age = epoch() - l.t
     let filtered = impact.rows.filter { row in
       (provider.isEmpty || row.provider.lowercased() == provider) &&
-        (scope == "all" || (scope == "children") == row.child) && (pid == nil || pid == row.id)
+        (scope == "all" || (scope == "local" ? row.isLocal : (scope == "children") == row.child)) && (pid == nil || pid == row.id)
     }
     let matched = ClientLoad("matched", filtered)
     func object<T: Encodable>(_ item: T, _ cpu: Double?) -> [String:Any] {
@@ -411,5 +425,47 @@ struct ProcessReport {
         row.id, row.parent, row.provider, row.name, row.child ? "child" : "direct", pct(l.share(row.cpu)), l.coreLabel(row.cpu),
         bytes(row.memory), bytes(row.read), bytes(row.written))
     }
+  }
+}
+
+// Local-capable runtimes. A process may be idle or using a remote model.
+// Match exact executable basenames only. Never inspect command arguments.
+enum LocalEngine: String {
+  case ollama = "Ollama", studio = "LM Studio", llama = "llama.cpp", mlx = "MLX"
+  case vllm = "vLLM", localAI = "LocalAI", kobold = "KoboldCpp", gpt4all = "GPT4All"
+
+  static func brand(_ name: String) -> String? {
+    let lower = name.lowercased()
+    let key = lower.hasSuffix(".exe") ? String(lower.dropLast(4)) : lower
+    switch key {
+    case "ollama", "ollama app", "ollama_llama_server", "ollama-runner":
+      return ollama.rawValue
+    case "lm studio", "lmstudio", "lm-studio", "llmster", "lm studio helper",
+      "lm studio helper (renderer)", "lm studio helper (gpu)", "lm studio helper (plugin)":
+      return studio.rawValue
+    case "llama-server", "llama-cli", "llama-completion", "llama-bench", "llama-embedding":
+      return llama.rawValue
+    case "mlx_lm.server", "mlx_lm.generate", "mlx-lm-server", "mlx_lm.chat", "mlx_vlm.server":
+      return mlx.rawValue
+    case "vllm", "vllm:enginecore", "vllm:enginecore_dp0": return vllm.rawValue
+    case "local-ai", "localai": return localAI.rawValue
+    case "koboldcpp": return kobold.rawValue
+    case "gpt4all", "gpt4all-chat", "gpt4allchat": return gpt4all.rawValue
+    default: return nil
+    }
+  }
+
+  static func isLocal(_ provider: String) -> Bool { LocalEngine(rawValue: provider) != nil }
+}
+
+extension ImpactRow {
+  var isLocal: Bool { LocalEngine.isLocal(provider) }
+}
+
+extension Impact {
+  // This subset is already included in the global totals.
+  var localRows: [ImpactRow] { rows.filter(\.isLocal) }
+  func localClients(_ sort: String) -> [ClientLoad] {
+    clients(sort).filter { LocalEngine.isLocal($0.id) }
   }
 }

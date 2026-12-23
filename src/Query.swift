@@ -18,11 +18,14 @@ struct Report {
   ]
   static let commands = [
     "-q", "query", "tokens", "models", "agents", "history", "disk", "impact", "diagnose", "resets",
-    "alerts", "sources",
+    "brief", "report", "machines", "alerts", "sources",
     "--json", "statusline",
   ]
   static let guide = """
     AgentMeter • local usage, no model calls
+      agentmeter brief [--json]        busiest tools, system and local runtime impact
+      agentmeter report --help         headless Mac/Linux aggregate reporter
+      agentmeter machines --help       inspect reports from a shared folder
       agentmeter -q                    one line of quotas, activity and pace
       agentmeter sources               source keys, configured accounts and coverage
       agentmeter query --help          filters, grouping and examples
@@ -43,7 +46,7 @@ struct Report {
     agentmeter query [filters] [--by GROUP] [--metric METRIC] [--limit N] [--json]
     --since 30m|2h|today|yesterday|7d|month|all|YYYY-MM-DD|ISO8601   default today
     --until YYYY-MM-DD|ISO8601|1h   exclusive; default now
-    --provider codex|claude|antigravity|grok|other or source key
+    --provider codex|claude|antigravity|grok|local|other or source key
     --account "label" or key    --model substring    --session short-id
     --by \(groups.joined(separator:"|"))
     --metric \(metrics.joined(separator:"|"))
@@ -62,10 +65,13 @@ struct Report {
     if args.contains("--json") {
       json([
         "commands": commands,
+        "brief":"snapshot only, top CPU, memory and write rate, --json",
+        "report":"--name HOST [--folder DIR [--every 15..60]]",
+        "machines":"[--folder DIR] [--name HOST] [--json]",
         "impact": [
           "filters": ["--provider", "--limit", "--sort", "--by provider", "--since", "--until",
                       "--scope", "--pid"],
-          "liveScopes": ["direct", "children", "all"],
+          "liveScopes": ["direct", "children", "all", "local"],
           "sort": ["cpu", "ram", "read", "write"],
           "scope": "global load, filtered process rows",
           "unit": "bytes per sample, cpuPercent of machine, cpuCores in logical cores, legacy cpu in percent per core",
@@ -123,6 +129,7 @@ struct Report {
     case 1: return "Claude Code"
     case 2, 3: return "Antigravity"
     case 4: return "Grok"
+    case 6: return "Local AI"
     default: return providers[i]
     }
   }
@@ -188,7 +195,7 @@ struct Report {
     for flag in ["--provider", "--account"] {
       if let f = opts[flag]?.lowercased() {
         allowed = allowed.filter { i in
-          let alias = ["codex", "claude", "antigravity", "antigravity", "grok", "other"][
+          let alias = ["codex", "claude", "antigravity", "antigravity", "grok", "other", "local"][
             sources[i].kind]
           return (flag == "--provider" && (alias == f || family(i).lowercased() == f)) || keys[i].lowercased() == f
             || providers[i].lowercased() == f

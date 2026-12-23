@@ -11,6 +11,8 @@ func left(_ m: Meter, _ p: Int) -> Int? {
   m.limits.filter { $0.provider == p && $0.valid(m.updated) }.map(\.remaining).min()
 }
 final class Store: ObservableObject {
+  let inventory = MachineState()
+  @Published var machines = false
   var begin: (() -> Void)?
   @Published var setupPoll = UserDefaults.standard.object(forKey:"poll") as? Bool ?? true
   @Published var processSearch = ""
@@ -20,8 +22,15 @@ final class Store: ObservableObject {
     let cutoff = d.meter.updated - chartMinutes * 60
     return d.trend.filter { $0.t >= cutoff }
   }
-  @Published var data: ViewData?
-  @Published var tab = 2
+  // Hold the display only. The collector, CLI and sidebar keep updating.
+  @Published var frozen: ViewData?
+  @Published var data: ViewData? {
+    didSet { if frozen != nil && data?.impact == nil { frozen = nil } }
+  }
+  @Published var tab = 2 {
+    didSet { if !isResourcePage && frozen != nil { frozen = nil } }
+  }
+  var isResourcePage: Bool { tab == 1 || tab == 5 }
   @Published var order = 0
   @Published var focus: String?
   @Published var filter = ""
@@ -32,7 +41,9 @@ final class Store: ObservableObject {
   @Published var note = ""
   @Published var setup = !fm.fileExists(atPath: Source.file.path)
   @Published var interval = "Auto"
-  @Published var span = "Today"
+  @Published var span = "Today" {
+    didSet { if span != oldValue && frozen != nil { frozen = nil } }
+  }
   @Published var from = dateAt(midnight(epoch(), -30))
   @Published var to = Date()
   @Published var group = "Providers"
@@ -298,11 +309,47 @@ struct Period {
 let ink = Color(red: 0.055, green: 0.067, blue: 0.09)
 let accent = Color(red: 0.30, green: 0.84, blue: 0.76)
 let soft = Color.white.opacity(0.55)
-let pages = ["History", "Performance", "Agents", "Quotas", "Diagnostics", "Disk I/O", "Settings"]
+let pages = ["History", "Performance", "Agents", "Quotas", "Diagnostics", "Disk I/O", "Settings", "Local AI"]
 let symbols = [
   "chart.bar.xaxis", "cpu", "square.stack.3d.up", "gauge.with.dots.needle.50percent",
-  "waveform.path.ecg", "internaldrive", "gearshape",
+  "waveform.path.ecg", "internaldrive", "gearshape", "server.rack",
 ]
+private struct ReadingStatus: View {
+  @ObservedObject var store: Store
+  func status(_ now: Int, _ data: ViewData) -> (String, Color) {
+    if store.frozen != nil { return ("Frozen", palette[3]) }
+    let age = now - data.meter.updated
+    if age < -10 || age > 90 { return ("Stale", .orange) }
+    if store.isResourcePage && data.impact == nil { return ("Monitoring off", soft) }
+    if data.indexing > 0 { return ("Indexing", .orange) }
+    if store.isResourcePage && store.span == "Live" && data.impact?.load.seconds == 0 {
+      return ("Sampling", soft)
+    }
+    return ("Updated", accent)
+  }
+  var body: some View {
+    if let d = store.frozen ?? store.data {
+      if store.isResourcePage && store.span == "Live" && d.impact != nil {
+        Button {
+          store.frozen = store.frozen == nil ? store.data : nil
+        } label: {
+          Label(store.frozen == nil ? "Freeze" : "Resume",
+                systemImage: store.frozen == nil ? "pause.circle" : "play.circle")
+        }
+        .help("Hold the charts and table for inspection. Background sampling continues.")
+      }
+      TimelineView(.periodic(from: .now, by: 10)) { clock in
+        let state = status(stamp(clock.date), d)
+        HStack(spacing: 5) {
+          Circle().fill(state.1).frame(width: 7, height: 7)
+          Text(state.0).foregroundStyle(state.1)
+          Text(dateAt(d.meter.updated), format: .dateTime.hour().minute().second())
+            .monospacedDigit().foregroundStyle(soft)
+        }.font(.callout).lineLimit(1)
+      }
+    }
+  }
+}
 struct Dashboard: View {
   @ObservedObject var store: Store
   var body: some View {
@@ -317,7 +364,7 @@ struct Dashboard: View {
         }.padding(.bottom, 22).padding(.leading, 7)
         Text("MONITOR").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
           .leading, 10)
-        ForEach([2, 1, 5, 4, 0, 3], id: \.self) { nav($0) }
+        ForEach([2, 1, 5, 7, 4, 0, 3], id: \.self) { nav($0) }
         Divider().padding(.vertical, 12)
         Text("QUOTA LEFT").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
           .leading, 10)
@@ -377,11 +424,7 @@ struct Dashboard: View {
               }
             }.labelsHidden().frame(width: 138).onChange(of: store.span) { _, _ in store.reload() }
           }
-          if let m = store.data?.meter {
-            Circle().fill(accent).frame(width: 7, height: 7)
-            Text(dateAt(m.updated), format: .dateTime.hour().minute().second()).monospacedDigit()
-              .foregroundStyle(soft)
-          }
+          ReadingStatus(store: store)
         }
         if [0, 1, 5].contains(store.tab) && store.span == "Custom" {
           HStack {
@@ -402,9 +445,11 @@ struct Dashboard: View {
           if store.tab == 2 {
             SessionView(store: store, d: d)
           } else if store.tab == 1 || store.tab == 5 {
-            SystemView(store: store, d: d, disk: store.tab == 5)
+            SystemView(store: store, d: store.frozen ?? d, disk: store.tab == 5)
           } else if store.tab == 0 {
             HistoryView(store: store)
+          } else if store.tab == 7 {
+            LocalView(store:store,d:d)
           } else if store.tab == 6 {
             SettingsView(store: store)
           } else if store.tab == 3 {

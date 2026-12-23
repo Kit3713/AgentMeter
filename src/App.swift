@@ -22,7 +22,7 @@ struct RootView: View {
   func applicationDidFinishLaunching(_ notification: Notification) {
     UserDefaults.standard.register(defaults: [
       "interval": 6, "monitor": true, "children": true, "poll": true, "cpu": 60, "ram": 25,
-      "writes": 25, "rings": true, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
+      "eco": true, "writes": 25, "rings": true, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
     ])
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     status.button?.title = "AgentMeter"
@@ -40,7 +40,11 @@ struct RootView: View {
     window.isReleasedWhenClosed = false
     window.contentView = NSHostingView(rootView: RootView(store: store))
     window.center()
-    show()
+    if store.setup || !UserDefaults.standard.bool(forKey:"quietLaunch") { show() }
+    updateVisibility()
+    for note in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
+      NotificationCenter.default.addObserver(self, selector:#selector(updateVisibility), name:note, object:window)
+    }
     collector.publish = { [weak self] d in
       self?.latest = d
       if self?.window.isVisible == true && self?.window.isMiniaturized == false {
@@ -52,7 +56,7 @@ struct RootView: View {
       guard let self else { return }
       self.collector.start()
       let page = self.store.settings.integer(forKey:"startPage")
-      self.store.show((0...5).contains(page) ? page : 2)
+      self.store.show(((0...5).contains(page) || page == 7) ? page : 2)
     }
     if !store.setup { store.begin?() }
     let tool = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter")
@@ -68,6 +72,11 @@ struct RootView: View {
   {
     show()
     return true
+  }
+  @objc func updateVisibility() {
+    let visible = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+    if visible { store.data = latest }
+    collector.queue.async { self.collector.hidden = !visible }
   }
   func show() {
     store.data = latest

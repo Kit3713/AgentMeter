@@ -157,7 +157,7 @@ struct Plot: View {
         if let i = index {
           Text(stampLabel(points[i].0) + "  ·  " + label(points[i].1)).foregroundStyle(color)
         } else if !points.isEmpty {
-          Text("Peak  " + label(series.peak)).foregroundStyle(soft)
+          Text((name.hasSuffix("· mean") ? "Peak mean  " : "Peak  ") + label(series.peak)).foregroundStyle(soft)
         }
       }.font(.caption).lineLimit(1).minimumScaleFactor(0.72)
       HStack(spacing: 6) {
@@ -396,19 +396,33 @@ struct ProcessTable: View {
     let ram = bytes(subset.memory)
     return "Shown  \(cpu) CPU  ·  \(ram) RAM  ·  \(subset.measuredCPU)/\(subset.count) sampled"
   }
+  func ancestry(_ row: ImpactRow) -> String {
+    var seen = Set<Int>()
+    var path = [String]()
+    var node = row
+    while seen.insert(node.id).inserted {
+      path.append("\(node.name) (\(node.id))")
+      guard node.parent > 0 && !seen.contains(node.parent) else { break }
+      guard let parent = impact.rows.first(where: { $0.id == node.parent }) else {
+        path.append("Parent PID \(node.parent)")
+        break
+      }
+      node = parent
+    }
+    return path.reversed().joined(separator: " → ")
+  }
   func description(_ row: ImpactRow) -> String {
-    let parent = impact.rows.first { $0.id == row.parent }?.name ?? ""
     let source = row.child ? "Linked through PID \(row.root)" : "Matched client name"
     let cores = impact.load.coreLabel(row.cpu)
     let interval = duration(Int(impact.load.seconds.rounded()))
     let io = "\(bytes(row.read)) read, \(bytes(row.written)) written in \(interval)"
-    return "\(row.name)  ·  \(cores) cores  ·  \(source)  ·  Parent \(parent) \(row.parent)  ·  \(io)"
+    return "\(ancestry(row))\n\(cores) cores  ·  \(source)  ·  \(io)"
   }
   var filteredRows: [ImpactRow] {
     let search = store.processSearch.trimmingCharacters(in:.whitespaces)
     return impact.rows.filter { row in
       if !store.grouped && store.provider != "All clients" && row.provider != store.provider { return false }
-      if store.processScope == "Clients" && row.child { return false }
+      if store.processScope == "Direct" && row.child { return false }
       if store.processScope == "Tools" && !row.child { return false }
       return search.isEmpty || row.name.localizedCaseInsensitiveContains(search)
         || row.provider.localizedCaseInsensitiveContains(search) || String(row.id) == search
@@ -425,9 +439,9 @@ struct ProcessTable: View {
     VStack(alignment: .leading, spacing: 7) {
       HStack {
         Picker("Display", selection: $store.grouped) {
-          Text("Clients").tag(true)
-          Text("Processes").tag(false)
-        }.labelsHidden().pickerStyle(.segmented).frame(width: 165)
+          Text("By app").tag(true)
+          Text("By process").tag(false)
+        }.labelsHidden().pickerStyle(.segmented).frame(width: 178)
         Text(String(rows.count)).foregroundStyle(soft)
         Spacer()
         if store.grouped {
@@ -445,7 +459,7 @@ struct ProcessTable: View {
       HStack(spacing:10) {
         TextField("Name or PID",text:$store.processSearch).textFieldStyle(.roundedBorder).frame(maxWidth:175)
         Picker("Link", selection:$store.processScope) {
-          ForEach(["All","Clients","Tools"],id: \.self) { Text($0) }
+          ForEach(["All","Direct","Tools"],id: \.self) { Text($0) }
         }.pickerStyle(.segmented).labelsHidden().frame(width:166)
         Spacer()
         Text(selectionSummary(subset))
@@ -463,7 +477,9 @@ struct ProcessTable: View {
       ScrollView {
         LazyVStack(spacing: 2) {
           if rows.isEmpty {
-            Text("No matching processes. Check Settings for additional executable names.")
+            Text(impact.rows.isEmpty
+              ? "No AI processes detected. Add executable names in Settings."
+              : "No processes match your filters. Choose Clear to see all processes.")
               .foregroundStyle(soft).padding()
           }
           if store.grouped {
@@ -510,8 +526,10 @@ struct ProcessTable: View {
                   Rectangle())
               }.buttonStyle(.plain)
               if selected {
-                Text(description(r)).font(.caption).foregroundStyle(accent).padding(.vertical, 5).textSelection(
-                  .enabled)
+                Text(description(r)).font(.caption).foregroundStyle(accent)
+                  .fixedSize(horizontal: false, vertical: true)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .padding(.vertical, 5).textSelection(.enabled)
               }
             }
           }
@@ -812,7 +830,7 @@ struct SettingsView: View {
             Text("Open on")
             Spacer()
             Picker("Start page", selection:integer("startPage")) {
-              ForEach([2,1,5,4,0,3],id: \.self) { Text(pages[$0]).tag($0) }
+              ForEach([2,1,5,7,4,0,3],id: \.self) { Text(pages[$0]).tag($0) }
             }.labelsHidden().frame(width:185)
           }
           HStack {
@@ -834,6 +852,8 @@ struct SettingsView: View {
               ForEach([3, 6, 15, 30], id: \.self) { Text("\($0)s").tag($0) }
             }.pickerStyle(.segmented).labelsHidden().frame(width: 230)
           }
+          Toggle("Use a slower refresh when hidden · at least 15 seconds",isOn:flag("eco"))
+          Toggle("Open in the menu bar after setup",isOn:flag("quietLaunch"))
           Toggle("Reduce disk writes · save agent reports about once a minute", isOn:flag("lowWrite"))
           Toggle("Measure AI processes and system load", isOn: flag("monitor"))
           Toggle("Include tools launched by AI clients", isOn: flag("children"))

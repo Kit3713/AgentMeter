@@ -1,19 +1,38 @@
+<img align="right" src="Packaging/AgentMeter.png" width="112" alt="AgentMeter dial and heartbeat icon">
+
 # AgentMeter · Task Manager for AI
 
-Find the AI sessions consuming tokens and the clients and child tools using your Mac. AgentMeter is a native macOS menu bar app with a local, read-only reporting CLI for agents. No AI inference is required.
+[![Mac and Linux checks](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml/badge.svg)](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml)
+[![Latest release](https://img.shields.io/github/v/release/Kit3713/AgentMeter)](https://github.com/Kit3713/AgentMeter/releases/latest)
+[![MIT license](https://img.shields.io/badge/license-MIT-4cd6c2)](LICENSE)
+
+Find the coding session consuming tokens, the compiler driving up CPU use, or the model server holding memory. AgentMeter puts local token records and measured process activity in one native macOS dashboard. Agents can query the same data from the terminal without calling a model.
+
+I maintain AgentMeter for my own development work. Reports, patches and new integrations from the community are welcome. [Suggest an improvement](https://github.com/Kit3713/AgentMeter/issues/new/choose) or [read the contribution guide](CONTRIBUTING.md).
 
 [Download the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE)
 
-| <img src="Logos/codex.svg" width="24" alt=""> Codex | <img src="Logos/claude.svg" width="24" alt=""> Claude Code | <img src="Logos/antigravity.svg" width="24" alt=""> <img src="Logos/gemini.svg" width="24" alt=""> Antigravity Gemini | <img src="Logos/antigravity.svg" width="24" alt=""> <img src="Logos/claude.svg" width="24" alt=""> Antigravity Claude/GPT |
-|---|---|---|---|
-| CX | CC | AGG | AGC |
+| What are you trying to find? | Dashboard | Terminal |
+|---|---|---|
+| Which tool is slowing down my Mac? | Performance → Tools → Freeze | `agentmeter brief` |
+| Which session used the most new tokens? | Agents → 15m uncached | `agentmeter query --since 15m --by session --metric uncached --limit 3` |
+| What is a local model server using? | Local AI → This Mac | `agentmeter impact --scope local --by provider` |
+| What is happening on my other machines? | Local AI → Machines | `agentmeter machines --json` |
+
+**Usage sources** include Codex, Claude Code, Antigravity, Grok and compatible JSONL records. **Runtime detection** is independent of provider quotas and token logs.
 
 ## Get started
 
-Download the Apple silicon ZIP and SHA256SUMS from Releases. From the download directory, run `shasum -a 256 -c SHA256SUMS`. Expand the ZIP and move AgentMeter.app to `~/Applications` before opening it. The app targets macOS 14 or newer. The binary is ad hoc signed and has no Apple notarization. If macOS blocks it, build locally from the reviewed source.
+The Mac app requires Apple silicon and macOS 14 or newer. [Open the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) and read the signing status for that version. Quit any previous copy of AgentMeter before updating.
+
+- **Installer** — The PKG puts AgentMeter.app in /Applications. Open the app once from Applications to review data sources.
+- **Manual installation** — Expand the ZIP and move AgentMeter.app to ~/Applications. When updating, keep the same location so your CLI link still works.
+- **Verify downloads** — Compare the file’s SHA-256 digest with SHA256SUMS. For a single downloaded file, run `shasum -a 256` followed by the filename. If macOS blocks an unnotarized build, use the reviewed source build below. Leave Gatekeeper enabled.
+
+### Build from source
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/Kit3713/AgentMeter.git
+git clone --branch v0.3.0 --depth 1 https://github.com/Kit3713/AgentMeter.git
 cd AgentMeter
 bash test.sh
 bash build.sh
@@ -34,12 +53,40 @@ To add another service, choose **Other • AgentMeter JSONL** and point to a ded
 {"timestamp":"2026-12-23T12:00:00Z","id":"r1","session":"example","model":"custom","input":22,"cached":100,"output":14}
 ```
 
+## Local AI
+
+Open **Local AI → This Mac** for live CPU, memory and I/O charts. Select a runtime to inspect its processes. The detector recognizes specific executables in the Ollama, LM Studio, llama.cpp, MLX, vLLM, LocalAI, KoboldCpp and GPT4All families. Generic Python, Node and container processes can hide a runtime. A running app may be idle. The runtime subset is already included in AI totals. GPU utilization and VRAM are not measured.
+
+**Connect usage logs** imports a dedicated folder of newline-terminated JSONL summaries. It accepts the example above, completed Ollama-style rows with `model`, `created_at`, `done: true`, `prompt_eval_count` and `eval_count`, and compatible completion records with `id`, `created` in Unix seconds, `model` and `usage`. Provide an ID per request where possible. For Ollama rows without an ID the fallback is model plus completion time. Export numeric summaries, without generated content. Use one source per request. AgentMeter cannot deduplicate the same generation imported from two independent providers.
+
+```json
+{"id":"demo-001","model":"example-local","created":1798005600,"usage":{"prompt_tokens":120,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":40}}}
+```
+
+Use `agentmeter query --provider local --by model --since today` to inspect reported traffic. `agentmeter impact --since today --json` includes observed runtime CPU core-seconds and I/O from version 0.3 onward.
+
+## Machine reports
+
+The native Mac app remains a menu bar collector when its window closes. Settings can slow hidden sampling and open the app quietly on later launches. No additional daemon is needed on that Mac.
+
+A second Mac or Linux machine can run just the headless reporter. Build with `swift build -c release` on the host (Linux needs Swift and SQLite development headers). Choose a dedicated private directory already shared or synchronized between your machines. Run this on the host, adjusting the folder and host label.
+
+```sh
+.build/release/agentmeter report --name lab-server --folder "$HOME/AgentReports" --every 30
+```
+
+Keep the reporter running in a terminal or a user-managed service. Ctrl-C stops it. Without `--every` it measures once. Without `--folder` it prints a one-second JSON sample to standard output. No service is installed automatically.
+
+In **Local AI → Machines**, select the local copy of that folder. The same reports are available with `agentmeter machines --json` or `agentmeter machines --folder DIR --name lab-server`. Each host replaces one small file named after its unique label. Use separate labels for each publisher. Reports contain aggregate counters and known runtime families. They omit prompts, command arguments, process IDs, project names and model identifiers. The app does not create a network listener or transfer files itself.
+
+The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchronized. A report older than 150 seconds or more than 10 seconds in the future is marked stale. Reports are snapshots, separate from local history and token accounting. CPU uses each host’s logical processors. Linux reports summed RSS, which can include shared pages multiple times. Linux I/O may include completed children. Host CPU does not account for container quotas.
+
 ## Read the dashboard
 
 Click the menu bar rings to show or hide the dashboard. Closing the window leaves the collector running. Use the power button in the sidebar to quit.
 
 - **Agents** compares each session’s last 15 minutes with the previous 15 minutes. Search by model, source or abbreviated session ID. Click a row to see the breakdown. Recent means activity in the last two minutes. Busy requires a provider signal.
-- **Performance** ranks AI processes by CPU, physical footprint, read rate or write rate. Select a client to inspect its processes. Click a process for its parent and measured data. The headline, chart and rows all use total CPU capacity. Seven cores busy for a full sample on an 18-core machine is 38.9%. This measures CPU time, with each logical core weighted equally. The CPU bar splits direct clients, tools and an estimated remainder of system load. Filter by name or PID, or choose Clients or Tools to narrow the table. The selection summary covers matches. The charts cover the entire monitored set.
+- **Performance** ranks AI processes by CPU, physical footprint, read rate or write rate. Select a client to inspect its processes. Freeze the display to inspect a changing list while collection continues. Click a process to see the observed parent chain and measured data. The headline, chart and rows all use total CPU capacity. Seven cores busy for a full sample on an 18-core machine is 38.9%. This measures CPU time, with each logical core weighted equally. The CPU bar splits direct clients, tools and an estimated remainder of system load. Filter by name or PID, or choose Direct or Tools to narrow the table. The selection summary covers matches. The charts cover the entire monitored set.
 - **Disk I/O** separates measured client writes, descendant writes and other sampled user processes. Disk0 has a separate counter because per-process accounting includes other volumes and can differ from device I/O. Neither counter measures physical NAND wear.
 - **Diagnostics** flags resource thresholds, sustained busy signals without usage, large changes in token consumption, stale data and quota risks. The monitor reports its own load separately.
 - **History** supports today, seven days, current calendar month, trailing 30 days, all indexed history and custom inclusive dates. Hover over a chart or switch the table between providers, accounts, models, sessions and days. Short ranges support minute-level detail.
@@ -54,10 +101,11 @@ The first import reads available logs in background batches. Reports marked part
 
 ## A small interface for agents
 
-Give your coding assistant this instruction: “Run `agentmeter -q` when deciding where to start work. Treat ? as unknown. If the snapshot is stale, report that instead of assuming capacity.”
+Give your coding assistant a short instruction. “Run `agentmeter -q` when deciding where to start work. Treat ? as unknown. If the snapshot is stale, report that instead of assuming capacity.”
 
 | Command | Result |
 |---|---|
+| `agentmeter brief --json` | CPU, memory, write leaders and up to two notices from cached data |
 | `agentmeter -q` | One line of remaining percentages in 5h/7d order, recent activity, total and pace |
 | `agentmeter impact --sort write --limit 3` | Top AI-linked writers in the latest sampling interval |
 | `agentmeter impact --provider Claude --sort ram --json` | Global totals, filtered Claude totals and rows in bytes, seconds, whole-machine CPU percent and cores |
@@ -112,11 +160,11 @@ MIT licensed. The provider marks are for identification and belong to their resp
 
 ## Portability and measurement contract
 
-The shipped desktop app requires macOS. The Swift package builds the command-line reader separately. Run `swift test` and `swift run agentmeter help --json` for a portable smoke test. Linux uses the system SQLite headers (`libsqlite3-dev`). A Linux or Windows desktop collector is still required to generate live data on those platforms.
+The shipped desktop app requires macOS. The Swift package builds the command-line reader separately. Run `swift test` and `swift run agentmeter help --json` for a portable smoke test. Linux uses the system SQLite headers (`libsqlite3-dev`). Linux supports the process reporter and machine-report reader. The full token collector and GUI run on macOS. Windows is a future target.
 
 Port the sampler first. Follow [the synthetic counter test](Tests/Portable/CounterTests.swift) and feed [ProcessTracker](src/Impact.swift) one dictionary keyed by PID per sample. Supply each same-user process’s PID, parent PID, process start identity, executable name, cumulative user plus system CPU seconds, current footprint bytes and cumulative read/write bytes. Use a monotonic sample interval and a Unix timestamp in seconds. Keep unknown counters absent. A new PID, changed identity, wake or counter reset needs a new baseline. Use each process once and exclude the monitor tree. Supply system busy percent, logical processor count and physical memory separately.
 
-The current macOS adapters are [MacProbe](src/MacProbe.swift) and [Drive](src/Drive.swift). Other platforms should document different memory and I/O semantics, implement their own change notifications and keep platform APIs out of the report and attribution code. The macOS interface uses SwiftUI.
+The Linux adapter reads [procfs](src/LinuxProbe.swift). The current macOS adapters are [MacProbe](src/MacProbe.swift) and [Drive](src/Drive.swift). Other platforms should document different memory and I/O semantics, implement their own change notifications and keep platform APIs out of the report and attribution code. The macOS interface uses SwiftUI.
 
 ### Reading impact JSON
 
@@ -124,4 +172,4 @@ The current macOS adapters are [MacProbe](src/MacProbe.swift) and [Drive](src/Dr
 
 - `cpuPercent` = 100 × CPU seconds / (sample seconds × logical cores). `cpuCores` = CPU seconds / sample seconds. Legacy `cpu`, `monitorCPU`, `directCPU` and `childCPU` use 100 per core. Use `directCPUPercent` and `childCPUPercent` for normalized shares.
 - `memory` is the sum of measured process footprints. `read` and `written` are bytes for the interval. Divide by `seconds` to get rates. Missing counters are unknown. `measuredCPU` counts usable deltas.
-- `--scope direct`, `--scope children` and `--pid N` filter live processes. `--since` queries aggregate machine history without retaining process identities.
+- `--scope direct`, `--scope children`, `--scope local`, and `--pid N` filter live processes. `--since` queries aggregate machine history without retaining process identities.

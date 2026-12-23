@@ -60,7 +60,7 @@ final class LogReader {
             bytesNoCopy: UnsafeMutableRawPointer(mutating: base + start), count: end - start,
             deallocator: .none)
           if kind >= 4 {
-            if kind == 5 || line.range(of: Data("turn_completed".utf8)) != nil {
+            if kind >= 5 || line.range(of: Data("turn_completed".utf8)) != nil {
               autoreleasepool { other(line, s, index) }
             }
             continue
@@ -148,6 +148,10 @@ final class LogReader {
 extension LogReader {
   func other(_ line: Data, _ s: String, _ index: Int) {
     guard let json = try? JSONSerialization.jsonObject(with: line) as? ObjectMap else { return }
+    if sources[index].kind == 6 {
+      local(json, index)
+      return
+    }
     if sources[index].kind == 4 {
       guard let params = json["params"] as? ObjectMap, let update = params["update"] as? ObjectMap,
         update["sessionUpdate"] as? String == "turn_completed",
@@ -184,5 +188,44 @@ extension LogReader {
         id, index, model, keys[index] + "-" + (session ?? "local"), when,
         Counts(fresh: input, cached: cache, output: out))
     }
+  }
+}
+
+extension LogReader {
+  // Dedicated local usage folders only. Never save response text or prompt fields.
+  func local(_ json: ObjectMap, _ index: Int) {
+    guard let model = json["model"] as? String,
+      model.range(of: #"\A[a-zA-Z0-9./ _:@+-]{1,120}\z"#, options:.regularExpression) != nil
+    else { return }
+    let iso = (json["timestamp"] ?? json["created_at"]) as? String
+    guard let when = iso.flatMap(parseTime) ?? (json["created"] as? Int) else { return }
+    let ollama = json["done"] as? Bool == true && json["eval_count"] != nil
+    let identifier = json["id"] as? String ?? (ollama ? model + "@" + (iso ?? "") : "")
+    guard !identifier.isEmpty, identifier.utf8.count <= 256 else { return }
+    func valid(_ raw:Any?) -> Int? {
+      guard let value = raw as? NSNumber, String(cString:value.objCType) != "c",
+        let n = raw as? Int, (0...1_000_000_000).contains(n) else { return nil }
+      return n
+    }
+    var counts = Counts()
+    if ollama {
+      guard let input = valid(json["prompt_eval_count"]), let out = valid(json["eval_count"]),
+        json["id"] != nil || iso != nil else { return }
+      counts = Counts(fresh:input,output:out)
+    } else if let usage = json["usage"] as? ObjectMap {
+      guard let input = valid(usage["prompt_tokens"] ?? usage["input_tokens"]),
+        let out = valid(usage["completion_tokens"] ?? usage["output_tokens"]) else { return }
+      let details = (usage["prompt_tokens_details"] ?? usage["input_tokens_details"]) as? ObjectMap
+      let cached = valid(details?["cached_tokens"]) ?? 0
+      guard cached <= input else { return }
+      counts = Counts(fresh:input-cached,cached:cached,output:out)
+    } else {
+      guard let input = valid(json["input"]),let out = valid(json["output"]) else { return }
+      counts = Counts(fresh:input,cached:valid(json["cached"]) ?? 0,output:out)
+    }
+    let session = (json["session"] as? String).flatMap {
+      $0.range(of:#"\A[A-Za-z0-9_-]+\z"#,options:.regularExpression) == nil ? nil : String($0.suffix(10))
+    }
+    h.record(identifier,index,model,keys[index]+"-"+(session ?? "local"),when,counts)
   }
 }
