@@ -126,6 +126,42 @@ final class LogReader {
     }
     if offset < length { more.insert(path) }
   }
+  // Recover a turn boundary independently from token cursors. Only inspect complete
+  // event lines in a bounded tail. Never replay usage or infer a turn from a token.
+  func recoverTurn(_ file:URL, _ profile:Int, budget:inout Int) {
+    guard budget > 0, sources[profile].kind == 0,
+          let info = try? file.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey]),
+          info.isRegularFile == true, info.isSymbolicLink == false,
+          let handle = try? FileHandle(forReadingFrom:file) else { return }
+    defer { try? handle.close() }
+    let key = keys[profile] + "-" + sessionID(file,0)
+    guard let size = try? handle.seekToEnd() else { return }
+    let count = min(budget,8*1024*1024,Int(clamping:size))
+    guard count > 0 else { return }
+    budget -= count
+    let start = size - UInt64(count)
+    guard (try? handle.seek(toOffset:start)) != nil,
+          let data = try? handle.read(upToCount:count) else { return }
+    let markers = ["\"task_started\"","\"task_complete\"","\"turn_aborted\""].map { Data($0.utf8) }
+    var end = data.lastIndex(of:10) ?? 0
+    while end > 0 {
+      let separator = data[..<end].lastIndex(of:10)
+      if separator == nil && start != 0 { break }
+      let offset = (separator ?? -1)+1
+      let range = offset..<min(offset+1024,end)
+      if markers.contains(where:{ data.range(of:$0,in:range) != nil }),
+         let row = try? JSONSerialization.jsonObject(with:Data(data[offset..<end])) as? ObjectMap,
+         row["type"] as? String == "event_msg", let payload = row["payload"] as? ObjectMap,
+         let type = payload["type"] as? String, ["task_started","task_complete","turn_aborted"].contains(type),
+         let stamp = row["timestamp"] as? String, let event = parseTime(stamp), event <= h.now+5 {
+        let last = max(event,h.lastSeen[key]?.last ?? 0)
+        guard last >= h.now-900 else { return }
+        h.turn(key,profile,last,type == "task_started")
+        return
+      }
+      end = separator ?? 0
+    }
+  }
   var more = Set<String>()
   func rename(_ line: Data, _ s: String) {
     guard let obj = try? JSONSerialization.jsonObject(with: line) as? ObjectMap,

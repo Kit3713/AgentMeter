@@ -20,7 +20,12 @@ assert {x["key"]:x["total"] for x in d["rows"]}=={"Codex":30,"Claude Code":20,"G
 reset=$(($(date +%s)+3600))
 printf '{"rate_limits":{"five_hour":{"used_percentage":36,"resets_at":%s}}}' "$reset" | "$cli" statusline | grep -q 'CC 5h 64% left'
 test -s "$HOME/Library/Application Support/AgentMeter/claude-limits.json"
-echo "PASS • fresh CLI totals and isolated Claude quota receipt"
+printf '{"rate_limits":{"seven_day":{"used_percentage":0,"resets_at":%s}}}' "$reset" | "$cli" statusline | grep -q 'CC 7d 100% left'
+python3 - "$HOME/Library/Application Support/AgentMeter/claude-limits.json" <<'CHECK'
+import json,sys
+assert [(r['minutes'],r['used']) for r in json.load(open(sys.argv[1]))]==[(300,36),(10080,0)]
+CHECK
+echo "PASS • fresh CLI totals and independent Claude quota receipt"
 
 "$cli" report --name fresh-test --tokens | python3 -c '
 import json,sys

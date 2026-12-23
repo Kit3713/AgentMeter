@@ -13,11 +13,15 @@ func left(_ m: Meter, _ p: Int) -> Int? {
 final class Store: ObservableObject {
   let inventory = MachineState()
   @Published var machines = false
+  var refreshPlans: (() -> Void)?
   var begin: (() -> Void)?
   @Published var savings: Savings?
   @Published var savingsFailed = false
   @Published var loginMessage = ""
   @Published var loginEnabled = false
+  @Published var speedAddress = UserDefaults.standard.string(forKey:SpeedReport.preference) ?? ""
+  @Published var setupClaude = UserDefaults.standard.object(forKey:"checkClaude") as? Bool ?? true
+  @Published var setupCodex = UserDefaults.standard.object(forKey:"checkCodex") as? Bool ?? true
   @Published var setupPoll = UserDefaults.standard.object(forKey:"poll") as? Bool ?? true
   @Published var processSearch = ""
   @Published var processScope = "All"
@@ -158,7 +162,7 @@ struct RingCard: View {
               .system(size: 13, weight: .semibold)
             ).lineLimit(1).minimumScaleFactor(0.75)
           }
-          Text(compact(m.today[i].total) + " tokens today").font(.caption).foregroundStyle(palette[i])
+          Text(m.today[i].total.formatted() + " tokens today").lineLimit(1).minimumScaleFactor(0.7).font(.caption).foregroundStyle(palette[i])
           Text(compact(m.today[i].uncached) + " excl. reads").font(.caption2).foregroundStyle(.secondary)
         }
       }
@@ -414,35 +418,49 @@ struct Dashboard: View {
           ScrollView {
             VStack(spacing: 12) {
               ForEach(m.visible, id: \.self) { i in
-                Button {
-                  store.usageScope = "a/" + keys[i]
-                  store.span = "Today"
-                  store.group = "Models"
-                  store.historyDetail = "Tokens"
-                  store.value = "Total"
-                  store.show(0)
-                } label: {
-                  HStack(spacing: 6) {
-                    Brand(index: i)
-                    VStack(alignment:.leading,spacing:1) {
-                      Text(i == 3 ? "C / GPT" : i == 2 ? "Gemini" : providers[i]).lineLimit(1).minimumScaleFactor(0.78)
-                      Text(compact(m.today[i].total)).font(.caption.monospacedDigit())
-                        .foregroundStyle(palette[i]).lineLimit(1)
-                    }
-                    Spacer()
+                HStack(spacing:4) {
+                  Button {
+                    store.usageScope = "a/" + keys[i]
+                    store.span = "Today"
+                    store.group = "Models"
+                    store.historyDetail = "Tokens"
+                    store.value = "Total"
+                    store.show(0)
+                  } label: {
+                    HStack(spacing: 6) {
+                      Brand(index: i)
+                      VStack(alignment:.leading,spacing:1) {
+                        Text(i == 3 ? "C / GPT" : i == 2 ? "Gemini" : providers[i]).lineLimit(1).minimumScaleFactor(0.78)
+                        Text(compact(m.today[i].total)).font(.caption.monospacedDigit())
+                          .foregroundStyle(palette[i]).lineLimit(1)
+                      }
+                      Spacer()
+                    }.font(.callout)
+                  }.buttonStyle(.plain).help(providers[i] + " · " + m.today[i].total.formatted() + " tokens today. Open the model breakdown.")
+                  Button { store.show(3) } label: {
                     let v = left(m, i)
-                    VStack(spacing:0) {
-                      Text(v.map { String($0) + "%" } ?? "—").monospacedDigit()
-                      if let l = m.tightest(i) { Text(l.window + " left").font(.system(size:9)) }
-                    }.foregroundStyle(soft)
-                    ZStack {
-                      Circle().stroke(.white.opacity(0.12), lineWidth: 3)
-                      Circle().trim(from: 0, to: CGFloat(v ?? 0) / 100).stroke(
-                        palette[i], style: StrokeStyle(lineWidth: 3, lineCap: .round)
-                      ).rotationEffect(.degrees(-90))
-                    }.frame(width: 15, height: 15)
-                  }.font(.callout)
-                }.buttonStyle(.plain).help(providers[i] + " · " + m.today[i].total.formatted() + " tokens today. Open the model breakdown. A dash means no fresh quota.")
+                    HStack(spacing:6) {
+                      VStack(alignment:.trailing,spacing:1) {
+                        ForEach([300,10080],id: \.self) { minutes in
+                          let l = m.limit(i,minutes)
+                          let fresh = l?.valid(m.updated) == true
+                          HStack(spacing:4) {
+                            Text(minutes == 300 ? "5h" : "7d").font(.system(size:9))
+                            Text(fresh ? String(l?.remaining ?? 0) + "%" : "—")
+                              .font(.system(size:11,weight:.medium).monospacedDigit())
+                          }.foregroundStyle(fresh ? Color.primary : soft)
+                        }
+                      }
+                      if let v {
+                        ZStack {
+                          Circle().stroke(.white.opacity(0.12), lineWidth: 3)
+                          Circle().trim(from:0,to:CGFloat(v)/100).stroke(palette[i],style:StrokeStyle(lineWidth:3,lineCap:.round))
+                            .rotationEffect(.degrees(-90))
+                        }.frame(width:15,height:15)
+                      } else { Image(systemName:"questionmark.circle").foregroundStyle(soft).frame(width:15) }
+                    }.contentShape(Rectangle())
+                  }.buttonStyle(.plain).help("Open quotas · 5h and 7d remaining. Ring shows the lowest fresh balance. Dash = not reported or expired.")
+                }
               }
             }.padding(9)
           }
@@ -462,7 +480,7 @@ struct Dashboard: View {
             Image(systemName: "power")
           }.buttonStyle(.plain).help("Quit AgentMeter")
         }
-      }.padding(.horizontal, 13).padding(.vertical, 18).frame(width: 210).background(
+      }.padding(.horizontal, 13).padding(.vertical, 18).frame(width: 229).background(
         .white.opacity(0.038))
       Divider()
       VStack(alignment: .leading, spacing: 16) {

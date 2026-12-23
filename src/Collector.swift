@@ -75,6 +75,25 @@ final class Collector {
     }
     guard h.now - lastDiscovery >= 30 else { return }
     lastDiscovery = h.now
+    // Poll only active project folders when Claude writes new subagent files.
+    var folders = Set<URL>()
+    for path in hot.keys {
+      let file = URL(fileURLWithPath:path)
+      guard let i = profile(file), sources[i].kind == 1 else { continue }
+      let directory = file.deletingLastPathComponent()
+      if directory.lastPathComponent == "subagents" { folders.insert(directory) }
+      else {
+        folders.insert(directory)
+        folders.insert(file.deletingPathExtension().appendingPathComponent("subagents"))
+      }
+    }
+    for dir in folders where (try? dir.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink) == false {
+      for f in (try? fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.contentModificationDateKey])) ?? []
+        where f.pathExtension == "jsonl" && hot[f.path] == nil {
+        if let date = try? f.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate,
+           stamp(date) >= h.now - 1800 { changed.insert(f.path) }
+      }
+    }
     let parts = dayKey(h.now).replacingOccurrences(of:"-",with:"/")
     for i in available where sources[i].kind == 0 {
       let dir = sources[i].url.appendingPathComponent(parts)
@@ -89,9 +108,36 @@ final class Collector {
   }
   var publish: ((ViewData) -> Void)?
   let qfile = support.appendingPathComponent("windows.json")
+  // Only the Mac collector writes snapshots. Readers and the status line stay independent.
+  private var lockFD:Int32 = -1
   func start() {
-    queue.async { self.begin() }
+    queue.async { self.acquire(12) }
   }
+  private func acquire(_ attempts:Int) {
+    guard lockFD == -1 else { return }
+    do {
+      try ensureSupport()
+      let fd = open(support.appendingPathComponent("collector.lock").path,
+                    O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+      guard fd >= 0 else { throw Archive.Failure.database }
+      if flock(fd,LOCK_EX | LOCK_NB) == 0 {
+        lockFD = fd
+        begin()
+        return
+      }
+      close(fd)
+      // Save and reopen briefly overlaps the outgoing app.
+      if attempts > 0 {
+        queue.asyncAfter(deadline:.now()+0.25) { self.acquire(attempts-1) }
+      } else {
+        DispatchQueue.main.async { self.onBlocked?("AgentMeter is already collecting. Open the existing window from its menu bar icon.") }
+      }
+    } catch {
+      DispatchQueue.main.async { self.onBlocked?("AgentMeter cannot access its Application Support folder.") }
+    }
+  }
+  var onBlocked: ((String)->Void)?
+  deinit { if lockFD >= 0 { close(lockFD) } }
   func begin() {
     do {
       try ensureSupport()
@@ -169,6 +215,16 @@ final class Collector {
         files.append((url, t))
       }
     }
+    if first {
+      var budget = 16 * 1024 * 1024
+      for path in hot.keys.sorted(by:{ (hot[$0] ?? 0) < (hot[$1] ?? 0) }) where budget > 0 {
+        let file = URL(fileURLWithPath:path)
+        guard let i = profile(file), sources[i].kind == 0,
+              let date = try? file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate,
+              stamp(date) >= h.now - 900 else { continue }
+        logs.recoverTurn(file,i,budget:&budget)
+      }
+    }
     lastScan = epoch()
     queueFiles = files.sorted { $0.1 < $1.1 }.map { $0.0 }
     scanned = 0
@@ -243,7 +299,47 @@ final class Collector {
       let list = try? JSONDecoder().decode([Sample].self, from: data)
     {
       if sources[1].enabled {
-        for l in list where l.provider == 1 { h.observe(l) }
+        for l in list where l.provider == 1 {
+          if l.time > (h.quotas["1-\(l.minutes)"]?.last?.time ?? 0) { dirty = true }
+          h.observe(l)
+        }
+      }
+    }
+  }
+  var checking = Set<String>()
+  var checked = [String:Int]()
+  func checkPlans(force:Bool = false) {
+    let now = epoch()
+    let cadence = max(60,min(300,defaults.integer(forKey:"planSeconds")))
+    if defaults.bool(forKey:"poll"), (available.contains(2) || available.contains(3)),
+       now < lastPoll || now-lastPoll >= (force ? 15 : cadence) {
+      lastPoll = now
+      poll()
+    }
+    for (i,key) in ["Codex","Claude"].enumerated() {
+      guard sources[i].enabled && defaults.bool(forKey:"check"+key) else {
+        checked.removeValue(forKey:key)
+        h.issues = h.issues.filter { !$0.hasPrefix(key+" quota") }
+        continue
+      }
+      guard !checking.contains(key) else { continue }
+      let age = now - (checked[key] ?? 0)
+      let local = h.quotas["\(i)-10080"]?.last
+      if !force && local?.feed == nil, let local, local.valid(now), now-local.time < min(120,cadence) { continue }
+      if age >= 0 && age < (force ? 15 : cadence) { continue }
+      checking.insert(key)
+      DispatchQueue.global(qos:.utility).async {
+        let (limits,problem) = PlanProbe.run(i == 1)
+        self.queue.async {
+          self.checking.remove(key)
+          self.checked[key] = epoch()
+          guard self.defaults.bool(forKey:"check"+key) else { return }
+          self.h.now = epoch()
+          self.h.issues = self.h.issues.filter { !$0.hasPrefix(key + " quota") }
+          if let problem { self.h.issues.insert(problem) }
+          for l in limits { self.h.observe(l) }
+          self.dirty = true
+        }
       }
     }
   }
@@ -273,6 +369,7 @@ final class Collector {
       self.queue.async {
         self.h.now = epoch()
         if self.defaults.bool(forKey:"poll") { self.ag.limits(value) }
+        self.checked["Antigravity"] = epoch()
         self.refreshing = false
         self.dirty = true
       }
@@ -285,13 +382,9 @@ final class Collector {
         for key in ["2-300","3-300","2-10080","3-10080"] { h.quotas.removeValue(forKey:key) }
         h.issues.remove("AG quota unavailable")
         lastPoll = 0
+        checked.removeValue(forKey:"Antigravity")
       }
-      if defaults.bool(forKey: "poll"), h.now - lastPoll >= 180,
-        available.contains(2) || available.contains(3)
-      {
-        lastPoll = h.now
-        poll()
-      }
+      checkPlans()
       if queueFiles.isEmpty && h.now - lastScan >= (stream == nil ? 45 : 900) { scan() }
       if !queueFiles.isEmpty && (cycle == 0 || !batchRunning) {
         batchRunning = true
@@ -309,6 +402,7 @@ final class Collector {
       busy()
       if wasBusy != Set(h.lastSeen.values.filter { $0.running }.map { $0.id }) { dirty = true }
       var data = h.snapshot(reuseTimeline: h.now / 60 == lastMinute)
+      data.meter.checks = checked
       data.indexing = queueFiles.count
       data.scanned = scanned
       data.names = h.names
@@ -412,5 +506,106 @@ final class Collector {
     result.monitorCPU = mean(\.monitorCPU)
     result.monitorWrites = total(\.monitorWrites)
     return result
+  }
+}
+
+// One dedicated child per check. Never attach to an existing terminal or agent.
+enum PlanProbe {
+  static func run(_ claude:Bool) -> ([Sample],String?) {
+    let name = claude ? "claude" : "codex"
+    let paths = [home.path+"/.local/bin/", "/opt/homebrew/bin/", "/usr/local/bin/",
+                 home.path+"/.npm-global/bin/", "/Applications/Codex.app/Contents/Resources/"]
+    guard let path = paths.map({ $0+name }).first(where:fm.isExecutableFile(atPath:)) else {
+      return ([],claude ? "Claude quota · CLI not installed" : "Codex quota check failed")
+    }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath:path)
+    // Run outside the project with customizations and tools disabled.
+    // Never respond to workspace trust or sign-in prompts.
+    let documents = home.appendingPathComponent("Documents")
+    p.currentDirectoryURL = claude && fm.isExecutableFile(atPath:documents.path) ? documents : support
+    var env = ProcessInfo.processInfo.environment
+    env["TERM"] = "xterm-256color"
+    env["PATH"] = paths.joined(separator:":") + ":/usr/bin:/bin:/usr/sbin:/sbin"
+    env["DISABLE_AUTOUPDATER"] = "1"
+    env["DISABLE_TELEMETRY"] = "1"
+    p.environment = env
+    let input = Pipe(), output = Pipe()
+    var fd:Int32 = -1, slave:Int32 = -1
+    let failure = claude ? "Claude quota · /usage returned no readable plan windows" : "Codex quota check failed"
+    var terminal:FileHandle?
+    if claude {
+      var size = winsize(ws_row:48,ws_col:140,ws_xpixel:0,ws_ypixel:0)
+      guard openpty(&fd,&slave,nil,nil,&size) == 0 else { return ([],failure) }
+      terminal = FileHandle(fileDescriptor:slave,closeOnDealloc:true)
+      p.standardInput = terminal
+      p.standardOutput = terminal
+      p.standardError = terminal
+      p.arguments = ["--safe-mode","--strict-mcp-config","--no-chrome","--tools","","--","/usage"]
+    } else {
+      fd = output.fileHandleForReading.fileDescriptor
+      p.standardInput = input
+      p.standardOutput = output
+      p.standardError = FileHandle.nullDevice
+      p.arguments = ["app-server"]
+    }
+    defer { if claude { close(fd) } }
+    do { try p.run() } catch { return ([],failure) }
+    defer {
+      if p.isRunning {
+        p.terminate()
+        DispatchQueue.global().asyncAfter(deadline:.now()+2) {
+          if p.isRunning { kill(p.processIdentifier,SIGKILL) }
+        }
+      }
+    }
+    if !claude {
+      let message = """
+      {"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentmeter","title":"AgentMeter","version":"0.3.2"}}}
+      {"method":"initialized","params":{}}
+      {"id":2,"method":"account/rateLimits/read","params":{}}
+
+      """
+      try? input.fileHandleForWriting.write(contentsOf:Data(message.utf8))
+    }
+    var buffer = Data(), bytes = [UInt8](repeating:0,count:8192)
+    let deadline = ProcessInfo.processInfo.systemUptime + 12
+    var last = 0.0
+    var check = pollfd(fd:fd,events:Int16(POLLIN),revents:0)
+    var parsedSize = 0
+    while ProcessInfo.processInfo.systemUptime < deadline && buffer.count < 262144 {
+      let rc = Darwin.poll(&check,1,250)
+      if rc > 0 {
+        let n = read(fd,&bytes,bytes.count)
+        if n <= 0 { break }
+        buffer.append(contentsOf:bytes.prefix(n))
+        last = ProcessInfo.processInfo.systemUptime
+        if !claude {
+          while let end = buffer.firstIndex(of:10) {
+            let line = Data(buffer[..<end])
+            buffer.removeSubrange(...end)
+            let limits = PlanParser.codex(line,now:epoch())
+            if !limits.isEmpty { return (limits,nil) }
+            if let obj = try? JSONSerialization.jsonObject(with:line) as? [String:Any],
+              obj["id"] as? Int == 2 { return ([],failure) }
+          }
+        }
+      } else if rc < 0 || !p.isRunning { break }
+      else if claude && buffer.count > parsedSize && ProcessInfo.processInfo.systemUptime-last > 0.6 {
+        parsedSize = buffer.count
+        var screen = PlanScreen()
+        let value = screen.render(buffer)
+        let limits = PlanParser.claude(value,now:epoch())
+        if !limits.isEmpty { return (limits,nil) }
+        let lower = value.lowercased()
+        if lower.contains("not logged in") || lower.contains("api usage billing") || lower.contains("login method") {
+          return ([],"Claude quota · Run claude auth login --claudeai once in Terminal with your subscription, then refresh limits.")
+        }
+        if lower.contains("trust this folder") || lower.contains("trust the files") {
+          return ([],"Claude quota · Claude Code requires a workspace confirmation")
+        }
+      }
+    }
+    return ([],failure)
   }
 }

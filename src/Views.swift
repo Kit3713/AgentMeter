@@ -212,7 +212,7 @@ struct SessionView: View {
         "Tokens today", compact(m.totalToday), compact(sum(m.today).uncached) + " excluding reads",
         palette[0])
       Stat("AI CPU", pct(l?.machineShare), l?.coreDetail ?? "Share of total capacity", palette[3])
-      Stat("AI memory", bytes(l?.memory), pct(l?.ramShare) + " of physical RAM", palette[1])
+      Stat("AI footprint", bytes(l?.memory), "System swap " + bytes(l?.swap), palette[1])
     }
     HStack {
       Plot(
@@ -297,7 +297,7 @@ struct SystemView: View {
             live ? (l?.coreDetail ?? "Sampling") : "Mean " + pct(Load.averageCPU(samples)))
           Stat(
             live ? "AI memory" : "Peak memory", bytes(live ? l?.memory : ram),
-            live ? pct(l?.ramShare) + " of RAM" : "Process footprints", palette[3])
+            live ? "Installed RAM " + bytes(l?.physical) : "Process footprints", palette[3])
           Stat(
             live ? "AI reads / sec" : "AI reads",
             bytes(live ? l.flatMap { perSecond($0.read,$0.seconds) } : measuredSum(samples.map { $0.read })),
@@ -786,6 +786,7 @@ extension Counts {
   }
 }
 struct QuotasView: View {
+
   @ObservedObject var store: Store
   let d: ViewData
   var body: some View {
@@ -804,9 +805,24 @@ struct QuotasView: View {
           HStack {
             Text("Subscription connections").font(.headline)
             Spacer()
+            Button("Refresh limits") { store.refreshPlans?() }
             Button("Manage sources…") { store.show(6) }
           }
           if sources[1].enabled {
+            let cc = m.today[1]
+            HStack {
+              Brand(index:1)
+              Text("Claude Code · primary log today").bold()
+              Spacer()
+              Text(cc.total.formatted() + " tokens").monospacedDigit().textSelection(.enabled)
+            }
+            HStack {
+              Text("Input " + cc.fresh.formatted())
+              Spacer()
+              Text("Cache reads " + cc.cached.formatted())
+              Spacer()
+              Text("Output " + cc.output.formatted())
+            }.font(.callout.monospacedDigit()).foregroundStyle(soft).textSelection(.enabled)
             HStack {
               Label(ClaudeFeed.status(m,now:m.updated),systemImage:"info.circle")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -819,8 +835,20 @@ struct QuotasView: View {
             Link("Open Claude usage",destination:URL(string:"https://claude.ai/settings/usage")!)
             Link("Open Codex usage",destination:URL(string:"https://chatgpt.com/codex/settings/usage")!)
           }
-          Text("Rings show the lowest remaining percentage among fresh windows. Codex reads local sessions. Antigravity uses agy usage when enabled. Missing windows are unknown.")
+          Text("Rings show the lowest remaining percentage among fresh windows. Automatic checks use the signed-in CLIs. Local session reports also update the rings. Missing windows are unknown.")
             .font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+          ForEach(["Claude","Codex","Antigravity"],id: \.self) { key in
+            if let t = m.checks?[key] {
+              HStack {
+                Text(key)
+                Spacer()
+                Text("Checked " + duration(m.updated-t) + " ago").monospacedDigit()
+              }.font(.caption).foregroundStyle(soft)
+            }
+          }
+          if m.problems.contains("Codex quota check failed") {
+            Text("Codex limit check failed. Showing any fresh session reports.").foregroundStyle(.orange)
+          }
           if m.problems.contains("AG quota unavailable") {
             Text("Antigravity refresh failed. Check agy usage in Terminal.").foregroundStyle(.orange)
           }
@@ -838,7 +866,7 @@ struct QuotasView: View {
               }.frame(width:170,alignment:.leading)
               Text(l.minutes == 300 ? "5 h" : "7 d").foregroundStyle(soft)
               if l.valid(m.updated) {
-                ProgressView(value: Double(l.remaining), total: 100).tint(palette[l.provider])
+                ProgressView(value: l.leftPct, total: 100).tint(palette[l.provider])
                   .frame(maxWidth: 145)
                 Text(l.summary).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer()
@@ -947,7 +975,6 @@ struct DiagnosticsView: View {
 }
 struct SettingsView: View {
   @ObservedObject var store: Store
-  @State private var speedAddress = UserDefaults.standard.string(forKey:SpeedReport.preference) ?? ""
   func flag(_ key: String) -> Binding<Bool> {
     Binding(
       get: { store.settings.bool(forKey: key) },
@@ -1010,11 +1037,11 @@ struct SettingsView: View {
             .font(.caption).foregroundStyle(soft)
           if store.settings.bool(forKey:"desktopPanel") {
             // Save on Return only, so a half-typed address is never contacted.
-            TextField("Speed monitor address (optional), such as http://127.0.0.1:8099",text:$speedAddress)
+            TextField("Speed monitor address (optional), such as http://127.0.0.1:8099",text:$store.speedAddress)
               .textFieldStyle(.roundedBorder)
               .onSubmit {
                 store.objectWillChange.send()
-                store.settings.set(speedAddress,forKey:SpeedReport.preference)
+                store.settings.set(store.speedAddress,forKey:SpeedReport.preference)
               }
             Text("Shows live tokens per second from an [AI speed monitor](https://github.com/abc3-Mac/ai-speed-monitor) you run. Press Return to save. Leave blank to make no requests.")
               .font(.caption).foregroundStyle(soft)
@@ -1066,6 +1093,14 @@ struct SettingsView: View {
             "Exact names only. Avoid generic names like node, python or Terminal. Changes apply on the next sample."
           ).font(.caption).foregroundStyle(soft)
           Toggle("Show provider rings in the menu bar", isOn: flag("rings"))
+          Picker("Automatic quota checks",selection:integer("planSeconds")) {
+            Text("Every minute").tag(60)
+            Text("Every 3 minutes").tag(180)
+            Text("Every 5 minutes").tag(300)
+          }.frame(maxWidth:340)
+          Toggle("Check Claude Code with /usage",isOn:flag("checkClaude"))
+          Toggle("Check Codex account limits",isOn:flag("checkCodex"))
+          Text("Checks contact enabled providers using their local CLIs. Active sessions also update from local reports.").font(.caption).foregroundStyle(soft)
           Toggle("Refresh Antigravity quotas with agy usage", isOn: flag("poll"))
         }.toggleStyle(.switch).controlSize(.small).modifier(Panel())
         Text("Diagnostic thresholds").font(.headline)
@@ -1077,6 +1112,8 @@ struct SettingsView: View {
         Text("Data sources").font(.headline)
         HStack {
           Button("Manage sources and accounts…") {
+            store.setupClaude = store.settings.bool(forKey:"checkClaude")
+            store.setupCodex = store.settings.bool(forKey:"checkCodex")
             store.setupPoll = store.settings.bool(forKey:"poll")
             store.draft = sources
             store.setup = true

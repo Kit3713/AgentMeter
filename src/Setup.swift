@@ -39,8 +39,12 @@ struct Setup: View {
           }
         }
       }
-      if store.draft.contains(where: { $0.enabled && [2,3].contains($0.kind) }) {
-        Toggle("Refresh quotas using agy usage (may contact Antigravity)", isOn: $store.setupPoll)
+      HStack {
+        Text("Automatic checks via signed-in CLIs").font(.headline)
+        Spacer()
+        Toggle("Claude Code", isOn:$store.setupClaude)
+        Toggle("Codex", isOn:$store.setupCodex)
+        Toggle("Antigravity",isOn:$store.setupPoll)
       }
       Text("Another account or service").font(.headline)
       HStack {
@@ -60,7 +64,7 @@ struct Setup: View {
       ).font(.callout).foregroundStyle(.secondary)
       if !store.note.isEmpty { Text(store.note).foregroundStyle(.orange) }
       HStack {
-        Text("Claude tokens work from local logs. For optional limits, use Settings → Connect Claude quotas.").font(
+        Text("Enabled CLIs may contact their provider for limits. Token tracking works independently.").font(
           .caption
         ).foregroundStyle(.secondary)
         Spacer()
@@ -114,6 +118,8 @@ struct Setup: View {
     do {
       try ensureSupport()
       try JSONEncoder().encode(store.draft).write(to: Source.file, options: .atomic)
+      store.settings.set(store.setupClaude, forKey:"checkClaude")
+      store.settings.set(store.setupCodex, forKey:"checkCodex")
       store.settings.set(store.setupPoll, forKey:"poll")
       if store.draft == sources {
         if store.data == nil { store.begin?() }

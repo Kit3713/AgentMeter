@@ -53,17 +53,7 @@ import Foundation
           try Data(String(now).utf8).write(to:ClaudeFeed.heartbeat,options:.atomic)
         }
       } else {
-        let file = ClaudeFeed.file
-        // Claude calls the status line on every refresh. Keep the same output
-        // without repeatedly replacing the file when quotas have not moved.
-        let previous = (try? Data(contentsOf: file)).flatMap {
-          try? JSONDecoder().decode([Sample].self, from: $0)
-        } ?? []
-        let unchanged = previous.count == out.count && zip(previous, out).allSatisfy { a, b in
-          a.provider == b.provider && a.minutes == b.minutes && a.reset == b.reset
-            && a.used == b.used && a.time <= now && a.time > now - 60
-        }
-        if !unchanged { try JSONEncoder().encode(out).write(to: file, options: .atomic) }
+        try ClaudeFeed.save(out,now:now)
         print(
           out.map { "CC \($0.minutes==300 ? "5h":"7d") \($0.remaining)% left" }.joined(
             separator: "  "))
@@ -102,8 +92,8 @@ import Foundation
       guard !stale else { Report.fail("Stale snapshot. Open AgentMeter.",2) }
       let state = ClaudeFeed.status(s,now:now)
       let total = sum(s.today.indices.filter { sources[$0].enabled && sources[$0].kind == 1 }.map { s.today[$0] })
-      let limits = s.limits.filter { $0.provider == 1 && $0.valid(now) }.map { l in
-        ["minutes":l.minutes,"remainingPct":l.remaining,"reset":l.reset,"observed":l.time]
+      let limits: [[String:Any]] = s.limits.filter { $0.provider == 1 && $0.valid(now) }.map { l in
+        ["minutes":l.minutes,"usedPct":l.used,"remainingPct":l.leftPct,"source":l.origin,"reset":l.reset,"observed":l.time]
       }
       if args.contains("--json") {
         Report.json(["asOf":s.updated,"stale":stale,"warnings":s.problems,
@@ -113,7 +103,7 @@ import Foundation
       } else {
         print(flags + "Claude Code today · all enabled accounts · " + details(total))
         for l in s.limits where l.provider == 1 && l.valid(now) {
-          print("Primary \(l.minutes == 300 ? "5h" : "7d") · \(l.remaining)% left · resets in " + duration(l.reset-now))
+          print("Primary \(l.window) · \(l.summary) · \(l.origin) \(duration(now-l.time)) ago · resets in " + duration(l.reset-now))
         }
         print(state)
       }
@@ -158,6 +148,8 @@ import Foundation
           let l = s.limit(i,minutes)
           let state = stale ? "stale snapshot" : l?.state(now) ?? "not reported"
           var row:[String:Any] = ["account":keys[i],"provider":providers[i],"minutes":minutes,"state":state]
+          let check = ["Codex","Claude","Antigravity","Antigravity"][sources[i].kind]
+          if i < 4 { row["checked"] = s.checks?[check] }
           var text = state
           if let l {
             row["observed"] = l.time

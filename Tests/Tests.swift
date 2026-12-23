@@ -10,6 +10,36 @@ import SQLite3
     precondition(ClaudeFeed.parse(Data("{}".utf8),now:100)?.isEmpty == true)
     precondition(ClaudeFeed.parse(Data("bad".utf8),now:100) == nil)
     print("PASS • Claude window expiry, independent windows, explicit zero, booleans and missing reports")
+    let both = ClaudeFeed.parse(quotas,now:100)!
+    let claudeWeek = Sample(provider:1,minutes:10080,used:6.25,reset:900,time:130)
+    let combined = ClaudeFeed.merged(both,[claudeWeek],now:130)
+    precondition(combined.map(\.used) == [42.4,6.25] && combined.map(\.time) == [100,130])
+    precondition(ClaudeFeed.merged(combined,both,now:140).map(\.time) == [100,130])
+    precondition(ClaudeFeed.merged(combined,[],now:200).map(\.minutes) == [10080])
+    precondition(ClaudeFeed.merged(combined,[],now:900).isEmpty)
+    print("PASS • independent partial updates, older callbacks and expiry")
+    let testTime = 1798061955
+    let screen = """
+    Current session
+    ███░░░ 14% used
+    Resets 5:30pm (America/Chicago)
+    Current week (all models)
+    ████░░ 19% used
+    Resets Mon 9pm (America/Chicago)
+    Current week (Sonnet only)
+    77% used
+    Resets Tue 8pm
+    """
+    let read = PlanParser.claude(screen,now:testTime)
+    precondition(read.map(\.used) == [14,19] && read.last?.reset == 1798513200)
+    precondition(PlanParser.claude("Current session 101% used Resets 5pm (America/Chicago)",now:testTime).isEmpty)
+    var grid = PlanScreen()
+    let ansi = "\u{1B}[2J\u{1B}[HCurrent\u{1B}[9Gweek (all models)\r\u{1B}[1B81% left\r\u{1B}[1BResets Dec 28, 9pm (America/Chicago)"
+    precondition(PlanParser.claude(grid.render(Data(ansi.utf8)),now:testTime).first?.used == 19)
+    let payload = Data(#"{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":13,"resetsAt":1798513200},"secondary":null}}}"#.utf8)
+    let cxPlan = PlanParser.codex(payload,now:testTime)
+    precondition(cxPlan.count == 1 && cxPlan[0].minutes == 10080 && cxPlan[0].remaining == 87)
+    print("PASS • Claude terminal updates, local resets, plan separation and Codex account limits")
     let live = History()
     let clock = live.now
     live.claudeBusy("CC-a",clock)
@@ -34,6 +64,24 @@ import SQLite3
     precondition(live.snapshot().meter.limit(3,10080) == nil)
     precondition(weekly?.valid(clock+601) == false)
     print("PASS • live status, resume, child attribution, stale quotas and used vs remaining")
+    let recovery = History()
+    let recoveryReader = LogReader(recovery)
+    let turnFile = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString+".jsonl")
+    defer { try? fm.removeItem(at:turnFile) }
+    let turnTime = ISO8601DateFormatter().string(from:dateAt(recovery.now-4500))
+    func eventLine(_ type:String) -> String {
+      "{\"type\":\"event_msg\",\"timestamp\":\"\(turnTime)\",\"payload\":{\"type\":\"\(type)\"}}\n"
+    }
+    let session = "CX-" + sessionID(turnFile,0)
+    recovery.record("id",0,"model",session,recovery.now,Counts(fresh:4))
+    var budget = 4096
+    try Data(eventLine("task_started").utf8).write(to:turnFile)
+    recoveryReader.recoverTurn(turnFile,0,budget:&budget)
+    precondition(recovery.snapshot().meter.busyCount == 1)
+    try Data((eventLine("task_started")+eventLine("task_complete")).utf8).write(to:turnFile)
+    recoveryReader.recoverTurn(turnFile,0,budget:&budget)
+    precondition(recovery.snapshot().meter.busyCount == 0 && recovery.snapshot().meter.totalToday == 4)
+    print("PASS • recover started and ended Codex turns without replaying usage")
     var detail = Report.Values()
     precondition(detail.cacheRate == nil && detail.averageUncached == nil && detail.share(of:0) == nil)
     precondition(detail.details("all",total:0)["thinking"] is NSNull)

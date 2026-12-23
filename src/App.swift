@@ -23,7 +23,7 @@ struct RootView: View {
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
     UserDefaults.standard.register(defaults: [
-      "interval": 6, "monitor": true, "children": true, "poll": true, "cpu": 60, "ram": 25,
+      "planSeconds": 180, "checkClaude": true, "checkCodex": true, "interval": 6, "monitor": true, "children": true, "poll": true, "cpu": 60, "ram": 25,
       "eco": true, "writes": 25, "rings": true, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
       "desktopPanel": false, "panelUsage": true, "panelAgents": true, "panelSavings": true, "panelSpeeds": true, "panelMachines": true,
     ])
@@ -52,6 +52,14 @@ struct RootView: View {
     for note in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
       NotificationCenter.default.addObserver(self, selector:#selector(updateVisibility), name:note, object:window)
     }
+    collector.onBlocked = { message in
+      let alert = NSAlert()
+      alert.messageText = "Monitoring could not start"
+      alert.informativeText = message
+      alert.addButton(withTitle:"Close this copy")
+      alert.runModal()
+      NSApp.terminate(nil)
+    }
     collector.publish = { [weak self] d in
       self?.latest = d
       if self?.window.occlusionState.contains(.visible) == true {
@@ -59,6 +67,10 @@ struct RootView: View {
       }
       self?.panel?.update(d)
       self?.menu(d.meter)
+    }
+    store.refreshPlans = { [weak self] in
+      guard let c = self?.collector else { return }
+      c.queue.async { c.checkPlans(force:true) }
     }
     store.begin = { [weak self] in
       guard let self else { return }

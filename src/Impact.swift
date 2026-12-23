@@ -241,8 +241,8 @@ extension Impact {
     }
     if let n = load.ramShare, n >= Double(memory) {
       result.append(
-        "AI memory totals " + bytes(load.memory) + " (" + pct(n)
-          + " of RAM). Check the largest process trees.")
+        "AI process footprints total " + bytes(load.memory) + " against " + bytes(load.physical)
+          + " installed RAM. Footprints can include compressed or swapped memory. Check process trees.")
     }
     if let n = perSecond(load.written, load.seconds), n >= writes * 1_000_000 {
       result.append(

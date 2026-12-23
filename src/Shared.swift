@@ -1,5 +1,10 @@
 import Foundation
 import CoreFoundation
+#if os(macOS)
+import Darwin
+#elseif os(Linux)
+import Glibc
+#endif
 
 let home = FileManager.default.homeDirectoryForCurrentUser
 #if os(macOS)
@@ -38,10 +43,12 @@ func sum(_ a: [Counts]) -> Counts { a.reduce(into: Counts()) { $0 += $1 } }
 func blank() -> [Counts] { Array(repeating: Counts(), count: providers.count) }
 struct Sample: Codable {
   var provider: Int, minutes: Int, used: Double, reset: Int, time: Int
+  var feed: String? = nil
   var remaining: Int { Int(leftPct.rounded()) }
   var leftPct: Double { (max(0,100-used)*10000).rounded()/10000 }
   var window: String { minutes == 300 ? "5h" : "7d" }
   var origin: String {
+    if let feed { return feed }
     switch sources[provider].kind {
     case 0: return "Codex session"
     case 1: return "Claude status line"
@@ -78,6 +85,7 @@ struct Meter: Codable {
     projectedHour: Int
   var limits: [Sample], exhaust: [String: Int], days: [String: Int], models: [String: Counts],
     problems: [String]
+  var checks: [String:Int]? = nil
   var busyCount: Int { recent.filter { $0.running }.count }
   var childCount: Int { recent.reduce(0) { $0 + ($1.children?.count ?? 0) } }
   var totalToday: Int { sum(today).total }
@@ -204,6 +212,32 @@ enum ClaudeFeed {
     }
     return out
   }
+  // A partial status update must never refresh the other window's timestamp.
+  static func merged(_ previous: [Sample], _ incoming: [Sample], now: Int) -> [Sample] {
+    var windows = [Int: Sample]()
+    for value in previous + incoming where value.provider == 1 && value.valid(now) {
+      if let old = windows[value.minutes], old.time > value.time { continue }
+      windows[value.minutes] = value
+    }
+    return windows.values.sorted { $0.minutes < $1.minutes }
+  }
+  static func save(_ incoming: [Sample], now: Int) throws {
+    // Separate lock inode because atomic replacement changes the data inode.
+    let lock = support.appendingPathComponent("claude-limits.lock")
+    let fd = open(lock.path, O_CREAT | O_RDWR, 0o600)
+    guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+    defer { _ = close(fd) }
+    guard lockf(fd, F_LOCK, 0) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    let previous = (try? Data(contentsOf: file)).flatMap {
+      try? JSONDecoder().decode([Sample].self, from: $0)
+    } ?? []
+    let next = merged(previous, incoming, now: now)
+    let unchanged = previous.count == next.count && zip(previous, next).allSatisfy { a, b in
+      a.provider == b.provider && a.minutes == b.minutes && a.reset == b.reset &&
+      a.used == b.used && b.time >= a.time && b.time - a.time < 60
+    }
+    if !unchanged { try JSONEncoder().encode(next).write(to: file, options: .atomic) }
+  }
   static func lastEmpty() -> Int? {
     (try? String(contentsOf:heartbeat, encoding:.utf8)).flatMap(Int.init)
   }
@@ -214,6 +248,7 @@ enum ClaudeFeed {
     if let w = windows.first {
       return "Claude Code reports the \(w.minutes == 300 ? "5-hour" : "7-day") window only. The other window has no fresh data."
     }
+    if let warning = m.problems.first(where: { $0.hasPrefix("Claude quota") }) { return warning }
     if let t = lastEmpty(), t <= now && now - t < 1800 {
       return "Claude Code ran the status line \(duration(now-t)) ago without a current 5-hour or 7-day quota. Token tracking is independent."
     }
@@ -231,5 +266,112 @@ enum ClaudeFeed {
       return "The AgentMeter CLI link is missing. Check Diagnostics."
     }
     return "No Claude quota received. Desktop can log tokens without running a terminal status line. Check Claude usage or let an eligible interactive Claude Code terminal session respond normally."
+  }
+}
+
+// The CLI paints a terminal using cursor movement, including incremental updates.
+// Keep a bounded character grid in memory. Never log or persist terminal output.
+struct PlanScreen {
+  var rows = Array(repeating:Array(repeating:Character(" "),count:140),count:48)
+  var x = 0, y = 0
+  mutating func render(_ data:Data) -> String {
+    var state = 0, seq = ""
+    for c in String(decoding:data,as:UTF8.self).unicodeScalars {
+      if state == 3 {
+        if c.value == 7 { state = 0 } else if c.value == 27 { state = 1 }
+        continue
+      }
+      if c.value == 27 { state = 1; continue }
+      if state == 1 {
+        state = c == "[" ? 2 : c == "]" ? 3 : 0
+        seq = ""
+        continue
+      }
+      if state == 2 {
+        if c.value < 64 { if seq.count < 32 { seq.unicodeScalars.append(c) }; continue }
+        state = 0
+        let args = seq.split(separator:";").compactMap { Int($0) }
+        let n = min(1000,max(1,args.first ?? 1))
+        switch c {
+        case "A": y -= n
+        case "B": y += n
+        case "C": x += n
+        case "D": x -= n
+        case "G": x = n-1
+        case "H","f": y = n-1; x = args.count > 1 ? min(140,max(1,args[1]))-1 : 0
+        case "J": if seq == "2" { rows = PlanScreen().rows }
+        case "K": for i in (seq == "2" ? 0 : min(x,140))..<140 { rows[y][i] = " " }
+        default: break
+        }
+        x = min(140,max(0,x)); y = min(47,max(0,y))
+        continue
+      }
+      if c.value == 13 { x = 0 }
+      else if c.value == 10 { y = min(47,y+1) }
+      else if c.value >= 32 && x < 140 { rows[y][x] = Character(c); x += 1 }
+    }
+    return rows.map { String($0).trimmingCharacters(in:.whitespaces) }.joined(separator:"\n")
+  }
+}
+enum PlanParser {
+  static func codex(_ data:Data,now:Int) -> [Sample] {
+    typealias Map = [String:Any]
+    guard let root = try? JSONSerialization.jsonObject(with:data) as? Map,
+      root["id"] as? Int == 2, let result = root["result"] as? Map,
+      let plan = (result["rateLimitsByLimitId"] as? Map)?["codex"] as? Map ?? result["rateLimits"] as? Map
+    else { return [] }
+    return ["primary","secondary"].compactMap { key in
+      guard let obj = plan[key] as? Map, let m = obj["windowDurationMins"] as? Int,
+        [300,10080].contains(m), let pct = obj["usedPercent"] as? NSNumber,
+        CFGetTypeID(pct) != CFBooleanGetTypeID(), (0...100).contains(pct.doubleValue),
+        let reset = obj["resetsAt"] as? Int, reset > now else { return nil }
+      return Sample(provider:0,minutes:m,used:pct.doubleValue,reset:reset,time:now,feed:"Codex account")
+    }
+  }
+  static func match(_ pattern:String,_ input:String) -> [String]? {
+    guard let re = try? NSRegularExpression(pattern:pattern,options:.caseInsensitive),
+          let m = re.firstMatch(in:input,range:NSRange(input.startIndex...,in:input)) else { return nil }
+    return (1..<m.numberOfRanges).map { i in Range(m.range(at:i),in:input).map { String(input[$0]) } ?? "" }
+  }
+  static func reset(_ raw:String, minutes:Int, now:Int) -> Int? {
+    var cal = Calendar(identifier:.gregorian)
+    if let tz = match(#"\(([A-Za-z_]+/[A-Za-z_/]+|UTC|GMT)\)"#,raw)?.first, let zone = TimeZone(identifier:tz) { cal.timeZone = zone }
+    let date = Date(timeIntervalSince1970:Double(now))
+    guard let parts = match(#"resets?\s+(?:on\s+)?(?:(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+|([a-z]{3})[a-z]*\s+(\d{1,2}),?\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b"#,raw),
+      let hour = Int(parts[3]), (1...12).contains(hour), let minute = Int(parts[4].isEmpty ? "0" : parts[4]), minute < 60 else { return nil }
+    var c = DateComponents()
+    c.hour = hour % 12 + (parts[5].lowercased() == "pm" ? 12 : 0)
+    c.minute = minute
+    c.second = 0
+    if !parts[0].isEmpty { c.weekday = ["sun","mon","tue","wed","thu","fri","sat"].firstIndex(of:parts[0].lowercased()).map { $0+1 } }
+    if !parts[1].isEmpty {
+      guard let month = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"].firstIndex(of:parts[1].lowercased()) else { return nil }
+      c.month = month+1; c.day = Int(parts[2])
+    }
+    if minutes == 10080 && c.weekday == nil && c.month == nil { return nil }
+    guard let next = cal.nextDate(after:date,matching:c,matchingPolicy:.strict),
+      next.timeIntervalSince(date) <= Double(minutes*60+3600) else { return nil }
+    return Int(next.timeIntervalSince1970)
+  }
+  static func claude(_ screen:String, now:Int) -> [Sample] {
+    var result = [Sample](), section = "", minutes = 0
+    func finish() {
+      guard minutes > 0, let parts = match(#"(?<![\d.\-])(\d{1,3}(?:\.\d+)?)\s*%\s*(used|left|remaining|consumed)\b"#,section),
+        let pct = Double(parts[0]), pct <= 100, let reset = reset(section,minutes:minutes,now:now) else { return }
+      let used = ["left","remaining"].contains(parts[1].lowercased()) ? 100-pct : pct
+      result.append(Sample(provider:1,minutes:minutes,used:used,reset:reset,time:now,feed:"Claude /usage"))
+    }
+    for line in screen.lowercased().split(separator:"\n") {
+      let s = line.trimmingCharacters(in:.whitespaces)
+      if s.hasPrefix("current ") || s.hasPrefix("weekly") || s.hasPrefix("extra usage") || s.hasPrefix("usage credits") {
+        finish()
+        minutes = s.hasPrefix("current session") ? 300 :
+          (s.hasPrefix("current week") || s.hasPrefix("weekly")) && s.contains("all models") ? 10080 : 0
+        section = ""
+      }
+      if minutes > 0 { section += " " + s }
+    }
+    finish()
+    return result
   }
 }
