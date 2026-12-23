@@ -224,6 +224,9 @@ private struct MachineCard: View {
       }.opacity(fresh ? 1 : 0.55)
       Text(item.runtimes.isEmpty ? "No recognized local runtime" : item.runtimes.joined(separator:"  ·  "))
         .font(.callout).foregroundStyle(soft)
+      if let usage = item.tokenSummary {
+        Text("Tokens since midnight there: \(usage)").font(.callout.monospacedDigit())
+      }
       Text("\(item.measured)/\(item.linked) AI processes sampled. Runtime memory \(bytes(item.runtimeMemoryBytes)).")
         .font(.caption).foregroundStyle(soft)
       if item.platform == "Linux" {

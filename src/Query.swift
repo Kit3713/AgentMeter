@@ -66,7 +66,7 @@ struct Report {
       json([
         "commands": commands,
         "brief":"snapshot only, top CPU, memory and write rate, --json",
-        "report":"--name HOST [--folder DIR [--every 15..60]]",
+        "report":"--name HOST [--tokens] [--folder DIR [--every 15..60]]",
         "machines":"[--folder DIR] [--name HOST] [--json]",
         "impact": [
           "filters": ["--provider", "--limit", "--sort", "--by provider", "--since", "--until",
