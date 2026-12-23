@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 · Provider dashboards, usage comparisons and shared desktop metrics
 
 - Open provider pages inside the dashboard. Compare models, sessions, daily trends and live agents. Quotas adds combined usage and comparisons against a selected reference.
 - Show detected Grok and additional account cards even before the first token record.
@@ -11,7 +11,7 @@
 - Include a cross-platform build matrix and shared provider fixture checks.
 
 
-## 0.3.2 · Automatic quota checks, live sessions and desktop panel
+### Also included from the 0.3.2 development builds
 
 - Optional desktop panel with limits, active agents, estimated API cost of local usage and machine reports. Off until enabled in Settings. It can save itself as a PNG.
 - The panel can show live local model speeds from an optional AI speed monitor address, and prices local usage for today, this week, this month and all time.

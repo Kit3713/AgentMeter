@@ -45,7 +45,7 @@ The Mac app requires Apple silicon and macOS 14 or newer. [Open the latest relea
 ### Build from source
 
 ```sh
-git clone --branch v0.3.2 --depth 1 https://github.com/Kit3713/AgentMeter.git
+git clone --branch v0.4.0 --depth 1 https://github.com/Kit3713/AgentMeter.git
 cd AgentMeter
 bash test.sh
 bash build.sh
