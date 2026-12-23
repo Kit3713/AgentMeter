@@ -685,9 +685,11 @@ private struct TokenMix: View {
       if !usage.samples.isEmpty {
         LazyVGrid(columns:[GridItem(.adaptive(minimum:160),alignment:.leading)], alignment:.leading) {
           ForEach(Report.extras.filter { usage.known($0) > 0 },id:\.self) { k in
+            let label: String = usageLabels[k] ?? k
+            let reading: String = usage.value(k)?.formatted() ?? "—"
             VStack(alignment:.leading) {
-              Text(usageLabels[k] ?? k).foregroundStyle(soft)
-              Text((usage.value(k)?.formatted() ?? "—") + " · " + String(usage.known(k)) + " samples")
+              Text(label).foregroundStyle(soft)
+              Text(verbatim:"\(reading) · \(usage.known(k)) samples")
             }.font(.caption.monospacedDigit())
           }
         }

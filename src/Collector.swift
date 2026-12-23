@@ -573,7 +573,8 @@ enum PlanProbe {
       try? input.fileHandleForWriting.write(contentsOf:Data(message.utf8))
     }
     var buffer = Data(), bytes = [UInt8](repeating:0,count:8192)
-    let deadline = ProcessInfo.processInfo.systemUptime + 12
+    // Claude can need more than ten seconds to show its limits on a busy Mac.
+    let deadline = ProcessInfo.processInfo.systemUptime + (claude ? 30 : 12)
     var last = 0.0
     var check = pollfd(fd:fd,events:Int16(POLLIN),revents:0)
     var parsedSize = 0
