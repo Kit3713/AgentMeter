@@ -19,6 +19,7 @@ import Foundation
     switch arg {
     case "query", "impact": break
     case "machines","report": MachineCommand.run(args); return
+    case "savings": Savings.run(args); return
     case "brief","disk", "diagnose","claude":
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
         Report.fail("Expected agentmeter \(arg) [--json]. Try agentmeter --help.")

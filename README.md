@@ -17,6 +17,7 @@ I maintain AgentMeter for my own development work. Reports, patches and new inte
 | Which tool is slowing down my Mac? | Performance → Tools → Freeze | `agentmeter brief` |
 | Which session used the most new tokens? | Agents → 15m uncached | `agentmeter query --since 15m --by session --metric uncached --limit 3` |
 | What is a local model server using? | Local AI → This Mac | `agentmeter impact --scope local --by provider` |
+| What did local models save me? | Local AI → This Mac | `agentmeter savings` |
 | What is happening on my other machines? | Local AI → Machines | `agentmeter machines --json` |
 
 **Usage sources** include Codex, Claude Code, Antigravity, Grok and compatible JSONL records. **Runtime detection** is independent of provider quotas and token logs.
@@ -85,6 +86,8 @@ Open **Local AI → This Mac** for live CPU, memory and I/O charts. Select a run
 ```json
 {"id":"demo-001","model":"example-local","created":1798005600,"usage":{"prompt_tokens":120,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":40}}}
 ```
+
+**Saved by running locally** prices those logs as if the same tokens had gone to the Claude API, for today, seven days and all recorded usage. `agentmeter savings` prints the same table. Prices are a dated list in `ClaudePrice` and are never fetched. The estimate leaves out electricity and hardware. Models count tokens differently, and it does not compare quality.
 
 Use `agentmeter query --provider local --by model --since today` to inspect reported traffic. `agentmeter impact --since today --json` includes observed runtime CPU core-seconds and I/O from version 0.3 onward.
 

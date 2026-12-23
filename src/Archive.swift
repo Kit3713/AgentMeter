@@ -194,4 +194,17 @@ final class Archive {
     }
     return result
   }
+  /// Summed counts for some sources, with the time of the first matching event.
+  func total(_ indices: [Int], from start: Int, to end: Int) throws -> (counts: Counts, first: Int?) {
+    let list = indices.compactMap { ids[$0] }.map(String.init).joined(separator: ",")
+    var result = (counts: Counts(), first: Int?.none)
+    if list.isEmpty { return result }
+    try rows(
+      "SELECT SUM(fresh),SUM(cached),SUM(output),MIN(t) FROM events WHERE src IN (\(list)) AND t>=\(start) AND t<\(end)"
+    ) { s in
+      if sqlite3_column_type(s, 3) == SQLITE_NULL { return }
+      result = (Counts(fresh: int(s, 0), cached: int(s, 1), output: int(s, 2)), int(s, 3))
+    }
+    return result
+  }
 }

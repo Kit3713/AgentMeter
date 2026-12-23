@@ -23,6 +23,7 @@ struct LocalView: View {
           } else {
             Button("Enable process monitoring in Settings…") { store.show(6) }
           }
+          if !Savings.indices.isEmpty { LocalSavings(now:d.meter.updated) }
           LocalTokens(store:store,meter:d.meter)
           Text("Closing the window keeps monitoring active. Click the Dock icon to reopen it or press ⌘Q to quit.")
             .font(.caption).foregroundStyle(soft)
@@ -119,6 +120,51 @@ private struct RuntimePanel: View {
       Text("Runtime processes can be idle or serving remote requests. CPU and memory alone cannot establish token counts or GPU load.")
         .font(.caption).foregroundStyle(soft)
     }.modifier(Panel())
+  }
+}
+
+private struct LocalSavings: View {
+  let now: Int
+  @State private var savings: Savings?
+  @State private var failed = false
+  var body: some View {
+    VStack(alignment:.leading,spacing:10) {
+      HStack {
+        Text("Saved by running locally").font(.headline)
+        Spacer()
+        if let first = savings?.first {
+          Text("Recorded since " + dateAt(first).formatted(date:.abbreviated,time:.omitted)).foregroundStyle(soft)
+        }
+      }
+      if let savings {
+        row("If sent to the Claude API",savings.periods.map(\.id),soft)
+        ForEach(ClaudePrice.list,id:\.name) { price in
+          row(price.name,savings.periods.map { ClaudePrice.dollars(price.cost($0.counts)) },.primary)
+            .help("$\(price.input.formatted()) input, $\(price.cached.formatted()) cache reads, $\(price.output.formatted()) output per million tokens")
+        }
+        Divider()
+        row("Tokens",savings.periods.map { compact($0.counts.total) },soft)
+      } else {
+        Text(failed ? "Index unavailable. Open Diagnostics to check collection." : "Adding up local usage…").foregroundStyle(soft)
+      }
+      Text("An estimate from connected usage logs at API list prices checked \(ClaudePrice.checked). It leaves out electricity and hardware. Models count tokens differently and a local answer is not the same work as a Claude answer.")
+        .font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+      Link("Current Claude prices",destination:URL(string:ClaudePrice.page)!).font(.caption)
+    }.modifier(Panel()).task(id:now/60) {
+      let time = now
+      let next = await Task.detached(priority:.utility) { try? Savings.load(Archive(),time) }.value
+      guard !Task.isCancelled else { return }
+      if let next { savings = next }
+      failed = next == nil
+    }
+  }
+  func row(_ label:String,_ values:[String],_ color:Color) -> some View {
+    HStack {
+      Text(label).frame(maxWidth:.infinity,alignment:.leading)
+      ForEach(Array(values.enumerated()),id:\.offset) { item in
+        Text(item.element).frame(width:125,alignment:.trailing)
+      }
+    }.lineLimit(1).monospacedDigit().foregroundStyle(color)
   }
 }
 
