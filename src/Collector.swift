@@ -1,4 +1,5 @@
 import CoreServices
+import AgentMeterCore
 import Foundation
 
 final class Collector {
@@ -276,9 +277,25 @@ final class Collector {
       }
     }
   }
+  static func terminalJobs(pid:Int32, session:String) -> ([TerminalJob],Bool)? {
+    guard !session.utf8.contains(0) else { return nil }
+    var rows = [AMJob](repeating:AMJob(), count:256)
+    var partial:Int32 = 0
+    let n = am_claude_jobs(pid,session,&rows,256,&partial)
+    guard n >= 0 else { return nil }
+    let jobs = rows.prefix(Int(n)).map { row -> TerminalJob in
+      let id = withUnsafeBytes(of: row.key) { String(decoding:$0.prefix { $0 != 0 },as:UTF8.self) }
+      let labels = ["Codex","Antigravity","Claude","Other AI"]
+      let tools = labels.indices.filter { row.tools & (1 << $0) != 0 }.map { labels[$0] }
+      return TerminalJob(id:id,pid:Int(row.pid),start:Int(row.start),tools:tools)
+    }
+    return (jobs.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start },partial != 0)
+  }
   func busy() {
     for (k, a) in h.lastSeen
     where a.running && (sources[a.provider].kind != 0 || h.now - a.last > 900) {
+      h.lastSeen[k]?.jobs = nil
+      h.lastSeen[k]?.jobsPartial = nil
       h.lastSeen[k]?.running = false
       h.lastSeen[k]?.busySince = nil
       h.lastSeen[k]?.processID = nil
@@ -290,12 +307,20 @@ final class Collector {
       where f.pathExtension == "json" {
         guard let d = try? Data(contentsOf: f),
           let obj = try? JSONSerialization.jsonObject(with: d) as? ObjectMap,
-          let sid = obj["sessionId"] as? String, obj["status"] as? String == "busy",
-          let pid = obj["pid"] as? Int32, pid > 0, kill(pid, 0) == 0
+          let sid = obj["sessionId"] as? String, !sid.isEmpty,
+          let pid = obj["pid"] as? Int32, pid > 0,
+          let (jobs,partial) = Self.terminalJobs(pid:pid,session:sid),
+          obj["status"] as? String == "busy" || !jobs.isEmpty
         else { continue }
         let k = "CC-" + sid.suffix(10)
         let started = obj["statusUpdatedAt"] as? Int ?? 0
         h.claudeBusy(String(k), started > 10_000_000_000 ? started / 1000 : started, pid:Int(pid))
+        h.lastSeen[k]?.jobs = jobs
+        h.lastSeen[k]?.jobsPartial = partial
+        if obj["status"] as? String != "busy" {
+          h.lastSeen[k]?.signal = "Live Claude terminal jobs"
+          h.lastSeen[k]?.busySince = jobs.first?.start
+        }
         if h.names[k] == nil, let title = obj["name"] as? String { h.name(k, title) }
       }
     }
@@ -438,6 +463,7 @@ final class Collector {
               + " tokens excluding reads in 15 min, up from " + compact(a.previous.counts.uncached)
               + ".")
         }
+        data.meter.attach(impact)
         data.impact = impact
         data.trend = trend
       } else {

@@ -1,7 +1,41 @@
 import Foundation
 import AgentMeterCore
 
+struct APICost: Codable {
+  var input = 0.0, cached = 0.0, output = 0.0, writes = 0.0
+  var priced = 0, records = 0, assumed = 0
+  var total: Double { input + cached + output + writes }
+  static func += (a: inout Self, b: Self) {
+    a.input += b.input; a.cached += b.cached; a.output += b.output; a.writes += b.writes
+    a.priced += b.priced; a.records += b.records; a.assumed += b.assumed
+  }
+  static func usd(_ value: Double) -> String {
+    value > 0 && value < 0.01 ? "<$0.01" : String(format:"$%.2f",value)
+  }
+  var label: String { priced == 0 ? "—" : Self.usd(total) + (priced < records ? "*" : "") }
+  var coverage: String { "\(priced.formatted()) / \(records.formatted()) priced" }
+  var micro: Int? { priced > 0 ? Int(exactly:(total * 1e6).rounded()) : nil }
+  static let fields = ["estimatedUSD","inputUSD","cachedUSD","outputUSD","writeUSD","pricedRecords","assumedRecords"]
+  var details: [String:Any] {
+    func dollars(_ d:Double) -> Any {
+      guard priced > 0 else { return NSNull() }
+      return (d * 1e9).rounded() / 1e9
+    }
+    return ["estimatedUSD":dollars(total),"inputUSD":dollars(input),"cachedUSD":dollars(cached),
+      "outputUSD":dollars(output),"writeUSD":dollars(writes),"pricedRecords":priced,"assumedRecords":assumed]
+  }
+}
+
 struct Fact: Codable {
+  var cost: APICost {
+    guard sources.indices.contains(source), sources[source].kind != 6, !model.utf8.contains(0)
+      else { return APICost(records:1) }
+    let c = counts
+    let price = am_estimate(model,Int64(time),Int64(c.fresh),Int64(c.cached),Int64(c.output),
+      Int64(c.write ?? 0),Int64(c.telemetry?["cache-5m"] ?? 0),Int64(c.telemetry?["cache-1h"] ?? 0))
+    return APICost(input:price.input,cached:price.read,output:price.output,writes:price.write,
+      priced:Int(price.priced),records:1,assumed:Int(price.assumed))
+  }
   var time: Int, source: Int, model: String, session: String, counts: Counts
 
 }
@@ -11,7 +45,7 @@ struct Report {
     "total", "uncached", "input", "cached", "output", "write", "thinking", "responses",
     "cache-rate", "average-uncached", "peak-uncached", "peak-input", "peak-output", "cache-reads", "long-prompts",
     "active-minutes", "tokens-per-active-minute", "peak-minute", "peak-records-minute", "longest-gap",
-    "average-input", "average-output", "long-input", "output-share", "thinking-share", "write-share",
+    "average-input", "average-output", "long-input", "output-share", "thinking-share", "write-share", "api-microusd",
   ] + extras
   static let groups = [
     "all", "provider", "account", "model", "provider-model", "account-model", "session", "minute", "5m", "15m", "hour", "day",
@@ -60,6 +94,8 @@ struct Report {
     --details  totals and breakdown in one query, including coverage and share before --limit
                use --metric for ranking, omit --compare
     --compare  compare with the preceding equal period when available
+    --details includes estimatedUSD at standard API rates, excluding subscriptions.
+    api-microusd ranks by millionths of USD. Check pricedRecords for coverage.
     Default total includes cache reads. Input excludes reads. Thinking and writes
     are included subsets. For write and thinking, known/requests shows how many
     records reported the metric. Partial totals omit unreported values.
@@ -93,7 +129,7 @@ struct Report {
         "claude":"today across enabled Claude accounts, primary quota health, --json",
         "savings":"local usage logs priced at Claude API list prices, --json",
         "brief":"snapshot only, top CPU, memory and write rate, --json",
-        "report":"--name HOST [--tokens] [--folder DIR [--every 15..60]]",
+        "report":"--name HOST [--tokens] [--details] [--announce] [--folder DIR [--every 15..60]]",
         "machines":"[--folder DIR] [--name HOST] [--json]",
         "impact": [
           "filters": ["--provider", "--limit", "--sort", "--by provider", "--since", "--until",
@@ -161,6 +197,7 @@ struct Report {
     }
   }
   struct Values {
+    var cost = APICost()
     var counts = Counts(), requests = 0
     var sums = [String:Int](), samples = [String:Int]()
     var writesKnown = 0, thinkingKnown = 0, peakUncached = 0
@@ -194,7 +231,7 @@ struct Report {
                           "peakInput","peakOutput","cachedRecords","longPrompts","firstAt","lastAt","peakUncachedAt",
                           "activeMinutes","tokensPerActiveMinute","peakMinute","peakMinuteAt","peakRecordsMinute",
                           "longestGapSeconds","avgInput","avgOutput","longInput","outputSharePct",
-                          "thinkingSharePct","writeSharePct","thinkingEligibleOutput","writeEligibleInput"] + Report.extras.flatMap { [$0,$0+"Known"] }
+                          "thinkingSharePct","writeSharePct","thinkingEligibleOutput","writeEligibleInput"] + APICost.fields + Report.extras.flatMap { [$0,$0+"Known"] }
     func details(_ key: String, total: Int) -> [String: Any] {
       func percent(_ n: Double?) -> Any {
         guard let n else { return NSNull() }
@@ -221,9 +258,11 @@ struct Report {
         result[k] = value(k) as Any? ?? NSNull()
         result[k+"Known"] = known(k)
       }
+      result.merge(cost.details) { _, new in new }
       return result
     }
-    mutating func add(_ c: Counts, at time:Int? = nil) {
+    mutating func add(_ c: Counts, at time:Int? = nil, price:APICost? = nil) {
+      if let price { cost += price }
       if let time {
         let minute = time - time % 60
         if let lastEvent { longestGap = max(longestGap ?? 0, time - lastEvent) }
@@ -260,6 +299,7 @@ struct Report {
     }
     func known(_ metric: String) -> Int {
       switch metric {
+      case "api-microusd": return cost.priced
       case "write", "write-share": return writesKnown
       case "thinking", "thinking-share": return thinkingKnown
       default: return Report.extras.contains(metric) ? samples[metric,default:0] : requests
@@ -267,6 +307,7 @@ struct Report {
     }
     func value(_ metric: String) -> Int? {
       switch metric {
+      case "api-microusd": return cost.micro
       case "active-minutes": return activeMinutes
       case "tokens-per-active-minute": return average(counts.total, activeMinutes)
       case "peak-minute": return peakMinuteAt == nil ? nil : peakMinute
@@ -382,11 +423,12 @@ struct Report {
           key = formatter.string(from: Date(timeIntervalSince1970: Double(bucket)))
           bucketStarts[key] = bucket
         }
+        let price = details || metric == "api-microusd" ? f.cost : nil
         if f.time < start {
-          past[key, default: Values()].add(f.counts, at:f.time)
+          past[key, default: Values()].add(f.counts, at:f.time, price:price)
         } else {
-          current[key, default: Values()].add(f.counts, at:f.time)
-          if details { overall.add(f.counts, at:f.time) }
+          current[key, default: Values()].add(f.counts, at:f.time, price:price)
+          if details { overall.add(f.counts, at:f.time, price:price) }
         }
       }
     } catch { fail("Unable to read local history.", 2) }
@@ -418,7 +460,7 @@ struct Report {
       }
       return
     }
-    let showCoverage = Report.extras.contains(metric) || ["write","thinking","write-share","thinking-share"].contains(metric)
+    let showCoverage = Report.extras.contains(metric) || ["api-microusd","write","thinking","write-share","thinking-share"].contains(metric)
     var rows = [[String: Any]]()
     for name in labels.prefix(limit) {
       let latest = current[name] ?? Values()

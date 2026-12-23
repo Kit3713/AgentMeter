@@ -8,7 +8,7 @@ import Foundation
 struct TokenTotal: Codable, Equatable {
   let provider: String, input: Int, cached: Int, output: Int
   var uncached: Int { input + output }
-  static let names = [0: "Codex", 1: "Claude Code", 4: "Grok"]
+  static let names = [0: "Codex", 1: "Claude Code", 4: "Grok", 6: "Local AI"]
   var valid: Bool {
     Self.names.values.contains(provider)
       && [input, cached, output].allSatisfy { (0...1_000_000_000_000_000).contains($0) }
@@ -22,6 +22,7 @@ final class TokenCounter {
   private lazy var reader = LogReader(h)
   private let profiles: [(index: Int, root: URL)]
   private(set) var partial = false
+  var meter: Meter { h.snapshot().meter }
   var since: Int { h.today }
 
   init(_ roots: [Int: URL]? = nil) {

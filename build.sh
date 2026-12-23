@@ -11,8 +11,9 @@ mkdir -p "$iconset"
 trap 'rm -rf "$iconset"; rmdir "$(dirname "$iconset")"' EXIT
 swift Packaging/Icon.swift "$iconset" "$app/Contents/Resources/AgentMeter.icns"
 clang -I SharedCore/include -O2 -c SharedCore/GPU.c -o "$iconset/gpu.o"
-swiftc -I SharedCore/include "$iconset/gpu.o" -framework IOKit -O -swift-version 5 src/Shared.swift src/Query.swift src/Impact.swift src/Archive.swift src/{Drive,MacProbe,Machines,History,ReadLogs,Tokens,CLI}.swift -o "$app/Contents/Helpers/agentmeter"
-swiftc -I SharedCore/include "$iconset/gpu.o" -framework IOKit -O -whole-module-optimization -swift-version 5 src/{Shared,Query,Impact,Archive,Drive,MacProbe,Machines,Tokens,Views,LocalView,History,ReadLogs,Antigravity,Collector,Setup,Brand,Dashboard,ProviderView,DesktopPanel,App}.swift -o "$app/Contents/MacOS/AgentMeter"
+clang -I SharedCore/include -O2 -c SharedCore/Tasks.c -o "$iconset/tasks.o"
+swiftc -I SharedCore/include "$iconset/tasks.o" "$iconset/gpu.o" -framework IOKit -O -swift-version 5 src/Shared.swift src/Query.swift src/Impact.swift src/Archive.swift src/{Drive,MacProbe,Machines,History,ReadLogs,Tokens,CLI}.swift -o "$app/Contents/Helpers/agentmeter"
+swiftc -I SharedCore/include "$iconset/tasks.o" "$iconset/gpu.o" -framework IOKit -O -whole-module-optimization -swift-version 5 src/{Shared,Query,Impact,Archive,Drive,MacProbe,Machines,Tokens,Views,LocalView,History,ReadLogs,Antigravity,Collector,Setup,Brand,Dashboard,ProviderView,DesktopPanel,App}.swift -o "$app/Contents/MacOS/AgentMeter"
 sign() {
   if [[ -n "${APP_IDENTITY:-}" ]]; then
     codesign --force --options runtime --timestamp --sign "$APP_IDENTITY" "$1"

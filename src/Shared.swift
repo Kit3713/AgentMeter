@@ -83,7 +83,13 @@ struct Sample: Codable {
 struct ChildActivity: Codable {
   var id: String, time: Int, model: String
 }
+struct TerminalJob: Codable, Identifiable {
+  let id: String, pid: Int, start: Int, tools: [String]
+  var label: String { tools.isEmpty ? "Shell" : tools.joined(separator:" + ") }
+}
 struct Agent: Codable, Identifiable {
+  var jobs: [TerminalJob]? = nil
+  var jobsPartial: Bool? = nil
   var children: [ChildActivity]? = nil
   var signal: String? = nil
   var busySince: Int?, processID: Int?, contextCapacity: Int?
@@ -96,6 +102,36 @@ struct Meter: Codable {
     projectedHour: Int
   var limits: [Sample], exhaust: [String: Int], days: [String: Int], models: [String: Counts],
     problems: [String]
+  var costs: [APICost]? = nil
+  var apiCost: APICost { (costs ?? []).reduce(into:APICost()) { $0 += $1 } }
+  var launches: [String:[String:Int]]? = nil
+  var estimatedByProvider: [String:Int] {
+    var sessions = [String:Int](), subs = [String:Int](), nested = [String:Int]()
+    for a in recent where sources.indices.contains(a.provider) {
+      let group = Report.family(a.provider)
+      let name = group == "Claude Code" ? "Claude" : group
+      if a.running || a.last > updated-60 { sessions[name,default:0] += 1 }
+      subs[name,default:0] += (a.children ?? []).filter { $0.time > updated-60 }.count
+    }
+    for targets in (launches ?? [:]).values {
+      for (name,n) in targets { nested[name,default:0] += n }
+    }
+    var counts = [String:Int]()
+    for name in Set(sessions.keys).union(subs.keys).union(nested.keys) {
+      let n = am_active_estimate(Int32(clamping:sessions[name] ?? 0),Int32(clamping:subs[name] ?? 0),Int32(clamping:nested[name] ?? 0))
+      if n > 0 { counts[name] = Int(n) }
+    }
+    return counts
+  }
+  var estimatedAgents: Int { estimatedByProvider.values.reduce(0,+) }
+  mutating func attach(_ impact: Impact) {
+    var result = [String:[String:Int]]()
+    for row in impact.rows {
+      if let source = row.launchedBy { result[source,default:[:]][row.provider,default:0] += 1 }
+    }
+    launches = result
+  }
+  var jobCount: Int { recent.reduce(0) { $0 + ($1.jobs?.count ?? 0) } }
   var checks: [String:Int]? = nil
   var fiveHourTokens: [Counts]? = nil
   func noFiveHourCap(_ i:Int, at now:Int) -> String? {

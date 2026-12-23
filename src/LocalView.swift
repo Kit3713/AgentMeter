@@ -215,7 +215,28 @@ private struct LocalTokens: View {
   }
 }
 
-final class MachineState: ObservableObject {
+final class MachineState: NSObject, ObservableObject, NetServiceBrowserDelegate {
+  @Published var nearby = Set<String>()
+  private var browser:NetServiceBrowser?
+  func discover(_ enabled:Bool) {
+    browser?.stop()
+    browser = nil
+    nearby.removeAll()
+    guard enabled else { return }
+    let b = NetServiceBrowser()
+    b.delegate = self
+    browser = b
+    b.searchForServices(ofType:"_agentmeter._tcp.",inDomain:"local.")
+  }
+  func netServiceBrowser(_ browser: NetServiceBrowser, didFind service:NetService, moreComing:Bool) {
+    if browser === self.browser && nearby.count < 64 && MachineReport.validName(service.name) { nearby.insert(service.name) }
+  }
+  func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service:NetService, moreComing:Bool) {
+    if browser === self.browser { nearby.remove(service.name) }
+  }
+  func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict:[String:NSNumber]) {
+    error = "Local discovery unavailable. Check Local Network permission. Folder discovery still works."
+  }
   @Published var path = MachineReport.folder
   @Published var result = MachineReport.Inventory()
   @Published var error = ""
@@ -247,7 +268,8 @@ final class MachineState: ObservableObject {
   }
 }
 
-private struct MachineList: View {
+struct MachineList: View {
+  @AppStorage("fleetDiscovery") var discover = true
   let now: Int
   @ObservedObject var state: MachineState
   var body: some View {
@@ -263,6 +285,11 @@ private struct MachineList: View {
           }
           Button(state.path == nil ? "Choose reports folder…" : "Change folder…") { state.choose() }
         }
+        Toggle("Find nearby reporters with Bonjour",isOn:$discover)
+          .onChange(of:discover) { _,v in state.discover(v) }
+        if !state.nearby.isEmpty {
+          Text("Nearby · " + state.nearby.sorted().joined(separator:" · ")).foregroundStyle(accent)
+        }
         if let path = state.path { Text(path.path).font(.caption).foregroundStyle(soft).lineLimit(1).truncationMode(.middle) }
         if !state.error.isEmpty { Text(state.error).foregroundStyle(.orange) }
         if state.result.unavailable { Text("Folder unavailable. Check the mount or choose a different folder.").foregroundStyle(.orange) }
@@ -270,11 +297,14 @@ private struct MachineList: View {
         if state.result.items.isEmpty {
           VStack(alignment:.leading,spacing:12) {
             Label("See a server’s impact here",systemImage:"server.rack").font(.title3.bold())
-            Text("Run the AgentMeter reporter on each Mac or Linux host. Give each a unique name and a private synced folder. Choose the local copy of that folder above.")
-            Text("The reporter exports aggregate counts and recognized runtime families. It opens no port. You control file transfer and access.")
+            Text("Give each runner a unique name. Choose the same private sync folder or shared volume mounted over Tailscale. Each new report appears automatically.")
+            Text("Bonjour lists advertised names only. Enable detailed reporting on each host to include tool activity and API estimates.")
               .foregroundStyle(soft)
             Link("Reporter setup and examples",destination:URL(string:"https://github.com/Kit3713/AgentMeter#machine-reports")!)
           }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
+        }
+        if !state.result.items.isEmpty {
+          FleetOverview(summary:FleetSummary(state.result.items,now:now))
         }
         ForEach(state.result.items) { item in
           MachineCard(item:item,now:now)
@@ -282,7 +312,8 @@ private struct MachineList: View {
         Text("Each percentage uses that machine’s CPU capacity. Reports older than 150 seconds are stale. Reports are snapshots and never added to this Mac’s history.")
           .font(.caption).foregroundStyle(soft)
       }
-    }.task(id:"\(state.revision)-\(now/30)") {
+    }.onAppear { state.discover(discover) }.onDisappear { state.discover(false) }
+    .task(id:"\(state.revision)-\(now/30)") {
       guard let path = state.path else { state.refreshing = false; return }
       state.refreshing = true
       let scanned = await Task.detached(priority:.utility) { MachineReport.scan(path) }.value
@@ -293,13 +324,62 @@ private struct MachineList: View {
   }
 }
 
+private struct FleetOverview: View {
+  let summary:FleetSummary
+  var body: some View {
+    VStack(alignment:.leading,spacing:8) {
+      Text(summary.label).font(.headline).foregroundStyle(accent)
+      HStack {
+        Stat("AI CPU",pct(summary.aiCPUPercent),"Weighted by host cores")
+        Stat("Memory",bytes(summary.memoryBytes),"Reported AI memory",palette[0])
+        Stat("Writes / sec",bytes(summary.writeBps),"Measured hosts",palette[3])
+        Stat("Jobs",String(summary.jobs),"Reported shell jobs",palette[1])
+      }
+      ForEach(summary.byProvider.keys.sorted(),id:\.self) { name in
+        let count = summary.byProvider[name] ?? 0
+        if count > 0 {
+          HStack {
+            Text(name).frame(width:120,alignment:.leading)
+            ProgressView(value:Double(count),total:Double(max(1,summary.estimatedAgents))).tint(accent)
+            Text(verbatim:"≈\(count)").monospacedDigit().frame(width:64,alignment:.trailing)
+          }
+        }
+      }
+      Text("Live reports only. Each detailed host counts from its own midnight. * Partial price coverage. Use unique logs per host.")
+        .font(.caption).foregroundStyle(soft)
+    }.modifier(Panel())
+  }
+}
+private struct FleetDetails: View {
+  let item:MachineReport
+  let tools:[FleetTool]
+  var body: some View {
+    DisclosureGroup("Tools · ≈\(tools.map(\.agents).reduce(0,+)) active agents · \(item.jobs ?? 0) reported jobs") {
+      VStack(alignment:.leading,spacing:10) {
+        ForEach(tools) { t in
+          VStack(alignment:.leading,spacing:3) {
+            HStack {
+              Text(t.id).bold().foregroundStyle(accent)
+              Text(verbatim:"≈\(t.agents) active · \(t.processes) processes · \(t.children) children")
+              Spacer()
+              Text("API est. " + t.costText)
+            }
+            Text(verbatim:"CPU \(pct(t.cpuPercent)) · RAM \(bytes(t.memoryBytes)) · Read \(bytes(t.readBps))/s · Write \(bytes(t.writeBps))/s · GPU \(gpuText(t.gpuMsPerSecond)) ms/s")
+            Text(verbatim:"Input \(t.input.formatted()) · Cached \(t.cached.formatted()) · Output \(t.output.formatted()) · \(t.priced)/\(t.records) priced")
+          }.font(.callout.monospacedDigit())
+        }
+        if item.tokensPartial == true { Text("Usage coverage is partial.").foregroundStyle(.orange) }
+      }.padding(.top,5)
+    }
+  }
+}
 private struct MachineCard: View {
   let item: MachineReport, now: Int
   var body: some View {
     let fresh = item.fresh(now)
     let age = now - item.timestamp
     let time = age < -10 ? "Check clock" : duration(max(age,0)) + " ago"
-    let basis = item.platform == "Linux" ? "Summed RSS" : "Footprint"
+    let basis = item.platform == "Linux" ? "Summed RSS" : item.platform == "Windows" ? "Working set" : "Footprint"
     VStack(alignment:.leading,spacing:10) {
       HStack {
         Label(item.id,systemImage:"desktopcomputer").font(.headline)
@@ -316,6 +396,7 @@ private struct MachineCard: View {
       }.opacity(fresh ? 1 : 0.55)
       Text(item.runtimes.isEmpty ? "No recognized local runtime" : item.runtimes.joined(separator:"  ·  "))
         .font(.callout).foregroundStyle(soft)
+      if let tools = item.tools { FleetDetails(item:item,tools:tools) }
       if let usage = item.tokenSummary {
         Text("Tokens since host midnight · \(usage)").font(.callout.monospacedDigit())
       }

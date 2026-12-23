@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include "Pricing.h"
 #include <string.h>
 #ifdef __cplusplus
 extern "C" {
@@ -69,12 +70,35 @@ static inline AMClient am_client(const char *basename) {
     const AMClient unknown = {NULL,NULL,"other"};
     return unknown;
 }
+// A named CLI nested under an AI tool is evidence even when its logs are silent.
+// Exclude renderers, app servers, helper processes and generic interpreters.
+static inline bool am_runner(const char *name) {
+    AMClient c=am_client(name);
+    if (!c.name) return false;
+    const char *commands[]={"codex","claude","claude-code","agy","antigravity-cli",
+        "grok","grok-cli","opencode","gemini","gemini-cli"};
+    for(size_t i=0;i<sizeof commands/sizeof *commands;i++)
+        if (!strcmp(c.name,commands[i])) return true;
+    return false;
+}
+static inline int am_active_estimate(int sessions,int subs,int nested) {
+    return sessions+subs>nested ? sessions+subs : nested;
+}
 static inline bool am_local_provider(const char *provider) {
     for (size_t i=0; i<sizeof(am_clients)/sizeof(*am_clients); ++i)
         if (!strcmp(provider,am_clients[i].provider))
             return strcmp(am_clients[i].role,"client") != 0;
     return false;
 }
+
+#ifdef __APPLE__
+typedef struct {
+    char key[32];
+    int pid, tools;
+    int64_t start;
+} AMJob;
+int am_claude_jobs(int root,const char *sid,AMJob *out,int cap,int *partial);
+#endif
 
 #define AM_LONG_INPUT 100000
 static inline double am_cache_percent(int64_t fresh, int64_t cached) {

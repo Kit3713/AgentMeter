@@ -91,6 +91,7 @@ final class History {
   var buckets = [Int: [Int: Counts]]()
   var lastSeen = [String: Agent](), sessions = [String: Counts](), models = [String: Counts]()
   var seen = [String: Int](), quotas = [String: [Sample]](), issues = Set<String>()
+  var costs = Array(repeating:APICost(),count:providers.count)
   var today = midnight(epoch())
   var needsSave = false
   func tick(_ t: Int) {
@@ -100,6 +101,7 @@ final class History {
       today = day
       since = midnight(t, -6)
       buckets = buckets.filter { $0.key >= since }
+      costs = Array(repeating:APICost(),count:providers.count)
       models.removeAll()
       sessions.removeAll()
       lastSeen = lastSeen.filter { $0.value.last >= day - 3600 }
@@ -132,6 +134,7 @@ final class History {
     let minute = t - t % 60
     buckets[minute, default: [:]][p, default: Counts()] += c
     if t >= today {
+      costs[p] += fact.cost
       models[keys[p] + " " + model, default: Counts()] += c
       sessions[s, default: Counts()] += c
     }
@@ -226,7 +229,7 @@ final class History {
       updated: now, today: daily[6].rows, week: week,
       recent: agents.filter { $0.last >= now - 120 || $0.running }, perMinute: pace / 15,
       projectedHour: forecast, limits: limits, exhaust: risks, days: days, models: models,
-      problems: issues.sorted(),fiveHourTokens:fiveHours)
+      problems: issues.sorted(),costs:costs,fiveHourTokens:fiveHours)
     if reuseTimeline, let time = cachedTimeline {
       return ViewData(activity:activity,meter:meter,time:time,hourly:hourly,daily:daily,agents:agents)
     }

@@ -69,7 +69,7 @@ class Insights : public QWidget {
             const QStringList cells{names[i],QLocale().toString(m.total()),QString(),
                 QLocale().toString(m.fresh+m.output),QLocale().toString(m.output),
                 percent>=0 ? QString::number(percent,'f',1)+"%" : "—",
-                names[i]==reference->currentText() ? "Reference" : (delta>0 ? "+" : "")+QLocale().toString(delta)};
+                m.money(), names[i]==reference->currentText() ? "Reference" : (delta>0 ? "+" : "")+QLocale().toString(delta)};
             for (int k=0;k<cells.size();k++) shares->setItem(i,k,new QTableWidgetItem(cells[k]));
             auto bar = qobject_cast<QProgressBar*>(shares->cellWidget(i,2));
             if (!bar) {
@@ -179,7 +179,7 @@ class Insights : public QWidget {
 #ifdef Q_OS_MACOS
         headers << (local ? "Worker ms/s" : "GPU ms/s");
 #endif
-        headers << "Role";
+        headers << "Role" << "Launched by";
         columns(headers);
         for (QJsonValue p : last.impact["processes"].toArray()) {
             if (local && !p["local"].toBool()) continue;
@@ -189,7 +189,7 @@ class Insights : public QWidget {
 #ifdef Q_OS_MACOS
             cells << (local && role!="worker" ? QVariant("—") : display(p["gpuMsPerSecond"],4));
 #endif
-            cells << role;
+            cells << role << p["launchedBy"].toString("—");
             row(cells);
         }
         rows->setSortingEnabled(true);
@@ -232,8 +232,8 @@ public:
         header->addWidget(metric);
         header->addWidget(freeze);
         layout->addLayout(header);
-        shares->setColumnCount(7);
-        shares->setHorizontalHeaderLabels({"Provider","Today","Share","Excl. reads","Output","Hit rate","Difference"});
+        shares->setColumnCount(8);
+        shares->setHorizontalHeaderLabels({"Provider","Today","Share","Excl. reads","Output","Hit rate","API est.","Difference"});
         shares->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         shares->verticalHeader()->hide();
         shares->verticalHeader()->setDefaultSectionSize(26);

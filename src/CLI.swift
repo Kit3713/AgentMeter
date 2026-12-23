@@ -185,10 +185,11 @@ import Foundation
       if args.contains("--json") {
         let rows = try JSONSerialization.jsonObject(with:JSONEncoder().encode(s.recent))
         Report.json(["asOf":s.updated,"providers":providers,"busy":s.busyCount,"recentOnly":s.recent.count-s.busyCount,
-          "recentSubagents":s.childCount,"sessions":rows])
+          "estimatedAgents":s.estimatedAgents,"estimatedByProvider":s.estimatedByProvider,"launches":s.launches ?? [:],
+          "recentSubagents":s.childCount,"terminalJobs":s.jobCount,"sessions":rows])
         return
       }
-      print("\(flags)\(s.busyCount) busy · \(s.recent.count-s.busyCount) recent · \(s.childCount) recent subagents included in parents • tokens today")
+      print("\(flags)≈\(s.estimatedAgents) active agents · \(s.busyCount) busy · \(s.recent.count-s.busyCount) recent · \(s.childCount) recent subagents · \(s.jobCount) terminal jobs • tokens today")
       let names = (try? Archive())?.names() ?? [:]
       for a in s.recent {
         print(
@@ -198,6 +199,10 @@ import Foundation
         if let c = a.last15m {
           print("  15m",c.uncached,"uncached",c.output,"out",a.records15m ?? 0,"records",a.models15m?.count ?? 0,"models")
         }
+        for job in a.jobs ?? [] {
+          print("  ↳ job",job.id,job.label,"PID",job.pid,duration(max(0,now-job.start)))
+        }
+        if a.jobsPartial == true { print("  Job inspection partial") }
         for c in a.children ?? [] { print("  ↳",c.id,c.model,duration(now-c.time),"ago") }
       }
     case "models":
@@ -262,7 +267,7 @@ struct Brief {
     let shown = Array(notices.prefix(2))
     let more = notices.count - shown.count
     var result: [String: Any] = [
-      "usageAgeSeconds": max(0, now - meter.updated), "recent": meter.recent.count, "busy":meter.busyCount, "recentSubagents":meter.childCount,
+      "usageAgeSeconds": max(0, now - meter.updated), "recent": meter.recent.count, "busy":meter.busyCount, "estimatedAgents":meter.estimatedAgents,"recentSubagents":meter.childCount,"terminalJobs":meter.jobCount,
       "tokensPerMinute": meter.perMinute, "impactFresh": live != nil,
       "notes": shown, "moreNotes": more,
     ]

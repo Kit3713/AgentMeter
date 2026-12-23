@@ -247,6 +247,11 @@ struct RingCard: View {
           Text(compact(m.today[i].uncached) + " excl. reads").font(.caption2).foregroundStyle(.secondary)
         }
       }
+      if let costs = m.costs, costs.indices.contains(i), costs[i].records > 0 {
+        let price = costs[i]
+        Text("API est. " + price.label + " · " + price.coverage)
+          .font(.caption2.monospacedDigit()).foregroundStyle(soft).lineLimit(1).minimumScaleFactor(0.7)
+      }
       if let tight = m.tightest(i) {
         Text("Ring · " + tight.window + " left").font(.caption.bold()).foregroundStyle(palette[i])
       } else {
@@ -328,11 +333,31 @@ struct LiveControls: View {
     }.padding(.vertical, 6)
   }
 }
+private struct TerminalJobsView: View {
+  let jobs:[TerminalJob], now:Int, partial:Bool
+  var body: some View {
+    let linked = jobs.filter { !$0.tools.isEmpty }.count
+    Text(verbatim:"\(jobs.count) terminal jobs · \(linked) with AI clients" + (partial ? " · partial" : "")).bold()
+    Text("Live output targets under Claude. A client can be waiting. Its token records stay with the original provider.")
+      .font(.caption).foregroundStyle(soft)
+    ForEach(jobs) { job in
+      HStack {
+        Text(job.label).foregroundStyle(job.tools.isEmpty ? soft : accent)
+        Spacer()
+        Text(job.id).monospaced()
+        Text("PID \(job.pid)").frame(width:100,alignment:.trailing)
+        Text(duration(max(0,now-job.start))).frame(width:94,alignment:.trailing)
+      }.font(.caption.monospacedDigit())
+    }
+  }
+}
+
 struct LiveTable: View {
   @ObservedObject var store: Store
   let d: ViewData
   func sessionTitle(_ a:Agent) -> String {
-    let prefix = a.children.map { "\($0.count) sub · " } ?? ""
+    let jobs = a.jobs?.count ?? 0
+    let prefix = (jobs > 0 ? "\(jobs) jobs · " : "") + (a.children.map { "\($0.count) sub · " } ?? "")
     return prefix + (d.names[a.id] ?? providers[a.provider]) + " · " + a.model + " · " + a.id
   }
   func rank(_ a: Agent) -> Int {
@@ -405,6 +430,9 @@ struct LiveTable: View {
         VStack(alignment: .leading, spacing: 5) {
           Text(a.id + "  •  " + a.model + "  •  last 15 minutes").bold()
           AgentDetail(a:a, live:live, now:now)
+          if let jobs = a.jobs, !jobs.isEmpty {
+            TerminalJobsView(jobs:jobs,now:now,partial:a.jobsPartial == true)
+          }
           if let children = a.children {
             Text("Recent subagents · included in parent totals").bold()
             ForEach(children,id:\.id) { c in
@@ -443,13 +471,14 @@ struct Period {
       nextDay = midnight(f.time, 1)
     }
     let bucket = cachedDay + (f.time - cachedDay) / step * step
-    hours[bucket, default: Usage()].add(f.counts, at:f.time)
-    days[cachedDay, default: Usage()].add(f.counts, at:f.time)
-    families[Report.family(f.source), default: Usage()].add(f.counts, at:f.time)
-    accounts[providers[f.source], default: Usage()].add(f.counts, at:f.time)
-    models[providers[f.source] + " · " + f.model, default: Usage()].add(f.counts, at:f.time)
-    sessions[f.session, default: Usage()].add(f.counts, at:f.time)
-    overall.add(f.counts, at:f.time)
+    let price = f.cost
+    hours[bucket, default: Usage()].add(f.counts, at:f.time, price:price)
+    days[cachedDay, default: Usage()].add(f.counts, at:f.time, price:price)
+    families[Report.family(f.source), default: Usage()].add(f.counts, at:f.time, price:price)
+    accounts[providers[f.source], default: Usage()].add(f.counts, at:f.time, price:price)
+    models[providers[f.source] + " · " + f.model, default: Usage()].add(f.counts, at:f.time, price:price)
+    sessions[f.session, default: Usage()].add(f.counts, at:f.time, price:price)
+    overall.add(f.counts, at:f.time, price:price)
     first = min(first, f.time)
     last = max(last, f.time)
   }
@@ -457,10 +486,10 @@ struct Period {
 let ink = Color(red: 0.055, green: 0.067, blue: 0.09)
 let accent = Color(red: 0.30, green: 0.84, blue: 0.76)
 let soft = Color.white.opacity(0.55)
-let pages = ["History", "Performance", "Agents", "Quotas", "Diagnostics", "Disk I/O", "Settings", "Local AI"]
+let pages = ["History", "Performance", "Agents", "Quotas", "Diagnostics", "Disk I/O", "Settings", "Local AI", "Fleet"]
 let symbols = [
   "chart.bar.xaxis", "cpu", "square.stack.3d.up", "gauge.with.dots.needle.50percent",
-  "waveform.path.ecg", "internaldrive", "gearshape", "server.rack",
+  "waveform.path.ecg", "internaldrive", "gearshape", "server.rack", "network",
 ]
 private struct ReadingStatus: View {
   @ObservedObject var store: Store
@@ -512,7 +541,7 @@ struct Dashboard: View {
         }.padding(.bottom, 22).padding(.leading, 7)
         Text("MONITOR").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
           .leading, 10)
-        ForEach([2, 1, 5, 7, 4, 0, 3], id: \.self) { nav($0) }
+        ForEach([2, 1, 5, 7, 8, 4, 0, 3], id: \.self) { nav($0) }
         Divider().padding(.vertical, 12)
         HStack {
           Text("TOKENS TODAY  ·  QUOTA LEFT").font(.caption2.bold()).tracking(1).foregroundStyle(soft)
@@ -606,6 +635,8 @@ struct Dashboard: View {
               SystemView(store: store, d: store.frozen ?? d, disk: store.tab == 5)
             } else if store.tab == 0 {
               HistoryView(store: store)
+            } else if store.tab == 8 {
+              MachineList(now:d.meter.updated,state:store.inventory)
             } else if store.tab == 7 {
               LocalView(store:store,d:d)
             } else if store.tab == 6 {
@@ -639,7 +670,7 @@ struct Dashboard: View {
         Image(systemName: symbols[index]).frame(width: 19)
         Text(pages[index]).fontWeight(.medium)
         Spacer()
-        if index == 2, let n = store.data?.meter.busyCount {
+        if index == 2, let n = store.data?.meter.estimatedAgents {
           Text(String(n)).font(.caption.monospacedDigit())
         }
         if index == 4, let d = store.data,

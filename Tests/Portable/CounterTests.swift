@@ -28,6 +28,22 @@ final class CounterTests: XCTestCase {
     XCTAssertEqual(impact.load.childCPU,600)
     XCTAssertEqual(impact.clients("cpu").count,2)
     XCTAssertEqual(impact.rows.last?.root,3)
+    XCTAssertEqual(impact.rows[2].launchedBy,"Codex")
+    var live = History().snapshot().meter
+    live.attach(impact)
+    XCTAssertEqual(live.estimatedByProvider["Claude"],1)
+    live.recent=[Agent(id:"CC-a",provider:1,model:"test",last:live.updated,running:true)]
+    XCTAssertEqual(live.estimatedAgents,1)
+    live.recent[0].children=[ChildActivity(id:"sub",time:live.updated,model:"m")]
+    XCTAssertEqual(live.estimatedAgents,2)
+    var chain=rows
+    chain[7]=sample(7,3,"bash")
+    chain[8]=sample(8,7,"agy")
+    chain[9]=sample(9,8,"codex")
+    live.attach(tracker.update(chain,load:input,monitor:5,children:false))
+    XCTAssertEqual(live.launches?["Claude"]?["Antigravity"],1)
+    XCTAssertEqual(live.launches?["Antigravity"]?["Codex"],1)
+    XCTAssertEqual(live.estimatedAgents,4)
     XCTAssertNil(impact.load.written)
     let copy = try JSONDecoder().decode(Impact.self, from: JSONEncoder().encode(impact))
     XCTAssertEqual(copy.load.machineShare,impact.load.machineShare)

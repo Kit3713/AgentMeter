@@ -1,8 +1,96 @@
 import Foundation
 
+// Detailed reports contain tool families, never command lines, filenames or session IDs.
+struct FleetTool: Identifiable, Codable {
+  let id:String
+  var processes = 0, children = 0, agents = 0
+  var cpuPercent:Double?, memoryBytes:Int?, readBps:Int?, writeBps:Int?, gpuMsPerSecond:Double?
+  var input = 0, cached = 0, output = 0, records = 0, priced = 0
+  var estimatedUSD:Double?
+  var total:Int { input + cached + output }
+  var valid:Bool {
+    let known = ["Codex","Claude","Antigravity","Grok","Cursor","OpenCode","Windsurf","Gemini","ChatGPT","Local AI","Other"]
+    return (known.contains(id) || LocalEngine.isLocal(id))
+      && [processes,children,agents,records,priced].allSatisfy { (0...1000000000).contains($0) }
+      && priced <= records && children <= processes
+      && [input,cached,output,memoryBytes,readBps,writeBps].compactMap { $0 }.allSatisfy { (0...1000000000000000).contains($0) }
+      && (0...101).contains(cpuPercent ?? 0) && (0...1e10).contains(gpuMsPerSecond ?? 0)
+      && (0...1e12).contains(estimatedUSD ?? 0)
+  }
+  var costText:String { estimatedUSD.map { APICost.usd($0) + (priced < records ? "*" : "") } ?? "—" }
+}
+struct FleetSummary: Codable {
+  var hosts = 0, stale = 0, detailed = 0, estimatedAgents = 0, jobs = 0
+  var tokens = 0, priced = 0, records = 0
+  var estimatedUSD:Double?, aiCPUPercent:Double?, memoryBytes:Int?, writeBps:Int?
+  var byProvider = [String:Int]()
+  init(_ reports:[MachineReport], now:Int) {
+    var cores = 0, cpu = 0.0
+    for r in reports {
+      guard r.fresh(now) else { stale += 1; continue }
+      hosts += 1
+      if let n = r.aiCPUPercent { cores += r.cores; cpu += n * Double(r.cores) }
+      if let n = r.aiMemoryBytes { memoryBytes = (memoryBytes ?? 0) + n }
+      if let n = r.writeBytesPerSecond { writeBps = (writeBps ?? 0) + n }
+      guard let tools = r.tools else { continue }
+      detailed += 1
+      jobs += r.jobs ?? 0
+      for tool in tools {
+        estimatedAgents += tool.agents
+        byProvider[tool.id,default:0] += tool.agents
+        tokens += tool.total
+        records += tool.records
+        priced += tool.priced
+        if let cost = tool.estimatedUSD { estimatedUSD = (estimatedUSD ?? 0) + cost }
+      }
+    }
+    if cores > 0 { aiCPUPercent = cpu/Double(cores) }
+  }
+  var label:String {
+    let price = estimatedUSD.map { APICost.usd($0) + (priced < records ? "*" : "") } ?? "—"
+    return "\(hosts) live · \(stale) stale · \(detailed) detailed · ≈\(estimatedAgents) agents · \(compact(tokens)) tokens · API est. \(price)"
+  }
+}
+
 /// A single host's aggregate readings. Intentionally no paths, process names, IDs or prompts.
 struct MachineReport: Identifiable, Codable {
   var version = 1
+  var tools:[FleetTool]?, jobs:Int?, busy:Int?, subagents:Int?, workers:Int?
+  var launches:[String:[String:Int]]?
+  mutating func enrich(_ sample:Impact, meter:Meter) {
+    var live = meter
+    live.attach(sample)
+    jobs = live.jobCount
+    busy = live.busyCount
+    subagents = live.childCount
+    workers = sample.load.workerProcesses
+    launches = live.launches
+    var groups = [String:FleetTool]()
+    for c in sample.clients("cpu") {
+      var t = FleetTool(id:c.id)
+      t.processes = c.count; t.children = c.tools; t.cpuPercent = sample.load.share(c.cpu)
+      t.memoryBytes = c.memory; t.readBps = perSecond(c.read,sampleSeconds)
+      t.writeBps = perSecond(c.written,sampleSeconds); t.gpuMsPerSecond = c.gpuMsPerSecond
+      groups[c.id] = t
+    }
+    for i in live.today.indices where sources.indices.contains(i) && live.today[i].total > 0 {
+      let name = ["Codex","Claude","Antigravity","Antigravity","Grok","Other","Local AI"][sources[i].kind]
+      var t = groups[name] ?? FleetTool(id:name)
+      let c = live.today[i]
+      t.input += c.fresh; t.cached += c.cached; t.output += c.output
+      if let costs = live.costs, costs.indices.contains(i) {
+        let cost = costs[i]
+        t.records += cost.records; t.priced += cost.priced
+        if cost.priced > 0 { t.estimatedUSD = (t.estimatedUSD ?? 0) + cost.total }
+      }
+      groups[name] = t
+    }
+    for (key,count) in live.estimatedByProvider {
+      let name = FleetTool(id:key).valid ? key : "Other"
+      groups[name,default:FleetTool(id:name)].agents += count
+    }
+    tools = groups.values.sorted { $0.id < $1.id }
+  }
   let id: String, platform: String, timestamp: Int, cores: Int
   let sampleSeconds: Double
   let systemCPUPercent: Double?, aiCPUPercent: Double?, runtimeCPUPercent: Double?
@@ -37,19 +125,26 @@ struct MachineReport: Identifiable, Codable {
   }
   func fresh(_ now: Int) -> Bool { (now - 150...now + 10).contains(timestamp) }
   var valid: Bool {
-    guard version == 1, Self.validName(id), ["macOS","Linux"].contains(platform),
+    guard version == 1, Self.validName(id), ["macOS","Linux","Windows"].contains(platform),
       (1...65536).contains(cores), (1...4102444800).contains(timestamp),
       sampleSeconds.isFinite, sampleSeconds > 0, sampleSeconds <= 95,
       (0...10000000).contains(linked), (0...linked).contains(measured),
       runtimes.count <= 16, runtimes.allSatisfy(LocalEngine.isLocal)
     else { return false }
+    if let tools {
+      guard tools.count <= 32, tools.allSatisfy({ $0.valid }), Set(tools.map { $0.id }).count == tools.count else { return false }
+    }
+    guard [jobs,busy,subagents,workers].compactMap({$0}).allSatisfy({ (0...10000000).contains($0) }) else { return false }
+    for (source,targets) in launches ?? [:] {
+      guard FleetTool(id:source).valid, targets.allSatisfy({ FleetTool(id:$0.key).valid && (0...10000000).contains($0.value) }) else { return false }
+    }
     if let tokens {
       guard tokens.count <= TokenTotal.names.count, tokens.allSatisfy({ $0.valid }),
         Set(tokens.map { $0.provider }).count == tokens.count,
         let tokensSince, (0...timestamp).contains(tokensSince), timestamp - tokensSince <= 90000 else { return false }
     }
     return [aiCPUPercent, runtimeCPUPercent, systemCPUPercent].compactMap { $0 }.allSatisfy { (0...101).contains($0) }
-      && [aiMemoryBytes,runtimeMemoryBytes,writeBytesPerSecond].compactMap { $0 }.allSatisfy { $0 >= 0 }
+      && [aiMemoryBytes,runtimeMemoryBytes,writeBytesPerSecond].compactMap { $0 }.allSatisfy { (0...1000000000000000).contains($0) }
   }
   static func read(_ url: URL) -> MachineReport? {
     guard let info = try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
@@ -114,12 +209,14 @@ struct SpeedReport: Decodable {
 
 enum MachineCommand {
   static let guide = """
-  agentmeter report --name HOST [--tokens] [--folder DIR [--every 15..60]]
+  agentmeter report --name HOST [--tokens] [--details] [--announce] [--folder DIR [--every 15..60]]
   agentmeter machines [--folder DIR] [--name HOST] [--json]
   report measures this machine independently for one second. Without --folder it prints JSON.
   A folder must already exist. Use a unique label per machine. With --every, keep updating a
   single HOST.agentmeter.json file until stopped. No network listener or automatic file transfer.
-  --tokens adds today's Codex, Claude Code and Grok totals from this user's local logs, counted
+  --details includes per-tool CPU, memory, disk, available GPU, estimated activity and cost.
+  --announce advertises only the host alias via Bonjour on macOS with --every.
+  --tokens adds today's Codex, Claude Code, local AI and Grok totals from this user's local logs, counted
   from the machine's own midnight. No session, model, account label or path is included.
   machines reads the specified folder or the one selected in the desktop app. Results older than
   150 seconds or over 10 seconds in the future are marked stale. Linux memory is summed RSS.
@@ -130,7 +227,7 @@ enum MachineCommand {
     let send = args[0] == "report"
     while let key = it.next() {
       guard options[key] == nil else { Report.fail(guide) }
-      if (key == "--json" && !send) || (key == "--tokens" && send) { options[key] = "yes"; continue }
+      if (key == "--json" && !send) || (["--tokens","--details","--announce"].contains(key) && send) { options[key] = "yes"; continue }
       guard key == "--name" || key == "--folder" || (send && key == "--every"),
         let value = it.next(), !value.isEmpty, !value.hasPrefix("--") else { Report.fail(guide) }
       options[key] = value
@@ -143,20 +240,26 @@ enum MachineCommand {
       guard !inventory.unavailable else { Report.fail("Reports folder unavailable",2) }
       let now = epoch()
       let reports = inventory.items.filter { options["--name"] == nil || $0.id == options["--name"] }
+      let fleet = FleetSummary(reports,now:now)
       if options["--json"] != nil {
         let data = reports.map { r -> [String:Any] in
           var fields = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as? [String:Any]) ?? [:]
           fields["fresh"] = r.fresh(now)
           fields["ageSeconds"] = now - r.timestamp
-          fields["memoryBasis"] = r.platform == "Linux" ? "rss" : "footprint"
+          fields["memoryBasis"] = r.platform == "Linux" ? "rss" : r.platform == "Windows" ? "workingSet" : "footprint"
           return fields
         }
-        Report.json(["machines":data,"ignored":inventory.ignored])
+        let rollup = try? JSONSerialization.jsonObject(with:JSONEncoder().encode(fleet))
+        Report.json(["machines":data,"ignored":inventory.ignored,"fleet":rollup ?? [:]])
       } else {
+        print(fleet.label)
         for r in reports {
           let state = r.fresh(now) ? "current" : "STALE"
           print(r.id,r.platform,state,"age=\(now-r.timestamp)s","AI",pct(r.aiCPUPercent),"runtimes",pct(r.runtimeCPUPercent),
             "RAM",bytes(r.aiMemoryBytes),"writes",bytes(r.writeBytesPerSecond)+"/s",r.runtimes.joined(separator:","))
+          for tool in r.tools ?? [] {
+            print(" ",tool.id,"≈",tool.agents,"agents",pct(tool.cpuPercent),"CPU",bytes(tool.memoryBytes),tool.total,"tokens",tool.costText)
+          }
           if let usage = r.tokenSummary { print("  tokens since host midnight ·",usage) }
         }
         if reports.isEmpty { print("No matching reports") }
@@ -180,7 +283,25 @@ enum MachineCommand {
     Report.fail("This platform has no process sampler.",2)
     #endif
     #if os(macOS) || os(Linux)
-    let counter = options["--tokens"] == nil ? nil : TokenCounter()
+    let detailed = options["--details"] != nil
+    #if os(macOS)
+    var announcement:NetService?
+    if options["--announce"] != nil {
+      guard interval > 0 else { Report.fail(guide) }
+      announcement = NetService(domain:"local.",type:"_agentmeter._tcp.",name:name,port:9)
+      announcement?.publish(options:.noAutoRename)
+    }
+    defer { announcement?.stop() }
+    #else
+    if options["--announce"] != nil { Report.fail("Use your platform's DNS-SD publisher or folder discovery.") }
+    #endif
+    func recentMeter() -> Meter? {
+      guard detailed, let data = try? Data(contentsOf:cache), let m = try? JSONDecoder().decode(Meter.self,from:data),
+        (epoch()-90...epoch()+5).contains(m.updated), midnight(m.updated)==midnight(epoch()),
+        m.today.count == sources.count else { return nil }
+      return m
+    }
+    var counter = options["--tokens"] == nil && (!detailed || recentMeter() != nil) ? nil : TokenCounter()
     // Read existing logs first so that import work stays out of the process sample.
     if interval == 0 { _ = counter?.update(epoch()) }
     _ = probe.sample(epoch(),children:true)
@@ -188,10 +309,16 @@ enum MachineCommand {
     repeat {
       let sample = probe.sample(epoch(),children:true)
       var report = MachineReport(name:name,platform:platform,sample:sample)
-      if let counter {
+      if let live = recentMeter(), options["--tokens"] == nil {
+        report.enrich(sample,meter:live)
+        report.tokensPartial = !live.problems.isEmpty
+      } else if detailed || counter != nil {
+        if counter == nil { counter = TokenCounter() }
+        guard let counter else { return }
         report.tokens = counter.update(report.timestamp,budget:interval > 0 ? 5 : 0)
         report.tokensSince = counter.since
         report.tokensPartial = counter.partial
+        if detailed { report.enrich(sample,meter:counter.meter) }
       }
       if report.valid && sample.load.visible > 0 {
         do {
@@ -205,7 +332,7 @@ enum MachineCommand {
           } else { print(String(decoding:bytes,as:UTF8.self)) }
         } catch { Report.fail("Cannot write report. Check the selected directory.",2) }
       } else if interval == 0 { Report.fail("No usable sample. Retry after wake.",2) }
-      if interval > 0 { Thread.sleep(forTimeInterval: Double(interval)) }
+      if interval > 0 { RunLoop.current.run(until:Date().addingTimeInterval(Double(interval))) }
     } while interval > 0
     #endif
   }

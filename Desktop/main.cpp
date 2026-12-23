@@ -1,4 +1,5 @@
 #include "live.h"
+#include "fleet.h"
 #include "insights.h"
 #include <QtWidgets>
 #include <QtConcurrent/QtConcurrentRun>
@@ -134,7 +135,7 @@ public:
         const int i = qBound(0,int(event->position().x()*60/width()),59);
         const auto time = QDateTime::fromSecsSinceEpoch((start+i*step)*60);
         QToolTip::showText(event->globalPosition().toPoint(),time.toString(step>30 ? "dd MMM hh:mm" : "hh:mm") + "   " +
-                           unit + "   " + (values[i]<0 ? QString("—") : QLocale().toString(values[i])) +
+                           unit + "   " + (unit=="API cost" ? buckets[i].money() : values[i]<0 ? QString("—") : QLocale().toString(values[i])) +
                            QString("\nFresh %1 · Read %2 · Out %3\nRecords %4 · Writes reported %5 · Thinking reported %6")
                            .arg(buckets[i].fresh).arg(buckets[i].cached).arg(buckets[i].output)
                            .arg(buckets[i].records).arg(buckets[i].writesKnown).arg(buckets[i].thinkingKnown),this);
@@ -175,6 +176,35 @@ public:
 
 class Window : public QWidget {
     QSettings prefs;
+    QWidget *fleetPage=new QWidget;
+    QLabel *fleetBanner=new QLabel;
+    QTreeWidget *hosts=new QTreeWidget;
+    QFutureWatcher<QJsonObject> fleetReader;
+    void refreshFleet() {
+        if (tabs->currentIndex()!=7 || fleetReader.isRunning()) return;
+        auto path=prefs.value("fleetFolder").toString();
+        fleetReader.setFuture(QtConcurrent::run([path]{return Fleet::read(path);}));
+    }
+    void renderFleet() {
+        auto f=fleetReader.result();
+        QSet<QString> expanded;
+        for (int i=0;i<hosts->topLevelItemCount();++i)
+            if (hosts->topLevelItem(i)->isExpanded()) expanded.insert(hosts->topLevelItem(i)->text(0));
+        hosts->clear();
+        fleetBanner->setText(f.isEmpty() ? "Select a private sync folder or mounted Tailscale share." :
+            QString("%1 live hosts  ·  ≈%2 agents  ·  Expand a machine for tool details").arg(f["hosts"].toInt()).arg(f["estimatedAgents"].toInt()));
+        auto show=[](QJsonValue v) {return v.isDouble() ? QString::number(v.toDouble(),'f',1) : QString("—");};
+        auto size=[](QJsonValue v) {return v.isDouble() ? compact(v.toInteger()) : QString("—");};
+        for (QJsonValue r : f["machines"].toArray()) {
+            const auto id=r["id"].toString();
+            auto host=new QTreeWidgetItem(hosts,QStringList{id,r["platform"].toString(),r["fresh"].toBool()?"Live":"Stale",
+                show(r["aiCPUPercent"]),size(r["aiMemoryBytes"]),size(r["writeBytesPerSecond"])});
+            for (QJsonValue t : r["tools"].toArray())
+                new QTreeWidgetItem(host,QStringList{t["id"].toString(),"",size(t["agents"]),show(t["cpuPercent"]),
+                    size(t["memoryBytes"]),size(t["writeBps"]),size(t["input"]),size(t["cached"]),size(t["output"]),show(t["estimatedUSD"])});
+            host->setExpanded(expanded.contains(id));
+        }
+    }
     QTabBar *tabs = new QTabBar;
     Insights *insights = new Insights;
     QWidget *traffic = new QWidget;
@@ -418,7 +448,7 @@ class Window : public QWidget {
         bars->set(m,endAt,step,metric->currentIndex(),metric->currentText(),first,historic() ? rangeStart/60 : -1);
         summary->setText((it==groups.cend() ? (source.isEmpty() ? QString("All sources") : source) : chosen) + "    ·    " +
             QLocale().toString(m.total()) + (historic() ? " in range    ·    " : " today    ·    ") + QString::number(m.minutes.size()) +
-            " active min    ·    " + compact(m.json()["peakMinute"].toInteger()) + " peak/min");
+            " active min    ·    " + compact(m.json()["peakMinute"].toInteger()) + " peak/min   ·   API est. "+m.money());
     }
     void fill() {
         rebuildScope();
@@ -430,6 +460,13 @@ class Window : public QWidget {
         selection->setText(first<0 ? (historic() ? QString("Range  ·  %1 records  ·  %2 read errors").arg(scope.records).arg(past.unreadable) : QString("Today  ·  select a bar or row")) :
                            QDateTime::fromSecsSinceEpoch(first*60).toString(historic() ? "dd MMM hh:mm" : "hh:mm")+"   ·   "+
                            QLocale().toString(scope.total())+" tokens   ·   "+QString::number(scope.records)+" records");
+        if (group->currentIndex()==3 && !historic()) {
+            const auto estimates=data.estimates();
+            QStringList counts;
+            for (auto it=estimates.begin();it!=estimates.end();++it) counts<<it.key()+" "+QString::number(it.value().toInt());
+            selection->setText("Estimated active   ·   "+counts.join("   ·   "));
+            selection->setToolTip("Larger of recent or busy sessions plus recent subagents, or nested AI commands per provider. Waiting commands can count.");
+        }
         table->setRowCount(int(groups.size()));
         const bool liveSession = !historic() && group->currentIndex()>=2;
         for (int j=table->columnCount()-4;j<table->columnCount();++j) table->setColumnHidden(j,!liveSession);
@@ -445,10 +482,15 @@ class Window : public QWidget {
                 auto state = busy ? "Busy" : t>=data.now-120 ? "Recent" : "Quiet";
                 auto detail = QString("%1 · %2s · %3 · %4").arg(state).arg(qMax<qint64>(0,data.now-t))
                     .arg(data.sessionModels.value(name,"—"),name);
+                if (data.jobs.contains(name)) detail.prepend(QString("%1 jobs · ").arg(data.jobs.value(name).size()));
+                if (!data.subagents.value(name).isEmpty()) detail.prepend(QString("%1 subs · ").arg(data.subagents.value(name).size()));
                 title->setText(detail);
                 title->setForeground(QColor(busy ? "#62ddbd" : "#abc5dd"));
             }
-            title->setToolTip(title->text());
+            QStringList hints{title->text()};
+            for (QJsonValue job : data.jobs.value(name))
+                hints<<QString("%1 · PID %2 · %3").arg(job["id"].toString()).arg(job["pid"].toInt()).arg(job["tools"].toArray().toVariantList().isEmpty() ? "Shell" : job["tools"].toVariant().toStringList().join(" + "));
+            title->setToolTip(hints.join("\n"));
             table->setItem(r,0,title);
             int c = 1;
             auto cell = [&](qint64 n, qint64 known = -1) {
@@ -467,6 +509,14 @@ class Window : public QWidget {
             cell(m.minutes.size()); cell(m.json()["peakMinute"].toInteger()); cell(m.peak); cell(m.longInput);
             cell(m.metric(11)); cell(m.metric(10));
             for (int k=0;k<detailNames().size();++k) cell(m.metric(k+12),m.samples.value(detailNames()[k]));
+            for (double dollars : {m.usd(),m.inputUSD,m.cachedUSD,m.writeUSD,m.outputUSD}) {
+                auto price=new QTableWidgetItem;
+                if (m.priced) price->setData(Qt::DisplayRole,qRound64(dollars*1e9)/1e9);
+                else price->setText("—");
+                if (m.priced<m.records) price->setForeground(QColor("#f4be76"));
+                price->setToolTip(QString("Standard API equivalent in USD · %1/%2 priced · %3 assumptions · excludes plan fees").arg(m.priced).arg(m.records).arg(m.assumed));
+                table->setItem(r,c++,price);
+            }
             if (liveSession) {
                 const auto stop = data.now/60+1;
                 const auto recent = source.slice(stop-15,stop), prior = source.slice(stop-30,stop-15);
@@ -527,7 +577,7 @@ public:
             cards.append(label);
         }
         layout->addLayout(strip);
-        for (QString page : {"Agents","Performance","Disk I/O","Local AI","Diagnostics","History","Quotas"}) tabs->addTab(page);
+        for (QString page : {"Agents","Performance","Disk I/O","Local AI","Diagnostics","History","Quotas","Fleet"}) tabs->addTab(page);
         tabs->setExpanding(true);
         layout->addWidget(tabs);
         sources->setAccessibleName("Usage by provider today");
@@ -540,6 +590,22 @@ public:
         breakdown->hide();
         layout->addWidget(insights,1);
         layout->addWidget(traffic,1);
+        auto fleetLayout=new QVBoxLayout(fleetPage);
+        auto fleetHead=new QHBoxLayout;
+        auto chooseFolder=new QPushButton("Choose reports folder…");
+        fleetHead->addWidget(fleetBanner,1);
+        fleetHead->addWidget(chooseFolder);
+        fleetLayout->addLayout(fleetHead);
+        hosts->setHeaderLabels({"Host / Tool","OS","Status / Est.","AI CPU %","RAM B","Write B/s","Input","Cached","Output","API est. $"});
+        hosts->setColumnWidth(0,185);
+        fleetLayout->addWidget(hosts);
+        layout->addWidget(fleetPage,1);
+        fleetPage->hide();
+        connect(chooseFolder,&QPushButton::clicked,this,[this] {
+            auto path=QFileDialog::getExistingDirectory(this,"Private Fleet reports folder");
+            if (!path.isEmpty()) { prefs.setValue("fleetFolder",path); refreshFleet(); }
+        });
+        connect(&fleetReader,&QFutureWatcher<QJsonObject>::finished,this,[this]{ renderFleet(); });
         auto body = new QVBoxLayout(traffic);
         body->setContentsMargins(0,0,0,0);
         auto dates = new QHBoxLayout;
@@ -563,6 +629,7 @@ public:
         metric->addItems({"Total","Fresh input","Cache reads","Output","Excl. reads","Records","Writes","Thinking","Max excl.","Long input","Cache hit %","Avg output"});
         metric->addItems({"5m cache writes","1h cache writes","Web searches","Web fetches","Mean turn (ms)","Mean first token (ms)",
                           "Mean load (ms)","Mean decode (ms)","Mean prefill (ms)","Mean total (ms)"});
+        metric->addItem("API cost");
         chartHead->addWidget(metric);
         range->addItems({"Last hour  ·  1 min","Last 5 hours  ·  5 min","Today  ·  30 min"});
         chartHead->addWidget(range);
@@ -586,9 +653,10 @@ public:
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setShowGrid(false);
         table->setAlternatingRowColors(true);
-        table->setColumnCount(19+int(detailNames().size()));
+        table->setColumnCount(24+int(detailNames().size()));
         table->setHorizontalHeaderLabels(QStringList{"Source","Total","Fresh input","Cache reads","Output","Excl. reads",
-            "Records","Writes","Thinking","Active min","Peak / min","Max excl.","Long input","Avg output","Cache hit %"}+detailNames()+QStringList{"15m excl.","15m output","15m records","Δ 15m excl."});
+            "Records","Writes","Thinking","Active min","Peak / min","Max excl.","Long input","Avg output","Cache hit %"}+detailNames()+QStringList{"API est. $","Input $","Read $","Write $","Output $","15m excl.","15m output","15m records","Δ 15m excl."});
+        table->horizontalHeader()->moveSection(15+int(detailNames().size()),2);
         table->setColumnWidth(0,205);
         table->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
         table->horizontalHeader()->setDefaultSectionSize(112);
@@ -660,7 +728,9 @@ public:
             group->show();
             const bool usage = page==0 || page==5;
             traffic->setVisible(usage);
-            insights->setVisible(!usage);
+            fleetPage->setVisible(page==7);
+            insights->setVisible(!usage && page!=7);
+            if (page==7) { insights->showPage(0); refreshFleet(); return; }
             insights->showPage(QList<int>{0,1,2,3,5,0,4}[page]);
             if (usage) {
                 period->setCurrentIndex(0);
@@ -791,6 +861,7 @@ public:
         data.quotas = Limits::fresh(data.quotas,data.now);
         checkLimits();
         insights->reading(data);
+        refreshFleet();
         agents = data.agents();
         updateSources();
         if (!testing && !server.isListening() && data.now && !data.partial &&
@@ -850,7 +921,7 @@ public:
     bool exercise(const Snapshot &s) {
         display(s);
         show();
-        for (const int index : {0,1,2,3,4,6,5}) {
+        for (const int index : {0,1,2,3,4,6,7,5}) {
             tabs->setCurrentIndex(index);
             qApp->processEvents();
         }
@@ -921,6 +992,8 @@ int selfTest()
     auto s = scan();
     if (s.all.total()!=145 || scan().all.records!=3 || s.all.cached!=110 || s.all.thinking!=2
         || s.all.thinkingKnown!=1 || s.all.write!=2 || s.all.minutes.size()!=1) return 4;
+    if (!Fleet::write(dir.path(),Fleet::report(s,"test-node",1.0)) ||
+        Fleet::read(dir.path())["hosts"].toInt()!=1 || Fleet::valid("../bad")) return 22;
     const auto extra = head + R"("id":"deep","model":"deepseek","usage":{"prompt_tokens":20,"prompt_cache_hit_tokens":15,"completion_tokens":5}})" + "\n";
     if (!write(".agentmeter/feeds/DeepSeek/usage.jsonl",extra+extra)) return 8;
     const auto grok = QByteArray("{\"timestamp\":")+QByteArray::number(s.now)+R"(,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":5,"outputTokens":4}}}})"+"\n";

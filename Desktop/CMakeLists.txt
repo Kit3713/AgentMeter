@@ -10,7 +10,7 @@ qt_add_library(MeterEngine STATIC cli.cpp live.h limits.h meter.h meter.cpp coun
 target_include_directories(MeterEngine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
 target_link_libraries(MeterEngine PUBLIC Qt6::Core Qt6::Network PRIVATE Qt6::Sql)
 if(APPLE)
-    target_sources(MeterEngine PRIVATE ../SharedCore/GPU.c)
+    target_sources(MeterEngine PRIVATE ../SharedCore/GPU.c ../SharedCore/Tasks.c)
     target_link_libraries(MeterEngine PRIVATE "-framework IOKit" "-framework CoreFoundation")
 endif()
 qt_add_executable(AgentMeterDesktop WIN32 MACOSX_BUNDLE main.cpp insights.h)

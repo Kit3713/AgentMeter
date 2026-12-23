@@ -20,6 +20,8 @@ static bool match(QString name)
 Processes processes()
 {
     Processes found;
+    QHash<qint64,qint64> parents;
+    QHash<qint64,quint64> births;
 #if defined(Q_OS_WIN)
     auto list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
     if (list == INVALID_HANDLE_VALUE) return found;
@@ -30,6 +32,7 @@ Processes processes()
         do {
             const auto name = QString::fromWCharArray(info.szExeFile);
             DWORD id = 0;
+            parents[info.th32ProcessID]=info.th32ParentProcessID;
             if (!match(name) || !ProcessIdToSessionId(info.th32ProcessID,&id) || id != session) continue;
             auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,info.th32ProcessID);
             if (!handle) continue;
@@ -63,9 +66,11 @@ Processes processes()
         const auto start = stat.indexOf('('), end = stat.lastIndexOf(')');
         if (start < 0 || end <= start) continue;
         const auto name = QString::fromLocal8Bit(stat.mid(start+1,end-start-1));
-        if (!match(name)) continue;
         const auto fields = stat.mid(end+2).split(' ');
         if (fields.size() < 22 || fields[0] == "Z") continue;
+        parents[id.toLongLong()]=fields[1].toLongLong();
+        births[id.toLongLong()]=fields[19].toULongLong();
+        if (!match(name)) continue;
         Sample p{name,fields[19].toULongLong(),(fields[11].toDouble()+fields[12].toDouble())/ticks,
                  fields[21].toLongLong()*page};
         QFile io(base + "/io");
@@ -87,6 +92,8 @@ Processes processes()
         proc_bsdinfo info{};
         if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof(info)) != sizeof(info) ||
             info.pbi_uid != geteuid()) continue;
+        parents[pid]=info.pbi_ppid;
+        births[pid]=info.pbi_start_tvsec*1000000+info.pbi_start_tvusec;
         const auto name = QString::fromUtf8(info.pbi_name[0] ? info.pbi_name : info.pbi_comm);
         if (!match(name)) continue;
         rusage_info_v2 usage{};
@@ -96,6 +103,23 @@ Processes processes()
             qint64(usage.ri_phys_footprint),qint64(usage.ri_diskio_bytesread),qint64(usage.ri_diskio_byteswritten)});
     }
 #endif
+    for (auto it=found.begin();it!=found.end();++it) {
+        if (!am_runner(it->name.toUtf8().constData())) continue;
+        auto pid=it.key();
+        for (int depth=0;depth<48;++depth) {
+            const auto parent=parents.value(pid);
+            if (parent<=0 || parent==pid || parent==it.key() || births.value(parent)>births.value(pid)) break;
+            if (found.contains(parent)) {
+                const auto p=found.value(parent);
+                if (p.born>it->born) break;
+                auto origin=QString::fromUtf8(am_client(p.name.toUtf8().constData()).provider);
+                auto tool=QString::fromUtf8(am_client(it->name.toUtf8().constData()).provider);
+                if (depth>0 || origin!=tool) it->launchedBy=origin;
+                break;
+            }
+            pid=parent;
+        }
+    }
     return found;
 }
 

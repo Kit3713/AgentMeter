@@ -150,6 +150,7 @@ struct Plot: View {
   }
   func label(_ n: Double) -> String {
     if n < 0 { return "Unknown" }
+    if style == "usd" { return APICost.usd(n / 1e6) }
     if style == "gpu" { return gpuText(n) + " ms/s" }
     if style == "%" { return pct(n) }
     if style == "B" || style == "B/s" { return bytes(Int(n)) + (style == "B/s" ? "/s" : "") }
@@ -215,6 +216,26 @@ struct Plot: View {
   }
 }
 
+private struct AgentEvidence: View {
+  let m: Meter
+  var routes: [String] {
+    (m.launches ?? [:]).flatMap { source, targets in
+      targets.map { "\(source) → \($0.key) × \($0.value)" }
+    }.sorted()
+  }
+  var body: some View {
+    let estimates = m.estimatedByProvider
+    let summary = estimates.keys.sorted().map { "\($0) \(estimates[$0]!)" }.joined(separator:"   ·   ")
+    VStack(alignment:.leading,spacing:5) {
+      Text(verbatim:"Estimated   \(summary.isEmpty ? "No activity detected" : summary)   ·   \(m.childCount) subagents seen in 2 min")
+        .font(.callout.monospacedDigit()).foregroundStyle(accent)
+      if !routes.isEmpty { Text(routes.joined(separator:"   ·   ")).font(.caption).foregroundStyle(soft) }
+      Text("Uses the larger count per tool from busy or last-minute sessions plus recent subagents, or nested AI commands. Waiting jobs can still appear.")
+        .font(.caption).foregroundStyle(soft)
+    }
+  }
+}
+
 struct SessionView: View {
   @ObservedObject var store: Store
   let d: ViewData
@@ -222,7 +243,8 @@ struct SessionView: View {
     let m = d.meter
     let l = d.impact?.load
     HStack(spacing: 10) {
-      Stat("Busy sessions", String(m.busyCount), "\(m.recent.count - m.busyCount) recent · \(m.childCount) recent subs")
+      Stat("Est. active agents", "≈" + String(m.estimatedAgents), "\(m.busyCount) busy sessions · \(m.jobCount) jobs")
+        .help("Expand a Claude session to see live terminal jobs. Subagents have reported usage within two minutes.")
       Stat(
         "Tokens today", compact(m.totalToday), compact(sum(m.today).uncached) + " excluding reads",
         palette[0])
@@ -237,6 +259,7 @@ struct SessionView: View {
         "AI CPU · live", accent, store.liveTrend(d).compactMap { l in l.machineShare.map { (l.t, $0) } }, "%")
     }.frame(height: 142)
     VStack(alignment: .leading, spacing: 4) {
+      AgentEvidence(m:m)
       LiveControls(store: store)
       Divider()
       ScrollView {
@@ -244,7 +267,7 @@ struct SessionView: View {
       }
     }.modifier(Panel())
     Text(
-      "Busy uses a Codex turn or Claude status with a live process. Recent means activity within 2 min. Subagents count toward parent totals."
+      "Busy uses a Codex turn, live Claude status or verified terminal job. Recent means activity within 2 min. Subagents count toward parent totals."
     ).font(.caption).foregroundStyle(soft)
   }
 }
@@ -610,7 +633,15 @@ private struct UsageDetailRow: View {
     HStack(spacing:5) {
       Text(label).lineLimit(1).truncationMode(.middle).frame(maxWidth:.infinity,alignment:.leading).help(label)
       field("Records",v.requests.formatted(),78,"Indexed usage events, which may combine several requests")
-      if mode == "Efficiency" {
+      if mode == "Cost" {
+        let price = v.cost
+        field("Priced",String(price.priced),64,"Records with a known model rate")
+        field("Input",price.priced > 0 ? APICost.usd(price.input) : nil,80,"Fresh input excluding separately priced writes")
+        field("Reads",price.priced > 0 ? APICost.usd(price.cached) : nil,76,"Cached input")
+        field("Writes",price.priced > 0 ? APICost.usd(price.writes) : nil,76,"Separate cache creation charges")
+        field("Output",price.priced > 0 ? APICost.usd(price.output) : nil,80,"Includes reported reasoning")
+        field("API est.",price.label,94,"Standard USD rates · \(price.assumed) records assume cache duration or peak schedule")
+      } else if mode == "Efficiency" {
         field("Share",pct(v.share(of:total)),64,"Share of all tokens in the selected scope")
         field("Cache hit",pct(v.cacheRate),76,"Recorded cache reads divided by all input tokens")
         field("Uncached",c.uncached.formatted(),112,"Input excluding cache reads, plus output")
@@ -685,9 +716,11 @@ private struct TokenMix: View {
       if !usage.samples.isEmpty {
         LazyVGrid(columns:[GridItem(.adaptive(minimum:160),alignment:.leading)], alignment:.leading) {
           ForEach(Report.extras.filter { usage.known($0) > 0 },id:\.self) { k in
+            let label: String = usageLabels[k] ?? k
+            let reading: String = usage.value(k)?.formatted() ?? "—"
             VStack(alignment:.leading) {
-              Text(usageLabels[k] ?? k).foregroundStyle(soft)
-              Text((usage.value(k)?.formatted() ?? "—") + " · " + String(usage.known(k)) + " samples")
+              Text(label).foregroundStyle(soft)
+              Text(verbatim:"\(reading) · \(usage.known(k)) samples")
             }.font(.caption.monospacedDigit())
           }
         }
@@ -748,7 +781,7 @@ struct HistoryView: View {
       let metric = usageLabels.first { $0.value == store.value }?.key
       let known = metric.map { v?.known($0) ?? 0 } ?? (v?.requests ?? 0)
       let n = v.map(score) ?? -1
-      let amount = n < 0 ? "—" : n.formatted() + (store.value.hasSuffix("%") ? "%" : "")
+      let amount = store.value == "API cost" ? (v?.cost.label ?? "—") : n < 0 ? "—" : n.formatted() + (store.value.hasSuffix("%") ? "%" : "")
       HStack {
         Text(name).lineLimit(1).truncationMode(.middle).help(name)
         Spacer()
@@ -834,7 +867,7 @@ struct HistoryView: View {
     }
     Plot(
       store.value + " · " + (series.dailyChart ? "daily" : duration(series.step)) + " · click to inspect", accent,
-      plot(series), store.value.hasSuffix("%") ? "%" : "n", bars:true, selected:store.timeFilter?.lowerBound
+      plot(series), store.value == "API cost" ? "usd" : store.value.hasSuffix("%") ? "%" : "n", bars:true, selected:store.timeFilter?.lowerBound
     ) { t in
       let end = series.dailyChart ? midnight(t,1) : t + series.step
       store.inspect(store.timeFilter?.lowerBound == t ? nil : t..<end)
@@ -858,8 +891,10 @@ struct HistoryView: View {
           }.pickerStyle(.segmented).labelsHidden().frame(width: 415)
         }
       Spacer()
+      Button("API est. " + p.overall.cost.label) { store.historyDetail = "Cost" }
+        .buttonStyle(.plain).foregroundStyle(accent).help(p.overall.cost.coverage + " · Standard USD rates, excludes subscriptions. Show cost breakdown.")
       Picker("Details",selection:$store.historyDetail) {
-        ForEach(["Rank","Tokens","Efficiency","Coverage","Peaks","Pace","Mix"],id:\.self) { Text($0) }
+        ForEach(["Rank","Tokens","Cost","Efficiency","Coverage","Peaks","Pace","Mix"],id:\.self) { Text($0) }
       }.labelsHidden().frame(width:142)
       }
       row(store.group,nil,total.total)
@@ -895,12 +930,14 @@ struct HistoryView: View {
       Divider()
       row("Total",p.overall,total.total).bold().textSelection(.enabled)
       if let key = usageLabels.first(where: { $0.value == store.value })?.key {
-        let reading = p.overall.value(key)?.formatted() ?? "—"
+        let reading = key == "api-microusd" ? p.overall.cost.label : (p.overall.value(key)?.formatted() ?? "—")
         let coverage = "\(p.overall.known(key)) of \(p.overall.requests)"
         Text(verbatim:"Chart & rank · \(store.value)    \(reading)    ·    \(coverage) records report it. Orange bars indicate unknown values.")
           .font(.caption).foregroundStyle(accent)
       }
-      Text(store.historyDetail == "Rank"
+      Text(store.historyDetail == "Cost"
+        ? "Estimated USD at standard API rates. * Partial. — No priced records. Excludes plan fees, tools and discounts. Unspecified cache writes use short retention."
+        : store.historyDetail == "Rank"
         ? "Rank uses the chart metric. Share uses all selected tokens. Expand a row to see reported fields. Timings use matched records only."
         : store.historyDetail == "Pace"
         ? "A minute counts once if any records arrived. Peak includes cache reads. Gaps measure silence between records, not idle time."
@@ -936,7 +973,8 @@ struct QuotasView: View {
           Stat("Tokens today",compact(m.totalToday),compact(sum(m.today).uncached) + " excl. reads",palette[0])
           Stat("Next hour", compact(m.projectedHour), "Based on the last hour")
           Stat("Tokens / min", compact(m.perMinute), "Last 15 full minutes", palette[0])
-          Stat("Reporting", String(m.visible.filter { m.week[$0].total > 0 }.count) + " / " + String(m.visible.count), "Sources with tokens in 7d", palette[3])
+          Stat("API estimate today",m.apiCost.label,m.apiCost.coverage,palette[3])
+            .help("Equivalent at published token rates in USD. * Partial coverage. Subscription fees excluded.")
         }
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 210))], spacing: 10) {
           ForEach(m.visible, id: \.self) { i in
@@ -1310,6 +1348,7 @@ struct SettingsView: View {
 }
 
 private let usageLabels = [
+  "api-microusd":"API cost",
   "write":"Cache writes","thinking":"Thinking","cache-rate":"Cache hit %","output-share":"Output %",
   "thinking-share":"Thinking %","write-share":"Writes %","peak-input":"Max input","peak-output":"Max output",
   "long-prompts":"Long prompts","average-input":"Avg input","average-uncached":"Avg uncached",

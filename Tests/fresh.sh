@@ -15,6 +15,7 @@ mkdir -p "$HOME"/{.codex/sessions,.claude/projects,.gemini/antigravity-cli/conve
 import json,sys
 d=json.load(sys.stdin)
 assert d["overall"]["total"]==60
+assert d["overall"]["pricedRecords"]==2 and abs(d["overall"]["estimatedUSD"]-.0004596)<1e-10
 assert {x["key"]:x["total"] for x in d["rows"]}=={"Codex":30,"Claude Code":20,"Grok":10}'
 # No real provider login, network requests, or model calls.
 reset=$(($(date +%s)+3600))
@@ -34,6 +35,14 @@ assert not d["tokensPartial"]
 assert sum(r["input"] + r["cached"] + r["output"] for r in d["tokens"]) == 60
 assert all(set(row)=={"provider","input","cached","output"} for row in d["tokens"])'
 echo "PASS • shared reports contain only provider aggregates"
+mkdir "$area/fleet"
+"$cli" report --name one --details --folder "$area/fleet"
+"$cli" machines --folder "$area/fleet" --json | python3 -c '
+import json,sys
+x=json.load(sys.stdin)
+assert x["fleet"]["hosts"]==1 and x["fleet"]["tokens"]==60 and x["fleet"]["priced"]==2
+assert x["machines"][0]["tools"] and "sessions" not in x["machines"][0]'
+echo "PASS • opt-in fleet rollup, token pricing and tool details"
 
 "$cli" query --since all --by provider-model --details --json | python3 -c '
 import json,sys
@@ -49,8 +58,15 @@ if [[ -n "${2:-}" ]]; then
 import sys,json
 x=json.load(sys.stdin)
 assert not x["partial"] and x["today"]["total"]==60
+assert x["today"]["pricedRecords"]==2 and abs(x["today"]["estimatedUSD"]-.0004596)<1e-10
 assert {k:v["total"] for k,v in x["providers"].items()} == {"Codex":30,"Claude Code":20,"Grok":10}'
-  echo "PASS • Swift and Qt agree on shared local fixtures"
+  "$2" --report qt-node --folder "$area/fleet"
+  "$cli" machines --folder "$area/fleet" --json | python3 -c '
+import json,sys
+x=json.load(sys.stdin)
+assert x["fleet"]["hosts"]==2 and x["fleet"]["tokens"]==120 and x["fleet"]["priced"]==4, x["fleet"]'
+  "$2" --machines --folder "$area/fleet" | python3 -c 'import json,sys; assert json.load(sys.stdin)["hosts"]==2'
+  echo "PASS • Swift and Qt agree on shared local fixtures and two-way Fleet reports"
 fi
 
 "$cli" agents --json | python3 -c '

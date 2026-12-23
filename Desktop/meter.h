@@ -16,10 +16,18 @@ struct Event {
     QString provider, model, session;
     qint64 fresh = 0, cached = 0, output = 0, write = -1, thinking = -1;
     QMap<QString,qint64> details;
+    AMCost cost{};
     qint64 total() const { return fresh + cached + output; }
 };
 
 struct Bucket {
+    double inputUSD=0, cachedUSD=0, outputUSD=0, writeUSD=0;
+    qint64 priced=0, assumed=0;
+    double usd() const { return inputUSD+cachedUSD+outputUSD+writeUSD; }
+    QString money() const {
+        if (!priced) return QString("—");
+        return (usd()>0 && usd()<.01 ? QString("<$0.01") : "$"+QString::number(usd(),'f',2))+(priced<records?"*":"");
+    }
     qint64 fresh = 0, cached = 0, output = 0, records = 0, peak = 0;
     qint64 write = 0, thinking = 0, writesKnown = 0, thinkingKnown = 0, longInput = 0;
     qint64 last = 0;
@@ -42,6 +50,7 @@ struct Sample {
     quint64 born = 0;
     double seconds = -1;
     qint64 memory = -1, read = -1, written = -1;
+    QString launchedBy;
 };
 using Processes = QHash<qint64, Sample>;
 Processes processes();
@@ -54,6 +63,9 @@ struct Snapshot {
     QJsonObject impact, quotas;
     QStringList detected;
     QMap<QString,qint64> busy;
+    QMap<QString,QJsonArray> jobs;
+    QMap<QString,QMap<QString,qint64>> subagents;
+    QJsonObject estimates() const;
     QMap<QString,QString> sessionModels;
     QMap<QString,qint64> lastSeen;
     QMap<QString, Metrics> providers, models, sessions;

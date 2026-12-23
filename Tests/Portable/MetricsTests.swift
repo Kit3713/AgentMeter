@@ -3,6 +3,21 @@ import XCTest
 @testable import MeterCLI
 
 final class MetricsTests: XCTestCase {
+  func testPerRecordPricing() {
+    func quote(_ model:String, _ c:Counts) -> APICost {
+      Fact(time:0,source:0,model:model,session:"test",counts:c).cost
+    }
+    let short = quote("gpt-6.3-astra",Counts(fresh:270000,cached:2000,output:10,reasoning:5))
+    XCTAssertEqual(short.micro,2161200)
+    XCTAssertEqual(quote("gpt-6.3-astra",Counts(fresh:270001,cached:2000,output:10)).micro,4322216)
+    let writes = Counts(fresh:30,cached:100,output:4,write:20,telemetry:["cache-5m":8,"cache-1h":12])
+    XCTAssertEqual(quote("claude-opus-5-6",writes).micro,276)
+    XCTAssertEqual(quote("gemini-4-carbon",Counts(cached:100,output:3)).micro,80)
+    XCTAssertEqual(quote("grok-4.7",Counts(fresh:1,cached:2,output:1)).micro,9)
+    XCTAssertNil(quote("gpt-6.3-astra-other",writes).micro)
+    XCTAssertNil(quote("claude-opus-5-6",Counts(fresh:1,write:2)).micro)
+    XCTAssertTrue(quote("unknown",writes).details["estimatedUSD"] is NSNull)
+  }
   func testActivityAndCoverage() throws {
     var v = Report.Values()
     XCTAssertNil(v.value("peak-minute"))

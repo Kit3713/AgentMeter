@@ -15,6 +15,7 @@ func gpuText(_ n: Double?) -> String {
   return n > 0 && n < 0.1 ? "<0.1" : String(format:"%.1f",n)
 }
 struct ImpactRow: Codable, Identifiable {
+  var launchedBy: String? = nil
   var gpuMsPerSecond: Double?
   var id: Int, parent: Int, root: Int, name: String, provider: String, child: Bool
   var cpu: Double?, memory: Int?, read: Int?, written: Int?
@@ -149,6 +150,17 @@ struct ProcessTracker {
         ImpactRow(
           id: r.pid, parent: r.parent, root: root, name: r.name, provider: brand, child: child,
           cpu: percent, memory: r.memory, read: diffCounter(r.read, old?.read), written: writes))
+    }
+    for i in rows.indices where !rows[i].child && am_runner(rows[i].name) {
+      guard var child = records[rows[i].id] else { continue }
+      for depth in 0..<48 {
+        guard let parent = records[child.parent], parent.pid != child.pid, parent.born <= child.born else { break }
+        if let origin = Self.brand(parent.name) {
+          if origin != rows[i].provider || depth > 0 { rows[i].launchedBy = origin }
+          break
+        }
+        child = parent
+      }
     }
     last = records
     let pc = rows.compactMap { $0.cpu }

@@ -1,4 +1,5 @@
 #include "live.h"
+#include "fleet.h"
 #include "limits.h"
 
 int runQuery(int argc, char **argv)
@@ -6,6 +7,10 @@ int runQuery(int argc, char **argv)
     QCoreApplication app(argc,argv);
     QCommandLineParser parser;
     parser.setApplicationDescription("AgentMeter local usage today. Queries the open dashboard. No provider calls.");
+    parser.addOption({"report","Write a detailed aggregate report for Fleet.","host"});
+    parser.addOption({"folder","Existing private reports directory.","path"});
+    parser.addOption({"every","Keep reporting at intervals of 15-60 seconds.","seconds"});
+    parser.addOption({"machines","Read Fleet reports from --folder as JSON."});
     const auto help = parser.addHelpOption();
     parser.addOption({"json","Print today's local counters as JSON."});
     parser.addOption({"by","Group rows by providers, models, sessions or agents.","group","providers"});
@@ -25,6 +30,33 @@ int runQuery(int argc, char **argv)
         return printHelp(1);
     }
     if (parser.isSet(help)) return printHelp(0);
+    if (parser.isSet("machines")) {
+        const auto r=Fleet::read(parser.value("folder"));
+        if (r.isEmpty()) return printHelp(1);
+        QTextStream(stdout)<<QJsonDocument(r).toJson(QJsonDocument::Compact)<<Qt::endl;
+        return 0;
+    }
+    if (parser.isSet("report")) {
+        const auto name=parser.value("report"), path=parser.value("folder");
+        const auto interval=parser.value("every").toInt();
+        if (!Fleet::valid(name) || path.isEmpty() || !QDir(path).exists() ||
+            (parser.isSet("every") && (interval<15 || interval>60))) return printHelp(1);
+        Reader reader;
+        auto scan=[&]{return reader.scan(QDir::homePath(),QSettings().value("local").toString(),!interval);};
+        scan();
+        QElapsedTimer timer; timer.start();
+        QThread::sleep(1);
+        do {
+            auto s=scan();
+            auto elapsed=timer.restart()/1000.;
+            if (elapsed>0 && elapsed<=95 && !Fleet::write(path,Fleet::report(s,name,elapsed))) {
+                QTextStream(stderr)<<"Unable to save Fleet report."<<Qt::endl;
+                return 2;
+            }
+            if (interval) QThread::sleep(interval);
+        } while (interval);
+        return 0;
+    }
     if (parser.isSet("statusline")) return Limits::statusLine();
     const auto from = QDate::fromString(parser.value("from"),Qt::ISODate);
     auto through = QDate::fromString(parser.value("through"),Qt::ISODate);
