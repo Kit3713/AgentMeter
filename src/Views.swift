@@ -234,6 +234,10 @@ struct SessionView: View {
 struct SystemView: View {
   @ObservedObject var store: Store
   let d: ViewData, disk: Bool
+  func writeFraction(_ linked: Int?, _ other: Int?) -> String {
+    guard let linked, let other, linked + other > 0 else { return "—" }
+    return pct(100.0 * Double(linked) / Double(linked + other))
+  }
   func series(_ samples: [Load], _ key: KeyPath<Load, Int?>) -> [(Int, Double)] {
     samples.compactMap { l in perSecond(l[keyPath: key], l.seconds).map { (l.t, Double($0)) } }
   }
@@ -268,10 +272,9 @@ struct SystemView: View {
           HStack {
             Text("Share of sampled writes").bold()
             Spacer()
-            Text(
-              "Observed " + duration(Int(dt)) + "   ·   "
-                + (writes.map { pct(100 * Double($0) / all) } ?? "—") + " linked to AI"
-            ).foregroundStyle(soft)
+            let share = writeFraction(writes, other)
+            let summary: String = "Observed \(duration(Int(dt)))   ·   \(share) linked to AI"
+            Text(summary).foregroundStyle(soft)
           }
           GeometryReader { geo in
             HStack(spacing: 0) {
@@ -388,6 +391,19 @@ struct ProcessTable: View {
       Text(write).frame(width: 88, alignment: .trailing)
     }.lineLimit(1).monospacedDigit().padding(.horizontal, 6)
   }
+  func selectionSummary(_ subset: ClientLoad) -> String {
+    let cpu = pct(impact.load.share(subset.cpu))
+    let ram = bytes(subset.memory)
+    return "Shown  \(cpu) CPU  ·  \(ram) RAM  ·  \(subset.measuredCPU)/\(subset.count) sampled"
+  }
+  func description(_ row: ImpactRow) -> String {
+    let parent = impact.rows.first { $0.id == row.parent }?.name ?? ""
+    let source = row.child ? "Linked through PID \(row.root)" : "Matched client name"
+    let cores = impact.load.coreLabel(row.cpu)
+    let interval = duration(Int(impact.load.seconds.rounded()))
+    let io = "\(bytes(row.read)) read, \(bytes(row.written)) written in \(interval)"
+    return "\(row.name)  ·  \(cores) cores  ·  \(source)  ·  Parent \(parent) \(row.parent)  ·  \(io)"
+  }
   var filteredRows: [ImpactRow] {
     let search = store.processSearch.trimmingCharacters(in:.whitespaces)
     return impact.rows.filter { row in
@@ -432,7 +448,7 @@ struct ProcessTable: View {
           ForEach(["All","Clients","Tools"],id: \.self) { Text($0) }
         }.pickerStyle(.segmented).labelsHidden().frame(width:166)
         Spacer()
-        Text("Shown  " + pct(l.share(subset.cpu)) + " CPU  ·  " + bytes(subset.memory) + " RAM  ·  " + String(subset.measuredCPU) + "/" + String(rows.count) + " sampled")
+        Text(selectionSummary(subset))
           .foregroundStyle(soft).lineLimit(1).minimumScaleFactor(0.76).font(.caption.monospacedDigit())
         if rows.count != impact.rows.count || !store.processSearch.isEmpty || store.processScope != "All" || store.provider != "All clients" {
           Button("Clear") { store.processSearch = ""; store.processScope = "All"; store.provider = "All clients" }
@@ -494,13 +510,7 @@ struct ProcessTable: View {
                   Rectangle())
               }.buttonStyle(.plain)
               if selected {
-                let parent = impact.rows.first { $0.id == r.parent }?.name
-                Text(
-                  r.name + "  ·  " + l.coreLabel(r.cpu) + " cores  ·  " +
-                  (r.child ? "Linked through PID \(r.root)" : "Matched client name")
-                    + "  ·  Parent \(parent ?? "") \(r.parent)  ·  " + bytes(r.read) + " read, "
-                    + bytes(r.written) + " written in " + duration(Int(l.seconds.rounded()))
-                ).font(.caption).foregroundStyle(accent).padding(.vertical, 5).textSelection(
+                Text(description(r)).font(.caption).foregroundStyle(accent).padding(.vertical, 5).textSelection(
                   .enabled)
               }
             }
