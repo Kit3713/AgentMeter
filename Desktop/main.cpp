@@ -202,6 +202,9 @@ class Window : public QWidget {
             for (QJsonValue t : r["tools"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["id"].toString(),"",size(t["agents"]),show(t["cpuPercent"]),
                     size(t["memoryBytes"]),size(t["writeBps"]),size(t["input"]),size(t["cached"]),size(t["output"]),show(t["estimatedUSD"])});
+            for (QJsonValue t : r["models"].toArray())
+                new QTreeWidgetItem(host,QStringList{t["model"].toString(),t["tool"].toString(),"","","","",
+                    size(t["input"]),size(t["cached"]),size(t["output"])});
             host->setExpanded(expanded.contains(id));
         }
     }

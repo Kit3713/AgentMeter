@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.4.0 · Provider dashboards, usage comparisons and shared desktop metrics
+## 0.4.0 · Fleet, provider dashboards and shared desktop metrics
+
+- Compare standard API token costs and coverage for each provider, model, session and range.
+- Estimate concurrent agents by tool, track nested CLI launches and separate verified Claude shell jobs on Mac.
+- Aggregate detailed runner snapshots from private folders, including shares mounted over Tailscale. Add optional model reporting and Mac Bonjour discovery.
+- Recover Claude Ultra after long startup output and allow additional time for limit checks on busy Macs.
 
 - Open provider pages inside the dashboard. Compare models, sessions, daily trends and live agents. Quotas adds combined usage and comparisons against a selected reference.
 - Show detected Grok and additional account cards even before the first token record.

@@ -55,4 +55,10 @@ The seven Qt views cover Agents, Performance, Disk I/O, Local AI, Diagnostics, H
 
 The Swift and Qt apps use the same executable roles, quota validation, cache percentage formula, long-input threshold and Apple GPU sampler in SharedCore. On macOS, choose Linked GPU in Performance for application graphics or Worker GPU in Local AI for detected model workers.
 
-Mac process-tree attribution, local model price comparisons, remote machine reports, automatic Claude terminal checks and the full Swift CLI query syntax are still native features. Qt uses its own settings and has no automatic migration. Missing data is not evidence of unlimited usage. Hardware-specific behavior and system tray integration should be checked on each OS. Please report issues with the platform, Qt version and a synthetic sample. Keep private logs and account information out of bug reports.
+Full Mac process-tree accounting, local model price comparisons, Bonjour names, automatic Claude terminal checks and the full Swift CLI query syntax are still native features. Qt uses its own settings and has no automatic migration. Missing data is not evidence of unlimited usage. Hardware-specific behavior and system tray integration should be checked on each OS. Please report issues with the platform, Qt version and a synthetic sample. Keep private logs and account information out of bug reports.
+
+## Fleet and costs
+
+Open Fleet and select your shared directory. The CLI accepts `--report HOST --folder DIR --every 30` for detailed snapshots and `--machines --folder DIR` for the combined JSON. Add `--models` to share up to 24 model identifiers. Each runner needs a unique name. A private sync folder or mounted Tailscale share works with [the Swift reporter](../README.md#machine-reports). The Qt CLI uses its own local settings.
+
+Select API cost in the chart picker or sort by API est. $. Hover for coverage. The JSON includes a component breakdown in USD. See [measurement notes](../METRICS.md). Agents shows estimates from activity and nested commands. Performance identifies the launching tool where supported. Mac Claude terminal job rows have additional hover details.

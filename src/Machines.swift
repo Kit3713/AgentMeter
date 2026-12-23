@@ -19,6 +19,15 @@ struct FleetTool: Identifiable, Codable {
   }
   var costText:String { estimatedUSD.map { APICost.usd($0) + (priced < records ? "*" : "") } ?? "—" }
 }
+struct FleetModel:Codable {
+  let tool:String, model:String
+  let input:Int, cached:Int, output:Int
+  var valid:Bool {
+    FleetTool(id:tool).valid && model.range(of:#"\A[A-Za-z0-9][A-Za-z0-9._:/+@ -]{0,95}\z"#,options:.regularExpression) != nil
+      && [input,cached,output].allSatisfy { (0...1000000000000000).contains($0) }
+  }
+  var line:String { "\(tool) · \(model)   ·   \(input.formatted()) input   \(cached.formatted()) cached   \(output.formatted()) output" }
+}
 struct FleetSummary: Codable {
   var hosts = 0, stale = 0, detailed = 0, estimatedAgents = 0, jobs = 0
   var tokens = 0, priced = 0, records = 0
@@ -55,9 +64,10 @@ struct FleetSummary: Codable {
 /// A single host's aggregate readings. Intentionally no paths, process names, IDs or prompts.
 struct MachineReport: Identifiable, Codable {
   var version = 1
+  var models:[FleetModel]?
   var tools:[FleetTool]?, jobs:Int?, busy:Int?, subagents:Int?, workers:Int?
   var launches:[String:[String:Int]]?
-  mutating func enrich(_ sample:Impact, meter:Meter) {
+  mutating func enrich(_ sample:Impact, meter:Meter, shareModels:Bool = false) {
     var live = meter
     live.attach(sample)
     jobs = live.jobCount
@@ -88,6 +98,17 @@ struct MachineReport: Identifiable, Codable {
     for (key,count) in live.estimatedByProvider {
       let name = FleetTool(id:key).valid ? key : "Other"
       groups[name,default:FleetTool(id:name)].agents += count
+    }
+    if shareModels {
+      var rows = [FleetModel]()
+      for (key,c) in live.models {
+        let parts = key.split(separator:" ",maxSplits:1)
+        guard parts.count==2, let i=keys.firstIndex(of:String(parts[0])) else { continue }
+        let family = ["Codex","Claude","Antigravity","Antigravity","Grok","Other","Local AI"][sources[i].kind]
+        let row = FleetModel(tool:family,model:String(parts[1]),input:c.fresh,cached:c.cached,output:c.output)
+        if row.valid { rows.append(row) }
+      }
+      models = Array(rows.sorted { $0.input+$0.cached+$0.output > $1.input+$1.cached+$1.output }.prefix(24))
     }
     tools = groups.values.sorted { $0.id < $1.id }
   }
@@ -131,6 +152,7 @@ struct MachineReport: Identifiable, Codable {
       (0...10000000).contains(linked), (0...linked).contains(measured),
       runtimes.count <= 16, runtimes.allSatisfy(LocalEngine.isLocal)
     else { return false }
+    if let models, models.count > 24 || !models.allSatisfy({ $0.valid }) { return false }
     if let tools {
       guard tools.count <= 32, tools.allSatisfy({ $0.valid }), Set(tools.map { $0.id }).count == tools.count else { return false }
     }
@@ -209,12 +231,13 @@ struct SpeedReport: Decodable {
 
 enum MachineCommand {
   static let guide = """
-  agentmeter report --name HOST [--tokens] [--details] [--announce] [--folder DIR [--every 15..60]]
+  agentmeter report --name HOST [--tokens] [--details] [--models] [--announce] [--folder DIR [--every 15..60]]
   agentmeter machines [--folder DIR] [--name HOST] [--json]
   report measures this machine independently for one second. Without --folder it prints JSON.
   A folder must already exist. Use a unique label per machine. With --every, keep updating a
   single HOST.agentmeter.json file until stopped. No network listener or automatic file transfer.
   --details includes per-tool CPU, memory, disk, available GPU, estimated activity and cost.
+  --models adds up to 24 model names and token breakdowns. Use only with trusted recipients.
   --announce advertises only the host alias via Bonjour on macOS with --every.
   --tokens adds today's Codex, Claude Code, local AI and Grok totals from this user's local logs, counted
   from the machine's own midnight. No session, model, account label or path is included.
@@ -227,7 +250,7 @@ enum MachineCommand {
     let send = args[0] == "report"
     while let key = it.next() {
       guard options[key] == nil else { Report.fail(guide) }
-      if (key == "--json" && !send) || (["--tokens","--details","--announce"].contains(key) && send) { options[key] = "yes"; continue }
+      if (key == "--json" && !send) || (["--tokens","--details","--models","--announce"].contains(key) && send) { options[key] = "yes"; continue }
       guard key == "--name" || key == "--folder" || (send && key == "--every"),
         let value = it.next(), !value.isEmpty, !value.hasPrefix("--") else { Report.fail(guide) }
       options[key] = value
@@ -260,6 +283,7 @@ enum MachineCommand {
           for tool in r.tools ?? [] {
             print(" ",tool.id,"≈",tool.agents,"agents",pct(tool.cpuPercent),"CPU",bytes(tool.memoryBytes),tool.total,"tokens",tool.costText)
           }
+          for model in r.models ?? [] { print(" ",model.line) }
           if let usage = r.tokenSummary { print("  tokens since host midnight ·",usage) }
         }
         if reports.isEmpty { print("No matching reports") }
@@ -283,7 +307,8 @@ enum MachineCommand {
     Report.fail("This platform has no process sampler.",2)
     #endif
     #if os(macOS) || os(Linux)
-    let detailed = options["--details"] != nil
+    let shareModels = options["--models"] != nil
+    let detailed = options["--details"] != nil || shareModels
     #if os(macOS)
     var announcement:NetService?
     if options["--announce"] != nil {
@@ -310,7 +335,7 @@ enum MachineCommand {
       let sample = probe.sample(epoch(),children:true)
       var report = MachineReport(name:name,platform:platform,sample:sample)
       if let live = recentMeter(), options["--tokens"] == nil {
-        report.enrich(sample,meter:live)
+        report.enrich(sample,meter:live,shareModels:shareModels)
         report.tokensPartial = !live.problems.isEmpty
       } else if detailed || counter != nil {
         if counter == nil { counter = TokenCounter() }
@@ -318,11 +343,12 @@ enum MachineCommand {
         report.tokens = counter.update(report.timestamp,budget:interval > 0 ? 5 : 0)
         report.tokensSince = counter.since
         report.tokensPartial = counter.partial
-        if detailed { report.enrich(sample,meter:counter.meter) }
+        if detailed { report.enrich(sample,meter:counter.meter,shareModels:shareModels) }
       }
       if report.valid && sample.load.visible > 0 {
         do {
           let bytes = try JSONEncoder().encode(report)
+          guard bytes.count <= 16384 else { Report.fail("Report too large. Try without --models.",2) }
           if let folder {
             let url = folder.appendingPathComponent(name + MachineReport.suffix)
             if fm.fileExists(atPath:url.path) && MachineReport.read(url)?.id != name {

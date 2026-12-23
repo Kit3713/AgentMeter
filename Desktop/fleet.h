@@ -13,7 +13,7 @@ inline QString family(QString name) {
     if (name.startsWith("API / ")) return "Other";
     return name;
 }
-inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed) {
+inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,bool shareModels=false) {
 #if defined(Q_OS_WIN)
     const QString os="Windows";
 #elif defined(Q_OS_MACOS)
@@ -25,7 +25,7 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed) 
     QJsonObject result{{"version",1},{"id",name},{"platform",os},{"timestamp",s.now},
         {"cores",qMax(1,QThread::idealThreadCount())},{"sampleSeconds",elapsed},
         {"aiCPUPercent",impact["cpuPct"]},{"aiMemoryBytes",impact["memoryBytes"]},
-        {"writeBytesPerSecond",impact["writeBps"]},{"linked",impact["directProcesses"]},
+        {"writeBytesPerSecond",impact["writeBps"].isDouble() ? QJsonValue(qRound64(impact["writeBps"].toDouble())) : QJsonValue(QJsonValue::Null)},{"linked",impact["directProcesses"]},
         {"measured",impact["cpuSamples"]},{"tokensPartial",s.partial || s.unreadable>0},
         {"busy",int(s.busy.size())},{"workers",impact["workerProcesses"]}};
     QMap<QString,Bucket> totals;
@@ -64,6 +64,21 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed) 
     int jobs=0,subs=0;
     for (const auto &list : s.jobs) jobs+=int(list.size());
     for (const auto &list : s.subagents) subs+=int(list.size());
+    if (shareModels) {
+        QJsonArray models;
+        const QRegularExpression modelName("\\A[A-Za-z0-9][A-Za-z0-9._:/+@ -]{0,95}\\z");
+        auto keys=s.models.keys();
+        std::sort(keys.begin(),keys.end(),[&](auto a,auto b){return s.models.constFind(a)->total()>s.models.constFind(b)->total();});
+        for (const auto &key : keys) {
+            const auto model=key.section(" · ",1);
+            if (!modelName.match(model).hasMatch()) continue;
+            const auto &m=*s.models.constFind(key);
+            models.append(QJsonObject{{"tool",family(key.section(" · ",0,0))},{"model",model},
+                {"input",m.fresh},{"cached",m.cached},{"output",m.output}});
+            if (models.size()>=24) break;
+        }
+        result["models"]=models;
+    }
     result["jobs"]=jobs; result["subagents"]=subs;
     result["tools"]=tools; result["runtimes"]=QJsonArray::fromStringList(runtimes);
     return result;

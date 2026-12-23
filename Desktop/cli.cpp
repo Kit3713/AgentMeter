@@ -7,6 +7,7 @@ int runQuery(int argc, char **argv)
     QCoreApplication app(argc,argv);
     QCommandLineParser parser;
     parser.setApplicationDescription("AgentMeter local usage today. Queries the open dashboard. No provider calls.");
+    parser.addOption({"models","Include the top 24 model identifiers in a Fleet report."});
     parser.addOption({"report","Write a detailed aggregate report for Fleet.","host"});
     parser.addOption({"folder","Existing private reports directory.","path"});
     parser.addOption({"every","Keep reporting at intervals of 15-60 seconds.","seconds"});
@@ -49,7 +50,7 @@ int runQuery(int argc, char **argv)
         do {
             auto s=scan();
             auto elapsed=timer.restart()/1000.;
-            if (elapsed>0 && elapsed<=95 && !Fleet::write(path,Fleet::report(s,name,elapsed))) {
+            if (elapsed>0 && elapsed<=95 && !Fleet::write(path,Fleet::report(s,name,elapsed,parser.isSet("models")))) {
                 QTextStream(stderr)<<"Unable to save Fleet report."<<Qt::endl;
                 return 2;
             }

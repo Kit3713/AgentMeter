@@ -368,6 +368,9 @@ private struct FleetDetails: View {
             Text(verbatim:"Input \(t.input.formatted()) · Cached \(t.cached.formatted()) · Output \(t.output.formatted()) · \(t.priced)/\(t.records) priced")
           }.font(.callout.monospacedDigit())
         }
+        if let models = item.models {
+          ForEach(models.indices,id:\.self) { i in Text(models[i].line).font(.caption.monospacedDigit()) }
+        }
         if item.tokensPartial == true { Text("Usage coverage is partial.").foregroundStyle(.orange) }
       }.padding(.top,5)
     }

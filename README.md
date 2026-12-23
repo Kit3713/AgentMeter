@@ -20,13 +20,14 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 | Which session used the most new tokens? | Agents → 15m uncached | `agentmeter query --since 15m --by session --metric uncached --limit 3` |
 | What is a local model server using? | Local AI → This Mac | `agentmeter impact --scope local --by provider` |
 | What would local tokens cost at API rates? | Local AI → This Mac | `agentmeter savings` |
-| What is happening on my other machines? | Local AI → Machines | `agentmeter machines --json` |
+| What would paid usage cost at API rates? | History → Cost | `agentmeter query --by provider-model --details --json` |
+| What is happening on my other machines? | Fleet | `agentmeter machines --json` |
 
 **Usage sources** include Codex, Claude Code, Antigravity, Grok and compatible JSONL records. **Runtime detection** is independent of provider quotas and token logs.
 
 ## Desktop development builds
 
-The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. The download above is the last published release. New features here are in development.
+The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. The release includes a native Mac installer. Qt builds are available from source.
 
 On macOS, customize **Settings → Menu bar & widgets**. Select the providers, ring limit, two menu readings and four desktop readings. Right-click the menu bar for the full list. The collector keeps running when you hide a ring. Enable the desktop panel to see its widgets.
 
@@ -129,6 +130,26 @@ Use `agentmeter query --provider local --by model --since today` to inspect repo
 
 ## Machine reports
 
+Open **Fleet** and choose a private reports folder. AgentMeter picks up new host files automatically. This adds to Local AI → Machines and the optional speed monitor. Set up a dedicated synced directory or mount a private share on each machine. For Tailscale, use an existing file share mounted via the server’s tailnet address. Give each host a different label. Tailscale alone does not transfer these files.
+
+On a Mac or Linux runner, replace the folder with its local mount point.
+
+~~~sh
+agentmeter report --name studio --details --models --folder "/Volumes/AgentReports" --every 30
+~~~
+
+For the Qt runner on Windows, Linux or Mac, use the executable from the [desktop guide](Desktop/README.md).
+
+~~~powershell
+agentmeter.exe --report workstation --models --folder "Z:\AgentReports" --every 30
+~~~
+
+The reporter runs until stopped. On macOS, add `--announce` to the Swift command to advertise the alias on the LAN via Bonjour. No metrics are served on the network. The Fleet page discovers nearby advertising names while open. Use folder discovery across networks. Model names are opt-in with `--models`. Omit that flag for sensitive deployments.
+
+Read **Fleet** or query `agentmeter machines --json` on your Mac. Filter with `--name studio`. Only fresh hosts contribute to the rollup. CPU is weighted by logical cores on reporting hosts. Each host counts tokens from its own midnight. Machines with copied logs can duplicate usage. One reporter per physical host with unique logs is recommended. Enable `--details` for tool-level impact, recent agent estimates and token costs. Swift uses a current dashboard snapshot when available. Headless Swift reads Codex, Claude, Grok and configured Local AI JSONL. Qt reads its own sources including Antigravity. Current snapshots do not transfer remote session contents, accounts, quota credentials or full history.
+
+### Basic resource-only reporting
+
 The native Mac app remains a menu bar collector when its window closes. Settings can slow hidden sampling and open the app quietly on later launches. No additional daemon is needed on that Mac.
 
 A second Mac or Linux machine can run just the headless reporter. Build with `swift build -c release` on the host (Linux needs Swift and SQLite development headers). Choose a dedicated private directory already shared or synchronized between your machines. Run this on the host, adjusting the folder and host label.
@@ -139,7 +160,7 @@ A second Mac or Linux machine can run just the headless reporter. Build with `sw
 
 Keep the reporter running in a terminal or a user-managed service. Ctrl-C stops it. Without `--every` it measures once. Without `--folder` it prints a one-second JSON sample to standard output. No service is installed automatically.
 
-In **Local AI → Machines**, select the local copy of that folder. The same reports are available with `agentmeter machines --json` or `agentmeter machines --folder DIR --name lab-server`. Each host replaces one small file named after its unique label. Use separate labels for each publisher. Reports contain aggregate counters and known runtime families. They omit prompts, command arguments, process IDs, project names and model identifiers. The app does not create a network listener or transfer files itself.
+In **Local AI → Machines**, select the local copy of that folder. The same reports are available with `agentmeter machines --json` or `agentmeter machines --folder DIR --name lab-server`. Each host replaces one small file named after its unique label. Use separate labels for each publisher. Basic reports contain aggregate counters and runtime families. They omit prompts, command arguments, process IDs, project names and model identifiers. The app does not create a network listener or transfer files itself.
 
 The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchronized. A report older than 150 seconds or more than 10 seconds in the future is marked stale. Reports are snapshots, separate from local history and token accounting. CPU uses each host’s logical processors. Linux reports summed RSS, which can include shared pages multiple times. Linux I/O may include completed children. Host CPU does not account for container quotas.
 
@@ -245,7 +266,7 @@ The Linux adapter reads [procfs](src/LinuxProbe.swift). The current macOS adapte
 
 Claude Code custom titles appear in Agents, History → Sessions, `agentmeter agents` and session queries when available. Search Agents by title. Titles may contain personal information. Keep CLI output private. Existing indexed subagent activity uses saved file metadata to group by parent without reimporting transcripts. Previously indexed titles might only appear after a rename.
 
-Add `--tokens` to `agentmeter report --name lab --tokens` to include Codex, Claude Code and Grok totals since midnight on that host. Antigravity is excluded from shared token reports. A long first import can take several intervals in continuous mode. A partial label means the scan is incomplete. Shared reports omit titles, session IDs, model identifiers, account labels and paths. Remote totals stay separate from this Mac’s token history.
+Add `--tokens` to `agentmeter report --name lab --tokens` to include Codex, Claude Code and Grok totals since midnight on that host. Use the Qt reporter or a recent Mac dashboard snapshot with `--details` to include Antigravity. A long first import can take several intervals in continuous mode. A partial label means the scan is incomplete. Shared reports omit titles, session IDs, account labels and paths. Only `--models` includes model identifiers. Remote totals stay separate from this Mac’s token history.
 
 Thanks to [@abc3-Mac](https://github.com/abc3-Mac) for faster imports, parent session grouping, titles and optional machine token reports.
 
