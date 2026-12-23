@@ -28,7 +28,8 @@ final class Collector {
       return
     }
     do {
-      try archive.save(h.pending, changes: changes, samples: samples)
+      try archive.save(h.pending, changes: changes, samples: samples, names: h.renamed)
+      h.renamed.removeAll()
       changes.removeAll()
       samples.removeAll()
       h.pending.removeAll()
@@ -39,6 +40,7 @@ final class Collector {
     let db = try Archive(write: true)
     archive = db
     positions = try db.positions()
+    h.names = db.names()
     h.restoring = true
     defer { h.restoring = false }
     try db.visit(h.since, h.now + 121) { id, f in
@@ -200,6 +202,7 @@ final class Collector {
         else { continue }
         let k = "CC-" + sid.suffix(10)
         h.lastSeen[k]?.running = true
+        if h.names[k] == nil, let title = obj["name"] as? String { h.name(k, title) }
       }
     }
     if let data = try? Data(contentsOf: support.appendingPathComponent("claude-limits.json")),
@@ -274,6 +277,7 @@ final class Collector {
       var data = h.snapshot(reuseTimeline: h.now / 60 == lastMinute)
       data.indexing = queueFiles.count
       data.scanned = scanned
+      data.names = h.names
       if data.indexing > 0 { data.meter.problems.append("Indexing local history") }
       if defaults.bool(forKey: "monitor") {
         let custom = Set(

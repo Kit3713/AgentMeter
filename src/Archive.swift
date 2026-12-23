@@ -62,6 +62,7 @@ final class Archive {
         CREATE TABLE IF NOT EXISTS events(src INTEGER, eid TEXT, t INTEGER, model TEXT, session TEXT, fresh INTEGER, cached INTEGER, output INTEGER, w INTEGER, r INTEGER, UNIQUE(src,eid));
         CREATE INDEX IF NOT EXISTS eventTime ON events(t);
         CREATE TABLE IF NOT EXISTS cursors(key TEXT PRIMARY KEY,pos INTEGER);
+        CREATE TABLE IF NOT EXISTS names(src INTEGER, session TEXT, title TEXT, UNIQUE(src,session));
         CREATE TABLE IF NOT EXISTS machine(t INTEGER PRIMARY KEY,data BLOB);
         """)
     }
@@ -89,8 +90,10 @@ final class Archive {
     try rows("SELECT key,pos FROM cursors") { result[string($0, 0)] = int($0, 1) }
     return result
   }
-  func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load]) throws {
-    if batch.isEmpty && changes.isEmpty && samples.isEmpty { return }
+  func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load],
+    names: [String: String] = [:]
+  ) throws {
+    if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty { return }
     try run("BEGIN IMMEDIATE")
     do {
       let event = try prepare("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?)")
@@ -116,6 +119,17 @@ final class Archive {
         bind(cursor, 2, n)
         try step(cursor)
       }
+      let title = try prepare("INSERT OR REPLACE INTO names VALUES(?,?,?)")
+      defer { sqlite3_finalize(title) }
+      for (session, text) in names {
+        let parts = session.split(separator: "-", maxSplits: 1)
+        guard parts.count == 2, let i = keys.firstIndex(of: String(parts[0])), let profile = ids[i]
+        else { continue }
+        bind(title, 1, profile)
+        bind(title, 2, String(parts[1]))
+        bind(title, 3, text)
+        try step(title)
+      }
       let load = try prepare("INSERT OR REPLACE INTO machine VALUES(?,?)")
       defer { sqlite3_finalize(load) }
       for l in samples {
@@ -128,6 +142,14 @@ final class Archive {
       try? run("ROLLBACK")
       throw error
     }
+  }
+  // Titles are optional. An index written by an earlier version has no names table.
+  func names() -> [String: String] {
+    var result = [String: String]()
+    try? rows("SELECT src,session,title FROM names WHERE src IN (\(visible))") { s in
+      if let i = lookup[int(s, 0)] { result[keys[i] + "-" + string(s, 1)] = string(s, 2) }
+    }
+    return result
   }
   func visit(_ start: Int, _ end: Int, _ block: (String, Fact) -> Void) throws {
     try rows(

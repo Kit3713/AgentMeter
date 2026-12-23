@@ -46,6 +46,7 @@ final class LogReader {
     let kind = sources[index].kind
     let path = url.path
     let s = keys[index] + "-" + sessionID(url, kind)
+    let titled = !url.pathComponents.contains("subagents")
     guard let handle = try? FileHandle(forReadingFrom: url) else { return }
     defer { try? handle.close() }
     var offset = offsets[path] ?? 0
@@ -87,6 +88,9 @@ final class LogReader {
             if line.count > 24 && memcmp(at, "{\"type\":\"", 9) == 0
               && memcmp(at + 9, "assistant\"", 10) != 0
             {
+              if titled && memcmp(at + 9, "custom-title\"", 13) == 0 {
+                autoreleasepool { rename(line, s) }
+              }
               continue
             }
             if !holds(at, line.count, assistant) { continue }
@@ -113,6 +117,12 @@ final class LogReader {
     if offset < length { more.insert(path) }
   }
   var more = Set<String>()
+  func rename(_ line: Data, _ s: String) {
+    guard let obj = try? JSONSerialization.jsonObject(with: line) as? ObjectMap,
+      let title = obj["customTitle"] as? String
+    else { return }
+    h.name(s, title)
+  }
   func parse(_ line: Data, _ s: String, _ claude: Bool, profile: Int? = nil) {
     let index = profile ?? (claude ? 1 : 0)
     guard let obj = try? JSONSerialization.jsonObject(with: line) as? ObjectMap,

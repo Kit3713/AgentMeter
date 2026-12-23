@@ -191,7 +191,7 @@ struct LiveControls: View {
   @ObservedObject var store: Store
   var body: some View {
     HStack {
-      TextField("Filter by provider, model or session", text: $store.filter).textFieldStyle(
+      TextField("Filter by title, provider, model or session", text: $store.filter).textFieldStyle(
         .roundedBorder)
       Toggle("Busy or recent", isOn: $store.recentOnly)
       Picker("Rank by", selection: $store.order) {
@@ -233,11 +233,11 @@ struct LiveTable: View {
     let agents = d.agents.filter { a in
       (!store.recentOnly || a.running || a.last >= now - 120)
         && (store.filter.isEmpty
-          || (providers[a.provider] + " " + a.id + " " + a.model).localizedCaseInsensitiveContains(
+          || (providers[a.provider] + " " + a.id + " " + a.model + " " + (d.names[a.id] ?? "")).localizedCaseInsensitiveContains(
             store.filter))
     }.sorted { a, b in rank(a) == rank(b) ? a.last > b.last : rank(a) > rank(b) }
     row(
-      "Last activity", "Provider · model · session", "15m uncached", "Δ vs prior 15m",
+      "Last activity", "Session · model · ID", "15m uncached", "Δ vs prior 15m",
       "Cache hit", "Total today"
     ).font(.caption).foregroundStyle(.secondary).padding(.vertical, 5)
     if agents.isEmpty {
@@ -256,7 +256,7 @@ struct LiveTable: View {
       } label: {
         row(
           status + " · " + duration(now - a.last),
-          providers[a.provider] + " · " + a.model + " · " + a.id, counts.uncached.formatted(),
+          (d.names[a.id] ?? providers[a.provider]) + " · " + a.model + " · " + a.id, counts.uncached.formatted(),
           (live.delta > 0 ? "+" : "") + live.delta.formatted(),
           live.current.value("cache-rate").map { String($0) + "%" } ?? "—",
           a.counts.total.formatted()
@@ -265,7 +265,7 @@ struct LiveTable: View {
         .background(
           selected ? Color.white.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 5)
         ).contentShape(Rectangle())
-      }.buttonStyle(.plain).help(a.model + " · " + a.id)
+      }.buttonStyle(.plain).help((d.names[a.id].map { $0 + " · " } ?? "") + a.model + " · " + a.id)
       if selected {
         VStack(alignment: .leading, spacing: 5) {
           Text(a.id + "  •  " + a.model + "  •  last 15 minutes").bold()

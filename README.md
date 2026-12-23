@@ -85,7 +85,7 @@ The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchroni
 
 Click the menu bar rings to show or hide the dashboard. Closing the window leaves the collector running. Use the power button in the sidebar to quit.
 
-- **Agents** compares each session’s last 15 minutes with the previous 15 minutes. Search by model, source or abbreviated session ID. Click a row to see the breakdown. Recent means activity in the last two minutes. Busy requires a provider signal.
+- **Agents** compares each session’s last 15 minutes with the previous 15 minutes. Claude Code sessions show their title when one is recorded. Search by title, model, source or abbreviated session ID. Click a row to see the breakdown. Recent means activity in the last two minutes. Busy requires a provider signal.
 - **Performance** ranks AI processes by CPU, physical footprint, read rate or write rate. Select a client to inspect its processes. Freeze the display to inspect a changing list while collection continues. Click a process to see the observed parent chain and measured data. The headline, chart and rows all use total CPU capacity. Seven cores busy for a full sample on an 18-core machine is 38.9%. This measures CPU time, with each logical core weighted equally. The CPU bar splits direct clients, tools and an estimated remainder of system load. Filter by name or PID, or choose Direct or Tools to narrow the table. The selection summary covers matches. The charts cover the entire monitored set.
 - **Disk I/O** separates measured client writes, descendant writes and other sampled user processes. Disk0 has a separate counter because per-process accounting includes other volumes and can differ from device I/O. Neither counter measures physical NAND wear.
 - **Diagnostics** flags resource thresholds, sustained busy signals without usage, large changes in token consumption, stale data and quota risks. The monitor reports its own load separately.
@@ -112,7 +112,7 @@ Give your coding assistant a short instruction. “Run `agentmeter -q` when deci
 | `agentmeter disk` | Device and classified process write deltas |
 | `agentmeter diagnose` | Signals for troubleshooting |
 | `agentmeter tokens` | Integer counts per provider and combined, including a total excluding cache reads |
-| `agentmeter agents` | Recent session IDs, models, counts and last activity |
+| `agentmeter agents` | Recent session IDs, models, counts, last activity and titles when known |
 | `agentmeter models` | Today's usage by provider and model |
 | `agentmeter history 5m` | Total and provider counts by interval. Also accepts 1m, 15m, 1h and 1d |
 | `agentmeter alerts` | Low balances, forecast warnings and collector notices |
@@ -149,7 +149,7 @@ Tested against Codex CLI 0.177.1, Claude Code 2.1.311 and agy 1.6.3. Log formats
 
 ## Local data and removal
 
-AgentMeter reads local session files, which may contain sensitive content, to extract usage fields. It stores usage event timestamps and counts, source labels and paths, disk samples, aggregate counters, model names, shortened session identifiers and quota samples under `~/Library/Application Support/AgentMeter`. The SQLite index retains recorded usage and minute summaries locally until removed. The latest impact snapshot contains AI-related process names and PIDs. Disabling a source hides its usage and stops new log collection. The optional Claude integration also stores a private settings backup there. Treat this directory as sensitive. No transcript or usage data is uploaded by AgentMeter. The provider's own CLI may contact its service for quotas.
+AgentMeter reads local session files, which may contain sensitive content, to extract usage fields. It stores usage event timestamps and counts, source labels and paths, disk samples, aggregate counters, model names, shortened session identifiers, Claude Code session titles and quota samples under `~/Library/Application Support/AgentMeter`. The SQLite index retains recorded usage and minute summaries locally until removed. The latest impact snapshot contains AI-related process names and PIDs. Disabling a source hides its usage and stops new log collection. The optional Claude integration also stores a private settings backup there. Treat this directory as sensitive. No transcript or usage data is uploaded by AgentMeter. The provider's own CLI may contact its service for quotas.
 
 To remove, quit the app, remove only the AgentMeter statusLine entry from your Claude settings if you enabled it, then remove the helper symlink and application. Keep the backup until you verify your settings. Deleting local snapshots is optional.
 

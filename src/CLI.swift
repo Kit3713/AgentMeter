@@ -137,9 +137,10 @@ import Foundation
       print("\(flags)today \(s.totalToday)  7d \(sum(s.week).total)  next hour ~\(s.projectedHour)")
     case "agents":
       print("\(flags)\(s.recent.count) busy or active within 2m • tokens today")
+      let names = (try? Archive())?.names() ?? [:]
       for a in s.recent {
         print(
-          "\(keys[a.provider]) \(a.model) \(a.id) \(a.counts.total) \(a.running ? "busy":"recent") \(duration(now-a.last)) ago"
+          "\(keys[a.provider]) \(a.model) \(a.id) \(a.counts.total) \(a.running ? "busy":"recent") \(duration(now-a.last)) ago\(names[a.id].map { "  " + $0 } ?? "")"
         )
       }
     case "models":

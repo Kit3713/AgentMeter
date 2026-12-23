@@ -629,7 +629,11 @@ struct HistoryView: View {
           }
           ForEach(sorted, id: \.self) { key in
             if let c = values[key] {
-              UsageRow(label: key, c: c, color: .white).padding(.vertical, 3)
+              UsageRow(
+                label: store.group == "Sessions"
+                  ? (store.data?.names[key].map { $0 + " · " + key } ?? key) : key, c: c,
+                color: .white
+              ).padding(.vertical, 3)
                 .background(alignment: .leading) {
                   GeometryReader { g in
                     Rectangle().fill(accent.opacity(0.10)).frame(

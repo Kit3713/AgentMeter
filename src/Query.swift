@@ -252,6 +252,7 @@ struct Report {
       let second = current[b]?.value(metric) ?? 0
       return first == second ? a < b : first > second
     }
+    let names = group == "session" ? db.names() : [:]
     let showCoverage = metric == "write" || metric == "thinking"
     var rows = [[String: Any]]()
     for name in labels.prefix(limit) {
@@ -260,6 +261,7 @@ struct Report {
       let value = latest.value(metric)
       let old = earlier.value(metric)
       var row: [String: Any] = ["key": name, "value": value as Any? ?? NSNull()]
+      if let title = names[name] { row["name"] = title }
       if showCoverage {
         row["known"] = latest.known(metric)
         row["requests"] = latest.requests
@@ -293,10 +295,11 @@ struct Report {
         if showCoverage { columns += ["previousKnown", "previousRequests"] }
         columns.append("delta")
       }
+      if !names.isEmpty { columns.append("name") }
       print(([group, metric] + columns.dropFirst(2)).joined(separator: "\t"))
       for row in rows {
         print(
-          columns.map { key in row[key].map { $0 is NSNull ? "?" : String(describing: $0) } ?? "?" }
+          columns.map { key in row[key].map { $0 is NSNull ? "?" : String(describing: $0) } ?? (key == "name" ? "" : "?") }
             .joined(separator: "\t"))
       }
     }
