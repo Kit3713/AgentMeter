@@ -75,6 +75,10 @@ private struct PlotSurface: View, Equatable {
       if series.bars {
         let width = w * series.step / series.span * 0.82
         var bars = Path()
+        for i in points.indices where points[i].1 < 0 {
+          let p = point(i)
+          ctx.fill(Path(CGRect(x:p.x-width/2,y:h-3,width:width,height:3)),with:.color(.orange))
+        }
         for i in points.indices where points[i].1 > 0 {
           let p = point(i)
           let rect = CGRect(x: p.x - width / 2, y: p.y, width: width, height: h - p.y)
@@ -131,16 +135,21 @@ private final class PlotCursor: ObservableObject { @Published var x: Double? }
 struct Plot: View {
   let name: String, color: Color, style: String
   private let series: PlotSeries
+  private let select: ((Int) -> Void)?
+  private let selected: Int?
   @ObservedObject private var cursor = PlotCursor()
   init(
-    _ name: String, _ color: Color, _ points: [(Int, Double)], _ style: String, bars: Bool = false
+    _ name: String, _ color: Color, _ points: [(Int, Double)], _ style: String, bars: Bool = false, selected: Int? = nil, select: ((Int) -> Void)? = nil
   ) {
     self.name = name
     self.color = color
     self.style = style
+    self.select = select
+    self.selected = selected
     series = PlotSeries(points, bars: bars, percent: style == "%")
   }
   func label(_ n: Double) -> String {
+    if n < 0 { return "Unknown" }
     if style == "gpu" { return gpuText(n) + " ms/s" }
     if style == "%" { return pct(n) }
     if style == "B" || style == "B/s" { return bytes(Int(n)) + (style == "B/s" ? "/s" : "") }
@@ -175,13 +184,19 @@ struct Plot: View {
         GeometryReader { proxy in
           PlotSurface(series: series, color: color).equatable()
             .overlay(alignment: .leading) {
+              if let selected, let i = points.firstIndex(where: { $0.0 == selected }) {
+                Rectangle().fill(accent.opacity(0.28)).frame(width: max(3,proxy.size.width * series.step / series.span))
+                  .offset(x:series.fraction(i) * proxy.size.width - max(3,proxy.size.width * series.step / series.span)/2)
+              }
               if let i = index {
                 Rectangle().fill(.white.opacity(0.7)).frame(width: 1)
                   .offset(x: series.fraction(i) * proxy.size.width)
               }
             }.overlay {
               if points.isEmpty { Text("Waiting for samples").font(.caption).foregroundStyle(soft) }
-            }.contentShape(Rectangle()).onContinuousHover { phase in
+            }.contentShape(Rectangle()).onTapGesture { point in
+              if let select, let i = series.nearest(point.x / max(1,proxy.size.width)) { select(points[i].0) }
+            }.onContinuousHover { phase in
               switch phase {
               case .active(let p): cursor.x = p.x / max(1, proxy.size.width)
               case .ended: cursor.x = nil
@@ -564,6 +579,19 @@ private struct UsageDetailRow: View {
         field("Uncached",c.uncached.formatted(),112,"Input excluding cache reads, plus output")
         field("Avg / rec",v.averageUncached?.formatted(),90,"Mean uncached tokens per record, rounded")
         field("Peak / rec",v.value("peak-uncached")?.formatted(),96,"Largest uncached token count in a single record")
+      } else if mode == "Pace" {
+        field("Active min",v.activeMinutes.formatted(),78,"Clock minutes with one or more usage records")
+        field("Avg / min",v.value("tokens-per-active-minute")?.formatted(),100,"Tokens per active minute")
+        field("Peak / min",v.peakMinute.formatted(),100,"Most tokens in a clock minute, including cache reads")
+        field("Max rec/min",v.peakRecordsMinute.formatted(),90,"Most usage records in a clock minute")
+        field("Longest gap",v.longestGap.map(duration),100,"Longest interval between consecutive usage records")
+      } else if mode == "Mix" {
+        field("Avg input",v.value("average-input")?.formatted(),90,"Input including reads per record")
+        field("Avg output",v.value("average-output")?.formatted(),90,"Output per record")
+        field("Output",pct(v.outputShare),70,"Output as a share of total traffic")
+        field("Thinking",pct(v.thinkingShare),83,"Share of output on records reporting thinking")
+        field("Writes",pct(v.writeShare),70,"Share of fresh input on records reporting cache writes")
+        field(">100k input",v.longInput.formatted(),95,"Input volume on records with over 100k input")
       } else if mode == "Peaks" {
         field("Max input",v.peakInput.formatted(),105,"Largest input including cached tokens")
         field("Max output",v.peakOutput.formatted(),90,"Largest reported output")
@@ -617,6 +645,21 @@ private struct TokenMix: View {
       }.font(.callout.monospacedDigit()).textSelection(.enabled)
       Text("\(usage.requests.formatted()) records   ·   \(pct(usage.cacheRate)) cached input   ·   \(usage.peakUncached.formatted()) peak uncached   ·   \(usage.averageUncached?.formatted() ?? "—") avg. uncached")
         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+      if !usage.samples.isEmpty {
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:160),alignment:.leading)], alignment:.leading) {
+          ForEach(Report.extras.filter { usage.known($0) > 0 },id:\.self) { k in
+            VStack(alignment:.leading) {
+              Text(usageLabels[k] ?? k).foregroundStyle(soft)
+              Text((usage.value(k)?.formatted() ?? "—") + " · " + String(usage.known(k)) + " samples")
+            }.font(.caption.monospacedDigit())
+          }
+        }
+      }
+      if let at = usage.peakMinuteAt {
+        Text("Busiest minute  " + dateAt(at).formatted(date:.abbreviated,time:.shortened)
+          + "  ·  " + usage.peakMinute.formatted() + " tokens  ·  " + usage.activeMinutes.formatted() + " active minutes in range")
+          .font(.caption.monospacedDigit()).foregroundStyle(accent)
+      }
       if let first = usage.firstEvent, let last = usage.lastEvent {
         HStack {
           Text("First  " + dateAt(first).formatted(date:.abbreviated,time:.standard))
@@ -636,6 +679,7 @@ struct HistoryView: View {
     Array(Set(sources.indices.filter { sources[$0].enabled }.map { Report.family($0) })).sorted()
   }
   func score(_ v: Report.Values) -> Int {
+    if let key = usageLabels.first(where: { $0.value == store.value })?.key { return v.value(key) ?? -1 }
     switch store.value {
     case "Uncached": return v.counts.uncached
     case "Input": return v.counts.fresh
@@ -643,6 +687,10 @@ struct HistoryView: View {
     case "Cache reads": return v.counts.cached
     case "Records": return v.requests
     case "Peak / record": return v.peakUncached
+    case "Peak / min": return v.peakMinute
+    case "Avg output": return v.value("average-output") ?? 0
+    case "Long input": return v.longInput
+    case "Active minutes": return v.activeMinutes
     default: return v.counts.total
     }
   }
@@ -656,26 +704,41 @@ struct HistoryView: View {
     }
   }
   @ViewBuilder func row(_ name: String, _ v: Report.Values?, _ total: Int) -> some View {
-    if store.historyDetail == "Tokens" {
+    if store.historyDetail == "Rank" {
+      let metric = usageLabels.first { $0.value == store.value }?.key
+      let known = metric.map { v?.known($0) ?? 0 } ?? (v?.requests ?? 0)
+      let n = v.map(score) ?? -1
+      let amount = n < 0 ? "—" : n.formatted() + (store.value.hasSuffix("%") ? "%" : "")
+      HStack {
+        Text(name).lineLimit(1).truncationMode(.middle).help(name)
+        Spacer()
+        Text(v == nil ? store.value : amount).frame(width:150,alignment:.trailing).foregroundStyle(accent)
+        Text(v == nil ? "Reporting / records" : String(known) + " / " + String(v?.requests ?? 0))
+          .frame(width:140,alignment:.trailing)
+        Text(v == nil ? "All tokens" : (v?.counts.total.formatted() ?? "—")).frame(width:130,alignment:.trailing)
+        Text(v == nil ? "Share" : pct(v?.share(of:total))).frame(width:68,alignment:.trailing)
+      }.font(.system(size:12).monospacedDigit()).padding(.vertical,4)
+    } else if store.historyDetail == "Tokens" {
       UsageRow(label:name,c:v?.counts,color:v == nil ? soft : .white,coverage:v)
     } else {
       UsageDetailRow(label:name,usage:v,total:total,mode:store.historyDetail)
     }
   }
   func plot(_ p: Period) -> [(Int, Double)] {
-    let hourly = p.last - p.first < 172800
+    let hourly = !p.dailyChart
     let values = hourly ? p.hours : p.days
     guard let a = values.keys.min(), let b = values.keys.max() else { return [] }
     var result = [(Int, Double)]()
     var t = a
     while t <= b && result.count < 10000 {
-      result.append((t, Double(score(values[t] ?? Report.Values()))))
+      result.append((t, Double(values[t].map(score) ?? 0)))
       t = hourly ? t + p.step : midnight(t, 1)
     }
     return result
   }
   var body: some View {
-    let p = store.usageScope == store.period.scope ? store.period : Period()
+    let series = store.usageScope == store.period.scope && store.modelFilter == store.period.model ? store.period : Period()
+    let p = store.timeFilter == nil ? series : store.narrowed
     let total = p.overall.counts
     let values = grouped(p)
     let sorted = values.keys.sorted {
@@ -706,25 +769,44 @@ struct HistoryView: View {
             Text(providers[i] + " · " + keys[i]).tag("a/" + keys[i])
           }
         }
-      }.frame(width:244).onChange(of:store.usageScope) { _,_ in store.reload() }
+      }.frame(maxWidth:200).onChange(of:store.usageScope) { _,_ in
+        store.modelFilter = "*"; store.timeFilter = nil; store.reload()
+      }
+      Picker("Model",selection:$store.modelFilter) {
+        Text("All models").tag("*")
+        ForEach(series.modelNames.union([store.modelFilter]).filter { $0 != "*" }.sorted(), id: \.self) { Text($0).tag($0) }
+      }.labelsHidden().frame(maxWidth:182).onChange(of:store.modelFilter) { _,_ in
+        store.timeFilter = nil; store.reload()
+      }
       Picker("Chart & rank",selection:$store.value) {
-        ForEach(["Total","Uncached","Input","Cache reads","Output","Records","Peak / record"],id:\.self) { Text($0) }
-      }.frame(width:204)
+        ForEach(["Total","Uncached","Input","Cache reads","Output","Records","Peak / record","Peak / min","Avg output","Long input","Active minutes"] + usageLabels.values.sorted(),id:\.self) { Text($0) }
+      }.frame(width:220).onChange(of:store.value) { _,_ in store.historyDetail = "Rank" }
       Spacer()
       if store.span == "Today" || store.span == "Last 5 hours"
         || (store.span == "Custom" && stamp(store.to) - stamp(store.from) < 86400)
       {
         Picker("Interval", selection: $store.interval) {
           ForEach(["Auto", "1m", "5m", "15m", "1h"], id: \.self) { Text($0) }
-        }.frame(width: 142).onChange(of: store.interval) { _, _ in store.reload() }
+        }.frame(width: 142).onChange(of: store.interval) { _, _ in store.timeFilter = nil; store.reload() }
       } else if p.overall.requests > 0 {
-        Text(dayKey(p.first) + "  –  " + dayKey(p.last)).foregroundStyle(soft)
+        Text(dayKey(p.first) + " – " + dayKey(p.last)).font(.caption).foregroundStyle(soft)
       }
     }
     Plot(
-      (store.value == "Records" ? "Usage records" : store.value == "Peak / record" ? "Peak uncached tokens per record" : store.value + " tokens") + " · " + (p.last - p.first < 172800 ? duration(p.step) : "daily"), accent,
-      plot(p), "n", bars: true
-    ).frame(height: 134)
+      store.value + " · " + (series.dailyChart ? "daily" : duration(series.step)) + " · click to inspect", accent,
+      plot(series), store.value.hasSuffix("%") ? "%" : "n", bars:true, selected:store.timeFilter?.lowerBound
+    ) { t in
+      let end = series.dailyChart ? midnight(t,1) : t + series.step
+      store.inspect(store.timeFilter?.lowerBound == t ? nil : t..<end)
+    }.frame(height: 134)
+    if let range = store.timeFilter {
+      HStack {
+        Text("Inspecting " + dateAt(range.lowerBound).formatted(date:.abbreviated,time:.shortened) + " – " + dateAt(range.upperBound).formatted(date:.abbreviated,time:.shortened))
+        Text(p.notice).foregroundStyle(.orange)
+        Spacer()
+        Button("Full range") { store.inspect(nil) }
+      }.font(.callout).foregroundStyle(accent)
+    }
     VStack(alignment: .leading, spacing: 5) {
       HStack {
       Picker("Breakdown", selection: $store.group) {
@@ -732,8 +814,8 @@ struct HistoryView: View {
       }.pickerStyle(.segmented).labelsHidden().frame(width: 415)
       Spacer()
       Picker("Details",selection:$store.historyDetail) {
-        ForEach(["Tokens","Efficiency","Coverage","Peaks"],id:\.self) { Text($0) }
-      }.pickerStyle(.segmented).labelsHidden().frame(width:330)
+        ForEach(["Rank","Tokens","Efficiency","Coverage","Peaks","Pace","Mix"],id:\.self) { Text($0) }
+      }.labelsHidden().frame(width:142)
       }
       row(store.group,nil,total.total)
       Divider()
@@ -756,7 +838,7 @@ struct HistoryView: View {
                   .background(alignment: .leading) {
                     GeometryReader { g in
                       RoundedRectangle(cornerRadius:5).fill(accent.opacity(open ? 0.22 : 0.10))
-                        .frame(width:g.size.width * Double(score(c)) / peak)
+                        .frame(width:g.size.width * Double(max(0,score(c))) / peak)
                     }
                   }.contentShape(Rectangle())
               }.buttonStyle(.plain).help(open ? "Collapse " + key : "Inspect token mix for " + key)
@@ -767,7 +849,17 @@ struct HistoryView: View {
       }
       Divider()
       row("Total",p.overall,total.total).bold().textSelection(.enabled)
-      Text(store.historyDetail == "Efficiency"
+      if let key = usageLabels.first(where: { $0.value == store.value })?.key {
+        Text("Chart & rank · " + store.value + "    " + (p.overall.value(key)?.formatted() ?? "—") + "    ·    " + String(p.overall.known(key)) + " of " + String(p.overall.requests) + " records report it. Orange bars indicate unknown values.")
+          .font(.caption).foregroundStyle(accent)
+      }
+      Text(store.historyDetail == "Rank"
+        ? "Rank uses the chart metric. Share uses all selected tokens. Expand a row to see reported fields. Timings use matched records only."
+        : store.historyDetail == "Pace"
+        ? "A minute counts once if any records arrived. Peak includes cache reads. Gaps measure silence between records, not idle time."
+        : store.historyDetail == "Mix"
+        ? "Thinking and writes use reporting records only. See Coverage for counts. >100k input sums all input in those records."
+        : store.historyDetail == "Efficiency"
         ? "Share uses total traffic. Cache hit uses input. Average and peak exclude cache reads. A record can combine requests."
         : store.historyDetail == "Peaks"
         ? "Max input includes cache reads. Peak time is the largest uncached record. A record may combine requests."
@@ -806,6 +898,8 @@ struct QuotasView: View {
             Text("Subscription connections").font(.headline)
             Spacer()
             Button("5h breakdown") {
+              store.modelFilter = "*"
+              store.timeFilter = nil
               store.usageScope = "*"
               store.group = "Providers"
               store.value = "Total"
@@ -1013,6 +1107,16 @@ struct SettingsView: View {
       Stepper(title, value: integer(key), in: range, step: n).labelsHidden()
     }
   }
+  func slots(_ area: String, _ count: Int) -> some View {
+    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())]) {
+      ForEach(0..<count,id: \.self) { i in
+        Picker("Slot " + String(i+1), selection: integer(area + "Slot" + String(i))) {
+          Text("Off").tag(0)
+          ForEach(Glance.labels.indices,id: \.self) { j in Text(Glance.labels[j]).tag(j+1) }
+        }
+      }
+    }
+  }
   func connect() {
     let alert = NSAlert()
     alert.messageText = "Add optional Claude Code status line?"
@@ -1057,6 +1161,27 @@ struct SettingsView: View {
             Text("Shows live tokens per second from an [AI speed monitor](https://github.com/abc3-Mac/ai-speed-monitor) you run. Press Return to save. Leave blank to make no requests.")
               .font(.caption).foregroundStyle(soft)
           }
+        }.toggleStyle(.switch).controlSize(.small).modifier(Panel())
+        Text("Menu bar & widgets").font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+          Toggle("Show provider rings", isOn: flag("rings"))
+          if store.settings.bool(forKey:"rings") {
+            Picker("Maximum rings",selection:integer("ringCount")) {
+              ForEach(1...5,id: \.self) { Text(String($0)).tag($0) }
+            }.pickerStyle(.segmented).frame(maxWidth:340)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum:165), alignment:.leading)]) {
+              ForEach(sources.indices.filter { sources[$0].enabled }, id: \.self) { i in
+                let hidden = flag("hideRing." + keys[i])
+                Toggle(providers[i],isOn:Binding(get:{ !hidden.wrappedValue },set:{ hidden.wrappedValue = !$0 }))
+              }
+            }.toggleStyle(.checkbox)
+          }
+          Text("Menu bar readings").bold()
+          slots("bar",2)
+          Text("Desktop panel readings").bold()
+          slots("widget",4)
+          Toggle("Float panel above windows",isOn:flag("panelFloat"))
+          Text("Right-click the menu bar for live readings. Enable the desktop panel above to see widgets. Duplicate readings appear once. CPU uses whole-machine capacity.").font(.caption).foregroundStyle(soft)
         }.toggleStyle(.switch).controlSize(.small).modifier(Panel())
         Text("Monitoring").font(.headline)
         VStack(alignment: .leading, spacing: 14) {
@@ -1103,7 +1228,7 @@ struct SettingsView: View {
           Text(
             "Exact names only. Avoid generic names like node, python or Terminal. Changes apply on the next sample."
           ).font(.caption).foregroundStyle(soft)
-          Toggle("Show provider rings in the menu bar", isOn: flag("rings"))
+
           Picker("Automatic quota checks",selection:integer("planSeconds")) {
             Text("Every minute").tag(60)
             Text("Every 3 minutes").tag(180)
@@ -1138,6 +1263,45 @@ struct SettingsView: View {
           "Usage and minute summaries stay on this Mac. AgentMeter saves counts and process metadata without prompts, command arguments or file contents. It never stops your agents."
         ).font(.callout).foregroundStyle(soft)
       }.padding(.bottom, 12)
+    }
+  }
+}
+
+private let usageLabels = [
+  "write":"Cache writes","thinking":"Thinking","cache-rate":"Cache hit %","output-share":"Output %",
+  "thinking-share":"Thinking %","write-share":"Writes %","peak-input":"Max input","peak-output":"Max output",
+  "long-prompts":"Long prompts","average-input":"Avg input","average-uncached":"Avg uncached",
+  "tokens-per-active-minute":"Avg / active min","peak-records-minute":"Peak records / min",
+  "cache-reads":"Records with reads","longest-gap":"Longest gap (s)",
+  "cache-5m":"5m cache writes","cache-1h":"1h cache writes","searches":"Web searches","fetches":"Web fetches",
+  "turn-ms":"Mean turn (ms)","ttft-ms":"Mean first token (ms)","load-ms":"Mean load (ms)",
+  "eval-ms":"Mean decode (ms)","prefill-ms":"Mean prefill (ms)","total-ms":"Mean total (ms)"
+]
+
+struct AgentDetail: View {
+  let a: Agent, live: Activity, now: Int
+  @AppStorage("agentDetailMetric") private var metric = "Uncached"
+  var body: some View {
+    HStack {
+      Text(a.signal ?? "Usage recorded · no live turn signal").foregroundStyle(accent)
+      if let t = a.busySince, a.running { Text("Busy for " + duration(now-t)) }
+      if let pid = a.processID { Text("PID \(pid)") }
+      if let size = a.contextCapacity { Text("Context capacity " + size.formatted()) }
+      Spacer()
+      Picker("Trend",selection:$metric) {
+        ForEach(["Uncached","Cache reads","Output","Total"],id:\.self) { Text($0) }
+      }.labelsHidden().frame(width:125)
+    }
+    Plot(metric + " · 30 min · partial edges",accent,((now/60-30)...(now/60)).map { minute in
+      let c = live.minutes[minute] ?? Counts()
+      let n = metric == "Output" ? c.output : metric == "Cache reads" ? c.cached : metric == "Total" ? c.total : c.uncached
+      return (minute*60,Double(n))
+    },"n",bars:true).frame(height:118)
+    if !live.byModel.isEmpty {
+      UsageRow(label:"Model · 15m",c:nil,color:soft)
+      ForEach(live.byModel.keys.sorted(),id:\.self) { name in
+        UsageRow(label:name,c:live.byModel[name],color:palette[a.provider])
+      }
     }
   }
 }

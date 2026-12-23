@@ -1,0 +1,93 @@
+import Foundation
+import XCTest
+@testable import MeterCLI
+
+final class MetricsTests: XCTestCase {
+  func testActivityAndCoverage() throws {
+    var v = Report.Values()
+    XCTAssertNil(v.value("peak-minute"))
+    XCTAssertNil(v.value("thinking-share"))
+    v.add(Counts(fresh: 20, cached: 80, output: 10, write: 5, reasoning: 4), at: 61)
+    XCTAssertNil(v.longestGap)
+    v.add(Counts(fresh: 10, cached: 0, output: 90), at: 119)
+    v.add(Counts(fresh: 30, cached: 0, output: 10, write: 0, reasoning: 0), at: 240)
+    XCTAssertEqual(v.activeMinutes, 2)
+    XCTAssertEqual(v.peakMinuteAt, 60)
+    XCTAssertEqual(v.peakMinute, 210)
+    XCTAssertEqual(v.longestGap, 121)
+    XCTAssertEqual(v.value("tokens-per-active-minute"), 125)
+    XCTAssertEqual(v.peakRecordsMinute, 2)
+    XCTAssertEqual(v.thinkingShare, 20)
+    XCTAssertEqual(v.writeShare, 10)
+    XCTAssertEqual(v.outputShare, 44)
+    XCTAssertEqual(v.known("write-share"), 2)
+    XCTAssertEqual(v.known("thinking-share"), 2)
+    XCTAssertEqual(v.value("average-input"), 47)
+    XCTAssertEqual(v.value("average-output"), 37)
+    v.add(Counts(fresh: 1, cached: 100000), at: 241)
+    XCTAssertEqual(v.longInput, 100001)
+    XCTAssertEqual(v.peakMinuteAt, 240)
+    let fields = v.details("all", total: v.counts.total)
+    XCTAssertEqual(Set(fields.keys), Set(Report.Values.columns))
+    XCTAssertTrue(JSONSerialization.isValidJSONObject(fields))
+  }
+}
+
+extension MetricsTests {
+  func testProviderDetailsSurviveReopen() throws {
+    let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+    defer { try? fm.removeItem(at:dir) }
+    let h = History(), url = dir.appendingPathComponent("data.sqlite")
+    let reader = LogReader(h)
+    let iso = ISO8601DateFormatter().string(from:dateAt(h.now))
+    func event(_ p: ObjectMap, _ type: String = "event_msg") throws {
+      let line: ObjectMap = ["timestamp":iso,"type":type,"payload":p]
+      reader.parse(try JSONSerialization.data(withJSONObject:line),"CX-1",false)
+    }
+    try event(["type":"task_started"])
+    try event(["response_id":"abc","turn_id":"test","model":"model-a","usage":["input_tokens":100,"output_tokens":10]],"token_usage_record")
+    try event(["type":"token_count","info":["model_context_window":120000]])
+    let busy = try XCTUnwrap(h.snapshot().meter.recent.first)
+    XCTAssertEqual(busy.busySince,h.now)
+    XCTAssertEqual(busy.models15m?["model-a"]?.total,110)
+    XCTAssertEqual(busy.contextCapacity,120000)
+    try event(["type":"task_complete","turn_id":"test","duration_ms":1330,"time_to_first_token_ms":250])
+    XCTAssertNil(h.snapshot().meter.recent.first?.busySince)
+    let usage: ObjectMap = ["input_tokens":5,"output_tokens":10,"cache_creation_input_tokens":15,
+      "cache_creation":["ephemeral_5m_input_tokens":10,"ephemeral_1h_input_tokens":5],
+      "server_tool_use":["web_search_requests":3,"web_fetch_requests":0]]
+    let obj: ObjectMap = ["timestamp":iso,"type":"assistant","message":["id":"m","usage":usage]]
+    reader.parse(try JSONSerialization.data(withJSONObject:obj),"CC-1",true)
+    let db = try Archive(write:true,url:url)
+    for _ in 0..<2 { try db.save(h.pending,changes:[:],samples:[],timings:h.timings) }
+    var totals = Report.Values()
+    try Archive(url:url).visit(h.now,h.now+1) { _,f in totals.add(f.counts,at:f.time) }
+    XCTAssertEqual(totals.counts.total,140)
+    XCTAssertEqual(totals.value("turn-ms"),1330)
+    XCTAssertEqual(totals.value("ttft-ms"),250)
+    XCTAssertEqual(totals.value("cache-5m"),10)
+    XCTAssertEqual(totals.value("cache-1h"),5)
+    XCTAssertEqual(totals.value("fetches"),0)
+    XCTAssertEqual(totals.value("searches"),3)
+    XCTAssertEqual(totals.known("searches"),1)
+    XCTAssertNil(totals.value("load-ms"))
+  }
+  func testUsageShapes() throws {
+    let h = History(), reader = LogReader(h)
+    reader.local(["id":"d","created":h.now,"model":"deepseek-chat","usage":["prompt_tokens":50,
+      "prompt_cache_hit_tokens":30,"completion_tokens":9,"completion_tokens_details":["reasoning_tokens":4]]],0)
+    reader.local(["responseId":"g","created":h.now,"modelVersion":"gemini","usageMetadata":[
+      "promptTokenCount":50,"cachedContentTokenCount":30,"candidatesTokenCount":5,"thoughtsTokenCount":4]],0)
+    reader.local(["id":"o","created":h.now,"model":"qwen","done":true,"prompt_eval_count":50,
+      "prompt_eval_cached_count":30,"eval_count":9,"eval_duration":121000000],0)
+    XCTAssertEqual(h.pending.count,3)
+    for (_,f) in h.pending {
+      XCTAssertEqual(f.counts.total,59)
+      XCTAssertEqual(f.counts.cached,30)
+      XCTAssertEqual(f.counts.fresh,20)
+    }
+    XCTAssertEqual(h.pending.first?.1.counts.reasoning,4)
+    XCTAssertEqual(h.pending.last?.1.counts.telemetry?["eval-ms"],121)
+  }
+}

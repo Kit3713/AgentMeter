@@ -41,6 +41,17 @@ func sessionID(_ url: URL, _ kind: Int) -> String {
 }
 final class LogReader {
   let h: History
+  // Match a completed turn only to its final observed response. Never sum
+  // turn_token_usage or thread_token_usage into per-response token counts.
+  private var latestResponse = [String:(turn:String,id:String)]()
+  private func fields(_ pairs: [(String,Any?)]) -> [String:Int]? {
+    var result = [String:Int]()
+    for (name,raw) in pairs {
+      if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+         let v = raw as? Int, (0...1_000_000_000).contains(v) { result[name] = v }
+    }
+    return result.isEmpty ? nil : result
+  }
   var offsets = [String: UInt64]()
   let assistant = Data("\"assistant\"".utf8)
   let tags = ["\"token_usage_record\"", "\"token_count\"", "\"task_", "\"turn_aborted\""].map {
@@ -179,6 +190,11 @@ final class LogReader {
         let usage = m["usage"] as? ObjectMap, let id = m["id"] as? String
       else { return }
       if let childID { h.child(s,childID,t,m["model"] as? String ?? "Claude") }
+      let creation = usage["cache_creation"] as? ObjectMap
+      let server = usage["server_tool_use"] as? ObjectMap
+      let extra = fields([("cache-5m",creation?["ephemeral_5m_input_tokens"]),
+                          ("cache-1h",creation?["ephemeral_1h_input_tokens"]),
+                          ("searches",server?["web_search_requests"]),("fetches",server?["web_fetch_requests"])])
       let write = usage["cache_creation_input_tokens"] as? Int
       let think = (usage["output_tokens_details"] as? ObjectMap)?["thinking_tokens"] as? Int
       h.record(
@@ -186,12 +202,22 @@ final class LogReader {
         Counts(
           fresh: number(usage, "input_tokens") + (write ?? 0),
           cached: number(usage, "cache_read_input_tokens"), output: number(usage, "output_tokens"),
-          write: write, reasoning: think))
+          write: write, reasoning: think, telemetry:extra))
     } else if let p = obj["payload"] as? ObjectMap {
+      if p["type"] as? String == "task_complete", let match = latestResponse.removeValue(forKey:s),
+         match.turn == p["turn_id"] as? String,
+         let timing = fields([("turn-ms",p["duration_ms"]),("ttft-ms",p["time_to_first_token_ms"])]) {
+        h.timings.append((index,match.id,timing))
+      }
+      if p["type"] as? String == "token_count", let info = p["info"] as? ObjectMap,
+         let size = info["model_context_window"] as? Int, size > 0, t >= (h.lastSeen[s]?.last ?? 0) {
+        h.lastSeen[s]?.contextCapacity = size
+      }
       if obj["type"] as? String == "token_usage_record", let u = p["usage"] as? ObjectMap {
         let input = number(u, "input_tokens")
         let cached = min(input, number(u, "cached_input_tokens"))
         let id = p["response_id"] as? String ?? s + ts
+        if let turn = p["turn_id"] as? String { latestResponse[s] = (turn,id) }
         h.record(
           id, index, p["model"] as? String ?? "Codex", s, t,
           Counts(
@@ -225,7 +251,7 @@ final class LogReader {
 extension LogReader {
   func other(_ line: Data, _ s: String, _ index: Int) {
     guard let json = try? JSONSerialization.jsonObject(with: line) as? ObjectMap else { return }
-    if sources[index].kind == 6 {
+    if sources[index].kind == 6 || (sources[index].kind == 5 && (json["usage"] != nil || json["usageMetadata"] != nil)) {
       local(json, index)
       return
     }
@@ -271,13 +297,13 @@ extension LogReader {
 extension LogReader {
   // Dedicated local usage folders only. Never save response text or prompt fields.
   func local(_ json: ObjectMap, _ index: Int) {
-    guard let model = json["model"] as? String,
+    guard let model = (json["model"] ?? json["modelVersion"]) as? String,
       model.range(of: #"\A[a-zA-Z0-9./ _:@+-]{1,120}\z"#, options:.regularExpression) != nil
     else { return }
-    let iso = (json["timestamp"] ?? json["created_at"]) as? String
-    guard let when = iso.flatMap(parseTime) ?? (json["created"] as? Int) else { return }
+    let iso = (json["timestamp"] ?? json["created_at"] ?? json["createTime"]) as? String
+    guard let when = iso.flatMap(parseTime) ?? (json["created"] as? Int) ?? (json["created_at"] as? Int) else { return }
     let ollama = json["done"] as? Bool == true && json["eval_count"] != nil
-    let identifier = json["id"] as? String ?? (ollama ? model + "@" + (iso ?? "") : "")
+    let identifier = (json["id"] ?? json["responseId"]) as? String ?? (ollama ? model + "@" + (iso ?? "") : "")
     guard !identifier.isEmpty, identifier.utf8.count <= 256 else { return }
     func valid(_ raw:Any?) -> Int? {
       guard let value = raw as? NSNumber, String(cString:value.objCType) != "c",
@@ -288,14 +314,30 @@ extension LogReader {
     if ollama {
       guard let input = valid(json["prompt_eval_count"]), let out = valid(json["eval_count"]),
         json["id"] != nil || iso != nil else { return }
-      counts = Counts(fresh:input,output:out)
+      let cached = valid(json["prompt_eval_cached_count"]) ?? 0
+      guard cached <= input else { return }
+      var extra = [String:Int]()
+      for (name,key) in [("load-ms","load_duration"),("eval-ms","eval_duration"),("prefill-ms","prompt_eval_duration"),("total-ms","total_duration")] {
+        if let ns = json[key] as? Int, (0...86_400_000_000_000).contains(ns),
+           let n = json[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
+          extra[name] = Int((Double(ns)/1_000_000).rounded())
+        }
+      }
+      counts = Counts(fresh:input-cached,cached:cached,output:out,telemetry:extra.isEmpty ? nil : extra)
+    } else if let u = json["usageMetadata"] as? ObjectMap {
+      guard let input = valid(u["promptTokenCount"]), let output = valid(u["candidatesTokenCount"]) else { return }
+      let reads = valid(u["cachedContentTokenCount"]) ?? 0
+      let thoughts = valid(u["thoughtsTokenCount"])
+      guard reads <= input else { return }
+      counts = Counts(fresh:input-reads,cached:reads,output:output+(thoughts ?? 0),reasoning:thoughts)
     } else if let usage = json["usage"] as? ObjectMap {
       guard let input = valid(usage["prompt_tokens"] ?? usage["input_tokens"]),
         let out = valid(usage["completion_tokens"] ?? usage["output_tokens"]) else { return }
       let details = (usage["prompt_tokens_details"] ?? usage["input_tokens_details"]) as? ObjectMap
-      let cached = valid(details?["cached_tokens"]) ?? 0
+      let cached = valid(details?["cached_tokens"] ?? usage["prompt_cache_hit_tokens"] ?? usage["cached_tokens"]) ?? 0
       guard cached <= input else { return }
-      counts = Counts(fresh:input-cached,cached:cached,output:out)
+      let detailsOut = (usage["completion_tokens_details"] ?? usage["output_tokens_details"]) as? ObjectMap
+      counts = Counts(fresh:input-cached,cached:cached,output:out,reasoning:valid(detailsOut?["reasoning_tokens"]))
     } else {
       guard let input = valid(json["input"]),let out = valid(json["output"]) else { return }
       counts = Counts(fresh:input,cached:valid(json["cached"]) ?? 0,output:out)

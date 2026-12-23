@@ -24,11 +24,13 @@ final class Collector {
   func commit() {
     guard let archive else {
       h.pending.removeAll()
+      h.timings.removeAll()
       samples.removeAll()
       return
     }
     do {
-      try archive.save(h.pending, changes: changes, samples: samples, names: h.renamed)
+      try archive.save(h.pending, changes: changes, samples: samples, names: h.renamed, timings: h.timings)
+      h.timings.removeAll()
       h.renamed.removeAll()
       changes.removeAll()
       samples.removeAll()
@@ -278,6 +280,8 @@ final class Collector {
     for (k, a) in h.lastSeen
     where a.running && (sources[a.provider].kind != 0 || h.now - a.last > 900) {
       h.lastSeen[k]?.running = false
+      h.lastSeen[k]?.busySince = nil
+      h.lastSeen[k]?.processID = nil
       h.lastSeen[k]?.signal = nil
     }
     if available.contains(1) {
@@ -290,8 +294,8 @@ final class Collector {
           let pid = obj["pid"] as? Int32, pid > 0, kill(pid, 0) == 0
         else { continue }
         let k = "CC-" + sid.suffix(10)
-        let started = obj["statusUpdatedAt"] as? Int ?? h.now
-        h.claudeBusy(String(k), started > 10_000_000_000 ? started / 1000 : started)
+        let started = obj["statusUpdatedAt"] as? Int ?? 0
+        h.claudeBusy(String(k), started > 10_000_000_000 ? started / 1000 : started, pid:Int(pid))
         if h.names[k] == nil, let title = obj["name"] as? String { h.name(k, title) }
       }
     }

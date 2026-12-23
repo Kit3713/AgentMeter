@@ -55,6 +55,9 @@ final class Store: ObservableObject {
   @Published var from = dateAt(midnight(epoch(), -30))
   @Published var to = Date()
   @Published var usageScope = "*"
+  @Published var modelFilter = "*"
+  @Published var timeFilter: Range<Int>?
+  @Published var narrowed = Period()
   @Published var expandedUsage: String?
   @Published var historyDetail = "Tokens"
   @Published var group = "Providers"
@@ -90,7 +93,7 @@ final class Store: ObservableObject {
         ?? midnight(now))
     let last = key == "Last 5 hours" ? now - now % 60 : key == "Custom" ? min(end, now + 1) : now + 1
     let tokens = tab == 0
-    let scope = usageScope
+    let scope = usageScope, model = modelFilter, slice = timeFilter
     let selected = Set(sources.indices.filter { i in
       scope == "*" || scope == "p/" + Report.family(i) || scope == "a/" + keys[i]
     })
@@ -102,14 +105,22 @@ final class Store: ObservableObject {
     loading = true
     loadedAt = now
     historyQueue.async { [weak self] in
-      var next = Period()
+      var next = Period(), subset = Period()
       next.step = step
       do {
         let db = try Archive()
         if tokens {
           next.scope = scope
+          next.model = model
+          next.dailyChart = last - first > 172800
+          subset.scope = scope
+          subset.model = model
           try db.visit(first, last) { _, f in
-            if selected.contains(f.source) { next.add(f) }
+            guard selected.contains(f.source) else { return }
+            next.modelNames.insert(f.model)
+            guard model == "*" || f.model == model else { return }
+            next.add(f)
+            if slice?.contains(f.time) == true { subset.add(f) }
           }
         } else {
           next.loads = try db.loads(first, last)
@@ -118,6 +129,31 @@ final class Store: ObservableObject {
       DispatchQueue.main.async { [weak self] in
         guard let self, self.ticket == id else { return }
         self.period = next
+        self.narrowed = subset
+        self.loading = false
+      }
+    }
+  }
+  func inspect(_ window: Range<Int>?) {
+    timeFilter = window
+    narrowed = Period()
+    guard let window else { return }
+    ticket += 1
+    let id = ticket, scope = usageScope, model = modelFilter
+    loading = true
+    historyQueue.async { [weak self] in
+      var subset = Period()
+      do {
+        try Archive().visit(window.lowerBound,window.upperBound) { _, f in
+          if (model == "*" || model == f.model) &&
+            (scope == "*" || scope == "p/" + Report.family(f.source) || scope == "a/" + keys[f.source]) {
+            subset.add(f)
+          }
+        }
+      } catch { subset.notice = "Could not read the selected interval." }
+      DispatchQueue.main.async {
+        guard let self, self.ticket == id else { return }
+        self.narrowed = subset
         self.loading = false
       }
     }
@@ -131,6 +167,7 @@ final class Store: ObservableObject {
     if n == 5 { sorting = "Writes" }
     if n == 1 { sorting = "CPU" }
     if (n == 1 || n == 5) && !wasSystem { span = "Live" }
+    if n != 0 { timeFilter = nil }
     if n == 0 && span == "Live" { span = "Today" }
     reload()
   }
@@ -238,6 +275,9 @@ struct LiveControls: View {
         Text("Largest increase").tag(1)
         Text("Last activity").tag(2)
         Text("Today’s total").tag(3)
+        Text("15m output").tag(4)
+        Text("15m records").tag(5)
+        Text("Busy duration").tag(6)
       }.frame(width: 228)
     }.padding(.vertical, 6)
   }
@@ -255,6 +295,9 @@ struct LiveTable: View {
     case 1: return v.delta
     case 2: return a.last
     case 3: return a.counts.total
+    case 4: return v.current.counts.output
+    case 5: return v.current.requests
+    case 6: return a.busySince.map { max(0,d.meter.updated - $0) } ?? -1
     default: return v.current.counts.uncached
     }
   }
@@ -315,7 +358,7 @@ struct LiveTable: View {
       if selected {
         VStack(alignment: .leading, spacing: 5) {
           Text(a.id + "  •  " + a.model + "  •  last 15 minutes").bold()
-          Text(a.signal ?? "Usage recorded · no live turn signal").foregroundStyle(accent)
+          AgentDetail(a:a, live:live, now:now)
           if let children = a.children {
             Text("Recent subagents · included in parent totals").bold()
             ForEach(children,id:\.id) { c in
@@ -344,6 +387,7 @@ struct Period {
   var days = [Int: Usage](), hours = [Int: Usage](), models = [String: Usage](),
       sessions = [String: Usage](), families = [String: Usage](), accounts = [String: Usage]()
   var overall = Usage(), loads = [Load](), notice = "", scope = "*"
+  var model = "*", modelNames = Set<String>(), dailyChart = false
   var step = 3600
   var first = Int.max, last = 0
   private var cachedDay = -1, nextDay = -1
@@ -432,6 +476,8 @@ struct Dashboard: View {
               ForEach(m.visible, id: \.self) { i in
                 HStack(spacing:4) {
                   Button {
+                    store.modelFilter = "*"
+                    store.timeFilter = nil
                     store.usageScope = "a/" + keys[i]
                     store.span = "Today"
                     store.group = "Models"
@@ -507,7 +553,7 @@ struct Dashboard: View {
               ForEach(["Today", "Last 5 hours", "7 days", "Month", "30 days", "All time", "Custom"], id: \.self) {
                 Text($0)
               }
-            }.labelsHidden().frame(width: 138).onChange(of: store.span) { _, _ in store.reload() }
+            }.labelsHidden().frame(width: 138).onChange(of: store.span) { _, _ in store.timeFilter = nil; store.reload() }
           }
           ReadingStatus(store: store)
         }
@@ -519,8 +565,8 @@ struct Dashboard: View {
               Text("End precedes start").foregroundStyle(.orange)
             }
             Spacer()
-          }.onChange(of: store.from) { _, _ in store.reload() }.onChange(of: store.to) { _, _ in
-            store.reload()
+          }.onChange(of: store.from) { _, _ in store.timeFilter = nil; store.reload() }.onChange(of: store.to) { _, _ in
+            store.timeFilter = nil; store.reload()
           }
         }
         if [0, 1, 5].contains(store.tab) && !store.period.notice.isEmpty && store.span != "Live" {

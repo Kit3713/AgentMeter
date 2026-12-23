@@ -1,4 +1,4 @@
-name: Mac app and portable CLI
+name: AgentMeter desktop and CLI
 on: [push, pull_request]
 permissions:
   contents: read
@@ -28,3 +28,31 @@ jobs:
           directory=$(mktemp -d)
           swift run agentmeter report --name linux-ci --folder "$directory"
           swift run agentmeter machines --folder "$directory" --json | python3 -c 'import json,sys; x=json.load(sys.stdin)["machines"][0]; assert x["platform"]=="Linux" and x["fresh"] and x["cores"]>0'
+  desktop-qt:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+      - run: cmake -S Desktop -B build-desktop -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-desktop --config Release --parallel 2
+      - run: ctest --test-dir build-desktop -C Release --output-on-failure
+      - if: runner.os == 'Windows'
+        run: ./build-desktop/Release/agentmeter.exe --help
+      - if: runner.os == 'macOS'
+        run: |
+          swift build -c release
+          bash Tests/fresh.sh .build/release/agentmeter build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
+          python3 Desktop/check.py build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
+      - if: runner.os == 'Linux'
+        run: python3 Desktop/check.py build-desktop/AgentMeterDesktop

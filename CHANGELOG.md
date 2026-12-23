@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add a Qt desktop target and CLI for Windows, Linux and macOS, with customizable tray and panel, historical queries, usage charts, agent status and machine counters.
+- Add configurable Mac menu bar readings, model filters, interval selection, usage ranks, provider details and session trends.
+- Include a cross-platform build matrix and shared provider fixture checks.
+
+
 ## 0.3.2 · Automatic quota checks, live sessions and desktop panel
 
 - Optional desktop panel with limits, active agents, estimated API cost of local usage and machine reports. Off until enabled in Settings. It can save itself as a PNG.

@@ -29,6 +29,8 @@ func duration(_ sec: Int) -> String {
 }
 struct Counts: Codable, Equatable {
   var fresh = 0, cached = 0, output = 0, write: Int? = nil, reasoning: Int? = nil
+  // Optional telemetry belongs to a single event. Counts totals never add it.
+  var telemetry: [String:Int]? = nil
   var uncached: Int { fresh + output }
   var total: Int { fresh + cached + output }
   static func += (a: inout Counts, b: Counts) {
@@ -79,6 +81,9 @@ struct ChildActivity: Codable {
 struct Agent: Codable, Identifiable {
   var children: [ChildActivity]? = nil
   var signal: String? = nil
+  var busySince: Int?, processID: Int?, contextCapacity: Int?
+  var last15m: Counts?, previous15m: Counts?, records15m: Int?
+  var models15m: [String:Counts]?
   var id: String, provider: Int, model: String, last: Int, counts = Counts(), running: Bool = false
 }
 struct Meter: Codable {

@@ -6,10 +6,15 @@ struct Bar: Identifiable {
 }
 struct Activity {
   var current = Report.Values(), previous = Report.Values()
+  var byModel = [String:Counts](), minutes = [Int:Counts]()
   var delta: Int { current.counts.uncached - previous.counts.uncached }
   mutating func add(_ fact: Fact, now: Int) {
     if fact.time > now || fact.time <= now - 1800 { return }
-    if fact.time > now - 900 { current.add(fact.counts) } else { previous.add(fact.counts) }
+    minutes[fact.time / 60, default:Counts()] += fact.counts
+    if fact.time > now - 900 {
+      current.add(fact.counts)
+      byModel[fact.model,default:Counts()] += fact.counts
+    } else { previous.add(fact.counts) }
   }
 }
 struct ViewData {
@@ -43,12 +48,15 @@ final class History {
     guard t >= a.last else { return }
     a.last = t
     a.running = running
+    a.busySince = running ? t : nil
     a.signal = running ? "Codex turn started" : "Codex turn ended"
     lastSeen[session] = a
   }
-  func claudeBusy(_ session:String, _ start:Int) {
-    var a = lastSeen[session] ?? Agent(id:session,provider:1,model:"Claude",last:min(now,start))
+  func claudeBusy(_ session:String, _ start:Int, pid:Int? = nil) {
+    var a = lastSeen[session] ?? Agent(id:session,provider:1,model:"Claude",last:start > 0 ? min(now,start) : now)
     a.running = true
+    a.busySince = start > 0 && start <= now ? start : nil
+    a.processID = pid
     a.signal = "Claude busy status + live PID"
     lastSeen[session] = a
   }
@@ -64,6 +72,7 @@ final class History {
       for c in a.children ?? [] { child(a.id,c.id,c.time,c.model) }
     }
   }
+  var timings = [(Int,String,[String:Int])]()
   var pending = [(String, Fact)]()
   private var deferred = [String: Fact]()
   var recentFacts = [Fact]()
@@ -129,7 +138,12 @@ final class History {
     if t >= (lastSeen[s]?.last ?? 0) {
       let prior = lastSeen[s]
       var a = Agent(id:s,provider:p,model:model,last:t,running:prior?.running ?? false)
-      if a.running { a.signal = prior?.signal }
+      a.contextCapacity = prior?.contextCapacity
+      if a.running {
+        a.signal = prior?.signal
+        a.busySince = prior?.busySince
+        a.processID = prior?.processID
+      }
       lastSeen[s] = a
     }
   }
@@ -185,6 +199,12 @@ final class History {
     var agents = [Agent]()
     for (k, var a) in lastSeen where a.last >= today || a.last > now - 1800 || a.running {
       a.counts = sessions[k] ?? Counts()
+      if let detail = activity[k] {
+        a.last15m = detail.current.counts
+        a.previous15m = detail.previous.counts
+        a.records15m = detail.current.requests
+        a.models15m = detail.byModel
+      }
       a.children = children[k]?.values.sorted { $0.time > $1.time }
       if let child = a.children?.first { a.last = max(a.last,child.time) }
       agents.append(a)

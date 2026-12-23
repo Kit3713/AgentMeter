@@ -5,15 +5,18 @@ struct Fact: Codable {
 
 }
 struct Report {
+  static let extras = ["cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms"]
   static let metrics = [
     "total", "uncached", "input", "cached", "output", "write", "thinking", "responses",
     "cache-rate", "average-uncached", "peak-uncached", "peak-input", "peak-output", "cache-reads", "long-prompts",
-  ]
+    "active-minutes", "tokens-per-active-minute", "peak-minute", "peak-records-minute", "longest-gap",
+    "average-input", "average-output", "long-input", "output-share", "thinking-share", "write-share",
+  ] + extras
   static let groups = [
-    "all", "provider", "account", "model", "session", "minute", "5m", "15m", "hour", "day",
+    "all", "provider", "account", "model", "provider-model", "account-model", "session", "minute", "5m", "15m", "hour", "day",
   ]
   static let flags = [
-    "--since", "--until", "--provider", "--account", "--model", "--session", "--metric", "--by",
+    "--since", "--until", "--provider", "--account", "--model", "--exact-model", "--session", "--metric", "--by",
     "--limit",
   ]
   static let commands = [
@@ -50,7 +53,7 @@ struct Report {
     --since 30m|2h|today|yesterday|7d|month|all|YYYY-MM-DD|ISO8601   default today
     --until YYYY-MM-DD|ISO8601|1h   exclusive; default now
     --provider codex|claude|antigravity|grok|local|other or source key
-    --account "label" or key    --model substring    --session short-id
+    --account "label" or key    --model substring    --exact-model NAME    --session short-id
     --by \(groups.joined(separator:"|"))
     --metric \(metrics.joined(separator:"|"))
     --details  totals and breakdown in one query, including coverage and share before --limit
@@ -64,6 +67,14 @@ struct Report {
     multiple requests. Share is percent of total tokens in the filtered range.
     peak-input includes cache reads. cache-reads counts records with reads.
     long-prompts counts records over 100,000 input tokens. Times are Unix seconds.
+    Active minutes are distinct clock minutes with activity. Peak minute sums all
+    tokens. Longest gap is seconds between adjacent records. Long input counts
+    input tokens in records over 100k input. Average input includes reads.
+    Output share is % of all tokens. Thinking/write shares are % of output/fresh
+    input on reporting records only. Ranked percentages round to whole numbers.
+    -ms values are mean milliseconds on reporting records. Codex turn and first
+    token times attach to the final matched response. Cache-5m and cache-1h are
+    Claude creation tokens. Searches and fetches are server-side request counts.
     Details show reported write/thinking subtotals with known record counts.
     Available indexed history. Dates are local. Intraday labels include the UTC offset.
     Examples
@@ -77,7 +88,7 @@ struct Report {
       json([
         "commands": commands,
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
-        "agents":"busy sessions and recent activity, including recent Claude subagents, --json",
+        "agents":"busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",
         "savings":"local usage logs priced at Claude API list prices, --json",
         "brief":"snapshot only, top CPU, memory and write rate, --json",
@@ -150,9 +161,26 @@ struct Report {
   }
   struct Values {
     var counts = Counts(), requests = 0
+    var sums = [String:Int](), samples = [String:Int]()
     var writesKnown = 0, thinkingKnown = 0, peakUncached = 0
     var peakInput = 0, peakOutput = 0, cacheReads = 0, longPrompts = 0
     var firstEvent:Int?, lastEvent:Int?, peakAt:Int?
+    // Archive.visit streams events chronologically. One open bucket per group
+    // keeps memory proportional to group count, even across years of history.
+    private var openMinute: Int?, minuteTokens = 0, minuteRecords = 0
+    private var eligibleOutput = 0, eligibleInput = 0
+    private(set) var activeMinutes = 0, peakMinute = 0, peakMinuteAt: Int?
+    private(set) var peakRecordsMinute = 0, longestGap: Int?, longInput = 0
+    private func ratio(_ n: Int?, _ d: Int) -> Double? {
+      guard let n, d > 0, n >= 0, n <= d else { return nil }
+      return 100 * Double(n) / Double(d)
+    }
+    var outputShare: Double? { ratio(counts.output, counts.total) }
+    var thinkingShare: Double? { ratio(counts.reasoning, eligibleOutput) }
+    var writeShare: Double? { ratio(counts.write, eligibleInput) }
+    private func average(_ n: Int, _ d: Int) -> Int? {
+      d > 0 ? Int((Double(n) / Double(d)).rounded()) : nil
+    }
     var cacheRate: Double? {
       let input = counts.fresh + counts.cached
       return input > 0 ? 100 * Double(counts.cached) / Double(input) : nil
@@ -165,13 +193,16 @@ struct Report {
     }
     static let columns = ["key","total","sharePct","input","cached","output","uncached","records",
                           "cachePct","avgUncached","peakUncached","write","writeKnown","thinking","thinkingKnown",
-                          "peakInput","peakOutput","cachedRecords","longPrompts","firstAt","lastAt","peakUncachedAt"]
+                          "peakInput","peakOutput","cachedRecords","longPrompts","firstAt","lastAt","peakUncachedAt",
+                          "activeMinutes","tokensPerActiveMinute","peakMinute","peakMinuteAt","peakRecordsMinute",
+                          "longestGapSeconds","avgInput","avgOutput","longInput","outputSharePct",
+                          "thinkingSharePct","writeSharePct","thinkingEligibleOutput","writeEligibleInput"] + Report.extras.flatMap { [$0,$0+"Known"] }
     func details(_ key: String, total: Int) -> [String: Any] {
       func percent(_ n: Double?) -> Any {
         guard let n else { return NSNull() }
         return (n * 100).rounded() / 100
       }
-      return ["key":key, "total":counts.total, "sharePct":percent(share(of:total)),
+      var result: [String:Any] = ["key":key, "total":counts.total, "sharePct":percent(share(of:total)),
               "input":counts.fresh,"cached":counts.cached,"output":counts.output,
               "uncached":counts.uncached,"records":requests,"cachePct":percent(cacheRate),
               "avgUncached":averageUncached as Any? ?? NSNull(),
@@ -180,10 +211,34 @@ struct Report {
               "thinking":counts.reasoning as Any? ?? NSNull(),"thinkingKnown":thinkingKnown,
               "peakInput":peakInput,"peakOutput":peakOutput,"cachedRecords":cacheReads,"longPrompts":longPrompts,
               "firstAt":firstEvent as Any? ?? NSNull(),"lastAt":lastEvent as Any? ?? NSNull(),
-              "peakUncachedAt":peakAt as Any? ?? NSNull()]
+              "peakUncachedAt":peakAt as Any? ?? NSNull(),
+              "activeMinutes":activeMinutes, "tokensPerActiveMinute":value("tokens-per-active-minute") as Any? ?? NSNull(),
+              "peakMinute":value("peak-minute") as Any? ?? NSNull(), "peakMinuteAt":peakMinuteAt as Any? ?? NSNull(),
+              "peakRecordsMinute":value("peak-records-minute") as Any? ?? NSNull(),
+              "longestGapSeconds":longestGap as Any? ?? NSNull(), "longInput":longInput,
+              "avgInput":value("average-input") as Any? ?? NSNull(), "avgOutput":value("average-output") as Any? ?? NSNull(),
+              "outputSharePct":percent(outputShare), "thinkingSharePct":percent(thinkingShare),
+              "writeSharePct":percent(writeShare), "thinkingEligibleOutput":eligibleOutput, "writeEligibleInput":eligibleInput]
+      for k in Report.extras {
+        result[k] = value(k) as Any? ?? NSNull()
+        result[k+"Known"] = known(k)
+      }
+      return result
     }
     mutating func add(_ c: Counts, at time:Int? = nil) {
       if let time {
+        let minute = time - time % 60
+        if let lastEvent { longestGap = max(longestGap ?? 0, time - lastEvent) }
+        if minute != openMinute {
+          openMinute = minute
+          activeMinutes += 1
+          minuteTokens = 0
+          minuteRecords = 0
+        }
+        minuteTokens += c.total
+        minuteRecords += 1
+        if minuteTokens > peakMinute { peakMinute = minuteTokens; peakMinuteAt = minute }
+        peakRecordsMinute = max(peakRecordsMinute, minuteRecords)
         firstEvent = min(firstEvent ?? time,time)
         lastEvent = max(lastEvent ?? time,time)
         if requests == 0 || c.uncached > peakUncached { peakAt = time }
@@ -191,23 +246,40 @@ struct Report {
       let input = c.fresh + c.cached
       peakInput = max(input,peakInput)
       peakOutput = max(c.output,peakOutput)
-      if input > 100_000 { longPrompts += 1 }
+      if input > 100_000 { longPrompts += 1; longInput += input }
       if c.cached > 0 { cacheReads += 1 }
+      if let fields = c.telemetry {
+        for (key,n) in fields {
+          sums[key,default:0] += n
+          samples[key,default:0] += 1
+        }
+      }
       counts += c
       requests += 1
       peakUncached = max(peakUncached, c.uncached)
-      if c.write != nil { writesKnown += 1 }
-      if c.reasoning != nil { thinkingKnown += 1 }
+      if c.write != nil { writesKnown += 1; eligibleInput += c.fresh }
+      if c.reasoning != nil { thinkingKnown += 1; eligibleOutput += c.output }
     }
     func known(_ metric: String) -> Int {
       switch metric {
-      case "write": return writesKnown
-      case "thinking": return thinkingKnown
-      default: return requests
+      case "write", "write-share": return writesKnown
+      case "thinking", "thinking-share": return thinkingKnown
+      default: return Report.extras.contains(metric) ? samples[metric,default:0] : requests
       }
     }
     func value(_ metric: String) -> Int? {
       switch metric {
+      case "active-minutes": return activeMinutes
+      case "tokens-per-active-minute": return average(counts.total, activeMinutes)
+      case "peak-minute": return peakMinuteAt == nil ? nil : peakMinute
+      case "peak-records-minute": return activeMinutes > 0 ? peakRecordsMinute : nil
+      case "longest-gap": return longestGap
+      case "average-input": return average(counts.fresh + counts.cached, requests)
+      case "average-output": return average(counts.output, requests)
+      case "long-input": return longInput
+      case "output-share": return outputShare.map { Int($0.rounded()) }
+      case "thinking-share": return thinkingShare.map { Int($0.rounded()) }
+      case "write-share": return writeShare.map { Int($0.rounded()) }
       case "input": return counts.fresh
       case "cached": return counts.cached
       case "uncached": return counts.uncached
@@ -224,7 +296,12 @@ struct Report {
       case "cache-rate":
         let n = counts.fresh + counts.cached
         return n > 0 ? Int((100 * Double(counts.cached) / Double(n)).rounded()) : nil
-      default: return counts.total
+      default:
+        if Report.extras.contains(metric) {
+          guard let n = sums[metric] else { return nil }
+          return metric.hasSuffix("-ms") ? average(n, known(metric)) : n
+        }
+        return counts.total
       }
     }
   }
@@ -282,6 +359,7 @@ struct Report {
     do {
       try db.visit(compare ? prior : start, end) { _, f in
         guard allowed.contains(f.source) else { return }
+        if let exact = opts["--exact-model"], f.model != exact { return }
         if let filter = opts["--model"], !f.model.localizedCaseInsensitiveContains(filter) {
           return
         }
@@ -296,6 +374,8 @@ struct Report {
         case "account": key = providers[f.source]
         case "session": key = f.session
         case "model": key = f.model
+        case "provider-model": key = family(f.source) + " · " + f.model
+        case "account-model": key = keys[f.source] + " · " + f.model
         default:
           let span = ["minute": 60, "5m": 300, "15m": 900, "hour": 3600][group] ?? 60
           let time = f.time + (f.time < start ? end - start : 0)
@@ -315,8 +395,8 @@ struct Report {
     let timed = groups.suffix(5).contains(group)
     let labels = Set(current.keys).union(past.keys).sorted { a, b in
       if timed { return bucketStarts[a, default: 0] > bucketStarts[b, default: 0] }
-      let first = current[a]?.value(metric) ?? 0
-      let second = current[b]?.value(metric) ?? 0
+      let first = current[a]?.value(metric) ?? -1
+      let second = current[b]?.value(metric) ?? -1
       return first == second ? a < b : first > second
     }
     let names = group == "session" ? db.names() : [:]
@@ -340,7 +420,7 @@ struct Report {
       }
       return
     }
-    let showCoverage = metric == "write" || metric == "thinking"
+    let showCoverage = Report.extras.contains(metric) || ["write","thinking","write-share","thinking-share"].contains(metric)
     var rows = [[String: Any]]()
     for name in labels.prefix(limit) {
       let latest = current[name] ?? Values()

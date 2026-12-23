@@ -194,6 +194,10 @@ import Foundation
         print(
           "\(keys[a.provider]) \(a.model) \(a.id) \(a.counts.total) \(a.running ? "busy":"recent") \(duration(now-a.last)) ago\(names[a.id].map { "  " + $0 } ?? "")"
         )
+        if let since = a.busySince { print("  busy for",duration(now-since)) }
+        if let c = a.last15m {
+          print("  15m",c.uncached,"uncached",c.output,"out",a.records15m ?? 0,"records",a.models15m?.count ?? 0,"models")
+        }
         for c in a.children ?? [] { print("  ↳",c.id,c.model,duration(now-c.time),"ago") }
       }
     case "models":

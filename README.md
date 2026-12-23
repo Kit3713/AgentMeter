@@ -24,6 +24,16 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 **Usage sources** include Codex, Claude Code, Antigravity, Grok and compatible JSONL records. **Runtime detection** is independent of provider quotas and token logs.
 
+## Desktop development builds
+
+The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. The download above is the last published release. New features here are in development.
+
+On macOS, customize **Settings → Menu bar & widgets**. Select the providers, ring limit, two menu readings and four desktop readings. Right-click the menu bar for the full list. The collector keeps running when you hide a ring. Enable the desktop panel to see its widgets.
+
+In **History**, choose the scope and model. Choose a measure in **Chart & rank**, hover for exact values and select a bar to inspect just that time interval. **Full range** returns to the original dates. Switch between Providers, Accounts, Models, Sessions and Days. Expand a row to see field coverage. **Pace** compares occupied clock minutes, busiest minutes and gaps. **Mix** compares input, output, reasoning and cache creation. The [measurement notes](METRICS.md) describe units and missing fields.
+
+In **Agents**, select a session to see the evidence for its state, elapsed busy time if known, a 30-minute chart and model mix over the latest 15 minutes. A context capacity describes the model limit, not a measure of current occupancy. Process IDs are shown only when a matching Claude status supplied a live PID.
+
 ## Get started
 
 The Mac app requires Apple silicon and macOS 14 or newer. [Open the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) and read the signing status for that version. Quit any previous copy of AgentMeter before updating.
@@ -212,7 +222,7 @@ MIT licensed. The provider marks are for identification and belong to their resp
 
 ## Portability and measurement contract
 
-The shipped desktop app requires macOS. The Swift package builds the command-line reader separately. Run `swift test` and `swift run agentmeter help --json` for a portable smoke test. Linux uses the system SQLite headers (`libsqlite3-dev`). Linux supports the process reporter and machine-report reader. The full token collector and GUI run on macOS. Windows is a future target.
+The shipped desktop app requires macOS. The Swift package builds the command-line reader separately. Run `swift test` and `swift run agentmeter help --json` for a portable smoke test. Linux uses the system SQLite headers (`libsqlite3-dev`). Linux supports the process reporter and machine-report reader. The native SwiftUI app runs on macOS. The separate Qt desktop target builds from Desktop/ with its own readers and platform adapters.
 
 Port the sampler first. Follow [the synthetic counter test](Tests/Portable/CounterTests.swift) and feed [ProcessTracker](src/Impact.swift) one dictionary keyed by PID per sample. Supply each same-user process’s PID, parent PID, process start identity, executable name, cumulative user plus system CPU seconds, current footprint bytes and cumulative read/write bytes. Use a monotonic sample interval and a Unix timestamp in seconds. Keep unknown counters absent. A new PID, changed identity, wake or counter reset needs a new baseline. Use each process once and exclude the monitor tree. Supply system busy percent, logical processor count and physical memory separately.
 

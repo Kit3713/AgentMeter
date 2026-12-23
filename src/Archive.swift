@@ -10,6 +10,7 @@ final class Archive {
   enum Failure: Error { case database }
   static let file = support.appendingPathComponent("activity.sqlite")
   private var db: OpaquePointer?
+  private var hasTelemetry = false
   private var ids = [Int: Int]()
   private var lookup = [Int: Int]()
   private var parents = [Int:[String:String]]()
@@ -61,12 +62,14 @@ final class Archive {
         PRAGMA synchronous=NORMAL;
         CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY, identity TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS events(src INTEGER, eid TEXT, t INTEGER, model TEXT, session TEXT, fresh INTEGER, cached INTEGER, output INTEGER, w INTEGER, r INTEGER, UNIQUE(src,eid));
+        CREATE TABLE IF NOT EXISTS telemetry(src INTEGER, eid TEXT, data TEXT, PRIMARY KEY(src,eid)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS eventTime ON events(t);
         CREATE TABLE IF NOT EXISTS cursors(key TEXT PRIMARY KEY,pos INTEGER);
         CREATE TABLE IF NOT EXISTS names(src INTEGER, session TEXT, title TEXT, UNIQUE(src,session));
         CREATE TABLE IF NOT EXISTS machine(t INTEGER PRIMARY KEY,data BLOB);
         """)
     }
+    try rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='telemetry'") { _ in hasTelemetry = true }
     for i in sources.indices where sources[i].enabled {
       let identity = "\(sources[i].kind)|\(sources[i].path)"
       if write {
@@ -107,13 +110,22 @@ final class Archive {
     return result
   }
   func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load],
-    names: [String: String] = [:]
+    names: [String: String] = [:], timings: [(Int,String,[String:Int])] = []
   ) throws {
-    if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty { return }
+    if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty && timings.isEmpty { return }
     try run("BEGIN IMMEDIATE")
     do {
       let event = try prepare("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?)")
       defer { sqlite3_finalize(event) }
+      let extra = try prepare("INSERT OR IGNORE INTO telemetry(src,eid,data) VALUES(?,?,?)")
+      defer { sqlite3_finalize(extra) }
+      let encoder = JSONEncoder()
+      func persist(_ profile: Int, _ id: String, _ fields: [String:Int]) throws {
+        bind(extra, 1, profile)
+        bind(extra, 2, id)
+        bind(extra, 3, String(decoding:try encoder.encode(fields), as:UTF8.self))
+        try step(extra)
+      }
       for (id, f) in batch {
         guard let profile = ids[f.source] else { continue }
         bind(event, 1, profile)
@@ -127,6 +139,10 @@ final class Archive {
         bind(event, 9, f.counts.write)
         bind(event, 10, f.counts.reasoning)
         try step(event)
+        if let fields = f.counts.telemetry, !fields.isEmpty { try persist(profile,id,fields) }
+      }
+      for (source,id,fields) in timings {
+        if let profile = ids[source] { try persist(profile,id,fields) }
       }
       let cursor = try prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
       defer { sqlite3_finalize(cursor) }
@@ -168,14 +184,20 @@ final class Archive {
     return result
   }
   func visit(_ start: Int, _ end: Int, _ block: (String, Fact) -> Void) throws {
+    let join = hasTelemetry ? " LEFT JOIN telemetry USING(src,eid)" : ""
+    let field = hasTelemetry ? "telemetry.data" : "NULL"
+    let decoder = JSONDecoder()
     try rows(
-      "SELECT src,eid,t,model,session,fresh,cached,output,w,r FROM events WHERE t>=\(start) AND t<\(end) AND src IN (\(visible))"
+      "SELECT src,eid,t,model,session,fresh,cached,output,w,r,\(field) FROM events\(join) WHERE t>=\(start) AND t<\(end) AND src IN (\(visible)) ORDER BY t"
     ) { s in
       guard let i = lookup[int(s, 0)] else { return }
-      let c = Counts(
+      var c = Counts(
         fresh: int(s, 5), cached: int(s, 6), output: int(s, 7),
         write: sqlite3_column_type(s, 8) == SQLITE_NULL ? nil : int(s, 8),
         reasoning: sqlite3_column_type(s, 9) == SQLITE_NULL ? nil : int(s, 9))
+      if sqlite3_column_type(s,10) != SQLITE_NULL {
+        c.telemetry = try? decoder.decode([String:Int].self,from:Data(string(s,10).utf8))
+      }
       let session = string(s,4)
       block(
         string(s, 1),

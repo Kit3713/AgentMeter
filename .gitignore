@@ -10,3 +10,5 @@ work/
 *.db*
 *.sqlite*
 *.json
+
+/build-desktop/

@@ -1,0 +1,66 @@
+"""Exercise the Qt CLI against disposable logs. No real CLI login or model calls."""
+from pathlib import Path
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import datetime
+
+if sys.platform not in ("darwin","linux"):
+    raise SystemExit("This HOME isolation fixture is for macOS and Linux only")
+
+binary = Path(sys.argv[1]).resolve()
+now = int(time.time())
+timestamp = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).isoformat()
+
+
+def varint(n):
+    return bytes([n]) if n < 128 else bytes([(n & 127) | 128]) + varint(n >> 7)
+
+
+def blob(key, payload):
+    return varint(key * 8 + 2) + varint(len(payload)) + payload
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp)
+    env = {**os.environ, "HOME": tmp, "CFFIXED_USER_HOME": tmp, "XDG_DATA_HOME": tmp, "XDG_CONFIG_HOME": tmp}
+    # Synthetic Antigravity metadata. Both the source and steps databases stay read-only to the app.
+    db = home / ".gemini/antigravity-cli/conversations/11111111-2222-3333-4444-555555555555.db"
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as conn:
+        conn.execute("create table gen_metadata(idx integer primary key,data blob)")
+        conn.execute("create table steps(idx integer primary key,metadata blob)")
+        conn.execute("insert into steps values(1,?)", (blob(1, b'\x08'+varint(now)),))
+        for i, name in enumerate([b'gemini-test', b'claude-test']):
+            msg = blob(1, blob(4, bytes([16, 5, 24, 3, 40, 10])) + blob(19, name)) + blob(2, b'\x01')
+            conn.execute("insert into gen_metadata values(?,?)", (i, msg))
+    feeds = home / ".agentmeter/feeds"
+    examples = {
+        "DeepSeek": {"usage": {"prompt_tokens": 50, "prompt_cache_hit_tokens": 30, "completion_tokens": 9}},
+        "Qwen": {"usage": {"prompt_tokens": 50, "prompt_tokens_details": {"cached_tokens": 30}, "completion_tokens": 9}},
+        "Gemini": {"usageMetadata": {"promptTokenCount": 50, "cachedContentTokenCount": 30,
+                                    "candidatesTokenCount": 5, "thoughtsTokenCount": 4}}
+    }
+    for name, row in examples.items():
+        folder = feeds / name
+        folder.mkdir(parents=True)
+        row.update(model=name, id="r", timestamp=timestamp)
+        (folder / "data.jsonl").write_text((json.dumps(row)+"\n")*2)
+    def query(*args):
+        return json.loads(subprocess.check_output([binary, "--json", "--scan", *args], env=env))
+    result = query()
+    assert result["today"]["total"] == 213 and result["today"]["records"] == 5
+    assert result["providers"]["AG Gemini"]["total"] == result["providers"]["AG Claude/GPT"]["total"] == 18
+    assert all(result["providers"]["API / "+name]["cached"] == 30 for name in examples)
+    assert len(query("--by", "models", "--filter", "Qwen")["models"]) == 1
+    assert query("--from", datetime.date.today().isoformat())["period"]["total"] == 213
+    for k, pct in [("five_hour", 40), ("seven_day", 0)]:
+        payload = {"rate_limits": {k: {"used_percentage": pct, "resets_at": now+7200}}}
+        subprocess.run([binary, "--statusline"], input=json.dumps(payload).encode(), env=env, check=True)
+    windows = query()["quotas"]
+    assert windows["1/300"]["remainingPct"] == 60 and windows["1/10080"]["remainingPct"] == 100
+    print("PASS · Qt CLI, AG SQLite, DeepSeek, Qwen, Gemini, date filters, independent Claude windows")

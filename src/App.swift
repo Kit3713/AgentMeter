@@ -24,13 +24,16 @@ struct RootView: View {
   func applicationDidFinishLaunching(_ notification: Notification) {
     UserDefaults.standard.register(defaults: [
       "planSeconds": 180, "checkClaude": true, "checkCodex": true, "interval": 6, "monitor": true, "children": true, "poll": true, "cpu": 60, "ram": 25,
-      "eco": true, "writes": 25, "rings": true, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
+      "eco": true, "writes": 25, "rings": true, "ringCount": 5, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
       "desktopPanel": false, "panelUsage": true, "panelAgents": true, "panelSavings": true, "panelSpeeds": true, "panelMachines": true,
     ])
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     status.button?.title = "AgentMeter"
     status.button?.target = self
     status.button?.action = #selector(toggle)
+    status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    NotificationCenter.default.addObserver(self, selector: #selector(updateMenu),
+      name: UserDefaults.didChangeNotification, object: nil)
     window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1170, height: 760),
       styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false
@@ -66,7 +69,7 @@ struct RootView: View {
         self?.store.data = d
       }
       self?.panel?.update(d)
-      self?.menu(d.meter)
+      self?.menu(d)
     }
     store.refreshPlans = { [weak self] in
       guard let c = self?.collector else { return }
@@ -156,24 +159,48 @@ struct RootView: View {
     NSApp.activate()
     window.makeKeyAndOrderFront(nil)
   }
+  @objc private func updateMenu() {
+    if let latest { menu(latest) }
+  }
   @objc func toggle() {
+    if NSApp.currentEvent?.type == .rightMouseUp, let button = status.button {
+      let popup = NSMenu()
+      if let latest {
+        for line in Glance.labels.indices {
+          let text = Glance.reading(line, latest)
+          popup.addItem(withTitle: Glance.labels[line] + "    " + text, action: nil, keyEquivalent: "")
+        }
+        popup.addItem(.separator())
+      }
+      popup.addItem(withTitle: "Show Dashboard", action: #selector(show), keyEquivalent: "").target = self
+      popup.addItem(withTitle: "Show or Hide Desktop Panel", action: #selector(togglePanel), keyEquivalent: "").target = self
+      popup.addItem(withTitle: "Customize…", action: #selector(openSettings), keyEquivalent: "").target = self
+      popup.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
+      return
+    }
     if window.isVisible && window.isKeyWindow { window.orderOut(nil) } else { show() }
   }
-  func menu(_ m: Meter) {
+  func menu(_ data: ViewData) {
+    let m = data.meter, prefs = store.settings
+    let indices = Array(m.visible.filter { !prefs.bool(forKey: "hideRing." + keys[$0]) }
+      .prefix(max(1,min(5,prefs.integer(forKey: "ringCount") == 0 ? 5 : prefs.integer(forKey: "ringCount")))))
+    let metrics = Glance.selection("bar")
+    let caption = metrics.map { Glance.short[$0] + " " + Glance.reading($0, data) }.joined(separator: "  ")
     let values = providers.indices.map { left(m, $0) }
-    let title = m.visible.map { providers[$0] + " " + (m.tightest($0).map { $0.window + " " + $0.summary } ?? "—") }
+    let title = indices.map { providers[$0] + " " + (m.tightest($0).map { $0.window + " " + $0.summary } ?? "—") }
       .joined(separator: "   ")
     status.button?.toolTip = title + " • \(m.busyCount) busy · \(m.recent.count - m.busyCount) recent"
-    if title.isEmpty || !UserDefaults.standard.bool(forKey: "rings") {
+    let showRings = !indices.isEmpty && prefs.bool(forKey: "rings")
+    let label = !showRings && caption.isEmpty ? "AgentMeter" : caption
+    if status.button?.title != label { status.button?.title = label }
+    if !showRings {
       status.button?.image = nil
-      status.button?.title = "AgentMeter"
       ringState = ""
       return
     }
     guard ringState != title else { return }
     ringState = title
-    status.button?.title = ""
-    let indices = Array(m.visible.prefix(5))
+    status.button?.imagePosition = .imageLeading
     let width = indices.map { badges[$0].count > 1 ? 53 : 41 }.reduce(0, +)
     let image = NSImage(size: NSSize(width: CGFloat(width), height: 20), flipped: false) { _ in
       var x: CGFloat = 8

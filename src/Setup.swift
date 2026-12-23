@@ -56,12 +56,12 @@ struct Setup: View {
           Text("Antigravity • conversations").tag(2)
           Text("Grok • sessions").tag(4)
           Text("Local AI • usage JSONL").tag(6)
-          Text("Other • AgentMeter JSONL").tag(5)
+          Text("Cloud / other • usage JSONL").tag(5)
         }.frame(width: 285)
         Button("Choose folder…") { pick() }
       }
       Text(
-        "Use a separate folder per account. Local AI accepts JSONL usage summaries. Avoid adding the same traffic twice."
+        "Choose Cloud / other for DeepSeek, Qwen, Gemini or compatible API responses saved as JSONL. Use one dedicated folder per account. Only add each feed once."
       ).font(.callout).foregroundStyle(.secondary)
       if !store.note.isEmpty { Text(store.note).foregroundStyle(.orange) }
       HStack {

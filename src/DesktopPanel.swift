@@ -12,6 +12,37 @@ final class PanelState: ObservableObject {
   @Published var speedFailed = false
 }
 
+enum Glance {
+  static let labels = ["Today", "Tokens / min", "Busy agents", "AI CPU", "AI memory", "AI writes / s",
+                       "AI reads / s", "Cache hit", "Output today", "Excl. reads", "AI GPU ms/s", "Previous hour"]
+  static let short = ["Today", "T/m", "Busy", "CPU", "RAM", "W/s", "R/s", "Hit", "Out", "Net", "GPU", "1h"]
+  static func selection(_ area: String) -> [Int] {
+    var result = [Int]()
+    for i in 0..<(area == "bar" ? 2 : 4) {
+      let id = UserDefaults.standard.integer(forKey: area + "Slot" + String(i)) - 1
+      if labels.indices.contains(id), !result.contains(id) { result.append(id) }
+    }
+    return result
+  }
+  static func reading(_ i: Int, _ d: ViewData) -> String {
+    let m = d.meter, c = sum(m.today), l = d.impact?.load
+    switch i {
+    case 0: return compact(c.total)
+    case 1: return compact(m.perMinute)
+    case 2: return String(m.busyCount)
+    case 3: return pct(l?.machineShare)
+    case 4: return bytes(l?.memory)
+    case 5: return bytes(l.flatMap { perSecond($0.written, $0.seconds) })
+    case 6: return bytes(l.flatMap { perSecond($0.read, $0.seconds) })
+    case 7: return pct(c.fresh + c.cached > 0 ? 100 * Double(c.cached) / Double(c.fresh + c.cached) : nil)
+    case 8: return compact(c.output)
+    case 9: return compact(c.uncached)
+    case 10: return gpuText(l?.aiGPUMsPerSecond)
+    default: return compact(m.projectedHour)
+    }
+  }
+}
+
 struct DesktopPanelView: View {
   @ObservedObject var state: PanelState
   @AppStorage("desktopPanel") var shown = false
@@ -29,6 +60,18 @@ struct DesktopPanelView: View {
     VStack(alignment: .leading, spacing: 9) {
       if let d = state.data {
         header(d)
+        let fields = Glance.selection("widget")
+        if !fields.isEmpty {
+          LazyVGrid(columns: [GridItem(.flexible()),GridItem(.flexible())], spacing: 6) {
+            ForEach(fields, id: \.self) { i in
+              VStack(alignment: .leading, spacing: 3) {
+                Text(Glance.labels[i]).foregroundStyle(soft)
+                Text(Glance.reading(i,d)).font(.system(size:16,weight:.semibold,design:.rounded)).foregroundStyle(accent)
+              }.frame(maxWidth:.infinity,alignment:.leading).padding(7)
+                .background(.white.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
+            }
+          }
+        }
         if usage { usageRows(d.meter) }
         if agents { agentRows(d) }
         if speeds, SpeedReport.address(monitor) != nil { speedRows() }
@@ -270,7 +313,10 @@ final class DesktopPanel {
       panel.orderFrontRegardless()
     }
     watchSpeeds()
-    if fresh { refresh() } else { DispatchQueue.main.async { [weak self] in self?.fit() } }
+    if fresh { refresh() } else {
+      state.objectWillChange.send()
+      DispatchQueue.main.async { [weak self] in self?.fit() }
+    }
   }
   private func make() -> NSPanel {
     let host = DragHost(rootView: DesktopPanelView(

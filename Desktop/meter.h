@@ -1,0 +1,77 @@
+#pragma once
+#include <QtCore>
+
+inline const QStringList &detailNames()
+{
+    static const QStringList names{"cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms"};
+    return names;
+}
+
+struct Event {
+    qint64 at = 0;
+    QString provider, model, session;
+    qint64 fresh = 0, cached = 0, output = 0, write = -1, thinking = -1;
+    QMap<QString,qint64> details;
+    qint64 total() const { return fresh + cached + output; }
+};
+
+struct Bucket {
+    qint64 fresh = 0, cached = 0, output = 0, records = 0, peak = 0;
+    qint64 write = 0, thinking = 0, writesKnown = 0, thinkingKnown = 0, longInput = 0;
+    qint64 last = 0;
+    QMap<QString,qint64> sums, samples;
+    void detail(const QString &key, qint64 n);
+    qint64 total() const { return fresh + cached + output; }
+    void add(const Event &e);
+    void combine(const Bucket &b);
+    qint64 metric(int index) const;
+};
+struct Metrics : Bucket {
+    QMap<qint64, Bucket> minutes;
+    void add(const Event &e);
+    QJsonObject json() const;
+    Metrics slice(qint64 first, qint64 end) const;
+};
+
+struct Sample {
+    QString name;
+    quint64 born = 0;
+    double seconds = -1;
+    qint64 memory = -1, read = -1, written = -1;
+};
+using Processes = QHash<qint64, Sample>;
+Processes processes();
+QJsonObject rates(const Processes &before, const Processes &now, double seconds, int cores);
+
+struct Snapshot {
+    qint64 now = 0;
+    int files = 0, unreadable = 0;
+    bool partial = false;
+    QJsonObject impact, quotas;
+    QMap<QString,qint64> busy;
+    QMap<QString,QString> sessionModels;
+    QMap<QString,qint64> lastSeen;
+    QMap<QString, Metrics> providers, models, sessions;
+    Metrics all;
+    QJsonObject json(QString group = "providers", QString filter = {}, int minutes = 0) const;
+    QMap<QString,Metrics> agents() const;
+};
+
+class Reader {
+    QDate day, since, until;
+    qint64 windowEnd = 0;
+    QMap<QString, qint64> offsets;
+    QSet<QString> oversized;
+    QSet<QByteArray> seen;
+    struct Turn { QString id, model; qint64 minute; };
+    QMap<QString,Turn> turns;
+    Snapshot result;
+    Processes previous;
+    QElapsedTimer clock;
+    bool add(QString id, Event e);
+    void parse(const QByteArray &line, const QString &source, const QString &session);
+    void antigravity(const QString &path, int &rows);
+public:
+    explicit Reader(QDate from = {}, QDate through = {}) : since(from), until(through) {}
+    Snapshot scan(const QString &home, const QString &local = {}, bool unlimited = false);
+};

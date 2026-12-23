@@ -1,0 +1,108 @@
+#pragma once
+#include "meter.h"
+#include <QLocalServer>
+#include <QLocalSocket>
+
+// No network listener. The agent client can only request aggregate rows from
+// the current user's live dashboard. Never take a path or a command over IPC.
+inline QString meterSocket()
+{
+    auto id = QCryptographicHash::hash(QDir::homePath().toUtf8(),QCryptographicHash::Sha256);
+    return "agentmeter-" + QString::fromLatin1(id.toHex().left(20));
+}
+inline bool validGroup(const QString &name)
+{
+    return QStringList{"providers","models","sessions","agents"}.contains(name);
+}
+inline bool serve(QLocalServer &server, const Snapshot &data, const QString &name = meterSocket())
+{
+    server.setSocketOptions(QLocalServer::UserAccessOption);
+    if (!server.listen(name)) {
+        if (server.serverError()!=QAbstractSocket::AddressInUseError) return false;
+        QLocalSocket existing;
+        existing.connectToServer(name);
+        if (existing.waitForConnected(150) || existing.error()!=QLocalSocket::ConnectionRefusedError) return false;
+        if (!QLocalServer::removeServer(name) || !server.listen(name)) return false;
+    }
+    QObject::connect(&server,&QLocalServer::newConnection,&server,[&]{
+        while (auto socket = server.nextPendingConnection()) {
+            socket->setReadBufferSize(2048);
+            QTimer::singleShot(2000,socket,&QObject::deleteLater);
+            QObject::connect(socket,&QLocalSocket::disconnected,socket,&QObject::deleteLater);
+            auto send = [socket,&data] {
+                if (!socket->canReadLine()) return;
+                const auto request = QJsonDocument::fromJson(socket->readLine()).object();
+                const auto group = request["group"].toString();
+                const auto span = request["minutes"].toInt();
+                if (validGroup(group) && span >= 0 && span <= 1500 && data.now) {
+                    auto rows = data.json(group,request["filter"].toString(),span);
+                    rows["liveDashboard"] = true;
+                    socket->write(QJsonDocument(rows).toJson(QJsonDocument::Compact));
+                }
+                socket->disconnectFromServer();
+            };
+            QObject::connect(socket,&QLocalSocket::readyRead,socket,send);
+            send();
+        }
+    });
+    return true;
+}
+
+inline QJsonObject liveQuery(QString group, QString filter, int minutes, const QString &name = meterSocket())
+{
+    QLocalSocket socket;
+    socket.connectToServer(name);
+    if (!socket.waitForConnected(200)) return {};
+    const QJsonObject request{{"group",group},{"filter",filter},{"minutes",minutes}};
+    socket.write(QJsonDocument(request).toJson(QJsonDocument::Compact)+"\n");
+    QByteArray response;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (elapsed.elapsed()<1500 && response.size()<16*1024*1024) {
+        response += socket.readAll();
+        if (socket.state()!=QLocalSocket::ConnectedState || !socket.waitForReadyRead(500)) break;
+    }
+    response += socket.readAll();
+    return QJsonDocument::fromJson(response).object();
+}
+
+// A sandbox may block local sockets. Cache only grouped counters, never raw events.
+// A bounded snapshot is replaced atomically and rates carry their real sample time.
+inline QString snapshotPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/desktop-summary.json";
+}
+inline bool saveSummary(const Snapshot &s, const QString &path = snapshotPath())
+{
+    QJsonObject data;
+    for (const QString &group : {"providers","models","agents","sessions"}) {
+        auto row = s.json(group);
+        if (data.isEmpty()) data = row;
+        else data[group] = row[group];
+    }
+    const auto raw = QJsonDocument(data).toJson(QJsonDocument::Compact);
+    if (raw.size()>4194304 || !QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return false;
+#ifndef Q_OS_WIN
+    if (!file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner)) return false;
+#endif
+    return file.write(raw)==raw.size() && file.commit();
+}
+
+inline QJsonObject readSummary(QString group, QString filter, const QString &path = snapshotPath())
+{
+    QFile file(path);
+    if (!validGroup(group) || !file.open(QIODevice::ReadOnly) || file.size()>4194304) return {};
+    auto data = QJsonDocument::fromJson(file.readAll()).object();
+    if (!data.contains(group)) return {};
+    for (const QString &key : {"providers","models","agents","sessions"})
+        if (key!=group) data.remove(key);
+    auto items = data[group].toObject();
+    for (const auto &key : items.keys())
+        if (!key.contains(filter,Qt::CaseInsensitive)) items.remove(key);
+    data[group] = items;
+    data["liveDashboard"] = false;
+    data["snapshotFallback"] = true;
+    return data;
+}

@@ -19,3 +19,5 @@ Include the smallest example you can share. For counters, include the comparison
 - Agent or runtime and version
 
 Please use invented data. Remove prompts, account details, paths, machine names, secrets and private process names. Do not attach raw session logs.
+
+For the Qt preview, include the Qt version, Linux desktop or Windows version, whether a tray icon appeared, and whether the CLI used a live dashboard or a snapshot. Include the field and reporting count for missing usage. A short synthetic JSONL record helps us add a regression test.

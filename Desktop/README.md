@@ -1,0 +1,56 @@
+# AgentMeter Desktop with Qt
+
+This source target uses Qt 6.8 or newer, CMake 3.21+, a C++17 compiler, and the SQLite driver shipped with Qt. Use the open-source shared Qt build with Widgets, Concurrent, Network and SQL. The charts use QPainter. AgentMeter code remains under the repository MIT license. Qt and its plugins retain their own licenses. Before distributing binaries, check [Qt’s licensing terms](https://doc.qt.io/qt-6/licensing.html) and [LGPL obligations](https://www.qt.io/development/open-source-lgpl-obligations) for the exact modules, include required notices, license texts and corresponding library source access, and allow users to replace the libraries. No Qt runtime is vendored in the source tree.
+
+## Build and launch
+
+Use the Qt environment for your compiler, or pass the Qt kit directory as CMAKE_PREFIX_PATH. Run these commands from the repository root.
+
+~~~sh
+cmake -S Desktop -B build-desktop -DCMAKE_BUILD_TYPE=Release
+cmake --build build-desktop --config Release --parallel 2
+ctest --test-dir build-desktop -C Release --output-on-failure
+~~~
+
+| Platform | Launch from build-desktop | CLI |
+|---|---|---|
+| Windows with Visual Studio | Release/AgentMeterDesktop.exe | Release/agentmeter.exe |
+| Linux | ./AgentMeterDesktop | ./AgentMeterDesktop |
+| macOS | AgentMeterDesktop.app | AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop |
+
+The Qt runtime, platform plugins and SQLite plugin must be available. For single-configuration generators omit Release/ on Windows. Native Windows and Linux deployment still needs testing. For an additional isolated CLI check on Linux or macOS, run python3 Desktop/check.py followed by the executable path.
+
+## First run
+
+1. Start AgentMeter. It reads existing Codex, Claude Code, Grok and Antigravity activity from the standard user directories. Open Diagnostics to check file count, errors, driver availability and field coverage. First readings may be partial until indexing catches up.
+2. Open Customize. Set four dashboard/widget readings and four independent tray menu readings. Choose a tray badge, refresh interval, floating behavior and optional local AI log folder. Click Desktop widget to show the panel. The system tray or menu bar provides Open, Customize and Quit. If your Linux desktop has no [supported tray](https://doc.qt.io/qt-6/qsystemtrayicon.html), keep the window minimized. Closing quits when no tray host is available.
+3. Enable signed-in Codex and Antigravity checks if desired. The app launches independent codex app-server and agy usage processes about every three minutes. Requires actual CLI executables on PATH. It never types into an existing session. No API keys are requested. Claude Code can pass its quota data to the Qt CLI with the option --statusline. Set that executable in Claude Code’s [status line configuration](https://code.claude.com/docs/en/statusline) only if you do not already have a status line. Preserve existing integrations. On Linux, an example for an installation in /opt/AgentMeter follows.
+
+~~~json
+{"statusLine":{"type":"command","command":"/opt/AgentMeter/AgentMeterDesktop --statusline"}}
+~~~
+
+Use the fully qualified path to agentmeter.exe on Windows, with escaped backslashes in JSON. Run a normal eligible Claude Code session after setup. No percentages are entered by hand. A missing window stays unknown. The Qt app can read fresh limits from the native Mac collector when it is running. Independent interactive Claude /usage checks remain native to the Mac app.
+
+4. To import additional services, open API usage folders from Customize. Put JSONL files under ~/.agentmeter/feeds/ProviderName/ using one directory per provider or account. Choose a dedicated, non-overlapping folder for Ollama or other local inference logs. See [formats and field meanings](../METRICS.md).
+5. Use History for providers, models and sessions. Choose a measure, click a row to chart it, or click a bar to narrow the table. Historical periods require Load range. This can read a large amount of data for All time. The top cards, tray, resource views and widget stay live when viewing history.
+
+## Agent queries
+
+Use the CLI in the table above. Examples use the Linux name.
+
+~~~sh
+./AgentMeterDesktop --help
+./AgentMeterDesktop --json --by models --filter Claude
+./AgentMeterDesktop --json --by agents
+./AgentMeterDesktop --json --by sessions --minutes 15
+./AgentMeterDesktop --json --scan --by providers --from 2026-12-01 --through 2026-12-10
+~~~
+
+Default queries use a same-user local socket. No TCP server or model call is required. If the OS blocks local sockets, the app writes an atomic local summary at most every 30 seconds. This fallback supports unwindowed groups and text filters. A minutes query needs the live connection or explicit --scan. The latter allows reading the logs in a separate process. A single scan cannot calculate CPU or I/O deltas. Dates are local, inclusive and require --scan. Group filters leave the overall total unchanged. A stale or incomplete result exits with status 2. The summary can contain model labels, shortened session identifiers, process names and PIDs. Treat it as private.
+
+## Platform differences
+
+The seven Qt views cover Agents, Performance, Disk I/O, Local AI, Diagnostics, History and Quotas. The Qt reader uses in-memory offsets for today and reads historical logs on demand. The native Mac app maintains a persistent SQLite index. Hardware counters in Qt cover directly recognized executables. CPU is normalized by logical processors. RAM is working set on Windows, RSS on Linux and footprint on macOS. Windows process transfers can include non-disk I/O. No I/O rate is a physical SSD wear estimate.
+
+Mac process-tree attribution, Apple GPU counters, local model price comparisons, remote machine reports, automatic Claude terminal checks and the full Swift CLI query syntax are still native features. Qt uses its own settings and has no automatic migration. Missing data is not evidence of unlimited usage. Hardware-specific behavior and system tray integration should be checked on each OS. Please report issues with the platform, Qt version and a synthetic sample. Keep private logs and account information out of bug reports.

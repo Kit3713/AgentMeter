@@ -35,6 +35,24 @@ assert sum(r["input"] + r["cached"] + r["output"] for r in d["tokens"]) == 60
 assert all(set(row)=={"provider","input","cached","output"} for row in d["tokens"])'
 echo "PASS • shared reports contain only provider aggregates"
 
+"$cli" query --since all --by provider-model --details --json | python3 -c '
+import json,sys
+x=json.load(sys.stdin)
+assert len(x["rows"]) == 3 and x["overall"]["total"] == 60
+assert x["overall"]["activeMinutes"] == 1 and x["overall"]["peakMinute"] == 60
+assert x["overall"]["turn-ms"] is None and x["overall"]["turn-msKnown"] == 0'
+echo "PASS • provider/model details group counts once and preserve missing timing fields"
+
+# Optional second executable consumes the very same synthetic files in this isolated home.
+if [[ -n "${2:-}" ]]; then
+  "$2" --json --scan --by providers | python3 -c '
+import sys,json
+x=json.load(sys.stdin)
+assert not x["partial"] and x["today"]["total"]==60
+assert {k:v["total"] for k,v in x["providers"].items()} == {"Codex":30,"Claude Code":20,"Grok":10}'
+  echo "PASS • Swift and Qt agree on shared local fixtures"
+fi
+
 "$cli" agents --json | python3 -c '
 import json,sys
 x=json.load(sys.stdin)

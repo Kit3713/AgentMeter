@@ -1,0 +1,130 @@
+#include "meter.h"
+#if defined(Q_OS_WIN)
+#include <qt_windows.h>
+#include <tlhelp32.h>
+#include <psapi.h>
+#elif defined(Q_OS_LINUX)
+#include <unistd.h>
+#elif defined(Q_OS_MACOS)
+#include <libproc.h>
+#include <mach/mach_time.h>
+#include <unistd.h>
+#endif
+
+// Only named executables. A generic shell, Python or Node is never evidence.
+static bool match(QString name)
+{
+    name = name.toLower();
+    if (name.endsWith(".exe")) name.chop(4);
+    static const QSet<QString> names{"claude","claude code","claude-code","codex","codex-app-server",
+        "agy","antigravity","antigravity-cli","grok","grok-cli","ollama","ollama_llama_server",
+        "llama-server","lm studio","llmster","vllm","opencode","cursor","gemini","chatgpt"};
+    return names.contains(name);
+}
+
+Processes processes()
+{
+    Processes found;
+#if defined(Q_OS_WIN)
+    auto list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if (list == INVALID_HANDLE_VALUE) return found;
+    PROCESSENTRY32W info{};
+    info.dwSize = sizeof(info);
+    DWORD session = 0;
+    if (ProcessIdToSessionId(GetCurrentProcessId(),&session) && Process32FirstW(list,&info)) {
+        do {
+            const auto name = QString::fromWCharArray(info.szExeFile);
+            DWORD id = 0;
+            if (!match(name) || !ProcessIdToSessionId(info.th32ProcessID,&id) || id != session) continue;
+            auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,info.th32ProcessID);
+            if (!handle) continue;
+            FILETIME start,exit,kernel,user;
+            if (GetProcessTimes(handle,&start,&exit,&kernel,&user)) {
+                auto ticks = [](FILETIME t){ return (quint64(t.dwHighDateTime)<<32) | t.dwLowDateTime; };
+                Sample p{name,ticks(start),(ticks(kernel)+ticks(user))/1e7};
+                PROCESS_MEMORY_COUNTERS memory{};
+                if (GetProcessMemoryInfo(handle,&memory,sizeof(memory)))
+                    p.memory = qint64(memory.WorkingSetSize);
+                IO_COUNTERS io{};
+                if (GetProcessIoCounters(handle,&io)) {
+                    p.read = qint64(io.ReadTransferCount);
+                    p.written = qint64(io.WriteTransferCount);
+                }
+                found.insert(info.th32ProcessID,p);
+            }
+            CloseHandle(handle);
+        } while (Process32NextW(list,&info));
+    }
+    CloseHandle(list);
+#elif defined(Q_OS_LINUX)
+    const auto ticks = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
+    if (ticks <= 0 || page <= 0) return found;
+    for (const QString &id : QDir("/proc").entryList(QDir::Dirs | QDir::NoDotAndDotDot,QDir::Unsorted)) {
+        if (id.toInt() <= 0) continue;
+        const auto base = "/proc/" + id;
+        QFile f(base + "/stat");
+        if (QFileInfo(f).ownerId() != geteuid() || !f.open(QIODevice::ReadOnly)) continue;
+        const auto stat = f.read(4096);
+        const auto start = stat.indexOf('('), end = stat.lastIndexOf(')');
+        if (start < 0 || end <= start) continue;
+        const auto name = QString::fromLocal8Bit(stat.mid(start+1,end-start-1));
+        if (!match(name)) continue;
+        const auto fields = stat.mid(end+2).split(' ');
+        if (fields.size() < 22 || fields[0] == "Z") continue;
+        Sample p{name,fields[19].toULongLong(),(fields[11].toDouble()+fields[12].toDouble())/ticks,
+                 fields[21].toLongLong()*page};
+        QFile io(base + "/io");
+        if (io.open(QIODevice::ReadOnly)) {
+            for (const auto &line : io.read(2048).split('\n')) {
+                if (line.startsWith("read_bytes:")) p.read = line.mid(11).trimmed().toLongLong();
+                if (line.startsWith("write_bytes:")) p.written = line.mid(12).trimmed().toLongLong();
+            }
+        }
+        found.insert(id.toLongLong(),p);
+    }
+#elif defined(Q_OS_MACOS)
+    mach_timebase_info_data_t scale{};
+    mach_timebase_info(&scale);
+    QVector<int> ids(qMax(2048,proc_listallpids(nullptr,0)+512));
+    int n = proc_listallpids(ids.data(),int(ids.size()*sizeof(int)));
+    for (int i = 0; i < n && i < ids.size(); ++i) {
+        const auto pid = ids[i];
+        proc_bsdinfo info{};
+        if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof(info)) != sizeof(info) ||
+            info.pbi_uid != geteuid()) continue;
+        const auto name = QString::fromUtf8(info.pbi_name[0] ? info.pbi_name : info.pbi_comm);
+        if (!match(name)) continue;
+        rusage_info_v2 usage{};
+        if (proc_pid_rusage(pid,RUSAGE_INFO_V2,reinterpret_cast<rusage_info_t*>(&usage))) continue;
+        found.insert(pid,{name,usage.ri_proc_start_abstime,
+            (usage.ri_user_time + usage.ri_system_time)*double(scale.numer)/scale.denom/1e9,
+            qint64(usage.ri_phys_footprint),qint64(usage.ri_diskio_bytesread),qint64(usage.ri_diskio_byteswritten)});
+    }
+#endif
+    return found;
+}
+
+QJsonObject rates(const Processes &before, const Processes &now, double seconds, int cores)
+{
+    double cpu = 0;
+    qint64 ram = 0, read = 0, write = 0;
+    int nCpu = 0, nRam = 0, nRead = 0, nWrite = 0;
+    for (auto [pid,p] : now.asKeyValueRange()) {
+        if (p.memory >= 0) { ram += p.memory; ++nRam; }
+        const auto it = before.constFind(pid);
+        if (it == before.cend() || it->born != p.born || it->name != p.name
+            || seconds < 0.1 || seconds > 95) continue;
+        if (cores > 0 && it->seconds >= 0 && p.seconds >= it->seconds) {
+            cpu += (p.seconds - it->seconds) * 100 / seconds / cores;
+            ++nCpu;
+        }
+        if (it->read >= 0 && p.read >= it->read) { read += p.read - it->read; ++nRead; }
+        if (it->written >= 0 && p.written >= it->written) { write += p.written - it->written; ++nWrite; }
+    }
+    return {{"directProcesses",qint64(now.size())},{"cpuSamples",nCpu},{"memorySamples",nRam},
+            {"readSamples",nRead},{"writeSamples",nWrite},
+            {"cpuPct",nCpu ? QJsonValue(qMin(100.0,cpu)) : QJsonValue::Null},
+            {"memoryBytes",nRam ? QJsonValue(ram) : QJsonValue::Null},
+            {"readBps",nRead ? QJsonValue(read / seconds) : QJsonValue::Null},
+            {"writeBps",nWrite ? QJsonValue(write / seconds) : QJsonValue::Null}};
+}
