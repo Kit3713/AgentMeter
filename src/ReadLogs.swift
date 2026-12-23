@@ -19,10 +19,14 @@ func parseTime(_ value: String) -> Int? {
   if let date = try? Date(value, strategy: .iso8601) { return stamp(date) }
   return nil
 }
+// Byte search without per-byte Data access. Long histories hold many multi-megabyte lines.
+func holds(_ base: UnsafeRawPointer, _ count: Int, _ needle: Data) -> Bool {
+  needle.withUnsafeBytes { memmem(base, count, $0.baseAddress!, needle.count) != nil }
+}
 final class LogReader {
   let h: History
   var offsets = [String: UInt64]()
-  let assistant = Data("\"type\":\"assistant\"".utf8)
+  let assistant = Data("\"assistant\"".utf8)
   let tags = ["\"token_usage_record\"", "\"token_count\"", "\"task_", "\"turn_aborted\""].map {
     Data($0.utf8)
   }
@@ -44,17 +48,23 @@ final class LogReader {
     let stop = min(length, offset + 4 * 1024 * 1024)
     try? handle.seek(toOffset: offset)
     var pending = Data()
+    var searched = 0  // Leading bytes of pending known to hold no newline.
     while offset < length,
       let chunk = try? handle.read(upToCount: Int(min(length - offset, 524288))), !chunk.isEmpty
     {
       pending.append(chunk)
       offset += UInt64(chunk.count)
+      var consumed = 0
       pending.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
         guard let base = raw.baseAddress else { return }
         var start = 0
-        while start < raw.count, let nl = memchr(base + start, 10, raw.count - start) {
+        var from = searched
+        while from < raw.count, let nl = memchr(base + from, 10, raw.count - from) {
           let end = UnsafeRawPointer(nl) - base
-          defer { start = end + 1 }
+          defer {
+            start = end + 1
+            from = start
+          }
           if end - start < 10 || end - start > 16 * 1024 * 1024 { continue }
           let line = Data(
             bytesNoCopy: UnsafeMutableRawPointer(mutating: base + start), count: end - start,
@@ -66,10 +76,14 @@ final class LogReader {
             continue
           }
           if claude {
-            if line.range(of: assistant) == nil && line.range(of: Data("\"assistant\"".utf8)) == nil
+            let at = base + start
+            // A leading type key identifies the record without searching the whole line.
+            if line.count > 24 && memcmp(at, "{\"type\":\"", 9) == 0
+              && memcmp(at + 9, "assistant\"", 10) != 0
             {
               continue
             }
+            if !holds(at, line.count, assistant) { continue }
           } else if !tags.contains(where: {
             line.range(of: $0, in: 0..<min(4096, line.count)) != nil
           }) {
@@ -78,15 +92,17 @@ final class LogReader {
           autoreleasepool { parse(line, s, claude, profile: index) }
         }
         offsets[path] = offset - UInt64(raw.count - start)
+        consumed = start
       }
-      if let end = pending.lastIndex(of: 10) {
-        pending.removeSubrange(...end)
+      if consumed > 0 {
+        pending = Data(pending.dropFirst(consumed))
         if offset >= stop { break }
       }
       if pending.count > 16 * 1024 * 1024 {
         pending.removeAll()
         offsets[path] = offset
       }
+      searched = pending.count
     }
     if offset < length { more.insert(path) }
   }
