@@ -74,7 +74,7 @@ struct Report {
         "commands": commands,
         "claude":"today across enabled Claude accounts, primary quota health, --json",
         "brief":"snapshot only, top CPU, memory and write rate, --json",
-        "report":"--name HOST [--folder DIR [--every 15..60]]",
+        "report":"--name HOST [--tokens] [--folder DIR [--every 15..60]]",
         "machines":"[--folder DIR] [--name HOST] [--json]",
         "impact": [
           "filters": ["--provider", "--limit", "--sort", "--by provider", "--since", "--until",
@@ -292,17 +292,23 @@ struct Report {
       let second = current[b]?.value(metric) ?? 0
       return first == second ? a < b : first > second
     }
+    let names = group == "session" ? db.names() : [:]
     if details {
       let total = overall.details("All matched", total: overall.counts.total)
-      let entries = labels.prefix(limit).compactMap { current[$0]?.details($0, total: overall.counts.total) }
+      let entries = labels.prefix(limit).map { key -> [String:Any] in
+        var row = current[key]!.details(key,total:overall.counts.total)
+        if let title = names[key] { row["name"] = title }
+        return row
+      }
       if seen.contains("--json") {
         json(["from":start, "until":end, "by":group, "rankMetric":metric,
               "matches":labels.count, "overall":total, "rows":entries, "warnings":meter.problems])
       } else {
         if !meter.problems.isEmpty { print("PARTIAL",meter.problems.joined(separator:", ")) }
-        print(Values.columns.joined(separator:"\t"))
+        let fields = Values.columns + (names.isEmpty ? [] : ["name"])
+        print(fields.joined(separator:"\t"))
         for row in (group == "all" ? [total] : entries + [total]) {
-          print(Values.columns.map { k in row[k].map { $0 is NSNull ? "?" : String(describing:$0) } ?? "?" }.joined(separator:"\t"))
+          print(fields.map { k in row[k].map { $0 is NSNull ? "?" : String(describing:$0) } ?? "?" }.joined(separator:"\t"))
         }
       }
       return
@@ -315,6 +321,7 @@ struct Report {
       let value = latest.value(metric)
       let old = earlier.value(metric)
       var row: [String: Any] = ["key": name, "value": value as Any? ?? NSNull()]
+      if let title = names[name] { row["name"] = title }
       if showCoverage {
         row["known"] = latest.known(metric)
         row["requests"] = latest.requests
@@ -348,6 +355,7 @@ struct Report {
         if showCoverage { columns += ["previousKnown", "previousRequests"] }
         columns.append("delta")
       }
+      if !names.isEmpty { columns.append("name") }
       print(([group, metric] + columns.dropFirst(2)).joined(separator: "\t"))
       for row in rows {
         print(

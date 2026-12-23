@@ -205,7 +205,7 @@ struct LiveControls: View {
   @ObservedObject var store: Store
   var body: some View {
     HStack {
-      TextField("Filter by provider, model or session", text: $store.filter).textFieldStyle(
+      TextField("Filter by title, provider, model or session", text: $store.filter).textFieldStyle(
         .roundedBorder)
       Toggle("Busy or recent", isOn: $store.recentOnly)
       Picker("Rank by", selection: $store.order) {
@@ -247,11 +247,11 @@ struct LiveTable: View {
     let agents = d.agents.filter { a in
       (!store.recentOnly || a.running || a.last >= now - 120)
         && (store.filter.isEmpty
-          || (providers[a.provider] + " " + a.id + " " + a.model).localizedCaseInsensitiveContains(
+          || (providers[a.provider] + " " + a.id + " " + a.model + " " + (d.names[a.id] ?? "")).localizedCaseInsensitiveContains(
             store.filter))
     }.sorted { a, b in rank(a) == rank(b) ? a.last > b.last : rank(a) > rank(b) }
     row(
-      "Last activity", "Provider · model · session", "15m uncached", "Δ vs prior 15m",
+      "Last activity", "Session · model · ID", "15m uncached", "Δ vs prior 15m",
       "Cache hit", "Total today"
     ).font(.caption).foregroundStyle(.secondary).padding(.vertical, 5)
     if agents.isEmpty {
@@ -270,7 +270,7 @@ struct LiveTable: View {
       } label: {
         row(
           status + " · " + duration(now - a.last),
-          providers[a.provider] + " · " + a.model + " · " + a.id, counts.uncached.formatted(),
+          (d.names[a.id] ?? providers[a.provider]) + " · " + a.model + " · " + a.id, counts.uncached.formatted(),
           (live.delta > 0 ? "+" : "") + live.delta.formatted(),
           live.current.value("cache-rate").map { String($0) + "%" } ?? "—",
           a.counts.total.formatted()
@@ -279,7 +279,7 @@ struct LiveTable: View {
         .background(
           selected ? Color.white.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 5)
         ).contentShape(Rectangle())
-      }.buttonStyle(.plain).help(a.model + " · " + a.id)
+      }.buttonStyle(.plain).help((d.names[a.id].map { $0 + " · " } ?? "") + a.model + " · " + a.id)
       if selected {
         VStack(alignment: .leading, spacing: 5) {
           Text(a.id + "  •  " + a.model + "  •  last 15 minutes").bold()
@@ -385,7 +385,7 @@ struct Dashboard: View {
           .leading, 10)
         ForEach([2, 1, 5, 7, 4, 0, 3], id: \.self) { nav($0) }
         Divider().padding(.vertical, 12)
-        Text("TODAY  ·  QUOTA LEFT").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
+        Text("TOKENS TODAY  ·  QUOTA LEFT").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
           .leading, 10)
         if let m = store.data?.meter {
           ScrollView {
@@ -402,8 +402,8 @@ struct Dashboard: View {
                   HStack(spacing: 6) {
                     Brand(index: i)
                     VStack(alignment:.leading,spacing:1) {
-                      Text(i == 3 ? "C / GPT" : i == 2 ? "Gemini" : providers[i]).lineLimit(1)
-                      Text(compact(m.today[i].total) + " tokens").font(.caption2.monospacedDigit())
+                      Text(i == 3 ? "C / GPT" : i == 2 ? "Gemini" : providers[i]).lineLimit(1).minimumScaleFactor(0.78)
+                      Text(compact(m.today[i].total)).font(.caption.monospacedDigit())
                         .foregroundStyle(palette[i]).lineLimit(1)
                     }
                     Spacer()
@@ -436,7 +436,7 @@ struct Dashboard: View {
             Image(systemName: "power")
           }.buttonStyle(.plain).help("Quit AgentMeter")
         }
-      }.padding(.horizontal, 13).padding(.vertical, 18).frame(width: 196).background(
+      }.padding(.horizontal, 13).padding(.vertical, 18).frame(width: 210).background(
         .white.opacity(0.038))
       Divider()
       VStack(alignment: .leading, spacing: 16) {

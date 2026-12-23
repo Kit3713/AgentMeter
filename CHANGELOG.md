@@ -1,8 +1,11 @@
 # Changelog
 
-## 0.1.0 · Task Manager for AI
+## 0.3.1 · Task Manager for AI
 
-First public release of the consolidated Mac app and portable reporting tools.
+The consolidated Mac app and portable reporting tools continue the public release line.
+
+- Faster import, Claude Code session titles and parent grouping for subagent records.
+- Optional machine token totals with `report --tokens`. Thanks to [@abc3-Mac](https://github.com/abc3-Mac) for these contributions.
 
 - Native Dock and menu bar integration, keyboard shortcuts and a primary dashboard window.
 - Local usage history with provider, account, model, session and date filters. Compare token mix, efficiency, reporting coverage and peak records.

@@ -8,6 +8,7 @@ struct MachineReport: Identifiable, Codable {
   let systemCPUPercent: Double?, aiCPUPercent: Double?, runtimeCPUPercent: Double?
   let aiMemoryBytes: Int?, runtimeMemoryBytes: Int?, writeBytesPerSecond: Int?
   let linked: Int, measured: Int, runtimes: [String]
+  var tokens: [TokenTotal]?, tokensSince: Int?, tokensPartial: Bool?
   static let suffix = ".agentmeter.json"
   static let preference = support.appendingPathComponent("reports-folder")
   static var folder: URL? {
@@ -42,6 +43,11 @@ struct MachineReport: Identifiable, Codable {
       (0...10000000).contains(linked), (0...linked).contains(measured),
       runtimes.count <= 16, runtimes.allSatisfy(LocalEngine.isLocal)
     else { return false }
+    if let tokens {
+      guard tokens.count <= TokenTotal.names.count, tokens.allSatisfy({ $0.valid }),
+        Set(tokens.map { $0.provider }).count == tokens.count,
+        let tokensSince, (0...timestamp).contains(tokensSince), timestamp - tokensSince <= 90000 else { return false }
+    }
     return [aiCPUPercent, runtimeCPUPercent, systemCPUPercent].compactMap { $0 }.allSatisfy { (0...101).contains($0) }
       && [aiMemoryBytes,runtimeMemoryBytes,writeBytesPerSecond].compactMap { $0 }.allSatisfy { $0 >= 0 }
   }
@@ -54,6 +60,11 @@ struct MachineReport: Identifiable, Codable {
       let item = try? JSONDecoder().decode(Self.self,from:data), item.valid,
       url.lastPathComponent == item.id + suffix else { return nil }
     return item
+  }
+  var tokenSummary: String? {
+    guard let tokens else { return nil }
+    let list = tokens.map { "\($0.provider) \(compact($0.uncached)) + \(compact($0.cached)) cached" }
+    return (list.isEmpty ? "none" : list.joined(separator: ", ")) + (tokensPartial == true ? " (partial)" : "")
   }
   struct Inventory {
     var items = [MachineReport]()
@@ -75,11 +86,13 @@ struct MachineReport: Identifiable, Codable {
 
 enum MachineCommand {
   static let guide = """
-  agentmeter report --name HOST [--folder DIR [--every 15..60]]
+  agentmeter report --name HOST [--tokens] [--folder DIR [--every 15..60]]
   agentmeter machines [--folder DIR] [--name HOST] [--json]
   report measures this machine independently for one second. Without --folder it prints JSON.
   A folder must already exist. Use a unique label per machine. With --every, keep updating a
   single HOST.agentmeter.json file until stopped. No network listener or automatic file transfer.
+  --tokens adds today's Codex, Claude Code and Grok totals from this user's local logs, counted
+  from the machine's own midnight. No session, model, account label or path is included.
   machines reads the specified folder or the one selected in the desktop app. Results older than
   150 seconds or over 10 seconds in the future are marked stale. Linux memory is summed RSS.
   """
@@ -89,7 +102,7 @@ enum MachineCommand {
     let send = args[0] == "report"
     while let key = it.next() {
       guard options[key] == nil else { Report.fail(guide) }
-      if key == "--json" && !send { options[key] = "yes"; continue }
+      if (key == "--json" && !send) || (key == "--tokens" && send) { options[key] = "yes"; continue }
       guard key == "--name" || key == "--folder" || (send && key == "--every"),
         let value = it.next(), !value.isEmpty, !value.hasPrefix("--") else { Report.fail(guide) }
       options[key] = value
@@ -116,6 +129,7 @@ enum MachineCommand {
           let state = r.fresh(now) ? "current" : "STALE"
           print(r.id,r.platform,state,"age=\(now-r.timestamp)s","AI",pct(r.aiCPUPercent),"runtimes",pct(r.runtimeCPUPercent),
             "RAM",bytes(r.aiMemoryBytes),"writes",bytes(r.writeBytesPerSecond)+"/s",r.runtimes.joined(separator:","))
+          if let usage = r.tokenSummary { print("  tokens since host midnight ·",usage) }
         }
         if reports.isEmpty { print("No matching reports") }
         if inventory.ignored > 0 { print("Ignored",inventory.ignored,"unreadable, invalid or excess reports") }
@@ -138,11 +152,19 @@ enum MachineCommand {
     Report.fail("This platform has no process sampler.",2)
     #endif
     #if os(macOS) || os(Linux)
+    let counter = options["--tokens"] == nil ? nil : TokenCounter()
+    // Read existing logs first so that import work stays out of the process sample.
+    if interval == 0 { _ = counter?.update(epoch()) }
     _ = probe.sample(epoch(),children:true)
     Thread.sleep(forTimeInterval:1)
     repeat {
       let sample = probe.sample(epoch(),children:true)
-      let report = MachineReport(name:name,platform:platform,sample:sample)
+      var report = MachineReport(name:name,platform:platform,sample:sample)
+      if let counter {
+        report.tokens = counter.update(report.timestamp,budget:interval > 0 ? 5 : 0)
+        report.tokensSince = counter.since
+        report.tokensPartial = counter.partial
+      }
       if report.valid && sample.load.visible > 0 {
         do {
           let bytes = try JSONEncoder().encode(report)

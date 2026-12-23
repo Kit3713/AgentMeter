@@ -14,6 +14,7 @@ struct Activity {
 }
 struct ViewData {
   var activity = [String: Activity]()
+  var names = [String: String]()
   var impact: Impact?
   var trend = [Load]()
   var indexing = 0
@@ -27,6 +28,15 @@ final class History {
   private var deferred = [String: Fact]()
   var recentFacts = [Fact]()
   var restoring = false
+  var names = [String: String](), renamed = [String: String]()
+  func name(_ session: String, _ title: String) {
+    let clean = String(
+      title.components(separatedBy: .controlCharacters).joined(separator: " ")
+        .trimmingCharacters(in: .whitespaces).prefix(80))
+    guard !clean.isEmpty, names[session] != clean else { return }
+    names[session] = clean
+    renamed[session] = clean
+  }
   var now = epoch()
   var since: Int = midnight(epoch(), -6)
   var buckets = [Int: [Int: Counts]]()

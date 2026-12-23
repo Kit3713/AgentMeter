@@ -125,6 +125,22 @@ import SQLite3
     precondition(h.snapshot().meter.totalToday == 0 && sum(h.snapshot().meter.week).total == 1013)
     precondition(h.snapshot().meter.risk(0, 10080) == nil)
     precondition(Wire(Data([16, 128, 1, 24, 13])).nums == [2: 128, 3: 13])
+    let sid = "11111111-2222-3333-4444-555555555555"
+    precondition(
+      sessionID(URL(fileURLWithPath: "/p/\(sid)/subagents/agent-abc.jsonl"), 1) == "5555555555"
+        && sessionID(URL(fileURLWithPath: "/p/\(sid)/subagents/a/b/agent-1.jsonl"), 1) == "5555555555"
+        && sessionID(URL(fileURLWithPath: "/p/\(sid).jsonl"), 1) == "5555555555"
+        && sessionID(URL(fileURLWithPath: "/g/session-abc/updates.jsonl"), 4) == "ession-abc")
+    let titled = fm.temporaryDirectory.appendingPathComponent(sid + ".jsonl")
+    defer { try? fm.removeItem(at: titled) }
+    let lines = [
+      "{\"type\":\"custom-title\",\"customTitle\":\"First\"}",
+      "{\"type\":\"custom-title\",\"customTitle\":\"Book\\nindex\"}",
+      "{\"type\":\"user\",\"customTitle\":\"ignored\"}",
+    ]
+    try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: titled)
+    reader.read(titled, true)
+    precondition(h.names == ["CC-5555555555": "Book index"])
     let ag = AGReader(h)
     let reset = ISO8601DateFormatter().string(from: Date().addingTimeInterval(7200))
     h.tick(epoch())
@@ -159,6 +175,10 @@ import SQLite3
     let offsets = try reader.positions()
     precondition(sum == 119 && offsets["x"] == 23)
     try reader.visit(old + 1, epoch()) { _, _ in preconditionFailure("end is exclusive") }
+    precondition(reader.names().isEmpty)
+    try db.save([], changes: [:], samples: [], names: ["CC-sample": "Old"])
+    try db.save([], changes: [:], samples: [], names: ["CC-sample": "Title"])
+    precondition(reader.names() == ["CC-sample": "Title"])
     try db.save([("new", f)], changes: ["x": 28], samples: [])
     try reader.visit(0, epoch()) { _, item in sum += item.counts.total }
     precondition(sum == 357)

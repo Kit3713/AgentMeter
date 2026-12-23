@@ -731,10 +731,12 @@ struct HistoryView: View {
             if let c = values[key] {
               let id = store.usageScope + "/" + store.group + "/" + key
               let open = store.expandedUsage == id
+              let title = store.group == "Sessions" ? store.data?.names[key] : nil
+              let display = title.map { $0 + " · " + key } ?? key
               Button {
                 store.expandedUsage = open ? nil : id
               } label: {
-                row((open ? "▾  " : "▸  ") + key,c,total.total).padding(.vertical,3)
+                row((open ? "▾  " : "▸  ") + display,c,total.total).padding(.vertical,3)
                   .background(alignment: .leading) {
                     GeometryReader { g in
                       RoundedRectangle(cornerRadius:5).fill(accent.opacity(open ? 0.22 : 0.10))
@@ -742,7 +744,7 @@ struct HistoryView: View {
                     }
                   }.contentShape(Rectangle())
               }.buttonStyle(.plain).help(open ? "Collapse " + key : "Inspect token mix for " + key)
-              if open { TokenMix(key:key,usage:c,total:total.total) }
+              if open { TokenMix(key:display,usage:c,total:total.total) }
             }
           }
         }

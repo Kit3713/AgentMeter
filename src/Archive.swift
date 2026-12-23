@@ -12,6 +12,7 @@ final class Archive {
   private var db: OpaquePointer?
   private var ids = [Int: Int]()
   private var lookup = [Int: Int]()
+  private var parents = [Int:[String:String]]()
   private var visible: String { ids.values.map(String.init).joined(separator: ",") }
   private let copyText = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
   private func run(_ sql: String) throws {
@@ -62,6 +63,7 @@ final class Archive {
         CREATE TABLE IF NOT EXISTS events(src INTEGER, eid TEXT, t INTEGER, model TEXT, session TEXT, fresh INTEGER, cached INTEGER, output INTEGER, w INTEGER, r INTEGER, UNIQUE(src,eid));
         CREATE INDEX IF NOT EXISTS eventTime ON events(t);
         CREATE TABLE IF NOT EXISTS cursors(key TEXT PRIMARY KEY,pos INTEGER);
+        CREATE TABLE IF NOT EXISTS names(src INTEGER, session TEXT, title TEXT, UNIQUE(src,session));
         CREATE TABLE IF NOT EXISTS machine(t INTEGER PRIMARY KEY,data BLOB);
         """)
     }
@@ -82,6 +84,21 @@ final class Archive {
         lookup[key] = i
       }
     }
+    // Earlier versions indexed subagents by filename. Resolve them from existing
+    // cursor metadata without discarding history or rereading transcripts.
+    let claude = ids.keys.filter { sources[$0].kind == 1 }
+    if !claude.isEmpty {
+      try rows("SELECT key FROM cursors WHERE key LIKE 'j1:%/subagents/%.jsonl'") { stmt in
+        let path = String(string(stmt,0).dropFirst(3))
+        guard let index = claude.first(where: { path.hasPrefix(sources[$0].url.path + "/") }) else { return }
+        let file = URL(fileURLWithPath:path)
+        let child = String(file.deletingPathExtension().lastPathComponent.suffix(10))
+        let parent = sessionID(file,1)
+        if let prior = parents[index]?[child], prior != parent {
+          parents[index]?[child] = child
+        } else { parents[index,default:[:]][child] = parent }
+      }
+    }
   }
   deinit { sqlite3_close(db) }
   func positions() throws -> [String: Int] {
@@ -89,8 +106,10 @@ final class Archive {
     try rows("SELECT key,pos FROM cursors") { result[string($0, 0)] = int($0, 1) }
     return result
   }
-  func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load]) throws {
-    if batch.isEmpty && changes.isEmpty && samples.isEmpty { return }
+  func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load],
+    names: [String: String] = [:]
+  ) throws {
+    if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty { return }
     try run("BEGIN IMMEDIATE")
     do {
       let event = try prepare("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?)")
@@ -116,6 +135,17 @@ final class Archive {
         bind(cursor, 2, n)
         try step(cursor)
       }
+      let title = try prepare("INSERT OR REPLACE INTO names VALUES(?,?,?)")
+      defer { sqlite3_finalize(title) }
+      for (session, text) in names {
+        let parts = session.split(separator: "-", maxSplits: 1)
+        guard parts.count == 2, let i = keys.firstIndex(of: String(parts[0])), let profile = ids[i]
+        else { continue }
+        bind(title, 1, profile)
+        bind(title, 2, String(parts[1]))
+        bind(title, 3, text)
+        try step(title)
+      }
       let load = try prepare("INSERT OR REPLACE INTO machine VALUES(?,?)")
       defer { sqlite3_finalize(load) }
       for l in samples {
@@ -129,6 +159,14 @@ final class Archive {
       throw error
     }
   }
+  // Titles are optional. An index written by an earlier version has no names table.
+  func names() -> [String: String] {
+    var result = [String: String]()
+    try? rows("SELECT src,session,title FROM names WHERE src IN (\(visible))") { s in
+      if let i = lookup[int(s, 0)] { result[keys[i] + "-" + string(s, 1)] = string(s, 2) }
+    }
+    return result
+  }
   func visit(_ start: Int, _ end: Int, _ block: (String, Fact) -> Void) throws {
     try rows(
       "SELECT src,eid,t,model,session,fresh,cached,output,w,r FROM events WHERE t>=\(start) AND t<\(end) AND src IN (\(visible))"
@@ -138,10 +176,11 @@ final class Archive {
         fresh: int(s, 5), cached: int(s, 6), output: int(s, 7),
         write: sqlite3_column_type(s, 8) == SQLITE_NULL ? nil : int(s, 8),
         reasoning: sqlite3_column_type(s, 9) == SQLITE_NULL ? nil : int(s, 9))
+      let session = string(s,4)
       block(
         string(s, 1),
         Fact(
-          time: int(s, 2), source: i, model: string(s, 3), session: keys[i] + "-" + string(s, 4),
+          time: int(s, 2), source: i, model: string(s, 3), session: keys[i] + "-" + (parents[i]?[session] ?? session),
           counts: c))
     }
   }

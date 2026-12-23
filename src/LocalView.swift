@@ -60,7 +60,7 @@ private struct RuntimeGPU: View {
           }
         }.frame(height:126)
       }
-      Text("\(load.runtimeGPUProcesses ?? 0) local processes measured. GPU time estimates can overlap and include interface rendering. — means unavailable. Local is part of AI.")
+      Text("Measured local GPU processes · \(load.runtimeGPUProcesses ?? 0). GPU time estimates can overlap and include interface rendering. — means unavailable. Local is part of AI.")
         .font(.caption).foregroundStyle(soft)
     }.modifier(Panel())
   }
@@ -259,6 +259,9 @@ private struct MachineCard: View {
       }.opacity(fresh ? 1 : 0.55)
       Text(item.runtimes.isEmpty ? "No recognized local runtime" : item.runtimes.joined(separator:"  ·  "))
         .font(.callout).foregroundStyle(soft)
+      if let usage = item.tokenSummary {
+        Text("Tokens since host midnight · \(usage)").font(.callout.monospacedDigit())
+      }
       Text("\(item.measured)/\(item.linked) AI processes sampled. Runtime memory \(bytes(item.runtimeMemoryBytes)).")
         .font(.caption).foregroundStyle(soft)
       if item.platform == "Linux" {

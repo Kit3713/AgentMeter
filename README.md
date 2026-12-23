@@ -32,7 +32,7 @@ The Mac app requires Apple silicon and macOS 14 or newer. [Open the latest relea
 ### Build from source
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/Kit3713/AgentMeter.git
+git clone --branch v0.3.1 --depth 1 https://github.com/Kit3713/AgentMeter.git
 cd AgentMeter
 bash test.sh
 bash build.sh
@@ -163,7 +163,7 @@ Queries read local snapshots and never call an AI. A stale or absent snapshot re
 | Source | Collection and limits |
 |---|---|
 | Codex | Local session JSONL response usage records, deduplicated by response ID. Reads quota windows by duration. Older logs without token_usage_record are unsupported. |
-| Claude Code | Local project and subagent JSONL, deduplicated by message ID. For quotas, choose **Settings → Connect Claude quotas**. It backs up personal settings locally and adds the status-line helper only when no status line exists. Limits need a compatible Claude session and may first appear in your next session. |
+| Claude Code | Local project and subagent JSONL, deduplicated by message ID and grouped under the parent session. For quotas, choose **Settings → Connect Claude quotas**. It backs up personal settings locally and adds the status-line helper only when no status line exists. Limits need a compatible Claude session and may first appear in your next session. |
 | Antigravity | Reads the local CLI conversation databases using SQLite read-only mode and a version-dependent metadata decoder. Counts cache reads separately from input. Events use the first associated step time. Calls the installed `agy usage` about every three minutes for quota groups. |
 | Grok | Local updates.jsonl turn completion records, with model usage when available. Experimental. No quota ring data. |
 | Other | Dedicated JSONL folder as described above. No quota ring data. |
@@ -172,7 +172,7 @@ Tested against Codex CLI 0.177.1, Claude Code 2.1.311 and agy 1.6.3. Log formats
 
 ## Local data and removal
 
-AgentMeter reads local session files, which may contain sensitive content, to extract usage fields. It stores usage event timestamps and counts, source labels and paths, disk samples, aggregate counters, model names, shortened session identifiers and quota samples under `~/Library/Application Support/AgentMeter`. The SQLite index retains recorded usage and minute summaries locally until removed. The latest impact snapshot contains AI-related process names and PIDs. Disabling a source hides its usage and stops new log collection. The optional Claude integration also stores a private settings backup there. Treat this directory as sensitive. No transcript or usage data is uploaded by AgentMeter. The provider's own CLI may contact its service for quotas.
+AgentMeter reads local session files, which may contain sensitive content, to extract usage fields. It stores usage event timestamps and counts, source labels and paths, disk samples, aggregate counters, model names, shortened session identifiers, Claude Code session titles and quota samples under `~/Library/Application Support/AgentMeter`. The SQLite index retains recorded usage and minute summaries locally until removed. The latest impact snapshot contains AI-related process names and PIDs. Disabling a source hides its usage and stops new log collection. The optional Claude integration also stores a private settings backup there. Treat this directory as sensitive. No transcript or usage data is uploaded by AgentMeter. The provider's own CLI may contact its service for quotas.
 
 To remove, quit the app, remove only the AgentMeter statusLine entry from your Claude settings if you enabled it, then remove the helper symlink and application. Keep the backup until you verify your settings. Deleting local snapshots is optional.
 
@@ -197,6 +197,14 @@ The Linux adapter reads [procfs](src/LinuxProbe.swift). The current macOS adapte
 - `memory` is the sum of measured process footprints. `read` and `written` are bytes for the interval. Divide by `seconds` to get rates. Missing counters are unknown. `measuredCPU` counts usable deltas.
 - `--scope direct`, `--scope children`, `--scope local`, and `--pid N` filter live processes. `--since` queries aggregate machine history without retaining process identities.
 
+
+## Session titles and optional machine totals
+
+Claude Code custom titles appear in Agents, History → Sessions, `agentmeter agents` and session queries when available. Search Agents by title. Titles may contain personal information. Keep CLI output private. Existing indexed subagent activity uses saved file metadata to group by parent without reimporting transcripts. Previously indexed titles might only appear after a rename.
+
+Add `--tokens` to `agentmeter report --name lab --tokens` to include Codex, Claude Code and Grok totals since midnight on that host. Antigravity is excluded from shared token reports. A long first import can take several intervals in continuous mode. A partial label means the scan is incomplete. Shared reports omit titles, session IDs, model identifiers, account labels and paths. Remote totals stay separate from this Mac’s token history.
+
+Thanks to [@abc3-Mac](https://github.com/abc3-Mac) for faster imports, parent session grouping, titles and optional machine token reports.
 
 ## GPU measurements
 

@@ -21,3 +21,11 @@ reset=$(($(date +%s)+3600))
 printf '{"rate_limits":{"five_hour":{"used_percentage":36,"resets_at":%s}}}' "$reset" | "$cli" statusline | grep -q 'CC 5h 64% left'
 test -s "$HOME/Library/Application Support/AgentMeter/claude-limits.json"
 echo "PASS • fresh CLI totals and isolated Claude quota receipt"
+
+"$cli" report --name fresh-test --tokens | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert not d["tokensPartial"]
+assert sum(r["input"] + r["cached"] + r["output"] for r in d["tokens"]) == 60
+assert all(set(row)=={"provider","input","cached","output"} for row in d["tokens"])'
+echo "PASS • shared reports contain only provider aggregates"
