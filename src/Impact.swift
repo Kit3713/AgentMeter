@@ -1,0 +1,415 @@
+import Foundation
+
+// Platform adapters provide monotonic, per-process counters. No command arguments or file contents.
+struct Counter {
+  var pid: Int, parent: Int, born: UInt64, name: String
+  var cpu: Double?, memory: Int?, read: Int?, written: Int?
+}
+struct ImpactRow: Codable, Identifiable {
+  var id: Int, parent: Int, root: Int, name: String, provider: String, child: Bool
+  var cpu: Double?, memory: Int?, read: Int?, written: Int?
+}
+struct Load: Codable {
+  var t: Int, seconds: Double, cores: Int, physical: Int
+  var systemCPU: Double?, swap: Int?, thermal: String
+  var diskRead: Int?, diskWrite: Int?
+  var cpu: Double?, memory: Int?, read: Int?, written: Int?
+  var direct: Int?, children: Int?, other: Int?, visible: Int, sampled: Int
+  var directCPU: Double?, childCPU: Double?, peakCPUPercent: Double?, peakMemoryBytes: Int?
+  var measuredCPU: Int?, linked: Int?
+  var monitorCPU: Double?, monitorMemory: Int?, monitorWrites: Int?
+}
+struct ClientLoad: Codable, Identifiable {
+  var id: String, count: Int, tools: Int, cpu: Double?, memory: Int?, read: Int?, written: Int?,
+    direct: Int?, children: Int?
+  var directCPU: Double?, childCPU: Double?, measuredCPU: Int
+  init(_ name: String, _ rows: [ImpactRow]) {
+    id = name
+    count = rows.count
+    let directRows = rows.filter { !$0.child }
+    tools = count - directRows.count
+    let measured = rows.compactMap { $0.cpu }
+    measuredCPU = measured.count
+    directCPU = cpuSum(directRows)
+    let childRows = rows.filter { $0.child }
+    childCPU = cpuSum(childRows)
+    cpu = measured.isEmpty ? nil : measured.reduce(0, +)
+    memory = measuredSum(rows.map { $0.memory })
+    read = measuredSum(rows.map { $0.read })
+    written = measuredSum(rows.map { $0.written })
+    direct = measuredSum(directRows.map { $0.written })
+    children = measuredSum(rows.filter { $0.child }.map { $0.written })
+  }
+  func rank(_ sort: String) -> Double {
+    switch sort.lowercased() {
+    case "memory", "ram": return Double(memory ?? -1)
+    case "reads", "read": return Double(read ?? -1)
+    case "writes", "write": return Double(written ?? -1)
+    default: return cpu ?? -1
+    }
+  }
+}
+struct Impact: Codable {
+  func clients(_ sort: String) -> [ClientLoad] {
+    Dictionary(grouping: rows, by: { $0.provider }).map { ClientLoad($0.key, $0.value) }.sorted {
+      let a = $0.rank(sort)
+      let b = $1.rank(sort)
+      return a == b ? $0.id < $1.id : a > b
+    }
+  }
+  var load: Load, rows: [ImpactRow], notes: [String]
+  static let file = support.appendingPathComponent("impact.json")
+}
+func cpuSum(_ rows: [ImpactRow]) -> Double? {
+  let values = rows.compactMap { $0.cpu }
+  return values.isEmpty ? nil : values.reduce(0,+)
+}
+func measuredSum(_ values: [Int?]) -> Int? {
+  let known = values.compactMap { $0 }
+  return known.isEmpty ? nil : known.reduce(0, +)
+}
+func diffCounter(_ a: Int?, _ b: Int?) -> Int? {
+  guard let a, let b, a >= b else { return nil }
+  return a - b
+}
+struct ProcessTracker {
+  var last = [Int: Counter]()
+  static func brand(_ name: String) -> String? {
+    switch name.lowercased() {
+    case "codex", "codex-app-server", "codex-code-mode-host", "codex (aperitif)",
+      "codex (aperitif renderer)":
+      return "Codex"
+    case "claude", "claude code", "claude-code", "claude helper", "claude helper (renderer)":
+      return "Claude"
+    case "agy", "antigravity", "antigravity helper", "antigravity helper (renderer)",
+      "antigravity-cli":
+      return "Antigravity"
+    case "grok", "grok-cli": return "Grok"
+    case "cursor", "cursor helper", "cursor helper (renderer)": return "Cursor"
+    case "ollama", "ollama_llama_server": return "Ollama"
+    case "opencode": return "OpenCode"
+    case "lm studio": return "LM Studio"
+    case "windsurf": return "Windsurf"
+    case "gemini", "gemini-cli": return "Gemini"
+    case "chatgpt": return "ChatGPT"
+    default: return nil
+    }
+  }
+  mutating func update(
+    _ records: [Int: Counter], load: Load, monitor: Int, children: Bool, extra: Set<String> = []
+  ) -> Impact {
+    var l = load
+    var rows = [ImpactRow]()
+    var notes = [String]()
+    // Exclude even named quota helpers launched by the monitor itself.
+    func belongsToMonitor(_ item: Counter) -> Bool {
+      var cursor = item
+      for _ in 0..<48 {
+        if cursor.pid == monitor || cursor.name.lowercased() == "agentmeter" { return true }
+        guard let p = records[cursor.parent], p.pid != cursor.pid, p.born <= cursor.born else { break }
+        cursor = p
+      }
+      return false
+    }
+    func origin(_ item: Counter) -> (String, Int, Bool)? {
+      var cursor = item
+      for depth in 0..<48 {
+        if cursor.pid == monitor || cursor.name.lowercased() == "agentmeter" { return nil }
+        if let label = Self.brand(cursor.name)
+          ?? (extra.contains(cursor.name.lowercased()) ? cursor.name : nil)
+        {
+          return belongsToMonitor(cursor) ? nil : (label, cursor.pid, depth != 0)
+        }
+        guard children, let p = records[cursor.parent], p.born <= cursor.born, p.pid != cursor.pid
+        else { break }
+        cursor = p
+      }
+      return nil
+    }
+    var others = [Int?]()
+    for r in records.values {
+      var old = last[r.pid]
+      if l.seconds <= 0 || l.seconds > 95 || old?.born != r.born || old?.name != r.name {
+        old = nil
+      }
+      let writes = diffCounter(r.written, old?.written)
+      if writes != nil { l.sampled += 1 }
+      var percent: Double?
+      if let a = r.cpu, let b = old?.cpu, a >= b { percent = (a - b) * 100 / l.seconds }
+      if r.pid == monitor {
+        l.monitorMemory = r.memory
+        l.monitorCPU = percent
+        l.monitorWrites = writes
+      }
+      guard let (brand, root, child) = origin(r) else {
+        others.append(writes)
+        continue
+      }
+      rows.append(
+        ImpactRow(
+          id: r.pid, parent: r.parent, root: root, name: r.name, provider: brand, child: child,
+          cpu: percent, memory: r.memory, read: diffCounter(r.read, old?.read), written: writes))
+    }
+    last = records
+    let pc = rows.compactMap { $0.cpu }
+    if !pc.isEmpty { l.cpu = pc.reduce(0, +) }
+    l.memory = measuredSum(rows.map { $0.memory })
+    l.read = measuredSum(rows.map { $0.read })
+    l.written = measuredSum(rows.map { $0.written })
+    let direct = rows.filter { !$0.child }
+    let tools = rows.filter { $0.child }
+    l.direct = measuredSum(direct.map { $0.written })
+    l.children = children ? measuredSum(tools.map { $0.written }) : nil
+    l.other = measuredSum(others)
+    l.directCPU = cpuSum(direct)
+    l.childCPU = cpuSum(tools)
+    l.linked = rows.count
+    l.measuredCPU = pc.count
+    l.peakCPUPercent = l.machineShare
+    l.peakMemoryBytes = l.memory
+    if let ai = l.machineShare, let system = l.systemCPU, ai > system + 3 {
+      notes.append("AI CPU exceeds system load. Counters were sampled at different instants. Check the next reading.")
+    }
+    if rows.isEmpty {
+      notes.append("No recognized client process. Session logs may still be active.")
+    }
+    if !rows.isEmpty && rows.filter({ $0.written == nil }).count * 5 > rows.count {
+      notes.append(
+        "Some counters are warming up or unavailable. Totals include measured processes only.")
+    }
+    return Impact(load: l, rows: rows.sorted { $0.id < $1.id }, notes: notes)
+  }
+}
+
+func bytes(_ n: Int?) -> String {
+  guard let n else { return "—" }
+  for (size, label) in [(1_000_000_000, "GB"), (1_000_000, "MB"), (1_000, "KB")] where n >= size {
+    return String(format: "%.1f %@", Double(n) / Double(size), label)
+  }
+  return "\(n) B"
+}
+func pct(_ x: Double?) -> String { x.map { String(format: "%.1f%%", $0) } ?? "—" }
+func perSecond(_ value: Int?, _ seconds: Double) -> Int? {
+  guard seconds > 0, let value else { return nil }
+  return Int(Double(value) / seconds)
+}
+extension Load {
+  func share(_ raw: Double?) -> Double? {
+    guard cores > 0 else { return nil }
+    return raw.map { $0 / Double(cores) }
+  }
+  var machineShare: Double? { share(cpu) }
+  func coreLabel(_ raw: Double?) -> String {
+    raw.map { String(format: "%.2f", $0 / 100) } ?? "—"
+  }
+  var coreDetail: String { coreLabel(cpu) + " of " + String(cores) + " cores" }
+  static func averageCPU(_ items: [Load]) -> Double? {
+    var seconds = 0.0, used = 0.0
+    for l in items where l.seconds > 0 {
+      if let x = l.machineShare { seconds += l.seconds; used += x * l.seconds }
+    }
+    return seconds > 0 ? used / seconds : nil
+  }
+  var ramShare: Double? { memory.map { 100 * Double($0) / Double(max(1, physical)) } }
+}
+extension Impact {
+  func warnings(cpu: Int, memory: Int, writes: Int) -> [String] {
+    var result = [String]()
+    if let n = load.machineShare, n >= Double(cpu) {
+      result.append(
+        "AI CPU reached " + pct(n) + " of this Mac. Sort processes by CPU to find the busiest tool."
+      )
+    }
+    if let n = load.ramShare, n >= Double(memory) {
+      result.append(
+        "AI memory totals " + bytes(load.memory) + " (" + pct(n)
+          + " of RAM). Check the largest process trees.")
+    }
+    if let n = perSecond(load.written, load.seconds), n >= writes * 1_000_000 {
+      result.append(
+        "AI writes reached " + bytes(n) + "/s. Inspect the top writer and its parent PID.")
+    }
+    if ["Serious", "Critical"].contains(load.thermal) {
+      result.append(
+        "System thermal state is " + load.thermal.lowercased() + ". Check sustained CPU use.")
+    }
+    return result
+  }
+}
+
+extension Meter {
+  var signals: [String] {
+    var notices = problems
+    for a in recent where a.running && updated - a.last > 300 {
+      notices.append(
+        a.id + " has a busy signal but no usage for " + duration(updated - a.last)
+          + ". Check for a prompt or long tool call.")
+    }
+    return notices + alarms(updated)
+  }
+}
+struct ProcessReport {
+  static let guide = """
+    agentmeter impact [--provider name] [--sort cpu|ram|read|write] [--limit 1..100] [--json]
+    agentmeter impact --by provider [--sort write] [--limit 5] [--json]
+    agentmeter impact --since 1h|today|7d|month|all [--until YYYY-MM-DD] [--json]
+    agentmeter disk [--json]
+    agentmeter diagnose [--json]
+    Live impact filters: --scope all|direct|children, --pid N (one process).
+    CPU% is share of machine capacity. Cores are average logical cores in use.
+    JSON cpuPercent is machine share, cpuCores is cores used, cpu is legacy % per core.
+    load is global. matched includes all filtered rows before --limit.
+    Read and write are byte deltas over seconds. Memory is footprint.
+    Direct matches use client names. Child matches follow process parents. Unknown values are omitted.
+    """
+  static func run(_ args: [String], _ meter: Meter) {
+    let cmd = args[0]
+    let impact = (try? JSONDecoder().decode(Impact.self, from: Data(contentsOf: Impact.file)))
+    let json = args.contains("--json")
+    if cmd == "diagnose" {
+      guard args.dropFirst().allSatisfy({$0 == "--json"}) else { Report.fail(guide) }
+      let fresh = impact.flatMap { abs($0.load.t - epoch()) <= 90 ? $0 : nil }
+      let notices = meter.signals + (fresh?.notes ?? ["Resource counters disabled, stale or unavailable"])
+      if json {
+        Report.json(["updated": meter.updated, "notes": notices])
+      } else {
+        print(notices.isEmpty ? "No current warnings" : notices.joined(separator: "\n"))
+      }
+      return
+    }
+    var scope = "all"
+    var pid: Int?
+    var liveOptions = false
+    var sort = "cpu"
+    var limit = 5
+    var provider = ""
+    var grouped = false
+    var since: String?
+    var until: String?
+    var seen = Set<String>()
+    var it = args.dropFirst().makeIterator()
+    while let a = it.next() {
+      guard seen.insert(a).inserted else { Report.fail(guide) }
+      if a == "--json" { continue }
+      guard cmd == "impact", let v = it.next(), !v.hasPrefix("--"), !v.isEmpty else { Report.fail(guide) }
+      if a != "--since" && a != "--until" { liveOptions = true }
+      if a == "--scope", ["direct","children","all"].contains(v) {
+        scope = v
+      } else if a == "--pid", let i = Int(v), i > 0 {
+        pid = i
+      } else if a == "--sort", ["cpu", "ram", "read", "write"].contains(v) {
+        sort = v
+      } else if a == "--limit", let i = Int(v), (1...100).contains(i) {
+        limit = i
+      } else if a == "--by" && v == "provider" {
+        grouped = true
+      } else if a == "--since" {
+        since = v
+      } else if a == "--until" {
+        until = v
+      } else if a == "--provider" {
+        provider = (ProcessTracker.brand(v) ?? v).lowercased()
+      } else {
+        Report.fail(guide)
+      }
+    }
+    if since != nil || until != nil {
+      guard let since, !liveOptions, let start = Report.moment(since, meter.updated),
+        let end = until.map({ Report.moment($0, meter.updated) })
+          ?? (since == "yesterday" ? Report.moment("today", meter.updated) : meter.updated + 1),
+        end > start, end <= meter.updated + 1
+      else { Report.fail(guide) }
+      guard let s = try? Archive().loads(start, end) else { Report.fail("History unavailable", 2) }
+      let cpu = s.compactMap { $0.peakCPUPercent ?? $0.machineShare }
+      let seconds = s.reduce(0.0) { $0 + $1.seconds }
+      let peak = cpu.max()
+      let ram = s.compactMap { $0.peakMemoryBytes ?? $0.memory }.max()
+      let read = measuredSum(s.map { $0.read })
+      let direct = measuredSum(s.map { $0.direct })
+      let child = measuredSum(s.map { $0.children })
+      let written = measuredSum(s.map { $0.written })
+      if json {
+        let answer: [String: Any] = [
+          "from": start, "until": end, "observedSeconds": seconds, "samples": s.count,
+          "averageCPUPercent": Load.averageCPU(s) as Any, "peakCPUPercent": peak as Any, "peakMemoryBytes": ram as Any, "read": read as Any,
+          "written": written as Any, "direct": direct as Any, "children": child as Any,
+        ]
+        Report.json(answer)
+      } else {
+        print(
+          "Observed", duration(Int(seconds)), "avg AI CPU", pct(Load.averageCPU(s)), "peak AI CPU", pct(peak), "peak memory", bytes(ram),
+          "read", bytes(read), "written", bytes(written), "clients", bytes(direct), "children",
+          bytes(child))
+      }
+      return
+    }
+    guard let impact, abs(impact.load.t - epoch()) <= 90 else {
+      Report.fail("Resource sampling disabled, unavailable or stale.", 2)
+    }
+    let l = impact.load
+    let age = epoch() - l.t
+    let filtered = impact.rows.filter { row in
+      (provider.isEmpty || row.provider.lowercased() == provider) &&
+        (scope == "all" || (scope == "children") == row.child) && (pid == nil || pid == row.id)
+    }
+    let matched = ClientLoad("matched", filtered)
+    func object<T: Encodable>(_ item: T, _ cpu: Double?) -> [String:Any] {
+      guard let encoded = try? JSONEncoder().encode(item),
+        var obj = try? JSONSerialization.jsonObject(with: encoded) as? [String:Any]
+      else { Report.fail("Cannot encode impact metrics", 2) }
+      obj["cpuPercent"] = l.share(cpu)
+      obj["cpuCores"] = cpu.map { $0 / 100 }
+      obj["directCPUPercent"] = l.share(obj["directCPU"] as? Double)
+      obj["childCPUPercent"] = l.share(obj["childCPU"] as? Double)
+      return obj
+    }
+    if grouped {
+      let list = Array(Impact(load:l, rows:filtered, notes:[]).clients(sort).prefix(limit))
+      if json {
+        Report.json(["timestamp": l.t, "ageSeconds":age, "returnedCount":list.count, "seconds": l.seconds, "cores": l.cores,
+          "matched":object(matched,matched.cpu), "clients":list.map { object($0,$0.cpu) }])
+      } else {
+        print("client processes children CPU% cores RAM read written •", Int(l.seconds.rounded()), "s")
+        for r in list {
+          print(
+            r.id, r.count, r.tools, pct(l.share(r.cpu)), l.coreLabel(r.cpu), bytes(r.memory), bytes(r.read), bytes(r.written))
+        }
+      }
+      return
+    }
+    func value(_ row: ImpactRow) -> Double {
+      switch sort {
+      case "ram": return Double(row.memory ?? -1)
+      case "read": return Double(row.read ?? -1)
+      case "write": return Double(row.written ?? -1)
+      default: return row.cpu ?? -1
+      }
+    }
+    let rows = filtered
+      .sorted { value($0) > value($1) }
+    if json {
+      let list = cmd == "disk" ? [] : Array(rows.prefix(limit))
+      Report.json(["ageSeconds":age, "returnedCount":list.count, "load":object(l,l.cpu), "rows":list.map { object($0,$0.cpu) },
+        "matched":object(matched,matched.cpu), "notes":impact.notes])
+      return
+    }
+    if cmd == "disk" {
+      print(
+        "seconds=\(Int(l.seconds.rounded())) disk0=\(bytes(l.diskWrite)) clients=\(bytes(l.direct)) children=\(bytes(l.children)) other_sampled=\(bytes(l.other))"
+      )
+      return
+    }
+    print(
+      "AI total CPU \(pct(l.machineShare)) of machine • RAM \(bytes(l.memory)) • read \(bytes(l.read)) • wrote \(bytes(l.written)) in \(Int(l.seconds.rounded()))s"
+    )
+    if matched.count != impact.rows.count {
+      print("Matched",matched.count,"CPU",pct(l.share(matched.cpu)),"RAM",bytes(matched.memory))
+    }
+    print("PID parent provider process link CPU% cores RAM read write")
+    for row in rows.prefix(limit) {
+      print(
+        row.id, row.parent, row.provider, row.name, row.child ? "child" : "direct", pct(l.share(row.cpu)), l.coreLabel(row.cpu),
+        bytes(row.memory), bytes(row.read), bytes(row.written))
+    }
+  }
+}

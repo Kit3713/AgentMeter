@@ -71,14 +71,25 @@ final class AGReader {
   var failures = Set<String>()
   var h: History, offsets = [String: Int]()
   init(_ history: History) { h = history }
+  // A single conversation DB feeds both built-in groups. Keep the initial
+  // all-enabled cursor format, but never reuse a filtered scan as a full scan.
+  static func cursor(_ profile: Int, gemini: Bool = sources[2].enabled,
+                     other: Bool = sources[3].enabled) -> String {
+    if profile >= 5 { return "custom:\(sources[profile].url.path):" }
+    return gemini && other ? "2" : (gemini ? "gemini:" : "other:")
+  }
+  static func cursorID(_ file: URL, _ profile: Int) -> String {
+    cursor(profile) + file.deletingPathExtension().lastPathComponent
+  }
   func read(_ f: URL, profile: Int = 2) {
     let uid = f.deletingPathExtension().lastPathComponent
-    let id = String(profile) + uid
+    let id = Self.cursorID(f, profile)
     guard UUID(uuidString: uid) != nil else { return }
-    let s = keys[profile] + "-" + id.suffix(10)
     let start = offsets[id] ?? -1
     var times = [Int: Int]()
+    var readFailed = false
     let ok = query(f, "SELECT idx,data FROM gen_metadata WHERE idx > \(start) ORDER BY idx") { st in
+      guard !readFailed else { return }
       let n = Int(sqlite3_column_int64(st, 0))
       let row = Wire(blob(st))
       let meta = Wire(row.blobs[1])
@@ -89,24 +100,29 @@ final class AGReader {
       let model = meta.string(19) ?? meta.string(21) ?? "Antigravity"
       let p = profile >= 5 ? profile : (model.lowercased().contains("gemini") ? 2 : 3)
       guard sources[p].enabled else { return }
+      let s = keys[p] + "-" + uid.suffix(10)
       var index = 0
       guard let steps = row.blobs[2] else { return }
       index = steps.startIndex
       guard let first = Wire.next(steps, &index), first >= 0 else { return }
       if times[first] == nil {
-        _ = query(f, "SELECT idx,metadata FROM steps WHERE idx=\(first)") { r in
+        let readStep = query(f, "SELECT idx,metadata FROM steps WHERE idx=\(first)") { r in
           times[first] = Wire(Wire(blob(r)).blobs[1]).nums[1]
         }
+        // Never advance past a transient SQLite read error.
+        if !readStep { readFailed = true; return }
       }
       guard let t = times[first] else { return }
       let cache = usage[5] ?? 0
       guard (0...100_000_000).contains(cache) else { return }
+      // Event uniqueness is already scoped by source. The legacy prefix 2
+      // keeps initial imports idempotent even if the active reader changes.
       h.record(
-        id + "-\(n)", p, model, s, t,
+        "2" + uid + "-\(n)", p, model, s, t,
         Counts(fresh: i, cached: cache, output: o, write: usage[4], reasoning: usage[9]))
       offsets[id] = n
     }
-    if !ok { failures.insert(id) } else { failures.remove(id) }
+    if !ok || readFailed { failures.insert(id) } else { failures.remove(id) }
     let notice = "AG • some local readings unavailable"
     if !failures.isEmpty { h.issues.insert(notice) } else { h.issues.remove(notice) }
   }

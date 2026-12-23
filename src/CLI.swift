@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 @main struct Command {
@@ -5,8 +6,29 @@ import Foundation
     let arg = CommandLine.arguments.dropFirst().first ?? ""
     let args = Array(CommandLine.arguments.dropFirst())
     if arg == "help" || args.contains("--help") || args.contains("-h") {
+      let topic = arg == "help" ? args.dropFirst().first ?? "" : arg
+      if !args.contains("--json") && ["impact", "disk", "diagnose"].contains(topic) {
+        print(ProcessReport.guide)
+        return
+      }
       Report.help(args)
       return
+    }
+    guard arg.isEmpty || Report.commands.contains(arg) else { Report.fail("Try agentmeter --help") }
+    switch arg {
+    case "query", "impact": break
+    case "disk", "diagnose":
+      guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
+        Report.fail("Expected agentmeter \(arg) [--json]. Try agentmeter impact --help.")
+      }
+    case "history":
+      guard args.count == 1 || (args.count == 2 && Timeline.labels.contains(args[1])) else {
+        Report.fail("Expected agentmeter history [1m|5m|15m|1h|1d]")
+      }
+    default:
+      guard args.count <= 1 else {
+        Report.fail("Unexpected options after \(arg). For filtered usage, try agentmeter query --help.")
+      }
     }
     if arg == "sources" {
       for i in sources.indices {
@@ -18,21 +40,32 @@ import Foundation
     }
     if arg == "statusline" {
       let data = FileHandle.standardInput.readDataToEndOfFile()
-      guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+      guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
         let rates = root["rate_limits"] as? [String: Any]
       else { return }
       var out = [Sample]()
+      let now = epoch()
       for (name, m) in [("five_hour", 300), ("seven_day", 10080)] {
-        if let d = rates[name] as? [String: Any], let used = d["used_percentage"] as? Double,
-          let reset = d["resets_at"] as? Int
+        if let d = rates[name] as? [String: Any], let number = d["used_percentage"] as? NSNumber,
+          CFGetTypeID(number) != CFBooleanGetTypeID(), (0...100).contains(number.doubleValue),
+          let reset = d["resets_at"] as? Int, reset > now
         {
-          out.append(Sample(provider: 1, minutes: m, used: used, reset: reset, time: epoch()))
+          out.append(Sample(provider: 1, minutes: m, used: number.doubleValue, reset: reset, time: now))
         }
       }
       if !out.isEmpty {
         try ensureSupport()
-        try JSONEncoder().encode(out).write(
-          to: support.appendingPathComponent("claude-limits.json"), options: .atomic)
+        let file = support.appendingPathComponent("claude-limits.json")
+        // Claude calls the status line on every refresh. Keep the same output
+        // without repeatedly replacing the file when quotas have not moved.
+        let previous = (try? Data(contentsOf: file)).flatMap {
+          try? JSONDecoder().decode([Sample].self, from: $0)
+        } ?? []
+        let unchanged = previous.count == out.count && zip(previous, out).allSatisfy { a, b in
+          a.provider == b.provider && a.minutes == b.minutes && a.reset == b.reset
+            && a.used == b.used && a.time <= now && a.time > now - 60
+        }
+        if !unchanged { try JSONEncoder().encode(out).write(to: file, options: .atomic) }
         print(
           out.map { "CC \($0.minutes==300 ? "5h":"7d") \($0.remaining)% left" }.joined(
             separator: "  "))
@@ -46,8 +79,9 @@ import Foundation
       exit(2)
     }
     guard
-      s.today.count == sources.count && s.recent.allSatisfy({ keys.indices.contains($0.provider) })
-        && s.limits.allSatisfy({ keys.indices.contains($0.provider) })
+      s.today.count == sources.count && s.week.count == sources.count
+        && s.recent.allSatisfy({ keys.indices.contains($0.provider) })
+        && s.limits.allSatisfy({ keys.indices.contains($0.provider) && (0...100).contains($0.used) })
     else {
       fputs("Refreshing sources. Reopen AgentMeter if needed.\n", stderr)
       exit(2)
@@ -69,15 +103,9 @@ import Foundation
     case "query":
       if stale { Report.fail("Stale snapshot. Open AgentMeter.", 2) }
       Report.run(Array(args.dropFirst()), s)
-    case "disk":
-      let readings =
-        (try? JSONDecoder().decode([DiskSample].self, from: Data(contentsOf: DiskSample.file)))
-        ?? []
-      let rows = readings.filter { now - $0.t <= 86400 }
-      print(
-        flags
-          + "whole_mac observed_minutes=\(rows.count) written_bytes=\(rows.reduce(0){$0+$1.bytes}) busy_or_recent_bytes=\(rows.filter{$0.active}.reduce(0){$0+$1.bytes})"
-      )
+    case "disk", "impact", "diagnose":
+      if stale { Report.fail("Stale snapshot. Open AgentMeter.", 2) }
+      ProcessReport.run(args, s)
     case "--json":
       var obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
       obj["providers"] = providers
@@ -117,14 +145,16 @@ import Foundation
       }
     case "history":
       let interval = CommandLine.arguments.dropFirst(2).first ?? "1d"
-      guard Timeline.labels.contains(interval), let bytes = try? Data(contentsOf: Timeline.file),
-        let series = try? JSONDecoder().decode(Timeline.self, from: bytes)
+      guard let bytes = try? Data(contentsOf: Timeline.file),
+        let series = try? JSONDecoder().decode(Timeline.self, from: bytes),
+        series.minutes.allSatisfy({ $0.count == sources.count }),
+        series.hours.allSatisfy({ $0.count == sources.count + 1 }),
+        series.days.allSatisfy({ $0.count == sources.count + 1 })
       else {
-        fputs("Expected history 1m, 5m, 15m, 1h or 1d and a current snapshot.\n", stderr)
-        exit(1)
+        Report.fail("History snapshot unavailable. Open AgentMeter and wait for a refresh.", 2)
       }
       let df = DateFormatter()
-      df.dateFormat = interval == "1d" ? "yyyy-MM-dd" : "MM-dd HH:mm"
+      df.dateFormat = interval == "1d" ? "yyyy-MM-dd" : "MM-dd HH:mm Z"
       print(flags + "local-start " + s.visible.map { keys[$0] }.joined(separator: " ") + " total")
       for row in series.rows(interval) where row.counts.count == sources.count {
         print(

@@ -6,12 +6,15 @@ let package = Package(
   platforms: [.macOS(.v14)],
   products: [.executable(name: "agentmeter", targets: ["MeterCLI"])],
   targets: [
+    .systemLibrary(name: "CSQLite", path: "Tests/CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
+    .testTarget(name: "PortabilityTests", dependencies:["MeterCLI"], path:"Tests/Portable"),
     .executableTarget(
-      name: "MeterCLI", path: "src",
+      name: "MeterCLI", dependencies: [.target(name:"CSQLite", condition:.when(platforms:[.linux]))], path: "src",
       exclude: [
         "Antigravity.swift", "App.swift", "Brand.swift", "Collector.swift", "Dashboard.swift",
-        "Drive.swift", "History.swift", "ReadLogs.swift", "Setup.swift",
+        "Drive.swift", "Views.swift", "MacProbe.swift", "History.swift", "ReadLogs.swift",
+        "Setup.swift",
       ],
-      sources: ["Shared.swift", "Query.swift", "CLI.swift"])
+      sources: ["Shared.swift", "Query.swift", "Archive.swift", "Impact.swift", "CLI.swift"])
   ]
 )

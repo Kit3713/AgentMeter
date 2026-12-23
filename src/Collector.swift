@@ -4,7 +4,43 @@ import Foundation
 final class Collector {
   let queue = DispatchQueue(label: "usage", qos: .utility)
   let h = History()
-  let drive = Drive()
+  var probe = MacProbe()
+  var archive: Archive?
+  var trend = [Load](), samples = [Load]()
+  var queueFiles = [URL](), positions = [String: Int](), changes = [String: Int]()
+  var scanned = 0, lastScan = 0, lastPoll = 0
+  let defaults = UserDefaults.standard
+  var interval: Int { max(3, min(60, defaults.integer(forKey: "interval"))) }
+  func position(_ key: String, _ value: Int) {
+    if positions[key] != value {
+      positions[key] = value
+      changes[key] = value
+    }
+  }
+  func commit() {
+    guard let archive else {
+      h.pending.removeAll()
+      samples.removeAll()
+      return
+    }
+    do {
+      try archive.save(h.pending, changes: changes, samples: samples)
+      changes.removeAll()
+      samples.removeAll()
+      h.pending.removeAll()
+      h.issues.remove("Could not save history")
+    } catch { h.issues.insert("Could not save history") }
+  }
+  func restore() throws {
+    let db = try Archive(write: true)
+    archive = db
+    positions = try db.positions()
+    h.restoring = true
+    defer { h.restoring = false }
+    try db.visit(h.since, h.now + 121) { id, f in
+      h.record(id, f.source, f.model, f.session, f.time, f.counts)
+    }
+  }
   lazy var ag = AGReader(h)
   lazy var logs = LogReader(h)
   let roots = Array(Set(available.map { sources[$0].url }))
@@ -15,7 +51,6 @@ final class Collector {
   var stream: FSEventStreamRef?, changed = Set<String>(), cycle = 0, lastWrite = 0, lastQuotas = 0,
     dirty = true, refreshing = false
   var lastMinute = 0
-  var previous = 0
   var hot = [String: UInt64]()
   var publish: ((ViewData) -> Void)?
   let qfile = support.appendingPathComponent("windows.json")
@@ -23,7 +58,11 @@ final class Collector {
     queue.async { self.begin() }
   }
   func begin() {
-    try? ensureSupport()
+    do {
+      try ensureSupport()
+      try restore()
+    } catch { h.issues.insert("History unavailable") }
+    scan()
     if let data = try? Data(contentsOf: qfile),
       let samples = try? JSONDecoder().decode([String: [Sample]].self, from: data)
     {
@@ -60,44 +99,83 @@ final class Collector {
     run()
   }
   func scan() {
+    let first = lastScan == 0
     var files = [(URL, Int)]()
     for root in roots {
-      guard let i = available.first(where: { sources[$0].url == root }) else { continue }
-      guard
+      guard let i = profile(root.appendingPathComponent("item")),
         let e = fm.enumerator(
-          at: root, includingPropertiesForKeys: [.contentModificationDateKey],
-          options: .skipsHiddenFiles)
+          at: root,
+          includingPropertiesForKeys: [
+            .contentModificationDateKey, .fileSizeKey, .isRegularFileKey,
+          ], options: .skipsHiddenFiles)
       else { continue }
+      let kind = sources[i].kind
       for case let url as URL in e
-      where url.pathExtension == ([2, 3].contains(sources[i].kind) ? "db" : "jsonl") {
-        if let date = try? url.resourceValues(forKeys: [.contentModificationDateKey])
-          .contentModificationDate, stamp(date) >= max(h.since, cycle == 0 ? h.since : h.now - 300)
-        {
-          files.append((url, stamp(date)))
+      where url.pathExtension == ([2, 3].contains(kind) ? "db" : "jsonl") {
+        if kind == 4 && url.lastPathComponent != "updates.jsonl" { continue }
+        guard
+          let info = try? url.resourceValues(forKeys: [
+            .contentModificationDateKey, .fileSizeKey, .isRegularFileKey,
+          ]), info.isRegularFile == true, let date = info.contentModificationDate
+        else { continue }
+        let t = stamp(date)
+        if !first && t < lastScan - 10 && url.pathExtension != "db" { continue }
+        if url.pathExtension == "jsonl" && positions["j\(kind):" + url.path] == info.fileSize {
+          continue
         }
+        if url.pathExtension == "db" && positions["m\(AGReader.cursor(i)):" + url.path] == t
+          && !fm.fileExists(atPath: url.path + "-wal")
+        {
+          continue
+        }
+        files.append((url, t))
       }
     }
-    for (file, _) in files.sorted(by: { $0.1 < $1.1 }) { autoreleasepool { read(file) } }
+    lastScan = epoch()
+    queueFiles = files.sorted { $0.1 < $1.1 }.map { $0.0 }
+    scanned = 0
   }
-  func read(_ f: URL) {
-    guard (try? f.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else {
+  func batch() {
+    let until = ProcessInfo.processInfo.systemUptime + 0.080
+    var count = 0
+    while count < 50, ProcessInfo.processInfo.systemUptime < until, let f = queueFiles.popLast() {
+      count += 1
+      autoreleasepool { read(f) }
+      if logs.more.remove(f.path) != nil { queueFiles.append(f) } else { scanned += 1 }
+    }
+    if queueFiles.isEmpty {
+      batchRunning = false
+      commit()
+      dirty = true
       return
     }
-    guard let i = profile(f) else { return }
+    if h.pending.count >= 2500 || changes.count >= 500 { commit() }
+    queue.asyncAfter(deadline: .now() + 0.10) { self.batch() }
+  }
+  func read(_ f: URL) {
+    guard let i = profile(f),
+      let info = try? f.resourceValues(forKeys: [
+        .isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey,
+      ]), info.isSymbolicLink == false, info.isRegularFile == true
+    else { return }
     let kind = sources[i].kind
     if kind == 4 && f.lastPathComponent != "updates.jsonl" { return }
     if f.pathExtension == "db" {
       guard kind == 2 || kind == 3 else { return }
-      guard
-        let modified = try? f.resourceValues(forKeys: [.contentModificationDateKey])
-          .contentModificationDate, stamp(modified) >= h.since
-      else { return }
+      let id = AGReader.cursorID(f, i)
+      let k = "a" + id
+      ag.offsets[id] = positions[k]
       ag.read(f, profile: i)
-    } else {
+      if let n = ag.offsets[id] { position(k, n) }
+      if !ag.failures.contains(id), let date = info.contentModificationDate {
+        position("m\(AGReader.cursor(i)):" + f.path, stamp(date))
+      }
+    } else if f.pathExtension == "jsonl" && kind != 2 && kind != 3 {
+      let key = "j\(kind):" + f.path
+      logs.offsets[f.path] = UInt64(max(0, positions[key] ?? 0))
       logs.read(f, kind == 1, profile: i)
-      if let info = try? f.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
-        let modified = info.contentModificationDate, stamp(modified) > h.now - 1800
-      {
+      if let offset = logs.offsets[f.path] { position(key, Int(offset)) }
+      if let date = info.contentModificationDate, stamp(date) > h.now - 1800 {
         hot[f.path] = UInt64(info.fileSize ?? 0)
       }
     }
@@ -160,57 +238,130 @@ final class Collector {
   func run() {
     autoreleasepool {
       h.tick(epoch())
-      if cycle % 90 == 0 && (available.contains(2) || available.contains(3)) { poll() }
-      if cycle % 60 == 0 || (stream == nil && cycle % 3 == 0) {
-        scan()
-        dirty = true
+      if defaults.bool(forKey: "poll"), h.now - lastPoll >= 180,
+        available.contains(2) || available.contains(3)
+      {
+        lastPoll = h.now
+        poll()
       }
-      for (path, size) in hot {
-        var info = stat()
-        if stat(path, &info) != 0 || info.st_mtimespec.tv_sec < h.now - 1800 {
-          hot.removeValue(forKey: path)
-        } else if info.st_size != size {
-          changed.insert(path)
+      if queueFiles.isEmpty && h.now - lastScan >= (stream == nil ? 45 : 900) { scan() }
+      if !queueFiles.isEmpty && (cycle == 0 || !batchRunning) {
+        batchRunning = true
+        batch()
+      }
+      if stream == nil {
+        for (path, size) in hot {
+          var info = stat()
+          if stat(path, &info) != 0 || info.st_mtimespec.tv_sec < h.now - 1800 {
+            hot.removeValue(forKey: path)
+          } else if info.st_size != size {
+            changed.insert(path)
+          }
         }
       }
-      if !changed.isEmpty {
-        for path in changed { read(URL(fileURLWithPath: path)) }
-        changed.removeAll()
-        dirty = true
+      let paths = Array(changed.prefix(24))
+      for path in paths {
+        changed.remove(path)
+        read(URL(fileURLWithPath: path))
+        if logs.more.remove(path) != nil { changed.insert(path) }
       }
       h.tick(epoch())
-      if dirty || cycle % 5 == 0
-        || (lastWrite > 0 && h.now - lastWrite >= 12 && previous != h.seen.count)
-      {
-        busy()
-        var data = h.snapshot()
-        drive.sample(h.now, !data.meter.recent.isEmpty)
-        data.disk = drive.series
-        let ready = data
+      busy()
+      var data = h.snapshot(reuseTimeline: h.now / 60 == lastMinute)
+      data.indexing = queueFiles.count
+      data.scanned = scanned
+      if data.indexing > 0 { data.meter.problems.append("Indexing local history") }
+      if defaults.bool(forKey: "monitor") {
+        let custom = Set(
+          (defaults.string(forKey: "extra") ?? "").lowercased().split(separator: ",").map {
+            $0.trimmingCharacters(in: .whitespaces)
+          })
+        if probe.tracker.last.isEmpty { dirty = true }
+        var impact = probe.sample(h.now, children: defaults.bool(forKey: "children"), extra: custom)
+        let l = impact.load
+        if l.seconds > 0 && l.seconds <= 95 {
+          trend.append(l)
+          trend.removeAll { $0.t < h.now - 3600 }
+          window.append(l)
+          if window.reduce(0, { $0 + $1.seconds }) >= 60 {
+            let minute = Self.average(window)
+            samples.append(minute)
+            window.removeAll()
+          }
+        }
+        impact.notes += impact.warnings(
+          cpu: defaults.integer(forKey: "cpu"), memory: defaults.integer(forKey: "ram"),
+          writes: defaults.integer(forKey: "writes"))
+        for (key, a) in data.activity
+        where a.current.requests >= 3 && a.previous.requests >= 3 && a.delta > 100000
+          && a.current.counts.uncached > 3 * a.previous.counts.uncached
+        {
+          impact.notes.append(
+            key + " used " + compact(a.current.counts.uncached)
+              + " tokens excluding reads in 15 min, up from " + compact(a.previous.counts.uncached)
+              + ".")
+        }
+        data.impact = impact
+        data.trend = trend
+      } else {
+        if !probe.tracker.last.isEmpty { probe = MacProbe(); dirty = true }
+        trend.removeAll()
+        window.removeAll()
+      }
+      if h.now - lastWrite >= max(defaults.bool(forKey:"lowWrite") ? 60 : 15, interval) || (dirty && queueFiles.isEmpty) {
+        commit()
         if h.now / 60 != lastMinute {
           try? JSONEncoder().encode(data.time).write(to: Timeline.file, options: .atomic)
           lastMinute = h.now / 60
         }
-        DispatchQueue.main.async { self.publish?(ready) }
-        if ((dirty || previous != h.seen.count) && h.now - lastWrite >= 10)
-          || h.now - lastWrite >= 45
-        {
-          do {
-            try h.flush()
-            try JSONEncoder().encode(data.meter).write(to: cache, options: .atomic)
-            lastWrite = h.now
-            previous = h.seen.count
-          } catch { h.issues.insert("Cannot save CLI snapshot") }
-        }
-        if h.needsSave && h.now - lastQuotas >= 150 {
-          try? JSONEncoder().encode(h.quotas).write(to: qfile, options: .atomic)
-          lastQuotas = h.now
-          h.needsSave = false
-        }
+        do {
+          if let impact = data.impact {
+            try JSONEncoder().encode(impact).write(to: Impact.file, options: .atomic)
+          } else if fm.fileExists(atPath: Impact.file.path) {
+            try fm.removeItem(at: Impact.file)
+          }
+          try JSONEncoder().encode(data.meter).write(to: cache, options: .atomic)
+          lastWrite = h.now
+        } catch { h.issues.insert("Cannot save CLI snapshot") }
         dirty = false
       }
+      if h.needsSave && h.now - lastQuotas >= 300 {
+        try? JSONEncoder().encode(h.quotas).write(to: qfile, options: .atomic)
+        lastQuotas = h.now
+        h.needsSave = false
+      }
+      let copy = data
+      DispatchQueue.main.async { self.publish?(copy) }
       cycle += 1
     }
-    queue.asyncAfter(deadline: .now() + 2) { self.run() }
+    queue.asyncAfter(deadline: .now() + Double(interval)) { self.run() }
+  }
+  var batchRunning = false
+  var window = [Load]()
+  static func average(_ items: [Load]) -> Load {
+    var result = items.last!
+    func total(_ key: KeyPath<Load, Int?>) -> Int? { measuredSum(items.map { $0[keyPath: key] }) }
+    func mean(_ key: KeyPath<Load, Double?>) -> Double? {
+      let known = items.filter { $0[keyPath: key] != nil }
+      let dt = known.reduce(0) { $0 + $1.seconds }
+      return dt > 0 ? known.reduce(0) { $0 + ($1[keyPath: key] ?? 0) * $1.seconds } / dt : nil
+    }
+    result.seconds = items.reduce(0) { $0 + $1.seconds }
+    result.cpu = mean(\.cpu)
+    result.directCPU = mean(\.directCPU)
+    result.childCPU = mean(\.childCPU)
+    result.peakCPUPercent = items.compactMap { $0.machineShare }.max()
+    result.peakMemoryBytes = items.compactMap { $0.memory }.max()
+    result.systemCPU = mean(\.systemCPU)
+    result.read = total(\.read)
+    result.written = total(\.written)
+    result.direct = total(\.direct)
+    result.children = total(\.children)
+    result.other = total(\.other)
+    result.diskRead = total(\.diskRead)
+    result.diskWrite = total(\.diskWrite)
+    result.monitorCPU = mean(\.monitorCPU)
+    result.monitorWrites = total(\.monitorWrites)
+    return result
   }
 }

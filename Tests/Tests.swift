@@ -1,7 +1,12 @@
 import Foundation
+import SQLite3
 
 @main struct TestSuite {
   static func main() throws {
+    try testArchive()
+    try testGroupSwitch()
+    testFutureEvent()
+    testImpact()
     let h = History()
     let reader = LogReader(h)
     let base = midnight(epoch(), -1) + 43200
@@ -92,7 +97,7 @@ import Foundation
     precondition(after.time.rows("5m").map { $0.total }.reduce(0, +) == 1013)
     precondition(after.activity["session1"]?.delta == 45)
     precondition(after.activity["session1"]?.current.value("cache-rate") == 88)
-    precondition(Report.moment("15m",base) == base-899)
+    precondition(Report.moment("15m", base) == base - 899)
     h.tick(base + 900)
     precondition(h.snapshot().activity["session1"]?.delta == -45)
     h.tick(midnight(base, 1))
@@ -111,5 +116,115 @@ import Foundation
     print(
       "PASS • response deduplication, partial lines, cache accounting, quota parsing, prediction, time intervals and day rollover"
     )
+  }
+
+  static func testArchive() throws {
+    let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: dir) }
+    let path = dir.appendingPathComponent("test.sqlite")
+    let old = midnight(epoch(), -90)
+    let f = Fact(
+      time: old, source: 1, model: "test", session: "CC-sample",
+      counts: Counts(fresh: 100, cached: 7, output: 12))
+    let db = try Archive(write: true, url: path)
+    try db.save([("same", f), ("same", f)], changes: ["x": 23], samples: [])
+    let reader = try Archive(url: path)
+    var sum = 0
+    try reader.visit(old, old + 1) { id, item in
+      precondition(item.session == f.session && id == "same")
+      sum += item.counts.total
+    }
+    let offsets = try reader.positions()
+    precondition(sum == 119 && offsets["x"] == 23)
+    try reader.visit(old + 1, epoch()) { _, _ in preconditionFailure("end is exclusive") }
+    try db.save([("new", f)], changes: ["x": 28], samples: [])
+    try reader.visit(0, epoch()) { _, item in sum += item.counts.total }
+    precondition(sum == 357)
+    print("PASS • old records, restart cursors, deduplication and independent reader")
+  }
+  static func testFutureEvent() {
+    let h = History()
+    let boundary = midnight(epoch(), 1)
+    h.tick(boundary - 5)
+    for _ in 0..<2 {
+      h.record("ahead", 0, "test", "CX-ahead", boundary + 1, Counts(fresh: 9))
+    }
+    precondition(h.pending.count == 1 && h.snapshot().meter.totalToday == 0)
+    h.tick(boundary)
+    precondition(h.snapshot().meter.totalToday == 0)
+    h.tick(boundary + 1)
+    h.tick(boundary + 2)
+    precondition(h.snapshot().meter.totalToday == 9 && h.pending.count == 1)
+    precondition(Report.moment("2025-06-15T15:06:40.000Z", boundary) == 1750000000)
+    print("PASS • deferred records across local midnight and fractional ISO timestamps")
+  }
+
+  static func testGroupSwitch() throws {
+    let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: dir) }
+    let file = dir.appendingPathComponent(UUID().uuidString + ".db")
+    var handle: OpaquePointer?
+    precondition(sqlite3_open(file.path, &handle) == SQLITE_OK)
+    // Single Claude record with 10 input, 5 output and one linked step.
+    let sql = """
+      CREATE TABLE gen_metadata(idx INTEGER, data BLOB);
+      CREATE TABLE steps(idx INTEGER, metadata BLOB);
+      INSERT INTO steps VALUES(1,X'0A060880C3BBC206');
+      INSERT INTO gen_metadata VALUES(2,X'0A0F2204100A18059A0106436C61756465120101');
+      """
+    precondition(sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(handle)
+    let archive = try Archive(write: true, url: dir.appendingPathComponent("index.sqlite"))
+    for reader in [2, 3] {
+      let h = History()
+      AGReader(h).read(file, profile: reader)
+      precondition(h.pending.count == 1 && h.pending[0].1.session.hasPrefix("AGC-"))
+      try archive.save(h.pending, changes: [:], samples: [])
+    }
+    var tokens = 0
+    try archive.visit(0, epoch() + 1) { _, f in tokens += f.counts.total }
+    precondition(tokens == 15)
+    let both = AGReader.cursor(2, gemini: true, other: true)
+    precondition(both != AGReader.cursor(2, gemini: true, other: false))
+    precondition(both != AGReader.cursor(3, gemini: false, other: true))
+    print("PASS • stable Antigravity usage and sessions across provider toggles")
+  }
+  static func testImpact() {
+    let load = Load(
+      t: 100, seconds: 2, cores: 4, physical: 100000, systemCPU: 60, swap: 0, thermal: "Nominal",
+      diskRead: 3000, diskWrite: 6000, direct: nil, children: nil, other: nil, visible: 4,
+      sampled: 0)
+    var probe = ProcessTracker()
+    func sample(_ pid: Int, _ parent: Int, _ name: String) -> Counter {
+      Counter(
+        pid: pid, parent: parent, born: UInt64(pid), name: name, cpu: 1, memory: 100, read: 2,
+        written: 10)
+    }
+    var records = [
+      1: sample(1, 0, "codex"), 2: sample(2, 1, "build"), 3: sample(3, 2, "swift"),
+      4: sample(4, 0, "Terminal"), 5: sample(5, 1, "AgentMeter"),
+    ]
+    let first = probe.update(records, load: load, monitor: 5, children: true)
+    precondition(first.load.written == nil && first.rows.count == 3)
+    records[1]?.written = 110
+    records[3]?.cpu = 3
+    records[3]?.written = 410
+    records[4]?.written = 310
+    let next = probe.update(records, load: load, monitor: 5, children: true)
+    precondition(
+      next.load.machineShare == 25 && next.load.written == 500 && next.load.children == 400
+        && next.load.direct == 100 && next.load.other == 300)
+    precondition(next.rows.last?.root == 1 && next.load.memory == 300)
+    let grouped = next.clients("write")
+    precondition(grouped.count == 1 && grouped.first?.tools == 2 && grouped.first?.written == 500)
+    records[3]?.born = 42
+    records[3]?.written = 10000
+    let reused = probe.update(records, load: load, monitor: 5, children: true)
+    precondition(reused.rows.last?.written == nil)
+    let clients = probe.update(records, load: load, monitor: 5, children: false)
+    precondition(clients.rows.count == 1 && clients.load.children == nil)
+    print("PASS • CPU share, process tree, write classification, PID reuse and direct-only mode")
   }
 }

@@ -1,4 +1,4 @@
-name: macOS checks
+name: Mac app and portable CLI
 on: [push, pull_request]
 permissions:
   contents: read
@@ -13,3 +13,14 @@ jobs:
       - run: bash test.sh
       - run: bash build.sh
       - run: AgentMeter.app/Contents/Helpers/agentmeter --help
+      - run: swift test
+  linux-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - run: swift test
+      - run: swift run agentmeter help --json

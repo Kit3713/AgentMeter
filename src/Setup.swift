@@ -5,19 +5,20 @@ struct Setup: View {
   @ObservedObject var store: Store
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text("Choose your sources").font(.title.bold())
+      Text("Data sources").font(.title.bold())
       Text(
-        "AgentMeter detects local usage logs. Pick the accounts you want to include. You can change this later in Setup."
+        "AgentMeter detects local usage logs. Pick the accounts you want to include. You can change this later in Settings."
       ).foregroundStyle(.secondary)
       ScrollView {
         VStack(spacing: 10) {
           ForEach(store.draft.indices, id: \.self) { i in
             let src = store.draft[i]
+            let original = sources.firstIndex { $0.key == src.key && $0.path == src.path }
             let found = fm.isReadableFile(atPath: src.url.path)
             HStack {
               Toggle("", isOn: $store.draft[i].enabled).labelsHidden().toggleStyle(.switch)
                 .disabled(!found && !src.enabled)
-              if i < sources.count { Brand(index: i) }
+              if let original { Brand(index: original) }
               VStack(alignment: .leading) {
                 Text(src.label).bold()
                 Text(src.path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -26,7 +27,7 @@ struct Setup: View {
               Spacer()
               if !found {
                 Text("Folder missing").foregroundStyle(.secondary)
-              } else if let data = store.data, i < data.meter.week.count,
+              } else if let i = original, let data = store.data, i < data.meter.week.count,
                 data.meter.week[i].total > 0
               {
                 Text(compact(data.meter.week[i].total) + " in 7d").foregroundStyle(.mint)
@@ -37,6 +38,9 @@ struct Setup: View {
             }.modifier(Panel())
           }
         }
+      }
+      if store.draft.contains(where: { $0.enabled && [2,3].contains($0.kind) }) {
+        Toggle("Refresh quotas using agy usage (may contact Antigravity)", isOn: $store.setupPoll)
       }
       Text("Another account or service").font(.headline)
       HStack {
@@ -55,15 +59,16 @@ struct Setup: View {
       ).font(.callout).foregroundStyle(.secondary)
       if !store.note.isEmpty { Text(store.note).foregroundStyle(.orange) }
       HStack {
-        Text("Claude limits are optional. Connect them from the ••• menu after setup.").font(
+        Text("You can connect Claude quotas in Settings.").font(
           .caption
         ).foregroundStyle(.secondary)
         Spacer()
-        Button("Cancel") {
-          store.draft = sources
-          store.setup = false
+        if store.data != nil {
+          Button("Cancel") { store.draft = sources; store.setup = false }
+        } else {
+          Button("Quit") { NSApp.terminate(nil) }
         }
-        Button(store.draft == sources ? "Show dashboard" : "Save and reopen") { save() }
+        Button(store.draft == sources ? "Done" : "Save and reopen") { save() }
           .buttonStyle(.borderedProminent)
       }
     }.padding(24).frame(minWidth: 886, minHeight: 700).background(
@@ -108,7 +113,9 @@ struct Setup: View {
     do {
       try ensureSupport()
       try JSONEncoder().encode(store.draft).write(to: Source.file, options: .atomic)
+      store.settings.set(store.setupPoll, forKey:"poll")
       if store.draft == sources {
+        if store.data == nil { store.begin?() }
         store.setup = false
         return
       }

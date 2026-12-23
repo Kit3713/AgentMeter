@@ -2,11 +2,7 @@ import Foundation
 
 struct Fact: Codable {
   var time: Int, source: Int, model: String, session: String, counts: Counts
-  static let file = support.appendingPathComponent("usage.ndjson")
-}
-struct DiskSample: Codable {
-  var t: Int, bytes: Int, active: Bool
-  static let file = support.appendingPathComponent("disk.json")
+
 }
 struct Report {
   static let metrics = [
@@ -21,7 +17,8 @@ struct Report {
     "--limit",
   ]
   static let commands = [
-    "-q", "query", "tokens", "models", "agents", "history", "disk", "resets", "alerts", "sources",
+    "-q", "query", "tokens", "models", "agents", "history", "disk", "impact", "diagnose", "resets",
+    "alerts", "sources",
     "--json", "statusline",
   ]
   static let guide = """
@@ -32,7 +29,9 @@ struct Report {
       agentmeter tokens | models       today's exact counts
       agentmeter agents                busy or recently active sessions
       agentmeter history 5m            1m, 5m, 15m, 1h or 1d buckets
-      agentmeter disk                  measured host writes during observed periods
+      agentmeter impact [--json]       process and machine load
+      agentmeter diagnose              resource warnings and session changes
+      agentmeter disk                  host, client and child process writes
       agentmeter resets | alerts       fresh windows or attention needed
       agentmeter --json                complete usage snapshot
       agentmeter help --json           command schema for agents
@@ -42,7 +41,7 @@ struct Report {
     """
   static let queryGuide = """
     agentmeter query [filters] [--by GROUP] [--metric METRIC] [--limit N] [--json]
-    --since 30m|2h|today|yesterday|7d|YYYY-MM-DD|ISO8601   default today
+    --since 30m|2h|today|yesterday|7d|month|all|YYYY-MM-DD|ISO8601   default today
     --until YYYY-MM-DD|ISO8601|1h   exclusive; default now
     --provider codex|claude|antigravity|grok|other or source key
     --account "label" or key    --model substring    --session short-id
@@ -50,8 +49,10 @@ struct Report {
     --metric \(metrics.joined(separator:"|"))
     --compare  compare with the preceding equal period when available
     Default total includes cache reads. Input excludes reads. Thinking and writes
-    are included subsets. Cache rate is cached / (input + cached), in percent.
-    Up to 7 local calendar days. Times use local time unless suffixed by Z.
+    are included subsets. For write and thinking, known/requests shows how many
+    records reported the metric. Partial totals omit unreported values.
+    Cache rate is cached / (input + cached), in percent.
+    Available indexed history. Dates are local. Intraday labels include the UTC offset.
     Examples
       agentmeter query --since 1h --by session --metric uncached --limit 3
       agentmeter query --provider codex --by model --metric output --json
@@ -61,10 +62,18 @@ struct Report {
     if args.contains("--json") {
       json([
         "commands": commands,
+        "impact": [
+          "filters": ["--provider", "--limit", "--sort", "--by provider", "--since", "--until",
+                      "--scope", "--pid"],
+          "liveScopes": ["direct", "children", "all"],
+          "sort": ["cpu", "ram", "read", "write"],
+          "scope": "global load, filtered process rows",
+          "unit": "bytes per sample, cpuPercent of machine, cpuCores in logical cores, legacy cpu in percent per core",
+        ],
         "query": [
           "filters": flags, "switches": ["--compare", "--json"], "metrics": metrics,
           "groups": groups, "default": "today,total,all",
-          "time": "30m, 1h, today, yesterday, 7d or ISO8601",
+          "time": "30m, 1h, today, yesterday, 7d, month, all or ISO8601",
         ], "exit": ["0": "ok", "1": "invalid", "2": "missing/stale"],
       ])
     } else {
@@ -83,6 +92,10 @@ struct Report {
   static func moment(_ s: String, _ now: Int) -> Int? {
     let cal = Calendar.current
     let day = cal.startOfDay(for: Date(timeIntervalSince1970: Double(now)))
+    if s == "all" { return 0 }
+    if s == "month" {
+      return cal.dateInterval(of: .month, for: day).map { Int($0.start.timeIntervalSince1970) }
+    }
     if s == "today" || s == "yesterday" || s == "7d" {
       return Int(
         cal.date(byAdding: .day, value: s == "today" ? 0 : s == "7d" ? -6 : -1, to: day)!
@@ -93,7 +106,10 @@ struct Report {
     {
       return now + 1 - n * unit
     }
-    if let date = ISO8601DateFormatter().date(from: s) { return Int(date.timeIntervalSince1970) }
+    let iso = ISO8601DateFormatter()
+    if let date = iso.date(from: s) { return Int(date.timeIntervalSince1970) }
+    iso.formatOptions.insert(.withFractionalSeconds)
+    if let date = iso.date(from: s) { return Int(date.timeIntervalSince1970) }
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_US_POSIX")
     f.dateFormat = "yyyy-MM-dd"
@@ -101,11 +117,30 @@ struct Report {
     if let d = f.date(from: s), f.string(from: d) == s { return Int(d.timeIntervalSince1970) }
     return nil
   }
+  static func family(_ i: Int) -> String {
+    switch sources[i].kind {
+    case 0: return "Codex"
+    case 1: return "Claude Code"
+    case 2, 3: return "Antigravity"
+    case 4: return "Grok"
+    default: return providers[i]
+    }
+  }
   struct Values {
     var counts = Counts(), requests = 0
+    var writesKnown = 0, thinkingKnown = 0
     mutating func add(_ c: Counts) {
       counts += c
       requests += 1
+      if c.write != nil { writesKnown += 1 }
+      if c.reasoning != nil { thinkingKnown += 1 }
+    }
+    func known(_ metric: String) -> Int {
+      switch metric {
+      case "write": return writesKnown
+      case "thinking": return thinkingKnown
+      default: return requests
+      }
     }
     func value(_ metric: String) -> Int? {
       switch metric {
@@ -125,10 +160,13 @@ struct Report {
   }
   static func run(_ args: [String], _ meter: Meter) {
     var opts = [String: String]()
+    var seen = Set<String>()
     var it = args.makeIterator()
     while let arg = it.next() {
+      guard seen.insert(arg).inserted else { fail("Duplicate option \(arg). Try agentmeter query --help") }
       if ["--json", "--compare"].contains(arg) { continue }
-      guard flags.contains(arg), let val = it.next(), !val.hasPrefix("--"), !val.isEmpty else {
+      guard flags.contains(arg), let val = it.next(), !val.hasPrefix("--"),
+            !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
         fail("Invalid option \(arg). Try agentmeter query --help")
       }
       opts[arg] = val
@@ -138,80 +176,95 @@ struct Report {
     let group = opts["--by"] ?? "all"
     let metric = opts["--metric"] ?? "total"
     guard metrics.contains(metric), groups.contains(group), let start = moment(since, now),
-      let lower = moment("7d", now), start >= lower,
+      start >= 0,
       let end = opts["--until"].map({ moment($0, now) })
         ?? (since == "yesterday" ? moment("today", now) : now + 1), end > start, end <= now + 1,
       let limit = Int(opts["--limit"] ?? "20"), (1...1000).contains(limit)
     else { fail("Invalid time, group, metric or limit. Try agentmeter query --help") }
     let compare = args.contains("--compare")
     let prior = start - (end - start)
-    if compare && prior < lower { fail("Comparison exceeds the seven-day history.") }
+    if compare && prior < 0 { fail("Select a bounded period to compare.") }
     var allowed = Set(sources.indices.filter { sources[$0].enabled })
     for flag in ["--provider", "--account"] {
       if let f = opts[flag]?.lowercased() {
         allowed = allowed.filter { i in
           let alias = ["codex", "claude", "antigravity", "antigravity", "grok", "other"][
             sources[i].kind]
-          return (flag == "--provider" && alias == f) || keys[i].lowercased() == f
+          return (flag == "--provider" && (alias == f || family(i).lowercased() == f)) || keys[i].lowercased() == f
             || providers[i].lowercased() == f
         }
         if allowed.isEmpty { fail("No matching source. Run agentmeter sources.") }
       }
     }
-    guard let data = try? Data(contentsOf: Fact.file) else {
+    guard let db = try? Archive() else {
       fail("Usage index unavailable. Open AgentMeter.", 2)
     }
     let formatter = DateFormatter()
-    formatter.dateFormat = group == "day" ? "yyyy-MM-dd" : "MM-dd HH:mm"
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    // The two local 01:00 hours at the end of DST are different buckets.
+    formatter.dateFormat = group == "day" ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm Z"
+    var bucketStarts = [String: Int]()
     var current = [String: Values]()
     var past = [String: Values]()
-    let decode = JSONDecoder()
-    for line in data.split(separator: 10) {
-      guard let f = try? decode.decode(Fact.self, from: line), allowed.contains(f.source),
-        f.time >= (compare ? prior : start), f.time < end
-      else { continue }
-      if let filter = opts["--model"], !f.model.localizedCaseInsensitiveContains(filter) {
-        continue
+    do {
+      try db.visit(compare ? prior : start, end) { _, f in
+        guard allowed.contains(f.source) else { return }
+        if let filter = opts["--model"], !f.model.localizedCaseInsensitiveContains(filter) {
+          return
+        }
+        if let filter = opts["--session"], f.session.caseInsensitiveCompare(filter) != .orderedSame
+        {
+          return
+        }
+        let key: String
+        switch group {
+        case "all": key = "all"
+        case "provider": key = family(f.source)
+        case "account": key = providers[f.source]
+        case "session": key = f.session
+        case "model": key = f.model
+        default:
+          let span = ["minute": 60, "5m": 300, "15m": 900, "hour": 3600][group] ?? 60
+          let time = f.time + (f.time < start ? end - start : 0)
+          let offset = formatter.timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: Double(time)))
+          let bucket = time - (time + offset) % span
+          key = formatter.string(from: Date(timeIntervalSince1970: Double(bucket)))
+          bucketStarts[key] = bucket
+        }
+        if f.time < start {
+          past[key, default: Values()].add(f.counts)
+        } else {
+          current[key, default: Values()].add(f.counts)
+        }
       }
-      if let filter = opts["--session"], f.session.caseInsensitiveCompare(filter) != .orderedSame {
-        continue
-      }
-      let key: String
-      switch group {
-      case "all": key = "all"
-      case "provider":
-        key =
-          ["Codex", "Claude Code", "Antigravity", "Antigravity", "Grok", providers[f.source]][
-            sources[f.source].kind]
-      case "account": key = providers[f.source]
-      case "session": key = f.session
-      case "model": key = f.model
-      default:
-        let span = ["minute": 60, "5m": 300, "15m": 900, "hour": 3600][group] ?? 60
-        let time = f.time + (f.time < start ? end - start : 0)
-        key = formatter.string(from: Date(timeIntervalSince1970: Double(time - time % span)))
-      }
-      if f.time < start {
-        past[key, default: Values()].add(f.counts)
-      } else {
-        current[key, default: Values()].add(f.counts)
-      }
-    }
+    } catch { fail("Unable to read local history.", 2) }
     let timed = groups.suffix(5).contains(group)
     let labels = Set(current.keys).union(past.keys).sorted { a, b in
-      if timed { return a > b }
+      if timed { return bucketStarts[a, default: 0] > bucketStarts[b, default: 0] }
       let first = current[a]?.value(metric) ?? 0
       let second = current[b]?.value(metric) ?? 0
       return first == second ? a < b : first > second
     }
+    let showCoverage = metric == "write" || metric == "thinking"
     var rows = [[String: Any]]()
     for name in labels.prefix(limit) {
-      let value = (current[name] ?? Values()).value(metric)
-      let old = (past[name] ?? Values()).value(metric)
+      let latest = current[name] ?? Values()
+      let earlier = past[name] ?? Values()
+      let value = latest.value(metric)
+      let old = earlier.value(metric)
       var row: [String: Any] = ["key": name, "value": value as Any? ?? NSNull()]
+      if showCoverage {
+        row["known"] = latest.known(metric)
+        row["requests"] = latest.requests
+        if compare {
+          row["previousKnown"] = earlier.known(metric)
+          row["previousRequests"] = earlier.requests
+        }
+      }
       if compare {
         row["previous"] = old as Any? ?? NSNull()
-        if let a = value, let b = old { row["delta"] = a - b }
+        if let a = value, let b = old, latest.known(metric) == latest.requests,
+           earlier.known(metric) == earlier.requests { row["delta"] = a - b }
       }
       rows.append(row)
     }
@@ -226,11 +279,17 @@ struct Report {
         print("No matching recorded activity")
         return
       }
-      print(group, metric, compare ? "previous delta" : "")
+      var columns = ["key", "value"]
+      if showCoverage { columns += ["known", "requests"] }
+      if compare {
+        columns.append("previous")
+        if showCoverage { columns += ["previousKnown", "previousRequests"] }
+        columns.append("delta")
+      }
+      print(([group, metric] + columns.dropFirst(2)).joined(separator: "\t"))
       for row in rows {
-        let cols = compare ? ["key", "value", "previous", "delta"] : ["key", "value"]
         print(
-          cols.map { key in row[key].map { $0 is NSNull ? "?" : String(describing: $0) } ?? "?" }
+          columns.map { key in row[key].map { $0 is NSNull ? "?" : String(describing: $0) } ?? "?" }
             .joined(separator: "\t"))
       }
     }

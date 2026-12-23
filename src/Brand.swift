@@ -52,6 +52,9 @@ func connectClaude() -> String {
       bin.resolvingSymlinksInPath().path
         == Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter").path
     else { return "Check the agentmeter link in ~/.local/bin first." }
+    guard fm.fileExists(atPath:file.path) else {
+      return "Initialize Claude Code and its personal settings first, then reconnect."
+    }
     guard try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
       return "Settings are managed by a link. No change made."
     }

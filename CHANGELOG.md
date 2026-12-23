@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 · Task Manager for AI
+
+- Whole-machine CPU percentages, equivalent cores, separate client and tool contributions, coverage counts, process search and linked PID details.
+- Time-scaled charts, sampled peaks, selectable live window, startup page and reduced-write mode.
+- First-run source confirmation, stable Antigravity event identities, deferred future records and time zone aware grouping.
+- Shared counter contract with portable tests and a Linux CLI build check.
+
+- AI-specific process table, CPU and memory charts, disk reads and writes, and separate direct and child process counters.
+- Sidebar with diagnostic warnings, source management, refresh preferences and configurable thresholds.
+- Local SQLite history, incremental imports, calendar month, 30 days, all time and custom dates.
+- Background reporting commands `impact`, `disk` and `diagnose`. Process metrics are estimates of client impact. They cannot prove which prompt caused work.
+
 ## 0.1.0 • 2026-12-23
 
 First macOS release for Apple silicon.

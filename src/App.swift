@@ -12,6 +12,7 @@ struct RootView: View {
   var window: NSWindow!
   var status: NSStatusItem!
   var ringState = ""
+  var latest: ViewData?
   static func main() {
     let app = NSApplication.shared
     let delegate = App()
@@ -19,15 +20,21 @@ struct RootView: View {
     withExtendedLifetime(delegate) { app.run() }
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
+    UserDefaults.standard.register(defaults: [
+      "interval": 6, "monitor": true, "children": true, "poll": true, "cpu": 60, "ram": 25,
+      "writes": 25, "rings": true, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
+    ])
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     status.button?.title = "AgentMeter"
     status.button?.target = self
     status.button?.action = #selector(toggle)
     window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 940, height: 748),
+      contentRect: NSRect(x: 0, y: 0, width: 1170, height: 760),
       styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false
     )
-    window.title = "AgentMeter"
+    window.title = "AgentMeter · Task Manager for AI"
+    window.titleVisibility = .hidden
+    window.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.067, blue: 0.09, alpha: 1)
     window.titlebarAppearsTransparent = true
     window.appearance = NSAppearance(named: .darkAqua)
     window.isReleasedWhenClosed = false
@@ -35,10 +42,19 @@ struct RootView: View {
     window.center()
     show()
     collector.publish = { [weak self] d in
-      self?.store.data = d
+      self?.latest = d
+      if self?.window.isVisible == true && self?.window.isMiniaturized == false {
+        self?.store.data = d
+      }
       self?.menu(d.meter)
     }
-    collector.start()
+    store.begin = { [weak self] in
+      guard let self else { return }
+      self.collector.start()
+      let page = self.store.settings.integer(forKey:"startPage")
+      self.store.show((0...5).contains(page) ? page : 2)
+    }
+    if !store.setup { store.begin?() }
     let tool = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter")
     let dir = home.appendingPathComponent(".local/bin")
     if fm.isExecutableFile(atPath: tool.path) {
@@ -54,6 +70,7 @@ struct RootView: View {
     return true
   }
   func show() {
+    store.data = latest
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
@@ -65,7 +82,7 @@ struct RootView: View {
     let title = m.visible.map { providers[$0] + " " + (values[$0].map { "\($0)%" } ?? "—") }
       .joined(separator: "   ")
     status.button?.toolTip = title + " left • \(m.recent.count) busy or recent"
-    if title.isEmpty {
+    if title.isEmpty || !UserDefaults.standard.bool(forKey: "rings") {
       status.button?.image = nil
       status.button?.title = "AgentMeter"
       ringState = ""

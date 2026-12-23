@@ -41,6 +41,7 @@ final class LogReader {
     var offset = offsets[path] ?? 0
     guard let length = try? handle.seekToEnd(), length != offset else { return }
     if offset > length { offset = 0 }
+    let stop = min(length, offset + 4 * 1024 * 1024)
     try? handle.seek(toOffset: offset)
     var pending = Data()
     while offset < length,
@@ -78,14 +79,22 @@ final class LogReader {
         }
         offsets[path] = offset - UInt64(raw.count - start)
       }
-      if let end = pending.lastIndex(of: 10) { pending.removeSubrange(...end) }
-      if pending.count > 16 * 1024 * 1024 { pending.removeAll() }
+      if let end = pending.lastIndex(of: 10) {
+        pending.removeSubrange(...end)
+        if offset >= stop { break }
+      }
+      if pending.count > 16 * 1024 * 1024 {
+        pending.removeAll()
+        offsets[path] = offset
+      }
     }
+    if offset < length { more.insert(path) }
   }
+  var more = Set<String>()
   func parse(_ line: Data, _ s: String, _ claude: Bool, profile: Int? = nil) {
     let index = profile ?? (claude ? 1 : 0)
     guard let obj = try? JSONSerialization.jsonObject(with: line) as? ObjectMap,
-      let ts = obj["timestamp"] as? String, let t = parseTime(ts), t >= h.since
+      let ts = obj["timestamp"] as? String, let t = parseTime(ts)
     else { return }
     if claude {
       guard obj["type"] as? String == "assistant", let m = obj["message"] as? ObjectMap,

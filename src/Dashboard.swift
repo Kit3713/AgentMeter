@@ -11,22 +11,101 @@ func left(_ m: Meter, _ p: Int) -> Int? {
   m.limits.filter { $0.provider == p && $0.valid(m.updated) }.map(\.remaining).min()
 }
 final class Store: ObservableObject {
+  var begin: (() -> Void)?
+  @Published var setupPoll = UserDefaults.standard.object(forKey:"poll") as? Bool ?? true
+  @Published var processSearch = ""
+  @Published var processScope = "All"
+  var chartMinutes: Int { max(1, settings.integer(forKey:"chartMinutes")) }
+  func liveTrend(_ d: ViewData) -> [Load] {
+    let cutoff = d.meter.updated - chartMinutes * 60
+    return d.trend.filter { $0.t >= cutoff }
+  }
   @Published var data: ViewData?
-  @Published var hover: Int?
   @Published var tab = 2
   @Published var order = 0
   @Published var focus: String?
   @Published var filter = ""
-  @Published var recentOnly = false
+  @Published var recentOnly = true
   @Published var draft = sources
   @Published var label = ""
   @Published var sourceKind = 0
   @Published var note = ""
   @Published var setup = !fm.fileExists(atPath: Source.file.path)
-  @Published var timeSource = -1
-  @Published var interval = "5m"
-  @Published var daily = false
-  @Published var copied = false
+  @Published var interval = "Auto"
+  @Published var span = "Today"
+  @Published var from = dateAt(midnight(epoch(), -30))
+  @Published var to = Date()
+  @Published var group = "Providers"
+  @Published var value = "Total"
+  @Published var sorting = "CPU"
+  @Published var grouped = true { didSet { if grouped { provider = "All clients" } } }
+  @Published var provider = "All clients"
+  @Published var details: Int?
+  @Published var period = Period()
+  @Published var loading = false
+  @Published var settings = UserDefaults.standard
+  @Published var message = ""
+  var ticket = 0, loadedAt = 0
+  var historyQueue = DispatchQueue(label: "history", qos: .utility)
+  func reload() {
+    guard [0, 1, 5].contains(tab) else { return }
+    let now = epoch()
+    let key = span
+    let begin = midnight(stamp(from))
+    let end = midnight(stamp(to), 1)
+    if tab != 0 && span == "Live" {
+      ticket += 1
+      loading = false
+      period = Period()
+      return
+    }
+    let first =
+      key == "Custom"
+      ? begin
+      : (Report.moment(
+        key == "7 days"
+          ? "7d" : key == "30 days" ? "30d" : key == "All time" ? "all" : key.lowercased(), now)
+        ?? midnight(now))
+    let last = key == "Custom" ? min(end, now + 1) : now + 1
+    let tokens = tab == 0
+    let step =
+      last - first <= 86400 * 2
+      ? (["1m": 60, "5m": 300, "15m": 900, "1h": 3600][interval] ?? 3600) : 3600
+    ticket += 1
+    let id = ticket
+    loading = true
+    loadedAt = now
+    historyQueue.async { [weak self] in
+      var next = Period()
+      next.step = step
+      do {
+        let db = try Archive()
+        if tokens {
+          try db.visit(first, last) { _, f in next.add(f) }
+          next.finish()
+        } else {
+          next.loads = try db.loads(first, last)
+        }
+      } catch { next.notice = "Index unavailable. Open Diagnostics to check collection." }
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.ticket == id else { return }
+        self.period = next
+        self.loading = false
+      }
+    }
+  }
+  func show(_ n: Int) {
+    let wasSystem = tab == 1 || tab == 5
+    tab = n
+    if n == 1 || n == 5 {
+      if !wasSystem { grouped = true; processSearch = ""; processScope = "All"; details = nil }
+    }
+    if n == 5 { sorting = "Writes" }
+    if n == 1 { sorting = "CPU" }
+    if (n == 1 || n == 5) && !wasSystem { span = "Live" }
+    if n == 0 && span == "Live" { span = "Today" }
+    reload()
+  }
 }
 struct Panel: ViewModifier {
   func body(content: Content) -> some View {
@@ -76,52 +155,6 @@ struct RingCard: View {
       .help("Remaining quota and time until reset. Gray means no fresh reading. AG = Antigravity.")
   }
 }
-struct Trend: View {
-  let bars: [Bar], daily: Bool
-  @ObservedObject var store: Store
-  var hover: Int? { store.hover }
-  var body: some View {
-    let peak = max(1, bars.map(\.value).max() ?? 1)
-    VStack(spacing: 9) {
-      HStack {
-        Text(daily ? "Last seven days" : "Last 24 hours").font(.headline)
-        Spacer()
-        if let item = bars.first(where: { $0.id == hover }) {
-          Text(dateAt(item.id), format: daily ? .dateTime.weekday().day() : .dateTime.hour())
-          Text(item.value.formatted() + " tokens").bold()
-        } else {
-          Text("Peak " + compact(peak)).foregroundStyle(.secondary)
-        }
-      }
-      HStack(alignment: .bottom, spacing: 5) {
-        ForEach(bars) { b in
-          VStack(spacing: 4) {
-            ZStack(alignment: .bottom) {
-              Rectangle().fill(.white.opacity(hover == b.id ? 0.1 : 0.035))
-              VStack(spacing: 0) {
-                ForEach(providers.indices, id: \.self) { p in
-                  Rectangle().fill(palette[p]).frame(
-                    height: 85 * CGFloat(b.rows[p].total) / CGFloat(peak))
-                }
-              }
-            }.frame(height: 85).clipShape(RoundedRectangle(cornerRadius: 4))
-            if daily {
-              Text(dateAt(b.id), format: .dateTime.weekday(.abbreviated)).font(.caption)
-            } else {
-              Text(calendar.component(.hour, from: dateAt(b.id)).formatted()).font(
-                .system(size: 10))
-            }
-          }.foregroundStyle(.secondary).contentShape(Rectangle()).onHover { inBar in
-            store.hover = inBar ? b.id : nil
-          }
-          .help(
-            providers.indices.map { providers[$0] + "  " + b.rows[$0].total.formatted() }.joined(
-              separator: "\n"))
-        }
-      }
-    }.modifier(Panel())
-  }
-}
 struct UsageRow: View {
   var label: String, c: Counts?, color: Color
   var body: some View {
@@ -143,249 +176,6 @@ struct UsageRow: View {
       .foregroundStyle(c == nil ? Color.secondary : Color.primary)
   }
 }
-struct Dashboard: View {
-  @ObservedObject var store: Store
-  var tab: Int { store.tab }
-  var daily: Bool { store.daily }
-  var copied: Bool { store.copied }
-  var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      HStack {
-        Image(systemName: "chart.bar.xaxis").foregroundStyle(palette[2]).font(.title2)
-        Text("AgentMeter").font(.system(size: 20, weight: .semibold, design: .rounded))
-        Spacer()
-        if let m = store.data?.meter {
-          Circle().fill(palette[2]).frame(width: 7, height: 7)
-          Text("\(m.recent.count) busy or recent").help(
-            "Busy signal or activity in the last two minutes, not an exact process count.")
-          Text("·  " + dateAt(m.updated).formatted(date: .omitted, time: .standard))
-            .foregroundStyle(.secondary)
-        }
-        Button("Setup") { store.setup = true }
-        Button(copied ? "Copied" : "Copy CLI") {
-          NSPasteboard.general.clearContents()
-          let selected = store.focus.flatMap { id in
-            store.data?.agents.contains(where: { $0.id == id }) == true
-              && id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil ? id : nil
-          }
-          let command =
-            tab == 2
-            ? "agentmeter query --since 15m --metric uncached --compare "
-              + (selected.map { "--session " + $0 } ?? "--by session --limit 5") : "agentmeter -q"
-          NSPasteboard.general.setString(command, forType: .string)
-          store.copied = true
-          DispatchQueue.main.asyncAfter(deadline: .now() + 2) { store.copied = false }
-        }
-        Menu {
-          Button("Connect Claude quotas…") {
-            let alert = NSAlert()
-            alert.messageText = "Connect Claude Code?"
-            alert.informativeText =
-              "Add agentmeter statusline to your personal Claude Code settings. A local backup is saved first. Existing status lines are preserved."
-            alert.addButton(withTitle: "Connect")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() == .alertFirstButtonReturn {
-              let result = NSAlert()
-              result.messageText = connectClaude()
-              result.runModal()
-            }
-          }
-          Divider()
-          Button("Quit AgentMeter") { NSApp.terminate(nil) }
-        } label: {
-          Image(systemName: "ellipsis.circle")
-        }.menuStyle(.borderlessButton).fixedSize()
-      }
-      if let d = store.data {
-        let m = d.meter
-        let rows = daily ? m.week : m.today
-        let c = sum(rows)
-        if m.visible.isEmpty {
-          Text(
-            "No recent usage found. Open Setup to check your log folders, then run a task in a connected tool."
-          ).frame(maxWidth: .infinity, alignment: .leading).modifier(Panel())
-        } else {
-          ScrollView(.horizontal, showsIndicators: m.visible.count > 4) {
-            HStack(spacing: 10) {
-              ForEach(m.visible, id: \.self) { i in RingCard(i: i, m: m).frame(width: 201) }
-            }
-          }.fixedSize(horizontal: false, vertical: true)
-        }
-        HStack(alignment: .bottom, spacing: 25) {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(daily ? "Tokens • seven days" : "Tokens • today").foregroundStyle(.secondary)
-            Text(c.total.formatted()).font(.system(size: 30, weight: .semibold, design: .rounded))
-              .textSelection(.enabled)
-          }
-          metric("Excl. cache reads", c.uncached)
-          metric("Per min · 15m", m.perMinute)
-          metric("Next hour est.", m.projectedHour)
-          Spacer()
-          Picker("", selection: $store.daily) {
-            Text("Today").tag(false)
-            Text("7 days").tag(true)
-          }.labelsHidden().pickerStyle(.segmented).frame(width: 136)
-        }.padding(.horizontal, 3)
-        if tab != 2 { Trend(bars: daily ? d.daily : d.hourly, daily: daily, store: store) }
-        VStack(alignment: .leading, spacing: 4) {
-          Picker("", selection: $store.tab) {
-            Text("Agents").tag(2)
-            Text("Providers").tag(0)
-            Text("Models today").tag(1)
-            Text("Time").tag(4)
-            Text("SSD").tag(5)
-            Text("Forecast").tag(3)
-          }.pickerStyle(.segmented).labelsHidden()
-          if tab == 2 {
-            LiveControls(store: store)
-          } else if tab == 4 {
-            HStack {
-              Picker("", selection: $store.interval) {
-                ForEach(Timeline.labels, id: \.self) { Text($0).tag($0) }
-              }.labelsHidden().frame(width: 115)
-              Spacer()
-              Text("Interval start  •  select a source for exact counts")
-              Picker("", selection: $store.timeSource) {
-                Text("All providers").tag(-1)
-                ForEach(m.visible, id: \.self) { i in Text(providers[i]).tag(i) }
-              }.frame(width: 210)
-            }.font(.caption)
-          } else if tab != 3 && tab != 5 {
-            UsageRow(
-              label: tab == 0 ? "Provider" : (tab == 1 ? "Model" : "Session • last event"), c: nil,
-              color: .secondary)
-          }
-          Divider()
-          ScrollView {
-            LazyVStack(spacing: 1) {
-              if tab == 0 {
-                ForEach(m.visible, id: \.self) { i in
-                  UsageRow(label: providers[i], c: rows[i], color: palette[i])
-                }
-                Divider()
-                UsageRow(label: "All providers", c: c, color: .white).bold()
-              } else if tab == 5 {
-                DiskView(samples: d.disk)
-              } else if tab == 4 {
-                TimeTable(
-                  selected: store.timeSource, visible: m.visible, timeline: d.time,
-                  label: store.interval)
-              } else if tab == 1 {
-                ForEach(m.models.keys.sorted(), id: \.self) { k in
-                  UsageRow(
-                    label: k, c: m.models[k],
-                    color: palette[keys.firstIndex(where: { k.hasPrefix($0 + " ") }) ?? 0])
-                }
-              } else if tab == 2 {
-                LiveTable(store: store, d: d)
-              } else {
-                Text(
-                  "Next hour uses the last 60 full minutes. Quota estimates use up to 3 hours of change within the same reset window."
-                ).foregroundStyle(.secondary).padding(.vertical, 6)
-                ForEach(m.limits.indices, id: \.self) { i in
-                  let l = m.limits[i]
-                  HStack {
-                    Text(providers[l.provider]).foregroundStyle(palette[l.provider])
-                    Text(l.minutes == 300 ? "5h" : "7d")
-                    Spacer()
-                    if !l.valid(m.updated) {
-                      Text("Reading expired")
-                    } else if let t = m.risk(l.provider, l.minutes) {
-                      Text(
-                        t < l.reset
-                          ? "May run out in " + duration(t - m.updated) : "On pace to reach reset")
-                    } else {
-                      Text("Waiting for 15 min and ≥1% change")
-                    }
-                  }.padding(.vertical, 3)
-                }
-              }
-            }.textSelection(.enabled)
-          }.frame(minHeight: 115)
-        }.modifier(Panel())
-        let notices = m.alarms(m.updated) + m.problems
-        if let first = notices.first {
-          Text(first).foregroundStyle(.orange).help(notices.joined(separator: "\n"))
-        }
-        Text(
-          "¹ Written and thinking are subsets when reported. Totals include cache reads once. Rings show the lowest remaining quota and reset times."
-        ).font(.caption).foregroundStyle(.secondary)
-      } else {
-        Spacer()
-        ProgressView("Reading seven days of local activity…").frame(maxWidth: .infinity)
-        Spacer()
-      }
-    }.padding(21).frame(minWidth: 886, minHeight: 700).background(
-      Color(red: 0.063, green: 0.076, blue: 0.105)
-    ).preferredColorScheme(.dark)
-  }
-  func metric(_ label: String, _ n: Int) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(label).font(.caption).foregroundStyle(.secondary)
-      Text(compact(n)).font(.system(size: 19, weight: .semibold, design: .rounded)).help(
-        n.formatted())
-    }.padding(.bottom, 3)
-  }
-}
-
-struct TimeTable: View {
-  let selected: Int, visible: [Int]
-  let timeline: Timeline, label: String
-  var body: some View {
-    ForEach(timeline.rows(label)) { row in
-      HStack {
-        Text(
-          dateAt(row.id),
-          format: label == "1d" ? .dateTime.month().day() : .dateTime.month().day().hour().minute()
-        ).frame(maxWidth: .infinity, alignment: .leading)
-        ForEach(selected < 0 ? Array(visible.prefix(4)) : [selected], id: \.self) { i in
-          Text(keys[i] + " " + row.counts[i].formatted()).foregroundStyle(palette[i]).frame(
-            width: 122, alignment: .trailing)
-        }
-        Text("Σ " + row.total.formatted()).bold().frame(width: 125, alignment: .trailing)
-      }.font(.system(size: 12).monospacedDigit()).padding(.vertical, 4)
-    }
-  }
-}
-
-struct DiskView: View {
-  var samples: [DiskSample]
-  func gb(_ n: Int) -> String { String(format: "%.3f GB", Double(n) / 1e9) }
-  var body: some View {
-    let a = samples.filter { $0.active }
-    let q = samples.filter { !$0.active }
-    VStack(alignment: .leading, spacing: 6) {
-      Text("Internal SSD • whole Mac during observed minutes").bold()
-      Text(
-        "Concurrent activity only. Other apps, builds and macOS also write data. This is not an SSD wear measurement."
-      ).font(.caption).foregroundStyle(.secondary)
-      if samples.isEmpty {
-        Text("Waiting for two disk samples about a minute apart.").foregroundStyle(.secondary)
-      } else {
-        ForEach(["Observed", "Busy or recent", "Quiet"], id: \.self) { label in
-          let rows = label == "Observed" ? samples : label == "Busy or recent" ? a : q
-          let bytes = rows.reduce(0) { $0 + $1.bytes }
-          HStack {
-            Text(label)
-            Spacer()
-            Text("\(rows.count) samples")
-            Text(gb(bytes)).frame(width: 130)
-            Text(rows.isEmpty ? "—" : gb(bytes / rows.count) + " / min").frame(width: 158)
-          }.monospacedDigit()
-        }
-        let hours = Dictionary(grouping: samples, by: { $0.t / 3600 * 3600 })
-        ForEach(hours.keys.sorted(by: >), id: \.self) { t in
-          HStack {
-            Text(dateAt(t), format: .dateTime.month().day().hour())
-            Spacer()
-            Text(gb(hours[t]!.reduce(0) { $0 + $1.bytes }))
-          }
-        }
-      }
-    }.padding(6)
-  }
-}
-
 struct LiveControls: View {
   @ObservedObject var store: Store
   var body: some View {
@@ -436,12 +226,14 @@ struct LiveTable: View {
             store.filter))
     }.sorted { a, b in rank(a) == rank(b) ? a.last > b.last : rank(a) > rank(b) }
     row(
-      "Last activity", "Provider · model · session", "15m excl. reads", "Δ vs prior 15m",
+      "Last activity", "Provider · model · session", "15m uncached", "Δ vs prior 15m",
       "Cache hit", "Total today"
     ).font(.caption).foregroundStyle(.secondary).padding(.vertical, 5)
     if agents.isEmpty {
-      Text("No matching sessions. Check Setup for source availability.").foregroundStyle(.secondary)
-        .padding()
+      Text("No matching sessions. Check Settings for source availability.").foregroundStyle(
+        .secondary
+      )
+      .padding()
     }
     ForEach(agents) { a in
       let live = d.activity[a.id] ?? Activity()
@@ -458,11 +250,11 @@ struct LiveTable: View {
           live.current.value("cache-rate").map { String($0) + "%" } ?? "—",
           a.counts.total.formatted()
         )
-        .padding(.vertical, 6).foregroundStyle(palette[a.provider])
+        .padding(.vertical, 8).foregroundStyle(Color.primary)
         .background(
           selected ? Color.white.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 5)
         ).contentShape(Rectangle())
-      }.buttonStyle(.plain)
+      }.buttonStyle(.plain).help(a.model + " · " + a.id)
       if selected {
         VStack(alignment: .leading, spacing: 5) {
           Text(a.id + "  •  " + a.model + "  •  last 15 minutes").bold()
@@ -470,7 +262,7 @@ struct LiveTable: View {
             "\(live.current.requests) usage records    •    \(counts.fresh.formatted()) input    •    \(counts.cached.formatted()) cache reads    •    \(counts.output.formatted()) output"
           )
           Text(
-            "Excluding reads, \(counts.uncached.formatted()) vs \(live.previous.counts.uncached.formatted()) in the previous 15 min. Copy CLI targets this session."
+            "Excluding reads, \(counts.uncached.formatted()) vs \(live.previous.counts.uncached.formatted()) in the previous 15 min."
           ).foregroundStyle(.secondary)
           UsageRow(label: "Today", c: nil, color: .secondary)
           UsageRow(label: "All models", c: a.counts, color: .white)
@@ -480,5 +272,180 @@ struct LiveTable: View {
     Text(
       "Select a session to inspect it. Cache hit is the share of input read from cache in 15 min. Quiet means no recent event."
     ).font(.caption).foregroundStyle(.secondary).padding(.top, 8)
+  }
+}
+
+struct Period {
+  var days = [Int: Counts](), hours = [Int: Counts](), models = [String: Counts](),
+    sessions = [String: Counts]()
+  var totals = blank(), loads = [Load](), notice = ""
+  var step = 3600
+  var first = Int.max, last = 0, records = 0
+  mutating func add(_ f: Fact) {
+    let h = f.time / step * step
+    hours[h, default: Counts()] += f.counts
+    totals[f.source] += f.counts
+    models[providers[f.source] + " · " + f.model, default: Counts()] += f.counts
+    sessions[f.session, default: Counts()] += f.counts
+    first = min(first, f.time)
+    last = max(last, f.time)
+    records += 1
+  }
+  mutating func finish() {
+    for (hour, c) in hours { days[midnight(hour), default: Counts()] += c }
+  }
+}
+let ink = Color(red: 0.055, green: 0.067, blue: 0.09)
+let accent = Color(red: 0.30, green: 0.84, blue: 0.76)
+let soft = Color.white.opacity(0.55)
+let pages = ["History", "Performance", "Agents", "Quotas", "Diagnostics", "Disk I/O", "Settings"]
+let symbols = [
+  "chart.bar.xaxis", "cpu", "square.stack.3d.up", "gauge.with.dots.needle.50percent",
+  "waveform.path.ecg", "internaldrive", "gearshape",
+]
+struct Dashboard: View {
+  @ObservedObject var store: Store
+  var body: some View {
+    HStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 5) {
+        HStack(spacing: 9) {
+          Image(systemName: "waveform.path.ecg.rectangle.fill").font(.title).foregroundStyle(accent)
+          VStack(alignment: .leading, spacing: 3) {
+            Text("AgentMeter").font(.system(size: 17, weight: .bold, design: .rounded))
+            Text("Task Manager for AI").font(.caption).foregroundStyle(soft)
+          }
+        }.padding(.bottom, 22).padding(.leading, 7)
+        Text("MONITOR").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
+          .leading, 10)
+        ForEach([2, 1, 5, 4, 0, 3], id: \.self) { nav($0) }
+        Divider().padding(.vertical, 12)
+        Text("QUOTA LEFT").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
+          .leading, 10)
+        if let m = store.data?.meter {
+          ScrollView {
+            VStack(spacing: 12) {
+              ForEach(m.visible, id: \.self) { i in
+                Button {
+                  store.show(3)
+                } label: {
+                  HStack(spacing: 6) {
+                    Brand(index: i)
+                    Text(i == 3 ? "C / GPT" : i == 2 ? "Gemini" : providers[i]).lineLimit(1)
+                    Spacer()
+                    let v = left(m, i)
+                    Text(v.map { String($0) + "%" } ?? "—").monospacedDigit().foregroundStyle(soft)
+                    ZStack {
+                      Circle().stroke(.white.opacity(0.12), lineWidth: 3)
+                      Circle().trim(from: 0, to: CGFloat(v ?? 0) / 100).stroke(
+                        palette[i], style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                      ).rotationEffect(.degrees(-90))
+                    }.frame(width: 15, height: 15)
+                  }.font(.callout)
+                }.buttonStyle(.plain).help(providers[i] + " • lowest fresh window remaining")
+              }
+            }.padding(9)
+          }
+        }
+        Spacer()
+        if let d = store.data, d.indexing > 0 {
+          ProgressView(value: Double(d.scanned), total: Double(max(1, d.indexing + d.scanned)))
+            .tint(accent)
+          Text("Indexing · \(d.indexing) files left").font(.caption).foregroundStyle(soft)
+        }
+        Divider().padding(.vertical, 5)
+        HStack {
+          nav(6)
+          Button {
+            NSApp.terminate(nil)
+          } label: {
+            Image(systemName: "power")
+          }.buttonStyle(.plain).help("Quit AgentMeter")
+        }
+      }.padding(.horizontal, 13).padding(.vertical, 18).frame(width: 196).background(
+        .white.opacity(0.038))
+      Divider()
+      VStack(alignment: .leading, spacing: 16) {
+        HStack(spacing: 10) {
+          Text(pages[store.tab]).font(.system(size: 24, weight: .semibold, design: .rounded))
+          Spacer()
+          if [0, 1, 5].contains(store.tab) {
+            if store.loading { ProgressView().controlSize(.small) }
+            Picker("Period", selection: $store.span) {
+              if store.tab != 0 { Text("Live · \(store.chartMinutes) min").tag("Live") }
+              ForEach(["Today", "7 days", "Month", "30 days", "All time", "Custom"], id: \.self) {
+                Text($0)
+              }
+            }.labelsHidden().frame(width: 138).onChange(of: store.span) { _, _ in store.reload() }
+          }
+          if let m = store.data?.meter {
+            Circle().fill(accent).frame(width: 7, height: 7)
+            Text(dateAt(m.updated), format: .dateTime.hour().minute().second()).monospacedDigit()
+              .foregroundStyle(soft)
+          }
+        }
+        if [0, 1, 5].contains(store.tab) && store.span == "Custom" {
+          HStack {
+            DatePicker("From", selection: $store.from, in: ...Date(), displayedComponents: .date)
+            DatePicker("Through", selection: $store.to, in: ...Date(), displayedComponents: .date)
+            if midnight(stamp(store.to)) < midnight(stamp(store.from)) {
+              Text("End precedes start").foregroundStyle(.orange)
+            }
+            Spacer()
+          }.onChange(of: store.from) { _, _ in store.reload() }.onChange(of: store.to) { _, _ in
+            store.reload()
+          }
+        }
+        if [0, 1, 5].contains(store.tab) && !store.period.notice.isEmpty && store.span != "Live" {
+          Text(store.period.notice).foregroundStyle(.orange)
+        }
+        if let d = store.data {
+          if store.tab == 2 {
+            SessionView(store: store, d: d)
+          } else if store.tab == 1 || store.tab == 5 {
+            SystemView(store: store, d: d, disk: store.tab == 5)
+          } else if store.tab == 0 {
+            HistoryView(store: store)
+          } else if store.tab == 6 {
+            SettingsView(store: store)
+          } else if store.tab == 3 {
+            QuotasView(d: d)
+          } else {
+            DiagnosticsView(store: store, d: d)
+          }
+        } else {
+          Spacer()
+          ProgressView("Opening local index…").frame(maxWidth: .infinity)
+          Spacer()
+        }
+      }.padding(.horizontal, 24).padding(.vertical, 18).frame(
+        maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }.frame(minWidth: 1020, minHeight: 650).background(ink).preferredColorScheme(.dark).tint(accent)
+      .onChange(of: store.data?.meter.updated) { _, now in
+        let finished = store.span == "Custom" && midnight(stamp(store.to),1) <= store.loadedAt && store.data?.indexing == 0
+        if let now, now - store.loadedAt >= 60 && !store.loading && !finished { store.reload() }
+      }
+  }
+  func nav(_ index: Int) -> some View {
+    Button {
+      store.show(index)
+    } label: {
+      HStack(spacing: 9) {
+        Image(systemName: symbols[index]).frame(width: 19)
+        Text(pages[index]).fontWeight(.medium)
+        Spacer()
+        if index == 2, let n = store.data?.meter.recent.count {
+          Text(String(n)).font(.caption.monospacedDigit())
+        }
+        if index == 4, let d = store.data,
+          !d.meter.signals.isEmpty || !(d.impact?.notes.isEmpty ?? true)
+        {
+          Circle().fill(.orange).frame(width: 6, height: 6)
+        }
+      }.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
+        .foregroundStyle(index == store.tab ? accent : Color.white.opacity(0.82))
+        .background(
+          index == store.tab ? accent.opacity(0.13) : Color.clear,
+          in: RoundedRectangle(cornerRadius: 8))
+    }.buttonStyle(.plain)
   }
 }

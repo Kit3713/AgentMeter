@@ -14,44 +14,19 @@ struct Activity {
 }
 struct ViewData {
   var activity = [String: Activity]()
-  var disk = [DiskSample]()
+  var impact: Impact?
+  var trend = [Load]()
+  var indexing = 0
+  var scanned = 0
   var meter: Meter
   var time: Timeline
   var hourly: [Bar], daily: [Bar], agents: [Agent]
 }
 final class History {
-  var pending = [Fact]()
+  var pending = [(String, Fact)]()
+  private var deferred = [String: Fact]()
   var recentFacts = [Fact]()
-  var initial = true
-  var savedDay = 0
-  func flush() throws {
-    if pending.isEmpty && !initial && savedDay == today { return }
-    let encoder = JSONEncoder()
-    var data = Data()
-    if !initial && savedDay != today, let bytes = try? Data(contentsOf: Fact.file) {
-      for l in bytes.split(separator: 10) {
-        if let fact = try? JSONDecoder().decode(Fact.self, from: l), fact.time >= since {
-          data.append(l)
-          data.append(10)
-        }
-      }
-    }
-    for f in pending {
-      data.append(try encoder.encode(f))
-      data.append(10)
-    }
-    if initial || savedDay != today {
-      try data.write(to: Fact.file, options: .atomic)
-    } else {
-      let file = try FileHandle(forWritingTo: Fact.file)
-      defer { try? file.close() }
-      try file.seekToEnd()
-      try file.write(contentsOf: data)
-    }
-    pending.removeAll()
-    initial = false
-    savedDay = today
-  }
+  var restoring = false
   var now = epoch()
   var since: Int = midnight(epoch(), -6)
   var buckets = [Int: [Int: Counts]]()
@@ -71,14 +46,30 @@ final class History {
       lastSeen = lastSeen.filter { $0.value.last >= day - 3600 }
       seen = seen.filter { $0.value >= since }
     }
+    // Index slightly future-dated records with their file cursor, but do not
+    // put them in the live day or session until the clock catches up.
+    for (key, fact) in deferred where fact.time <= now {
+      deferred.removeValue(forKey: key)
+      include(fact)
+    }
   }
   func record(_ id: String, _ p: Int, _ model: String, _ s: String, _ t: Int, _ c: Counts) {
-    guard t >= since, t <= now + 120, c.total > 0, !id.isEmpty else { return }
+    guard t > 0, t <= now + 120, c.total > 0, !id.isEmpty else { return }
     let key = "\(p):\(id)"
     guard seen[key] == nil else { return }
+    let fact = Fact(time: t, source: p, model: model, session: s, counts: c)
+    if !restoring { pending.append((id, fact)) }
+    guard t >= since else { return }
     seen[key] = t
-    pending.append(Fact(time: t, source: p, model: model, session: s, counts: c))
-    if t > now - 1800 { recentFacts.append(pending.last!) }
+    if t > now {
+      deferred[key] = fact
+      return
+    }
+    include(fact)
+  }
+  private func include(_ fact: Fact) {
+    let t = fact.time, p = fact.source, c = fact.counts, model = fact.model, s = fact.session
+    if t > now - 1800 { recentFacts.append(fact) }
     let minute = t - t % 60
     buckets[minute, default: [:]][p, default: Counts()] += c
     if t >= today {
@@ -103,7 +94,8 @@ final class History {
     if (quotas[k]?.count ?? 0) > 2500 { quotas[k]?.removeFirst(500) }
     needsSave = true
   }
-  func snapshot() -> ViewData {
+  private var cachedTimeline: Timeline?
+  func snapshot(reuseTimeline: Bool = false) -> ViewData {
     let dates = (-6...0).map { midnight(now, $0) }
     var daily = dates.map { Bar(id: $0) }
     let hour = stamp(calendar.dateInterval(of: .hour, for: dateAt(now))!.start)
@@ -149,6 +141,9 @@ final class History {
       recent: agents.filter { $0.last >= now - 120 || $0.running }, perMinute: pace / 15,
       projectedHour: forecast, limits: limits, exhaust: risks, days: days, models: models,
       problems: issues.sorted())
+    if reuseTimeline, let time = cachedTimeline {
+      return ViewData(activity:activity,meter:meter,time:time,hourly:hourly,daily:daily,agents:agents)
+    }
     let start = end - 899 * 60
     let minutes = (0..<900).map { j -> [Int] in
       let group = buckets[start + j * 60]
@@ -157,6 +152,7 @@ final class History {
     func values(_ bar: Bar) -> [Int] { [bar.id] + bar.rows.map { $0.total } }
     let series = Timeline(
       minuteStart: start, minutes: minutes, hours: hourly.map(values), days: daily.map(values))
+    cachedTimeline = series
     return ViewData(
       activity: activity, meter: meter, time: series, hourly: hourly, daily: daily, agents: agents)
   }
