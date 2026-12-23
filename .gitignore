@@ -1,0 +1,12 @@
+.DS_Store
+*.app/
+*.zip
+.build/
+DerivedData/
+outputs/
+work/
+*.log
+*.jsonl
+*.db*
+*.sqlite*
+*.json

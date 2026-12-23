@@ -1,0 +1,7 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+scratch=$(mktemp -d)
+trap 'rm -f "$scratch/check"; rmdir "$scratch"' EXIT
+swiftc -D TESTING -swift-version 5 src/{Shared,Query,History,ReadLogs,Antigravity}.swift Tests/Tests.swift -o "$scratch/check"
+"$scratch/check"
