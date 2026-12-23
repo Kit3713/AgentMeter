@@ -17,6 +17,16 @@ import Foundation
     }
     guard arg.isEmpty || Report.commands.contains(arg) else { Report.fail("Try agentmeter --help") }
     switch arg {
+    case "prices":
+      guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else { Report.fail("Use agentmeter prices [--json]") }
+      let catalog = PriceBook.defaults.merging(PriceBook.overrides) { _,new in new }
+      if args.contains("--json") {
+        Report.json(["fields":PriceBook.fields,"rates":catalog,"overrides":PriceBook.overrides.keys.sorted(),"currency":"USD","perTokens":1000000])
+      } else {
+        print((["Model"] + PriceBook.fields).joined(separator:"\t"))
+        for key in catalog.keys.sorted() { print(([key]+catalog[key]!.map { String($0) }).joined(separator:"\t")) }
+      }
+      return
     case "query", "impact": break
     case "machines","report": MachineCommand.run(args); return
     case "savings": Savings.run(args); return

@@ -1,3 +1,4 @@
+#include "prices.h"
 #include "live.h"
 #include "fleet.h"
 #include "limits.h"
@@ -12,6 +13,7 @@ int runQuery(int argc, char **argv)
     parser.addOption({"folder","Existing private reports directory.","path"});
     parser.addOption({"every","Keep reporting at intervals of 15-60 seconds.","seconds"});
     parser.addOption({"machines","Read Fleet reports from --folder as JSON."});
+    parser.addOption({"prices","Print the effective offline token rate catalog in USD."});
     const auto help = parser.addHelpOption();
     parser.addOption({"json","Print today's local counters as JSON."});
     parser.addOption({"by","Group rows by providers, models, sessions or agents.","group","providers"});
@@ -31,6 +33,13 @@ int runQuery(int argc, char **argv)
         return printHelp(1);
     }
     if (parser.isSet(help)) return printHelp(0);
+    if (parser.isSet("prices")) {
+        const auto custom=Prices::read();
+        QJsonObject d{{"fields",QJsonArray::fromStringList(Prices::fields)},{"rates",Prices::catalog(custom)},
+          {"overrides",QJsonArray::fromStringList(custom.keys())},{"currency","USD"},{"perTokens",1000000}};
+        QTextStream(stdout)<<QJsonDocument(d).toJson(QJsonDocument::Compact)<<Qt::endl;
+        return 0;
+    }
     if (parser.isSet("machines")) {
         const auto r=Fleet::read(parser.value("folder"));
         if (r.isEmpty()) return printHelp(1);

@@ -12,6 +12,7 @@ func left(_ m: Meter, _ p: Int) -> Int? {
 }
 final class Store: ObservableObject {
   let inventory = MachineState()
+  lazy var prices = PriceEditor()
   @Published var inspector: Store?
   @Published var comparison: Store?
   @Published var compareBase = -1

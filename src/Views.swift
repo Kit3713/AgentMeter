@@ -1164,6 +1164,76 @@ struct DiagnosticsView: View {
     }
   }
 }
+final class PriceEditor: ObservableObject {
+  @Published var saved = PriceBook.overrides
+  @Published var selected = "claude-opus-5-6"
+  @Published var values = [String]()
+  @Published var note = ""
+  var names:[String] { Set(PriceBook.defaults.keys).union(saved.keys).sorted() }
+  init() { select(selected) }
+  func select(_ key:String) {
+    selected = key
+    values = (saved[key] ?? PriceBook.defaults[key] ?? [0,0,0,0,0,0,1,1]).map { String($0) }
+    note = ""
+  }
+  func update(remove:Bool) {
+    let key = selected.lowercased().trimmingCharacters(in:.whitespaces)
+    let numbers = values.compactMap { Double($0) }
+    do {
+      var all = try PriceBook.load()
+      guard all == saved else { note = "Prices changed elsewhere. Reopen AgentMeter before editing."; return }
+      if remove { all.removeValue(forKey:key) }
+      else {
+        guard PriceBook.valid(key,numbers), all[key] != nil || all.count < 512 else {
+          note = "Enter a model ID, nonnegative rates and positive multipliers. Use a decimal point."; return
+        }
+        all[key] = numbers
+      }
+      try fm.createDirectory(at:PriceBook.file.deletingLastPathComponent(),withIntermediateDirectories:true)
+      try JSONEncoder().encode(all).write(to:PriceBook.file,options:.atomic)
+      saved = all
+      select(key)
+      note = "Saved. Reopen AgentMeter to recalculate all ranges. New CLI queries use these rates immediately."
+    } catch { note = "Could not safely update ~/.agentmeter/prices.json. Check file format and permissions." }
+  }
+}
+private struct PricingSettings:View {
+  @ObservedObject var editor: PriceEditor
+  var body:some View {
+    VStack(alignment:.leading,spacing:10) {
+      HStack {
+        Text("API prices").font(.headline)
+        Spacer()
+        Text("USD per million text tokens · 23 Dec 2026").foregroundStyle(soft)
+      }
+      HStack {
+        Menu("Choose model") {
+          ForEach(editor.names,id:\.self) { name in
+            Button(name + (editor.saved[name] == nil ? "" : " · custom")) { editor.select(name) }
+          }
+        }.frame(width:175)
+        TextField("Model ID",text:$editor.selected)
+        Button("New model") { editor.select("") }
+      }
+      LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:4),spacing:10) {
+        ForEach(PriceBook.fields.indices,id:\.self) { i in
+          VStack(alignment:.leading) {
+            Text(PriceBook.fields[i]).font(.caption).foregroundStyle(soft)
+            TextField(PriceBook.fields[i],text:$editor.values[i]).textFieldStyle(.roundedBorder)
+          }
+        }
+      }
+      Text("Use 0 for writes billed as ordinary input. Tier above is the input threshold in tokens. Use 0 for a flat rate or −1 for the DeepSeek schedule. Rates apply to all history on this machine.")
+        .font(.caption).foregroundStyle(soft)
+      HStack {
+        Button("Save price") { editor.update(remove:false) }
+        Button("Restore default") { editor.update(remove:true) }.disabled(editor.saved[editor.selected] == nil)
+        Text(editor.note).font(.caption).foregroundStyle(accent)
+      }
+    }.modifier(Panel())
+  }
+}
+
 struct SettingsView: View {
   @ObservedObject var store: Store
   func flag(_ key: String) -> Binding<Bool> {
@@ -1215,13 +1285,14 @@ struct SettingsView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 17) {
+        PricingSettings(editor:store.prices)
         Text("Dashboard").font(.headline)
         VStack(alignment:.leading,spacing:12) {
           HStack {
             Text("Open on")
             Spacer()
             Picker("Start page", selection:integer("startPage")) {
-              ForEach([2,1,5,7,4,0,3],id: \.self) { Text(pages[$0]).tag($0) }
+              ForEach([2,1,5,7,8,4,0,3],id: \.self) { Text(pages[$0]).tag($0) }
             }.labelsHidden().frame(width:185)
           }
           HStack {

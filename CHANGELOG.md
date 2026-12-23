@@ -2,6 +2,7 @@
 
 ## 0.4.0 · Fleet, provider dashboards and shared desktop metrics
 
+- Edit the offline token price catalog, add model IDs and restore defaults from Mac Settings or Qt Customize.
 - Compare standard API token costs and coverage for each provider, model, session and range.
 - Estimate concurrent agents by tool, track nested CLI launches and separate verified Claude shell jobs on Mac.
 - Aggregate detailed runner snapshots from private folders, including shares mounted over Tailscale. Add optional model reporting and Mac Bonjour discovery.

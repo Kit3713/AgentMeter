@@ -1,3 +1,4 @@
+#include "priceeditor.h"
 #include "live.h"
 #include "fleet.h"
 #include "insights.h"
@@ -342,6 +343,9 @@ class Window : public QWidget {
         QDialog dialog(this);
         dialog.setWindowTitle("Customize AgentMeter");
         auto form = new QFormLayout(&dialog);
+        auto priceButton=new QPushButton("API prices…");
+        form->addRow(priceButton);
+        connect(priceButton,&QPushButton::clicked,&dialog,[&]{editPrices(&dialog);});
         QList<QComboBox*> picks;
         const QStringList areas{"widget","tray"};
         for (const auto &key : areas) {

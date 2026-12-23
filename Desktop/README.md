@@ -51,7 +51,7 @@ Default queries use a same-user local socket. No TCP server or model call is req
 
 ## Platform differences
 
-The seven Qt views cover Agents, Performance, Disk I/O, Local AI, Diagnostics, History and Quotas. The Qt reader uses in-memory offsets for today and reads historical logs on demand. The native Mac app maintains a persistent SQLite index. Hardware counters in Qt cover directly recognized executables. CPU is normalized by logical processors. RAM is working set on Windows, RSS on Linux and footprint on macOS. Windows process transfers can include non-disk I/O. No I/O rate is a physical SSD wear estimate.
+The eight Qt views cover Agents, Performance, Disk I/O, Local AI, Diagnostics, History, Quotas and Fleet. The Qt reader uses in-memory offsets for today and reads historical logs on demand. The native Mac app maintains a persistent SQLite index. Hardware counters in Qt cover directly recognized executables. CPU is normalized by logical processors. RAM is working set on Windows, RSS on Linux and footprint on macOS. Windows process transfers can include non-disk I/O. No I/O rate is a physical SSD wear estimate.
 
 The Swift and Qt apps use the same executable roles, quota validation, cache percentage formula, long-input threshold and Apple GPU sampler in SharedCore. On macOS, choose Linked GPU in Performance for application graphics or Worker GPU in Local AI for detected model workers.
 
@@ -61,4 +61,4 @@ Full Mac process-tree accounting, local model price comparisons, Bonjour names, 
 
 Open Fleet and select your shared directory. The CLI accepts `--report HOST --folder DIR --every 30` for detailed snapshots and `--machines --folder DIR` for the combined JSON. Add `--models` to share up to 24 model identifiers. Each runner needs a unique name. A private sync folder or mounted Tailscale share works with [the Swift reporter](../README.md#machine-reports). The Qt CLI uses its own local settings.
 
-Select API cost in the chart picker or sort by API est. $. Hover for coverage. The JSON includes a component breakdown in USD. See [measurement notes](../METRICS.md). Agents shows estimates from activity and nested commands. Performance identifies the launching tool where supported. Mac Claude terminal job rows have additional hover details.
+Set per-model rates in **Customize → API prices**. Use **Restore Defaults** to remove the selected override. Restart the desktop app or reporter after making changes. The CLI displays the effective catalog with --prices. Select API cost in the chart picker or sort by API est. $. Hover for coverage. The JSON includes a component breakdown in USD. See [measurement notes](../METRICS.md). Agents shows estimates from activity and nested commands. Performance identifies the launching tool where supported. Mac Claude terminal job rows have additional hover details.

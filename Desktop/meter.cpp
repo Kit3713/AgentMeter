@@ -1,3 +1,4 @@
+#include "prices.h"
 #include "meter.h"
 #include "limits.h"
 #include <QSqlDatabase>
@@ -187,7 +188,7 @@ bool Reader::add(QString id, Event e)
     if (e.model.isEmpty()) e.model = "Unknown";
     e.model = e.model.left(96).simplified();
     if (e.provider!="Local AI" && !e.model.contains(QChar::Null))
-        e.cost=am_estimate(e.model.toUtf8().constData(),e.at,e.fresh,e.cached,e.output,qMax<qint64>(0,e.write),
+        e.cost=Prices::estimate(e.model.toUtf8().constData(),e.at,e.fresh,e.cached,e.output,qMax<qint64>(0,e.write),
             qMax<qint64>(0,e.details.value("cache-5m")),qMax<qint64>(0,e.details.value("cache-1h")));
     result.all.add(e);
     result.providers[e.provider].add(e);

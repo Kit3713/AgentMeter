@@ -31,6 +31,8 @@ The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray 
 
 On macOS, customize **Settings → Menu bar & widgets**. Select the providers, ring limit, two menu readings and four desktop readings. Right-click the menu bar for the full list. The collector keeps running when you hide a ring. Enable the desktop panel to see its widgets.
 
+**Settings → API prices** lists offline text token rates. Choose a model to edit its input, cached input, output, cache-write rates and long-input thresholds. Add a custom model ID or restore its default. Reopen AgentMeter and any long-running reporters to recalculate. New CLI queries read changes immediately. Run `agentmeter prices --json` to inspect the catalog. Qt uses **Customize → API prices** and `--prices`.
+
 In **History**, choose the scope and model. Choose a measure in **Chart & rank**, hover for exact values and select a bar to inspect just that time interval. **Full range** returns to the original dates. Switch between Providers, Accounts, Models, Sessions and Days. Expand a row to see field coverage. **Pace** compares occupied clock minutes, busiest minutes and gaps. **Mix** compares input, output, reasoning and cache creation. The [measurement notes](METRICS.md) describe units and missing fields.
 
 In **Agents**, select a session to see the evidence for its state, elapsed busy time if known, a 30-minute chart and model mix over the latest 15 minutes. A context capacity describes the model limit, not a measure of current occupancy. Process IDs are shown only when a matching Claude status supplied a live PID.

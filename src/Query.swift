@@ -1,6 +1,48 @@
 import Foundation
 import AgentMeterCore
 
+// Both desktop variants and command-line tools read the same user-owned override file.
+enum PriceBook {
+  static let file = home.appendingPathComponent(".agentmeter/prices.json")
+  static let fields = ["Input","Cache read","Output","Short write","Long write","Tier above","Input ×","Output ×"]
+  static let defaults:[String:[Double]] = {
+    var rates = [String:[Double]]()
+    for index in 0..<am_rate_count() {
+      let r = am_rate_at(index)
+      rates[String(cString:r.model)] = [r.input,r.read,r.output,r.write,r.extended,Double(r.threshold),r.longInput,r.longOutput]
+    }
+    return rates
+  }()
+  static func valid(_ key:String,_ values:[Double]) -> Bool {
+    guard key.range(of:#"\A[a-z0-9][a-z0-9._:/+@ -]{0,94}\z"#,options:.regularExpression) != nil,
+      values.count == 8, values[5].rounded() == values[5], (-1...1e9).contains(values[5]) else { return false }
+    return values.prefix(5).allSatisfy { (0...100000).contains($0) }
+      && values.suffix(2).allSatisfy { (0...100).contains($0) && $0>0 }
+  }
+  static func load() throws -> [String:[Double]] {
+    guard fm.fileExists(atPath:file.path) else { return [:] }
+    let data = try Data(contentsOf:file)
+    let prices = try JSONDecoder().decode([String:[Double]].self,from:data)
+    guard prices.count <= 512, prices.allSatisfy({ valid($0.key,$0.value) }) else { throw CocoaError(.fileReadCorruptFile) }
+    return prices
+  }
+  static let overrides = (try? load()) ?? [:]
+  static func quote(_ model:String, at:Int, counts c:Counts) -> AMCost {
+    let f = Int64(c.fresh), read = Int64(c.cached), out = Int64(c.output)
+    let w = Int64(c.write ?? 0), s = Int64(c.telemetry?["cache-5m"] ?? 0), h = Int64(c.telemetry?["cache-1h"] ?? 0)
+    if !overrides.isEmpty {
+      let key = model.lowercased()
+      let base = am_find_rate(key)
+      if let a = overrides[key] ?? base.model.flatMap({ overrides[String(cString:$0)] }) {
+        let r = AMRate(model:nil,input:a[0],read:a[1],output:a[2],write:a[3],extended:a[4],
+          threshold:Int32(a[5]),longInput:a[6],longOutput:a[7])
+        return am_quote(r,Int64(at),f,read,out,w,s,h)
+      }
+    }
+    return am_estimate(model,Int64(at),f,read,out,w,s,h)
+  }
+}
+
 struct APICost: Codable {
   var input = 0.0, cached = 0.0, output = 0.0, writes = 0.0
   var priced = 0, records = 0, assumed = 0
@@ -30,9 +72,7 @@ struct Fact: Codable {
   var cost: APICost {
     guard sources.indices.contains(source), sources[source].kind != 6, !model.utf8.contains(0)
       else { return APICost(records:1) }
-    let c = counts
-    let price = am_estimate(model,Int64(time),Int64(c.fresh),Int64(c.cached),Int64(c.output),
-      Int64(c.write ?? 0),Int64(c.telemetry?["cache-5m"] ?? 0),Int64(c.telemetry?["cache-1h"] ?? 0))
+    let price = PriceBook.quote(model,at:time,counts:counts)
     return APICost(input:price.input,cached:price.read,output:price.output,writes:price.write,
       priced:Int(price.priced),records:1,assumed:Int(price.assumed))
   }
@@ -56,7 +96,7 @@ struct Report {
   ]
   static let commands = [
     "-q", "query", "tokens", "models", "agents", "history", "disk", "impact", "diagnose", "resets",
-    "brief", "claude", "quotas", "report", "machines", "savings", "alerts", "sources",
+    "brief", "claude", "quotas", "prices", "report", "machines", "savings", "alerts", "sources",
     "--json", "statusline",
   ]
   static let guide = """
@@ -67,6 +107,7 @@ struct Report {
       agentmeter machines --help       inspect reports from a shared folder
       agentmeter savings [--json]      local model tokens at Claude API list prices
       agentmeter -q                    one line of quotas, activity and pace
+      agentmeter prices [--json]        effective USD rates per million text tokens
       agentmeter sources               source keys, configured accounts and coverage
       agentmeter query --help          filters, grouping and examples
       agentmeter tokens | models       today's exact counts
@@ -127,6 +168,7 @@ struct Report {
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
         "agents":"busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",
+        "prices":"effective standard USD rates and overrides, --json",
         "savings":"local usage logs priced at Claude API list prices, --json",
         "brief":"snapshot only, top CPU, memory and write rate, --json",
         "report":"--name HOST [--tokens] [--details] [--models] [--announce] [--folder DIR [--every 15..60]]",

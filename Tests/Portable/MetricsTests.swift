@@ -7,6 +7,15 @@ final class MetricsTests: XCTestCase {
     func quote(_ model:String, _ c:Counts) -> APICost {
       Fact(time:0,source:0,model:model,session:"test",counts:c).cost
     }
+    XCTAssertGreaterThan(PriceBook.defaults.count,80)
+    for (id,row) in PriceBook.defaults {
+      XCTAssertTrue(PriceBook.valid(id,row),id)
+      XCTAssertEqual(quote(id,Counts(fresh:1)).priced,1,id)
+    }
+    XCTAssertEqual(quote("claude-sonnet-4-5-20250929",Counts(fresh:10)).micro,30)
+    XCTAssertEqual(quote("gpt-4.1-2025-04-14",Counts(fresh:10)).micro,20)
+    XCTAssertEqual(quote("models/gemini-3.1-pro-preview",Counts(fresh:200001)).micro,800004)
+    XCTAssertEqual(quote("grok-4.7-latest",Counts(fresh:10)).micro,20)
     let short = quote("gpt-6.3-astra",Counts(fresh:270000,cached:2000,output:10,reasoning:5))
     XCTAssertEqual(short.micro,2161200)
     XCTAssertEqual(quote("gpt-6.3-astra",Counts(fresh:270001,cached:2000,output:10)).micro,4322216)

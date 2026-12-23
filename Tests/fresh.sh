@@ -79,3 +79,24 @@ import json,sys
 x=json.load(sys.stdin)
 assert len(x["windows"])==8 and all("remainingPct" not in w for w in x["windows"])'
 echo "PASS • recent sessions stay separate from busy turns and absent quotas have no percentage"
+
+mkdir -p "$HOME/.agentmeter"
+"$cli" prices --json > "$area/catalog"
+printf '%s' '{"claude-opus-5-6":[10,1,40,12.5,20,0,1,1]}' > "$HOME/.agentmeter/prices.json"
+"$cli" query --since all --by provider --details --json | python3 -c '
+import sys,json
+x=json.load(sys.stdin)
+assert abs(x["overall"]["estimatedUSD"]-.000625)<1e-10'
+if [[ -n "${2:-}" ]]; then
+  "$2" --prices | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+original=json.load(open(sys.argv[1]))
+assert d["rates"].pop("claude-opus-5-6")[0]==10
+original["rates"].pop("claude-opus-5-6")
+assert d["rates"]==original["rates"]' "$area/catalog"
+  "$2" --json --scan --by providers | python3 -c '
+import sys,json
+assert abs(json.load(sys.stdin)["today"]["estimatedUSD"]-.000625)<1e-10'
+fi
+echo "PASS • rate catalog and custom API prices"

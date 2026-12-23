@@ -79,7 +79,7 @@ struct RootView: View {
       guard let self else { return }
       self.collector.start()
       let page = self.store.settings.integer(forKey:"startPage")
-      self.store.show(((0...5).contains(page) || page == 7) ? page : 2)
+      self.store.show(((0...5).contains(page) || page == 7 || page == 8) ? page : 2)
     }
     if !store.setup { store.begin?() }
     let tool = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter")
