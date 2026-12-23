@@ -599,7 +599,7 @@ enum PlanProbe {
         parsedSize = buffer.count
         var screen = PlanScreen()
         let value = screen.render(buffer)
-        let limits = PlanParser.claude(value,now:epoch())
+        let limits = PlanParser.claude(value,printed:screen.printed,now:epoch())
         if !limits.isEmpty { return (limits,nil) }
         let lower = value.lowercased()
         if lower.contains("not logged in") || lower.contains("api usage billing") || lower.contains("login method") {

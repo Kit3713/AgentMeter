@@ -3,6 +3,23 @@ import XCTest
 @testable import MeterCLI
 
 final class ReportTests: XCTestCase {
+  func testPlanNameAboveALongStartupMessage() throws {
+    let now = 1_798_050_000
+    func check(_ header: String, _ session: String = "") -> String? {
+      let warnings = String(repeating: "A startup warning\r\n", count: 80)
+      let week = "Current week (all models)\r\n75% used\r\nResets Dec 26 at 12am (America/Chicago)\r\n"
+      var screen = PlanScreen()
+      let text = screen.render(Data((header + "\r\n" + warnings + "\u{1B}[2J\u{1B}[H" + session + week).utf8))
+      XCTAssertFalse(text.contains("Claude"))
+      let found = PlanParser.claude(text, printed: screen.printed, now: now)
+      XCTAssertEqual(found.first { $0.minutes == 10080 }?.used, 75)
+      return found.first { $0.minutes == 10080 }?.weeklyOnlyPlan
+    }
+    XCTAssertEqual(check("Opus \u{B7}\u{1B}[1CClaude\u{1B}[1C\u{1B}[1mUltra"), "Ultra")
+    XCTAssertNil(check("Opus \u{B7} Claude Max"))
+    XCTAssertNil(check("Upgrade to Claude Ultra"))
+    XCTAssertNil(check("Opus \u{B7} Claude Ultra", "Current session\r\n10% used\r\n"))
+  }
   func testSpeedMonitor() throws {
     let data = Data(#"""
     {"hosts":[{"name":"a","model":"m","last_write":9.5,"live_write":0,"phase":"writing","seen_ago":1,"mem":{"gpu_temp":81},"hot":80},

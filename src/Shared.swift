@@ -313,6 +313,8 @@ enum ClaudeFeed {
 struct PlanScreen {
   var rows = Array(repeating:Array(repeating:Character(" "),count:140),count:48)
   var x = 0, y = 0
+  // Everything printed so far. A long startup message pushes the plan name off the screen.
+  var printed = ""
   mutating func render(_ data:Data) -> String {
     var state = 0, seq = ""
     for c in String(decoding:data,as:UTF8.self).unicodeScalars {
@@ -329,6 +331,7 @@ struct PlanScreen {
       if state == 2 {
         if c.value < 64 { if seq.count < 32 { seq.unicodeScalars.append(c) }; continue }
         state = 0
+        if c != "m" { printed += " " }
         let args = seq.split(separator:";").compactMap { Int($0) }
         let n = min(1000,max(1,args.first ?? 1))
         switch c {
@@ -345,6 +348,7 @@ struct PlanScreen {
         x = min(140,max(0,x)); y = min(47,max(0,y))
         continue
       }
+      if c.value == 10 || c.value >= 32 { printed.unicodeScalars.append(c) }
       if c.value == 13 { x = 0 }
       else if c.value == 10 { y = min(47,y+1) }
       else if c.value >= 32 && x < 140 { rows[y][x] = Character(c); x += 1 }
@@ -402,7 +406,7 @@ enum PlanParser {
       next.timeIntervalSince(date) <= Double(minutes*60+3600) else { return nil }
     return Int(next.timeIntervalSince1970)
   }
-  static func claude(_ screen:String, now:Int) -> [Sample] {
+  static func claude(_ screen:String, printed:String = "", now:Int) -> [Sample] {
     var result = [Sample](), section = "", minutes = 0
     func finish() {
       guard minutes > 0, let parts = match(#"(?<![\d.\-])(\d{1,3}(?:\.\d+)?)\s*%\s*(used|left|remaining|consumed)\b"#,section),
@@ -426,7 +430,9 @@ enum PlanParser {
     // accounts with temporary caps still have a Current session section.
     let text = screen.lowercased()
     if result.count == 1, result[0].minutes == 10080,
-       text.range(of:#"\bclaude[ \t]+ultra\b"#,options:.regularExpression) != nil, !text.contains("current session"),
+       text.range(of:#"\bclaude[ \t]+ultra\b"#,options:.regularExpression) != nil
+         || printed.range(of:#"·[ \t]*claude[ \t]+ultra\b"#,options:[.regularExpression,.caseInsensitive]) != nil,
+       !text.contains("current session"),
        !text.contains("5-hour"), !text.contains("five-hour") {
       result[0].weeklyOnlyPlan = "Ultra"
     }
