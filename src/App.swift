@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+struct RootView: View {
+  @ObservedObject var store: Store
+  var body: some View {
+    if store.setup { Setup(store: store) } else { Dashboard(store: store) }
+  }
+}
 @main final class App: NSObject, NSApplicationDelegate {
   let store = Store(), collector = Collector()
   var window: NSWindow!
@@ -25,7 +31,7 @@ import SwiftUI
     window.titlebarAppearsTransparent = true
     window.appearance = NSAppearance(named: .darkAqua)
     window.isReleasedWhenClosed = false
-    window.contentView = NSHostingView(rootView: Dashboard(store: store))
+    window.contentView = NSHostingView(rootView: RootView(store: store))
     window.center()
     show()
     collector.publish = { [weak self] d in
@@ -55,16 +61,25 @@ import SwiftUI
     if window.isVisible && window.isKeyWindow { window.orderOut(nil) } else { show() }
   }
   func menu(_ m: Meter) {
-    let values = (0..<4).map { left(m, $0) }
-    let title = keys.indices.map { providers[$0] + " " + (values[$0].map { "\($0)%" } ?? "—") }
+    let values = providers.indices.map { left(m, $0) }
+    let title = m.visible.map { providers[$0] + " " + (values[$0].map { "\($0)%" } ?? "—") }
       .joined(separator: "   ")
     status.button?.toolTip = title + " left • \(m.recent.count) busy or recent"
+    if title.isEmpty {
+      status.button?.image = nil
+      status.button?.title = "AgentMeter"
+      ringState = ""
+      return
+    }
     guard ringState != title else { return }
     ringState = title
     status.button?.title = ""
-    let image = NSImage(size: NSSize(width: 186, height: 20), flipped: false) { _ in
-      for i in 0..<4 {
-        let center = NSPoint(x: CGFloat([8, 49, 90, 143][i]), y: 10)
+    let indices = Array(m.visible.prefix(5))
+    let width = indices.map { badges[$0].count > 1 ? 53 : 41 }.reduce(0, +)
+    let image = NSImage(size: NSSize(width: CGFloat(width), height: 20), flipped: false) { _ in
+      var x: CGFloat = 8
+      for i in indices {
+        let center = NSPoint(x: x, y: 10)
         let track = NSBezierPath(ovalIn: NSRect(x: center.x - 6, y: 4, width: 12, height: 12))
         NSColor.labelColor.withAlphaComponent(0.28).setStroke()
         track.lineWidth = 2.5
@@ -80,6 +95,7 @@ import SwiftUI
           arc.stroke()
         }
         drawBadges(i, center.x + 10)
+        x += badges[i].count > 1 ? 53 : 41
       }
       return true
     }

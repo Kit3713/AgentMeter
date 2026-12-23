@@ -3,10 +3,17 @@ import Foundation
 @main struct Command {
   static func main() throws {
     let arg = CommandLine.arguments.dropFirst().first ?? ""
-    if arg == "--help" || arg == "-h" {
-      print(
-        "agentmeter [-q | --json | agents | tokens | resets | alerts | history [1m|5m|15m|1h|1d] | models | statusline]\nCX Codex, CC Claude Code, AGG Antigravity Gemini, AGC Antigravity Claude/GPT. Remaining 5h/7d. ? = unavailable or stale. Tokens include cache reads once."
-      )
+    let args = Array(CommandLine.arguments.dropFirst())
+    if arg == "help" || args.contains("--help") || args.contains("-h") {
+      Report.help(args)
+      return
+    }
+    if arg == "sources" {
+      for i in sources.indices {
+        print(
+          keys[i], providers[i],
+          sources[i].enabled ? (available.contains(i) ? "detected" : "missing") : "off")
+      }
       return
     }
     if arg == "statusline" {
@@ -38,6 +45,13 @@ import Foundation
       fputs("AgentMeter has no snapshot yet. Open AgentMeter.app.\n", stderr)
       exit(2)
     }
+    guard
+      s.today.count == sources.count && s.recent.allSatisfy({ keys.indices.contains($0.provider) })
+        && s.limits.allSatisfy({ keys.indices.contains($0.provider) })
+    else {
+      fputs("Refreshing sources. Reopen AgentMeter if needed.\n", stderr)
+      exit(2)
+    }
     let now = epoch()
     let age = now - s.updated
     let stale = age > 90 || age < -10
@@ -46,15 +60,29 @@ import Foundation
       guard let l = s.limit(i, m), l.valid(now) else { return "?" }
       return "\(l.remaining)"
     }
-    let quota = keys.indices.map { "\(keys[$0]):\(percent($0,300))/\(percent($0,10080))" }.joined(
+    let quota = s.visible.map { "\(keys[$0]):\(percent($0,300))/\(percent($0,10080))" }.joined(
       separator: " ")
     func details(_ c: Counts) -> String {
       "input:\(c.fresh) cached:\(c.cached) out:\(c.output) total:\(c.total) excl-cache:\(c.uncached) of-input-write:\(c.write.map(String.init) ?? "?") of-out-thinking:\(c.reasoning.map(String.init) ?? "?")"
     }
     switch arg {
+    case "query":
+      if stale { Report.fail("Stale snapshot. Open AgentMeter.", 2) }
+      Report.run(Array(args.dropFirst()), s)
+    case "disk":
+      let readings =
+        (try? JSONDecoder().decode([DiskSample].self, from: Data(contentsOf: DiskSample.file)))
+        ?? []
+      let rows = readings.filter { now - $0.t <= 86400 }
+      print(
+        flags
+          + "whole_mac observed_minutes=\(rows.count) written_bytes=\(rows.reduce(0){$0+$1.bytes}) busy_or_recent_bytes=\(rows.filter{$0.active}.reduce(0){$0+$1.bytes})"
+      )
     case "--json":
       var obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
       obj["providers"] = providers
+      obj["keys"] = keys
+      obj["visible"] = s.visible
       obj["stale"] = stale
       obj["ageSeconds"] = age
       obj["totalToday"] = s.totalToday
@@ -73,7 +101,7 @@ import Foundation
         "\(flags)left% 5h/7d \(quota) recent:\(s.recent.count) today:\(compact(s.totalToday)) pace:\(compact(s.perMinute))/min"
       )
     case "tokens":
-      for (i, c) in s.today.enumerated() { print(keys[i], details(c)) }
+      for i in s.visible { print(keys[i], details(s.today[i])) }
       print("ALL", details(sum(s.today)))
       print("\(flags)today \(s.totalToday)  7d \(sum(s.week).total)  next hour ~\(s.projectedHour)")
     case "agents":
@@ -97,11 +125,11 @@ import Foundation
       }
       let df = DateFormatter()
       df.dateFormat = interval == "1d" ? "yyyy-MM-dd" : "MM-dd HH:mm"
-      print(flags + "local-start CX CC AGG AGC total")
-      for row in series.rows(interval) {
+      print(flags + "local-start " + s.visible.map { keys[$0] }.joined(separator: " ") + " total")
+      for row in series.rows(interval) where row.counts.count == sources.count {
         print(
           df.string(from: Date(timeIntervalSince1970: Double(row.id))),
-          row.counts.map(String.init).joined(separator: " "), row.total)
+          s.visible.map { String(row.counts[$0]) }.joined(separator: " "), row.total)
       }
     case "resets":
       for l in s.limits where l.valid(now) {

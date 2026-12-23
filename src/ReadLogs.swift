@@ -1,7 +1,7 @@
 import Foundation
 
 typealias ObjectMap = [String: Any]
-func number(_ d: ObjectMap, _ k: String) -> Int { max(0, d[k] as? Int ?? 0) }
+func number(_ d: ObjectMap, _ k: String) -> Int { min(1_000_000_000, max(0, d[k] as? Int ?? 0)) }
 func dateAt(_ t: Int) -> Date { Date(timeIntervalSince1970: Double(t)) }
 func stamp(_ d: Date) -> Int { Int(d.timeIntervalSince1970) }
 let calendar = Calendar.autoupdatingCurrent
@@ -27,10 +27,15 @@ final class LogReader {
     Data($0.utf8)
   }
   init(_ history: History) { h = history }
-  func read(_ url: URL, _ claude: Bool) {
+  func read(_ url: URL, _ claude: Bool, profile: Int? = nil) {
+    let index = profile ?? (claude ? 1 : 0)
+    let kind = sources[index].kind
     let path = url.path
     let s =
-      (claude ? "CC-" : "CX-") + String(url.deletingPathExtension().lastPathComponent.suffix(10))
+      keys[index] + "-"
+      + String(
+        (kind == 4 ? url.deletingLastPathComponent() : url.deletingPathExtension())
+          .lastPathComponent.suffix(10))
     guard let handle = try? FileHandle(forReadingFrom: url) else { return }
     defer { try? handle.close() }
     var offset = offsets[path] ?? 0
@@ -53,14 +58,23 @@ final class LogReader {
           let line = Data(
             bytesNoCopy: UnsafeMutableRawPointer(mutating: base + start), count: end - start,
             deallocator: .none)
+          if kind >= 4 {
+            if kind == 5 || line.range(of: Data("turn_completed".utf8)) != nil {
+              autoreleasepool { other(line, s, index) }
+            }
+            continue
+          }
           if claude {
-            if line.range(of: assistant) == nil { continue }
+            if line.range(of: assistant) == nil && line.range(of: Data("\"assistant\"".utf8)) == nil
+            {
+              continue
+            }
           } else if !tags.contains(where: {
-            line.range(of: $0, in: 0..<min(220, line.count)) != nil
+            line.range(of: $0, in: 0..<min(4096, line.count)) != nil
           }) {
             continue
           }
-          autoreleasepool { parse(line, s, claude) }
+          autoreleasepool { parse(line, s, claude, profile: index) }
         }
         offsets[path] = offset - UInt64(raw.count - start)
       }
@@ -68,7 +82,8 @@ final class LogReader {
       if pending.count > 16 * 1024 * 1024 { pending.removeAll() }
     }
   }
-  func parse(_ line: Data, _ s: String, _ claude: Bool) {
+  func parse(_ line: Data, _ s: String, _ claude: Bool, profile: Int? = nil) {
+    let index = profile ?? (claude ? 1 : 0)
     guard let obj = try? JSONSerialization.jsonObject(with: line) as? ObjectMap,
       let ts = obj["timestamp"] as? String, let t = parseTime(ts), t >= h.since
     else { return }
@@ -79,7 +94,7 @@ final class LogReader {
       let write = usage["cache_creation_input_tokens"] as? Int
       let think = (usage["output_tokens_details"] as? ObjectMap)?["thinking_tokens"] as? Int
       h.record(
-        id, 1, m["model"] as? String ?? "Claude", s, t,
+        id, index, m["model"] as? String ?? "Claude", s, t,
         Counts(
           fresh: number(usage, "input_tokens") + (write ?? 0),
           cached: number(usage, "cache_read_input_tokens"), output: number(usage, "output_tokens"),
@@ -90,7 +105,7 @@ final class LogReader {
         let cached = min(input, number(u, "cached_input_tokens"))
         let id = p["response_id"] as? String ?? s + ts
         h.record(
-          id, 0, p["model"] as? String ?? "Codex", s, t,
+          id, index, p["model"] as? String ?? "Codex", s, t,
           Counts(
             fresh: input - cached, cached: cached, output: number(u, "output_tokens"),
             write: u["cache_write_input_tokens"] as? Int,
@@ -104,19 +119,61 @@ final class LogReader {
           }
           h.observe(
             Sample(
-              provider: 0, minutes: number(d, "window_minutes"), used: percent,
-              reset: number(d, "resets_at"), time: t))
+              provider: index, minutes: number(d, "window_minutes"), used: percent,
+              reset: d["resets_at"] as? Int ?? 0, time: t))
         }
       } else if let k = p["type"] as? String,
         ["task_started", "task_complete", "turn_aborted"].contains(k), t >= h.now - 21600
       {
-        var a = h.lastSeen[s] ?? Agent(id: s, provider: 0, model: "Codex", last: t)
+        var a = h.lastSeen[s] ?? Agent(id: s, provider: index, model: "Codex", last: t)
         if t >= a.last {
           a.last = t
           a.running = k == "task_started"
           h.lastSeen[s] = a
         }
       }
+    }
+  }
+}
+
+extension LogReader {
+  func other(_ line: Data, _ s: String, _ index: Int) {
+    guard let json = try? JSONSerialization.jsonObject(with: line) as? ObjectMap else { return }
+    if sources[index].kind == 4 {
+      guard let params = json["params"] as? ObjectMap, let update = params["update"] as? ObjectMap,
+        update["sessionUpdate"] as? String == "turn_completed",
+        let usage = update["usage"] as? ObjectMap,
+        let at = json["timestamp"] as? Int
+      else { return }
+      let meta = params["_meta"] as? ObjectMap
+      let id = String(describing: meta?["eventId"] ?? at)
+      let models = usage["modelUsage"] as? [String: ObjectMap] ?? [:]
+      for (model, u) in models.isEmpty ? ["Grok": usage] : models {
+        let input = number(u, "inputTokens")
+        let cached = min(input, number(u, "cachedReadTokens"))
+        h.record(
+          s + id + model, index, model, s, at > 10_000_000_000 ? at / 1000 : at,
+          Counts(
+            fresh: input - cached, cached: cached, output: number(u, "outputTokens"),
+            write: u["cacheCreationTokens"] as? Int, reasoning: u["reasoningTokens"] as? Int))
+      }
+    } else {
+      guard let id = json["id"] as? String, !id.isEmpty, let t = json["timestamp"] as? String,
+        let when = parseTime(t),
+        let model = json["model"] as? String,
+        model.range(of: "^[a-zA-Z0-9./ _:-]{1,100}$", options: .regularExpression) != nil
+      else { return }
+      let session = (json["session"] as? String).flatMap { v in
+        v.range(of: "^[a-zA-Z0-9_-]+$", options: .regularExpression) == nil
+          ? nil : String(v.suffix(10))
+      }
+      let input = number(json, "input")
+      let cache = number(json, "cached")
+      let out = number(json, "output")
+      guard max(input, cache, out) <= 1_000_000_000 else { return }
+      h.record(
+        id, index, model, keys[index] + "-" + (session ?? "local"), when,
+        Counts(fresh: input, cached: cache, output: out))
     }
   }
 }

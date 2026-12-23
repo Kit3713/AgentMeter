@@ -4,12 +4,14 @@ import Foundation
 final class Collector {
   let queue = DispatchQueue(label: "usage", qos: .utility)
   let h = History()
+  let drive = Drive()
   lazy var ag = AGReader(h)
   lazy var logs = LogReader(h)
-  let roots = [
-    home.appendingPathComponent(".codex/sessions"), home.appendingPathComponent(".claude/projects"),
-    agDir.appendingPathComponent("conversations"),
-  ]
+  let roots = Array(Set(available.map { sources[$0].url }))
+  func profile(_ file: URL) -> Int? {
+    let path = file.path
+    return available.first { path.hasPrefix(sources[$0].url.path + "/") }
+  }
   var stream: FSEventStreamRef?, changed = Set<String>(), cycle = 0, lastWrite = 0, lastQuotas = 0,
     dirty = true, refreshing = false
   var lastMinute = 0
@@ -25,7 +27,13 @@ final class Collector {
     if let data = try? Data(contentsOf: qfile),
       let samples = try? JSONDecoder().decode([String: [Sample]].self, from: data)
     {
-      h.quotas = samples.mapValues { $0.filter { $0.time >= self.h.since } }
+      h.quotas = samples.mapValues {
+        $0.filter { $0.time >= self.h.since && available.contains($0.provider) }
+      }
+    }
+    guard !roots.isEmpty else {
+      run()
+      return
     }
     var context = FSEventStreamContext(
       version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil,
@@ -53,13 +61,15 @@ final class Collector {
   }
   func scan() {
     var files = [(URL, Int)]()
-    for (i, root) in roots.enumerated() {
+    for root in roots {
+      guard let i = available.first(where: { sources[$0].url == root }) else { continue }
       guard
         let e = fm.enumerator(
           at: root, includingPropertiesForKeys: [.contentModificationDateKey],
           options: .skipsHiddenFiles)
       else { continue }
-      for case let url as URL in e where url.pathExtension == (i == 2 ? "db" : "jsonl") {
+      for case let url as URL in e
+      where url.pathExtension == ([2, 3].contains(sources[i].kind) ? "db" : "jsonl") {
         if let date = try? url.resourceValues(forKeys: [.contentModificationDateKey])
           .contentModificationDate, stamp(date) >= max(h.since, cycle == 0 ? h.since : h.now - 300)
         {
@@ -73,14 +83,18 @@ final class Collector {
     guard (try? f.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else {
       return
     }
+    guard let i = profile(f) else { return }
+    let kind = sources[i].kind
+    if kind == 4 && f.lastPathComponent != "updates.jsonl" { return }
     if f.pathExtension == "db" {
+      guard kind == 2 || kind == 3 else { return }
       guard
         let modified = try? f.resourceValues(forKeys: [.contentModificationDateKey])
           .contentModificationDate, stamp(modified) >= h.since
       else { return }
-      ag.read(f)
+      ag.read(f, profile: i)
     } else {
-      logs.read(f, (f.path as String).hasPrefix(roots[1].path))
+      logs.read(f, kind == 1, profile: i)
       if let info = try? f.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
         let modified = info.contentModificationDate, stamp(modified) > h.now - 1800
       {
@@ -89,24 +103,27 @@ final class Collector {
     }
   }
   func busy() {
-    for (k, a) in h.lastSeen where a.running && (a.provider != 0 || h.now - a.last > 900) {
+    for (k, a) in h.lastSeen
+    where a.running && (sources[a.provider].kind != 0 || h.now - a.last > 900) {
       h.lastSeen[k]?.running = false
     }
-    let dir = home.appendingPathComponent(".claude/sessions")
-    for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-    where f.pathExtension == "json" {
-      guard let d = try? Data(contentsOf: f),
-        let obj = try? JSONSerialization.jsonObject(with: d) as? ObjectMap,
-        let sid = obj["sessionId"] as? String, obj["status"] as? String == "busy",
-        let pid = obj["pid"] as? Int32, pid > 0, kill(pid, 0) == 0
-      else { continue }
-      let k = "CC-" + sid.suffix(10)
-      h.lastSeen[k]?.running = true
+    if available.contains(1) {
+      let dir = home.appendingPathComponent(".claude/sessions")
+      for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+      where f.pathExtension == "json" {
+        guard let d = try? Data(contentsOf: f),
+          let obj = try? JSONSerialization.jsonObject(with: d) as? ObjectMap,
+          let sid = obj["sessionId"] as? String, obj["status"] as? String == "busy",
+          let pid = obj["pid"] as? Int32, pid > 0, kill(pid, 0) == 0
+        else { continue }
+        let k = "CC-" + sid.suffix(10)
+        h.lastSeen[k]?.running = true
+      }
     }
     if let data = try? Data(contentsOf: support.appendingPathComponent("claude-limits.json")),
       let list = try? JSONDecoder().decode([Sample].self, from: data)
     {
-      for l in list where l.provider == 1 { h.observe(l) }
+      for l in list where l.provider == 1 && available.contains(1) { h.observe(l) }
     }
   }
   func poll() {
@@ -143,7 +160,7 @@ final class Collector {
   func run() {
     autoreleasepool {
       h.tick(epoch())
-      if cycle % 90 == 0 { poll() }
+      if cycle % 90 == 0 && (available.contains(2) || available.contains(3)) { poll() }
       if cycle % 60 == 0 || (stream == nil && cycle % 3 == 0) {
         scan()
         dirty = true
@@ -166,16 +183,20 @@ final class Collector {
         || (lastWrite > 0 && h.now - lastWrite >= 12 && previous != h.seen.count)
       {
         busy()
-        let data = h.snapshot()
+        var data = h.snapshot()
+        drive.sample(h.now, !data.meter.recent.isEmpty)
+        data.disk = drive.series
+        let ready = data
         if h.now / 60 != lastMinute {
           try? JSONEncoder().encode(data.time).write(to: Timeline.file, options: .atomic)
           lastMinute = h.now / 60
         }
-        DispatchQueue.main.async { self.publish?(data) }
+        DispatchQueue.main.async { self.publish?(ready) }
         if ((dirty || previous != h.seen.count) && h.now - lastWrite >= 10)
           || h.now - lastWrite >= 45
         {
           do {
+            try h.flush()
             try JSONEncoder().encode(data.meter).write(to: cache, options: .atomic)
             lastWrite = h.now
             previous = h.seen.count

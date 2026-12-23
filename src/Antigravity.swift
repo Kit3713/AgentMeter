@@ -71,10 +71,11 @@ final class AGReader {
   var failures = Set<String>()
   var h: History, offsets = [String: Int]()
   init(_ history: History) { h = history }
-  func read(_ f: URL) {
-    let id = f.deletingPathExtension().lastPathComponent
-    guard UUID(uuidString: id) != nil else { return }
-    let s = "AG-" + id.suffix(10)
+  func read(_ f: URL, profile: Int = 2) {
+    let uid = f.deletingPathExtension().lastPathComponent
+    let id = String(profile) + uid
+    guard UUID(uuidString: uid) != nil else { return }
+    let s = keys[profile] + "-" + id.suffix(10)
     let start = offsets[id] ?? -1
     var times = [Int: Int]()
     let ok = query(f, "SELECT idx,data FROM gen_metadata WHERE idx > \(start) ORDER BY idx") { st in
@@ -86,7 +87,8 @@ final class AGReader {
         (0...100_000_000).contains(o)
       else { return }
       let model = meta.string(19) ?? meta.string(21) ?? "Antigravity"
-      let p = model.lowercased().contains("gemini") ? 2 : 3
+      let p = profile >= 5 ? profile : (model.lowercased().contains("gemini") ? 2 : 3)
+      guard sources[p].enabled else { return }
       var index = 0
       guard let steps = row.blobs[2] else { return }
       index = steps.startIndex
@@ -116,6 +118,7 @@ final class AGReader {
         let reset = parseTime(parts[3])
       else { continue }
       let p = parts[0].lowercased().contains("gemini") ? 2 : 3
+      guard sources[p].enabled else { continue }
       let m = parts[1].lowercased().contains("weekly") ? 10080 : 300
       h.observe(Sample(provider: p, minutes: m, used: 100 - pct, reset: reset, time: epoch()))
       count += 1

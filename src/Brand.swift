@@ -1,7 +1,10 @@
 import AppKit
 import SwiftUI
 
-let badges = [["codex"], ["claude"], ["antigravity", "gemini"], ["antigravity", "claude"]]
+let badges = sources.map {
+  [["codex"], ["claude"], ["antigravity", "gemini"], ["antigravity", "claude"], ["grok"], []][
+    $0.kind]
+}
 private let images: [String: NSImage] = {
   var all = [String: NSImage]()
   for name in Set(badges.flatMap { $0 }) {
@@ -27,6 +30,11 @@ struct Brand: View {
   }
 }
 func drawBadges(_ i: Int, _ x: CGFloat) {
+  if badges[i].isEmpty {
+    (keys[i] as NSString).draw(
+      at: NSPoint(x: x, y: 4),
+      withAttributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.labelColor])
+  }
   for (j, name) in badges[i].enumerated() {
     let width: CGFloat = j == 0 ? 17 : 13
     let pos: CGFloat = x + (j == 0 ? 0 : 17)

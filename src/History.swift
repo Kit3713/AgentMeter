@@ -4,12 +4,54 @@ struct Bar: Identifiable {
   var id: Int, rows = blank()
   var value: Int { sum(rows).total }
 }
+struct Activity {
+  var current = Report.Values(), previous = Report.Values()
+  var delta: Int { current.counts.uncached - previous.counts.uncached }
+  mutating func add(_ fact: Fact, now: Int) {
+    if fact.time > now || fact.time <= now - 1800 { return }
+    if fact.time > now - 900 { current.add(fact.counts) } else { previous.add(fact.counts) }
+  }
+}
 struct ViewData {
+  var activity = [String: Activity]()
+  var disk = [DiskSample]()
   var meter: Meter
   var time: Timeline
   var hourly: [Bar], daily: [Bar], agents: [Agent]
 }
 final class History {
+  var pending = [Fact]()
+  var recentFacts = [Fact]()
+  var initial = true
+  var savedDay = 0
+  func flush() throws {
+    if pending.isEmpty && !initial && savedDay == today { return }
+    let encoder = JSONEncoder()
+    var data = Data()
+    if !initial && savedDay != today, let bytes = try? Data(contentsOf: Fact.file) {
+      for l in bytes.split(separator: 10) {
+        if let fact = try? JSONDecoder().decode(Fact.self, from: l), fact.time >= since {
+          data.append(l)
+          data.append(10)
+        }
+      }
+    }
+    for f in pending {
+      data.append(try encoder.encode(f))
+      data.append(10)
+    }
+    if initial || savedDay != today {
+      try data.write(to: Fact.file, options: .atomic)
+    } else {
+      let file = try FileHandle(forWritingTo: Fact.file)
+      defer { try? file.close() }
+      try file.seekToEnd()
+      try file.write(contentsOf: data)
+    }
+    pending.removeAll()
+    initial = false
+    savedDay = today
+  }
   var now = epoch()
   var since: Int = midnight(epoch(), -6)
   var buckets = [Int: [Int: Counts]]()
@@ -35,6 +77,8 @@ final class History {
     let key = "\(p):\(id)"
     guard seen[key] == nil else { return }
     seen[key] = t
+    pending.append(Fact(time: t, source: p, model: model, session: s, counts: c))
+    if t > now - 1800 { recentFacts.append(pending.last!) }
     let minute = t - t % 60
     buckets[minute, default: [:]][p, default: Counts()] += c
     if t >= today {
@@ -79,8 +123,11 @@ final class History {
         if t >= end - 3600 && t < end { forecast += c.total }
       }
     }
+    recentFacts.removeAll { $0.time <= now - 1800 }
+    var activity = [String: Activity]()
+    for f in recentFacts { activity[f.session, default: Activity()].add(f, now: now) }
     var agents = [Agent]()
-    for (k, var a) in lastSeen where a.last >= today || a.last >= now - 120 || a.running {
+    for (k, var a) in lastSeen where a.last >= today || a.last > now - 1800 || a.running {
       a.counts = sessions[k] ?? Counts()
       agents.append(a)
     }
@@ -105,11 +152,12 @@ final class History {
     let start = end - 899 * 60
     let minutes = (0..<900).map { j -> [Int] in
       let group = buckets[start + j * 60]
-      return (0..<4).map { group?[$0]?.total ?? 0 }
+      return providers.indices.map { group?[$0]?.total ?? 0 }
     }
     func values(_ bar: Bar) -> [Int] { [bar.id] + bar.rows.map { $0.total } }
     let series = Timeline(
       minuteStart: start, minutes: minutes, hours: hourly.map(values), days: daily.map(values))
-    return ViewData(meter: meter, time: series, hourly: hourly, daily: daily, agents: agents)
+    return ViewData(
+      activity: activity, meter: meter, time: series, hourly: hourly, daily: daily, agents: agents)
   }
 }

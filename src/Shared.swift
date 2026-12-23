@@ -1,10 +1,12 @@
 import Foundation
 
 let home = FileManager.default.homeDirectoryForCurrentUser
-let support = home.appendingPathComponent("Library/Application Support/AgentMeter")
+#if os(macOS)
+  let support = home.appendingPathComponent("Library/Application Support/AgentMeter")
+#else
+  let support = home.appendingPathComponent(".local/share/AgentMeter")
+#endif
 let cache = support.appendingPathComponent("snapshot.json")
-let providers = ["Codex", "Claude Code", "AG Gemini", "AG Claude/GPT"]
-let keys = ["CX", "CC", "AGG", "AGC"]
 let fm = FileManager.default
 func epoch() -> Int { Int(Date().timeIntervalSince1970) }
 func compact(_ n: Int) -> String {
@@ -90,8 +92,58 @@ struct Timeline: Codable {
     var grouped = [Int: [Int]]()
     for (index, row) in minutes.enumerated() {
       let t = (minuteStart + index * 60) / step * step
-      for i in 0..<4 { grouped[t, default: [0, 0, 0, 0]][i] += row[i] }
+      for i in row.indices {
+        grouped[t, default: Array(repeating: 0, count: row.count)][i] += row[i]
+      }
     }
     return grouped.keys.sorted(by: >).prefix(60).map { TimeRow(id: $0, counts: grouped[$0]!) }
+  }
+}
+
+struct Source: Codable, Equatable {
+  var label: String, key: String, kind: Int, path: String, enabled: Bool
+  var url: URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true) }
+  static let file = support.appendingPathComponent("sources.json")
+  static let defaults: [Source] = [
+    Source(label: "Codex", key: "CX", kind: 0, path: "~/.codex/sessions", enabled: true),
+    Source(label: "Claude Code", key: "CC", kind: 1, path: "~/.claude/projects", enabled: true),
+    Source(
+      label: "AG Gemini", key: "AGG", kind: 2, path: "~/.gemini/antigravity-cli/conversations",
+      enabled: true),
+    Source(
+      label: "AG Claude/GPT", key: "AGC", kind: 3, path: "~/.gemini/antigravity-cli/conversations",
+      enabled: true),
+    Source(label: "Grok", key: "GR", kind: 4, path: "~/.grok/sessions", enabled: true),
+  ]
+  static func load() -> [Source] {
+    guard let data = try? Data(contentsOf: file),
+      let list = try? JSONDecoder().decode([Source].self, from: data), list.count >= 5,
+      list.count <= 32, Array(list.prefix(5).map { $0.kind }) == [0, 1, 2, 3, 4],
+      list.allSatisfy({ (0...5).contains($0.kind) })
+    else { return defaults }
+    return list
+  }
+}
+#if TESTING
+  let sources =
+    Source.defaults + [
+      Source(label: "Development", key: "P6", kind: 0, path: "/fake/dev", enabled: true),
+      Source(label: "Other", key: "P7", kind: 5, path: "/fake/custom", enabled: true),
+    ]
+#else
+  let sources = Source.load()
+#endif
+let providers = sources.map { $0.label }
+let keys = sources.map { $0.key }
+let available = sources.indices.filter {
+  sources[$0].enabled && fm.isReadableFile(atPath: sources[$0].url.path)
+}
+extension Meter {
+  var visible: [Int] {
+    today.indices.filter { i in
+      i < sources.count && sources[i].enabled
+        && (week[i].total > 0 || limits.contains(where: { $0.provider == i && $0.valid(updated) })
+          || (i >= 5 && available.contains(i)))
+    }
   }
 }
