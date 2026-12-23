@@ -22,6 +22,13 @@ struct ViewData {
   var meter: Meter
   var time: Timeline
   var hourly: [Bar], daily: [Bar], agents: [Agent]
+  /// Busy or recent sessions, busy first, then the latest activity. Local usage logs are not agents.
+  var activeAgents: [Agent] {
+    meter.recent.filter { sources[$0.provider].kind != 6 }.sorted {
+      if $0.running != $1.running { return $0.running }
+      return $0.last == $1.last ? $0.id < $1.id : $0.last > $1.last
+    }
+  }
 }
 final class History {
   // Short-lived activity evidence is independent of token accounting.

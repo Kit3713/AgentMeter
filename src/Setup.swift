@@ -14,7 +14,7 @@ struct Setup: View {
           ForEach(store.draft.indices, id: \.self) { i in
             let src = store.draft[i]
             let original = sources.firstIndex { $0.key == src.key && $0.path == src.path }
-            let found = fm.isReadableFile(atPath: src.url.path)
+            let found = src.folders.contains { fm.isReadableFile(atPath: $0.path) }
             HStack {
               Toggle("", isOn: $store.draft[i].enabled).labelsHidden().toggleStyle(.switch)
                 .accessibilityLabel("Track " + src.label)

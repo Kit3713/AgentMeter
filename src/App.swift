@@ -7,12 +7,13 @@ struct RootView: View {
     if store.setup { Setup(store: store) } else { Dashboard(store: store) }
   }
 }
-@main final class App: NSObject, NSApplicationDelegate {
+@main final class App: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   let store = Store(), collector = Collector()
   var window: NSWindow!
   var status: NSStatusItem!
   var ringState = ""
   var latest: ViewData?
+  var panel: DesktopPanel?
   static func main() {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
@@ -24,6 +25,7 @@ struct RootView: View {
     UserDefaults.standard.register(defaults: [
       "interval": 6, "monitor": true, "children": true, "poll": true, "cpu": 60, "ram": 25,
       "eco": true, "writes": 25, "rings": true, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
+      "desktopPanel": false, "panelUsage": true, "panelAgents": true, "panelSavings": true, "panelMachines": true,
     ])
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     status.button?.title = "AgentMeter"
@@ -46,6 +48,7 @@ struct RootView: View {
     installMenus()
     if store.setup || !UserDefaults.standard.bool(forKey:"quietLaunch") { show() }
     updateVisibility()
+    panel = DesktopPanel { [weak self] in self?.show() }
     for note in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
       NotificationCenter.default.addObserver(self, selector:#selector(updateVisibility), name:note, object:window)
     }
@@ -54,6 +57,7 @@ struct RootView: View {
       if self?.window.occlusionState.contains(.visible) == true {
         self?.store.data = d
       }
+      self?.panel?.update(d)
       self?.menu(d.meter)
     }
     store.begin = { [weak self] in
@@ -108,11 +112,21 @@ struct RootView: View {
 
     let windows = submenu("Window")
     windows.addItem(withTitle: "Show Dashboard", action: #selector(show), keyEquivalent: "1").target = self
+    windows.addItem(withTitle: "Show or Hide Desktop Panel", action: #selector(togglePanel), keyEquivalent: "").target = self
+    windows.addItem(withTitle: "Save Desktop Panel Snapshot", action: #selector(savePanel), keyEquivalent: "").target = self
     windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
     windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
     windows.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
     NSApp.mainMenu = bar
     NSApp.windowsMenu = windows
+  }
+  @objc private func togglePanel() {
+    store.objectWillChange.send()
+    store.settings.set(!store.settings.bool(forKey: "desktopPanel"), forKey: "desktopPanel")
+  }
+  @objc private func savePanel() { panel?.snapshot() }
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    item.action != #selector(savePanel) || store.settings.bool(forKey: "desktopPanel")
   }
   @objc private func openSettings() {
     if !store.setup { store.show(6) }

@@ -113,6 +113,15 @@ import SQLite3
     let d = h.snapshot()
     let s = d.meter
     precondition(s.today.map { $0.total } == [530, 51, 7, 5, 0, 0, 0, 0])
+    var glance = d
+    glance.meter.recent = [
+      Agent(id: "b", provider: 0, model: "m", last: 90), Agent(id: "a", provider: 0, model: "m", last: 90),
+      Agent(id: "c", provider: 0, model: "m", last: 10, running: true), Agent(id: "d", provider: 0, model: "m", last: 99),
+      Agent(id: "log", provider: 7, model: "m", last: 99),
+    ]
+    precondition(Source.defaults[2].folders.map(\.path).map { $0.hasSuffix("/.gemini/antigravity-cli/conversations") || $0.hasSuffix("/.gemini/antigravity/conversations") } == [true, true])
+    precondition(Source.defaults[0].folders == [Source.defaults[0].url])
+    precondition(glance.activeAgents.map(\.id) == ["c", "d", "a", "b"])
     precondition(s.totalToday == 593 && sum(s.today).uncached == 128)
     precondition(sum(s.today).reasoning == 15 && sum(s.today).write == 12)
     precondition(s.risk(0, 10080) == base + 9000)

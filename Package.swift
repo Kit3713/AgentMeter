@@ -12,6 +12,7 @@ let package = Package(
       name: "MeterCLI", dependencies: [.target(name:"CSQLite", condition:.when(platforms:[.linux]))], path: "src",
       exclude: [
         "Antigravity.swift", "App.swift", "Brand.swift", "Collector.swift", "Dashboard.swift",
+        "DesktopPanel.swift",
         "Views.swift", "LocalView.swift",
         "Setup.swift",
       ],

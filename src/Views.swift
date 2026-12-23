@@ -1004,6 +1004,9 @@ struct SettingsView: View {
           }
           Toggle("Show equivalent CPU cores beside whole-Mac percentages",isOn:flag("showCores"))
           Toggle("Chart AI CPU only (off shows system CPU in Performance)",isOn:flag("cpuChart"))
+          Toggle("Show a small panel on the desktop",isOn:flag("desktopPanel"))
+          Text("Limits, active agents with their titles, local usage cost and machines. Drag to move, double-click to open AgentMeter, right-click for options.")
+            .font(.caption).foregroundStyle(soft)
         }.toggleStyle(.switch).controlSize(.small).modifier(Panel())
         Text("Monitoring").font(.headline)
         VStack(alignment: .leading, spacing: 14) {

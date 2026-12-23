@@ -136,6 +136,11 @@ struct Timeline: Codable {
 struct Source: Codable, Equatable {
   var label: String, key: String, kind: Int, path: String, enabled: Bool
   var url: URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true) }
+  /// Antigravity's desktop app keeps the same records as its CLI in a sibling folder.
+  var folders: [URL] {
+    guard (kind == 2 || kind == 3), path == "~/.gemini/antigravity-cli/conversations" else { return [url] }
+    return [url, home.appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)]
+  }
   static let file = support.appendingPathComponent("sources.json")
   static let defaults: [Source] = [
     Source(label: "Codex", key: "CX", kind: 0, path: "~/.codex/sessions", enabled: true),
@@ -170,7 +175,7 @@ struct Source: Codable, Equatable {
 let providers = sources.map { $0.label }
 let keys = sources.map { $0.key }
 let available = sources.indices.filter {
-  sources[$0].enabled && fm.isReadableFile(atPath: sources[$0].url.path)
+  sources[$0].enabled && sources[$0].folders.contains { fm.isReadableFile(atPath: $0.path) }
 }
 extension Meter {
   var visible: [Int] {

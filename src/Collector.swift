@@ -51,10 +51,12 @@ final class Collector {
   }
   lazy var ag = AGReader(h)
   lazy var logs = LogReader(h)
-  let roots = Array(Set(available.map { sources[$0].url }))
+  let roots = Array(Set(available.flatMap { sources[$0].folders })).filter { fm.isReadableFile(atPath: $0.path) }
   func profile(_ file: URL) -> Int? {
     let path = file.path
+    // A source the user added for a folder wins over the built-in ones.
     return available.first { path.hasPrefix(sources[$0].url.path + "/") }
+      ?? available.first { i in sources[i].folders.contains { path.hasPrefix($0.path + "/") } }
   }
   var stream: FSEventStreamRef?, changed = Set<String>(), cycle = 0, lastWrite = 0, lastQuotas = 0,
     dirty = true, refreshing = false

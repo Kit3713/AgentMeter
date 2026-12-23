@@ -1,0 +1,322 @@
+import AppKit
+import SwiftUI
+
+// An optional glance panel on the desktop. It only draws what the collector already publishes.
+// Two extra reads: machine report files every 30 seconds and saved local usage every minute.
+final class PanelState: ObservableObject {
+  @Published var data: ViewData?
+  @Published var machines = [MachineReport]()
+  @Published var savings: Savings?
+}
+
+struct DesktopPanelView: View {
+  @ObservedObject var state: PanelState
+  @AppStorage("desktopPanel") var shown = false
+  @AppStorage("panelFloat") var float = false
+  @AppStorage("panelUsage") var usage = true
+  @AppStorage("panelAgents") var agents = true
+  @AppStorage("panelSavings") var savings = true
+  @AppStorage("panelMachines") var machines = true
+  var open: () -> Void = {}
+  var snapshot: () -> Void = {}
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 9) {
+      if let d = state.data {
+        header(d)
+        if usage { usageRows(d.meter) }
+        if agents { agentRows(d) }
+        if savings, let s = state.savings, s.first != nil { savingsRows(s) }
+        if machines { machineRows(d) }
+        if d.meter.updated < epoch() - 150 {
+          Text("Last reading \(duration(epoch() - d.meter.updated)) ago").foregroundStyle(.orange)
+        }
+      } else {
+        Text("AgentMeter").fontWeight(.semibold)
+        Text("Waiting for the first reading…").foregroundStyle(soft)
+      }
+    }
+    .font(.system(size: 11)).monospacedDigit().lineLimit(1)
+    .padding(13).frame(width: 300, alignment: .leading)
+    .background(
+      Color(red: 0.07, green: 0.085, blue: 0.115).opacity(0.94),
+      in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+    )
+    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(.white.opacity(0.09)))
+    .foregroundStyle(.white).environment(\.colorScheme, .dark)
+    .contextMenu {
+      Button("Open AgentMeter", action: open)
+      Divider()
+      Toggle("Limits and tokens", isOn: $usage)
+      Toggle("Active agents and titles", isOn: $agents)
+      if !Savings.indices.isEmpty { Toggle("Local usage at Claude API prices", isOn: $savings) }
+      Toggle("Machines", isOn: $machines)
+      Divider()
+      Toggle("Float above windows", isOn: $float)
+      Button("Save PNG snapshot", action: snapshot)
+      Button("Hide desktop panel") { shown = false }
+    }
+  }
+  private func header(_ d: ViewData) -> some View {
+    HStack {
+      Text("AgentMeter").fontWeight(.semibold)
+      Spacer()
+      Text(compact(d.meter.totalToday) + " tokens today").foregroundStyle(soft)
+    }
+  }
+  private func section(_ title: String) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Divider().overlay(.white.opacity(0.12))
+      Text(title).font(.system(size: 10, weight: .semibold)).foregroundStyle(soft)
+    }
+  }
+  @ViewBuilder private func usageRows(_ m: Meter) -> some View {
+    let list = m.visible.filter { i in
+      m.today[i].total > 0 || m.limits.contains { $0.provider == i && $0.valid(m.updated) }
+    }
+    if !list.isEmpty {
+      section("Limits and tokens")
+      ForEach(list, id: \.self) { i in
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 6) {
+            Circle().fill(palette[i]).frame(width: 7, height: 7)
+            Text(providers[i]).fontWeight(.medium)
+            Spacer()
+            Text(compact(m.today[i].total)).foregroundStyle(soft)
+          }
+          ForEach([300, 10080], id: \.self) { w in
+            if let l = m.limit(i, w), l.valid(m.updated) { limitRow(l, m) }
+          }
+        }
+      }
+    }
+  }
+  private func limitRow(_ l: Sample, _ m: Meter) -> some View {
+    let early = m.risk(l.provider, l.minutes).map { $0 < l.reset } ?? false
+    let warn = early || l.remaining <= 15
+    return HStack(spacing: 6) {
+      Text(l.minutes == 300 ? "5h" : "7d").foregroundStyle(soft).frame(width: 18, alignment: .leading)
+      GeometryReader { g in
+        ZStack(alignment: .leading) {
+          Capsule().fill(.white.opacity(0.13))
+          Capsule().fill(warn ? Color.orange : palette[l.provider])
+            .frame(width: g.size.width * CGFloat(l.remaining) / 100)
+        }
+      }.frame(height: 5)
+      Text("\(l.remaining)% left").foregroundStyle(warn ? .orange : .white)
+        .frame(width: 58, alignment: .trailing)
+      Text(duration(l.reset - m.updated)).foregroundStyle(soft).frame(width: 48, alignment: .trailing)
+    }
+    .padding(.leading, 13)
+    .help(early ? "May run out before it resets, at the current pace." : "Time until this limit resets.")
+  }
+  @ViewBuilder private func agentRows(_ d: ViewData) -> some View {
+    let list = d.activeAgents
+    section(list.isEmpty ? "No active agents" : "Active agents · \(list.count)")
+    ForEach(list.prefix(5)) { a in
+      HStack(spacing: 6) {
+        Circle().fill(a.running ? Color.green : .white.opacity(0.3)).frame(width: 7, height: 7)
+        Text(d.names[a.id] ?? a.model).truncationMode(.tail)
+        Spacer(minLength: 8)
+        Text(a.running ? "busy" : duration(d.meter.updated - a.last) + " ago").foregroundStyle(soft)
+          .fixedSize()
+      }.help(providers[a.provider] + " · " + a.model)
+    }
+    if list.count > 5 { Text("\(list.count - 5) more").foregroundStyle(soft).padding(.leading, 13) }
+  }
+  @ViewBuilder private func savingsRows(_ s: Savings) -> some View {
+    section("Local usage at Claude API prices")
+    VStack(alignment: .leading, spacing: 4) {
+      columns("Estimated USD", s.periods.map { $0.id == "All recorded" ? "All" : $0.id }).foregroundStyle(soft)
+      ForEach(ClaudePrice.list, id: \.name) { price in
+        columns(price.name, s.periods.map { dollars(price.estimate($0)) })
+      }
+      columns("Tokens", s.periods.map { compact($0.counts.total) }).foregroundStyle(soft)
+    }.help("Estimate at list prices checked \(ClaudePrice.checked). Excludes electricity and hardware.")
+  }
+  private func dollars(_ v: Double) -> String { v >= 100 ? String(format: "$%.0f", v) : ClaudePrice.dollars(v) }
+  private func columns(_ label: String, _ values: [String]) -> some View {
+    HStack(spacing: 0) {
+      Text(label).minimumScaleFactor(0.85)
+      Spacer(minLength: 4)
+      ForEach(Array(values.enumerated()), id: \.offset) {
+        Text($0.element).minimumScaleFactor(0.8).frame(width: $0.offset == 2 ? 66 : 50, alignment: .trailing)
+      }
+    }
+  }
+  @ViewBuilder private func machineRows(_ d: ViewData) -> some View {
+    if d.impact != nil || !state.machines.isEmpty {
+      section("AI share of CPU")
+      if let l = d.impact?.load { machine("This Mac", l.machineShare, bytes(l.memory), true) }
+      ForEach(state.machines.prefix(8)) { r in
+        let fresh = r.fresh(epoch())
+        machine(
+          r.id, r.aiCPUPercent,
+          fresh ? bytes(r.aiMemoryBytes) : "silent " + duration(epoch() - r.timestamp), fresh)
+      }
+    }
+  }
+  private func machine(_ name: String, _ share: Double?, _ note: String, _ fresh: Bool) -> some View {
+    HStack(spacing: 6) {
+      Circle().fill(fresh ? accent : .orange).frame(width: 7, height: 7)
+      Text(name)
+      Spacer()
+      Text(note).foregroundStyle(fresh ? soft : .orange)
+      if fresh { Text(pct(share)).frame(width: 48, alignment: .trailing) }
+    }
+  }
+}
+
+// SwiftUI takes the click before the window can see a drag, so start the move here.
+private final class DragHost: NSHostingView<DesktopPanelView> {
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  override func mouseDown(with event: NSEvent) {
+    if event.clickCount == 2 { rootView.open() } else { window?.performDrag(with: event) }
+  }
+}
+
+final class DesktopPanel {
+  private let state = PanelState(), open: () -> Void
+  private var window: NSPanel?
+  private var observers = [NSObjectProtocol]()
+  private var scanned = 0, scanning = false, added = 0, adding = false
+  private var latest: ViewData?
+
+  init(open: @escaping () -> Void) {
+    self.open = open
+    observers.append(NotificationCenter.default.addObserver(
+      forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.apply() })
+    observers.append(NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.keepOnScreen() })
+    apply()
+  }
+  func update(_ d: ViewData) {
+    latest = d
+    guard let window, window.occlusionState.contains(.visible) else { return }
+    refresh()
+  }
+  private func refresh() {
+    state.data = latest
+    scan()
+    addUp()
+    DispatchQueue.main.async { [weak self] in self?.fit() }
+  }
+  private func apply() {
+    let settings = UserDefaults.standard
+    guard settings.bool(forKey: "desktopPanel") else {
+      window?.orderOut(nil)
+      window = nil
+      state.data = nil
+      return
+    }
+    let fresh = window == nil
+    let panel = window ?? make()
+    window = panel
+    let level = settings.bool(forKey: "panelFloat")
+      ? NSWindow.Level.floating
+      : NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+    if fresh || panel.level != level {
+      panel.level = level
+      panel.orderFrontRegardless()
+    }
+    if fresh { refresh() } else { DispatchQueue.main.async { [weak self] in self?.fit() } }
+  }
+  private func make() -> NSPanel {
+    let host = DragHost(rootView: DesktopPanelView(
+      state: state, open: open, snapshot: { [weak self] in self?.snapshot() }))
+    let panel = NSPanel(
+      contentRect: NSRect(origin: .zero, size: host.fittingSize),
+      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.title = "AgentMeter desktop panel"
+    panel.isReleasedWhenClosed = false
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = true
+    panel.hidesOnDeactivate = false
+    panel.canHide = false
+    panel.isExcludedFromWindowsMenu = true
+    panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+    panel.contentView = host
+    if !panel.setFrameUsingName("AgentMeterDesktopPanel"), let screen = NSScreen.main?.visibleFrame {
+      panel.setFrameTopLeftPoint(NSPoint(x: screen.maxX - 324, y: screen.maxY - 24))
+    }
+    panel.setFrameAutosaveName("AgentMeterDesktopPanel")
+    observers.append(NotificationCenter.default.addObserver(
+      forName: NSWindow.didChangeOcclusionStateNotification, object: panel, queue: .main
+    ) { [weak self, weak panel] _ in
+      if panel?.occlusionState.contains(.visible) == true { self?.refresh() }
+    })
+    return panel
+  }
+  /// Save the panel as it looks now to Pictures/AgentMeter and show the file in Finder.
+  func snapshot() {
+    guard let view = window?.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+    else { return }
+    view.cacheDisplay(in: view.bounds, to: image)
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+    do {
+      guard let png = image.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+      let dir = try fm.url(for: .picturesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        .appendingPathComponent("AgentMeter", isDirectory: true)
+      try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+      let file = dir.appendingPathComponent("AgentMeter \(format.string(from: Date())).png")
+      try png.write(to: file, options: .atomic)
+      NSWorkspace.shared.activateFileViewerSelecting([file])
+    } catch {
+      let alert = NSAlert()
+      alert.messageText = "Could not save the snapshot"
+      alert.informativeText = error.localizedDescription
+      alert.runModal()
+    }
+  }
+  /// Match the content height and keep the top edge where the user put it.
+  private func fit() {
+    guard let window, let size = window.contentView?.fittingSize, size.height > 0 else { return }
+    var frame = window.frame
+    if abs(size.height - frame.height) > 0.5 || abs(size.width - frame.width) > 0.5 {
+      frame.origin.y += frame.height - size.height
+      frame.size = size
+      window.setFrame(frame, display: true)
+    }
+    keepOnScreen()
+  }
+  /// A disconnected display must not leave the panel out of reach.
+  private func keepOnScreen() {
+    guard let window, let main = NSScreen.main?.visibleFrame,
+      !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(window.frame) }) else { return }
+    window.setFrameTopLeftPoint(NSPoint(x: main.maxX - 324, y: main.maxY - 24))
+  }
+  private func scan() {
+    guard UserDefaults.standard.bool(forKey: "panelMachines"), !scanning, epoch() - scanned >= 30 else { return }
+    scanning = true
+    scanned = epoch()
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let items = MachineReport.folder.map { MachineReport.scan($0).items } ?? []
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.scanning = false
+        self.state.machines = items
+        DispatchQueue.main.async { self.fit() }
+      }
+    }
+  }
+  private func addUp() {
+    guard UserDefaults.standard.bool(forKey: "panelSavings"), !Savings.indices.isEmpty, !adding,
+      epoch() - added >= 60 else { return }
+    adding = true
+    added = epoch()
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let next = try? Savings.load(Archive(), epoch())
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.adding = false
+        if let next { self.state.savings = next }
+        DispatchQueue.main.async { self.fit() }
+      }
+    }
+  }
+}
