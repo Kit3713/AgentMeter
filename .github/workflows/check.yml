@@ -44,11 +44,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev
       - uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.3'
+          # Older Qt Mac kits link the AGL framework removed from the current SDK.
+          version: ${{ runner.os == 'macOS' && '6.11.2' || '6.8.3' }}
       - run: cmake -S Desktop -B build-desktop -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build-desktop --config Release --parallel 2
       - run: ctest --test-dir build-desktop -C Release --output-on-failure
       - if: runner.os == 'Windows'
+        timeout-minutes: 2
         run: ./build-desktop/Release/agentmeter.exe --help
       - if: runner.os == 'macOS'
         run: |

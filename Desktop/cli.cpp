@@ -6,7 +6,7 @@ int runQuery(int argc, char **argv)
     QCoreApplication app(argc,argv);
     QCommandLineParser parser;
     parser.setApplicationDescription("AgentMeter local usage today. Queries the open dashboard. No provider calls.");
-    parser.addHelpOption();
+    const auto help = parser.addHelpOption();
     parser.addOption({"json","Print today's local counters as JSON."});
     parser.addOption({"by","Group rows by providers, models, sessions or agents.","group","providers"});
     parser.addOption({"filter","Match part of a group label, case insensitive.","text"});
@@ -15,18 +15,27 @@ int runQuery(int argc, char **argv)
     parser.addOption({"statusline","Read Claude Code status line JSON on stdin. Store quota fields only."});
     parser.addOption({"from","Scan local logs starting on this date (YYYY-MM-DD). Requires --scan.","date"});
     parser.addOption({"through","Last calendar day to include (YYYY-MM-DD). Requires --from.","date"});
-    parser.process(app);
+    // Keep help/errors on the standard streams even on a headless Windows runner.
+    const auto printHelp = [&](int status) {
+        QTextStream(status ? stderr : stdout) << parser.helpText() << Qt::endl;
+        return status;
+    };
+    if (!parser.parse(app.arguments())) {
+        QTextStream(stderr) << parser.errorText() << Qt::endl;
+        return printHelp(1);
+    }
+    if (parser.isSet(help)) return printHelp(0);
     if (parser.isSet("statusline")) return Limits::statusLine();
     const auto from = QDate::fromString(parser.value("from"),Qt::ISODate);
     auto through = QDate::fromString(parser.value("through"),Qt::ISODate);
     if (!parser.isSet("through")) through = QDate::currentDate();
     if ((parser.isSet("from") || parser.isSet("through")) &&
         (!parser.isSet("scan") || parser.isSet("minutes") || !from.isValid() ||
-          !through.isValid() || through<from || through>QDate::currentDate())) parser.showHelp(1);
+          !through.isValid() || through<from || through>QDate::currentDate())) return printHelp(1);
     const auto group = parser.value("by");
     const auto span = parser.value("minutes").toInt();
     if (!parser.isSet("json") || !validGroup(group)
-        || (parser.isSet("minutes") && (span<1 || span>1500))) parser.showHelp(1);
+        || (parser.isSet("minutes") && (span<1 || span>1500))) return printHelp(1);
     auto result = from.isValid() ? QJsonObject() : liveQuery(group,parser.value("filter"),span);
     if (result.isEmpty() && !span && !parser.isSet("scan")) result = readSummary(group,parser.value("filter"));
     if (result.isEmpty() && parser.isSet("scan")) {

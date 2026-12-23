@@ -693,8 +693,10 @@ private struct TokenMix: View {
         }
       }
       if let at = usage.peakMinuteAt {
-        Text("Busiest minute  " + dateAt(at).formatted(date:.abbreviated,time:.shortened)
-          + "  ·  " + usage.peakMinute.formatted() + " tokens  ·  " + usage.activeMinutes.formatted() + " active minutes in range")
+        let timestamp = dateAt(at).formatted(date:.abbreviated,time:.shortened)
+        let peak = usage.peakMinute.formatted()
+        let minutes = usage.activeMinutes.formatted()
+        Text(verbatim:"Busiest minute  \(timestamp)  ·  \(peak) tokens  ·  \(minutes) active minutes in range")
           .font(.caption.monospacedDigit()).foregroundStyle(accent)
       }
       if let first = usage.firstEvent, let last = usage.lastEvent {
@@ -893,7 +895,9 @@ struct HistoryView: View {
       Divider()
       row("Total",p.overall,total.total).bold().textSelection(.enabled)
       if let key = usageLabels.first(where: { $0.value == store.value })?.key {
-        Text("Chart & rank · " + store.value + "    " + (p.overall.value(key)?.formatted() ?? "—") + "    ·    " + String(p.overall.known(key)) + " of " + String(p.overall.requests) + " records report it. Orange bars indicate unknown values.")
+        let reading = p.overall.value(key)?.formatted() ?? "—"
+        let coverage = "\(p.overall.known(key)) of \(p.overall.requests)"
+        Text(verbatim:"Chart & rank · \(store.value)    \(reading)    ·    \(coverage) records report it. Orange bars indicate unknown values.")
           .font(.caption).foregroundStyle(accent)
       }
       Text(store.historyDetail == "Rank"
