@@ -24,6 +24,39 @@ struct ViewData {
   var hourly: [Bar], daily: [Bar], agents: [Agent]
 }
 final class History {
+  // Short-lived activity evidence is independent of token accounting.
+  var children = [String:[String:ChildActivity]]()
+  func child(_ session: String, _ id: String, _ t: Int, _ model: String) {
+    guard t > now - 120, t <= now, t >= (children[session]?[id]?.time ?? 0) else { return }
+    children[session,default:[:]][id] = ChildActivity(id:id,time:t,model:model)
+  }
+  func turn(_ session:String, _ provider:Int, _ t:Int, _ running:Bool) {
+    guard t >= now - 21600, t <= now + 5 else { return }
+    var a = lastSeen[session] ?? Agent(id:session,provider:provider,model:"Codex",last:t)
+    guard t >= a.last else { return }
+    a.last = t
+    a.running = running
+    a.signal = running ? "Codex turn started" : "Codex turn ended"
+    lastSeen[session] = a
+  }
+  func claudeBusy(_ session:String, _ start:Int) {
+    var a = lastSeen[session] ?? Agent(id:session,provider:1,model:"Claude",last:min(now,start))
+    a.running = true
+    a.signal = "Claude busy status + live PID"
+    lastSeen[session] = a
+  }
+  func resume(_ previous:Meter) {
+    guard previous.updated <= now, now - previous.updated <= 900 else { return }
+    for a in previous.recent where sources.indices.contains(a.provider) && sources[a.provider].enabled {
+      if sources[a.provider].kind == 0 && a.running && a.last > now - 900 {
+        var restored = a
+        restored.last = max(a.last,lastSeen[a.id]?.last ?? 0)
+        restored.signal = "Resumed Codex turn"
+        lastSeen[a.id] = restored
+      }
+      for c in a.children ?? [] { child(a.id,c.id,c.time,c.model) }
+    }
+  }
   var pending = [(String, Fact)]()
   private var deferred = [String: Fact]()
   var recentFacts = [Fact]()
@@ -87,8 +120,10 @@ final class History {
       sessions[s, default: Counts()] += c
     }
     if t >= (lastSeen[s]?.last ?? 0) {
-      lastSeen[s] = Agent(
-        id: s, provider: p, model: model, last: t, running: lastSeen[s]?.running ?? false)
+      let prior = lastSeen[s]
+      var a = Agent(id:s,provider:p,model:model,last:t,running:prior?.running ?? false)
+      if a.running { a.signal = prior?.signal }
+      lastSeen[s] = a
     }
   }
   func observe(_ l: Sample) {
@@ -98,7 +133,14 @@ final class History {
     let k = "\(l.provider)-\(l.minutes)"
     if let last = quotas[k]?.last {
       if l.time < last.time { return }
-      if l.reset == last.reset && l.used == last.used && l.time - last.time < 45 { return }
+      if l.reset == last.reset && l.used == last.used && l.time == last.time { return }
+      if l.reset == last.reset && l.used == last.used && l.time - last.time < 45,
+         let n = quotas[k]?.count, n >= 2, let prior = quotas[k]?[n-2],
+         prior.used == last.used && prior.reset == last.reset && l.time - prior.time < 90 {
+        quotas[k]?[n-1] = l
+        needsSave = true
+        return
+      }
     }
     quotas[k, default: []].append(l)
     if (quotas[k]?.count ?? 0) > 2500 { quotas[k]?.removeFirst(500) }
@@ -128,9 +170,15 @@ final class History {
     recentFacts.removeAll { $0.time <= now - 1800 }
     var activity = [String: Activity]()
     for f in recentFacts { activity[f.session, default: Activity()].add(f, now: now) }
+    for key in children.keys {
+      let fresh = (children[key] ?? [:]).filter { $0.value.time > now - 120 }
+      children[key] = fresh.isEmpty ? nil : fresh
+    }
     var agents = [Agent]()
     for (k, var a) in lastSeen where a.last >= today || a.last > now - 1800 || a.running {
       a.counts = sessions[k] ?? Counts()
+      a.children = children[k]?.values.sorted { $0.time > $1.time }
+      if let child = a.children?.first { a.last = max(a.last,child.time) }
       agents.append(a)
     }
     agents.sort { $0.last > $1.last }

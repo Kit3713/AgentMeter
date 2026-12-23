@@ -130,13 +130,15 @@ final class AGReader {
     var count = 0
     for line in text.split(separator: "\n") {
       let parts = line.components(separatedBy: "\t")
-      guard parts.count >= 4, let pct = Double(parts[2].replacingOccurrences(of: "%", with: "")),
-        let reset = parseTime(parts[3])
-      else { continue }
-      let p = parts[0].lowercased().contains("gemini") ? 2 : 3
-      guard sources[p].enabled else { continue }
-      let m = parts[1].lowercased().contains("weekly") ? 10080 : 300
-      h.observe(Sample(provider: p, minutes: m, used: 100 - pct, reset: reset, time: epoch()))
+      guard parts.count >= 4 else { continue }
+      let name = parts[0].lowercased(), label = parts[1].lowercased()
+      let p = name.contains("gemini") ? 2 : (name.contains("claude") || name.contains("gpt") ? 3 : -1)
+      let m = label.contains("week") ? 10080 : (label.contains("five hour") || label.contains("5 hour") || label.contains("5h") ? 300 : 0)
+      let now = epoch()
+      guard p >= 0, sources[p].enabled, m > 0, label.contains("remaining") || label.contains("used"),
+        let pct = Double(parts[2].trimmingCharacters(in:CharacterSet(charactersIn:" %"))), (0...100).contains(pct),
+        let reset = parseTime(parts[3].trimmingCharacters(in:.whitespacesAndNewlines)), reset > now else { continue }
+      h.observe(Sample(provider:p,minutes:m,used:label.contains("remaining") ? 100-pct : pct,reset:reset,time:now))
       count += 1
     }
     if count > 0 {

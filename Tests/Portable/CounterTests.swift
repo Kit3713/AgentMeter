@@ -102,4 +102,23 @@ final class CounterTests: XCTestCase {
     XCTAssertEqual(saved.periods.map(\.counts.output), [3, 33, 333])
     XCTAssertEqual(saved.first, now - 30 * 86400)
   }
+  func testLongPromptPricing() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+    defer { for end in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + end) } }
+    let db = try Archive(write:true,url:url)
+    let now = 1_798_050_000
+    let start = try XCTUnwrap(Report.moment("7d",now))
+    func record(_ t:Int,_ cached:Int) -> Fact {
+      Fact(time:t,source:0,model:"m",session:"S-test",counts:Counts(fresh:90_000,cached:cached,output:100))
+    }
+    try db.save([("a",record(now,10_000)),("b",record(start,10_001)),("c",record(start-1,10_001))],
+                changes:[:],samples:[])
+    let value = try Savings.load(db,now,[0])
+    XCTAssertEqual(value.periods.map(\.records),[1,2,3])
+    XCTAssertEqual(value.periods.map(\.longRecords),[0,1,2])
+    let week = value.periods[1]
+    let haiku = try XCTUnwrap(ClaudePrice.list.first { $0.name.contains("Haiku") })
+    XCTAssertEqual(haiku.estimate(week),0.00915 + 0.04575005,accuracy:1e-10)
+    XCTAssertEqual(ClaudePrice.list[0].estimate(week),ClaudePrice.list[0].cost(week.counts))
+  }
 }

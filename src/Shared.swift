@@ -38,12 +38,39 @@ func sum(_ a: [Counts]) -> Counts { a.reduce(into: Counts()) { $0 += $1 } }
 func blank() -> [Counts] { Array(repeating: Counts(), count: providers.count) }
 struct Sample: Codable {
   var provider: Int, minutes: Int, used: Double, reset: Int, time: Int
-  var remaining: Int { max(0, 100 - Int(used.rounded())) }
+  var remaining: Int { Int(leftPct.rounded()) }
+  var leftPct: Double { (max(0,100-used)*10000).rounded()/10000 }
+  var window: String { minutes == 300 ? "5h" : "7d" }
+  var origin: String {
+    switch sources[provider].kind {
+    case 0: return "Codex session"
+    case 1: return "Claude status line"
+    default: return "agy usage"
+    }
+  }
+  var summary:String {
+    let u = used.formatted(.number.precision(.fractionLength(0...2)))
+    let r = leftPct.formatted(.number.precision(.fractionLength(0...2)))
+    return "\(u)% used · \(r)% left"
+  }
+  func state(_ now:Int) -> String {
+    if reset <= now { return "reset passed" }
+    if time > now + 5 { return "clock mismatch" }
+    if !valid(now) { return "stale" }
+    return "fresh"
+  }
   func valid(_ now: Int) -> Bool {
-    reset > now && time <= now + 60 && now - time < ((provider >= 2) ? 600 : 1800)
+    guard sources.indices.contains(provider), sources[provider].enabled,
+      (0...100).contains(used), [300,10080].contains(minutes) else { return false }
+    return reset > now && time <= now + 5 && now - time < ([2,3].contains(sources[provider].kind) ? 600 : 1800)
   }
 }
+struct ChildActivity: Codable {
+  var id: String, time: Int, model: String
+}
 struct Agent: Codable, Identifiable {
+  var children: [ChildActivity]? = nil
+  var signal: String? = nil
   var id: String, provider: Int, model: String, last: Int, counts = Counts(), running: Bool = false
 }
 struct Meter: Codable {
@@ -51,7 +78,12 @@ struct Meter: Codable {
     projectedHour: Int
   var limits: [Sample], exhaust: [String: Int], days: [String: Int], models: [String: Counts],
     problems: [String]
+  var busyCount: Int { recent.filter { $0.running }.count }
+  var childCount: Int { recent.reduce(0) { $0 + ($1.children?.count ?? 0) } }
   var totalToday: Int { sum(today).total }
+  func tightest(_ p:Int) -> Sample? {
+    limits.filter { $0.provider == p && $0.valid(updated) }.max { $0.used < $1.used }
+  }
   func limit(_ p: Int, _ m: Int) -> Sample? { limits.first { $0.provider == p && $0.minutes == m } }
   func risk(_ p: Int, _ m: Int) -> Int? { exhaust["\(p)-\(m)"] }
   func alarms(_ now: Int) -> [String] {
@@ -193,6 +225,6 @@ enum ClaudeFeed {
     guard fm.isExecutableFile(atPath:home.appendingPathComponent(".local/bin/agentmeter").path) else {
       return "The AgentMeter CLI link is missing. Check Diagnostics."
     }
-    return "Claude Code status line configured. Waiting for a compatible interactive session to report limits after a response. Logging tokens does not require quotas."
+    return "No Claude quota received. Desktop can log tokens without running a terminal status line. Check Claude usage or let an eligible interactive Claude Code terminal session respond normally."
   }
 }

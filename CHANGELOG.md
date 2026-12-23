@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2 · Live sessions, quota details and local cost comparison
+
+- Catch growth in recent JSONL logs even when file events are missed. Separate busy signals from recent activity and show recent Claude subagents under their parent.
+- Inspect used and remaining quota by window, source, freshness and reset. Query `agentmeter quotas --json` and `agentmeter agents --json` from scripts.
+- Compare peak input, output and uncached event times under History → Peaks. Optional start at login keeps monitoring available across sign-ins.
+
+- Compare local tokens at Claude API rates in Local AI → This Mac or with `agentmeter savings --json`. Thanks to [@abc3-Mac](https://github.com/abc3-Mac) for [#3](https://github.com/Kit3713/AgentMeter/pull/3).
+- Inspect pricing assumptions and token categories. Each completed record determines the Haiku prompt tier. Empty logs show a waiting state. One database query covers all three periods.
+
 ## 0.3.1 · Task Manager for AI
 
 The consolidated Mac app and portable reporting tools continue the public release line.

@@ -8,7 +8,9 @@
 
 Find the coding session consuming tokens, the compiler driving up CPU use, or the model server holding memory. AgentMeter puts local token records and measured process activity in one native macOS dashboard. Agents can query the same data from the terminal without calling a model.
 
-I maintain AgentMeter for my own development work. Reports, patches and new integrations from the community are welcome. [Suggest an improvement](https://github.com/Kit3713/AgentMeter/issues/new/choose) or [read the contribution guide](CONTRIBUTING.md).
+Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://github.com/abc3-Mac). We welcome questions, measurements, patches and new integrations.
+
+[Join Discussions](https://github.com/Kit3713/AgentMeter/discussions) · [Report an issue](https://github.com/Kit3713/AgentMeter/issues/new/choose) · [Get help](SUPPORT.md) · [Community guidelines](CODE_OF_CONDUCT.md) · [Private reports](SECURITY.md)
 
 [Download the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE)
 
@@ -17,7 +19,7 @@ I maintain AgentMeter for my own development work. Reports, patches and new inte
 | Which tool is slowing down my Mac? | Performance → Tools → Freeze | `agentmeter brief` |
 | Which session used the most new tokens? | Agents → 15m uncached | `agentmeter query --since 15m --by session --metric uncached --limit 3` |
 | What is a local model server using? | Local AI → This Mac | `agentmeter impact --scope local --by provider` |
-| What did local models save me? | Local AI → This Mac | `agentmeter savings` |
+| What would local tokens cost at API rates? | Local AI → This Mac | `agentmeter savings` |
 | What is happening on my other machines? | Local AI → Machines | `agentmeter machines --json` |
 
 **Usage sources** include Codex, Claude Code, Antigravity, Grok and compatible JSONL records. **Runtime detection** is independent of provider quotas and token logs.
@@ -33,7 +35,7 @@ The Mac app requires Apple silicon and macOS 14 or newer. [Open the latest relea
 ### Build from source
 
 ```sh
-git clone --branch v0.3.1 --depth 1 https://github.com/Kit3713/AgentMeter.git
+git clone --branch v0.3.2 --depth 1 https://github.com/Kit3713/AgentMeter.git
 cd AgentMeter
 bash test.sh
 bash build.sh
@@ -53,9 +55,17 @@ Every installation starts with the current user’s folders. No shared login, AP
 - **Claude Code** reads local usage automatically. For subscription windows choose **Quotas → Connect Claude quotas** and confirm the optional personal status line. It preserves custom status lines and backs up existing settings before editing. Use a compatible interactive Claude Code session and allow a normal response. See [Claude’s status line documentation](https://code.claude.com/docs/en/statusline) for subscription eligibility. The helper saves only valid limits or a throttled timestamp when limits are absent. Use `agentmeter claude` to check receipt.
 - **Codex** picks up limits from supported local session records. **Antigravity** can refresh quotas through the signed-in local CLI if enabled. **Grok**, additional profiles and local models have token reporting only. Never assume a quota from token volume.
 
-### Compare traffic across sources
+### Live monitoring
 
-Expand any breakdown row for its token mix, share and per-record statistics. Use **History → Scope** for all providers, one provider or one account. Pick a date range, then group by provider, account, model, session or day. The **Efficiency** view shows token share, cache reuse and average and peak uncached tokens per usage record. **Coverage** counts records that include cache creation or reasoning. Partial totals have an asterisk. A record can represent multiple requests.
+Under **Settings → Monitoring**, choose **Start AgentMeter at login** and optionally start with the dashboard closed. Closing the window keeps the same collector running. Reopening it shows the latest sample. Quitting stops collection. Existing files catch up at the next launch, while missed process measurements remain unavailable.
+
+**Agents** separates Codex turns and live Claude busy signals from sessions with only recent activity. Expand a session to see the signal and recent Claude subagents. Child activity is counted once in parent totals. A child that logged a response in the last two minutes may already have finished. A Codex start signal times out after 15 minutes without further session activity. Older sessions can lack a matching start event after a restart.
+
+Use **Quotas** or `agentmeter quotas --json` to compare the same provider, window, observation time and reset. A single weekly report does not imply a five-hour allowance. Claude Desktop may record usage without running Claude Code’s terminal status line.
+
+## Compare traffic across sources
+
+Expand any breakdown row for its token mix, share and per-record statistics. Use **History → Scope** for all providers, one provider or one account. Pick a date range, then group by provider, account, model, session or day. The **Efficiency** view shows token share, cache reuse and average and peak uncached tokens per usage record. **Peaks** shows maximum input and output, records with reads, records over 100k input and the time of peak uncached traffic. Expand a row to see its first and last timestamps. **Coverage** counts records that include cache creation or reasoning. Partial totals have an asterisk. A record can represent multiple requests.
 
 ```sh
 agentmeter claude --json
@@ -87,7 +97,9 @@ Open **Local AI → This Mac** for live CPU, memory and I/O charts. Select a run
 {"id":"demo-001","model":"example-local","created":1798005600,"usage":{"prompt_tokens":120,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":40}}}
 ```
 
-**Saved by running locally** prices those logs as if the same tokens had gone to the Claude API, for today, seven days and all recorded usage. `agentmeter savings` prints the same table. Prices are a dated list in `ClaudePrice` and are never fetched. The estimate leaves out electricity and hardware. Models count tokens differently, and it does not compare quality.
+**Estimated Claude API cost** compares today's local traffic, the last seven calendar days and all recorded usage at [standard API prices](https://platform.claude.com/docs/en/about-claude/pricing). Expand the assumptions to check USD rates per million tokens. Use `agentmeter savings` or `agentmeter savings --json` for the same comparison, including input, cache reads and output. Only enabled Local AI logs count. An empty log produces no estimate.
+
+Each completed record counts as one prompt. Haiku 5.5 uses the higher rates when fresh plus cached input exceeds 100,000 tokens in that record. Aggregated records can skew that estimate. Cache writes are priced as normal input. The app uses a dated offline price list and makes no API calls. Actual savings depend on model quality, tokenization, subscriptions, electricity and hardware.
 
 Use `agentmeter query --provider local --by model --since today` to inspect reported traffic. `agentmeter impact --since today --json` includes observed runtime CPU core-seconds and I/O from version 0.3 onward.
 
@@ -132,6 +144,9 @@ Give your coding assistant a short instruction. “Run `agentmeter -q` when deci
 | Command | Result |
 |---|---|
 | `agentmeter brief --json` | CPU, memory, write leaders and up to two notices from cached data |
+| `agentmeter agents --json` | Busy and recent sessions, status evidence and recent subagents |
+| `agentmeter quotas --json` | Used and remaining percentages, source, timestamps and missing windows |
+| `agentmeter query --by model --metric peak-input --details --limit 5` | Five models ranked by largest recorded input, including cache reads |
 | `agentmeter -q` | One line of remaining percentages in 5h/7d order, recent activity, total and pace |
 | `agentmeter impact --sort write --limit 3` | Top AI-linked writers in the latest sampling interval |
 | `agentmeter impact --provider Claude --sort ram --json` | Global totals, filtered Claude totals and rows in bytes, seconds, whole-machine CPU percent and cores |

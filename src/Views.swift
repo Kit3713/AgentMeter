@@ -1,4 +1,5 @@
 import SwiftUI
+import ServiceManagement
 
 struct Stat: View {
   let title: String, value: String, detail: String, color: Color
@@ -206,7 +207,7 @@ struct SessionView: View {
     let m = d.meter
     let l = d.impact?.load
     HStack(spacing: 10) {
-      Stat("Busy or recent", String(m.recent.count), "Last two minutes")
+      Stat("Busy sessions", String(m.busyCount), "\(m.recent.count - m.busyCount) recent · \(m.childCount) recent subs")
       Stat(
         "Tokens today", compact(m.totalToday), compact(sum(m.today).uncached) + " excluding reads",
         palette[0])
@@ -228,7 +229,7 @@ struct SessionView: View {
       }
     }.modifier(Panel())
     Text(
-      "Busy uses an agent signal. Recent means a logged event. Machine totals include recognized clients and enabled child tools."
+      "Busy uses a Codex turn or Claude status with a live process. Recent means activity within 2 min. Subagents count toward parent totals."
     ).font(.caption).foregroundStyle(soft)
   }
 }
@@ -563,6 +564,12 @@ private struct UsageDetailRow: View {
         field("Uncached",c.uncached.formatted(),112,"Input excluding cache reads, plus output")
         field("Avg / rec",v.averageUncached?.formatted(),90,"Mean uncached tokens per record, rounded")
         field("Peak / rec",v.value("peak-uncached")?.formatted(),96,"Largest uncached token count in a single record")
+      } else if mode == "Peaks" {
+        field("Max input",v.peakInput.formatted(),105,"Largest input including cached tokens")
+        field("Max output",v.peakOutput.formatted(),90,"Largest reported output")
+        field("With reads",v.cacheReads.formatted(),88,"Records with a positive cache read count")
+        field(">100k in",v.longPrompts.formatted(),78,"Records over 100,000 input tokens")
+        field("Peak time",v.peakAt.map { dateAt($0).formatted(date:.numeric,time:.shortened) },150,"Time of largest uncached record")
       } else {
         field("Written¹",c.write?.formatted(),108,"Reported cache creation tokens within input")
         field("Reporting",v.writesKnown.formatted(),87,"Records with a cache creation count, including zero")
@@ -610,6 +617,15 @@ private struct TokenMix: View {
       }.font(.callout.monospacedDigit()).textSelection(.enabled)
       Text("\(usage.requests.formatted()) records   ·   \(pct(usage.cacheRate)) cached input   ·   \(usage.peakUncached.formatted()) peak uncached   ·   \(usage.averageUncached?.formatted() ?? "—") avg. uncached")
         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+      if let first = usage.firstEvent, let last = usage.lastEvent {
+        HStack {
+          Text("First  " + dateAt(first).formatted(date:.abbreviated,time:.standard))
+          Spacer()
+          Text("Last  " + dateAt(last).formatted(date:.abbreviated,time:.standard))
+          Spacer()
+          Text("Peak output  " + usage.peakOutput.formatted())
+        }.font(.caption.monospacedDigit()).foregroundStyle(soft)
+      }
     }.padding(12).background(.white.opacity(0.048),in:RoundedRectangle(cornerRadius:10))
   }
 }
@@ -716,8 +732,8 @@ struct HistoryView: View {
       }.pickerStyle(.segmented).labelsHidden().frame(width: 415)
       Spacer()
       Picker("Details",selection:$store.historyDetail) {
-        ForEach(["Tokens","Efficiency","Coverage"],id:\.self) { Text($0) }
-      }.pickerStyle(.segmented).labelsHidden().frame(width:270)
+        ForEach(["Tokens","Efficiency","Coverage","Peaks"],id:\.self) { Text($0) }
+      }.pickerStyle(.segmented).labelsHidden().frame(width:330)
       }
       row(store.group,nil,total.total)
       Divider()
@@ -753,6 +769,8 @@ struct HistoryView: View {
       row("Total",p.overall,total.total).bold().textSelection(.enabled)
       Text(store.historyDetail == "Efficiency"
         ? "Share uses total traffic. Cache hit uses input. Average and peak exclude cache reads. A record can combine requests."
+        : store.historyDetail == "Peaks"
+        ? "Max input includes cache reads. Peak time is the largest uncached record. A record may combine requests."
         : store.historyDetail == "Coverage"
         ? "Reporting counts records with that field, including explicit zeros. ¹ Subsets count only reported tokens. — means unknown."
         : "¹ Subset of input or output. * Partial reporting. — Unknown. See Coverage for reporting counts. Totals use indexed activity.")
@@ -797,8 +815,15 @@ struct QuotasView: View {
             }
             if !store.message.isEmpty { Text(store.message).foregroundStyle(accent).font(.callout) }
           }
-          Text("Codex reads limits from local sessions. Antigravity uses agy usage when enabled in Settings. Grok, local runtimes and additional accounts track tokens only.")
+          HStack {
+            Link("Open Claude usage",destination:URL(string:"https://claude.ai/settings/usage")!)
+            Link("Open Codex usage",destination:URL(string:"https://chatgpt.com/codex/settings/usage")!)
+          }
+          Text("Rings show the lowest remaining percentage among fresh windows. Codex reads local sessions. Antigravity uses agy usage when enabled. Missing windows are unknown.")
             .font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+          if m.problems.contains("AG quota unavailable") {
+            Text("Antigravity refresh failed. Check agy usage in Terminal.").foregroundStyle(.orange)
+          }
           Text("Use a sidebar source to inspect today’s tokens even when its quota is unavailable.")
             .font(.caption).foregroundStyle(soft)
         }.modifier(Panel())
@@ -807,13 +832,15 @@ struct QuotasView: View {
           ForEach(m.limits.indices, id: \.self) { i in
             let l = m.limits[i]
             HStack {
-              Text(providers[l.provider]).foregroundStyle(palette[l.provider]).frame(
-                width: 142, alignment: .leading)
+              VStack(alignment:.leading) {
+                Text(providers[l.provider]).foregroundStyle(palette[l.provider])
+                Text(l.origin + " · " + duration(m.updated-l.time) + " ago").font(.caption2).foregroundStyle(soft)
+              }.frame(width:170,alignment:.leading)
               Text(l.minutes == 300 ? "5 h" : "7 d").foregroundStyle(soft)
               if l.valid(m.updated) {
                 ProgressView(value: Double(l.remaining), total: 100).tint(palette[l.provider])
                   .frame(maxWidth: 145)
-                Text("\(l.remaining)% left")
+                Text(l.summary).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer()
                 if let t = m.risk(l.provider, l.minutes) {
                   Text(
@@ -822,10 +849,12 @@ struct QuotasView: View {
                 } else {
                   Text("Learning pace").foregroundStyle(soft)
                 }
-                Text("Resets in " + duration(l.reset - m.updated)).frame(
-                  width: 156, alignment: .trailing)
+                VStack(alignment:.trailing) {
+                  Text("Resets in " + duration(l.reset - m.updated))
+                  Text(dateAt(l.reset).formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(soft)
+                }.frame(width:156,alignment:.trailing)
               } else {
-                Text("Last reading expired").foregroundStyle(soft)
+                Text(l.state(m.updated).capitalized + " · waiting for a new reading").foregroundStyle(soft)
               }
             }.monospacedDigit()
           }
@@ -986,6 +1015,25 @@ struct SettingsView: View {
             }.pickerStyle(.segmented).labelsHidden().frame(width: 230)
           }
           Toggle("Use a slower refresh when hidden · at least 15 seconds",isOn:flag("eco"))
+          Toggle("Start AgentMeter at login",isOn:Binding(
+            get: { store.loginEnabled },
+            set: { enabled in
+              let service = SMAppService.mainApp
+              do {
+                if enabled { try service.register() } else { try service.unregister() }
+                store.loginMessage = service.status == .requiresApproval
+                  ? "Approve AgentMeter in System Settings → General → Login Items." : ""
+              } catch { store.loginMessage = error.localizedDescription }
+              store.loginEnabled = service.status == .enabled || service.status == .requiresApproval
+            }
+          )).onAppear {
+            let status = SMAppService.mainApp.status
+            store.loginEnabled = status == .enabled || status == .requiresApproval
+            if status == .requiresApproval { store.loginMessage = "Approve AgentMeter in System Settings → General → Login Items." }
+          }
+          if !store.loginMessage.isEmpty { Text(store.loginMessage).foregroundStyle(.orange) }
+          Text("Closing the window keeps collecting. Quit stops sampling. On launch, usage logs catch up, but missed CPU and I/O cannot be reconstructed.")
+            .font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
           Toggle("Start with the dashboard closed after setup",isOn:flag("quietLaunch"))
           Toggle("Reduce disk writes · save agent reports about once a minute", isOn:flag("lowWrite"))
           Toggle("Measure AI processes and system load", isOn: flag("monitor"))

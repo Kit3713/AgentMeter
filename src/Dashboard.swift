@@ -8,12 +8,16 @@ let palette: [Color] = (0..<32).map { i in
   ][i % 8]
 }
 func left(_ m: Meter, _ p: Int) -> Int? {
-  m.limits.filter { $0.provider == p && $0.valid(m.updated) }.map(\.remaining).min()
+  m.tightest(p)?.remaining
 }
 final class Store: ObservableObject {
   let inventory = MachineState()
   @Published var machines = false
   var begin: (() -> Void)?
+  @Published var savings: Savings?
+  @Published var savingsFailed = false
+  @Published var loginMessage = ""
+  @Published var loginEnabled = false
   @Published var setupPoll = UserDefaults.standard.object(forKey:"poll") as? Bool ?? true
   @Published var processSearch = ""
   @Published var processScope = "All"
@@ -158,17 +162,22 @@ struct RingCard: View {
           Text(compact(m.today[i].uncached) + " excl. reads").font(.caption2).foregroundStyle(.secondary)
         }
       }
+      if let tight = m.tightest(i) {
+        Text("Ring · " + tight.window + " left").font(.caption.bold()).foregroundStyle(palette[i])
+      } else {
+        Text("No current quota").font(.caption).foregroundStyle(.secondary)
+      }
       ForEach([300, 10080], id: \.self) { w in
         let l = m.limit(i, w)
         HStack {
           Text(w == 300 ? "5h" : "7d").foregroundStyle(.secondary)
           if let l = l, l.valid(m.updated) {
-            Text("\(l.remaining)%")
+            Text(l.summary).minimumScaleFactor(0.7).lineLimit(1)
             Spacer()
             Text(duration(l.reset - m.updated)).foregroundStyle(.secondary)
           } else {
             Spacer()
-            Text(l == nil ? "Unavailable" : "Stale").foregroundStyle(.secondary)
+            Text(l?.state(m.updated).capitalized ?? "Not reported").foregroundStyle(.secondary)
           }
         }.font(.caption.monospacedDigit())
       }
@@ -220,6 +229,10 @@ struct LiveControls: View {
 struct LiveTable: View {
   @ObservedObject var store: Store
   let d: ViewData
+  func sessionTitle(_ a:Agent) -> String {
+    let prefix = a.children.map { "\($0.count) sub · " } ?? ""
+    return prefix + (d.names[a.id] ?? providers[a.provider]) + " · " + a.model + " · " + a.id
+  }
   func rank(_ a: Agent) -> Int {
     let v = d.activity[a.id] ?? Activity()
     switch store.order {
@@ -249,7 +262,10 @@ struct LiveTable: View {
         && (store.filter.isEmpty
           || (providers[a.provider] + " " + a.id + " " + a.model + " " + (d.names[a.id] ?? "")).localizedCaseInsensitiveContains(
             store.filter))
-    }.sorted { a, b in rank(a) == rank(b) ? a.last > b.last : rank(a) > rank(b) }
+    }.sorted { a, b in
+      if a.running != b.running { return a.running }
+      return rank(a) == rank(b) ? a.last > b.last : rank(a) > rank(b)
+    }
     row(
       "Last activity", "Session · model · ID", "15m uncached", "Δ vs prior 15m",
       "Cache hit", "Total today"
@@ -270,7 +286,7 @@ struct LiveTable: View {
       } label: {
         row(
           status + " · " + duration(now - a.last),
-          (d.names[a.id] ?? providers[a.provider]) + " · " + a.model + " · " + a.id, counts.uncached.formatted(),
+          sessionTitle(a), counts.uncached.formatted(),
           (live.delta > 0 ? "+" : "") + live.delta.formatted(),
           live.current.value("cache-rate").map { String($0) + "%" } ?? "—",
           a.counts.total.formatted()
@@ -283,6 +299,13 @@ struct LiveTable: View {
       if selected {
         VStack(alignment: .leading, spacing: 5) {
           Text(a.id + "  •  " + a.model + "  •  last 15 minutes").bold()
+          Text(a.signal ?? "Usage recorded · no live turn signal").foregroundStyle(accent)
+          if let children = a.children {
+            Text("Recent subagents · included in parent totals").bold()
+            ForEach(children,id:\.id) { c in
+              Text(c.id + " · " + c.model + " · " + duration(now-c.time) + " ago")
+            }
+          }
           Text(
             "\(live.current.requests) usage records    •    \(counts.fresh.formatted()) input    •    \(counts.cached.formatted()) cache reads    •    \(counts.output.formatted()) output"
           )
@@ -314,13 +337,13 @@ struct Period {
       nextDay = midnight(f.time, 1)
     }
     let bucket = cachedDay + (f.time - cachedDay) / step * step
-    hours[bucket, default: Usage()].add(f.counts)
-    days[cachedDay, default: Usage()].add(f.counts)
-    families[Report.family(f.source), default: Usage()].add(f.counts)
-    accounts[providers[f.source], default: Usage()].add(f.counts)
-    models[providers[f.source] + " · " + f.model, default: Usage()].add(f.counts)
-    sessions[f.session, default: Usage()].add(f.counts)
-    overall.add(f.counts)
+    hours[bucket, default: Usage()].add(f.counts, at:f.time)
+    days[cachedDay, default: Usage()].add(f.counts, at:f.time)
+    families[Report.family(f.source), default: Usage()].add(f.counts, at:f.time)
+    accounts[providers[f.source], default: Usage()].add(f.counts, at:f.time)
+    models[providers[f.source] + " · " + f.model, default: Usage()].add(f.counts, at:f.time)
+    sessions[f.session, default: Usage()].add(f.counts, at:f.time)
+    overall.add(f.counts, at:f.time)
     first = min(first, f.time)
     last = max(last, f.time)
   }
@@ -408,7 +431,10 @@ struct Dashboard: View {
                     }
                     Spacer()
                     let v = left(m, i)
-                    Text(v.map { String($0) + "%" } ?? "—").monospacedDigit().foregroundStyle(soft)
+                    VStack(spacing:0) {
+                      Text(v.map { String($0) + "%" } ?? "—").monospacedDigit()
+                      if let l = m.tightest(i) { Text(l.window + " left").font(.system(size:9)) }
+                    }.foregroundStyle(soft)
                     ZStack {
                       Circle().stroke(.white.opacity(0.12), lineWidth: 3)
                       Circle().trim(from: 0, to: CGFloat(v ?? 0) / 100).stroke(
@@ -506,7 +532,7 @@ struct Dashboard: View {
         Image(systemName: symbols[index]).frame(width: 19)
         Text(pages[index]).fontWeight(.medium)
         Spacer()
-        if index == 2, let n = store.data?.meter.recent.count {
+        if index == 2, let n = store.data?.meter.busyCount {
           Text(String(n)).font(.caption.monospacedDigit())
         }
         if index == 4, let d = store.data,

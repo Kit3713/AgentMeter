@@ -29,3 +29,13 @@ assert not d["tokensPartial"]
 assert sum(r["input"] + r["cached"] + r["output"] for r in d["tokens"]) == 60
 assert all(set(row)=={"provider","input","cached","output"} for row in d["tokens"])'
 echo "PASS • shared reports contain only provider aggregates"
+
+"$cli" agents --json | python3 -c '
+import json,sys
+x=json.load(sys.stdin)
+assert x["busy"]==0 and x["recentOnly"]==3 and x["recentSubagents"]==0'
+"$cli" quotas --json | python3 -c '
+import json,sys
+x=json.load(sys.stdin)
+assert len(x["windows"])==8 and all("remainingPct" not in w for w in x["windows"])'
+echo "PASS • recent sessions stay separate from busy turns and absent quotas have no percentage"

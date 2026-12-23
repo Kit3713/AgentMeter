@@ -20,7 +20,7 @@ import Foundation
     case "query", "impact": break
     case "machines","report": MachineCommand.run(args); return
     case "savings": Savings.run(args); return
-    case "brief","disk", "diagnose","claude":
+    case "brief","disk", "diagnose","claude","agents","quotas":
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
         Report.fail("Expected agentmeter \(arg) [--json]. Try agentmeter --help.")
       }
@@ -89,7 +89,7 @@ import Foundation
     let stale = age > 90 || age < -10
     let flags = (stale ? "STALE \(duration(age)) " : "") + (s.problems.isEmpty ? "" : "PARTIAL ")
     func percent(_ i: Int, _ m: Int) -> String {
-      guard let l = s.limit(i, m), l.valid(now) else { return "?" }
+      guard !stale, let l = s.limit(i, m), l.valid(now) else { return "?" }
       return "\(l.remaining)"
     }
     let quota = s.visible.map { "\(keys[$0]):\(percent($0,300))/\(percent($0,10080))" }.joined(
@@ -99,6 +99,7 @@ import Foundation
     }
     switch arg {
     case "claude":
+      guard !stale else { Report.fail("Stale snapshot. Open AgentMeter.",2) }
       let state = ClaudeFeed.status(s,now:now)
       let total = sum(s.today.indices.filter { sources[$0].enabled && sources[$0].kind == 1 }.map { s.today[$0] })
       let limits = s.limits.filter { $0.provider == 1 && $0.valid(now) }.map { l in
@@ -132,7 +133,7 @@ import Foundation
       obj["stale"] = stale
       obj["ageSeconds"] = age
       obj["totalToday"] = s.totalToday
-      obj["validLimits"] = s.limits.filter { $0.valid(now) }.map {
+      obj["validLimits"] = s.limits.filter { !stale && $0.valid(now) }.map {
         [
           "provider": $0.provider, "minutes": $0.minutes, "remaining": $0.remaining,
           "reset": $0.reset,
@@ -150,13 +151,45 @@ import Foundation
       for i in s.visible { print(keys[i], details(s.today[i])) }
       print("ALL", details(sum(s.today)))
       print("\(flags)today \(s.totalToday)  7d \(sum(s.week).total)  next hour ~\(s.projectedHour)")
+    case "quotas":
+      var rows = [[String:Any]]()
+      for i in sources.indices where sources[i].enabled && [0,1,2,3].contains(sources[i].kind) {
+        for minutes in [300,10080] {
+          let l = s.limit(i,minutes)
+          let state = stale ? "stale snapshot" : l?.state(now) ?? "not reported"
+          var row:[String:Any] = ["account":keys[i],"provider":providers[i],"minutes":minutes,"state":state]
+          var text = state
+          if let l {
+            row["observed"] = l.time
+            row["reset"] = l.reset
+            row["source"] = l.origin
+            if !stale && l.valid(now) {
+              row["usedPct"] = l.used
+              row["remainingPct"] = l.leftPct
+              text = l.summary + " · resets in " + duration(l.reset-now)
+            }
+            text += " · " + l.origin + " " + duration(now-l.time) + " ago"
+          }
+          rows.append(row)
+          if !args.contains("--json") { print(providers[i],minutes == 300 ? "5h" : "7d",text) }
+        }
+      }
+      if args.contains("--json") { Report.json(["asOf":s.updated,"stale":stale,"windows":rows,"warnings":s.problems]) }
     case "agents":
-      print("\(flags)\(s.recent.count) busy or active within 2m • tokens today")
+      guard !stale else { Report.fail("Stale snapshot. Open AgentMeter.",2) }
+      if args.contains("--json") {
+        let rows = try JSONSerialization.jsonObject(with:JSONEncoder().encode(s.recent))
+        Report.json(["asOf":s.updated,"providers":providers,"busy":s.busyCount,"recentOnly":s.recent.count-s.busyCount,
+          "recentSubagents":s.childCount,"sessions":rows])
+        return
+      }
+      print("\(flags)\(s.busyCount) busy · \(s.recent.count-s.busyCount) recent · \(s.childCount) recent subagents included in parents • tokens today")
       let names = (try? Archive())?.names() ?? [:]
       for a in s.recent {
         print(
           "\(keys[a.provider]) \(a.model) \(a.id) \(a.counts.total) \(a.running ? "busy":"recent") \(duration(now-a.last)) ago\(names[a.id].map { "  " + $0 } ?? "")"
         )
+        for c in a.children ?? [] { print("  ↳",c.id,c.model,duration(now-c.time),"ago") }
       }
     case "models":
       for (k, v) in s.models.sorted(by: { $0.value.total > $1.value.total }) {
@@ -181,6 +214,7 @@ import Foundation
           s.visible.map { String(row.counts[$0]) }.joined(separator: " "), row.total)
       }
     case "resets":
+      guard !stale else { Report.fail("Stale snapshot. Open AgentMeter.",2) }
       for l in s.limits where l.valid(now) {
         print(
           keys[l.provider], l.minutes == 300 ? "5h" : "7d", l.remaining, "% left • resets in",
@@ -219,7 +253,7 @@ struct Brief {
     let shown = Array(notices.prefix(2))
     let more = notices.count - shown.count
     var result: [String: Any] = [
-      "usageAgeSeconds": max(0, now - meter.updated), "recent": meter.recent.count,
+      "usageAgeSeconds": max(0, now - meter.updated), "recent": meter.recent.count, "busy":meter.busyCount, "recentSubagents":meter.childCount,
       "tokensPerMinute": meter.perMinute, "impactFresh": live != nil,
       "notes": shown, "moreNotes": more,
     ]

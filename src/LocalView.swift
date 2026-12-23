@@ -23,7 +23,7 @@ struct LocalView: View {
           } else {
             Button("Enable process monitoring in Settings…") { store.show(6) }
           }
-          if !Savings.indices.isEmpty { LocalSavings(now:d.meter.updated) }
+          if !Savings.indices.isEmpty { LocalSavings(now:d.meter.updated,store:store) }
           LocalTokens(store:store,meter:d.meter)
           Text("Closing the window keeps monitoring active. Click the Dock icon to reopen it or press ⌘Q to quit.")
             .font(.caption).foregroundStyle(soft)
@@ -125,44 +125,61 @@ private struct RuntimePanel: View {
 
 private struct LocalSavings: View {
   let now: Int
-  @State private var savings: Savings?
-  @State private var failed = false
+  @ObservedObject var store: Store
+  var savings: Savings? { store.savings }
+  var failed: Bool { store.savingsFailed }
   var body: some View {
     VStack(alignment:.leading,spacing:10) {
       HStack {
-        Text("Saved by running locally").font(.headline)
+        Text("Estimated Claude API cost").font(.headline)
         Spacer()
         if let first = savings?.first {
           Text("Recorded since " + dateAt(first).formatted(date:.abbreviated,time:.omitted)).foregroundStyle(soft)
         }
       }
-      if let savings {
-        row("If sent to the Claude API",savings.periods.map(\.id),soft)
+      if let savings, savings.first != nil {
+        row("USD · list prices",savings.periods.map(\.id),soft)
         ForEach(ClaudePrice.list,id:\.name) { price in
-          row(price.name,savings.periods.map { ClaudePrice.dollars(price.cost($0.counts)) },.primary)
+          row(price.name,savings.periods.map { ClaudePrice.dollars(price.estimate($0)) },.primary)
             .help("$\(price.input.formatted()) input, $\(price.cached.formatted()) cache reads, $\(price.output.formatted()) output per million tokens")
         }
         Divider()
         row("Tokens",savings.periods.map { compact($0.counts.total) },soft)
+        DisclosureGroup("Token breakdown and pricing") {
+          VStack(alignment:.leading,spacing:6) {
+            row("Fresh input",savings.periods.map { $0.counts.fresh.formatted() },.primary)
+            row("Cache reads",savings.periods.map { $0.counts.cached.formatted() },.primary)
+            row("Output",savings.periods.map { $0.counts.output.formatted() },.primary)
+            row("Long prompts",savings.periods.map { $0.longRecords.formatted() },.primary)
+            Divider()
+            row("USD per million",["Input","Cache reads","Output"],soft)
+            ForEach(ClaudePrice.list,id:\.name) { price in
+              row(price.name,[price.input,price.cached,price.output].map { ClaudePrice.dollars($0) },.primary)
+            }
+            Text(Savings.assumptions).font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+          }.padding(.top,6)
+        }
+      } else if savings != nil {
+        Text("Waiting for the first completed local usage record.").foregroundStyle(soft)
       } else {
         Text(failed ? "Index unavailable. Open Diagnostics to check collection." : "Adding up local usage…").foregroundStyle(soft)
       }
-      Text("An estimate from connected usage logs at API list prices checked \(ClaudePrice.checked). It leaves out electricity and hardware. Models count tokens differently and a local answer is not the same work as a Claude answer.")
+      Text("Local tokens at API prices checked \(ClaudePrice.checked). Actual savings depend on subscriptions, electricity, hardware and differences in tokenization and quality.")
         .font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
       Link("Current Claude prices",destination:URL(string:ClaudePrice.page)!).font(.caption)
     }.modifier(Panel()).task(id:now/60) {
       let time = now
       let next = await Task.detached(priority:.utility) { try? Savings.load(Archive(),time) }.value
       guard !Task.isCancelled else { return }
-      if let next { savings = next }
-      failed = next == nil
+      store.savings = next
+      store.savingsFailed = next == nil
     }
   }
   func row(_ label:String,_ values:[String],_ color:Color) -> some View {
     HStack {
       Text(label).frame(maxWidth:.infinity,alignment:.leading)
       ForEach(Array(values.enumerated()),id:\.offset) { item in
-        Text(item.element).frame(width:125,alignment:.trailing)
+        Text(item.element).minimumScaleFactor(0.7).frame(width:125,alignment:.trailing)
       }
     }.lineLimit(1).monospacedDigit().foregroundStyle(color)
   }

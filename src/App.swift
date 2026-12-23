@@ -135,9 +135,9 @@ struct RootView: View {
   }
   func menu(_ m: Meter) {
     let values = providers.indices.map { left(m, $0) }
-    let title = m.visible.map { providers[$0] + " " + (values[$0].map { "\($0)%" } ?? "—") }
+    let title = m.visible.map { providers[$0] + " " + (m.tightest($0).map { $0.window + " " + $0.summary } ?? "—") }
       .joined(separator: "   ")
-    status.button?.toolTip = title + " left • \(m.recent.count) busy or recent"
+    status.button?.toolTip = title + " • \(m.busyCount) busy · \(m.recent.count - m.busyCount) recent"
     if title.isEmpty || !UserDefaults.standard.bool(forKey: "rings") {
       status.button?.image = nil
       status.button?.title = "AgentMeter"

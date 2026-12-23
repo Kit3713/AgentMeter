@@ -7,7 +7,7 @@ struct Fact: Codable {
 struct Report {
   static let metrics = [
     "total", "uncached", "input", "cached", "output", "write", "thinking", "responses",
-    "cache-rate", "average-uncached", "peak-uncached",
+    "cache-rate", "average-uncached", "peak-uncached", "peak-input", "peak-output", "cache-reads", "long-prompts",
   ]
   static let groups = [
     "all", "provider", "account", "model", "session", "minute", "5m", "15m", "hour", "day",
@@ -18,7 +18,7 @@ struct Report {
   ]
   static let commands = [
     "-q", "query", "tokens", "models", "agents", "history", "disk", "impact", "diagnose", "resets",
-    "brief", "claude", "report", "machines", "savings", "alerts", "sources",
+    "brief", "claude", "quotas", "report", "machines", "savings", "alerts", "sources",
     "--json", "statusline",
   ]
   static let guide = """
@@ -32,7 +32,8 @@ struct Report {
       agentmeter sources               source keys, configured accounts and coverage
       agentmeter query --help          filters, grouping and examples
       agentmeter tokens | models       today's exact counts
-      agentmeter agents                busy or recently active sessions
+      agentmeter agents [--json]       busy sessions, recent traffic and subagents
+      agentmeter quotas [--json]       used and left, sources, timestamps and stale windows
       agentmeter history 5m            1m, 5m, 15m, 1h or 1d buckets
       agentmeter impact [--json]       process and machine load
       agentmeter diagnose              resource warnings and session changes
@@ -61,6 +62,8 @@ struct Report {
     Cache rate is cached / (input + cached), in percent.
     Average and peak uncached are per recorded usage event. A record may cover
     multiple requests. Share is percent of total tokens in the filtered range.
+    peak-input includes cache reads. cache-reads counts records with reads.
+    long-prompts counts records over 100,000 input tokens. Times are Unix seconds.
     Details show reported write/thinking subtotals with known record counts.
     Available indexed history. Dates are local. Intraday labels include the UTC offset.
     Examples
@@ -73,6 +76,8 @@ struct Report {
     if args.contains("--json") {
       json([
         "commands": commands,
+        "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
+        "agents":"busy sessions and recent activity, including recent Claude subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",
         "savings":"local usage logs priced at Claude API list prices, --json",
         "brief":"snapshot only, top CPU, memory and write rate, --json",
@@ -146,6 +151,8 @@ struct Report {
   struct Values {
     var counts = Counts(), requests = 0
     var writesKnown = 0, thinkingKnown = 0, peakUncached = 0
+    var peakInput = 0, peakOutput = 0, cacheReads = 0, longPrompts = 0
+    var firstEvent:Int?, lastEvent:Int?, peakAt:Int?
     var cacheRate: Double? {
       let input = counts.fresh + counts.cached
       return input > 0 ? 100 * Double(counts.cached) / Double(input) : nil
@@ -157,7 +164,8 @@ struct Report {
       requests > 0 ? Int((Double(counts.uncached) / Double(requests)).rounded()) : nil
     }
     static let columns = ["key","total","sharePct","input","cached","output","uncached","records",
-                          "cachePct","avgUncached","peakUncached","write","writeKnown","thinking","thinkingKnown"]
+                          "cachePct","avgUncached","peakUncached","write","writeKnown","thinking","thinkingKnown",
+                          "peakInput","peakOutput","cachedRecords","longPrompts","firstAt","lastAt","peakUncachedAt"]
     func details(_ key: String, total: Int) -> [String: Any] {
       func percent(_ n: Double?) -> Any {
         guard let n else { return NSNull() }
@@ -169,9 +177,22 @@ struct Report {
               "avgUncached":averageUncached as Any? ?? NSNull(),
               "peakUncached":value("peak-uncached") as Any? ?? NSNull(),
               "write":counts.write as Any? ?? NSNull(),"writeKnown":writesKnown,
-              "thinking":counts.reasoning as Any? ?? NSNull(),"thinkingKnown":thinkingKnown]
+              "thinking":counts.reasoning as Any? ?? NSNull(),"thinkingKnown":thinkingKnown,
+              "peakInput":peakInput,"peakOutput":peakOutput,"cachedRecords":cacheReads,"longPrompts":longPrompts,
+              "firstAt":firstEvent as Any? ?? NSNull(),"lastAt":lastEvent as Any? ?? NSNull(),
+              "peakUncachedAt":peakAt as Any? ?? NSNull()]
     }
-    mutating func add(_ c: Counts) {
+    mutating func add(_ c: Counts, at time:Int? = nil) {
+      if let time {
+        firstEvent = min(firstEvent ?? time,time)
+        lastEvent = max(lastEvent ?? time,time)
+        if requests == 0 || c.uncached > peakUncached { peakAt = time }
+      }
+      let input = c.fresh + c.cached
+      peakInput = max(input,peakInput)
+      peakOutput = max(c.output,peakOutput)
+      if input > 100_000 { longPrompts += 1 }
+      if c.cached > 0 { cacheReads += 1 }
       counts += c
       requests += 1
       peakUncached = max(peakUncached, c.uncached)
@@ -195,6 +216,10 @@ struct Report {
       case "thinking": return counts.reasoning
       case "responses": return requests
       case "average-uncached": return averageUncached
+      case "peak-input": return requests > 0 ? peakInput : nil
+      case "peak-output": return requests > 0 ? peakOutput : nil
+      case "cache-reads": return cacheReads
+      case "long-prompts": return longPrompts
       case "peak-uncached": return requests > 0 ? peakUncached : nil
       case "cache-rate":
         let n = counts.fresh + counts.cached
@@ -280,10 +305,10 @@ struct Report {
           bucketStarts[key] = bucket
         }
         if f.time < start {
-          past[key, default: Values()].add(f.counts)
+          past[key, default: Values()].add(f.counts, at:f.time)
         } else {
-          current[key, default: Values()].add(f.counts)
-          if details { overall.add(f.counts) }
+          current[key, default: Values()].add(f.counts, at:f.time)
+          if details { overall.add(f.counts, at:f.time) }
         }
       }
     } catch { fail("Unable to read local history.", 2) }
@@ -373,34 +398,53 @@ struct ClaudePrice {
   let name: String, input: Double, cached: Double, output: Double
   static let checked = "2026-12-23"
   static let page = "https://platform.claude.com/docs/en/about-claude/pricing"
-  // Haiku 5.5 costs more for prompts above 100,000 tokens. Totals cannot show prompt length.
+  static let threshold = 100_000
   static let list = [
     ClaudePrice(name: "Claude Opus 5.6", input: 4, cached: 0.2, output: 20),
     ClaudePrice(name: "Claude Sonnet 5.6", input: 2, cached: 0.1, output: 10),
-    ClaudePrice(name: "Claude Haiku 5.5", input: 0.1, cached: 0.01, output: 0.5),
+    ClaudePrice(name: "Claude Haiku 5.5", input: 0.1, cached: 0.01, output: 0.5, longMultiplier: 5),
   ]
+  var longMultiplier: Double = 1
   func cost(_ c: Counts) -> Double {
     (Double(c.fresh) * input + Double(c.cached) * cached + Double(c.output) * output) / 1_000_000
+  }
+  func estimate(_ period: Savings.Period) -> Double {
+    cost(period.counts) + (longMultiplier - 1) * cost(period.longCounts)
   }
   static func dollars(_ value: Double) -> String {
     value > 0 && value < 0.01 ? "<$0.01" : String(format: "$%.2f", value)
   }
 }
 
-/// What the tokens in connected local usage logs would have cost through the Claude API.
 struct Savings {
-  struct Period: Identifiable { let id: String, counts: Counts }
-  var periods = [Period](), first: Int?
+  struct Period: Identifiable {
+    let id: String
+    var counts = Counts(), longCounts = Counts()
+    var records = 0, longRecords = 0
+  }
+  var periods = ["Today", "7 days", "All recorded"].map { Period(id:$0) }
+  var first: Int?
   static var indices: [Int] { sources.indices.filter { sources[$0].enabled && sources[$0].kind == 6 } }
   static func load(_ db: Archive, _ now: Int, _ indices: [Int] = Savings.indices) throws -> Savings {
     var result = Savings()
-    for (label, key) in [("Today", "today"), ("7 days", "7d"), ("All recorded", "all")] {
-      let total = try db.total(indices, from: Report.moment(key, now) ?? 0, to: now + 1)
-      result.periods.append(Period(id: label, counts: total.counts))
-      result.first = total.first
+    guard let today = Report.moment("today", now), let week = Report.moment("7d", now) else {
+      throw Archive.Failure.database
+    }
+    try db.costBuckets(indices, today: today, week: week, now: now, threshold: ClaudePrice.threshold) {
+      bucket, long, counts, first, records in
+      result.first = min(result.first ?? first, first)
+      for i in bucket..<result.periods.count {
+        result.periods[i].counts += counts
+        result.periods[i].records += records
+        if long {
+          result.periods[i].longCounts += counts
+          result.periods[i].longRecords += records
+        }
+      }
     }
     return result
   }
+  static let assumptions = "One record per prompt. Haiku rates are 5× above 100,000 input tokens including cache reads. Cache writes use standard input rates."
   static func run(_ args: [String]) {
     guard args == ["savings"] || args == ["savings", "--json"] else {
       Report.fail("Usage: agentmeter savings [--json]")
@@ -409,21 +453,29 @@ struct Savings {
     guard let db = try? Archive(), let s = try? load(db, epoch()) else {
       Report.fail("Usage index unavailable. Open AgentMeter.", 2)
     }
+    guard s.first != nil else { Report.fail("No local usage records yet. Check Local AI in AgentMeter.", 2) }
     if args.contains("--json") {
       Report.json([
         "currency": "USD", "pricesChecked": ClaudePrice.checked, "first": s.first as Any? ?? NSNull(),
+        "estimate": true, "basis": "Claude API list prices", "assumptions": assumptions,
         "periods": s.periods.map { p -> [String: Any] in
           ["period": p.id, "input": p.counts.fresh, "cached": p.counts.cached, "output": p.counts.output,
-            "cost": Dictionary(uniqueKeysWithValues: ClaudePrice.list.map { ($0.name, $0.cost(p.counts)) })]
+            "records": p.records, "longPrompts": p.longRecords,
+            "cost": Dictionary(uniqueKeysWithValues: ClaudePrice.list.map { ($0.name, $0.estimate(p)) })]
         },
       ])
       return
     }
-    print((["at API list price"] + s.periods.map(\.id)).joined(separator: "\t"))
-    for price in ClaudePrice.list {
-      print(([price.name] + s.periods.map { ClaudePrice.dollars(price.cost($0.counts)) }).joined(separator: "\t"))
+    func row(_ title: String, _ cell: (Period) -> String) {
+      print(([title] + s.periods.map(cell)).joined(separator: "\t"))
     }
-    print((["tokens"] + s.periods.map { compact($0.counts.total) }).joined(separator: "\t"))
-    print("Prices checked \(ClaudePrice.checked). Excludes electricity and hardware.")
+    row("Est. USD at API rates") { $0.id }
+    for price in ClaudePrice.list { row(price.name) { ClaudePrice.dollars(price.estimate($0)) } }
+    row("Fresh input") { String($0.counts.fresh) }
+    row("Cache reads") { String($0.counts.cached) }
+    row("Output") { String($0.counts.output) }
+    row("Tokens") { String($0.counts.total) }
+    row("Long prompts") { String($0.longRecords) }
+    print("Prices checked \(ClaudePrice.checked). Excludes electricity and hardware. " + assumptions)
   }
 }

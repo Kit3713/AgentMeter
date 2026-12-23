@@ -194,17 +194,18 @@ final class Archive {
     }
     return result
   }
-  /// Summed counts for some sources, with the time of the first matching event.
-  func total(_ indices: [Int], from start: Int, to end: Int) throws -> (counts: Counts, first: Int?) {
+  // Bucket each event once so all periods use the same SQLite snapshot.
+  func costBuckets(_ indices: [Int], today: Int, week: Int, now: Int,
+                   threshold: Int, visit: (Int, Bool, Counts, Int, Int) -> Void) throws {
     let list = indices.compactMap { ids[$0] }.map(String.init).joined(separator: ",")
-    var result = (counts: Counts(), first: Int?.none)
-    if list.isEmpty { return result }
-    try rows(
-      "SELECT SUM(fresh),SUM(cached),SUM(output),MIN(t) FROM events WHERE src IN (\(list)) AND t>=\(start) AND t<\(end)"
-    ) { s in
-      if sqlite3_column_type(s, 3) == SQLITE_NULL { return }
-      result = (Counts(fresh: int(s, 0), cached: int(s, 1), output: int(s, 2)), int(s, 3))
+    guard !list.isEmpty else { return }
+    try rows("""
+      SELECT CASE WHEN t >= \(today) THEN 0 WHEN t >= \(week) THEN 1 ELSE 2 END,
+             (fresh + cached > \(threshold)), SUM(fresh), SUM(cached), SUM(output), MIN(t), COUNT(*)
+      FROM events WHERE src IN (\(list)) AND t >= 0 AND t <= \(now)
+      GROUP BY 1, 2
+      """) { s in
+        visit(int(s,0), int(s,1) != 0, Counts(fresh:int(s,2),cached:int(s,3),output:int(s,4)), int(s,5), int(s,6))
     }
-    return result
   }
 }

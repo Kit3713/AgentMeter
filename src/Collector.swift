@@ -46,6 +46,8 @@ final class Collector {
     try db.visit(h.since, h.now + 121) { id, f in
       h.record(id, f.source, f.model, f.session, f.time, f.counts)
     }
+    if let data = try? Data(contentsOf:cache), let previous = try? JSONDecoder().decode(Meter.self,from:data),
+       previous.today.count == sources.count { h.resume(previous) }
   }
   lazy var ag = AGReader(h)
   lazy var logs = LogReader(h)
@@ -58,6 +60,31 @@ final class Collector {
     dirty = true, refreshing = false
   var lastMinute = 0
   var hot = [String: UInt64]()
+  var lastDiscovery = 0
+  // Notifications can coalesce during heavy writes. Stat recent files even with a live stream.
+  func followRecent() {
+    for (path, size) in hot {
+      var info = stat()
+      if stat(path, &info) != 0 || info.st_mtimespec.tv_sec < h.now - 1800 {
+        hot.removeValue(forKey:path)
+      } else if info.st_size != size {
+        changed.insert(path)
+      }
+    }
+    guard h.now - lastDiscovery >= 30 else { return }
+    lastDiscovery = h.now
+    let parts = dayKey(h.now).replacingOccurrences(of:"-",with:"/")
+    for i in available where sources[i].kind == 0 {
+      let dir = sources[i].url.appendingPathComponent(parts)
+      for f in (try? fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.contentModificationDateKey,.fileSizeKey])) ?? []
+        where f.pathExtension == "jsonl" && hot[f.path] == nil {
+        guard let info = try? f.resourceValues(forKeys:[.contentModificationDateKey,.fileSizeKey]),
+          let date = info.contentModificationDate, stamp(date) >= h.now - 1800 else { continue }
+        if positions["j0:" + f.path] != info.fileSize { changed.insert(f.path) }
+        hot[f.path] = UInt64(info.fileSize ?? 0)
+      }
+    }
+  }
   var publish: ((ViewData) -> Void)?
   let qfile = support.appendingPathComponent("windows.json")
   func start() {
@@ -126,6 +153,9 @@ final class Collector {
         else { continue }
         let t = stamp(date)
         if !first && t < lastScan - 10 && url.pathExtension != "db" { continue }
+        if url.pathExtension == "jsonl", t >= h.now - 1800 {
+          hot[url.path] = UInt64(info.fileSize ?? 0)
+        }
         if url.pathExtension == "jsonl" && positions["j\(kind):" + url.path] == info.fileSize {
           continue
         }
@@ -190,6 +220,7 @@ final class Collector {
     for (k, a) in h.lastSeen
     where a.running && (sources[a.provider].kind != 0 || h.now - a.last > 900) {
       h.lastSeen[k]?.running = false
+      h.lastSeen[k]?.signal = nil
     }
     if available.contains(1) {
       let dir = home.appendingPathComponent(".claude/sessions")
@@ -201,14 +232,17 @@ final class Collector {
           let pid = obj["pid"] as? Int32, pid > 0, kill(pid, 0) == 0
         else { continue }
         let k = "CC-" + sid.suffix(10)
-        h.lastSeen[k]?.running = true
+        let started = obj["statusUpdatedAt"] as? Int ?? h.now
+        h.claudeBusy(String(k), started > 10_000_000_000 ? started / 1000 : started)
         if h.names[k] == nil, let title = obj["name"] as? String { h.name(k, title) }
       }
     }
     if let data = try? Data(contentsOf: support.appendingPathComponent("claude-limits.json")),
       let list = try? JSONDecoder().decode([Sample].self, from: data)
     {
-      for l in list where l.provider == 1 && available.contains(1) { h.observe(l) }
+      if sources[1].enabled {
+        for l in list where l.provider == 1 { h.observe(l) }
+      }
     }
   }
   func poll() {
@@ -236,7 +270,7 @@ final class Collector {
       let value = raw
       self.queue.async {
         self.h.now = epoch()
-        self.ag.limits(value)
+        if self.defaults.bool(forKey:"poll") { self.ag.limits(value) }
         self.refreshing = false
         self.dirty = true
       }
@@ -245,6 +279,11 @@ final class Collector {
   func run() {
     autoreleasepool {
       h.tick(epoch())
+      if !defaults.bool(forKey:"poll") {
+        for key in ["2-300","3-300","2-10080","3-10080"] { h.quotas.removeValue(forKey:key) }
+        h.issues.remove("AG quota unavailable")
+        lastPoll = 0
+      }
       if defaults.bool(forKey: "poll"), h.now - lastPoll >= 180,
         available.contains(2) || available.contains(3)
       {
@@ -256,16 +295,8 @@ final class Collector {
         batchRunning = true
         batch()
       }
-      if stream == nil {
-        for (path, size) in hot {
-          var info = stat()
-          if stat(path, &info) != 0 || info.st_mtimespec.tv_sec < h.now - 1800 {
-            hot.removeValue(forKey: path)
-          } else if info.st_size != size {
-            changed.insert(path)
-          }
-        }
-      }
+      followRecent()
+      let wasBusy = Set(h.lastSeen.values.filter { $0.running }.map { $0.id })
       let paths = Array(changed.prefix(24))
       for path in paths {
         changed.remove(path)
@@ -274,6 +305,7 @@ final class Collector {
       }
       h.tick(epoch())
       busy()
+      if wasBusy != Set(h.lastSeen.values.filter { $0.running }.map { $0.id }) { dirty = true }
       var data = h.snapshot(reuseTimeline: h.now / 60 == lastMinute)
       data.indexing = queueFiles.count
       data.scanned = scanned

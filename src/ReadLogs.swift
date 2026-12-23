@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 typealias ObjectMap = [String: Any]
 func number(_ d: ObjectMap, _ k: String) -> Int { min(1_000_000_000, max(0, d[k] as? Int ?? 0)) }
@@ -52,6 +53,7 @@ final class LogReader {
     let path = url.path
     let s = keys[index] + "-" + sessionID(url, kind)
     let titled = claude && !url.pathComponents.contains("subagents")
+    let childID = claude && !titled ? String(url.deletingPathExtension().lastPathComponent.suffix(10)) : nil
     guard let handle = try? FileHandle(forReadingFrom: url) else { return }
     defer { try? handle.close() }
     var offset = offsets[path] ?? 0
@@ -107,7 +109,7 @@ final class LogReader {
           }) {
             continue
           }
-          autoreleasepool { parse(line, s, claude, profile: index) }
+          autoreleasepool { parse(line, s, claude, profile: index, childID: childID) }
         }
         offsets[path] = offset - UInt64(raw.count - start)
         consumed = start
@@ -131,7 +133,7 @@ final class LogReader {
     else { return }
     h.name(s, title)
   }
-  func parse(_ line: Data, _ s: String, _ claude: Bool, profile: Int? = nil) {
+  func parse(_ line: Data, _ s: String, _ claude: Bool, profile: Int? = nil, childID: String? = nil) {
     let index = profile ?? (claude ? 1 : 0)
     guard let obj = try? JSONSerialization.jsonObject(with: line) as? ObjectMap,
       let ts = obj["timestamp"] as? String, let t = parseTime(ts)
@@ -140,6 +142,7 @@ final class LogReader {
       guard obj["type"] as? String == "assistant", let m = obj["message"] as? ObjectMap,
         let usage = m["usage"] as? ObjectMap, let id = m["id"] as? String
       else { return }
+      if let childID { h.child(s,childID,t,m["model"] as? String ?? "Claude") }
       let write = usage["cache_creation_input_tokens"] as? Int
       let think = (usage["output_tokens_details"] as? ObjectMap)?["thinking_tokens"] as? Int
       h.record(
@@ -163,23 +166,19 @@ final class LogReader {
         (q["limit_id"] as? String ?? "codex") == "codex"
       {
         for k in ["primary", "secondary"] {
-          guard let d = q[k] as? ObjectMap, let percent = d["used_percent"] as? Double else {
+          guard let d = q[k] as? ObjectMap, let raw = d["used_percent"] as? NSNumber,
+            CFGetTypeID(raw) != CFBooleanGetTypeID(), (0...100).contains(raw.doubleValue) else {
             continue
           }
           h.observe(
             Sample(
-              provider: index, minutes: number(d, "window_minutes"), used: percent,
+              provider: index, minutes: number(d, "window_minutes"), used: raw.doubleValue,
               reset: d["resets_at"] as? Int ?? 0, time: t))
         }
       } else if let k = p["type"] as? String,
         ["task_started", "task_complete", "turn_aborted"].contains(k), t >= h.now - 21600
       {
-        var a = h.lastSeen[s] ?? Agent(id: s, provider: index, model: "Codex", last: t)
-        if t >= a.last {
-          a.last = t
-          a.running = k == "task_started"
-          h.lastSeen[s] = a
-        }
+        h.turn(s,index,t,k == "task_started")
       }
     }
   }

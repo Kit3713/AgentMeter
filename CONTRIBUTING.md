@@ -1,8 +1,10 @@
 # Contributing to AgentMeter
 
-I use AgentMeter alongside my own coding agents and plan to maintain it for that work. Contributions are welcome, especially from people with different agent setups, local models and operating systems. You can help by reproducing a measurement, improving a confusing label, documenting a provider format or sending a patch.
+[@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://github.com/abc3-Mac) maintain AgentMeter. Both review changes throughout the project. Contributions are welcome, especially from people with different agent setups, local models and operating systems. You can help by reproducing a measurement, improving a confusing label, documenting a provider format or sending a patch.
 
 ## Start with a question
+
+[Discussions](https://github.com/Kit3713/AgentMeter/discussions) is open for questions, early ideas and comparing notes. Read our [community guidelines](CODE_OF_CONDUCT.md) and [private reporting guide](SECURITY.md).
 
 - [Report an incorrect reading or a bug](https://github.com/Kit3713/AgentMeter/issues/new?template=measurement.md). Include the version, sampling interval, expected value and how you measured it.
 - [Propose a feature or integration](https://github.com/Kit3713/AgentMeter/issues/new?template=idea.md). Explain the decision you want the dashboard or CLI to help you make.
