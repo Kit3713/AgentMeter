@@ -19,6 +19,19 @@ If FUSE is unavailable, use `--appimage-extract-and-run` before any app argument
 
 The Qt application is written in [C++](main.cpp) and shares native code in [SharedCore](../SharedCore). See [packaging scripts](../Packaging/Qt) and the [CI workflow](../.github/workflows/check.yml). Packaged builds include shared Qt libraries, notices and licenses. The matching Qt Base source archive is a separate release download for developers.
 
+### What was tested for v0.4.1
+
+[Release CI](https://github.com/Kit3713/AgentMeter/actions/runs/51465546814) installed the Windows x64 Setup EXE on Windows Server 2022 and launched the installed desktop and CLI. Ubuntu 24.04 ran the x86-64 AppImage under a virtual X display. A separate Linux x86-64 server with glibc 2.39 passed the same AppImage’s headless checks for prices, SQLite, widgets, provider details and live queries.
+
+To repeat a headless check in a disposable user profile, run this from the folder with the executable AppImage.
+
+~~~sh
+QT_QPA_PLATFORM=offscreen ./AgentMeter-0.4.1-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
+./AgentMeter-0.4.1-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
+~~~
+
+Qt’s offscreen plugin can print `This plugin does not support propagateSizeHints()`. Check for the final PASS messages and a zero exit status. These tests cannot verify physical displays, window placement or desktop-specific tray integration.
+
 ## Build and launch
 
 Use the Qt environment for your compiler, or pass the Qt kit directory as CMAKE_PREFIX_PATH. Run these commands from the repository root.

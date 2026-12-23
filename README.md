@@ -2,7 +2,7 @@
 
 # AgentMeter · Task Manager for AI
 
-[![Mac and Linux checks](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml/badge.svg)](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml)
+[![macOS, Windows and Linux checks](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml/badge.svg)](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml)
 [![Latest release](https://img.shields.io/github/v/release/Kit3713/AgentMeter)](https://github.com/Kit3713/AgentMeter/releases/latest)
 [![MIT license](https://img.shields.io/badge/license-MIT-4cd6c2)](LICENSE)
 
@@ -13,6 +13,22 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 [Join Discussions](https://github.com/Kit3713/AgentMeter/discussions) · [Report an issue](https://github.com/Kit3713/AgentMeter/issues/new/choose) · [Get help](SUPPORT.md) · [Community guidelines](CODE_OF_CONDUCT.md) · [Private reports](SECURITY.md)
 
 [Download the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE)
+
+## Windows, Linux and macOS downloads
+
+The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. Windows and Linux packages include the Qt runtime and SQLite plugin. No developer tools are required.
+
+| Platform | Download v0.4.1 | Launch |
+|---|---|---|
+| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.1/AgentMeter-0.4.1-Windows-x64-Setup.exe) | Install for your account and open AgentMeter from Start. The EXE is unsigned. |
+| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.1/AgentMeter-0.4.1-Linux-x86_64.AppImage) | Mark executable and launch on a recent X11 or XWayland desktop. See [Linux requirements](Desktop/README.md). |
+| Apple silicon | [Native installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.1/AgentMeter-0.4.1-macOS-arm64.pkg) | Open the signed and notarized PKG on macOS 14 or later. |
+
+Compare downloads with [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.1/SHA256SUMS). The Qt packages are early builds. See [tested environments and limitations](Desktop/README.md#what-was-tested-for-v041). Report platform-specific issues with your OS version and sanitized steps.
+
+## Dashboard and command line
+
+The examples below use the native macOS app. For Qt, see [Windows and Linux CLI examples](Desktop/README.md#agent-queries) and [platform differences](Desktop/README.md#platform-differences).
 
 | What are you trying to find? | Dashboard | Terminal |
 |---|---|---|
@@ -25,18 +41,6 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 **Usage sources** include Codex, Claude Code, Antigravity, Grok and compatible JSONL records. **Runtime detection** is independent of provider quotas and token logs.
 
-## Windows, Linux and macOS downloads
-
-The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. Windows and Linux packages include the Qt runtime and SQLite plugin. No developer tools are required.
-
-| Platform | Download v0.4.1 | Launch |
-|---|---|---|
-| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.1/AgentMeter-0.4.1-Windows-x64-Setup.exe) | Install for your account and open AgentMeter from Start. The EXE is unsigned. |
-| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.1/AgentMeter-0.4.1-Linux-x86_64.AppImage) | Mark executable and launch on a recent X11 or XWayland desktop. See [Linux requirements](Desktop/README.md). |
-| Apple silicon | [Native installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.1/AgentMeter-0.4.1-macOS-arm64.pkg) | Open the PKG on macOS 14 or later. |
-
-Check SHA256SUMS on the release page. The Qt packages are early builds. Report platform-specific issues with your OS version and sanitized steps.
-
 On macOS, customize **Settings → Menu bar & widgets**. Select the providers, ring limit, two menu readings and four desktop readings. Right-click the menu bar for the full list. The collector keeps running when you hide a ring. Enable the desktop panel to see its widgets.
 
 **Settings → API prices** lists offline text token rates. Choose a model to edit its input, cached input, output, cache-write rates and long-input thresholds. Add a custom model ID or restore its default. Reopen AgentMeter and any long-running reporters to recalculate. New CLI queries read changes immediately. Run `agentmeter prices --json` to inspect the catalog. Qt uses **Customize → API prices** and `--prices`.
@@ -45,7 +49,9 @@ In **History**, choose the scope and model. Choose a measure in **Chart & rank**
 
 In **Agents**, select a session to see the evidence for its state, elapsed busy time if known, a 30-minute chart and model mix over the latest 15 minutes. A context capacity describes the model limit, not a measure of current occupancy. Process IDs are shown only when a matching Claude status supplied a live PID.
 
-## Get started
+<a id="get-started"></a>
+
+## Get started on macOS
 
 The Mac app requires Apple silicon and macOS 14 or newer. [Open the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) and read the signing status for that version. Quit any previous copy of AgentMeter before updating.
 
@@ -257,7 +263,7 @@ MIT licensed. The provider marks are for identification and belong to their resp
 
 ## Portability and measurement contract
 
-The shipped desktop app requires macOS. The Swift package builds the command-line reader separately. Run `swift test` and `swift run agentmeter help --json` for a portable smoke test. Linux uses the system SQLite headers (`libsqlite3-dev`). Linux supports the process reporter and machine-report reader. The native SwiftUI app runs on macOS. The separate Qt desktop target builds from Desktop/ with its own readers and platform adapters.
+Windows and Linux ship the [C++/Qt desktop and CLI](Desktop/README.md). macOS ships the native SwiftUI app and Swift CLI. The Swift package builds the command-line reader separately. Run `swift test` and `swift run agentmeter help --json` for a portable smoke test. Linux uses the system SQLite headers (`libsqlite3-dev`). Linux supports the process reporter and machine-report reader. The Qt desktop also builds on macOS from source.
 
 Port the sampler first. Follow [the synthetic counter test](Tests/Portable/CounterTests.swift) and feed [ProcessTracker](src/Impact.swift) one dictionary keyed by PID per sample. Supply each same-user process’s PID, parent PID, process start identity, executable name, cumulative user plus system CPU seconds, current footprint bytes and cumulative read/write bytes. Use a monotonic sample interval and a Unix timestamp in seconds. Keep unknown counters absent. A new PID, changed identity, wake or counter reset needs a new baseline. Use each process once and exclude the monitor tree. Supply system busy percent, logical processor count and physical memory separately.
 

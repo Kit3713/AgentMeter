@@ -14,6 +14,8 @@ Keep examples synthetic. Public issues, screenshots and logs can reveal project 
 
 ## Build and test
 
+For Windows and Linux dashboard work, start with the [C++/Qt build guide](Desktop/README.md#build-and-launch). The Qt entry point is [Desktop/main.cpp](Desktop/main.cpp), the CLI is [Desktop/cli.cpp](Desktop/cli.cpp), and [SharedCore](SharedCore) contains shared measurement logic. Use the matching compiler kit for Qt 6.8 or newer and run the CTest suite. Do not commit generated installers or build directories.
+
 On a Mac with a recent Swift toolchain and the macOS SDK, run these from the repository root.
 
 ```sh
@@ -43,3 +45,10 @@ Use a Mac with a full Xcode installation selected. Review pending agreements at 
 - `bash Packaging/notarize.sh --check` checks tools, signing identities and a local notary profile. The last step contacts Apple without uploading software.
 - `bash Packaging/notarize.sh --setup` uses Apple’s interactive prompts to store the AgentMeter profile in Keychain. Use an app-specific password or an App Store Connect key locally. Never send credentials in chat or commit them. To reuse a different profile set NOTARY_PROFILE to its name.
 - `bash Packaging/notarize.sh --release` runs tests, signs, submits, staples and verifies the app and installer. Publish only after both checks succeed. See [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
+
+
+### Windows and Linux packaging
+
+The [desktop workflow](.github/workflows/check.yml) builds the Qt apps, installs the Windows Setup EXE in a temporary path and runs the Linux AppImage under a virtual display. The tests cover the SQLite driver, dashboard, IPC and CLI. For releases, download the two AgentMeter artifacts from the successful run for the exact release commit. Include the Windows Setup EXE, Linux AppImage, matching Qt source archive and notarized Mac downloads. Recompute SHA256SUMS across all five files before publishing. Verify the public asset digests and links. Document the supported architectures, tested environments and signing status in the release notes.
+
+If an AppImage tool digest changes, review the upstream release before updating the pinned SHA-256 values in [linux.sh](Packaging/Qt/linux.sh).
