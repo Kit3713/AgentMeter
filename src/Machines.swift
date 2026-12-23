@@ -84,6 +84,34 @@ struct MachineReport: Identifiable, Codable {
   }
 }
 
+/// Speeds from an AI speed monitor (github.com/abc3-Mac/ai-speed-monitor) at an address the user enters.
+struct SpeedReport: Decodable {
+  struct Host: Decodable, Identifiable {
+    struct Memory: Decodable { let gpu_temp: Double? }
+    let name: String, model: String?
+    let last_write: Double?, live_write: Double?, phase: String?, seen_ago: Double?, recent_n: Int?
+    let mem: Memory?, hot: Double?, periods: [String: [Double]]?
+    var id: String { name }
+    var busy: Bool { (seen_ago ?? .infinity) < 60 && ((phase ?? "idle") != "idle" || (recent_n ?? 0) > 0) }
+    /// Tokens written per second now, or in the last finished reply.
+    var speed: Double? { [live_write, last_write].compactMap { $0 }.first { $0 > 0 && $0.isFinite } }
+    var hotNow: Bool { (mem?.gpu_temp ?? 0) >= (hot ?? 80) }
+    var idleAllWeek: Bool { !busy && periods?["week"].map { $0.allSatisfy { $0 == 0 } } == true }
+  }
+  let hosts: [Host]
+  static let preference = "speedMonitor"
+  static func address(_ text: String?) -> URL? {
+    guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+      let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil
+    else { return nil }
+    return url.path.hasSuffix("/api/state") ? url : url.appendingPathComponent("api/state")
+  }
+  static func parse(_ data: Data) -> SpeedReport? {
+    guard data.count <= 1_048_576 else { return nil }
+    return try? JSONDecoder().decode(Self.self, from: data)
+  }
+}
+
 enum MachineCommand {
   static let guide = """
   agentmeter report --name HOST [--tokens] [--folder DIR [--every 15..60]]

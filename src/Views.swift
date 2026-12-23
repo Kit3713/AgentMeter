@@ -947,6 +947,7 @@ struct DiagnosticsView: View {
 }
 struct SettingsView: View {
   @ObservedObject var store: Store
+  @State private var speedAddress = UserDefaults.standard.string(forKey:SpeedReport.preference) ?? ""
   func flag(_ key: String) -> Binding<Bool> {
     Binding(
       get: { store.settings.bool(forKey: key) },
@@ -1007,6 +1008,17 @@ struct SettingsView: View {
           Toggle("Show a small panel on the desktop",isOn:flag("desktopPanel"))
           Text("Limits, active agents with their titles, local usage cost and machines. Drag to move, double-click to open AgentMeter, right-click for options.")
             .font(.caption).foregroundStyle(soft)
+          if store.settings.bool(forKey:"desktopPanel") {
+            // Save on Return only, so a half-typed address is never contacted.
+            TextField("Speed monitor address (optional), such as http://127.0.0.1:8099",text:$speedAddress)
+              .textFieldStyle(.roundedBorder)
+              .onSubmit {
+                store.objectWillChange.send()
+                store.settings.set(speedAddress,forKey:SpeedReport.preference)
+              }
+            Text("Shows live tokens per second from an [AI speed monitor](https://github.com/abc3-Mac/ai-speed-monitor) you run. Press Return to save. Leave blank to make no requests.")
+              .font(.caption).foregroundStyle(soft)
+          }
         }.toggleStyle(.switch).controlSize(.small).modifier(Panel())
         Text("Monitoring").font(.headline)
         VStack(alignment: .leading, spacing: 14) {

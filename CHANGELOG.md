@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Optional desktop panel with limits, active agents, estimated API cost of local usage and machine reports. Off until enabled in Settings. It can save itself as a PNG.
+- The panel can show live local model speeds from an optional AI speed monitor address, and prices local usage for today, this week, this month and all time.
 - Antigravity usage now includes the desktop app as well as the `agy` CLI.
 
 ## 0.3.2 · Live sessions, quota details and local cost comparison

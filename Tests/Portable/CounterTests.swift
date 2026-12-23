@@ -102,6 +102,20 @@ final class CounterTests: XCTestCase {
     XCTAssertEqual(saved.periods.map(\.counts.output), [3, 33, 333])
     XCTAssertEqual(saved.first, now - 30 * 86400)
   }
+  func testCalendarSavings() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+    defer { for end in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + end) } }
+    let db = try Archive(write: true, url: url)
+    // Wednesday 23 December 2026, then that week's Monday, the Sunday before and the month before.
+    let now = 1_798_050_000
+    let facts = [(0, 1), (2, 10), (3, 100), (30, 1000)].map { days, n in
+      ("\(days)", Fact(time: now - days * 86400, source: 0, model: "m", session: "S-x", counts: Counts(fresh: n)))
+    }
+    try db.save(facts, changes: [:], samples: [])
+    let s = try Savings.calendar(db, now, [0])
+    XCTAssertEqual(s.periods.map(\.id), ["Today", "Week", "Month", "All"])
+    XCTAssertEqual(s.periods.map(\.counts.fresh), [1, 11, 111, 1111])
+  }
   func testLongPromptPricing() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
     defer { for end in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + end) } }

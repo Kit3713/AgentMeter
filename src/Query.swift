@@ -425,9 +425,23 @@ struct Savings {
   var periods = ["Today", "7 days", "All recorded"].map { Period(id:$0) }
   var first: Int?
   static var indices: [Int] { sources.indices.filter { sources[$0].enabled && sources[$0].kind == 6 } }
-  static func load(_ db: Archive, _ now: Int, _ indices: [Int] = Savings.indices) throws -> Savings {
+  /// Today, this week from Monday, this calendar month and everything recorded.
+  static func calendar(_ db: Archive, _ now: Int, _ indices: [Int] = Savings.indices) throws -> Savings {
+    let date = Date(timeIntervalSince1970: Double(now))
+    guard let monday = Calendar(identifier: .iso8601).dateInterval(of: .weekOfYear, for: date)?.start,
+      let month = Report.moment("month", now) else { throw Archive.Failure.database }
+    var result = try load(db, now, indices, since: Int(monday.timeIntervalSince1970))
+    let monthly = try load(db, now, indices, since: month).periods[1]
+    func named(_ id: String, _ p: Period) -> Period {
+      Period(id: id, counts: p.counts, longCounts: p.longCounts, records: p.records, longRecords: p.longRecords)
+    }
+    let p = result.periods
+    result.periods = [p[0], named("Week", p[1]), named("Month", monthly), named("All", p[2])]
+    return result
+  }
+  static func load(_ db: Archive, _ now: Int, _ indices: [Int] = Savings.indices, since: Int? = nil) throws -> Savings {
     var result = Savings()
-    guard let today = Report.moment("today", now), let week = Report.moment("7d", now) else {
+    guard let today = Report.moment("today", now), let week = since ?? Report.moment("7d", now) else {
       throw Archive.Failure.database
     }
     try db.costBuckets(indices, today: today, week: week, now: now, threshold: ClaudePrice.threshold) {

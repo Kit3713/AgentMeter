@@ -25,7 +25,7 @@ struct RootView: View {
     UserDefaults.standard.register(defaults: [
       "interval": 6, "monitor": true, "children": true, "poll": true, "cpu": 60, "ram": 25,
       "eco": true, "writes": 25, "rings": true, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
-      "desktopPanel": false, "panelUsage": true, "panelAgents": true, "panelSavings": true, "panelMachines": true,
+      "desktopPanel": false, "panelUsage": true, "panelAgents": true, "panelSavings": true, "panelSpeeds": true, "panelMachines": true,
     ])
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     status.button?.title = "AgentMeter"

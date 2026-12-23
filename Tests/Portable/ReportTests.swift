@@ -3,6 +3,22 @@ import XCTest
 @testable import MeterCLI
 
 final class ReportTests: XCTestCase {
+  func testSpeedMonitor() throws {
+    let data = Data(#"""
+    {"hosts":[{"name":"a","model":"m","last_write":9.5,"live_write":0,"phase":"writing","seen_ago":1,"mem":{"gpu_temp":81},"hot":80},
+    {"name":"b","last_write":0,"phase":"idle","seen_ago":2,"mem":null,"periods":{"week":[0,0,0]}},
+    {"name":"c","last_write":20,"live_write":31,"phase":"writing","seen_ago":600}]}
+    """#.utf8)
+    let hosts = try XCTUnwrap(SpeedReport.parse(data)).hosts
+    XCTAssertEqual(hosts.map(\.busy), [true, false, false])
+    XCTAssertEqual(hosts.map(\.speed), [9.5, nil, 31])
+    XCTAssertEqual(hosts.map(\.hotNow), [true, false, false])
+    XCTAssertEqual(hosts.map(\.idleAllWeek), [false, true, false])
+    XCTAssertNil(SpeedReport.parse(Data("bad".utf8)))
+    XCTAssertEqual(SpeedReport.address(" http://127.0.0.1:8099 ")?.absoluteString, "http://127.0.0.1:8099/api/state")
+    XCTAssertEqual(SpeedReport.address("http://host:1/api/state")?.absoluteString, "http://host:1/api/state")
+    for bad in [nil, "", "file:///etc/hosts", "host:80", "http://"] { XCTAssertNil(SpeedReport.address(bad)) }
+  }
   func testRoundTripAndFreshness() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true)

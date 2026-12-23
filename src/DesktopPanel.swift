@@ -2,11 +2,14 @@ import AppKit
 import SwiftUI
 
 // An optional glance panel on the desktop. It only draws what the collector already publishes.
-// Two extra reads: machine report files every 30 seconds and saved local usage every minute.
+// Extra reads happen only while it is visible: machine report files every 30 seconds, saved local usage every
+// minute and, when the user has entered an address, a speed monitor every 4 seconds.
 final class PanelState: ObservableObject {
   @Published var data: ViewData?
   @Published var machines = [MachineReport]()
   @Published var savings: Savings?
+  @Published var speeds: SpeedReport?
+  @Published var speedFailed = false
 }
 
 struct DesktopPanelView: View {
@@ -15,6 +18,8 @@ struct DesktopPanelView: View {
   @AppStorage("panelFloat") var float = false
   @AppStorage("panelUsage") var usage = true
   @AppStorage("panelAgents") var agents = true
+  @AppStorage("panelSpeeds") var speeds = true
+  @AppStorage(SpeedReport.preference) var monitor = ""
   @AppStorage("panelSavings") var savings = true
   @AppStorage("panelMachines") var machines = true
   var open: () -> Void = {}
@@ -26,6 +31,7 @@ struct DesktopPanelView: View {
         header(d)
         if usage { usageRows(d.meter) }
         if agents { agentRows(d) }
+        if speeds, SpeedReport.address(monitor) != nil { speedRows() }
         if savings, let s = state.savings, s.first != nil { savingsRows(s) }
         if machines { machineRows(d) }
         if d.meter.updated < epoch() - 150 {
@@ -49,6 +55,7 @@ struct DesktopPanelView: View {
       Divider()
       Toggle("Limits and tokens", isOn: $usage)
       Toggle("Active agents and titles", isOn: $agents)
+      if SpeedReport.address(monitor) != nil { Toggle("Local model speeds", isOn: $speeds) }
       if !Savings.indices.isEmpty { Toggle("Local usage at Claude API prices", isOn: $savings) }
       Toggle("Machines", isOn: $machines)
       Divider()
@@ -124,12 +131,40 @@ struct DesktopPanelView: View {
     }
     if list.count > 5 { Text("\(list.count - 5) more").foregroundStyle(soft).padding(.leading, 13) }
   }
+  @ViewBuilder private func speedRows() -> some View {
+    section("Local models · tokens per second")
+    if state.speedFailed || state.speeds == nil {
+      Text(state.speedFailed ? "No answer from the speed monitor" : "Waiting for the speed monitor…")
+        .foregroundStyle(state.speedFailed ? .orange : soft)
+    }
+    if !state.speedFailed, let list = state.speeds?.hosts.filter({ !$0.idleAllWeek }).prefix(8) {
+      ForEach(list) { h in
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Circle().fill(h.busy ? Color.green : .white.opacity(0.3)).frame(width: 7, height: 7)
+          VStack(alignment: .leading, spacing: 1) {
+            Text(h.name)
+            if let model = h.model {
+              Text(model).font(.system(size: 10)).foregroundStyle(soft).truncationMode(.tail).help(model)
+            }
+          }
+          Spacer(minLength: 6)
+          if let t = h.mem?.gpu_temp {
+            Text(String(format: "%.0f °C", t)).foregroundStyle(h.hotNow ? .orange : soft).fixedSize()
+          }
+          Text(h.speed.map { String(format: "%.0f", $0) } ?? "—")
+            .font(.system(size: 14, weight: .bold, design: .rounded))
+            .foregroundStyle(h.busy ? .white : soft).frame(width: 34, alignment: .trailing)
+            .help(h.busy ? "Writing speed now or in the latest reply" : "Idle. Speed of the last reply.")
+        }
+      }
+    }
+  }
   @ViewBuilder private func savingsRows(_ s: Savings) -> some View {
     section("Local usage at Claude API prices")
     VStack(alignment: .leading, spacing: 4) {
-      columns("Estimated USD", s.periods.map { $0.id == "All recorded" ? "All" : $0.id }).foregroundStyle(soft)
+      columns("Estimated USD", s.periods.map(\.id)).foregroundStyle(soft)
       ForEach(ClaudePrice.list, id: \.name) { price in
-        columns(price.name, s.periods.map { dollars(price.estimate($0)) })
+        columns(price.name.replacingOccurrences(of: "Claude ", with: ""), s.periods.map { dollars(price.estimate($0)) })
       }
       columns("Tokens", s.periods.map { compact($0.counts.total) }).foregroundStyle(soft)
     }.help("Estimate at list prices checked \(ClaudePrice.checked). Excludes electricity and hardware.")
@@ -140,7 +175,7 @@ struct DesktopPanelView: View {
       Text(label).minimumScaleFactor(0.85)
       Spacer(minLength: 4)
       ForEach(Array(values.enumerated()), id: \.offset) {
-        Text($0.element).minimumScaleFactor(0.8).frame(width: $0.offset == 2 ? 66 : 50, alignment: .trailing)
+        Text($0.element).minimumScaleFactor(0.8).frame(width: 50, alignment: .trailing)
       }
     }
   }
@@ -181,6 +216,14 @@ final class DesktopPanel {
   private var observers = [NSObjectProtocol]()
   private var scanned = 0, scanning = false, added = 0, adding = false
   private var latest: ViewData?
+  private var timer: Timer?, asking = false, asked = ""
+  private lazy var web: URLSession = {
+    let c = URLSessionConfiguration.ephemeral
+    c.timeoutIntervalForRequest = 6
+    c.httpShouldSetCookies = false
+    c.urlCache = nil
+    return URLSession(configuration: c)
+  }()
 
   init(open: @escaping () -> Void) {
     self.open = open
@@ -206,6 +249,8 @@ final class DesktopPanel {
   private func apply() {
     let settings = UserDefaults.standard
     guard settings.bool(forKey: "desktopPanel") else {
+      timer?.invalidate()
+      timer = nil
       window?.orderOut(nil)
       window = nil
       state.data = nil
@@ -221,6 +266,7 @@ final class DesktopPanel {
       panel.level = level
       panel.orderFrontRegardless()
     }
+    watchSpeeds()
     if fresh { refresh() } else { DispatchQueue.main.async { [weak self] in self?.fit() } }
   }
   private func make() -> NSPanel {
@@ -304,13 +350,50 @@ final class DesktopPanel {
       }
     }
   }
+  /// Poll only with an address, the section switched on and the panel in view.
+  private func watchSpeeds() {
+    let settings = UserDefaults.standard, text = settings.string(forKey: SpeedReport.preference) ?? ""
+    if text != asked {
+      asked = text
+      state.speeds = nil
+      state.speedFailed = false
+    }
+    guard settings.bool(forKey: "panelSpeeds"), SpeedReport.address(text) != nil else {
+      timer?.invalidate()
+      timer = nil
+      return
+    }
+    guard timer == nil else { return }
+    let next = Timer(timeInterval: 4, repeats: true) { [weak self] _ in self?.askSpeeds() }
+    next.tolerance = 1
+    RunLoop.main.add(next, forMode: .common)
+    timer = next
+    askSpeeds()
+  }
+  private func askSpeeds() {
+    let text = asked
+    guard !asking, window?.occlusionState.contains(.visible) == true, let url = SpeedReport.address(text) else { return }
+    asking = true
+    web.dataTask(with: url) { [weak self] data, response, _ in
+      let ok = (response as? HTTPURLResponse)?.statusCode == 200
+      let report = ok ? data.flatMap(SpeedReport.parse) : nil
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.asking = false
+        guard text == self.asked else { return }
+        self.state.speedFailed = report == nil
+        if let report { self.state.speeds = report }
+        DispatchQueue.main.async { self.fit() }
+      }
+    }.resume()
+  }
   private func addUp() {
     guard UserDefaults.standard.bool(forKey: "panelSavings"), !Savings.indices.isEmpty, !adding,
       epoch() - added >= 60 else { return }
     adding = true
     added = epoch()
     DispatchQueue.global(qos: .utility).async { [weak self] in
-      let next = try? Savings.load(Archive(), epoch())
+      let next = try? Savings.calendar(Archive(), epoch())
       DispatchQueue.main.async {
         guard let self else { return }
         self.adding = false
