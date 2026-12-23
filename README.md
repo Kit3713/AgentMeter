@@ -140,7 +140,7 @@ Queries read local snapshots and never call an AI. A stale or absent snapshot re
 | Source | Collection and limits |
 |---|---|
 | Codex | Local session JSONL response usage records, deduplicated by response ID. Reads quota windows by duration. Older logs without token_usage_record are unsupported. |
-| Claude Code | Local project and subagent JSONL, deduplicated by message ID. For quotas, choose **Settings → Connect Claude quotas**. It backs up personal settings locally and adds the status-line helper only when no status line exists. Limits need a compatible Claude session and may first appear in your next session. |
+| Claude Code | Local project and subagent JSONL, deduplicated by message ID. Subagent usage counts toward the session that started it. For quotas, choose **Settings → Connect Claude quotas**. It backs up personal settings locally and adds the status-line helper only when no status line exists. Limits need a compatible Claude session and may first appear in your next session. |
 | Antigravity | Reads the local CLI conversation databases using SQLite read-only mode and a version-dependent metadata decoder. Counts cache reads separately from input. Events use the first associated step time. Calls the installed `agy usage` about every three minutes for quota groups. |
 | Grok | Local updates.jsonl turn completion records, with model usage when available. Experimental. No quota ring data. |
 | Other | Dedicated JSONL folder as described above. No quota ring data. |

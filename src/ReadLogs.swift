@@ -23,6 +23,16 @@ func parseTime(_ value: String) -> Int? {
 func holds(_ base: UnsafeRawPointer, _ count: Int, _ needle: Data) -> Bool {
   needle.withUnsafeBytes { memmem(base, count, $0.baseAddress!, needle.count) != nil }
 }
+// Claude writes subagent logs to <session>/subagents/. Count them with the session that started them.
+func sessionID(_ url: URL, _ kind: Int) -> String {
+  let parts = url.pathComponents
+  if kind == 1, let i = parts.lastIndex(of: "subagents"), i > 0 {
+    return String(parts[i - 1].suffix(10))
+  }
+  return String(
+    (kind == 4 ? url.deletingLastPathComponent() : url.deletingPathExtension())
+      .lastPathComponent.suffix(10))
+}
 final class LogReader {
   let h: History
   var offsets = [String: UInt64]()
@@ -35,11 +45,7 @@ final class LogReader {
     let index = profile ?? (claude ? 1 : 0)
     let kind = sources[index].kind
     let path = url.path
-    let s =
-      keys[index] + "-"
-      + String(
-        (kind == 4 ? url.deletingLastPathComponent() : url.deletingPathExtension())
-          .lastPathComponent.suffix(10))
+    let s = keys[index] + "-" + sessionID(url, kind)
     guard let handle = try? FileHandle(forReadingFrom: url) else { return }
     defer { try? handle.close() }
     var offset = offsets[path] ?? 0
