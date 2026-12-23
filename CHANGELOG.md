@@ -6,7 +6,8 @@
 - A headless reporter for macOS and Linux with opt-in folder sharing and freshness checks.
 - Freeze live measurements for inspection, trace parent processes and reduce hidden refresh frequency.
 - A compact `brief` command, runtime filters and historical core-seconds.
-- A Finder icon, macOS installer packaging, contribution guide and issue templates.
+- A regular Dock and ⌘Tab app with a custom icon, native menus, window restoration and a macOS installer.
+- A contribution guide and issue templates.
 
 
 ## 0.2.0 · Task Manager for AI

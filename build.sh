@@ -22,3 +22,13 @@ sign() {
 sign "$app/Contents/Helpers/agentmeter"
 sign "$app"
 codesign --verify --deep --strict "$app"
+# A menu-bar-only build still launches, but disappears from the Dock and app switcher.
+plist="$app/Contents/Info.plist"
+for flag in LSUIElement LSBackgroundOnly; do
+  if [[ "$(/usr/libexec/PlistBuddy -c "Print :$flag" "$plist" 2>/dev/null || true)" == true ]]; then
+    echo "Expected a regular macOS app, found $flag" >&2
+    exit 1
+  fi
+done
+icon=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$plist")
+test -s "$app/Contents/Resources/$icon"

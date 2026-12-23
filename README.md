@@ -83,7 +83,7 @@ The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchroni
 
 ## Read the dashboard
 
-Click the menu bar rings to show or hide the dashboard. Closing the window leaves the collector running. Use the power button in the sidebar to quit.
+Switch to AgentMeter with the Dock or ⌘Tab. Click the Dock icon or press ⌘1 to bring back the dashboard. The menu bar rings also toggle the window. ⌘, opens Settings. Closing the window (⌘W) keeps monitoring active. Quit with ⌘Q or the sidebar power button.
 
 - **Agents** compares each session’s last 15 minutes with the previous 15 minutes. Search by model, source or abbreviated session ID. Click a row to see the breakdown. Recent means activity in the last two minutes. Busy requires a provider signal.
 - **Performance** ranks AI processes by CPU, physical footprint, read rate or write rate. Select a client to inspect its processes. Freeze the display to inspect a changing list while collection continues. Click a process to see the observed parent chain and measured data. The headline, chart and rows all use total CPU capacity. Seven cores busy for a full sample on an 18-core machine is 38.9%. This measures CPU time, with each logical core weighted equally. The CPU bar splits direct clients, tools and an estimated remainder of system load. Filter by name or PID, or choose Direct or Tools to narrow the table. The selection summary covers matches. The charts cover the entire monitored set.

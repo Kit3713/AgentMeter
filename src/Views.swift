@@ -853,7 +853,7 @@ struct SettingsView: View {
             }.pickerStyle(.segmented).labelsHidden().frame(width: 230)
           }
           Toggle("Use a slower refresh when hidden · at least 15 seconds",isOn:flag("eco"))
-          Toggle("Open in the menu bar after setup",isOn:flag("quietLaunch"))
+          Toggle("Start with the dashboard closed after setup",isOn:flag("quietLaunch"))
           Toggle("Reduce disk writes · save agent reports about once a minute", isOn:flag("lowWrite"))
           Toggle("Measure AI processes and system load", isOn: flag("monitor"))
           Toggle("Include tools launched by AI clients", isOn: flag("children"))

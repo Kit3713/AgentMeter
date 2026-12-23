@@ -24,7 +24,7 @@ struct LocalView: View {
             Button("Enable process monitoring in Settings…") { store.show(6) }
           }
           LocalTokens(store:store,meter:d.meter)
-          Text("Closing the window leaves AgentMeter in the menu bar. Quit with the power button to stop monitoring.")
+          Text("Closing the window keeps monitoring active. Click the Dock icon to reopen it or press ⌘Q to quit.")
             .font(.caption).foregroundStyle(soft)
         }
       }

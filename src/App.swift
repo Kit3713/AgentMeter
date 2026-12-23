@@ -15,6 +15,7 @@ struct RootView: View {
   var latest: ViewData?
   static func main() {
     let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
     let delegate = App()
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }
@@ -33,13 +34,16 @@ struct RootView: View {
       styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false
     )
     window.title = "AgentMeter · Task Manager for AI"
-    window.titleVisibility = .hidden
+    window.titleVisibility = .visible
     window.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.067, blue: 0.09, alpha: 1)
     window.titlebarAppearsTransparent = true
     window.appearance = NSAppearance(named: .darkAqua)
     window.isReleasedWhenClosed = false
     window.contentView = NSHostingView(rootView: RootView(store: store))
-    window.center()
+    window.collectionBehavior = [.primary, .fullScreenPrimary]
+    if !window.setFrameUsingName("AgentMeterDashboard") { window.center() }
+    window.setFrameAutosaveName("AgentMeterDashboard")
+    installMenus()
     if store.setup || !UserDefaults.standard.bool(forKey:"quietLaunch") { show() }
     updateVisibility()
     for note in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
@@ -47,7 +51,7 @@ struct RootView: View {
     }
     collector.publish = { [weak self] d in
       self?.latest = d
-      if self?.window.isVisible == true && self?.window.isMiniaturized == false {
+      if self?.window.occlusionState.contains(.visible) == true {
         self?.store.data = d
       }
       self?.menu(d.meter)
@@ -71,17 +75,60 @@ struct RootView: View {
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     show()
-    return true
+    return false
+  }
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+  private func installMenus() {
+    let bar = NSMenu()
+    func submenu(_ name: String) -> NSMenu {
+      let menu = NSMenu(title: name)
+      bar.addItem(withTitle: name, action: nil, keyEquivalent: "").submenu = menu
+      return menu
+    }
+    let app = submenu("AgentMeter")
+    app.addItem(withTitle: "About AgentMeter", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    app.addItem(.separator())
+    app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+    app.addItem(.separator())
+    app.addItem(withTitle: "Hide AgentMeter", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
+    app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+    app.addItem(.separator())
+    app.addItem(withTitle: "Quit AgentMeter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+    let edit = submenu("Edit")
+    edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    edit.addItem(.separator())
+    edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+    let windows = submenu("Window")
+    windows.addItem(withTitle: "Show Dashboard", action: #selector(show), keyEquivalent: "1").target = self
+    windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+    windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+    windows.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    NSApp.mainMenu = bar
+    NSApp.windowsMenu = windows
+  }
+  @objc private func openSettings() {
+    if !store.setup { store.show(6) }
+    show()
   }
   @objc func updateVisibility() {
     let visible = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
     if visible { store.data = latest }
     collector.queue.async { self.collector.hidden = !visible }
   }
-  func show() {
+  @objc func show() {
     store.data = latest
+    if NSApp.isHidden { NSApp.unhide(nil) }
+    if window.isMiniaturized { window.deminiaturize(nil) }
+    NSApp.activate()
     window.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
   }
   @objc func toggle() {
     if window.isVisible && window.isKeyWindow { window.orderOut(nil) } else { show() }
