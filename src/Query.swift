@@ -18,7 +18,7 @@ struct Report {
   ]
   static let commands = [
     "-q", "query", "tokens", "models", "agents", "history", "disk", "impact", "diagnose", "resets",
-    "brief", "claude", "report", "machines", "alerts", "sources",
+    "brief", "claude", "report", "machines", "savings", "alerts", "sources",
     "--json", "statusline",
   ]
   static let guide = """
@@ -27,6 +27,7 @@ struct Report {
       agentmeter brief [--json]        busiest tools, system and local runtime impact
       agentmeter report --help         headless Mac/Linux aggregate reporter
       agentmeter machines --help       inspect reports from a shared folder
+      agentmeter savings [--json]      local model tokens at Claude API list prices
       agentmeter -q                    one line of quotas, activity and pace
       agentmeter sources               source keys, configured accounts and coverage
       agentmeter query --help          filters, grouping and examples
@@ -73,6 +74,7 @@ struct Report {
       json([
         "commands": commands,
         "claude":"today across enabled Claude accounts, primary quota health, --json",
+        "savings":"local usage logs priced at Claude API list prices, --json",
         "brief":"snapshot only, top CPU, memory and write rate, --json",
         "report":"--name HOST [--tokens] [--folder DIR [--every 15..60]]",
         "machines":"[--folder DIR] [--name HOST] [--json]",
@@ -363,5 +365,65 @@ struct Report {
             .joined(separator: "\t"))
       }
     }
+  }
+}
+
+/// US dollars per million tokens. Update the list and the date together.
+struct ClaudePrice {
+  let name: String, input: Double, cached: Double, output: Double
+  static let checked = "2026-12-23"
+  static let page = "https://platform.claude.com/docs/en/about-claude/pricing"
+  // Haiku 5.5 costs more for prompts above 100,000 tokens. Totals cannot show prompt length.
+  static let list = [
+    ClaudePrice(name: "Claude Opus 5.6", input: 4, cached: 0.2, output: 20),
+    ClaudePrice(name: "Claude Sonnet 5.6", input: 2, cached: 0.1, output: 10),
+    ClaudePrice(name: "Claude Haiku 5.5", input: 0.1, cached: 0.01, output: 0.5),
+  ]
+  func cost(_ c: Counts) -> Double {
+    (Double(c.fresh) * input + Double(c.cached) * cached + Double(c.output) * output) / 1_000_000
+  }
+  static func dollars(_ value: Double) -> String {
+    value > 0 && value < 0.01 ? "<$0.01" : String(format: "$%.2f", value)
+  }
+}
+
+/// What the tokens in connected local usage logs would have cost through the Claude API.
+struct Savings {
+  struct Period: Identifiable { let id: String, counts: Counts }
+  var periods = [Period](), first: Int?
+  static var indices: [Int] { sources.indices.filter { sources[$0].enabled && sources[$0].kind == 6 } }
+  static func load(_ db: Archive, _ now: Int, _ indices: [Int] = Savings.indices) throws -> Savings {
+    var result = Savings()
+    for (label, key) in [("Today", "today"), ("7 days", "7d"), ("All recorded", "all")] {
+      let total = try db.total(indices, from: Report.moment(key, now) ?? 0, to: now + 1)
+      result.periods.append(Period(id: label, counts: total.counts))
+      result.first = total.first
+    }
+    return result
+  }
+  static func run(_ args: [String]) {
+    guard args == ["savings"] || args == ["savings", "--json"] else {
+      Report.fail("Usage: agentmeter savings [--json]")
+    }
+    guard !indices.isEmpty else { Report.fail("No local usage log connected. See Local AI in AgentMeter.", 2) }
+    guard let db = try? Archive(), let s = try? load(db, epoch()) else {
+      Report.fail("Usage index unavailable. Open AgentMeter.", 2)
+    }
+    if args.contains("--json") {
+      Report.json([
+        "currency": "USD", "pricesChecked": ClaudePrice.checked, "first": s.first as Any? ?? NSNull(),
+        "periods": s.periods.map { p -> [String: Any] in
+          ["period": p.id, "input": p.counts.fresh, "cached": p.counts.cached, "output": p.counts.output,
+            "cost": Dictionary(uniqueKeysWithValues: ClaudePrice.list.map { ($0.name, $0.cost(p.counts)) })]
+        },
+      ])
+      return
+    }
+    print((["at API list price"] + s.periods.map(\.id)).joined(separator: "\t"))
+    for price in ClaudePrice.list {
+      print(([price.name] + s.periods.map { ClaudePrice.dollars(price.cost($0.counts)) }).joined(separator: "\t"))
+    }
+    print((["tokens"] + s.periods.map { compact($0.counts.total) }).joined(separator: "\t"))
+    print("Prices checked \(ClaudePrice.checked). Excludes electricity and hardware.")
   }
 }

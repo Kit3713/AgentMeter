@@ -77,4 +77,29 @@ final class CounterTests: XCTestCase {
     let direct = p.update(rows,load:load,monitor:6,children:false)
     XCTAssertEqual(direct.localRows.map(\.id), [2,4])
   }
+  func testSavings() throws {
+    let prices = Dictionary(uniqueKeysWithValues: ClaudePrice.list.map { ($0.name, $0) })
+    let million = Counts(fresh: 1_000_000, cached: 1_000_000, output: 1_000_000)
+    XCTAssertEqual(try XCTUnwrap(prices["Claude Opus 5.6"]).cost(million), 24.2, accuracy: 1e-9)
+    XCTAssertEqual(try XCTUnwrap(prices["Claude Sonnet 5.6"]).cost(million), 12.1, accuracy: 1e-9)
+    XCTAssertEqual(try XCTUnwrap(prices["Claude Haiku 5.5"]).cost(million), 0.61, accuracy: 1e-9)
+    XCTAssertEqual(ClaudePrice.dollars(0), "$0.00")
+    XCTAssertEqual(ClaudePrice.dollars(0.004), "<$0.01")
+    XCTAssertEqual(ClaudePrice.dollars(12.345), "$12.35")
+
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+    defer { for end in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + end) } }
+    let now = 1_798_050_000
+    let db = try Archive(write: true, url: url)
+    XCTAssertNil(try Savings.load(db, now, [0]).first)
+    func fact(_ source: Int, _ time: Int, _ n: Int) -> Fact {
+      Fact(time: time, source: source, model: "m", session: "S-x", counts: Counts(fresh: n, cached: 2 * n, output: 3 * n))
+    }
+    try db.save([("a", fact(0, now, 1)), ("b", fact(0, now - 3 * 86400, 10)), ("c", fact(0, now - 30 * 86400, 100)),
+      ("d", fact(1, now, 5000)), ("e", fact(0, now + 60, 9000))], changes: [:], samples: [])
+    let saved = try Savings.load(db, now, [0])
+    XCTAssertEqual(saved.periods.map(\.counts.fresh), [1, 11, 111])
+    XCTAssertEqual(saved.periods.map(\.counts.output), [3, 33, 333])
+    XCTAssertEqual(saved.first, now - 30 * 86400)
+  }
 }
