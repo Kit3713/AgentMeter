@@ -41,7 +41,7 @@ struct Report {
       agentmeter resets | alerts       fresh windows or attention needed
       agentmeter --json                complete usage snapshot
       agentmeter help --json           command schema for agents
-    Remaining % is 5h/7d. ? means unavailable. CX Codex, CC Claude Code,
+    Remaining % is 5h/7d. ? means unavailable. uncapped means no 5h cap. CX Codex, CC Claude Code,
     AGG Antigravity Gemini, AGC Antigravity Claude/GPT, GR Grok.
     Exit 0 success, 1 bad request, 2 stale/missing data. No automatic routing.
     """

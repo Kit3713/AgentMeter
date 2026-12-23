@@ -79,6 +79,7 @@ import Foundation
     let stale = age > 90 || age < -10
     let flags = (stale ? "STALE \(duration(age)) " : "") + (s.problems.isEmpty ? "" : "PARTIAL ")
     func percent(_ i: Int, _ m: Int) -> String {
+      if !stale && m == 300 && s.noFiveHourCap(i,at:now) != nil { return "uncapped" }
       guard !stale, let l = s.limit(i, m), l.valid(now) else { return "?" }
       return "\(l.remaining)"
     }
@@ -150,6 +151,18 @@ import Foundation
           var row:[String:Any] = ["account":keys[i],"provider":providers[i],"minutes":minutes,"state":state]
           let check = ["Codex","Claude","Antigravity","Antigravity"][sources[i].kind]
           if i < 4 { row["checked"] = s.checks?[check] }
+          if !stale && minutes == 300, let counts = s.fiveHourTokens, counts.indices.contains(i) {
+            row["last300CompleteMinutesTokens"] = counts[i].total
+          }
+          if !stale && minutes == 300, let plan = s.noFiveHourCap(i,at:now) {
+            row["state"] = "no 5h cap"
+            row["plan"] = plan
+            row["observed"] = s.limit(i,10080)?.time
+            row["source"] = s.limit(i,10080)?.origin
+            rows.append(row)
+            if !args.contains("--json") { print(providers[i],"5h",plan,"· Unlimited") }
+            continue
+          }
           var text = state
           if let l {
             row["observed"] = l.time

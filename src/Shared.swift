@@ -44,6 +44,7 @@ func blank() -> [Counts] { Array(repeating: Counts(), count: providers.count) }
 struct Sample: Codable {
   var provider: Int, minutes: Int, used: Double, reset: Int, time: Int
   var feed: String? = nil
+  var weeklyOnlyPlan: String? = nil
   var remaining: Int { Int(leftPct.rounded()) }
   var leftPct: Double { (max(0,100-used)*10000).rounded()/10000 }
   var window: String { minutes == 300 ? "5h" : "7d" }
@@ -86,6 +87,14 @@ struct Meter: Codable {
   var limits: [Sample], exhaust: [String: Int], days: [String: Int], models: [String: Counts],
     problems: [String]
   var checks: [String:Int]? = nil
+  var fiveHourTokens: [Counts]? = nil
+  func noFiveHourCap(_ i:Int, at now:Int) -> String? {
+    guard limit(i,300)?.valid(now) != true, let weekly = limit(i,10080), weekly.valid(now),
+      let plan = weekly.weeklyOnlyPlan else { return nil }
+    if i == 1 && plan == "Ultra" { return plan }
+    if i == 0 && ["Pro Max","Pro","Pro Lite"].contains(plan) { return plan }
+    return nil
+  }
   var busyCount: Int { recent.filter { $0.running }.count }
   var childCount: Int { recent.reduce(0) { $0 + ($1.children?.count ?? 0) } }
   var totalToday: Int { sum(today).total }
@@ -244,6 +253,7 @@ enum ClaudeFeed {
   static func status(_ m: Meter, now: Int) -> String {
     guard sources[1].enabled else { return "Claude Code is disabled in Sources." }
     let windows = m.limits.filter { $0.provider == 1 && $0.valid(now) }
+    if m.noFiveHourCap(1,at:now) == "Ultra" { return "Claude Ultra · No 5-hour cap. The weekly limit still applies." }
     if windows.count >= 2 { return "Both Claude Code quota windows are fresh." }
     if let w = windows.first {
       return "Claude Code reports the \(w.minutes == 300 ? "5-hour" : "7-day") window only. The other window has no fresh data."
@@ -260,7 +270,7 @@ enum ClaudeFeed {
           let obj = try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
           let line = obj["statusLine"] as? [String:Any], let cmd = line["command"] as? String,
           cmd.contains("agentmeter"), cmd.contains("statusline") else {
-      return "No AgentMeter status line detected in personal Claude Code settings. Check Settings → Connect Claude quotas."
+      return "No AgentMeter status line detected in personal Claude Code settings. See Settings → Connect subscription limits."
     }
     guard fm.isExecutableFile(atPath:home.appendingPathComponent(".local/bin/agentmeter").path) else {
       return "The AgentMeter CLI link is missing. Check Diagnostics."
@@ -314,6 +324,14 @@ struct PlanScreen {
   }
 }
 enum PlanParser {
+  static func codexTier(_ value:Any?) -> String? {
+    switch (value as? String)?.lowercased() {
+    case "promax": return "Pro Max"
+    case "pro": return "Pro"
+    case "prolite": return "Pro Lite"
+    default: return nil
+    }
+  }
   static func codex(_ data:Data,now:Int) -> [Sample] {
     typealias Map = [String:Any]
     guard let root = try? JSONSerialization.jsonObject(with:data) as? Map,
@@ -325,7 +343,9 @@ enum PlanParser {
         [300,10080].contains(m), let pct = obj["usedPercent"] as? NSNumber,
         CFGetTypeID(pct) != CFBooleanGetTypeID(), (0...100).contains(pct.doubleValue),
         let reset = obj["resetsAt"] as? Int, reset > now else { return nil }
-      return Sample(provider:0,minutes:m,used:pct.doubleValue,reset:reset,time:now,feed:"Codex account")
+      let only = m == 10080 && key == "primary" && plan["secondary"] is NSNull
+      return Sample(provider:0,minutes:m,used:pct.doubleValue,reset:reset,time:now,feed:"Codex account",
+        weeklyOnlyPlan:only ? codexTier(plan["planType"]) : nil)
     }
   }
   static func match(_ pattern:String,_ input:String) -> [String]? {
@@ -361,17 +381,26 @@ enum PlanParser {
       let used = ["left","remaining"].contains(parts[1].lowercased()) ? 100-pct : pct
       result.append(Sample(provider:1,minutes:minutes,used:used,reset:reset,time:now,feed:"Claude /usage"))
     }
-    for line in screen.lowercased().split(separator:"\n") {
-      let s = line.trimmingCharacters(in:.whitespaces)
+    for line in screen.split(separator:"\n") {
+      let original = line.trimmingCharacters(in:.whitespaces)
+      let s = original.lowercased()
       if s.hasPrefix("current ") || s.hasPrefix("weekly") || s.hasPrefix("extra usage") || s.hasPrefix("usage credits") {
         finish()
         minutes = s.hasPrefix("current session") ? 300 :
           (s.hasPrefix("current week") || s.hasPrefix("weekly")) && s.contains("all models") ? 10080 : 0
         section = ""
       }
-      if minutes > 0 { section += " " + s }
+      if minutes > 0 { section += " " + original }
     }
     finish()
+    // Never infer an unlimited plan from a missing percentage alone. Ultra
+    // accounts with temporary caps still have a Current session section.
+    let text = screen.lowercased()
+    if result.count == 1, result[0].minutes == 10080,
+       text.range(of:#"\bclaude[ \t]+ultra\b"#,options:.regularExpression) != nil, !text.contains("current session"),
+       !text.contains("5-hour"), !text.contains("five-hour") {
+      result[0].weeklyOnlyPlan = "Ultra"
+    }
     return result
   }
 }

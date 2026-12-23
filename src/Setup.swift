@@ -7,10 +7,11 @@ struct Setup: View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Data sources").font(.title.bold())
       Text(
-        "Choose local usage folders. No API keys required. If a folder is missing, use that service once and reopen AgentMeter."
+        "Choose your tools below. Finish setup, then open Quotas to verify live readings. No API keys required."
       ).foregroundStyle(.secondary)
       ScrollView {
         VStack(spacing: 10) {
+          ConnectionGuide(m:store.data?.meter)
           ForEach(store.draft.indices, id: \.self) { i in
             let src = store.draft[i]
             let original = sources.firstIndex { $0.key == src.key && $0.path == src.path }
@@ -139,5 +140,46 @@ struct Setup: View {
         }
       }
     } catch { store.note = error.localizedDescription }
+  }
+}
+
+struct ConnectionGuide: View {
+  let m: Meter?
+  var body: some View {
+    VStack(alignment:.leading,spacing:9) {
+      Text("Connect subscription limits").font(.headline)
+      Text("Sign in once in Terminal with the same accounts you use in the apps. AgentMeter checks limits automatically. Local token logs work separately.")
+        .font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+      row(1,"Claude Code","claude","claude auth login --claudeai","Choose your subscription, not API billing.")
+      row(0,"Codex","codex","codex login","Use your ChatGPT account.")
+      row(2,"Antigravity","agy","agy","Sign in, then check /usage for both pools.")
+      Text("A checkmark means a fresh quota was received. A plan name in the 5h slot means the weekly limit applies without a five-hour cap. A dash means unknown.")
+        .font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+    }.modifier(Panel())
+  }
+  func row(_ i:Int,_ name:String,_ tool:String,_ command:String,_ hint:String) -> some View {
+    let fresh = m?.tightest(i) != nil || (i == 2 && m?.tightest(3) != nil)
+    let installed = PlanProbe.executable(tool) != nil
+    return HStack(spacing:8) {
+      Brand(index:i)
+      Text(name).frame(width:94,alignment:.leading)
+      if fresh {
+        Label("Connected",systemImage:"checkmark.circle.fill").foregroundStyle(accent)
+        Spacer()
+        if let m, let plan = m.noFiveHourCap(i,at:m.updated) {
+          Text(plan + " · Unlimited 5h").foregroundStyle(soft)
+        }
+      } else {
+        Text(installed ? command : "Install " + tool + " CLI").font(.system(.callout,design:.monospaced)).textSelection(.enabled)
+        Spacer()
+        Text(hint).foregroundStyle(soft).font(.caption)
+        if installed {
+          Button("Copy") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command,forType:.string)
+          }.help("Copy the sign-in command for " + name)
+        }
+      }
+    }.font(.callout)
   }
 }

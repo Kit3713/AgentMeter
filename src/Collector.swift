@@ -349,10 +349,7 @@ final class Collector {
     DispatchQueue.global(qos: .background).async {
       let p = Process()
       let out = Pipe()
-      p.executableURL = [
-        home.appendingPathComponent(".local/bin/agy"),
-        URL(fileURLWithPath: "/opt/homebrew/bin/agy"), URL(fileURLWithPath: "/usr/local/bin/agy"),
-      ].first { fm.isExecutableFile(atPath: $0.path) }
+      p.executableURL = PlanProbe.executable("agy").map { URL(fileURLWithPath:$0) }
       p.arguments = ["usage"]
       p.standardOutput = out
       p.standardInput = FileHandle.nullDevice
@@ -511,11 +508,13 @@ final class Collector {
 
 // One dedicated child per check. Never attach to an existing terminal or agent.
 enum PlanProbe {
+  static let paths = [home.path+"/.local/bin/", "/opt/homebrew/bin/", "/usr/local/bin/",
+                      home.path+"/.npm-global/bin/", "/Applications/Codex.app/Contents/Resources/"]
+  static func executable(_ name:String) -> String? {
+    paths.map { $0+name }.first(where:fm.isExecutableFile(atPath:))
+  }
   static func run(_ claude:Bool) -> ([Sample],String?) {
-    let name = claude ? "claude" : "codex"
-    let paths = [home.path+"/.local/bin/", "/opt/homebrew/bin/", "/usr/local/bin/",
-                 home.path+"/.npm-global/bin/", "/Applications/Codex.app/Contents/Resources/"]
-    guard let path = paths.map({ $0+name }).first(where:fm.isExecutableFile(atPath:)) else {
+    guard let path = executable(claude ? "claude" : "codex") else {
       return ([],claude ? "Claude quota · CLI not installed" : "Codex quota check failed")
     }
     let p = Process()

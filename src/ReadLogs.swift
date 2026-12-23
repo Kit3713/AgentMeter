@@ -209,7 +209,9 @@ final class LogReader {
           h.observe(
             Sample(
               provider: index, minutes: number(d, "window_minutes"), used: raw.doubleValue,
-              reset: d["resets_at"] as? Int ?? 0, time: t))
+              reset: d["resets_at"] as? Int ?? 0, time: t,
+              weeklyOnlyPlan: index == 0 && k == "primary" && number(d,"window_minutes") == 10080
+                && q["secondary"] is NSNull ? PlanParser.codexTier(q["plan_type"]) : nil))
         }
       } else if let k = p["type"] as? String,
         ["task_started", "task_complete", "turn_aborted"].contains(k), t >= h.now - 21600

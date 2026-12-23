@@ -159,7 +159,7 @@ final class History {
     var daily = dates.map { Bar(id: $0) }
     let hour = stamp(calendar.dateInterval(of: .hour, for: dateAt(now))!.start)
     var hourly = (-23...0).map { Bar(id: hour + $0 * 3600) }
-    var week = blank()
+    var week = blank(), fiveHours = blank()
     var pace = 0
     var forecast = 0
     let end = now - now % 60
@@ -169,6 +169,7 @@ final class History {
       for (p, c) in rows {
         daily[i].rows[p] += c
         week[p] += c
+        if t >= end-18000 && t < end { fiveHours[p] += c }
         if t >= hourly[0].id && j < 24 { hourly[j].rows[p] += c }
         if t >= end - 900 && t < end { pace += c.total }
         if t >= end - 3600 && t < end { forecast += c.total }
@@ -205,7 +206,7 @@ final class History {
       updated: now, today: daily[6].rows, week: week,
       recent: agents.filter { $0.last >= now - 120 || $0.running }, perMinute: pace / 15,
       projectedHour: forecast, limits: limits, exhaust: risks, days: days, models: models,
-      problems: issues.sorted())
+      problems: issues.sorted(),fiveHourTokens:fiveHours)
     if reuseTimeline, let time = cachedTimeline {
       return ViewData(activity:activity,meter:meter,time:time,hourly:hourly,daily:daily,agents:agents)
     }

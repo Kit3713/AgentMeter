@@ -91,6 +91,9 @@ struct DesktopPanelView: View {
             Spacer()
             Text(compact(m.today[i].total)).foregroundStyle(soft)
           }
+          if let plan = m.noFiveHourCap(i,at:m.updated) {
+            Text(plan + " · Unlimited 5h").font(.caption).foregroundStyle(soft)
+          }
           ForEach([300, 10080], id: \.self) { w in
             if let l = m.limit(i, w), l.valid(m.updated) { limitRow(l, m) }
           }

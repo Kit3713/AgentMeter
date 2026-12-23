@@ -711,7 +711,7 @@ struct HistoryView: View {
         ForEach(["Total","Uncached","Input","Cache reads","Output","Records","Peak / record"],id:\.self) { Text($0) }
       }.frame(width:204)
       Spacer()
-      if store.span == "Today"
+      if store.span == "Today" || store.span == "Last 5 hours"
         || (store.span == "Custom" && stamp(store.to) - stamp(store.from) < 86400)
       {
         Picker("Interval", selection: $store.interval) {
@@ -805,8 +805,17 @@ struct QuotasView: View {
           HStack {
             Text("Subscription connections").font(.headline)
             Spacer()
+            Button("5h breakdown") {
+              store.usageScope = "*"
+              store.group = "Providers"
+              store.value = "Total"
+              store.historyDetail = "Tokens"
+              store.interval = "15m"
+              store.span = "Last 5 hours"
+              store.show(0)
+            }
             Button("Refresh limits") { store.refreshPlans?() }
-            Button("Manage sources…") { store.show(6) }
+            Button("Setup…") { store.show(6) }
           }
           if sources[1].enabled {
             let cc = m.today[1]
@@ -827,7 +836,9 @@ struct QuotasView: View {
               Label(ClaudeFeed.status(m,now:m.updated),systemImage:"info.circle")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
               Spacer()
-              Button("Connect Claude quotas…") { SettingsView(store:store).connect() }
+              if m.tightest(1) == nil {
+                Button("Setup guide…") { store.show(6) }
+              }
             }
             if !store.message.isEmpty { Text(store.message).foregroundStyle(accent).font(.callout) }
           }
@@ -835,7 +846,7 @@ struct QuotasView: View {
             Link("Open Claude usage",destination:URL(string:"https://claude.ai/settings/usage")!)
             Link("Open Codex usage",destination:URL(string:"https://chatgpt.com/codex/settings/usage")!)
           }
-          Text("Rings show the lowest remaining percentage among fresh windows. Automatic checks use the signed-in CLIs. Local session reports also update the rings. Missing windows are unknown.")
+          Text("Rings show the lowest remaining percentage among fresh windows. 5h token totals cover the last 300 completed minutes, including cache reads. Plan limits follow provider reset times.")
             .font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
           ForEach(["Claude","Codex","Antigravity"],id: \.self) { key in
             if let t = m.checks?[key] {
@@ -1004,7 +1015,7 @@ struct SettingsView: View {
   }
   func connect() {
     let alert = NSAlert()
-    alert.messageText = "Connect Claude Code quotas?"
+    alert.messageText = "Add optional Claude Code status line?"
     alert.informativeText =
       "Add the AgentMeter status line to your personal Claude Code settings. Creates settings if missing or backs up an existing file first. Existing status lines are preserved."
     alert.addButton(withTitle: "Connect")
@@ -1109,6 +1120,7 @@ struct SettingsView: View {
           step("AI memory share", "ram", "%", 5...100, 5)
           step("AI write rate", "writes", " MB/s", 5...1000, 5)
         }.modifier(Panel())
+        ConnectionGuide(m:store.data?.meter)
         Text("Data sources").font(.headline)
         HStack {
           Button("Manage sources and accounts…") {
@@ -1118,7 +1130,7 @@ struct SettingsView: View {
             store.draft = sources
             store.setup = true
           }
-          Button("Connect Claude quotas…") { connect() }
+          Button("Optional Claude status line…") { connect() }
           Spacer()
         }
         if !store.message.isEmpty { Text(store.message).foregroundStyle(accent) }

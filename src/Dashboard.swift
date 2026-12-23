@@ -82,13 +82,13 @@ final class Store: ObservableObject {
       return
     }
     let first =
-      key == "Custom"
+      key == "Last 5 hours" ? now - now % 60 - 18000 : key == "Custom"
       ? begin
       : (Report.moment(
         key == "7 days"
           ? "7d" : key == "30 days" ? "30d" : key == "All time" ? "all" : key.lowercased(), now)
         ?? midnight(now))
-    let last = key == "Custom" ? min(end, now + 1) : now + 1
+    let last = key == "Last 5 hours" ? now - now % 60 : key == "Custom" ? min(end, now + 1) : now + 1
     let tokens = tab == 0
     let scope = usageScope
     let selected = Set(sources.indices.filter { i in
@@ -175,7 +175,11 @@ struct RingCard: View {
         let l = m.limit(i, w)
         HStack {
           Text(w == 300 ? "5h" : "7d").foregroundStyle(.secondary)
-          if let l = l, l.valid(m.updated) {
+          if w == 300, let plan = m.noFiveHourCap(i,at:m.updated) {
+            Spacer()
+            Text(plan + " · Unlimited").fontWeight(.medium).foregroundStyle(palette[i])
+              .help("No five-hour cap. The weekly limit still applies.")
+          } else if let l = l, l.valid(m.updated) {
             Text(l.summary).minimumScaleFactor(0.7).lineLimit(1)
             Spacer()
             Text(duration(l.reset - m.updated)).foregroundStyle(.secondary)
@@ -184,6 +188,14 @@ struct RingCard: View {
             Text(l?.state(m.updated).capitalized ?? "Not reported").foregroundStyle(.secondary)
           }
         }.font(.caption.monospacedDigit())
+      }
+      if let counts = m.fiveHourTokens, counts.indices.contains(i) {
+        Divider()
+        HStack {
+          Text("Last 5h · tokens").foregroundStyle(.secondary)
+          Spacer()
+          Text(compact(counts[i].total)).monospacedDigit()
+        }.font(.caption).help(counts[i].total.formatted() + " tokens in the last 300 completed minutes, including cache reads.")
       }
     }.frame(maxWidth: .infinity, alignment: .leading).modifier(Panel())
       .help("Remaining quota and time until reset. Gray means no fresh reading. AG = Antigravity.")
@@ -446,9 +458,10 @@ struct Dashboard: View {
                           let fresh = l?.valid(m.updated) == true
                           HStack(spacing:4) {
                             Text(minutes == 300 ? "5h" : "7d").font(.system(size:9))
-                            Text(fresh ? String(l?.remaining ?? 0) + "%" : "—")
+                            let plan = minutes == 300 ? m.noFiveHourCap(i,at:m.updated) : nil
+                            Text(plan.map { $0 + " ∞" } ?? (fresh ? String(l?.remaining ?? 0) + "%" : "—"))
                               .font(.system(size:11,weight:.medium).monospacedDigit())
-                          }.foregroundStyle(fresh ? Color.primary : soft)
+                          }.foregroundStyle(fresh ? Color.primary : (minutes == 300 && m.noFiveHourCap(i,at:m.updated) != nil ? palette[i] : soft))
                         }
                       }
                       if let v {
@@ -459,7 +472,7 @@ struct Dashboard: View {
                         }.frame(width:15,height:15)
                       } else { Image(systemName:"questionmark.circle").foregroundStyle(soft).frame(width:15) }
                     }.contentShape(Rectangle())
-                  }.buttonStyle(.plain).help("Open quotas · 5h and 7d remaining. Ring shows the lowest fresh balance. Dash = not reported or expired.")
+                  }.buttonStyle(.plain).help("Open quotas · 5h and 7d remaining. Ring shows the lowest fresh balance. A plan name means no 5h cap. Dash = not reported or expired.")
                 }
               }
             }.padding(9)
@@ -480,7 +493,7 @@ struct Dashboard: View {
             Image(systemName: "power")
           }.buttonStyle(.plain).help("Quit AgentMeter")
         }
-      }.padding(.horizontal, 13).padding(.vertical, 18).frame(width: 229).background(
+      }.padding(.horizontal, 13).padding(.vertical, 18).frame(width: 245).background(
         .white.opacity(0.038))
       Divider()
       VStack(alignment: .leading, spacing: 16) {
@@ -491,7 +504,7 @@ struct Dashboard: View {
             if store.loading { ProgressView().controlSize(.small) }
             Picker("Period", selection: $store.span) {
               if store.tab != 0 { Text("Live · \(store.chartMinutes) min").tag("Live") }
-              ForEach(["Today", "7 days", "Month", "30 days", "All time", "Custom"], id: \.self) {
+              ForEach(["Today", "Last 5 hours", "7 days", "Month", "30 days", "All time", "Custom"], id: \.self) {
                 Text($0)
               }
             }.labelsHidden().frame(width: 138).onChange(of: store.span) { _, _ in store.reload() }

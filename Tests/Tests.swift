@@ -40,6 +40,29 @@ import SQLite3
     let cxPlan = PlanParser.codex(payload,now:testTime)
     precondition(cxPlan.count == 1 && cxPlan[0].minutes == 10080 && cxPlan[0].remaining == 87)
     print("PASS • Claude terminal updates, local resets, plan separation and Codex account limits")
+    let uncappedScreen = "Claude Ultra\nCurrent week (all models)\n20% used\nResets Dec 28 at 9pm (America/Chicago)"
+    let uncapped = PlanParser.claude(uncappedScreen,now:testTime)
+    precondition(uncapped.first?.weeklyOnlyPlan == "Ultra")
+    precondition(PlanParser.claude("Claude Ultra\n"+screen,now:testTime).last?.weeklyOnlyPlan == nil)
+    precondition(PlanParser.claude(uncappedScreen+"\nCurrent session\nLoading",now:testTime).first?.weeklyOnlyPlan == nil)
+    precondition(PlanParser.claude(uncappedScreen.replacingOccurrences(of:"Ultra",with:"Max"),now:testTime).first?.weeklyOnlyPlan == nil)
+    let proMax = Data(#"{"id":2,"result":{"rateLimits":{"planType":"promax","primary":{"windowDurationMins":10080,"usedPercent":14,"resetsAt":1798513200},"secondary":null}}}"#.utf8)
+    let proLimits = PlanParser.codex(proMax,now:testTime)
+    precondition(proLimits.first?.weeklyOnlyPlan == "Pro Max" && cxPlan.first?.weeklyOnlyPlan == nil)
+    var planMeter = History().snapshot().meter
+    planMeter.limits = uncapped + proLimits
+    precondition(planMeter.noFiveHourCap(0,at:testTime) == "Pro Max")
+    precondition(planMeter.noFiveHourCap(1,at:testTime) == "Ultra")
+    precondition(planMeter.noFiveHourCap(1,at:testTime+1800) == nil)
+    planMeter.limits.append(read[0])
+    precondition(planMeter.noFiveHourCap(1,at:testTime) == nil)
+    let rolling = History()
+    let boundary = rolling.now - rolling.now % 60
+    for offset in [-18001,-18000,-1,0] {
+      rolling.record(String(offset),1,"m","CC-example",boundary+offset,Counts(fresh:2,cached:1))
+    }
+    precondition(rolling.snapshot().meter.fiveHourTokens?[1].total == 6)
+    print("PASS • verified weekly plans, real session precedence, stale tiers and 300-minute boundaries")
     let live = History()
     let clock = live.now
     live.claudeBusy("CC-a",clock)
@@ -63,6 +86,11 @@ import SQLite3
     precondition(weekly?.remaining == 87 && weekly?.window == "7d")
     precondition(live.snapshot().meter.limit(3,10080) == nil)
     precondition(weekly?.valid(clock+601) == false)
+    probeAG.limits("Gemini Models\tFive Hour Limit Remaining\t96%\t\(future)\nClaude/GPT\tWeekly Limit Used\t8%\t\(future)")
+    let pools = live.snapshot().meter
+    precondition(pools.limit(2,300)?.remaining == 96 && pools.limit(2,10080)?.remaining == 87)
+    precondition(pools.limit(3,10080)?.remaining == 92 && pools.limit(3,300) == nil)
+    precondition(pools.noFiveHourCap(2,at:clock) == nil && pools.noFiveHourCap(3,at:clock) == nil)
     print("PASS • live status, resume, child attribution, stale quotas and used vs remaining")
     let recovery = History()
     let recoveryReader = LogReader(recovery)

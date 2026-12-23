@@ -6,6 +6,7 @@
 - The panel can show live local model speeds from an optional AI speed monitor address, and prices local usage for today, this week, this month and all time.
 - Antigravity usage now includes the desktop app as well as the `agy` CLI.
 
+- Show plan-specific unlimited five-hour windows separately from missing readings. Check sign-in during setup and inspect the last five hours of local token usage.
 - Read Claude Code, Codex and Antigravity limits automatically. Separate five-hour and weekly balances in the sidebar and keep an independent timestamp for each Claude window.
 - Prevent overlapping collectors and recover recent open Codex turns at startup.
 - Catch growth in recent JSONL logs even when file events are missed. Separate busy signals from recent activity and show recent Claude subagents under their parent.
