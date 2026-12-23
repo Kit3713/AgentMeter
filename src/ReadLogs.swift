@@ -1,0 +1,231 @@
+import Foundation
+
+typealias ObjectMap = [String: Any]
+func number(_ d: ObjectMap, _ k: String) -> Int { min(1_000_000_000, max(0, d[k] as? Int ?? 0)) }
+func dateAt(_ t: Int) -> Date { Date(timeIntervalSince1970: Double(t)) }
+func stamp(_ d: Date) -> Int { Int(d.timeIntervalSince1970) }
+let calendar = Calendar.autoupdatingCurrent
+func midnight(_ time: Int, _ offset: Int = 0) -> Int {
+  stamp(calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: dateAt(time)))!)
+}
+func dayKey(_ seconds: Int) -> String {
+  let d = calendar.dateComponents([.year, .month, .day], from: dateAt(seconds))
+  return String(format: "%04d-%02d-%02d", d.year!, d.month!, d.day!)
+}
+func parseTime(_ value: String) -> Int? {
+  if let date = try? Date(value, strategy: .iso8601.time(includingFractionalSeconds: true)) {
+    return stamp(date)
+  }
+  if let date = try? Date(value, strategy: .iso8601) { return stamp(date) }
+  return nil
+}
+final class LogReader {
+  let h: History
+  var offsets = [String: UInt64]()
+  let assistant = Data("\"type\":\"assistant\"".utf8)
+  let tags = ["\"token_usage_record\"", "\"token_count\"", "\"task_", "\"turn_aborted\""].map {
+    Data($0.utf8)
+  }
+  init(_ history: History) { h = history }
+  func read(_ url: URL, _ claude: Bool, profile: Int? = nil) {
+    let index = profile ?? (claude ? 1 : 0)
+    let kind = sources[index].kind
+    let path = url.path
+    let s =
+      keys[index] + "-"
+      + String(
+        (kind == 4 ? url.deletingLastPathComponent() : url.deletingPathExtension())
+          .lastPathComponent.suffix(10))
+    guard let handle = try? FileHandle(forReadingFrom: url) else { return }
+    defer { try? handle.close() }
+    var offset = offsets[path] ?? 0
+    guard let length = try? handle.seekToEnd(), length != offset else { return }
+    if offset > length { offset = 0 }
+    let stop = min(length, offset + 4 * 1024 * 1024)
+    try? handle.seek(toOffset: offset)
+    var pending = Data()
+    while offset < length,
+      let chunk = try? handle.read(upToCount: Int(min(length - offset, 524288))), !chunk.isEmpty
+    {
+      pending.append(chunk)
+      offset += UInt64(chunk.count)
+      pending.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+        guard let base = raw.baseAddress else { return }
+        var start = 0
+        while start < raw.count, let nl = memchr(base + start, 10, raw.count - start) {
+          let end = UnsafeRawPointer(nl) - base
+          defer { start = end + 1 }
+          if end - start < 10 || end - start > 16 * 1024 * 1024 { continue }
+          let line = Data(
+            bytesNoCopy: UnsafeMutableRawPointer(mutating: base + start), count: end - start,
+            deallocator: .none)
+          if kind >= 4 {
+            if kind >= 5 || line.range(of: Data("turn_completed".utf8)) != nil {
+              autoreleasepool { other(line, s, index) }
+            }
+            continue
+          }
+          if claude {
+            if line.range(of: assistant) == nil && line.range(of: Data("\"assistant\"".utf8)) == nil
+            {
+              continue
+            }
+          } else if !tags.contains(where: {
+            line.range(of: $0, in: 0..<min(4096, line.count)) != nil
+          }) {
+            continue
+          }
+          autoreleasepool { parse(line, s, claude, profile: index) }
+        }
+        offsets[path] = offset - UInt64(raw.count - start)
+      }
+      if let end = pending.lastIndex(of: 10) {
+        pending.removeSubrange(...end)
+        if offset >= stop { break }
+      }
+      if pending.count > 16 * 1024 * 1024 {
+        pending.removeAll()
+        offsets[path] = offset
+      }
+    }
+    if offset < length { more.insert(path) }
+  }
+  var more = Set<String>()
+  func parse(_ line: Data, _ s: String, _ claude: Bool, profile: Int? = nil) {
+    let index = profile ?? (claude ? 1 : 0)
+    guard let obj = try? JSONSerialization.jsonObject(with: line) as? ObjectMap,
+      let ts = obj["timestamp"] as? String, let t = parseTime(ts)
+    else { return }
+    if claude {
+      guard obj["type"] as? String == "assistant", let m = obj["message"] as? ObjectMap,
+        let usage = m["usage"] as? ObjectMap, let id = m["id"] as? String
+      else { return }
+      let write = usage["cache_creation_input_tokens"] as? Int
+      let think = (usage["output_tokens_details"] as? ObjectMap)?["thinking_tokens"] as? Int
+      h.record(
+        id, index, m["model"] as? String ?? "Claude", s, t,
+        Counts(
+          fresh: number(usage, "input_tokens") + (write ?? 0),
+          cached: number(usage, "cache_read_input_tokens"), output: number(usage, "output_tokens"),
+          write: write, reasoning: think))
+    } else if let p = obj["payload"] as? ObjectMap {
+      if obj["type"] as? String == "token_usage_record", let u = p["usage"] as? ObjectMap {
+        let input = number(u, "input_tokens")
+        let cached = min(input, number(u, "cached_input_tokens"))
+        let id = p["response_id"] as? String ?? s + ts
+        h.record(
+          id, index, p["model"] as? String ?? "Codex", s, t,
+          Counts(
+            fresh: input - cached, cached: cached, output: number(u, "output_tokens"),
+            write: u["cache_write_input_tokens"] as? Int,
+            reasoning: u["reasoning_output_tokens"] as? Int))
+      } else if p["type"] as? String == "token_count", let q = p["rate_limits"] as? ObjectMap,
+        (q["limit_id"] as? String ?? "codex") == "codex"
+      {
+        for k in ["primary", "secondary"] {
+          guard let d = q[k] as? ObjectMap, let percent = d["used_percent"] as? Double else {
+            continue
+          }
+          h.observe(
+            Sample(
+              provider: index, minutes: number(d, "window_minutes"), used: percent,
+              reset: d["resets_at"] as? Int ?? 0, time: t))
+        }
+      } else if let k = p["type"] as? String,
+        ["task_started", "task_complete", "turn_aborted"].contains(k), t >= h.now - 21600
+      {
+        var a = h.lastSeen[s] ?? Agent(id: s, provider: index, model: "Codex", last: t)
+        if t >= a.last {
+          a.last = t
+          a.running = k == "task_started"
+          h.lastSeen[s] = a
+        }
+      }
+    }
+  }
+}
+
+extension LogReader {
+  func other(_ line: Data, _ s: String, _ index: Int) {
+    guard let json = try? JSONSerialization.jsonObject(with: line) as? ObjectMap else { return }
+    if sources[index].kind == 6 {
+      local(json, index)
+      return
+    }
+    if sources[index].kind == 4 {
+      guard let params = json["params"] as? ObjectMap, let update = params["update"] as? ObjectMap,
+        update["sessionUpdate"] as? String == "turn_completed",
+        let usage = update["usage"] as? ObjectMap,
+        let at = json["timestamp"] as? Int
+      else { return }
+      let meta = params["_meta"] as? ObjectMap
+      let id = String(describing: meta?["eventId"] ?? at)
+      let models = usage["modelUsage"] as? [String: ObjectMap] ?? [:]
+      for (model, u) in models.isEmpty ? ["Grok": usage] : models {
+        let input = number(u, "inputTokens")
+        let cached = min(input, number(u, "cachedReadTokens"))
+        h.record(
+          s + id + model, index, model, s, at > 10_000_000_000 ? at / 1000 : at,
+          Counts(
+            fresh: input - cached, cached: cached, output: number(u, "outputTokens"),
+            write: u["cacheCreationTokens"] as? Int, reasoning: u["reasoningTokens"] as? Int))
+      }
+    } else {
+      guard let id = json["id"] as? String, !id.isEmpty, let t = json["timestamp"] as? String,
+        let when = parseTime(t),
+        let model = json["model"] as? String,
+        model.range(of: "^[a-zA-Z0-9./ _:-]{1,100}$", options: .regularExpression) != nil
+      else { return }
+      let session = (json["session"] as? String).flatMap { v in
+        v.range(of: "^[a-zA-Z0-9_-]+$", options: .regularExpression) == nil
+          ? nil : String(v.suffix(10))
+      }
+      let input = number(json, "input")
+      let cache = number(json, "cached")
+      let out = number(json, "output")
+      guard max(input, cache, out) <= 1_000_000_000 else { return }
+      h.record(
+        id, index, model, keys[index] + "-" + (session ?? "local"), when,
+        Counts(fresh: input, cached: cache, output: out))
+    }
+  }
+}
+
+extension LogReader {
+  // Dedicated local usage folders only. Never save response text or prompt fields.
+  func local(_ json: ObjectMap, _ index: Int) {
+    guard let model = json["model"] as? String,
+      model.range(of: #"\A[a-zA-Z0-9./ _:@+-]{1,120}\z"#, options:.regularExpression) != nil
+    else { return }
+    let iso = (json["timestamp"] ?? json["created_at"]) as? String
+    guard let when = iso.flatMap(parseTime) ?? (json["created"] as? Int) else { return }
+    let ollama = json["done"] as? Bool == true && json["eval_count"] != nil
+    let identifier = json["id"] as? String ?? (ollama ? model + "@" + (iso ?? "") : "")
+    guard !identifier.isEmpty, identifier.utf8.count <= 256 else { return }
+    func valid(_ raw:Any?) -> Int? {
+      guard let value = raw as? NSNumber, String(cString:value.objCType) != "c",
+        let n = raw as? Int, (0...1_000_000_000).contains(n) else { return nil }
+      return n
+    }
+    var counts = Counts()
+    if ollama {
+      guard let input = valid(json["prompt_eval_count"]), let out = valid(json["eval_count"]),
+        json["id"] != nil || iso != nil else { return }
+      counts = Counts(fresh:input,output:out)
+    } else if let usage = json["usage"] as? ObjectMap {
+      guard let input = valid(usage["prompt_tokens"] ?? usage["input_tokens"]),
+        let out = valid(usage["completion_tokens"] ?? usage["output_tokens"]) else { return }
+      let details = (usage["prompt_tokens_details"] ?? usage["input_tokens_details"]) as? ObjectMap
+      let cached = valid(details?["cached_tokens"]) ?? 0
+      guard cached <= input else { return }
+      counts = Counts(fresh:input-cached,cached:cached,output:out)
+    } else {
+      guard let input = valid(json["input"]),let out = valid(json["output"]) else { return }
+      counts = Counts(fresh:input,cached:valid(json["cached"]) ?? 0,output:out)
+    }
+    let session = (json["session"] as? String).flatMap {
+      $0.range(of:#"\A[A-Za-z0-9_-]+\z"#,options:.regularExpression) == nil ? nil : String($0.suffix(10))
+    }
+    h.record(identifier,index,model,keys[index]+"-"+(session ?? "local"),when,counts)
+  }
+}

@@ -1,0 +1,158 @@
+import Foundation
+#if canImport(SQLite3)
+import SQLite3
+#else
+import CSQLite
+#endif
+
+// One background writer and independent read-only clients. Log positions and usage commit together.
+final class Archive {
+  enum Failure: Error { case database }
+  static let file = support.appendingPathComponent("activity.sqlite")
+  private var db: OpaquePointer?
+  private var ids = [Int: Int]()
+  private var lookup = [Int: Int]()
+  private var visible: String { ids.values.map(String.init).joined(separator: ",") }
+  private let copyText = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+  private func run(_ sql: String) throws {
+    guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw Failure.database }
+  }
+  private func prepare(_ sql: String) throws -> OpaquePointer {
+    var stmt: OpaquePointer?
+    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+      throw Failure.database
+    }
+    return stmt
+  }
+  private func bind(_ stmt: OpaquePointer, _ i: Int32, _ value: String) {
+    _ = sqlite3_bind_text(stmt, i, value, -1, copyText)
+  }
+  private func bind(_ stmt: OpaquePointer, _ i: Int32, _ value: Int?) {
+    if let value { sqlite3_bind_int64(stmt, i, Int64(value)) } else { sqlite3_bind_null(stmt, i) }
+  }
+  private func int(_ s: OpaquePointer, _ i: Int32) -> Int { Int(sqlite3_column_int64(s, i)) }
+  private func string(_ s: OpaquePointer, _ i: Int32) -> String {
+    guard let p = sqlite3_column_text(s, i) else { return "" }
+    return String(cString: p)
+  }
+  private func step(_ stmt: OpaquePointer) throws {
+    guard sqlite3_step(stmt) == SQLITE_DONE else { throw Failure.database }
+    sqlite3_reset(stmt)
+  }
+  private func rows(_ sql: String, _ visit: (OpaquePointer) -> Void) throws {
+    let stmt = try prepare(sql)
+    defer { sqlite3_finalize(stmt) }
+    var rc = sqlite3_step(stmt)
+    while rc == SQLITE_ROW {
+      visit(stmt)
+      rc = sqlite3_step(stmt)
+    }
+    if rc != SQLITE_DONE { throw Failure.database }
+  }
+  init(write: Bool = false, url: URL = Archive.file) throws {
+    let flags = write ? SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY
+    guard sqlite3_open_v2(url.path, &db, flags, nil) == SQLITE_OK else { throw Failure.database }
+    sqlite3_busy_timeout(db, 600)
+    if write {
+      try run(
+        """
+        PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=NORMAL;
+        CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY, identity TEXT UNIQUE);
+        CREATE TABLE IF NOT EXISTS events(src INTEGER, eid TEXT, t INTEGER, model TEXT, session TEXT, fresh INTEGER, cached INTEGER, output INTEGER, w INTEGER, r INTEGER, UNIQUE(src,eid));
+        CREATE INDEX IF NOT EXISTS eventTime ON events(t);
+        CREATE TABLE IF NOT EXISTS cursors(key TEXT PRIMARY KEY,pos INTEGER);
+        CREATE TABLE IF NOT EXISTS machine(t INTEGER PRIMARY KEY,data BLOB);
+        """)
+    }
+    for i in sources.indices where sources[i].enabled {
+      let identity = "\(sources[i].kind)|\(sources[i].path)"
+      if write {
+        let insert = try prepare("INSERT OR IGNORE INTO profiles(identity) VALUES(?)")
+        defer { sqlite3_finalize(insert) }
+        bind(insert, 1, identity)
+        try step(insert)
+      }
+      let st = try prepare("SELECT id FROM profiles WHERE identity=?")
+      defer { sqlite3_finalize(st) }
+      bind(st, 1, identity)
+      if sqlite3_step(st) == SQLITE_ROW {
+        let key = int(st, 0)
+        ids[i] = key
+        lookup[key] = i
+      }
+    }
+  }
+  deinit { sqlite3_close(db) }
+  func positions() throws -> [String: Int] {
+    var result = [String: Int]()
+    try rows("SELECT key,pos FROM cursors") { result[string($0, 0)] = int($0, 1) }
+    return result
+  }
+  func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load]) throws {
+    if batch.isEmpty && changes.isEmpty && samples.isEmpty { return }
+    try run("BEGIN IMMEDIATE")
+    do {
+      let event = try prepare("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?)")
+      defer { sqlite3_finalize(event) }
+      for (id, f) in batch {
+        guard let profile = ids[f.source] else { continue }
+        bind(event, 1, profile)
+        bind(event, 2, id)
+        bind(event, 3, f.time)
+        bind(event, 4, f.model)
+        bind(event, 5, String(f.session.drop(while: { $0 != "-" }).dropFirst()))
+        bind(event, 6, f.counts.fresh)
+        bind(event, 7, f.counts.cached)
+        bind(event, 8, f.counts.output)
+        bind(event, 9, f.counts.write)
+        bind(event, 10, f.counts.reasoning)
+        try step(event)
+      }
+      let cursor = try prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
+      defer { sqlite3_finalize(cursor) }
+      for (k, n) in changes {
+        bind(cursor, 1, k)
+        bind(cursor, 2, n)
+        try step(cursor)
+      }
+      let load = try prepare("INSERT OR REPLACE INTO machine VALUES(?,?)")
+      defer { sqlite3_finalize(load) }
+      for l in samples {
+        bind(load, 1, l.t)
+        bind(load, 2, String(decoding: try JSONEncoder().encode(l), as: UTF8.self))
+        try step(load)
+      }
+      try run("COMMIT")
+    } catch {
+      try? run("ROLLBACK")
+      throw error
+    }
+  }
+  func visit(_ start: Int, _ end: Int, _ block: (String, Fact) -> Void) throws {
+    try rows(
+      "SELECT src,eid,t,model,session,fresh,cached,output,w,r FROM events WHERE t>=\(start) AND t<\(end) AND src IN (\(visible))"
+    ) { s in
+      guard let i = lookup[int(s, 0)] else { return }
+      let c = Counts(
+        fresh: int(s, 5), cached: int(s, 6), output: int(s, 7),
+        write: sqlite3_column_type(s, 8) == SQLITE_NULL ? nil : int(s, 8),
+        reasoning: sqlite3_column_type(s, 9) == SQLITE_NULL ? nil : int(s, 9))
+      block(
+        string(s, 1),
+        Fact(
+          time: int(s, 2), source: i, model: string(s, 3), session: keys[i] + "-" + string(s, 4),
+          counts: c))
+    }
+  }
+  func loads(_ start: Int, _ end: Int) throws -> [Load] {
+    var result = [Load]()
+    let decoder = JSONDecoder()
+    try rows("SELECT data FROM machine WHERE t>=\(start) AND t<\(end) ORDER BY t") { s in
+      if let item = try? decoder.decode(Load.self, from: Data(string(s, 0).utf8)) {
+        result.append(item)
+      }
+    }
+    return result
+  }
+}

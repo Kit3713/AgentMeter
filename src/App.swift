@@ -1,0 +1,178 @@
+import AppKit
+import SwiftUI
+
+struct RootView: View {
+  @ObservedObject var store: Store
+  var body: some View {
+    if store.setup { Setup(store: store) } else { Dashboard(store: store) }
+  }
+}
+@main final class App: NSObject, NSApplicationDelegate {
+  let store = Store(), collector = Collector()
+  var window: NSWindow!
+  var status: NSStatusItem!
+  var ringState = ""
+  var latest: ViewData?
+  static func main() {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let delegate = App()
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
+  }
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    UserDefaults.standard.register(defaults: [
+      "interval": 6, "monitor": true, "children": true, "poll": true, "cpu": 60, "ram": 25,
+      "eco": true, "writes": 25, "rings": true, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
+    ])
+    status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    status.button?.title = "AgentMeter"
+    status.button?.target = self
+    status.button?.action = #selector(toggle)
+    window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 1170, height: 760),
+      styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false
+    )
+    window.title = "AgentMeter · Task Manager for AI"
+    window.titleVisibility = .visible
+    window.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.067, blue: 0.09, alpha: 1)
+    window.titlebarAppearsTransparent = true
+    window.appearance = NSAppearance(named: .darkAqua)
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(rootView: RootView(store: store))
+    window.collectionBehavior = [.primary, .fullScreenPrimary]
+    if !window.setFrameUsingName("AgentMeterDashboard") { window.center() }
+    window.setFrameAutosaveName("AgentMeterDashboard")
+    installMenus()
+    if store.setup || !UserDefaults.standard.bool(forKey:"quietLaunch") { show() }
+    updateVisibility()
+    for note in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
+      NotificationCenter.default.addObserver(self, selector:#selector(updateVisibility), name:note, object:window)
+    }
+    collector.publish = { [weak self] d in
+      self?.latest = d
+      if self?.window.occlusionState.contains(.visible) == true {
+        self?.store.data = d
+      }
+      self?.menu(d.meter)
+    }
+    store.begin = { [weak self] in
+      guard let self else { return }
+      self.collector.start()
+      let page = self.store.settings.integer(forKey:"startPage")
+      self.store.show(((0...5).contains(page) || page == 7) ? page : 2)
+    }
+    if !store.setup { store.begin?() }
+    let tool = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter")
+    let dir = home.appendingPathComponent(".local/bin")
+    if fm.isExecutableFile(atPath: tool.path) {
+      try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+      // Never replace an existing executable.
+      try? fm.createSymbolicLink(
+        at: dir.appendingPathComponent("agentmeter"), withDestinationURL: tool)
+    }
+  }
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
+  {
+    show()
+    return false
+  }
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+  private func installMenus() {
+    let bar = NSMenu()
+    func submenu(_ name: String) -> NSMenu {
+      let menu = NSMenu(title: name)
+      bar.addItem(withTitle: name, action: nil, keyEquivalent: "").submenu = menu
+      return menu
+    }
+    let app = submenu("AgentMeter")
+    app.addItem(withTitle: "About AgentMeter", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    app.addItem(.separator())
+    app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+    app.addItem(.separator())
+    app.addItem(withTitle: "Hide AgentMeter", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
+    app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+    app.addItem(.separator())
+    app.addItem(withTitle: "Quit AgentMeter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+    let edit = submenu("Edit")
+    edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    edit.addItem(.separator())
+    edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+    let windows = submenu("Window")
+    windows.addItem(withTitle: "Show Dashboard", action: #selector(show), keyEquivalent: "1").target = self
+    windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+    windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+    windows.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    NSApp.mainMenu = bar
+    NSApp.windowsMenu = windows
+  }
+  @objc private func openSettings() {
+    if !store.setup { store.show(6) }
+    show()
+  }
+  @objc func updateVisibility() {
+    let visible = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+    if visible { store.data = latest }
+    collector.queue.async { self.collector.hidden = !visible }
+  }
+  @objc func show() {
+    store.data = latest
+    if NSApp.isHidden { NSApp.unhide(nil) }
+    if window.isMiniaturized { window.deminiaturize(nil) }
+    NSApp.activate()
+    window.makeKeyAndOrderFront(nil)
+  }
+  @objc func toggle() {
+    if window.isVisible && window.isKeyWindow { window.orderOut(nil) } else { show() }
+  }
+  func menu(_ m: Meter) {
+    let values = providers.indices.map { left(m, $0) }
+    let title = m.visible.map { providers[$0] + " " + (values[$0].map { "\($0)%" } ?? "—") }
+      .joined(separator: "   ")
+    status.button?.toolTip = title + " left • \(m.recent.count) busy or recent"
+    if title.isEmpty || !UserDefaults.standard.bool(forKey: "rings") {
+      status.button?.image = nil
+      status.button?.title = "AgentMeter"
+      ringState = ""
+      return
+    }
+    guard ringState != title else { return }
+    ringState = title
+    status.button?.title = ""
+    let indices = Array(m.visible.prefix(5))
+    let width = indices.map { badges[$0].count > 1 ? 53 : 41 }.reduce(0, +)
+    let image = NSImage(size: NSSize(width: CGFloat(width), height: 20), flipped: false) { _ in
+      var x: CGFloat = 8
+      for i in indices {
+        let center = NSPoint(x: x, y: 10)
+        let track = NSBezierPath(ovalIn: NSRect(x: center.x - 6, y: 4, width: 12, height: 12))
+        NSColor.labelColor.withAlphaComponent(0.28).setStroke()
+        track.lineWidth = 2.5
+        track.stroke()
+        if let v = values[i], v > 0 {
+          let arc = NSBezierPath()
+          arc.appendArc(
+            withCenter: center, radius: 6, startAngle: 90, endAngle: 90 - CGFloat(v) * 3.6,
+            clockwise: true)
+          NSColor(palette[i]).setStroke()
+          arc.lineWidth = 2.5
+          arc.lineCapStyle = .round
+          arc.stroke()
+        }
+        drawBadges(i, center.x + 10)
+        x += badges[i].count > 1 ? 53 : 41
+      }
+      return true
+    }
+    image.accessibilityDescription = title
+    status.button?.image = image
+  }
+}

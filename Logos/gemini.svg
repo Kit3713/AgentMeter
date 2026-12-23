@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24">
+<title>Gemini</title>
+<defs><linearGradient id="star" x1="0%" x2="100%" y1="0%" y2="90%"><stop stop-color="#EC73BA"/><stop offset=".48" stop-color="#699FFF"/><stop offset="1" stop-color="#74DCFF"/></linearGradient></defs>
+<path fill="url(#star)" d="M12 0 C13.4 7.2 16.8 10.6 24 12 C16.8 13.4 13.4 16.8 12 24 C10.6 16.8 7.2 13.4 0 12 C7.2 10.6 10.6 7.2 12 0 Z"/>
+</svg>

@@ -1,0 +1,33 @@
+#if os(Linux)
+import XCTest
+@testable import MeterCLI
+
+final class LinuxProbeTests: XCTestCase {
+  func testProcCounters() throws {
+    let raw = "42 (hello ) tool) S 12 0 0 0 0 0 0 0 0 0 150 25 9 7 0 0 3 0 3298 99999 4 0"
+    let p = try XCTUnwrap(LinuxProbe.process(raw, pid: 42, ticks: 100, page: 4096))
+    XCTAssertEqual(p.name, "hello ) tool")
+    XCTAssertEqual(p.parent, 12)
+    XCTAssertEqual(p.cpu, 1.75)
+    XCTAssertEqual(p.born, 3298)
+    XCTAssertEqual(p.memory, 16384)
+    XCTAssertNil(LinuxProbe.process("42 (partial) S 1", pid: 42, ticks: 100, page: 4096))
+    XCTAssertNil(LinuxProbe.process(raw, pid: 43, ticks: 100, page: 4096))
+    let io = "read_bytes: 1024\nwrite_bytes: 256\ncancelled_write_bytes: 128\n"
+    XCTAssertEqual(LinuxProbe.field("write_bytes", in: io), 256)
+    XCTAssertNil(LinuxProbe.field("write_bytes", in: "cancelled_write_bytes: 128"))
+    let host = try XCTUnwrap(LinuxProbe.hostTicks("cpu  21 3 15 50 5 1 2 3 4 2\ncpu0  1 2"))
+    XCTAssertEqual(host.total, 100)
+    XCTAssertEqual(host.busy, 45)
+  }
+
+  func testLinuxHost() {
+    let snapshot = LinuxProbe().sample(1, children: true)
+    XCTAssertGreaterThan(snapshot.load.cores, 0)
+    XCTAssertGreaterThan(snapshot.load.physical, 0)
+    XCTAssertGreaterThan(snapshot.load.visible, 0)
+    XCTAssertNotNil(snapshot.load.monitorMemory)
+    XCTAssertNil(snapshot.load.machineShare)
+  }
+}
+#endif

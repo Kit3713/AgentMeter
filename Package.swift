@@ -1,0 +1,20 @@
+// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+  name: "AgentMeter",
+  platforms: [.macOS(.v14)],
+  products: [.executable(name: "agentmeter", targets: ["MeterCLI"])],
+  targets: [
+    .systemLibrary(name: "CSQLite", path: "Tests/CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
+    .testTarget(name: "PortabilityTests", dependencies:["MeterCLI"], path:"Tests/Portable"),
+    .executableTarget(
+      name: "MeterCLI", dependencies: [.target(name:"CSQLite", condition:.when(platforms:[.linux]))], path: "src",
+      exclude: [
+        "Antigravity.swift", "App.swift", "Brand.swift", "Collector.swift", "Dashboard.swift",
+        "Views.swift", "LocalView.swift", "History.swift", "ReadLogs.swift",
+        "Setup.swift",
+      ],
+      sources: ["Shared.swift", "Query.swift", "Archive.swift", "Impact.swift", "CLI.swift", "MacProbe.swift", "Drive.swift", "LinuxProbe.swift", "Machines.swift"])
+  ]
+)

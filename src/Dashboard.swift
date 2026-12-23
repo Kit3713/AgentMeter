@@ -1,0 +1,524 @@
+import SwiftUI
+
+let palette: [Color] = (0..<32).map { i in
+  [
+    Color(red: 0.27, green: 0.66, blue: 1), Color(red: 1, green: 0.57, blue: 0.37),
+    Color(red: 0.18, green: 0.82, blue: 0.69), Color(red: 0.74, green: 0.57, blue: 1), .cyan,
+    .yellow, .pink, .mint,
+  ][i % 8]
+}
+func left(_ m: Meter, _ p: Int) -> Int? {
+  m.limits.filter { $0.provider == p && $0.valid(m.updated) }.map(\.remaining).min()
+}
+final class Store: ObservableObject {
+  let inventory = MachineState()
+  @Published var machines = false
+  var begin: (() -> Void)?
+  @Published var setupPoll = UserDefaults.standard.object(forKey:"poll") as? Bool ?? true
+  @Published var processSearch = ""
+  @Published var processScope = "All"
+  var chartMinutes: Int { max(1, settings.integer(forKey:"chartMinutes")) }
+  func liveTrend(_ d: ViewData) -> [Load] {
+    let cutoff = d.meter.updated - chartMinutes * 60
+    return d.trend.filter { $0.t >= cutoff }
+  }
+  // Hold the display only. The collector, CLI and sidebar keep updating.
+  @Published var frozen: ViewData?
+  @Published var data: ViewData? {
+    didSet { if frozen != nil && data?.impact == nil { frozen = nil } }
+  }
+  @Published var tab = 2 {
+    didSet { if !isResourcePage && frozen != nil { frozen = nil } }
+  }
+  var isResourcePage: Bool { tab == 1 || tab == 5 }
+  @Published var order = 0
+  @Published var focus: String?
+  @Published var filter = ""
+  @Published var recentOnly = true
+  @Published var draft = sources
+  @Published var label = ""
+  @Published var sourceKind = 0
+  @Published var note = ""
+  @Published var setup = !fm.fileExists(atPath: Source.file.path)
+  @Published var interval = "Auto"
+  @Published var span = "Today" {
+    didSet { if span != oldValue && frozen != nil { frozen = nil } }
+  }
+  @Published var from = dateAt(midnight(epoch(), -30))
+  @Published var to = Date()
+  @Published var usageScope = "*"
+  @Published var expandedUsage: String?
+  @Published var historyDetail = "Tokens"
+  @Published var group = "Providers"
+  @Published var value = "Total"
+  @Published var sorting = "CPU"
+  @Published var grouped = true { didSet { if grouped { provider = "All clients" } } }
+  @Published var provider = "All clients"
+  @Published var details: Int?
+  @Published var period = Period()
+  @Published var loading = false
+  @Published var settings = UserDefaults.standard
+  @Published var message = ""
+  var ticket = 0, loadedAt = 0
+  var historyQueue = DispatchQueue(label: "history", qos: .utility)
+  func reload() {
+    guard [0, 1, 5].contains(tab) else { return }
+    let now = epoch()
+    let key = span
+    let begin = midnight(stamp(from))
+    let end = midnight(stamp(to), 1)
+    if tab != 0 && span == "Live" {
+      ticket += 1
+      loading = false
+      period = Period()
+      return
+    }
+    let first =
+      key == "Custom"
+      ? begin
+      : (Report.moment(
+        key == "7 days"
+          ? "7d" : key == "30 days" ? "30d" : key == "All time" ? "all" : key.lowercased(), now)
+        ?? midnight(now))
+    let last = key == "Custom" ? min(end, now + 1) : now + 1
+    let tokens = tab == 0
+    let scope = usageScope
+    let selected = Set(sources.indices.filter { i in
+      scope == "*" || scope == "p/" + Report.family(i) || scope == "a/" + keys[i]
+    })
+    let step =
+      last - first <= 86400 * 2
+      ? (["1m": 60, "5m": 300, "15m": 900, "1h": 3600][interval] ?? 3600) : 3600
+    ticket += 1
+    let id = ticket
+    loading = true
+    loadedAt = now
+    historyQueue.async { [weak self] in
+      var next = Period()
+      next.step = step
+      do {
+        let db = try Archive()
+        if tokens {
+          next.scope = scope
+          try db.visit(first, last) { _, f in
+            if selected.contains(f.source) { next.add(f) }
+          }
+        } else {
+          next.loads = try db.loads(first, last)
+        }
+      } catch { next.notice = "Index unavailable. Open Diagnostics to check collection." }
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.ticket == id else { return }
+        self.period = next
+        self.loading = false
+      }
+    }
+  }
+  func show(_ n: Int) {
+    let wasSystem = tab == 1 || tab == 5
+    tab = n
+    if n == 1 || n == 5 {
+      if !wasSystem { grouped = true; processSearch = ""; processScope = "All"; details = nil }
+    }
+    if n == 5 { sorting = "Writes" }
+    if n == 1 { sorting = "CPU" }
+    if (n == 1 || n == 5) && !wasSystem { span = "Live" }
+    if n == 0 && span == "Live" { span = "Today" }
+    reload()
+  }
+}
+struct Panel: ViewModifier {
+  func body(content: Content) -> some View {
+    content.padding(15).background(
+      Color.white.opacity(0.049), in: RoundedRectangle(cornerRadius: 15)
+    ).overlay(RoundedRectangle(cornerRadius: 15).stroke(Color.white.opacity(0.08)))
+  }
+}
+struct RingCard: View {
+  let i: Int, m: Meter
+  var body: some View {
+    let n = left(m, i)
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 10) {
+        ZStack {
+          Circle().stroke(.white.opacity(0.15), lineWidth: 4)
+          Circle().trim(from: 0, to: CGFloat(n ?? 0) / 100).stroke(
+            palette[i], style: StrokeStyle(lineWidth: 4, lineCap: .round)
+          ).rotationEffect(.degrees(-90))
+          Text(n.map { "\($0)%" } ?? "—").font(.system(size: 12, weight: .bold, design: .rounded))
+        }.frame(width: 44, height: 44)
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(spacing: 4) {
+            Brand(index: i)
+            Text(i == 2 ? "Gemini" : i == 3 ? "Claude/GPT" : providers[i]).font(
+              .system(size: 13, weight: .semibold)
+            ).lineLimit(1).minimumScaleFactor(0.75)
+          }
+          Text(compact(m.today[i].total) + " tokens today").font(.caption).foregroundStyle(palette[i])
+          Text(compact(m.today[i].uncached) + " excl. reads").font(.caption2).foregroundStyle(.secondary)
+        }
+      }
+      ForEach([300, 10080], id: \.self) { w in
+        let l = m.limit(i, w)
+        HStack {
+          Text(w == 300 ? "5h" : "7d").foregroundStyle(.secondary)
+          if let l = l, l.valid(m.updated) {
+            Text("\(l.remaining)%")
+            Spacer()
+            Text(duration(l.reset - m.updated)).foregroundStyle(.secondary)
+          } else {
+            Spacer()
+            Text(l == nil ? "Unavailable" : "Stale").foregroundStyle(.secondary)
+          }
+        }.font(.caption.monospacedDigit())
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading).modifier(Panel())
+      .help("Remaining quota and time until reset. Gray means no fresh reading. AG = Antigravity.")
+  }
+}
+struct UsageRow: View {
+  var label: String, c: Counts?, color: Color
+  var coverage: Report.Values? = nil
+  var body: some View {
+    HStack(spacing: 5) {
+      Text(label).foregroundStyle(color).frame(maxWidth: .infinity, alignment: .leading).lineLimit(
+        1
+      ).truncationMode(.middle).help(label)
+      cell(c?.fresh, "Input", 99)
+      cell(c?.cached, "Cache reads", 110)
+      cell(c?.output, "Output", 93)
+      cell(c?.write, "Written¹", 88, coverage?.writesKnown)
+      cell(c?.reasoning, "Thinking¹", 86, coverage?.thinkingKnown)
+      cell(c?.total, "Total", 116)
+    }.font(.system(size: 12, weight: c == nil ? .medium : .regular).monospacedDigit()).padding(
+      .vertical, 4)
+  }
+  func cell(_ n: Int?, _ title: String, _ width: CGFloat, _ known: Int? = nil) -> some View {
+    let partial = (known ?? 0) > 0 && (known ?? 0) < (coverage?.requests ?? 0)
+    let label = c == nil ? title : (n?.formatted() ?? "—") + (partial ? "*" : "")
+    return Text(label).lineLimit(1).minimumScaleFactor(0.70).frame(width: width, alignment: .trailing)
+      .help(known.map { "\(label) · \($0) of \(coverage?.requests ?? 0) records reported" } ?? label)
+      .foregroundStyle(c == nil ? Color.secondary : Color.primary)
+  }
+}
+struct LiveControls: View {
+  @ObservedObject var store: Store
+  var body: some View {
+    HStack {
+      TextField("Filter by provider, model or session", text: $store.filter).textFieldStyle(
+        .roundedBorder)
+      Toggle("Busy or recent", isOn: $store.recentOnly)
+      Picker("Rank by", selection: $store.order) {
+        Text("15m excluding cache").tag(0)
+        Text("Largest increase").tag(1)
+        Text("Last activity").tag(2)
+        Text("Today’s total").tag(3)
+      }.frame(width: 228)
+    }.padding(.vertical, 6)
+  }
+}
+struct LiveTable: View {
+  @ObservedObject var store: Store
+  let d: ViewData
+  func rank(_ a: Agent) -> Int {
+    let v = d.activity[a.id] ?? Activity()
+    switch store.order {
+    case 1: return v.delta
+    case 2: return a.last
+    case 3: return a.counts.total
+    default: return v.current.counts.uncached
+    }
+  }
+  func row(
+    _ state: String, _ model: String, _ fresh: String, _ change: String, _ hits: String,
+    _ total: String
+  ) -> some View {
+    HStack(spacing: 10) {
+      Text(state).frame(width: 109, alignment: .leading)
+      Text(model).frame(maxWidth: .infinity, alignment: .leading).truncationMode(.middle)
+      Text(fresh).frame(width: 115, alignment: .trailing)
+      Text(change).frame(width: 108, alignment: .trailing)
+      Text(hits).frame(width: 78, alignment: .trailing)
+      Text(total).frame(width: 112, alignment: .trailing)
+    }.lineLimit(1).monospacedDigit().padding(.horizontal, 6)
+  }
+  var body: some View {
+    let now = d.meter.updated
+    let agents = d.agents.filter { a in
+      (!store.recentOnly || a.running || a.last >= now - 120)
+        && (store.filter.isEmpty
+          || (providers[a.provider] + " " + a.id + " " + a.model).localizedCaseInsensitiveContains(
+            store.filter))
+    }.sorted { a, b in rank(a) == rank(b) ? a.last > b.last : rank(a) > rank(b) }
+    row(
+      "Last activity", "Provider · model · session", "15m uncached", "Δ vs prior 15m",
+      "Cache hit", "Total today"
+    ).font(.caption).foregroundStyle(.secondary).padding(.vertical, 5)
+    if agents.isEmpty {
+      Text("No matching sessions. Check Settings for source availability.").foregroundStyle(
+        .secondary
+      )
+      .padding()
+    }
+    ForEach(agents) { a in
+      let live = d.activity[a.id] ?? Activity()
+      let selected = store.focus == a.id
+      let status = a.running ? "Busy" : (a.last >= now - 120 ? "Recent" : "Quiet")
+      let counts = live.current.counts
+      Button {
+        store.focus = selected ? nil : a.id
+      } label: {
+        row(
+          status + " · " + duration(now - a.last),
+          providers[a.provider] + " · " + a.model + " · " + a.id, counts.uncached.formatted(),
+          (live.delta > 0 ? "+" : "") + live.delta.formatted(),
+          live.current.value("cache-rate").map { String($0) + "%" } ?? "—",
+          a.counts.total.formatted()
+        )
+        .padding(.vertical, 8).foregroundStyle(Color.primary)
+        .background(
+          selected ? Color.white.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 5)
+        ).contentShape(Rectangle())
+      }.buttonStyle(.plain).help(a.model + " · " + a.id)
+      if selected {
+        VStack(alignment: .leading, spacing: 5) {
+          Text(a.id + "  •  " + a.model + "  •  last 15 minutes").bold()
+          Text(
+            "\(live.current.requests) usage records    •    \(counts.fresh.formatted()) input    •    \(counts.cached.formatted()) cache reads    •    \(counts.output.formatted()) output"
+          )
+          Text(
+            "Excluding reads, \(counts.uncached.formatted()) vs \(live.previous.counts.uncached.formatted()) in the previous 15 min."
+          ).foregroundStyle(.secondary)
+          UsageRow(label: "Today", c: nil, color: .secondary)
+          UsageRow(label: "All models", c: a.counts, color: .white)
+        }.font(.callout).padding(.vertical, 6)
+      }
+    }
+    Text(
+      "Select a session to inspect it. Cache hit is the share of input read from cache in 15 min. Quiet means no recent event."
+    ).font(.caption).foregroundStyle(.secondary).padding(.top, 8)
+  }
+}
+
+struct Period {
+  typealias Usage = Report.Values
+  var days = [Int: Usage](), hours = [Int: Usage](), models = [String: Usage](),
+      sessions = [String: Usage](), families = [String: Usage](), accounts = [String: Usage]()
+  var overall = Usage(), loads = [Load](), notice = "", scope = "*"
+  var step = 3600
+  var first = Int.max, last = 0
+  private var cachedDay = -1, nextDay = -1
+  mutating func add(_ f: Fact) {
+    if f.time < cachedDay || f.time >= nextDay {
+      cachedDay = midnight(f.time)
+      nextDay = midnight(f.time, 1)
+    }
+    let bucket = cachedDay + (f.time - cachedDay) / step * step
+    hours[bucket, default: Usage()].add(f.counts)
+    days[cachedDay, default: Usage()].add(f.counts)
+    families[Report.family(f.source), default: Usage()].add(f.counts)
+    accounts[providers[f.source], default: Usage()].add(f.counts)
+    models[providers[f.source] + " · " + f.model, default: Usage()].add(f.counts)
+    sessions[f.session, default: Usage()].add(f.counts)
+    overall.add(f.counts)
+    first = min(first, f.time)
+    last = max(last, f.time)
+  }
+}
+let ink = Color(red: 0.055, green: 0.067, blue: 0.09)
+let accent = Color(red: 0.30, green: 0.84, blue: 0.76)
+let soft = Color.white.opacity(0.55)
+let pages = ["History", "Performance", "Agents", "Quotas", "Diagnostics", "Disk I/O", "Settings", "Local AI"]
+let symbols = [
+  "chart.bar.xaxis", "cpu", "square.stack.3d.up", "gauge.with.dots.needle.50percent",
+  "waveform.path.ecg", "internaldrive", "gearshape", "server.rack",
+]
+private struct ReadingStatus: View {
+  @ObservedObject var store: Store
+  func status(_ now: Int, _ data: ViewData) -> (String, Color) {
+    if store.frozen != nil { return ("Frozen", palette[3]) }
+    let age = now - data.meter.updated
+    if age < -10 || age > 90 { return ("Stale", .orange) }
+    if store.isResourcePage && data.impact == nil { return ("Monitoring off", soft) }
+    if data.indexing > 0 { return ("Indexing", .orange) }
+    if store.isResourcePage && store.span == "Live" && data.impact?.load.seconds == 0 {
+      return ("Sampling", soft)
+    }
+    return ("Updated", accent)
+  }
+  var body: some View {
+    if let d = store.frozen ?? store.data {
+      if store.isResourcePage && store.span == "Live" && d.impact != nil {
+        Button {
+          store.frozen = store.frozen == nil ? store.data : nil
+        } label: {
+          Label(store.frozen == nil ? "Freeze" : "Resume",
+                systemImage: store.frozen == nil ? "pause.circle" : "play.circle")
+        }
+        .help("Hold the charts and table for inspection. Background sampling continues.")
+      }
+      TimelineView(.periodic(from: .now, by: 10)) { clock in
+        let state = status(stamp(clock.date), d)
+        HStack(spacing: 5) {
+          Circle().fill(state.1).frame(width: 7, height: 7)
+          Text(state.0).foregroundStyle(state.1)
+          Text(dateAt(d.meter.updated), format: .dateTime.hour().minute().second())
+            .monospacedDigit().foregroundStyle(soft)
+        }.font(.callout).lineLimit(1)
+      }
+    }
+  }
+}
+struct Dashboard: View {
+  @ObservedObject var store: Store
+  var body: some View {
+    HStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 5) {
+        HStack(spacing: 9) {
+          Image(systemName: "waveform.path.ecg.rectangle.fill").font(.title).foregroundStyle(accent)
+          VStack(alignment: .leading, spacing: 3) {
+            Text("AgentMeter").font(.system(size: 17, weight: .bold, design: .rounded))
+            Text("Task Manager for AI").font(.caption).foregroundStyle(soft)
+          }
+        }.padding(.bottom, 22).padding(.leading, 7)
+        Text("MONITOR").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
+          .leading, 10)
+        ForEach([2, 1, 5, 7, 4, 0, 3], id: \.self) { nav($0) }
+        Divider().padding(.vertical, 12)
+        Text("TODAY  ·  QUOTA LEFT").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
+          .leading, 10)
+        if let m = store.data?.meter {
+          ScrollView {
+            VStack(spacing: 12) {
+              ForEach(m.visible, id: \.self) { i in
+                Button {
+                  store.usageScope = "a/" + keys[i]
+                  store.span = "Today"
+                  store.group = "Models"
+                  store.historyDetail = "Tokens"
+                  store.value = "Total"
+                  store.show(0)
+                } label: {
+                  HStack(spacing: 6) {
+                    Brand(index: i)
+                    VStack(alignment:.leading,spacing:1) {
+                      Text(i == 3 ? "C / GPT" : i == 2 ? "Gemini" : providers[i]).lineLimit(1)
+                      Text(compact(m.today[i].total) + " tokens").font(.caption2.monospacedDigit())
+                        .foregroundStyle(palette[i]).lineLimit(1)
+                    }
+                    Spacer()
+                    let v = left(m, i)
+                    Text(v.map { String($0) + "%" } ?? "—").monospacedDigit().foregroundStyle(soft)
+                    ZStack {
+                      Circle().stroke(.white.opacity(0.12), lineWidth: 3)
+                      Circle().trim(from: 0, to: CGFloat(v ?? 0) / 100).stroke(
+                        palette[i], style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                      ).rotationEffect(.degrees(-90))
+                    }.frame(width: 15, height: 15)
+                  }.font(.callout)
+                }.buttonStyle(.plain).help(providers[i] + " · " + m.today[i].total.formatted() + " tokens today. Open the model breakdown. A dash means no fresh quota.")
+              }
+            }.padding(9)
+          }
+        }
+        Spacer()
+        if let d = store.data, d.indexing > 0 {
+          ProgressView(value: Double(d.scanned), total: Double(max(1, d.indexing + d.scanned)))
+            .tint(accent)
+          Text("Indexing · \(d.indexing) files left").font(.caption).foregroundStyle(soft)
+        }
+        Divider().padding(.vertical, 5)
+        HStack {
+          nav(6)
+          Button {
+            NSApp.terminate(nil)
+          } label: {
+            Image(systemName: "power")
+          }.buttonStyle(.plain).help("Quit AgentMeter")
+        }
+      }.padding(.horizontal, 13).padding(.vertical, 18).frame(width: 196).background(
+        .white.opacity(0.038))
+      Divider()
+      VStack(alignment: .leading, spacing: 16) {
+        HStack(spacing: 10) {
+          Text(pages[store.tab]).font(.system(size: 24, weight: .semibold, design: .rounded))
+          Spacer()
+          if [0, 1, 5].contains(store.tab) {
+            if store.loading { ProgressView().controlSize(.small) }
+            Picker("Period", selection: $store.span) {
+              if store.tab != 0 { Text("Live · \(store.chartMinutes) min").tag("Live") }
+              ForEach(["Today", "7 days", "Month", "30 days", "All time", "Custom"], id: \.self) {
+                Text($0)
+              }
+            }.labelsHidden().frame(width: 138).onChange(of: store.span) { _, _ in store.reload() }
+          }
+          ReadingStatus(store: store)
+        }
+        if [0, 1, 5].contains(store.tab) && store.span == "Custom" {
+          HStack {
+            DatePicker("From", selection: $store.from, in: ...Date(), displayedComponents: .date)
+            DatePicker("Through", selection: $store.to, in: ...Date(), displayedComponents: .date)
+            if midnight(stamp(store.to)) < midnight(stamp(store.from)) {
+              Text("End precedes start").foregroundStyle(.orange)
+            }
+            Spacer()
+          }.onChange(of: store.from) { _, _ in store.reload() }.onChange(of: store.to) { _, _ in
+            store.reload()
+          }
+        }
+        if [0, 1, 5].contains(store.tab) && !store.period.notice.isEmpty && store.span != "Live" {
+          Text(store.period.notice).foregroundStyle(.orange)
+        }
+        if let d = store.data {
+          if store.tab == 2 {
+            SessionView(store: store, d: d)
+          } else if store.tab == 1 || store.tab == 5 {
+            SystemView(store: store, d: store.frozen ?? d, disk: store.tab == 5)
+          } else if store.tab == 0 {
+            HistoryView(store: store)
+          } else if store.tab == 7 {
+            LocalView(store:store,d:d)
+          } else if store.tab == 6 {
+            SettingsView(store: store)
+          } else if store.tab == 3 {
+            QuotasView(store:store,d:d)
+          } else {
+            DiagnosticsView(store: store, d: d)
+          }
+        } else {
+          Spacer()
+          ProgressView("Opening local index…").frame(maxWidth: .infinity)
+          Spacer()
+        }
+      }.padding(.horizontal, 24).padding(.vertical, 18).frame(
+        maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }.frame(minWidth: 1020, minHeight: 650).background(ink).preferredColorScheme(.dark).tint(accent)
+      .onChange(of: store.data?.meter.updated) { _, now in
+        let finished = store.span == "Custom" && midnight(stamp(store.to),1) <= store.loadedAt && store.data?.indexing == 0
+        if let now, now - store.loadedAt >= 60 && !store.loading && !finished { store.reload() }
+      }
+  }
+  func nav(_ index: Int) -> some View {
+    Button {
+      store.show(index)
+    } label: {
+      HStack(spacing: 9) {
+        Image(systemName: symbols[index]).frame(width: 19)
+        Text(pages[index]).fontWeight(.medium)
+        Spacer()
+        if index == 2, let n = store.data?.meter.recent.count {
+          Text(String(n)).font(.caption.monospacedDigit())
+        }
+        if index == 4, let d = store.data,
+          !d.meter.signals.isEmpty || !(d.impact?.notes.isEmpty ?? true)
+        {
+          Circle().fill(.orange).frame(width: 6, height: 6)
+        }
+      }.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
+        .foregroundStyle(index == store.tab ? accent : Color.white.opacity(0.82))
+        .background(
+          index == store.tab ? accent.opacity(0.13) : Color.clear,
+          in: RoundedRectangle(cornerRadius: 8))
+    }.buttonStyle(.plain)
+  }
+}

@@ -1,0 +1,116 @@
+#if os(Linux)
+import Foundation
+import Glibc
+
+/// Linux host counters. Read only the calling user's process statistics, never command arguments.
+final class LinuxProbe {
+  private var tracker = ProcessTracker()
+  private var priorTime: Double?, priorWall: Int?
+  private var priorCPU: (busy: Double, total: Double)?
+  private let uid = geteuid()
+  private let ticks = sysconf(Int32(_SC_CLK_TCK))
+  private let page = sysconf(Int32(_SC_PAGESIZE))
+  private let cores = max(1, sysconf(Int32(_SC_NPROCESSORS_ONLN)))
+  private var buffer = [UInt8](repeating: 0, count: 4096)
+
+  // procfs files commonly advertise a zero length. Only the first few fields are needed.
+  private func text(_ path: String, own: Bool = false) -> String? {
+    let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+    guard fd >= 0 else { return nil }
+    defer { _ = close(fd) }
+    if own {
+      var info = stat()
+      guard fstat(fd, &info) == 0, info.st_uid == uid else { return nil }
+    }
+    let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+    return n > 0 ? String(decoding: buffer.prefix(n), as: UTF8.self) : nil
+  }
+
+  static func process(_ raw: String, pid: Int, ticks: Int, page: Int) -> Counter? {
+    // Linux stat fields 1 and 2 are PID and (comm). comm may itself contain spaces and ')'.
+    let prefix = "\(pid) ("
+    guard raw.hasPrefix(prefix), let end = raw.lastIndex(of: ")") else { return nil }
+    let name = String(raw[..<end].dropFirst(prefix.count).unicodeScalars.filter {
+      !CharacterSet.controlCharacters.contains($0)
+    })
+    let f = raw[raw.index(after: end)...].split(separator: " ", maxSplits: 22)
+    guard !name.isEmpty, f.count >= 22, f[0] != "Z", f[0] != "X", let parent = Int(f[1]),
+      let user = UInt64(f[11]), let system = UInt64(f[12]), let born = UInt64(f[19])
+    else { return nil }
+    let cpu = ticks > 0 ? (Double(user) + Double(system)) / Double(ticks) : nil
+    var rss: Int?
+    if let pages = Int(f[21]), pages >= 0, page > 0, pages <= Int.max / page { rss = pages * page }
+    return Counter(pid: pid, parent: parent, born: born, name: name, cpu: cpu,
+                   memory: rss, read: nil, written: nil)
+  }
+
+  static func field(_ name: String, in raw: String) -> Int? {
+    for line in raw.split(separator: "\n") where line.hasPrefix(name + ":") {
+      guard let value = line.split(whereSeparator: { $0.isWhitespace }).dropFirst().first,
+        let n = Int(value), n >= 0 else { return nil }
+      return n
+    }
+    return nil
+  }
+
+  private func counters() -> [Int: Counter] {
+    var result = [Int: Counter]()
+    for item in (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? [] {
+      guard let pid = Int(item), pid > 0 else { continue }
+      let dir = "/proc/\(pid)"
+      guard let raw = text(dir + "/stat", own: true),
+        var counter = Self.process(raw, pid: pid, ticks: ticks, page: page)
+      else { continue }
+      if let io = text(dir + "/io", own: true) {
+        counter.read = Self.field("read_bytes", in: io)
+        counter.written = Self.field("write_bytes", in: io)
+      }
+      result[pid] = counter
+    }
+    return result
+  }
+
+  static func hostTicks(_ raw: String) -> (busy: Double, total: Double)? {
+    guard let line = raw.split(separator: "\n", maxSplits: 1).first, line.hasPrefix("cpu ")
+    else { return nil }
+    // guest and guest_nice are included in user and nice. Treat iowait as idle.
+    let fields = line.split(separator: " ").dropFirst().prefix(8).compactMap { UInt64($0) }
+    guard fields.count == 8 else { return nil }
+    let total = fields.reduce(0.0) { $0 + Double($1) }
+    return (total - Double(fields[3]) - Double(fields[4]), total)
+  }
+
+  private func systemCPU() -> Double? {
+    let next = text("/proc/stat").flatMap(Self.hostTicks)
+    defer { priorCPU = next }
+    guard let next, let priorCPU, next.total > priorCPU.total, next.busy >= priorCPU.busy else {
+      return nil
+    }
+    return min(100, 100 * (next.busy - priorCPU.busy) / (next.total - priorCPU.total))
+  }
+
+  func sample(_ now: Int, children: Bool, extra: Set<String> = []) -> Impact {
+    let time = ProcessInfo.processInfo.systemUptime
+    let dt = time - (priorTime ?? time)
+    let continuous = dt > 0 && dt <= 95 && abs(Double(now - (priorWall ?? now)) - dt) <= 2
+    if !continuous { priorCPU = nil }
+    priorWall = now
+    priorTime = time
+    let mem = text("/proc/meminfo") ?? ""
+    func bytes(_ key: String) -> Int? {
+      guard let kb = Self.field(key, in: mem), kb <= Int.max / 1024 else { return nil }
+      return kb * 1024
+    }
+    let physical = bytes("MemTotal") ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
+    let records = counters()
+    let load = Load(t: now, seconds: continuous ? dt : 0, cores: cores, physical: physical,
+      systemCPU: systemCPU(), swap: diffCounter(bytes("SwapTotal"), bytes("SwapFree")),
+      thermal: "Unknown", diskRead: nil, diskWrite: nil, direct: nil, children: nil, other: nil,
+      visible: records.count, sampled: 0)
+    var impact = tracker.update(records, load: load, monitor: Int(getpid()), children: children, extra: extra)
+    impact.notes.append("Linux host capacity. Summed RSS may include shared pages more than once. Process I/O can include completed children.")
+    if records.isEmpty { impact.notes.append("No readable user counters. Check /proc visibility.") }
+    return impact
+  }
+}
+#endif

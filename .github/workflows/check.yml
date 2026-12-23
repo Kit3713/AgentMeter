@@ -1,0 +1,30 @@
+name: Mac app and portable CLI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash Packaging/release.sh
+      - run: AgentMeter.app/Contents/Helpers/agentmeter --help
+      - run: swift test
+  linux-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - run: swift test
+      - run: swift run agentmeter help --json
+      - name: Verify a headless server round trip
+        run: |
+          directory=$(mktemp -d)
+          swift run agentmeter report --name linux-ci --folder "$directory"
+          swift run agentmeter machines --folder "$directory" --json | python3 -c 'import json,sys; x=json.load(sys.stdin)["machines"][0]; assert x["platform"]=="Linux" and x["fresh"] and x["cores"]>0'

@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cli=${1:-AgentMeter.app/Contents/Helpers/agentmeter}
+area=$(mktemp -d)
+trap 'rm -rf "$area"' EXIT
+swiftc -swift-version 5 src/{Shared,Query,Impact,Archive,History,ReadLogs}.swift Tests/Fresh.swift -o "$area/check"
+export HOME="$area/empty"
+export CFFIXED_USER_HOME="$HOME"
+mkdir "$HOME"
+[[ "$("$cli" sources | grep -c ' missing$')" == 5 ]]
+mkdir -p "$HOME"/{.codex/sessions,.claude/projects,.gemini/antigravity-cli/conversations,.grok/sessions}
+"$area/check" "$HOME"
+"$cli" query --since all --by provider --details --json | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["overall"]["total"]==60
+assert {x["key"]:x["total"] for x in d["rows"]}=={"Codex":30,"Claude Code":20,"Grok":10}'
+# No real provider login, network requests, or model calls.
+reset=$(($(date +%s)+3600))
+printf '{"rate_limits":{"five_hour":{"used_percentage":36,"resets_at":%s}}}' "$reset" | "$cli" statusline | grep -q 'CC 5h 64% left'
+test -s "$HOME/Library/Application Support/AgentMeter/claude-limits.json"
+echo "PASS • fresh CLI totals and isolated Claude quota receipt"
