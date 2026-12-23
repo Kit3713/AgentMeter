@@ -1,6 +1,7 @@
 #if os(macOS)
 import Darwin
 import Foundation
+import AgentMeterCore
 import IOKit
 
 final class MacProbe {
@@ -107,52 +108,21 @@ final class MacProbe {
     return result
   }
 }
-// Optional Apple GPU driver counters. One registry walk without launching helper processes.
-// Only keep entries for recognized processes and match both device client and PID lifetime.
+// One shared IOKit sampler per observer. Qt uses this same adapter on macOS.
 private final class GPUProbe {
-  private var prior = [UInt64: (pid:Int, born:UInt64, queues:Int, counter:UInt64)]()
-  private func value(_ object: io_object_t, _ key: String) -> Any? {
-    IORegistryEntryCreateCFProperty(object,key as CFString,kCFAllocatorDefault,0)?.takeRetainedValue()
-  }
+  private let state = am_gpu_create()
+  deinit { am_gpu_free(state) }
   func sample(_ impact: inout Impact, _ records: [Int:Counter]) {
-    var next = [UInt64: (pid:Int, born:UInt64, queues:Int, counter:UInt64)]()
-    defer { prior = next }
-    let device = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"))
-    guard device != 0 else { return }
-    defer { IOObjectRelease(device) }
-    if let stats = value(device,"PerformanceStatistics") as? [String:Any],
-      let busy = stats["Device Utilization %"] as? Double, (0...100).contains(busy) {
-      impact.load.systemGPUPercent = busy
+    var clients = impact.rows.map {
+      AMGPUProcess(pid:Int32($0.id),born:records[$0.id]!.born,rate:-1)
     }
-    let linked = Set(impact.rows.map { $0.id })
-    var iterator: io_iterator_t = 0
-    guard !linked.isEmpty, IORegistryEntryGetChildIterator(device,kIOServicePlane,&iterator) == KERN_SUCCESS else { return }
-    defer { IOObjectRelease(iterator) }
-    var rates = [Int:Double]()
-    let dt = impact.load.seconds
-    while true {
-      let client = IOIteratorNext(iterator)
-      if client == 0 { break }
-      defer { IOObjectRelease(client) }
-      var id: UInt64 = 0
-      guard let creator = value(client,"IOUserClientCreator") as? String, creator.hasPrefix("pid "),
-        let pid = Int(creator.dropFirst(4).prefix(while: { $0.isNumber })),
-        linked.contains(pid), let process = records[pid],
-        let stats = value(client,"AppUsage") as? [[String:Any]], !stats.isEmpty,
-        IORegistryEntryGetRegistryEntryID(client,&id) == KERN_SUCCESS else { continue }
-      let counters = stats.compactMap { $0["accumulatedGPUTime"] as? UInt64 }
-      guard counters.count == stats.count else { continue }
-      let raw = counters.reduce(UInt64(0), &+)
-      next[id] = (pid,process.born,counters.count,raw)
-      guard let old = prior[id], old.pid == pid, old.born == process.born, old.queues == counters.count,
-        let rate = gpuRate(raw,old.counter,dt) else { continue }
-      rates[pid,default:0] += rate
+    let count = clients.count
+    let busy = am_gpu_sample(state,&clients,count,impact.load.seconds)
+    impact.load.systemGPUPercent = busy >= 0 ? busy : nil
+    for i in clients.indices {
+      impact.rows[i].gpuMsPerSecond = clients[i].rate >= 0 ? clients[i].rate : nil
     }
-    for i in impact.rows.indices { impact.rows[i].gpuMsPerSecond = rates[impact.rows[i].id] }
-    let local = impact.localRows.compactMap { $0.gpuMsPerSecond }
-    impact.load.runtimeGPUProcesses = local.count
-    impact.load.runtimeGPUMsPerSecond = local.isEmpty ? nil : local.reduce(0,+)
-    impact.load.aiGPUMsPerSecond = rates.isEmpty ? nil : rates.values.reduce(0,+)
+    impact.aggregateGPU()
   }
 }
 #endif

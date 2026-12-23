@@ -335,6 +335,7 @@ struct SystemView: View {
         }.frame(height: 150)
         if live, let l {
           CPUContext(load: l)
+          GPUContext(store:store, load:l, samples:samples)
         }
       }
       if live, let impact = d.impact {
@@ -382,11 +383,47 @@ struct CPUContext: View {
     }.help("Named clients and their descendants as shares of total CPU time. Other is system busy minus measured AI work and includes unclassified activity. Gray is idle.")
   }
 }
+private struct GPUContext: View {
+  @ObservedObject var store: Store
+  let load: Load
+  let samples: [Load]
+  var body: some View {
+    let device = samples.compactMap { s in s.systemGPUPercent.map { (s.t,$0) } }
+    let linked = samples.compactMap { s in s.aiGPUMsPerSecond.map { (s.t,$0) } }
+    if load.systemGPUPercent != nil || load.aiGPUMsPerSecond != nil {
+      VStack(alignment:.leading,spacing:6) {
+        HStack {
+          Text("GPU").bold()
+          Text("Whole Mac  " + pct(load.systemGPUPercent)).foregroundStyle(palette[0])
+          Text("Linked apps & tools  " + gpuText(load.aiGPUMsPerSecond) + " ms/s").foregroundStyle(palette[3])
+          Spacer()
+          Button("Show GPU processes") {
+            store.sorting = "GPU"
+            store.grouped = false
+            store.processScope = "All"
+            store.provider = "All clients"
+            store.processSearch = ""
+          }.controlSize(.small)
+        }.monospacedDigit()
+        if !device.isEmpty || !linked.isEmpty {
+          HStack {
+            if !device.isEmpty { Plot("Whole Mac · GPU busy",palette[0],device,"%") }
+            if !linked.isEmpty { Plot("Linked processes · GPU time",palette[3],linked,"gpu") }
+          }.frame(height:124)
+        }
+        Text("Linked time includes app rendering and can overlap. See Local AI for named model workers.")
+          .font(.caption).foregroundStyle(soft)
+      }
+    }
+  }
+}
+
 struct ProcessTable: View {
   @ObservedObject var store: Store
   let impact: Impact
   func rank(_ row: ImpactRow) -> Double {
     switch store.sorting {
+    case "GPU": return row.gpuMsPerSecond ?? -1
     case "Memory": return Double(row.memory ?? -1)
     case "Reads": return Double(row.read ?? -1)
     case "Writes": return Double(row.written ?? -1)
@@ -402,7 +439,7 @@ struct ProcessTable: View {
       Text(name).frame(maxWidth: .infinity, alignment: .leading)
       Text(pid).frame(width: 63, alignment: .trailing)
       Text(cpu).frame(width: 68, alignment: .trailing)
-      if store.settings.bool(forKey:"showCores") { Text(cores).frame(width:53,alignment:.trailing) }
+      if store.sorting == "GPU" || store.settings.bool(forKey:"showCores") { Text(cores).frame(width:store.sorting == "GPU" ? 79 : 53,alignment:.trailing) }
       Text(mem).frame(width: 90, alignment: .trailing)
       Text(read).frame(width: 88, alignment: .trailing)
       Text(write).frame(width: 88, alignment: .trailing)
@@ -433,7 +470,7 @@ struct ProcessTable: View {
     let cores = impact.load.coreLabel(row.cpu)
     let interval = duration(Int(impact.load.seconds.rounded()))
     let io = "\(bytes(row.read)) read, \(bytes(row.written)) written in \(interval)"
-    return "\(ancestry(row))\n\(cores) cores  ·  \(source)  ·  \(io)"
+    return "\(ancestry(row))\n\(cores) cores  ·  \(source)  ·  \(io)\nGPU · \(row.gpuScope) · \(gpuText(row.gpuMsPerSecond)) ms/s"
   }
   var filteredRows: [ImpactRow] {
     let search = store.processSearch.trimmingCharacters(in:.whitespaces)
@@ -470,8 +507,8 @@ struct ProcessTable: View {
           }.labelsHidden().frame(width: 145)
         }
         Picker("Sort", selection: $store.sorting) {
-          ForEach(["CPU", "Memory", "Reads", "Writes"], id: \.self) { Text($0) }
-        }.pickerStyle(.segmented).labelsHidden().frame(width: 290)
+          ForEach(["CPU", "Memory", "Reads", "Writes", "GPU"], id: \.self) { Text($0) }
+        }.pickerStyle(.segmented).labelsHidden().frame(width: 325)
       }
       HStack(spacing:10) {
         TextField("Name or PID",text:$store.processSearch).textFieldStyle(.roundedBorder).frame(maxWidth:175)
@@ -487,7 +524,7 @@ struct ProcessTable: View {
       }.controlSize(.small)
       line(
         "Client", store.grouped ? "Breakdown" : "Process", store.grouped ? "Count" : "PID", "CPU · Mac",
-        "Memory", "Read/s", "Write/s", "Cores"
+        "Memory", "Read/s", "Write/s", store.sorting == "GPU" ? "GPU ms/s" : "Cores"
       ).font(.caption)
         .foregroundStyle(soft)
       Divider()
@@ -509,7 +546,7 @@ struct ProcessTable: View {
                 line(
                   c.id, "\(c.count-c.tools) direct   ·   \(c.tools) children", String(c.count),
                   pct(l.share(c.cpu)), bytes(c.memory), bytes(perSecond(c.read, l.seconds)),
-                  bytes(perSecond(c.written, l.seconds)), l.coreLabel(c.cpu)
+                  bytes(perSecond(c.written, l.seconds)), store.sorting == "GPU" ? gpuText(c.gpuMsPerSecond) : l.coreLabel(c.cpu)
                 )
                 .font(.callout).padding(.vertical, 9)
                 .background(alignment: .leading) {
@@ -530,7 +567,7 @@ struct ProcessTable: View {
                 line(
                   r.provider, (r.child ? "↳  " : "") + r.name, String(r.id), pct(l.share(r.cpu)),
                   bytes(r.memory), bytes(perSecond(r.read, l.seconds)),
-                  bytes(perSecond(r.written, l.seconds)), l.coreLabel(r.cpu)
+                  bytes(perSecond(r.written, l.seconds)), store.sorting == "GPU" ? gpuText(r.gpuMsPerSecond) : l.coreLabel(r.cpu)
                 )
                 .font(.callout).padding(.vertical, 6)
                 .background(alignment: .leading) {
@@ -675,6 +712,7 @@ private struct TokenMix: View {
 
 struct HistoryView: View {
   @ObservedObject var store: Store
+  var pinned = false
   private var families: [String] {
     Array(Set(sources.indices.filter { sources[$0].enabled }.map { Report.family($0) })).sorted()
   }
@@ -752,25 +790,25 @@ struct HistoryView: View {
       Stat("Excluding reads", compact(total.uncached), "Input + output", palette[0])
       Stat(
         "Cache reads", compact(total.cached),
-        pct(
-          total.fresh + total.cached > 0
-            ? Double(total.cached) * 100 / Double(total.fresh + total.cached) : nil) + " of input",
+        pct(total.cachePercent) + " of input",
         palette[3])
       Stat("Output", compact(total.output), String(p.sessions.count) + " sessions", palette[1])
     }
     HStack {
-      Picker("Scope",selection:$store.usageScope) {
-        Text("All providers").tag("*")
-        Section("Providers") {
-          ForEach(families,id:\.self) { family in Text(family).tag("p/" + family) }
-        }
-        Section("Accounts") {
-          ForEach(sources.indices.filter { sources[$0].enabled },id:\.self) { i in
-            Text(providers[i] + " · " + keys[i]).tag("a/" + keys[i])
+      if !pinned {
+        Picker("Scope",selection:$store.usageScope) {
+          Text("All providers").tag("*")
+          Section("Providers") {
+            ForEach(families,id:\.self) { family in Text(family).tag("p/" + family) }
           }
+          Section("Accounts") {
+            ForEach(sources.indices.filter { sources[$0].enabled },id:\.self) { i in
+              Text(providers[i] + " · " + keys[i]).tag("a/" + keys[i])
+            }
+          }
+        }.frame(maxWidth:200).onChange(of:store.usageScope) { _,_ in
+          store.modelFilter = "*"; store.timeFilter = nil; store.reload()
         }
-      }.frame(maxWidth:200).onChange(of:store.usageScope) { _,_ in
-        store.modelFilter = "*"; store.timeFilter = nil; store.reload()
       }
       Picker("Model",selection:$store.modelFilter) {
         Text("All models").tag("*")
@@ -809,9 +847,14 @@ struct HistoryView: View {
     }
     VStack(alignment: .leading, spacing: 5) {
       HStack {
-      Picker("Breakdown", selection: $store.group) {
-        ForEach(["Providers", "Accounts", "Models", "Sessions", "Days"], id: \.self) { Text($0) }
-      }.pickerStyle(.segmented).labelsHidden().frame(width: 415)
+        if pinned {
+          Text(store.group == "Days" ? "Daily breakdown" : store.group).font(.headline)
+          Text(String(values.count)).foregroundStyle(soft)
+        } else {
+          Picker("Breakdown", selection: $store.group) {
+            ForEach(["Providers", "Accounts", "Models", "Sessions", "Days"], id: \.self) { Text($0) }
+          }.pickerStyle(.segmented).labelsHidden().frame(width: 415)
+        }
       Spacer()
       Picker("Details",selection:$store.historyDetail) {
         ForEach(["Rank","Tokens","Efficiency","Coverage","Peaks","Pace","Mix"],id:\.self) { Text($0) }
@@ -886,30 +929,31 @@ struct QuotasView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
         HStack {
+          Stat("Tokens today",compact(m.totalToday),compact(sum(m.today).uncached) + " excl. reads",palette[0])
           Stat("Next hour", compact(m.projectedHour), "Based on the last hour")
           Stat("Tokens / min", compact(m.perMinute), "Last 15 full minutes", palette[0])
-          Stat("Active sources", String(m.visible.count), "Reporting within seven days", palette[3])
+          Stat("Reporting", String(m.visible.filter { m.week[$0].total > 0 }.count) + " / " + String(m.visible.count), "Sources with tokens in 7d", palette[3])
         }
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 210))], spacing: 10) {
-          ForEach(m.visible, id: \.self) { i in RingCard(i: i, m: m) }
+          ForEach(m.visible, id: \.self) { i in
+            Button { store.openSource(i) } label: { RingCard(i:i,m:m).contentShape(Rectangle()) }
+              .buttonStyle(.plain).help(m.providerPreview(i))
+          }
         }
+        UsageComparison(store:store,meter:m)
+        HStack {
+          Plot("All sources · hourly",accent,d.hourly.map { ($0.id,Double($0.value)) },"n",bars:true)
+          Plot("All sources · daily",palette[0],d.daily.map { ($0.id,Double($0.value)) },"n",bars:true)
+        }.frame(height:148)
         VStack(alignment:.leading,spacing:10) {
           HStack {
             Text("Subscription connections").font(.headline)
             Spacer()
             Button("5h breakdown") {
-              store.modelFilter = "*"
-              store.timeFilter = nil
-              store.usageScope = "*"
-              store.group = "Providers"
-              store.value = "Total"
-              store.historyDetail = "Tokens"
-              store.interval = "15m"
-              store.span = "Last 5 hours"
-              store.show(0)
+              store.compare("Accounts",fiveHours:true)
             }
             Button("Refresh limits") { store.refreshPlans?() }
-            Button("Setup…") { store.show(6) }
+            Button("Add or manage sources…",action:store.manageSources)
           }
           if sources[1].enabled {
             let cc = m.today[1]
@@ -957,7 +1001,7 @@ struct QuotasView: View {
           if m.problems.contains("AG quota unavailable") {
             Text("Antigravity refresh failed. Check agy usage in Terminal.").foregroundStyle(.orange)
           }
-          Text("Use a sidebar source to inspect today’s tokens even when its quota is unavailable.")
+          Text("Select a provider to explore its models, sessions, daily trends and live agents.")
             .font(.caption).foregroundStyle(soft)
         }.modifier(Panel())
         Text("Reset outlook").font(.headline)
@@ -1248,13 +1292,7 @@ struct SettingsView: View {
         ConnectionGuide(m:store.data?.meter)
         Text("Data sources").font(.headline)
         HStack {
-          Button("Manage sources and accounts…") {
-            store.setupClaude = store.settings.bool(forKey:"checkClaude")
-            store.setupCodex = store.settings.bool(forKey:"checkCodex")
-            store.setupPoll = store.settings.bool(forKey:"poll")
-            store.draft = sources
-            store.setup = true
-          }
+          Button("Manage sources and accounts…",action:store.manageSources)
           Button("Optional Claude status line…") { connect() }
           Spacer()
         }

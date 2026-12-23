@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 cli=${1:-AgentMeter.app/Contents/Helpers/agentmeter}
 area=$(mktemp -d)
 trap 'rm -rf "$area"' EXIT
-swiftc -swift-version 5 src/{Shared,Query,Impact,Archive,History,ReadLogs}.swift Tests/Fresh.swift -o "$area/check"
+swiftc -I SharedCore/include -swift-version 5 src/{Shared,Query,Impact,Archive,History,ReadLogs}.swift Tests/Fresh.swift -o "$area/check"
 export HOME="$area/empty"
 export CFFIXED_USER_HOME="$HOME"
 mkdir "$HOME"

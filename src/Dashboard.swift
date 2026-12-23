@@ -12,6 +12,42 @@ func left(_ m: Meter, _ p: Int) -> Int? {
 }
 final class Store: ObservableObject {
   let inventory = MachineState()
+  @Published var inspector: Store?
+  @Published var comparison: Store?
+  @Published var compareBase = -1
+  @Published var compareMetric = "Total"
+  @Published var compareWindow = "Today"
+  func compare(_ section:String, fiveHours:Bool = false) {
+    if section == "Overview" { comparison = nil; return }
+    let page = comparison ?? Store()
+    page.tab = 0
+    page.group = section
+    page.data = data
+    if fiveHours { page.span = "Last 5 hours"; page.interval = "15m" }
+    let needsData = comparison == nil || fiveHours
+    comparison = page
+    if needsData { page.reload() }
+  }
+  var pinnedSource: Int?
+  func manageSources() {
+    setupClaude = settings.bool(forKey:"checkClaude")
+    setupCodex = settings.bool(forKey:"checkCodex")
+    setupPoll = settings.bool(forKey:"poll")
+    draft = sources
+    note = ""
+    setup = true
+  }
+  func openSource(_ i:Int) {
+    guard inspector?.pinnedSource != i else { return }
+    let page = Store()
+    page.tab = 0
+    page.pinnedSource = i
+    page.usageScope = "a/" + keys[i]
+    page.group = "Models"
+    page.data = data
+    inspector = page
+    page.reload()
+  }
   @Published var machines = false
   var refreshPlans: (() -> Void)?
   var begin: (() -> Void)?
@@ -33,7 +69,11 @@ final class Store: ObservableObject {
   // Hold the display only. The collector, CLI and sidebar keep updating.
   @Published var frozen: ViewData?
   @Published var data: ViewData? {
-    didSet { if frozen != nil && data?.impact == nil { frozen = nil } }
+    didSet {
+      if frozen != nil && data?.impact == nil { frozen = nil }
+      inspector?.data = data
+      if tab == 3 { comparison?.data = data }
+    }
   }
   @Published var tab = 2 {
     didSet { if !isResourcePage && frozen != nil { frozen = nil } }
@@ -95,7 +135,8 @@ final class Store: ObservableObject {
     let tokens = tab == 0
     let scope = usageScope, model = modelFilter, slice = timeFilter
     let selected = Set(sources.indices.filter { i in
-      scope == "*" || scope == "p/" + Report.family(i) || scope == "a/" + keys[i]
+      if let pinnedSource { return pinnedSource == i }
+      return scope == "*" || scope == "p/" + Report.family(i) || scope == "a/" + keys[i]
     })
     let step =
       last - first <= 86400 * 2
@@ -115,7 +156,7 @@ final class Store: ObservableObject {
           next.dailyChart = last - first > 172800
           subset.scope = scope
           subset.model = model
-          try db.visit(first, last) { _, f in
+          try db.visit(first, last, only:selected) { _, f in
             guard selected.contains(f.source) else { return }
             next.modelNames.insert(f.model)
             guard model == "*" || f.model == model else { return }
@@ -140,11 +181,12 @@ final class Store: ObservableObject {
     guard let window else { return }
     ticket += 1
     let id = ticket, scope = usageScope, model = modelFilter
+    let only = pinnedSource.map { Set([$0]) }
     loading = true
     historyQueue.async { [weak self] in
       var subset = Period()
       do {
-        try Archive().visit(window.lowerBound,window.upperBound) { _, f in
+        try Archive().visit(window.lowerBound,window.upperBound,only:only) { _, f in
           if (model == "*" || model == f.model) &&
             (scope == "*" || scope == "p/" + Report.family(f.source) || scope == "a/" + keys[f.source]) {
             subset.add(f)
@@ -159,6 +201,8 @@ final class Store: ObservableObject {
     }
   }
   func show(_ n: Int) {
+    inspector = nil
+    comparison = nil
     let wasSystem = tab == 1 || tab == 5
     tab = n
     if n == 1 || n == 5 {
@@ -206,7 +250,9 @@ struct RingCard: View {
       if let tight = m.tightest(i) {
         Text("Ring · " + tight.window + " left").font(.caption.bold()).foregroundStyle(palette[i])
       } else {
-        Text("No current quota").font(.caption).foregroundStyle(.secondary)
+        Text(!available.contains(i) && m.week[i].total == 0 ? "Check source folder" :
+             m.week[i].total == 0 ? "Waiting for usage" : "No current quota")
+          .font(.caption).foregroundStyle(.secondary)
       }
       ForEach([300, 10080], id: \.self) { w in
         let l = m.limit(i, w)
@@ -468,23 +514,19 @@ struct Dashboard: View {
           .leading, 10)
         ForEach([2, 1, 5, 7, 4, 0, 3], id: \.self) { nav($0) }
         Divider().padding(.vertical, 12)
-        Text("TOKENS TODAY  ·  QUOTA LEFT").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
-          .leading, 10)
+        HStack {
+          Text("TOKENS TODAY  ·  QUOTA LEFT").font(.caption2.bold()).tracking(1).foregroundStyle(soft)
+          Spacer()
+          Button(action:store.manageSources) { Image(systemName:"plus.circle") }
+            .buttonStyle(.plain).help("Add a provider or account").accessibilityLabel("Add a provider or account")
+        }.padding(.horizontal,6)
         if let m = store.data?.meter {
           ScrollView {
-            VStack(spacing: 12) {
+            VStack(spacing: 3) {
               ForEach(m.visible, id: \.self) { i in
-                HStack(spacing:4) {
-                  Button {
-                    store.modelFilter = "*"
-                    store.timeFilter = nil
-                    store.usageScope = "a/" + keys[i]
-                    store.span = "Today"
-                    store.group = "Models"
-                    store.historyDetail = "Tokens"
-                    store.value = "Total"
-                    store.show(0)
-                  } label: {
+                let selected = store.inspector?.pinnedSource == i
+                Button { store.openSource(i) } label: {
+                  HStack(spacing:4) {
                     HStack(spacing: 6) {
                       Brand(index: i)
                       VStack(alignment:.leading,spacing:1) {
@@ -494,8 +536,6 @@ struct Dashboard: View {
                       }
                       Spacer()
                     }.font(.callout)
-                  }.buttonStyle(.plain).help(providers[i] + " · " + m.today[i].total.formatted() + " tokens today. Open the model breakdown.")
-                  Button { store.show(3) } label: {
                     let v = left(m, i)
                     HStack(spacing:6) {
                       VStack(alignment:.trailing,spacing:1) {
@@ -518,10 +558,13 @@ struct Dashboard: View {
                         }.frame(width:15,height:15)
                       } else { Image(systemName:"questionmark.circle").foregroundStyle(soft).frame(width:15) }
                     }.contentShape(Rectangle())
-                  }.buttonStyle(.plain).help("Open quotas · 5h and 7d remaining. Ring shows the lowest fresh balance. A plan name means no 5h cap. Dash = not reported or expired.")
-                }
+                  }.padding(.vertical,6).padding(.horizontal,5).contentShape(Rectangle())
+                    .background(selected ? palette[i].opacity(0.14) : Color.clear,in:RoundedRectangle(cornerRadius:8))
+                }.buttonStyle(.plain).help(m.providerPreview(i))
+                  .accessibilityLabel("Inspect " + providers[i] + " usage")
+                  .accessibilityValue(m.providerPreview(i))
               }
-            }.padding(9)
+            }.padding(.vertical,6)
           }
         }
         Spacer()
@@ -543,60 +586,47 @@ struct Dashboard: View {
         .white.opacity(0.038))
       Divider()
       VStack(alignment: .leading, spacing: 16) {
-        HStack(spacing: 10) {
-          Text(pages[store.tab]).font(.system(size: 24, weight: .semibold, design: .rounded))
-          Spacer()
-          if [0, 1, 5].contains(store.tab) {
-            if store.loading { ProgressView().controlSize(.small) }
-            Picker("Period", selection: $store.span) {
-              if store.tab != 0 { Text("Live · \(store.chartMinutes) min").tag("Live") }
-              ForEach(["Today", "Last 5 hours", "7 days", "Month", "30 days", "All time", "Custom"], id: \.self) {
-                Text($0)
-              }
-            }.labelsHidden().frame(width: 138).onChange(of: store.span) { _, _ in store.timeFilter = nil; store.reload() }
-          }
-          ReadingStatus(store: store)
-        }
-        if [0, 1, 5].contains(store.tab) && store.span == "Custom" {
-          HStack {
-            DatePicker("From", selection: $store.from, in: ...Date(), displayedComponents: .date)
-            DatePicker("Through", selection: $store.to, in: ...Date(), displayedComponents: .date)
-            if midnight(stamp(store.to)) < midnight(stamp(store.from)) {
-              Text("End precedes start").foregroundStyle(.orange)
-            }
-            Spacer()
-          }.onChange(of: store.from) { _, _ in store.timeFilter = nil; store.reload() }.onChange(of: store.to) { _, _ in
-            store.timeFilter = nil; store.reload()
-          }
-        }
-        if [0, 1, 5].contains(store.tab) && !store.period.notice.isEmpty && store.span != "Live" {
-          Text(store.period.notice).foregroundStyle(.orange)
-        }
-        if let d = store.data {
-          if store.tab == 2 {
-            SessionView(store: store, d: d)
-          } else if store.tab == 1 || store.tab == 5 {
-            SystemView(store: store, d: store.frozen ?? d, disk: store.tab == 5)
-          } else if store.tab == 0 {
-            HistoryView(store: store)
-          } else if store.tab == 7 {
-            LocalView(store:store,d:d)
-          } else if store.tab == 6 {
-            SettingsView(store: store)
-          } else if store.tab == 3 {
-            QuotasView(store:store,d:d)
-          } else {
-            DiagnosticsView(store: store, d: d)
-          }
+        if let page = store.inspector, let i = page.pinnedSource, let d = store.data {
+          ProviderView(page:page,i:i,d:d) { store.inspector = nil }.id(i)
         } else {
-          Spacer()
-          ProgressView("Opening local index…").frame(maxWidth: .infinity)
-          Spacer()
+          HStack(spacing: 10) {
+            Text(pages[store.tab]).font(.system(size: 24, weight: .semibold, design: .rounded))
+            Spacer()
+            if [0, 1, 5].contains(store.tab) {
+              if store.loading { ProgressView().controlSize(.small) }
+              PeriodPicker(store:store)
+            }
+            ReadingStatus(store: store)
+          }
+          if [0, 1, 5].contains(store.tab) { PeriodDates(store:store) }
+          if let d = store.data {
+            if store.tab == 2 {
+              SessionView(store: store, d: d)
+            } else if store.tab == 1 || store.tab == 5 {
+              SystemView(store: store, d: store.frozen ?? d, disk: store.tab == 5)
+            } else if store.tab == 0 {
+              HistoryView(store: store)
+            } else if store.tab == 7 {
+              LocalView(store:store,d:d)
+            } else if store.tab == 6 {
+              SettingsView(store: store)
+            } else if store.tab == 3 {
+              QuotaWorkspace(store:store,d:d)
+            } else {
+              DiagnosticsView(store: store, d: d)
+            }
+          } else {
+            Spacer()
+            ProgressView("Opening local index…").frame(maxWidth: .infinity)
+            Spacer()
+          }
         }
       }.padding(.horizontal, 24).padding(.vertical, 18).frame(
         maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }.frame(minWidth: 1020, minHeight: 650).background(ink).preferredColorScheme(.dark).tint(accent)
       .onChange(of: store.data?.meter.updated) { _, now in
+        let store = store.inspector ?? store.comparison ?? store
+        if store.group == "Live agents" { return }
         let finished = store.span == "Custom" && midnight(stamp(store.to),1) <= store.loadedAt && store.data?.indexing == 0
         if let now, now - store.loadedAt >= 60 && !store.loading && !finished { store.reload() }
       }
@@ -618,9 +648,9 @@ struct Dashboard: View {
           Circle().fill(.orange).frame(width: 6, height: 6)
         }
       }.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
-        .foregroundStyle(index == store.tab ? accent : Color.white.opacity(0.82))
+        .foregroundStyle(store.inspector == nil && index == store.tab ? accent : Color.white.opacity(0.82))
         .background(
-          index == store.tab ? accent.opacity(0.13) : Color.clear,
+          store.inspector == nil && index == store.tab ? accent.opacity(0.13) : Color.clear,
           in: RoundedRectangle(cornerRadius: 8))
     }.buttonStyle(.plain)
   }

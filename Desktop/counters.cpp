@@ -14,12 +14,7 @@
 // Only named executables. A generic shell, Python or Node is never evidence.
 static bool match(QString name)
 {
-    name = name.toLower();
-    if (name.endsWith(".exe")) name.chop(4);
-    static const QSet<QString> names{"claude","claude code","claude-code","codex","codex-app-server",
-        "agy","antigravity","antigravity-cli","grok","grok-cli","ollama","ollama_llama_server",
-        "llama-server","lm studio","llmster","vllm","opencode","cursor","gemini","chatgpt"};
-    return names.contains(name);
+    return am_client(name.toUtf8().constData()).provider != nullptr;
 }
 
 Processes processes()

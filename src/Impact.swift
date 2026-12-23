@@ -1,4 +1,5 @@
 import Foundation
+import AgentMeterCore
 
 // Platform adapters provide monotonic, per-process counters. No command arguments or file contents.
 struct Counter {
@@ -6,8 +7,8 @@ struct Counter {
   var cpu: Double?, memory: Int?, read: Int?, written: Int?
 }
 func gpuRate(_ current: UInt64, _ previous: UInt64, _ seconds: Double) -> Double? {
-  guard seconds > 0, seconds <= 95, current >= previous else { return nil }
-  return Double(current - previous) / 1_000_000 / seconds
+  let rate = am_gpu_rate(current, previous, seconds)
+  return rate >= 0 ? rate : nil
 }
 func gpuText(_ n: Double?) -> String {
   guard let n else { return "—" }
@@ -20,7 +21,7 @@ struct ImpactRow: Codable, Identifiable {
 }
 struct Load: Codable {
   var systemGPUPercent: Double?, aiGPUMsPerSecond: Double?, runtimeGPUMsPerSecond: Double?
-  var runtimeGPUProcesses: Int?
+  var runtimeGPUProcesses: Int?, workerProcesses: Int?
   var t: Int, seconds: Double, cores: Int, physical: Int
   var systemCPU: Double?, swap: Int?, thermal: String
   var diskRead: Int?, diskWrite: Int?
@@ -91,23 +92,8 @@ func diffCounter(_ a: Int?, _ b: Int?) -> Int? {
 struct ProcessTracker {
   var last = [Int: Counter]()
   static func brand(_ name: String) -> String? {
-    switch name.lowercased() {
-    case "codex", "codex-app-server", "codex-code-mode-host", "codex (aperitif)",
-      "codex (aperitif renderer)":
-      return "Codex"
-    case "claude", "claude code", "claude-code", "claude helper", "claude helper (renderer)":
-      return "Claude"
-    case "agy", "antigravity", "antigravity helper", "antigravity helper (renderer)",
-      "antigravity-cli":
-      return "Antigravity"
-    case "grok", "grok-cli": return "Grok"
-    case "cursor", "cursor helper", "cursor helper (renderer)": return "Cursor"
-    case "opencode": return "OpenCode"
-    case "windsurf": return "Windsurf"
-    case "gemini", "gemini-cli": return "Gemini"
-    case "chatgpt": return "ChatGPT"
-    default: return LocalEngine.brand(name)
-    }
+    guard let provider = am_client(name).provider else { return nil }
+    return String(cString:provider)
   }
   mutating func update(
     _ records: [Int: Counter], load: Load, monitor: Int, children: Bool, extra: Set<String> = []
@@ -213,6 +199,13 @@ func perSecond(_ value: Int?, _ seconds: Double) -> Int? {
   return Int(Double(value) / seconds)
 }
 extension Load {
+  var workerStatus: String {
+    guard let workers = workerProcesses else { return "Worker detection unavailable" }
+    if workers == 0 { return "No recognized local worker" }
+    guard let rate = runtimeGPUMsPerSecond else { return "Worker GPU counters unavailable" }
+    return (rate == 0 ? "No measured GPU activity" : gpuText(rate) + " ms/s") +
+      " · \(runtimeGPUProcesses ?? 0)/\(workers) workers measured"
+  }
   func share(_ raw: Double?) -> Double? {
     guard cores > 0 else { return nil }
     return raw.map { $0 / Double(cores) }
@@ -376,7 +369,9 @@ struct ProcessReport {
     guard let impact, (epoch()-90...epoch()+10).contains(impact.load.t) else {
       Report.fail("Resource sampling disabled, unavailable or stale.", 2)
     }
-    let l = impact.load
+    var current = impact
+    current.aggregateGPU()
+    let l = current.load
     let age = epoch() - l.t
     let filtered = impact.rows.filter { row in
       (provider.isEmpty || row.provider.lowercased() == provider) &&
@@ -387,6 +382,7 @@ struct ProcessReport {
       guard let encoded = try? JSONEncoder().encode(item),
         var obj = try? JSONSerialization.jsonObject(with: encoded) as? [String:Any]
       else { Report.fail("Cannot encode impact metrics", 2) }
+      if let row = item as? ImpactRow { obj["gpuScope"] = row.gpuScope }
       obj["cpuPercent"] = l.share(cpu)
       obj["cpuCores"] = cpu.map { $0 / 100 }
       obj["directCPUPercent"] = l.share(obj["directCPU"] as? Double)
@@ -436,50 +432,43 @@ struct ProcessReport {
     if matched.count != impact.rows.count {
       print("Matched",matched.count,"CPU",pct(l.share(matched.cpu)),"RAM",bytes(matched.memory))
     }
-    print("PID parent provider process link CPU% cores RAM read write GPU-ms/s")
+    print("Linked GPU",gpuText(l.aiGPUMsPerSecond),"ms/s • local workers",l.workerStatus)
+    print("PID parent provider process link CPU% cores RAM read write GPU-ms/s scope")
     for row in rows.prefix(limit) {
       print(
         row.id, row.parent, row.provider, row.name, row.child ? "child" : "direct", pct(l.share(row.cpu)), l.coreLabel(row.cpu),
-        bytes(row.memory), bytes(row.read), bytes(row.written), gpuText(row.gpuMsPerSecond))
+        bytes(row.memory), bytes(row.read), bytes(row.written), gpuText(row.gpuMsPerSecond), row.gpuScope)
     }
   }
 }
 
 // Local-capable runtimes. A process may be idle or using a remote model.
 // Match exact executable basenames only. Never inspect command arguments.
-enum LocalEngine: String {
-  case ollama = "Ollama", studio = "LM Studio", llama = "llama.cpp", mlx = "MLX"
-  case vllm = "vLLM", localAI = "LocalAI", kobold = "KoboldCpp", gpt4all = "GPT4All"
-
-  static func brand(_ name: String) -> String? {
-    let lower = name.lowercased()
-    let key = lower.hasSuffix(".exe") ? String(lower.dropLast(4)) : lower
-    switch key {
-    case "ollama", "ollama app", "ollama_llama_server", "ollama-runner":
-      return ollama.rawValue
-    case "lm studio", "lmstudio", "lm-studio", "llmster", "lm studio helper",
-      "lm studio helper (renderer)", "lm studio helper (gpu)", "lm studio helper (plugin)":
-      return studio.rawValue
-    case "llama-server", "llama-cli", "llama-completion", "llama-bench", "llama-embedding":
-      return llama.rawValue
-    case "mlx_lm.server", "mlx_lm.generate", "mlx-lm-server", "mlx_lm.chat", "mlx_vlm.server":
-      return mlx.rawValue
-    case "vllm", "vllm:enginecore", "vllm:enginecore_dp0": return vllm.rawValue
-    case "local-ai", "localai": return localAI.rawValue
-    case "koboldcpp": return kobold.rawValue
-    case "gpt4all", "gpt4all-chat", "gpt4allchat": return gpt4all.rawValue
-    default: return nil
-    }
-  }
-
-  static func isLocal(_ provider: String) -> Bool { LocalEngine(rawValue: provider) != nil }
+enum LocalEngine {
+  static func isLocal(_ provider: String) -> Bool { am_local_provider(provider) }
 }
 
 extension ImpactRow {
+  var gpuScope: String {
+    if child { return "child" }
+    let client = am_client(name)
+    guard let brand = client.provider, String(cString:brand) == provider else { return "other" }
+    return String(cString:client.role)
+  }
   var isLocal: Bool { LocalEngine.isLocal(provider) }
 }
 
 extension Impact {
+  // Recompute on older snapshots too. Historical runtime totals used to include UI rendering.
+  mutating func aggregateGPU() {
+    var stats = AMGPUStats()
+    for row in rows { am_gpu_add(&stats, row.gpuScope, row.gpuMsPerSecond ?? -1) }
+    load.aiGPUMsPerSecond = stats.measured == 0 ? nil : stats.linked
+    load.runtimeGPUMsPerSecond = stats.measuredWorkers == 0 ? nil : stats.workers
+    load.runtimeGPUProcesses = Int(stats.measuredWorkers)
+    load.workerProcesses = Int(stats.workerCount)
+  }
+
   // This subset is already included in the global totals.
   var localRows: [ImpactRow] { rows.filter(\.isLocal) }
   func localClients(_ sort: String) -> [ClientLoad] {

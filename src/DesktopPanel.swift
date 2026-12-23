@@ -14,8 +14,8 @@ final class PanelState: ObservableObject {
 
 enum Glance {
   static let labels = ["Today", "Tokens / min", "Busy agents", "AI CPU", "AI memory", "AI writes / s",
-                       "AI reads / s", "Cache hit", "Output today", "Excl. reads", "AI GPU ms/s", "Previous hour"]
-  static let short = ["Today", "T/m", "Busy", "CPU", "RAM", "W/s", "R/s", "Hit", "Out", "Net", "GPU", "1h"]
+                       "AI reads / s", "Cache hit", "Output today", "Excl. reads", "Linked GPU ms/s", "Previous hour", "Worker GPU ms/s"]
+  static let short = ["Today", "T/m", "Busy", "CPU", "RAM", "W/s", "R/s", "Hit", "Out", "Net", "GPU", "1h", "Worker"]
   static func selection(_ area: String) -> [Int] {
     var result = [Int]()
     for i in 0..<(area == "bar" ? 2 : 4) {
@@ -34,9 +34,10 @@ enum Glance {
     case 4: return bytes(l?.memory)
     case 5: return bytes(l.flatMap { perSecond($0.written, $0.seconds) })
     case 6: return bytes(l.flatMap { perSecond($0.read, $0.seconds) })
-    case 7: return pct(c.fresh + c.cached > 0 ? 100 * Double(c.cached) / Double(c.fresh + c.cached) : nil)
+    case 7: return pct(c.cachePercent)
     case 8: return compact(c.output)
     case 9: return compact(c.uncached)
+    case 12: return gpuText(l?.runtimeGPUMsPerSecond)
     case 10: return gpuText(l?.aiGPUMsPerSecond)
     default: return compact(m.projectedHour)
     }

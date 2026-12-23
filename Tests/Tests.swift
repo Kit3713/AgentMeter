@@ -123,6 +123,12 @@ import SQLite3
     print("PASS • weighted cache ratio, filtered share, record peaks and partial reporting")
     precondition(gpuRate(200_000_500,500,2) == 100 && gpuRate(100,100,6) == 0)
     precondition(gpuRate(4,5,2) == nil && gpuRate(5,0,0) == nil && gpuRate(5,0,100) == nil)
+    let empty = History().snapshot().meter
+    precondition([5,6,7].allSatisfy { empty.visible.contains($0) })
+    precondition(empty.visible.contains(4) == available.contains(4))
+    precondition(empty.providerPreview(5).contains("Development"))
+    precondition(!empty.providerPreview(4).contains("Unlimited"))
+    print("PASS • empty custom accounts and detected Grok have cards with no invented quota")
     try testArchive()
     try testGroupSwitch()
     testFutureEvent()
@@ -291,6 +297,12 @@ import SQLite3
     try db.save([("new", f)], changes: ["x": 28], samples: [])
     try reader.visit(0, epoch()) { _, item in sum += item.counts.total }
     precondition(sum == 357)
+    var filtered = 0
+    try reader.visit(0,epoch(),only:[1]) { _, fact in filtered += fact.counts.total }
+    precondition(filtered == 238)
+    try reader.visit(0,epoch(),only:[0,5]) { _,_ in preconditionFailure("Cross-account data") }
+    try reader.visit(0,epoch(),only:[]) { _,_ in preconditionFailure("Empty scope") }
+    print("PASS • provider page isolates the selected account before decoding records")
     print("PASS • old records, restart cursors, deduplication and independent reader")
   }
   static func testFutureEvent() {

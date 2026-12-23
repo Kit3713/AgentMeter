@@ -1,0 +1,4 @@
+module AgentMeterCore {
+  header "AgentMeterCore.h"
+  export *
+}

@@ -20,6 +20,10 @@ struct Brand: View {
   let index: Int
   var body: some View {
     HStack(spacing: 2) {
+      if badges[index].isEmpty {
+        Image(systemName:sources[index].kind == 6 ? "cpu" : "cloud")
+          .foregroundStyle(palette[index]).frame(width:17,height:17).accessibilityHidden(true)
+      }
       ForEach(badges[index], id: \.self) { n in
         if let img = images[n] {
           Image(nsImage: img).resizable().scaledToFit().frame(width: 17, height: 17)

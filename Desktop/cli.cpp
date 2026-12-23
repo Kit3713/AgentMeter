@@ -50,12 +50,3 @@ int runQuery(int argc, char **argv)
     QTextStream(stdout) << QJsonDocument(result).toJson(QJsonDocument::Compact) << Qt::endl;
     return result["stale"].toBool() || result["partial"].toBool() ? 2 : 0;
 }
-
-#ifdef METER_CONSOLE
-int main(int argc, char **argv)
-{
-    QCoreApplication::setOrganizationName("AgentMeter");
-    QCoreApplication::setApplicationName("AgentMeterDesktop");
-    return runQuery(argc,argv);
-}
-#endif

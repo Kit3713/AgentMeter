@@ -1,5 +1,9 @@
 #pragma once
 #include <QtCore>
+#include <AgentMeterCore.h>
+#include <memory>
+
+int runQuery(int argc, char **argv);
 
 inline const QStringList &detailNames()
 {
@@ -48,6 +52,7 @@ struct Snapshot {
     int files = 0, unreadable = 0;
     bool partial = false;
     QJsonObject impact, quotas;
+    QStringList detected;
     QMap<QString,qint64> busy;
     QMap<QString,QString> sessionModels;
     QMap<QString,qint64> lastSeen;
@@ -67,6 +72,9 @@ class Reader {
     QMap<QString,Turn> turns;
     Snapshot result;
     Processes previous;
+#ifdef Q_OS_MACOS
+    std::unique_ptr<AMGPUState,decltype(&am_gpu_free)> gpu{am_gpu_create(),am_gpu_free};
+#endif
     QElapsedTimer clock;
     bool add(QString id, Event e);
     void parse(const QByteArray &line, const QString &source, const QString &session);

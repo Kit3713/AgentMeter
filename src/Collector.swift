@@ -489,6 +489,7 @@ final class Collector {
     result.runtimeGPUMsPerSecond = mean(\.runtimeGPUMsPerSecond)
     result.aiGPUMsPerSecond = mean(\.aiGPUMsPerSecond)
     result.runtimeGPUProcesses = nil
+    result.workerProcesses = nil
     result.runtimeCPU = mean(\.runtimeCPU)
     result.runtimeRead = total(\.runtimeRead)
     result.runtimeWritten = total(\.runtimeWritten)

@@ -1,4 +1,5 @@
 import Foundation
+import AgentMeterCore
 
 struct Fact: Codable {
   var time: Int, source: Int, model: String, session: String, counts: Counts
@@ -181,10 +182,7 @@ struct Report {
     private func average(_ n: Int, _ d: Int) -> Int? {
       d > 0 ? Int((Double(n) / Double(d)).rounded()) : nil
     }
-    var cacheRate: Double? {
-      let input = counts.fresh + counts.cached
-      return input > 0 ? 100 * Double(counts.cached) / Double(input) : nil
-    }
+    var cacheRate: Double? { counts.cachePercent }
     func share(of total: Int) -> Double? {
       total > 0 ? 100 * Double(counts.total) / Double(total) : nil
     }
@@ -246,7 +244,7 @@ struct Report {
       let input = c.fresh + c.cached
       peakInput = max(input,peakInput)
       peakOutput = max(c.output,peakOutput)
-      if input > 100_000 { longPrompts += 1; longInput += input }
+      if input > Int(AM_LONG_INPUT) { longPrompts += 1; longInput += input }
       if c.cached > 0 { cacheReads += 1 }
       if let fields = c.telemetry {
         for (key,n) in fields {

@@ -1,0 +1,52 @@
+import SwiftUI
+
+// Run the real dashboard state and background history reader with a temporary HOME.
+// No application delegate, provider login, polling or desktop windows are started.
+@main struct DashboardTests {
+  static func settle(_ state:Store) {
+    let deadline = Date().addingTimeInterval(8)
+    while state.loading && Date() < deadline { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
+    precondition(!state.loading && state.period.notice.isEmpty)
+  }
+  static func main() throws {
+    let fixture = URL(fileURLWithPath:CommandLine.arguments[1]).resolvingSymlinksInPath()
+    precondition(home.resolvingSymlinksInPath().path == fixture.path)
+    try ensureSupport()
+    let db = try Archive(write:true)
+    let history = History(), time = epoch()
+    history.record("1",0,"shared","CX-one",time,Counts(fresh:20,cached:80,output:4))
+    history.record("2",1,"shared","CC-two",time,Counts(fresh:25,cached:25,output:8))
+    history.record("3",1,"other","CC-three",time,Counts(fresh:2,cached:0,output:3))
+    history.record("4",4,"grok","GR-four",time,Counts(fresh:1,cached:0,output:1))
+    try db.save(history.pending,changes:[:],samples:[])
+    let root = Store()
+    root.data = history.snapshot()
+    root.show(3)
+    root.compare("Providers")
+    let all = root.comparison!
+    settle(all)
+    precondition(all.period.overall.counts.total == 169 && all.period.families.count == 3)
+    precondition(all.period.overall.cacheRate == 100.0 * 105 / 153)
+    root.openSource(1)
+    let claude = root.inspector!
+    settle(claude)
+    precondition(claude.period.overall.counts.total == 63 && claude.period.models.count == 2)
+    precondition(claude.period.sessions.count == 2 && claude.period.days.count == 1)
+    precondition(claude.data!.meter.providerPreview(1).contains("63 tokens"))
+    claude.modelFilter = "shared"
+    claude.reload()
+    settle(claude)
+    precondition(claude.period.overall.counts.total == 58)
+    claude.inspect(time..<(time+1))
+    settle(claude)
+    precondition(claude.narrowed.overall.counts.total == 58)
+    root.openSource(4)
+    settle(root.inspector!)
+    precondition(root.inspector!.period.overall.counts.total == 2)
+    root.inspector = nil
+    precondition(root.tab == 3 && root.comparison === all && all.period.overall.counts.total == 169)
+    root.show(1)
+    precondition(root.comparison == nil && root.inspector == nil)
+    print("PASS • Quotas totals, weighted cache hit, shared model names, Claude drill-down, selection, Grok and return navigation")
+  }
+}

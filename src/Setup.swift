@@ -7,7 +7,7 @@ struct Setup: View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Data sources").font(.title.bold())
       Text(
-        "Choose your tools below. Finish setup, then open Quotas to verify live readings. No API keys required."
+        "Grok appears when its sessions folder is detected. Each additional enabled account gets its own card after Save and reopen."
       ).foregroundStyle(.secondary)
       ScrollView {
         VStack(spacing: 10) {

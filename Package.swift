@@ -6,13 +6,16 @@ let package = Package(
   platforms: [.macOS(.v14)],
   products: [.executable(name: "agentmeter", targets: ["MeterCLI"])],
   targets: [
+    .target(name:"AgentMeterCore", path:"SharedCore", publicHeadersPath:"include",
+            linkerSettings:[.linkedFramework("IOKit", .when(platforms:[.macOS])),
+                            .linkedFramework("CoreFoundation", .when(platforms:[.macOS]))]),
     .systemLibrary(name: "CSQLite", path: "Tests/CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
     .testTarget(name: "PortabilityTests", dependencies:["MeterCLI"], path:"Tests/Portable"),
     .executableTarget(
-      name: "MeterCLI", dependencies: [.target(name:"CSQLite", condition:.when(platforms:[.linux]))], path: "src",
+      name: "MeterCLI", dependencies: ["AgentMeterCore", .target(name:"CSQLite", condition:.when(platforms:[.linux]))], path: "src",
       exclude: [
         "Antigravity.swift", "App.swift", "Brand.swift", "Collector.swift", "Dashboard.swift",
-        "DesktopPanel.swift",
+        "DesktopPanel.swift", "ProviderView.swift",
         "Views.swift", "LocalView.swift",
         "Setup.swift",
       ],

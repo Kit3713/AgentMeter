@@ -11,6 +11,7 @@ jobs:
         with:
           persist-credentials: false
       - run: bash Packaging/release.sh
+      - run: bash Tests/dashboard.sh
       - run: AgentMeter.app/Contents/Helpers/agentmeter --help
       - run: swift test
   linux-core:

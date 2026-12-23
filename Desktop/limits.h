@@ -16,8 +16,7 @@ inline void observe(QJsonObject &limits,int provider,int minutes,double used,qin
     if (limits.value(k)["observed"].toInteger()>at) return;
     QJsonObject row{{"provider",providers()[provider]},{"minutes",minutes},{"usedPct",used},
                     {"remainingPct",100-used},{"reset",reset},{"observed",at},{"source",source}};
-    if (minutes==10080 && ((provider==0 && QStringList{"Pro Max","Pro Lite","Pro"}.contains(plan)) ||
-                          (provider==1 && plan=="Ultra"))) row["plan"] = plan;
+    if (minutes==10080 && am_weekly_plan(provider,plan.toUtf8().constData())) row["plan"] = plan;
     limits.insert(k,row);
 }
 inline QJsonObject fresh(const QJsonObject &limits, qint64 now)
@@ -27,10 +26,11 @@ inline QJsonObject fresh(const QJsonObject &limits, qint64 now)
         for (int m : {10080,300}) {
             const auto k = key(p,m);
             const auto sample = limits.value(k).toObject();
-            const auto age = now-sample["observed"].toInteger();
-            if (age>=-5 && age<(p<2 ? 1800 : 600) && sample["reset"].toInteger()>now)
+            const auto plan = out.value(key(p,10080))["plan"].toString();
+            if (am_quota_fresh(p,m,sample["usedPct"].toDouble(-1),sample["reset"].toInteger(),
+                               sample["observed"].toInteger(),now))
                 out[k] = sample;
-            else if (m==300 && !out.value(key(p,10080))["plan"].toString().isEmpty())
+            else if (m==300 && am_weekly_plan(p,plan.toUtf8().constData()))
                 out[k] = QJsonObject{{"plan",out.value(key(p,10080))["plan"]},{"uncapped",true}};
         }
     }

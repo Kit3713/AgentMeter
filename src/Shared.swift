@@ -1,4 +1,5 @@
 import Foundation
+import AgentMeterCore
 import CoreFoundation
 #if os(macOS)
 import Darwin
@@ -32,6 +33,10 @@ struct Counts: Codable, Equatable {
   // Optional telemetry belongs to a single event. Counts totals never add it.
   var telemetry: [String:Int]? = nil
   var uncached: Int { fresh + output }
+  var cachePercent: Double? {
+    let value = am_cache_percent(Int64(fresh),Int64(cached))
+    return value >= 0 ? value : nil
+  }
   var total: Int { fresh + cached + output }
   static func += (a: inout Counts, b: Counts) {
     a.fresh += b.fresh
@@ -70,9 +75,9 @@ struct Sample: Codable {
     return "fresh"
   }
   func valid(_ now: Int) -> Bool {
-    guard sources.indices.contains(provider), sources[provider].enabled,
-      (0...100).contains(used), [300,10080].contains(minutes) else { return false }
-    return reset > now && time <= now + 5 && now - time < ([2,3].contains(sources[provider].kind) ? 600 : 1800)
+    guard sources.indices.contains(provider), sources[provider].enabled else { return false }
+    return am_quota_fresh(Int32(clamping:sources[provider].kind), Int32(clamping:minutes), used,
+      Int64(reset), Int64(time), Int64(now))
   }
 }
 struct ChildActivity: Codable {
@@ -96,9 +101,7 @@ struct Meter: Codable {
   func noFiveHourCap(_ i:Int, at now:Int) -> String? {
     guard limit(i,300)?.valid(now) != true, let weekly = limit(i,10080), weekly.valid(now),
       let plan = weekly.weeklyOnlyPlan else { return nil }
-    if i == 1 && plan == "Ultra" { return plan }
-    if i == 0 && ["Pro Max","Pro","Pro Lite"].contains(plan) { return plan }
-    return nil
+    return am_weekly_plan(Int32(clamping:i), plan) ? plan : nil
   }
   var busyCount: Int { recent.filter { $0.running }.count }
   var childCount: Int { recent.reduce(0) { $0 + ($1.children?.count ?? 0) } }
@@ -200,11 +203,32 @@ let available = sources.indices.filter {
   sources[$0].enabled && sources[$0].folders.contains { fm.isReadableFile(atPath: $0.path) }
 }
 extension Meter {
+  func windowDetail(_ i:Int, _ minutes:Int) -> String {
+    let label = minutes == 300 ? "5h" : "7d"
+    if minutes == 300, let plan = noFiveHourCap(i,at:updated) {
+      return "5h · " + plan + " · Unlimited"
+    }
+    guard let q = limit(i,minutes) else { return label + " · No reading" }
+    guard q.valid(updated) else { return label + " · " + q.state(updated) }
+    return label + " · " + q.summary + " · resets in " + duration(q.reset-updated) + " · " + q.origin
+  }
+  func providerPreview(_ i:Int) -> String {
+    let c = today[i]
+    let hit = c.cachePercent.map { String(format:"%.1f%%",$0) } ?? "—"
+    let busy = recent.filter { $0.provider == i && $0.running }.count
+    return [
+      "\(providers[i]) · \(c.total.formatted()) tokens today · \(busy) busy",
+      "\(c.fresh.formatted()) input excl. reads · \(c.output.formatted()) output",
+      "\(c.cached.formatted()) cache reads · \(hit) of input",
+      windowDetail(i,300), windowDetail(i,10080),
+      "Click for models, sessions, daily trends and live agents."
+    ].joined(separator:"\n")
+  }
   var visible: [Int] {
     today.indices.filter { i in
       i < sources.count && sources[i].enabled
         && (week[i].total > 0 || limits.contains(where: { $0.provider == i && $0.valid(updated) })
-          || (i >= 5 && available.contains(i)))
+          || i >= Source.defaults.count || (sources[i].kind == 4 && available.contains(i)))
     }
   }
 }

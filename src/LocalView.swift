@@ -37,31 +37,20 @@ private struct RuntimeGPU: View {
   let load: Load
   let samples: [Load]
   var body: some View {
-    let gpu = samples.compactMap { sample in sample.runtimeGPUMsPerSecond.map { (sample.t,$0) } }
-    let device = samples.compactMap { sample in sample.systemGPUPercent.map { (sample.t,$0) } }
+    // Keep only the current continuous run of worker readings.
+    let gpu = samples.reversed().prefix { $0.runtimeGPUMsPerSecond != nil }.reversed()
+      .compactMap { s in s.runtimeGPUMsPerSecond.map { (s.t,$0) } }
     VStack(alignment:.leading,spacing:9) {
       HStack {
         Image(systemName:"cpu").foregroundStyle(accent)
-        Text("GPU activity").font(.headline)
+        Text("Local worker GPU").font(.headline)
         Spacer()
-        Text("Mac  " + pct(load.systemGPUPercent)).foregroundStyle(palette[0])
-        Divider().frame(height:14)
-        Text("AI  " + gpuText(load.aiGPUMsPerSecond) + " ms/s").foregroundStyle(palette[3])
-        Divider().frame(height:14)
-        Text("Local  " + gpuText(load.runtimeGPUMsPerSecond) + " ms/s").foregroundStyle(accent)
-      }.monospacedDigit()
-      if !device.isEmpty || !gpu.isEmpty {
-        HStack(spacing:12) {
-          Plot("Whole Mac · GPU busy",palette[0],device,"%")
-          if gpu.isEmpty {
-            Text("Waiting for two readings from a local GPU client.").foregroundStyle(.secondary)
-              .frame(maxWidth:.infinity)
-          } else {
-            Plot("Local GPU time · ms/s",accent,gpu,"gpu")
-          }
-        }.frame(height:126)
+        Text(load.workerStatus).monospacedDigit().foregroundStyle(soft)
       }
-      Text("Measured local GPU processes · \(load.runtimeGPUProcesses ?? 0). GPU time estimates can overlap and include interface rendering. — means unavailable. Local is part of AI.")
+      if load.runtimeGPUMsPerSecond != nil && !gpu.isEmpty {
+        Plot("Worker GPU time · ms/s",accent,gpu,"gpu").frame(height:126)
+      }
+      Text("Only named model workers count here. App graphics and whole-Mac activity appear in Performance. GPU time alone cannot confirm inference.")
         .font(.caption).foregroundStyle(soft)
     }.modifier(Panel())
   }
@@ -99,16 +88,21 @@ private struct RuntimePanel: View {
         Text("No recognized runtime is visible. Start a local model server or open LM Studio, then wait for two samples.").foregroundStyle(soft)
       }
       ForEach(clients) { c in
+        let workers = impact.rows.filter { $0.provider == c.id && $0.gpuScope == "worker" }
+        let workerGPU = ClientLoad(c.id, workers).gpuMsPerSecond
         Button {
           store.show(1)
           store.grouped = false
           store.provider = c.id
-          store.sorting = "Memory"
+          store.sorting = "GPU"
+          store.span = "Live"
+          store.processSearch = ""
+          store.processScope = "All"
         } label: {
           HStack {
             Image(systemName:"cpu").foregroundStyle(accent)
             Text(c.id).bold().frame(width:125,alignment:.leading)
-            Text(gpuText(c.gpuMsPerSecond) + " GPU ms/s").foregroundStyle(palette[2]).help("Measured GPU time per second from linked processes")
+            Text(workers.isEmpty ? "No named worker" : gpuText(workerGPU) + " worker ms/s").foregroundStyle(palette[2])
             Spacer()
             Text(pct(l.share(c.cpu)) + " CPU").frame(width:95,alignment:.trailing)
             Text(bytes(c.memory)).frame(width:94,alignment:.trailing)

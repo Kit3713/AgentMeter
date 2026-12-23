@@ -1,6 +1,5 @@
 #include "live.h"
 #include "insights.h"
-int runQuery(int argc, char **argv);
 #include <QtWidgets>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QSqlDatabase>
@@ -42,21 +41,25 @@ QIcon icon(int percent = -1)
 
 const QStringList fields{"Tokens today","Excl. reads","Cache hit","Tokens / min","AI CPU","AI memory",
                          "AI reads / s","AI writes / s","AI processes","Output","Active minutes",
-                         "Peak minute","Cache writes","Thinking","Records","Long input","Codex left","Claude left","AG Gemini left","AG Claude/GPT left","Busy agents","Recent agents"};
+                         "Peak minute","Cache writes","Thinking","Records","Long input","Codex left","Claude left","AG Gemini left","AG Claude/GPT left","Busy agents","Recent agents"
+#ifdef Q_OS_MACOS
+                         ,"Linked GPU ms/s","Worker GPU ms/s","System GPU"
+#endif
+};
 QString reading(int id, const Snapshot &s)
 {
     const auto &m = s.all;
     auto value = [&](QString key, QString unit) {
         const auto n = s.impact[key];
         if (!n.isDouble()) return QString("—");
-        if (unit == "%") return QString::number(n.toDouble(),'f',1) + unit;
+        if (unit == "%" || unit == " ms/s") return QString::number(n.toDouble(),'f',1) + unit;
         return compact(qRound64(n.toDouble())) + unit;
     };
     switch (id) {
     case 0: return compact(m.total());
     case 1: return compact(m.fresh+m.output);
     case 2: return m.fresh + m.cached ?
-        QString::number(100.0*m.cached/(m.fresh+m.cached),'f',1)+"%" : "—";
+        QString::number(am_cache_percent(m.fresh,m.cached),'f',1)+"%" : "—";
     case 3: {
         qint64 tokens = 0;
         for (int i = 1; i <= 15; ++i) tokens += m.minutes.value(s.now/60-i).total();
@@ -77,6 +80,9 @@ QString reading(int id, const Snapshot &s)
     case 15: return compact(m.longInput);
     case 20: return QString::number(s.busy.size());
     case 21: return QString::number(s.agents().size()-s.busy.size());
+    case 22: return value("aiGPUMsPerSecond"," ms/s");
+    case 23: return value("runtimeGPUMsPerSecond"," ms/s");
+    case 24: return value("systemGPUPercent","%");
     default: {
         const auto limits = Limits::fresh(s.quotas,QDateTime::currentSecsSinceEpoch());
         double left = 101;
@@ -217,12 +223,71 @@ class Window : public QWidget {
     bool testing;
     QString chosen;
     QMap<QString, Metrics> agents;
-    QMap<QString, Metrics> &rows() {
-        switch (group->currentIndex()) {
-        case 1: return scopeData().models;
-        case 2: return scopeData().sessions;
-        case 3: return agents;
-        default: return scopeData().providers;
+    QTabBar *sources = new QTabBar;
+    QTabBar *breakdown = new QTabBar;
+    QString source;
+    QMap<QString,Metrics> scoped;
+    Metrics sourceTotal;
+    QString providerTip(const QString &name) const {
+        const auto m = data.providers.value(name);
+        const auto hit = am_cache_percent(m.fresh,m.cached);
+        QStringList text{name+" · "+QLocale().toString(m.total())+" tokens today",
+            QString("Input excl. reads %1   ·   Output %2").arg(m.fresh).arg(m.output),
+            QString("Cache reads %1   ·   Input hit rate %2").arg(m.cached)
+                .arg(hit>=0 ? QString::number(hit,'f',1)+"%" : QString("—"))};
+        const int i = Limits::providers().indexOf(name);
+        if (i>=0) for (int minutes : {300,10080}) {
+            const auto w = data.quotas[Limits::key(i,minutes)];
+            const QString left = w["uncapped"].toBool() ? w["plan"].toString()+" · Unlimited" :
+                w["remainingPct"].isDouble() ? QString("%1% left · resets %2").arg(w["remainingPct"].toDouble())
+                    .arg(QDateTime::fromSecsSinceEpoch(w["reset"].toInteger()).toString("ddd hh:mm")) : "—";
+            text << (minutes==300 ? "5h  " : "7d  ") + left;
+        }
+        return text.join("\n");
+    }
+    void updateSources() {
+        QStringList names = data.providers.keys();
+        for (const auto &name : data.detected) if (!names.contains(name)) names << name;
+        for (const auto &name : past.providers.keys()) if (!names.contains(name)) names << name;
+        for (int i=0;i<4;++i) {
+            const auto name = Limits::providers()[i];
+            if (!names.contains(name) && (data.quotas.contains(Limits::key(i,300)) ||
+                                          data.quotas.contains(Limits::key(i,10080)))) names << name;
+        }
+        if (!source.isEmpty() && !names.contains(source)) names << source;
+        names.sort();
+        QSignalBlocker block(sources);
+        while (sources->count()>names.size()+1) sources->removeTab(sources->count()-1);
+        for (int j=0;j<names.size();++j) {
+            const auto name = names[j];
+            if (j+1==sources->count()) sources->addTab("");
+            sources->setTabData(j+1,name);
+            const auto id = Limits::providers().indexOf(name);
+            const auto quota = id>=0 ? reading(16+id,data) : QString("—");
+            sources->setTabText(j+1,QString(name).replace("&","&&")+"  "+compact(data.providers.value(name).total())+
+                (quota=="—" ? QString() : "   "+quota));
+            sources->setTabToolTip(j+1,providerTip(name));
+        }
+        sources->setCurrentIndex(source.isEmpty() ? 0 : names.indexOf(source)+1);
+    }
+    void rebuildScope() {
+        auto &snapshot = scopeData();
+        scoped.clear();
+        sourceTotal = source.isEmpty() ? snapshot.all : snapshot.providers.value(source);
+        if (!source.isEmpty() && group->currentIndex()==0) {
+            for (auto [minute,bucket] : std::as_const(sourceTotal.minutes).asKeyValueRange()) {
+                auto &day = scoped[QDateTime::fromSecsSinceEpoch(minute*60).date().toString(Qt::ISODate)];
+                day.combine(bucket);
+                day.minutes.insert(minute,bucket);
+            }
+            return;
+        }
+        const auto &items = group->currentIndex()==1 ? snapshot.models :
+            group->currentIndex()==2 ? snapshot.sessions : group->currentIndex()==3 ? agents : snapshot.providers;
+        if (source.isEmpty()) { scoped=items; return; }
+        const auto prefix = source+" · ";
+        for (auto [key,m] : items.asKeyValueRange()) {
+            if (key.startsWith(prefix)) scoped.insert(key,m);
         }
     }
     int slotId(QString key, int i) const {
@@ -289,7 +354,20 @@ class Window : public QWidget {
             const auto path = QDir::homePath()+"/.agentmeter/feeds";
             if (QDir().mkpath(path)) QDesktopServices::openUrl(QUrl::fromLocalFile(path));
         });
-        form->addRow(feeds);
+        auto addFeed = new QPushButton("Add provider…");
+        connect(addFeed,&QPushButton::clicked,&dialog,[&dialog]{
+            const auto name = QInputDialog::getText(&dialog,"Add provider",
+                "Name the new local JSONL folder for this provider or account.").trimmed();
+            if (name.isEmpty()) return;
+            const auto base = QDir::homePath()+"/.agentmeter/feeds";
+            if (!QRegularExpression("^[A-Za-z0-9][A-Za-z0-9 _.-]{0,47}$").match(name).hasMatch() ||
+                name.endsWith('.') || !QDir().mkpath(base) || !QDir(base).mkdir(name)) {
+                QMessageBox::warning(&dialog,"Could not add folder","Use a new name of 1–48 characters starting with a letter or digit.");
+                return;
+            }
+            QDesktopServices::openUrl(QUrl::fromLocalFile(base+"/"+name));
+        });
+        form->addRow(addFeed,feeds);
         form->addRow(new QLabel("One folder per provider, with JSONL usage logs. Examples: DeepSeek and Qwen."));
         form->addRow(new QLabel("Default logs  ·  Claude Code, Codex, Grok and Antigravity\nChoose a dedicated folder for local AI usage logs only."));
         auto buttons = new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
@@ -326,9 +404,9 @@ class Window : public QWidget {
         display(data);
     }
     void plot() {
-        auto &groups = rows();
+        const auto &groups = scoped;
         auto it = groups.constFind(chosen);
-        const auto &m = it==groups.cend() ? scopeData().all : it.value();
+        const auto &m = it==groups.cend() ? sourceTotal : it.value();
         const auto endAt = historic() ? qMin(past.now,through->date().addDays(1).startOfDay().toSecsSinceEpoch()-1) : data.now;
         const auto rangeStart = period->currentIndex()==4 && !past.all.minutes.isEmpty() ?
              past.all.minutes.firstKey()*60 : from->date().startOfDay().toSecsSinceEpoch();
@@ -338,16 +416,17 @@ class Window : public QWidget {
             ? "<span style='color:#50cdb8'>● Fresh input</span>　<span style='color:#9e92fa'>● Cache reads</span>　<span style='color:#f0b579'>● Output</span>　 ·　Hover for precise values"
             : "Clock intervals today    ·    Amber marks the current interval or missing data    ·    Hover for details");
         bars->set(m,endAt,step,metric->currentIndex(),metric->currentText(),first,historic() ? rangeStart/60 : -1);
-        summary->setText((it==groups.cend() ? "All sources" : chosen) + "    ·    " +
+        summary->setText((it==groups.cend() ? (source.isEmpty() ? QString("All sources") : source) : chosen) + "    ·    " +
             QLocale().toString(m.total()) + (historic() ? " in range    ·    " : " today    ·    ") + QString::number(m.minutes.size()) +
             " active min    ·    " + compact(m.json()["peakMinute"].toInteger()) + " peak/min");
     }
     void fill() {
-        auto &groups = rows();
+        rebuildScope();
+        const auto &groups = scoped;
         QSignalBlocker block(table);
         table->setSortingEnabled(false);
         table->clearSelection();
-        const auto scope = first<0 ? scopeData().all : scopeData().all.slice(first,end);
+        const auto scope = first<0 ? sourceTotal : sourceTotal.slice(first,end);
         selection->setText(first<0 ? (historic() ? QString("Range  ·  %1 records  ·  %2 read errors").arg(scope.records).arg(past.unreadable) : QString("Today  ·  select a bar or row")) :
                            QDateTime::fromSecsSinceEpoch(first*60).toString(historic() ? "dd MMM hh:mm" : "hh:mm")+"   ·   "+
                            QLocale().toString(scope.total())+" tokens   ·   "+QString::number(scope.records)+" records");
@@ -451,6 +530,14 @@ public:
         for (QString page : {"Agents","Performance","Disk I/O","Local AI","Diagnostics","History","Quotas"}) tabs->addTab(page);
         tabs->setExpanding(true);
         layout->addWidget(tabs);
+        sources->setAccessibleName("Usage by provider today");
+        sources->addTab("All sources");
+        sources->setExpanding(false);
+        sources->setUsesScrollButtons(true);
+        layout->addWidget(sources);
+        for (const auto &label : {"Daily","Models","Sessions","Live agents"}) breakdown->addTab(label);
+        breakdown->setAccessibleName("Provider breakdown");
+        breakdown->hide();
         layout->addWidget(insights,1);
         layout->addWidget(traffic,1);
         auto body = new QVBoxLayout(traffic);
@@ -467,6 +554,7 @@ public:
         dates->addWidget(load);
         dates->addStretch();
         body->addLayout(dates);
+        body->addWidget(breakdown);
         auto chartHead = new QHBoxLayout;
         summary->setTextFormat(Qt::PlainText);
         summary->setMinimumWidth(120);
@@ -526,7 +614,50 @@ public:
         });
         connect(range,&QComboBox::currentIndexChanged,this,[this]{ resetSlice(); });
         connect(metric,&QComboBox::currentIndexChanged,this,[this]{ plot(); });
+        insights->openProvider = [this](const QString &name) {
+            for (int i=1;i<sources->count();++i) if (sources->tabData(i).toString()==name) {
+                sources->setCurrentIndex(i);
+                return;
+            }
+        };
+        insights->compareAll = [this]{
+            tabs->setCurrentIndex(5);
+            group->setCurrentIndex(0);
+            metric->setCurrentIndex(0);
+        };
+        connect(sources,&QTabBar::currentChanged,this,[this](int index) {
+            if (index<0) return;
+            const auto name = sources->tabData(index).toString();
+            if (tabs->currentIndex()!=5) tabs->setCurrentIndex(5);
+            source = name;
+            { QSignalBlocker block(sources); sources->setCurrentIndex(index); }
+            chosen.clear();
+            group->setVisible(source.isEmpty());
+            breakdown->setVisible(!source.isEmpty());
+            breakdown->setCurrentIndex(1);
+            group->setCurrentIndex(source.isEmpty() ? 0 : 1);
+            resetSlice();
+        });
+        connect(breakdown,&QTabBar::currentChanged,this,[this](int index) {
+            if (source.isEmpty()) return;
+            if (index==3) period->setCurrentIndex(0);
+            group->setCurrentIndex(index);
+            resetSlice();
+        });
+        connect(table,&QTableWidget::cellClicked,this,[this](int row,int) {
+            if (!source.isEmpty() || group->currentIndex()!=0 || !table->item(row,0)) return;
+            const auto name = table->item(row,0)->data(Qt::UserRole).toString();
+            for (int i=1;i<sources->count();++i) if (sources->tabData(i).toString()==name) {
+                sources->setCurrentIndex(i);
+                return;
+            }
+        });
         connect(tabs,&QTabBar::currentChanged,this,[this](int page) {
+            QSignalBlocker block(sources);
+            source.clear();
+            sources->setCurrentIndex(0);
+            breakdown->hide();
+            group->show();
             const bool usage = page==0 || page==5;
             traffic->setVisible(usage);
             insights->setVisible(!usage);
@@ -551,7 +682,10 @@ public:
             load->setVisible(index>0);
             range->setVisible(!index);
             past = {};
-            if (index>0 && group->currentIndex()==3) group->setCurrentIndex(0);
+            if (index>0 && group->currentIndex()==3) {
+                group->setCurrentIndex(0);
+                breakdown->setCurrentIndex(0);
+            }
             if (index>0) {
                 group->removeItem(3);
                 selection->setText("Choose Load range to read historical logs");
@@ -581,6 +715,7 @@ public:
         });
         connect(&history,&QFutureWatcher<Snapshot>::finished,this,[this]{
             if (period->currentIndex()) past = history.result();
+            updateSources();
             load->setText("Load range");
             load->setEnabled(true);
             period->setEnabled(true);
@@ -657,6 +792,7 @@ public:
         checkLimits();
         insights->reading(data);
         agents = data.agents();
+        updateSources();
         if (!testing && !server.isListening() && data.now && !data.partial &&
             (data.now-lastSummary>=30 || data.now<lastSummary)) {
             lastSummary = data.now;
@@ -723,6 +859,26 @@ public:
         if (table->rowCount()!=s.providers.size()) return false;
         table->selectRow(0);
         if (chosen.isEmpty()) return false;
+        if (sources->count()<2 || sources->tabToolTip(1).isEmpty()) return false;
+        tabs->setCurrentIndex(6);
+        const auto preview = qEnvironmentVariable("AGENTMETER_TEST_VIEW");
+        if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-quota.png"); }
+        insights->openProvider("Grok");
+        if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-provider.png"); }
+        if (source!="Grok" || sources->currentIndex()<=0 || sourceTotal.total()!=9) return false;
+        tabs->setCurrentIndex(6);
+        insights->compareAll();
+        if (tabs->currentIndex()!=5 || sourceTotal.total()!=s.all.total()) return false;
+        for (int i=1;i<sources->count();++i) if (sources->tabData(i).toString()=="Claude Code") sources->setCurrentIndex(i);
+        if (source!="Claude Code" || breakdown->isHidden() || sourceTotal.total()!=s.providers.value(source).total()) return false;
+        for (int index : {1,2,0,3}) {
+            breakdown->setCurrentIndex(index);
+            qint64 sum = 0;
+            for (const auto &item : std::as_const(scoped)) sum+=item.total();
+            if (index!=3 && sum!=sourceTotal.total()) return false;
+        }
+        sources->setCurrentIndex(0);
+        if (!source.isEmpty() || sourceTotal.total()!=s.all.total()) return false;
         group->setCurrentIndex(1);
         range->setCurrentIndex(1);
         if (table->rowCount()!=s.models.size()) return false;
@@ -768,6 +924,10 @@ int selfTest()
     const auto extra = head + R"("id":"deep","model":"deepseek","usage":{"prompt_tokens":20,"prompt_cache_hit_tokens":15,"completion_tokens":5}})" + "\n";
     if (!write(".agentmeter/feeds/DeepSeek/usage.jsonl",extra+extra)) return 8;
     const auto grok = QByteArray("{\"timestamp\":")+QByteArray::number(s.now)+R"(,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":5,"outputTokens":4}}}})"+"\n";
+    if (!QDir().mkpath(dir.filePath(".agentmeter/feeds/Waiting")) ||
+        !QDir().mkpath(dir.filePath(".grok/sessions"))) return 26;
+    const auto detected = scan().detected;
+    if (!detected.contains("API / Waiting") || !detected.contains("Grok")) return 27;
     if (!write(".grok/sessions/test/updates.jsonl",grok)) return 9;
     if (!write(".codex/sessions/a.jsonl",head+R"("type":"event_msg","payload":{"type":"task_started"}})"+"\n")) return 10;
     s = scan();
@@ -780,6 +940,16 @@ int selfTest()
     if (impact["cpuPct"].toDouble()!=43.75 || impact["writeBps"].toDouble()!=6) return 5;
     b[1].born = 12;
     if (!rates(a,b,2,16)["cpuPct"].isNull()) return 6;
+    AMGPUStats gpu{};
+    if (am_client("python").provider || am_client("not-ollama").provider) return 23;
+    am_gpu_add(&gpu,am_client("Codex (Aperitif)").role,33.5);
+    am_gpu_add(&gpu,am_client("Claude Helper").role,0.5);
+    am_gpu_add(&gpu,am_client("LM Studio Helper (GPU)").role,10);
+    if (gpu.workerCount || gpu.measuredWorkers || gpu.linked!=44) return 24;
+    am_gpu_add(&gpu,am_client("llama-server.EXE").role,-1);
+    am_gpu_add(&gpu,am_client("ollama-runner").role,0);
+    am_gpu_add(&gpu,am_client("mlx_lm.generate").role,15);
+    if (gpu.workerCount!=3 || gpu.measuredWorkers!=2 || gpu.workers!=15 || gpu.linked!=59) return 25;
     s.impact = impact;
     const auto now = s.now;
     QJsonObject limits;

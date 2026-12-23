@@ -183,12 +183,15 @@ final class Archive {
     }
     return result
   }
-  func visit(_ start: Int, _ end: Int, _ block: (String, Fact) -> Void) throws {
+  func visit(_ start: Int, _ end: Int, only: Set<Int>? = nil, _ block: (String, Fact) -> Void) throws {
+    // Resolve indices through this archive's profile map before decoding any telemetry.
+    let selected = only.map { $0.compactMap { ids[$0] }.map(String.init).joined(separator:",") } ?? visible
+    if selected.isEmpty { return }
     let join = hasTelemetry ? " LEFT JOIN telemetry USING(src,eid)" : ""
     let field = hasTelemetry ? "telemetry.data" : "NULL"
     let decoder = JSONDecoder()
     try rows(
-      "SELECT src,eid,t,model,session,fresh,cached,output,w,r,\(field) FROM events\(join) WHERE t>=\(start) AND t<\(end) AND src IN (\(visible)) ORDER BY t"
+      "SELECT src,eid,t,model,session,fresh,cached,output,w,r,\(field) FROM events\(join) WHERE t>=\(start) AND t<\(end) AND src IN (\(selected)) ORDER BY t"
     ) { s in
       guard let i = lookup[int(s, 0)] else { return }
       var c = Counts(

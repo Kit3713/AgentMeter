@@ -77,6 +77,48 @@ final class CounterTests: XCTestCase {
     let direct = p.update(rows,load:load,monitor:6,children:false)
     XCTAssertEqual(direct.localRows.map(\.id), [2,4])
   }
+  func testWorkerGPUExcludesAppsAndUnverifiedChildren() throws {
+    func row(_ id:Int, _ name:String, _ gpu:Double?, _ parent:String? = nil) -> ImpactRow {
+      ImpactRow(gpuMsPerSecond:gpu,id:id,parent:0,root:id,name:name,
+                provider:parent ?? ProcessTracker.brand(name)!,child:parent != nil)
+    }
+    let input = Load(t:123, seconds:2, cores:8, physical:1024, systemCPU:nil, swap:nil, thermal:"Unknown", direct:nil, children:nil, other:nil, visible:8, sampled:8)
+    var impact = Impact(load:input,rows:[
+      row(1,"Codex (Aperitif)",33.5),row(2,"Claude Helper",0.5)
+    ],notes:[])
+    impact.load.systemGPUPercent = 23
+    impact.load.runtimeGPUMsPerSecond = 999 // old app snapshot
+    impact.aggregateGPU()
+    XCTAssertNil(impact.load.runtimeGPUMsPerSecond)
+    XCTAssertEqual(impact.load.workerProcesses,0)
+    XCTAssertEqual(impact.load.aiGPUMsPerSecond,34)
+    XCTAssertEqual(impact.load.systemGPUPercent,23)
+    impact.rows += [row(3,"LM Studio Helper (GPU)",10),row(4,"python",20,"Ollama"),
+                    row(5,"ollama",5)]
+    impact.aggregateGPU()
+    XCTAssertNil(impact.load.runtimeGPUMsPerSecond)
+    XCTAssertEqual(impact.load.workerProcesses,0)
+    XCTAssertEqual(impact.load.aiGPUMsPerSecond,69)
+    impact.rows.append(row(6,"llama-server.EXE",nil))
+    impact.aggregateGPU()
+    XCTAssertEqual(impact.load.workerProcesses,1)
+    XCTAssertNil(impact.load.runtimeGPUMsPerSecond)
+    impact.rows.append(row(7,"ollama-runner",0))
+    impact.aggregateGPU()
+    XCTAssertEqual(impact.load.runtimeGPUProcesses,1)
+    XCTAssertEqual(impact.load.runtimeGPUMsPerSecond,0)
+    impact.rows.append(row(8,"mlx_lm.generate",15))
+    impact.aggregateGPU()
+    XCTAssertEqual(impact.load.workerProcesses,3)
+    XCTAssertEqual(impact.load.runtimeGPUProcesses,2)
+    XCTAssertEqual(impact.load.runtimeGPUMsPerSecond,15)
+    XCTAssertEqual(impact.load.aiGPUMsPerSecond,84)
+    impact.rows.removeAll()
+    impact.aggregateGPU()
+    XCTAssertNil(impact.load.runtimeGPUMsPerSecond)
+    XCTAssertNil(impact.load.aiGPUMsPerSecond)
+    XCTAssertEqual(impact.load.workerProcesses,0)
+  }
   func testSavings() throws {
     let prices = Dictionary(uniqueKeysWithValues: ClaudePrice.list.map { ($0.name, $0) })
     let million = Counts(fresh: 1_000_000, cached: 1_000_000, output: 1_000_000)

@@ -19,7 +19,7 @@ void Bucket::add(const Event &e)
     output += e.output;
     if (e.write >= 0) { ++writesKnown; write += e.write; }
     if (e.thinking >= 0) { ++thinkingKnown; thinking += e.thinking; }
-    if (e.fresh + e.cached > 100000) longInput += e.fresh + e.cached;
+    if (e.fresh + e.cached > AM_LONG_INPUT) longInput += e.fresh + e.cached;
     peak = qMax(peak, e.fresh + e.output);
 }
 
@@ -52,7 +52,7 @@ qint64 Bucket::metric(int index) const
     case 7: return thinkingKnown ? thinking : -1;
     case 8: return peak;
     case 9: return longInput;
-    case 10: return fresh + cached ? qRound64(100.0 * cached / (fresh+cached)) : -1;
+    case 10: return fresh + cached ? qRound64(am_cache_percent(fresh,cached)) : -1;
     case 11: return records ? qRound64(double(output)/records) : -1;
     default: return total();
     }
@@ -86,7 +86,7 @@ QJsonObject Metrics::json() const
             {"activeMinutes",qint64(minutes.size())}, {"peakMinute",burst},
             {"peakMinuteAt",burst ? QJsonValue(at) : QJsonValue::Null},
             {"longInput",longInput}, {"cachePct",fresh + cached ?
-             QJsonValue(100.0 * cached / (fresh + cached)) : QJsonValue::Null}};
+             QJsonValue(am_cache_percent(fresh,cached)) : QJsonValue::Null}};
     for (int i=0;i<detailNames().size();++i) {
         const auto name = detailNames()[i];
         if (!samples.value(name)) continue;
@@ -129,7 +129,7 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
         }
         groups[key] = row;
     }
-    return {{"asOf",now},{"quotas",quotas},{"today",all.json()},{group,groups},{"impact",impact},
+    return {{"detected",QJsonArray::fromStringList(detected)},{"asOf",now},{"quotas",quotas},{"today",all.json()},{group,groups},{"impact",impact},
             {"groupWindowMinutes",minutes},{"files",files},{"partial",partial || unreadable > 0},{"readErrors",unreadable}};
 }
 
@@ -378,15 +378,37 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
     const auto elapsed = clock.isValid() ? clock.elapsed()/1000.0 : 0;
     result.impact = rates(previous,current,elapsed,QThread::idealThreadCount());
     QJsonArray clients;
-    for (const auto pid : current.keys()) {
+    const auto ids = current.keys();
+    AMGPUStats stats{};
+#ifdef Q_OS_MACOS
+    QVector<AMGPUProcess> gpuRows;
+    gpuRows.reserve(ids.size());
+    for (auto pid : ids) gpuRows.append({qint32(pid),current.value(pid).born,-1});
+    const auto busy = am_gpu_sample(gpu.get(),gpuRows.data(),size_t(gpuRows.size()),elapsed);
+    if (busy>=0) result.impact["systemGPUPercent"] = busy;
+#endif
+    for (qsizetype i=0; i<ids.size(); ++i) {
+        const auto pid = ids[i];
         const auto p = current.value(pid);
+        const auto client = am_client(p.name.toUtf8().constData());
         QJsonObject row = rates(previous,Processes{{pid,p}},elapsed,QThread::idealThreadCount());
         row["pid"] = pid;
         row["name"] = p.name;
-        row["local"] = QStringList{"ollama","ollama_llama_server","llama-server","lm studio","llmster","vllm"}
-            .contains(p.name.toLower().remove(QRegularExpression("\\.exe$")));
+        row["provider"] = QString::fromUtf8(client.provider);
+        row["local"] = am_local_provider(client.provider);
+        row["gpuScope"] = QString::fromUtf8(client.role);
+        double rate = -1;
+#ifdef Q_OS_MACOS
+        rate = gpuRows[i].rate;
+#endif
+        am_gpu_add(&stats,client.role,rate);
+        if (rate>=0) row["gpuMsPerSecond"] = rate;
         clients.append(row);
     }
+    if (stats.measured) result.impact["aiGPUMsPerSecond"] = stats.linked;
+    if (stats.measuredWorkers) result.impact["runtimeGPUMsPerSecond"] = stats.workers;
+    result.impact["runtimeGPUProcesses"] = stats.measuredWorkers;
+    result.impact["workerProcesses"] = stats.workerCount;
     result.impact["processes"] = clients;
     previous = current;
     clock.start();
@@ -397,13 +419,16 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
     if (!local.isEmpty()) roots.append({"Local AI",local});
     const QDir feeds(home + "/.agentmeter/feeds");
     for (const QString &name : feeds.entryList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks)) {
-        if (name.size() <= 48) roots.append({"API / "+name,feeds.filePath(name)});
+        if (name.size() <= 48 && !name.contains(" · ")) roots.append({"API / "+name,feeds.filePath(name)});
     }
     qint64 budget = unlimited ? LLONG_MAX : 16*1024*1024;
     int rows = unlimited ? INT_MAX : 512;
+    result.detected.clear();
     QSet<QString> visited;
     for (auto [source, root] : roots) {
         if (!QFileInfo::exists(root)) continue;
+        if (source=="Grok" || source.startsWith("API / ") || source=="Local AI")
+            result.detected.append(source);
         if (!QFileInfo(root).isReadable()) { ++result.unreadable; continue; }
         const auto filter = source == "AG" ? "*.db" : source == "Grok" ? "updates.jsonl" : "*.jsonl";
         QDirListing files(root,{QString::fromLatin1(filter)},QDirListing::IteratorFlag::FilesOnly |

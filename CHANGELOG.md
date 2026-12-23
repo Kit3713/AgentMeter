@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Open provider pages inside the dashboard. Compare models, sessions, daily trends and live agents. Quotas adds combined usage and comparisons against a selected reference.
+- Show detected Grok and additional account cards even before the first token record.
+- Share process roles, Apple GPU sampling, quota rules and metric calculations across Swift and Qt. Separate whole-device activity, linked graphics and named local workers.
+
 - Add a Qt desktop target and CLI for Windows, Linux and macOS, with customizable tray and panel, historical queries, usage charts, agent status and machine counters.
 - Add configurable Mac menu bar readings, model filters, interval selection, usage ranks, provider details and session trends.
 - Include a cross-platform build matrix and shared provider fixture checks.

@@ -1,0 +1,131 @@
+#ifndef AGENT_METER_CORE_H
+#define AGENT_METER_CORE_H
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// The same exact basename and role rules feed Swift, Qt and both CLIs.
+// A worker can be idle. Even a positive driver delta cannot prove inference.
+typedef struct {
+    const char *name;
+    const char *provider;
+    const char *role;
+} AMClient;
+
+static const AMClient am_clients[] = {
+    {"codex","Codex","client"}, {"codex-app-server","Codex","client"},
+    {"codex-code-mode-host","Codex","client"}, {"codex (aperitif)","Codex","client"},
+    {"codex (aperitif renderer)","Codex","client"},
+    {"claude","Claude","client"}, {"claude code","Claude","client"},
+    {"claude-code","Claude","client"}, {"claude helper","Claude","client"},
+    {"claude helper (renderer)","Claude","client"},
+    {"agy","Antigravity","client"}, {"antigravity","Antigravity","client"},
+    {"antigravity helper","Antigravity","client"},
+    {"antigravity helper (renderer)","Antigravity","client"},
+    {"antigravity-cli","Antigravity","client"},
+    {"grok","Grok","client"}, {"grok-cli","Grok","client"},
+    {"cursor","Cursor","client"}, {"cursor helper","Cursor","client"},
+    {"cursor helper (renderer)","Cursor","client"},
+    {"opencode","OpenCode","client"}, {"windsurf","Windsurf","client"},
+    {"gemini","Gemini","client"}, {"gemini-cli","Gemini","client"},
+    {"chatgpt","ChatGPT","client"},
+    {"ollama","Ollama","runtime"}, {"ollama app","Ollama","runtime"},
+    {"ollama_llama_server","Ollama","worker"}, {"ollama-runner","Ollama","worker"},
+    {"lm studio","LM Studio","runtime"}, {"lmstudio","LM Studio","runtime"},
+    {"lm-studio","LM Studio","runtime"}, {"llmster","LM Studio","runtime"},
+    {"lm studio helper","LM Studio","runtime"},
+    {"lm studio helper (renderer)","LM Studio","runtime"},
+    {"lm studio helper (gpu)","LM Studio","runtime"},
+    {"lm studio helper (plugin)","LM Studio","runtime"},
+    {"llama-server","llama.cpp","worker"}, {"llama-cli","llama.cpp","worker"},
+    {"llama-completion","llama.cpp","worker"}, {"llama-bench","llama.cpp","worker"},
+    {"llama-embedding","llama.cpp","worker"},
+    {"mlx_lm.server","MLX","worker"}, {"mlx_lm.generate","MLX","worker"},
+    {"mlx-lm-server","MLX","worker"}, {"mlx_lm.chat","MLX","worker"},
+    {"mlx_vlm.server","MLX","worker"},
+    {"vllm","vLLM","runtime"}, {"vllm:enginecore","vLLM","worker"},
+    {"vllm:enginecore_dp0","vLLM","worker"},
+    {"local-ai","LocalAI","runtime"}, {"localai","LocalAI","runtime"},
+    {"koboldcpp","KoboldCpp","worker"}, {"gpt4all","GPT4All","runtime"},
+    {"gpt4all-chat","GPT4All","runtime"}, {"gpt4allchat","GPT4All","runtime"}
+};
+static inline AMClient am_client(const char *basename) {
+    char name[64];
+    size_t n = strlen(basename);
+    if (n && n < sizeof(name)) {
+        for (size_t i=0; i<=n; ++i) {
+            char c = basename[i];
+            name[i] = (c>='A' && c<='Z') ? (char)(c+32) : c;
+        }
+        if (n>4 && !strcmp(name+n-4,".exe")) name[n-4]=0;
+        for (size_t i=0; i<sizeof(am_clients)/sizeof(*am_clients); ++i)
+            if (name[0]==am_clients[i].name[0] && !strcmp(name,am_clients[i].name))
+                return am_clients[i];
+    }
+    const AMClient unknown = {NULL,NULL,"other"};
+    return unknown;
+}
+static inline bool am_local_provider(const char *provider) {
+    for (size_t i=0; i<sizeof(am_clients)/sizeof(*am_clients); ++i)
+        if (!strcmp(provider,am_clients[i].provider))
+            return strcmp(am_clients[i].role,"client") != 0;
+    return false;
+}
+
+#define AM_LONG_INPUT 100000
+static inline double am_cache_percent(int64_t fresh, int64_t cached) {
+    double total = (double)fresh + (double)cached;
+    return total>0 ? 100.0 * (double)cached / total : -1;
+}
+static inline bool am_quota_fresh(int kind, int minutes, double used,
+                                  int64_t reset, int64_t at, int64_t now) {
+    return (minutes==300 || minutes==10080) && used>=0 && used<=100 &&
+        reset>now && at>0 && at<=now+5 && now-at<((kind==2 || kind==3) ? 600 : 1800);
+}
+// Only call with explicit weekly-only evidence and no current five-hour reading.
+static inline bool am_weekly_plan(int provider, const char *plan) {
+    return (provider==1 && !strcmp(plan,"Ultra")) ||
+        (provider==0 && (!strcmp(plan,"Pro Max") || !strcmp(plan,"Pro") || !strcmp(plan,"Pro Lite")));
+}
+
+static inline double am_gpu_rate(uint64_t current, uint64_t previous, double seconds) {
+    return seconds>0 && seconds<=95 && current>=previous ?
+        (double)(current-previous) / 1e6 / seconds : -1;
+}
+
+typedef struct {
+    double linked, workers;
+    int measured, measuredWorkers, workerCount;
+} AMGPUStats;
+static inline void am_gpu_add(AMGPUStats *stats, const char *role, double rate) {
+    bool worker = !strcmp(role,"worker");
+    if (worker) ++stats->workerCount;
+    if (!(rate>=0)) return;
+    stats->linked += rate;
+    ++stats->measured;
+    if (worker) {
+        stats->workers += rate;
+        ++stats->measuredWorkers;
+    }
+}
+
+#ifdef __APPLE__
+typedef struct AMGPUState AMGPUState;
+typedef struct {
+    int32_t pid;
+    uint64_t born;
+    double rate;
+} AMGPUProcess;
+AMGPUState *am_gpu_create(void);
+void am_gpu_free(AMGPUState *state);
+// Negative means unavailable. Device busy percentage never feeds process time.
+double am_gpu_sample(AMGPUState *state, AMGPUProcess *processes, size_t count, double seconds);
+#endif
+#ifdef __cplusplus
+}
+#endif
+#endif
