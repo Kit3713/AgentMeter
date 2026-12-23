@@ -1,0 +1,71 @@
+import AppKit
+import SwiftUI
+
+let badges = [["codex"], ["claude"], ["antigravity", "gemini"], ["antigravity", "claude"]]
+private let images: [String: NSImage] = {
+  var all = [String: NSImage]()
+  for name in Set(badges.flatMap { $0 }) {
+    if let url = Bundle.main.url(forResource: name, withExtension: "svg"),
+      let image = NSImage(contentsOf: url)
+    {
+      all[name] = image
+    }
+  }
+  return all
+}()
+struct Brand: View {
+  let index: Int
+  var body: some View {
+    HStack(spacing: 2) {
+      ForEach(badges[index], id: \.self) { n in
+        if let img = images[n] {
+          Image(nsImage: img).resizable().scaledToFit().frame(width: 17, height: 17)
+            .accessibilityHidden(true)
+        }
+      }
+    }
+  }
+}
+func drawBadges(_ i: Int, _ x: CGFloat) {
+  for (j, name) in badges[i].enumerated() {
+    let width: CGFloat = j == 0 ? 17 : 13
+    let pos: CGFloat = x + (j == 0 ? 0 : 17)
+    images[name]?.draw(in: NSRect(x: pos, y: (20 - width) / 2, width: width, height: width))
+  }
+}
+
+// An explicit menu action only. Leave existing status lines and symlinks alone.
+func connectClaude() -> String {
+  let file = home.appendingPathComponent(".claude/settings.json")
+  let bin = home.appendingPathComponent(".local/bin/agentmeter")
+  let command = "\"$HOME/.local/bin/agentmeter\" statusline"
+  do {
+    guard fm.isExecutableFile(atPath: bin.path),
+      bin.resolvingSymlinksInPath().path
+        == Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter").path
+    else { return "Check the agentmeter link in ~/.local/bin first." }
+    guard try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+      return "Settings are managed by a link. No change made."
+    }
+    let original = try Data(contentsOf: file)
+    guard let settings = try JSONSerialization.jsonObject(with: original) as? ObjectMap else {
+      return "Unable to read settings."
+    }
+    guard settings["statusLine"] == nil else {
+      return "Claude already has a status line. No change made."
+    }
+    var edited = settings
+    edited["statusLine"] = ["type": "command", "command": command]
+    let data = try JSONSerialization.data(
+      withJSONObject: edited, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    let backup = support.appendingPathComponent("settings-before-statusline-\(epoch()).json")
+    try original.write(to: backup, options: .withoutOverwriting)
+    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+    guard try Data(contentsOf: file) == original else {
+      return "Settings changed during setup. No change made."
+    }
+    try data.write(to: file, options: .atomic)
+    return
+      "Claude connected. Quotas appear when Claude Code next sends a status update with rate limits."
+  } catch { return "No connection. " + error.localizedDescription }
+}

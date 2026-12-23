@@ -1,0 +1,115 @@
+import Foundation
+
+struct Bar: Identifiable {
+  var id: Int, rows = blank()
+  var value: Int { sum(rows).total }
+}
+struct ViewData {
+  var meter: Meter
+  var time: Timeline
+  var hourly: [Bar], daily: [Bar], agents: [Agent]
+}
+final class History {
+  var now = epoch()
+  var since: Int = midnight(epoch(), -6)
+  var buckets = [Int: [Int: Counts]]()
+  var lastSeen = [String: Agent](), sessions = [String: Counts](), models = [String: Counts]()
+  var seen = [String: Int](), quotas = [String: [Sample]](), issues = Set<String>()
+  var today = midnight(epoch())
+  var needsSave = false
+  func tick(_ t: Int) {
+    now = t
+    let day = midnight(t)
+    if today != day {
+      today = day
+      since = midnight(t, -6)
+      buckets = buckets.filter { $0.key >= since }
+      models.removeAll()
+      sessions.removeAll()
+      lastSeen = lastSeen.filter { $0.value.last >= day - 3600 }
+      seen = seen.filter { $0.value >= since }
+    }
+  }
+  func record(_ id: String, _ p: Int, _ model: String, _ s: String, _ t: Int, _ c: Counts) {
+    guard t >= since, t <= now + 120, c.total > 0, !id.isEmpty else { return }
+    let key = "\(p):\(id)"
+    guard seen[key] == nil else { return }
+    seen[key] = t
+    let minute = t - t % 60
+    buckets[minute, default: [:]][p, default: Counts()] += c
+    if t >= today {
+      models[keys[p] + " " + model, default: Counts()] += c
+      sessions[s, default: Counts()] += c
+    }
+    if t >= (lastSeen[s]?.last ?? 0) {
+      lastSeen[s] = Agent(
+        id: s, provider: p, model: model, last: t, running: lastSeen[s]?.running ?? false)
+    }
+  }
+  func observe(_ l: Sample) {
+    guard l.reset > l.time, l.time >= since, l.time <= now + 90, (0...100).contains(l.used),
+      [300, 10080].contains(l.minutes)
+    else { return }
+    let k = "\(l.provider)-\(l.minutes)"
+    if let last = quotas[k]?.last {
+      if l.time < last.time { return }
+      if l.reset == last.reset && l.used == last.used && l.time - last.time < 45 { return }
+    }
+    quotas[k, default: []].append(l)
+    if (quotas[k]?.count ?? 0) > 2500 { quotas[k]?.removeFirst(500) }
+    needsSave = true
+  }
+  func snapshot() -> ViewData {
+    let dates = (-6...0).map { midnight(now, $0) }
+    var daily = dates.map { Bar(id: $0) }
+    let hour = stamp(calendar.dateInterval(of: .hour, for: dateAt(now))!.start)
+    var hourly = (-23...0).map { Bar(id: hour + $0 * 3600) }
+    var week = blank()
+    var pace = 0
+    var forecast = 0
+    let end = now - now % 60
+    for (t, rows) in buckets {
+      guard let i = dates.lastIndex(where: { $0 <= t }) else { continue }
+      let j = (t - hourly[0].id) / 3600
+      for (p, c) in rows {
+        daily[i].rows[p] += c
+        week[p] += c
+        if t >= hourly[0].id && j < 24 { hourly[j].rows[p] += c }
+        if t >= end - 900 && t < end { pace += c.total }
+        if t >= end - 3600 && t < end { forecast += c.total }
+      }
+    }
+    var agents = [Agent]()
+    for (k, var a) in lastSeen where a.last >= today || a.last >= now - 120 || a.running {
+      a.counts = sessions[k] ?? Counts()
+      agents.append(a)
+    }
+    agents.sort { $0.last > $1.last }
+    var limits = [Sample]()
+    var risks = [String: Int]()
+    for k in quotas.keys.sorted() {
+      guard let samples = quotas[k], let l = samples.last else { continue }
+      limits.append(l)
+      guard l.valid(now),
+        let old = samples.first(where: { $0.time >= l.time - 10800 && $0.reset == l.reset }),
+        l.time - old.time >= 900, l.used - old.used >= 1
+      else { continue }
+      risks[k] = l.time + Int((100 - l.used) * Double(l.time - old.time) / (l.used - old.used))
+    }
+    let days = Dictionary(uniqueKeysWithValues: daily.map { (dayKey($0.id), $0.value) })
+    let meter = Meter(
+      updated: now, today: daily[6].rows, week: week,
+      recent: agents.filter { $0.last >= now - 120 || $0.running }, perMinute: pace / 15,
+      projectedHour: forecast, limits: limits, exhaust: risks, days: days, models: models,
+      problems: issues.sorted())
+    let start = end - 899 * 60
+    let minutes = (0..<900).map { j -> [Int] in
+      let group = buckets[start + j * 60]
+      return (0..<4).map { group?[$0]?.total ?? 0 }
+    }
+    func values(_ bar: Bar) -> [Int] { [bar.id] + bar.rows.map { $0.total } }
+    let series = Timeline(
+      minuteStart: start, minutes: minutes, hours: hourly.map(values), days: daily.map(values))
+    return ViewData(meter: meter, time: series, hourly: hourly, daily: daily, agents: agents)
+  }
+}

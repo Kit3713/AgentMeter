@@ -1,0 +1,129 @@
+import Foundation
+import SQLite3
+
+// Read only the numeric fields used by agy 1.6.3. Skip unknown fields and malformed rows.
+struct Wire {
+  var nums = [Int: Int](), blobs = [Int: Data]()
+  static func next(_ data: Data, _ pos: inout Int) -> Int? {
+    var n = 0
+    for i in 0..<10 {
+      guard pos < data.endIndex else { return nil }
+      let b = data[pos]
+      pos += 1
+      n |= Int(b & 127) << (i * 7)
+      if b < 128 { return n }
+    }
+    return nil
+  }
+  init(_ d: Data?) {
+    guard let d = d else { return }
+    var pos = d.startIndex
+    while pos < d.endIndex {
+      guard let tag = Self.next(d, &pos), tag > 0 else { return }
+      let field = tag >> 3
+      switch tag & 7 {
+      case 0: nums[field] = Self.next(d, &pos)
+      case 1: pos += 8
+      case 2:
+        guard let n = Self.next(d, &pos), n >= 0, n <= d.endIndex - pos else { return }
+        blobs[field] = d[pos..<pos + n]
+        pos += n
+      case 5: pos += 4
+      default: return
+      }
+    }
+  }
+  func string(_ i: Int) -> String? {
+    guard let d = blobs[i], d.count < 90, let s = String(data: d, encoding: .utf8),
+      s.range(of: "^[a-zA-Z0-9. ()_-]+$", options: .regularExpression) != nil
+    else { return nil }
+    return s
+  }
+}
+func query(_ file: URL, _ sql: String, _ block: (OpaquePointer) -> Void) -> Bool {
+  var db: OpaquePointer?
+  var stmt: OpaquePointer?
+  defer {
+    sqlite3_finalize(stmt)
+    sqlite3_close(db)
+  }
+  let uri =
+    file.absoluteString
+    + (fm.fileExists(atPath: file.path + "-wal") ? "?mode=ro" : "?mode=ro&immutable=1")
+  guard
+    sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI, nil)
+      == SQLITE_OK,
+    sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let st = stmt
+  else { return false }
+  var code = sqlite3_step(st)
+  while code == SQLITE_ROW {
+    block(st)
+    code = sqlite3_step(st)
+  }
+  return code == SQLITE_DONE
+}
+func blob(_ st: OpaquePointer) -> Data? {
+  guard let bytes = sqlite3_column_blob(st, 1) else { return nil }
+  return Data(bytes: bytes, count: Int(sqlite3_column_bytes(st, 1)))
+}
+let agDir = home.appendingPathComponent(".gemini/antigravity-cli")
+final class AGReader {
+  var failures = Set<String>()
+  var h: History, offsets = [String: Int]()
+  init(_ history: History) { h = history }
+  func read(_ f: URL) {
+    let id = f.deletingPathExtension().lastPathComponent
+    guard UUID(uuidString: id) != nil else { return }
+    let s = "AG-" + id.suffix(10)
+    let start = offsets[id] ?? -1
+    var times = [Int: Int]()
+    let ok = query(f, "SELECT idx,data FROM gen_metadata WHERE idx > \(start) ORDER BY idx") { st in
+      let n = Int(sqlite3_column_int64(st, 0))
+      let row = Wire(blob(st))
+      let meta = Wire(row.blobs[1])
+      let usage = Wire(meta.blobs[4]).nums
+      guard let i = usage[2], let o = usage[3], (0...100_000_000).contains(i),
+        (0...100_000_000).contains(o)
+      else { return }
+      let model = meta.string(19) ?? meta.string(21) ?? "Antigravity"
+      let p = model.lowercased().contains("gemini") ? 2 : 3
+      var index = 0
+      guard let steps = row.blobs[2] else { return }
+      index = steps.startIndex
+      guard let first = Wire.next(steps, &index), first >= 0 else { return }
+      if times[first] == nil {
+        _ = query(f, "SELECT idx,metadata FROM steps WHERE idx=\(first)") { r in
+          times[first] = Wire(Wire(blob(r)).blobs[1]).nums[1]
+        }
+      }
+      guard let t = times[first] else { return }
+      let cache = usage[5] ?? 0
+      guard (0...100_000_000).contains(cache) else { return }
+      h.record(
+        id + "-\(n)", p, model, s, t,
+        Counts(fresh: i, cached: cache, output: o, write: usage[4], reasoning: usage[9]))
+      offsets[id] = n
+    }
+    if !ok { failures.insert(id) } else { failures.remove(id) }
+    let notice = "AG • some local readings unavailable"
+    if !failures.isEmpty { h.issues.insert(notice) } else { h.issues.remove(notice) }
+  }
+  func limits(_ text: String) {
+    var count = 0
+    for line in text.split(separator: "\n") {
+      let parts = line.components(separatedBy: "\t")
+      guard parts.count >= 4, let pct = Double(parts[2].replacingOccurrences(of: "%", with: "")),
+        let reset = parseTime(parts[3])
+      else { continue }
+      let p = parts[0].lowercased().contains("gemini") ? 2 : 3
+      let m = parts[1].lowercased().contains("weekly") ? 10080 : 300
+      h.observe(Sample(provider: p, minutes: m, used: 100 - pct, reset: reset, time: epoch()))
+      count += 1
+    }
+    if count > 0 {
+      h.issues.remove("AG quota unavailable")
+    } else {
+      h.issues.insert("AG quota unavailable")
+    }
+  }
+}
