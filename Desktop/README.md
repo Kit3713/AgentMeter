@@ -2,7 +2,7 @@
 
 This source target uses Qt 6.8 or newer, CMake 3.21+, a C++17 compiler, and the SQLite driver shipped with Qt. Use the open-source shared Qt build with Widgets, Concurrent, Network and SQL. The charts use QPainter. AgentMeter code remains under the repository MIT license. Qt and its plugins retain their own licenses. Before distributing binaries, check [Qt’s licensing terms](https://doc.qt.io/qt-6/licensing.html) and [LGPL obligations](https://www.qt.io/development/open-source-lgpl-obligations) for the exact modules, include required notices, license texts and corresponding library source access, and allow users to replace the libraries. No Qt runtime is vendored in the source tree.
 
-## Customize the desktop in v0.4.9
+## Customize the desktop
 
 **Settings → Appearance** controls the four Agents cards, visible charts, accent, density, panel layout and opacity. **Widget and tray** selects independent readings for the floating panel and tray menu. Use a logo or a live percentage with optional digits. The dial returns when there is no current percentage. Save applies your changes. Reset appearance only touches display options.
 
@@ -20,6 +20,27 @@ The provider page and History cards follow the loaded range and any selected bar
 Run `agentmeter.exe --report workstation --folder D:\Reports --every 30 --history` with an existing private folder. Select the same folder under **Fleet** on the receiving machine. Choose a host and measurement above the chart. Query `agentmeter.exe --machines --folder D:\Reports` for the full report. The AppImage accepts the same options with a Linux path.
 
 **Local AI** shows recent model activity when a dedicated usage folder supplies records. Prefill and decode rates each include the number of timed observations. A runtime process alone cannot establish that a model is generating tokens.
+
+**Local AI savings** shows three alternative API prices for local inference. Hover over a model for rates and a dollar cell for the input, cache and output components. Scroll for request counts and long-input subsets. Use **Settings → Widget and tray** to show calendar totals. On a headless Qt host, configure the log folder using the same account that runs the reporter.
+
+```sh
+agentmeter local --folder "/path/to/dedicated-logs"
+agentmeter local --status
+agentmeter savings --json
+agentmeter savings --fleet --json
+```
+
+`agentmeter local --disconnect` removes the folder preference and preserves the files. Allow an open dashboard to refresh after changing the preference. [Check rates and reporting coverage](parity.md).
+
+## Investigate disk activity
+
+Choose **Disk I/O** for AI reads and writes, direct and child activity, and independent host disk counters. Choose a point to inspect that sample. In **Diagnostics**, select a warning to inspect its source. Adjust the CPU, memory and write thresholds in Settings.
+
+```sh
+agentmeter disk --json
+agentmeter impact --by provider --sort write --json
+agentmeter diagnose --json
+```
 
 ## Investigate a session
 
@@ -100,7 +121,7 @@ The Qt app can read fresh limits from the native Mac collector when it is runnin
 
 ## Inspect a resource spike
 
-Open Performance or Disk I/O. Select a sample to hold its process table while collection continues. Use Left and Right to move between points, then Escape or Clear selection to return to live readings. The dashboard keeps 60 recent samples in memory. Search by process name, provider or PID. Enable Tree to group recognized AI processes under their nearest recognized ancestor. Intermediate shells and other unrecognized jobs are omitted. Siblings are ranked by the selected resource.
+Open Performance or Disk I/O. Select a sample to hold its process table while collection continues. Use Left and Right to move between points, then Escape or Clear selection to return to live readings. The dashboard keeps 60 recent samples in memory. Search by process name, provider or PID. Enable Tree to group recognized AI processes under their nearest recognized ancestor. Linked jobs appear when child tracking is enabled and ancestry can be established. Siblings are ranked by the selected resource.
 
 ## Agent queries
 
@@ -124,15 +145,15 @@ Default queries use a same-user local socket. No TCP server or model call is req
 
 ## Platform differences
 
-The eight Qt views cover Agents, Performance, Disk I/O, Local AI, Diagnostics, History, Quotas and Fleet. The Qt reader uses in-memory offsets for today and reads historical logs on demand. The native Mac app maintains a persistent SQLite index. Hardware counters in Qt cover directly recognized executables. CPU is normalized by logical processors. RAM is working set on Windows, RSS on Linux and footprint on macOS. Windows process transfers can include non-disk I/O. No I/O rate is a physical SSD wear estimate.
+The eight Qt views cover Agents, Performance, Disk I/O, Local AI, Diagnostics, History, Quotas and Fleet. The Qt reader uses in-memory offsets for today and reads historical logs on demand. The local inference folder also supplies earlier records for savings estimates. The native Mac app maintains a persistent SQLite index. Qt can include descendants of recognized agents. Use Settings to switch to direct processes only. CPU is normalized by logical processors. RAM is working set on Windows, RSS on Linux and footprint on macOS. Windows process transfers can include non-disk I/O. No I/O rate is a physical SSD wear estimate.
 
 The Swift and Qt apps use the same executable roles, quota validation, cache percentage formula, long-input threshold and Apple GPU sampler in SharedCore. On macOS, choose Linked GPU in Performance for application graphics or Worker GPU in Local AI for detected model workers.
 
-Full Mac process-tree accounting, local model price comparisons, Bonjour names, automatic Claude terminal checks and the full Swift CLI query syntax are still native features. Qt uses its own settings and has no automatic migration. Missing data is not evidence of unlimited usage. Hardware-specific behavior and system tray integration should be checked on each OS. Please report issues with the platform, Qt version and a synthetic sample. Keep private logs and account information out of bug reports.
+See [platform coverage](parity.md) for the remaining differences in GPU, Bonjour, Claude checks, history and CLI syntax. Qt uses its own settings and has no automatic migration. Missing data is not evidence of unlimited usage. Hardware-specific behavior and system tray integration should be checked on each OS. Please report issues with the platform, Qt version and a synthetic sample. Keep private logs and account information out of bug reports.
 
 ## Fleet and costs
 
-In v0.4.8, choose **Fleet → Add computer** to register a trusted SSH host. Reports refresh every minute while AgentMeter runs. The same user needs SSH access without password prompts and AgentMeter v0.4.7 or later on the remote host. Use OpenSSH in the standard system location. Direct reports include model names unless disabled. Each report includes available process impact, usage, recent agent counters and current quota windows. Select a machine and expand a group to inspect its data.
+Choose **Fleet → Add computer** to register a trusted SSH host. Reports refresh every minute while AgentMeter runs. The same user needs SSH access without password prompts and AgentMeter v0.4.7 or later on the remote host. Use OpenSSH in the standard system location. Direct reports include model names unless disabled. Each report includes available process impact, usage, recent agent counters and current quota windows. Select a machine and expand a group to inspect its data.
 
 The same [fleet commands](../README.md#one-local-query-for-the-fleet) configure a headless Qt hub. Use `fleet watch` only when the dashboard is closed. Use `fleet --by agents --limit 3 --json` for a short cached answer. Windows and Linux can act as collectors or reporters.
 

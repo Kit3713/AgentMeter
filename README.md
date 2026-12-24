@@ -16,7 +16,7 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 ## Windows, Linux and macOS downloads
 
-The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. Windows and Linux packages include the Qt runtime and SQLite plugin. No developer tools are required.
+See the [platform checklist and savings examples](Desktop/parity.md). The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. Windows and Linux packages include the Qt runtime and SQLite plugin. No developer tools are required.
 
 | Platform | v0.4.9 download | Launch |
 |---|---|---|
@@ -52,8 +52,8 @@ The examples below use the native macOS app. For Qt, see [Windows and Linux CLI 
 | What was happening at a CPU peak? | Performance → click a sample | `agentmeter impact --since 1h --json` then `agentmeter impact --at UNIX --json` |
 | Which host has the highest AI write rate? | Fleet → Highest AI write rate | `agentmeter machines --compact` |
 | Which session used the most new tokens? | Agents → 15m uncached | `agentmeter query --since 15m --by session --metric uncached --limit 3` |
-| What is a local model server using? | Local AI → This Mac | `agentmeter impact --scope local --by provider` |
-| What would local tokens cost at API rates? | Local AI → This Mac | `agentmeter savings` |
+| What is a local model server using? | Local AI | `agentmeter impact --scope local --by provider` |
+| What would local tokens cost at API rates? | Local AI | `agentmeter savings` |
 | What would paid usage cost at API rates? | History → Cost | `agentmeter query --by provider-model --details --json` |
 | What is happening on my other machines? | Fleet | `agentmeter machines --json` |
 
@@ -61,9 +61,9 @@ On macOS, click a point in **Performance** or **Disk I/O** to inspect its measur
 
 **Usage sources** include Codex, Claude Code, Antigravity, Grok and compatible JSONL records. **Runtime detection** is independent of provider quotas and token logs.
 
-In v0.4.9, open **Settings → Appearance** on any desktop. Pick four Agents metrics, choose which charts to show, change accent and spacing, and preview the widget in Grid, List or Compact layouts. Reset appearance leaves saved connections, prices and usage alone. On Windows and Linux, **Widget and tray** configures four readings per surface and a dial or live percentage icon. The available tray depends on the desktop.
+Open **Settings → Appearance** on any desktop. Pick four Agents metrics, choose which charts to show, change accent and spacing, and preview the widget in Grid, List or Compact layouts. Reset appearance leaves saved connections, prices and usage alone. On Windows and Linux, **Widget and tray** configures four readings per surface and a dial or live percentage icon. The available tray depends on the desktop.
 
-**Agents** distinguishes busy sessions, terminal jobs and recent subagents. An estimate can include overlapping signals and is not a process count. **Quotas** combines usage, pace, forecast and API-equivalent cost. Choose a provider for its own numbers. Missing quota reports stay unknown. Mac can include linked descendants in CPU and memory. Qt reports direct processes. A platform that cannot measure a counter can show a dash. Qt live traffic uses today’s index, so a full prior hour may be unavailable near midnight. The native Mac chart spans 24 hours.
+**Agents** distinguishes busy sessions, terminal jobs and recent subagents. An estimate can include overlapping signals and is not a process count. **Quotas** combines usage, pace, forecast and API-equivalent cost. Choose a provider for its own numbers. Missing quota reports stay unknown. Both dashboards can include linked child processes in CPU, memory and I/O. A platform that cannot measure a counter can show a dash. Qt live traffic uses today’s index, so a full prior hour may be unavailable near midnight. The native Mac chart spans 24 hours.
 
 On macOS, customize **Settings → Menu bar & widgets**. Select the providers, ring limit, two menu readings and four desktop readings. Right-click the menu bar for the full list. The collector keeps running when you hide a ring. Enable the desktop panel to see its widgets.
 
@@ -154,7 +154,7 @@ To add another service, choose **Other • AgentMeter JSONL** and point to a ded
 
 ## Local AI
 
-Open **Local AI → This Mac** for live CPU, memory and I/O charts. Select a runtime to inspect its processes. The detector recognizes specific executables in the Ollama, LM Studio, llama.cpp, MLX, vLLM, LocalAI, KoboldCpp and GPT4All families. Generic Python, Node and container processes can hide a runtime. A running app may be idle. The runtime subset is already included in AI totals. See GPU measurements below for supported Mac counters. VRAM is unavailable.
+Open **Local AI** for live CPU, memory and I/O charts. Select a runtime to inspect its processes. The detector recognizes specific executables in the Ollama, LM Studio, llama.cpp, MLX, vLLM, LocalAI, KoboldCpp and GPT4All families. Generic Python, Node and container processes can hide a runtime. A running app may be idle. The runtime subset is already included in AI totals. See GPU measurements below for supported Mac counters. VRAM is unavailable.
 
 **Connect usage logs** imports a dedicated folder of newline-terminated JSONL summaries. It accepts the example above, completed Ollama-style rows with `model`, `created_at`, `done: true`, `prompt_eval_count` and `eval_count`, and compatible completion records with `id`, `created` in Unix seconds, `model` and `usage`. Provide an ID per request where possible. For Ollama rows without an ID the fallback is model plus completion time. Export numeric summaries, without generated content. Use one source per request. AgentMeter cannot deduplicate the same generation imported from two independent providers.
 
@@ -162,7 +162,14 @@ Open **Local AI → This Mac** for live CPU, memory and I/O charts. Select a run
 {"id":"demo-001","model":"example-local","created":1798005600,"usage":{"prompt_tokens":120,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":40}}}
 ```
 
-**Estimated Claude API cost** compares today's local traffic, the last seven calendar days and all recorded usage at [standard API prices](https://platform.claude.com/docs/en/about-claude/pricing). Expand the assumptions to check USD rates per million tokens. Use `agentmeter savings` or `agentmeter savings --json` for the same comparison, including input, cache reads and output. Only enabled Local AI logs count. An empty log produces no estimate.
+**Local AI savings** in the v0.5.0 source compares today's local traffic, the last seven calendar days and all recorded usage at [standard API prices](https://platform.claude.com/docs/en/about-claude/pricing). Expand the assumptions to check USD rates per million tokens. Use `agentmeter savings` or `agentmeter savings --json` for the same comparison, including input, cache reads and output. Only enabled Local AI logs count. An empty log produces no estimate.
+
+Use **Fleet** to inspect each machine or compare all fresh remote reports. Use the same host label for both connections. A fresh SSH report takes priority, with automatic fallback to a fresh folder report. The dashboard keeps this computer separate from remote totals. The [savings guide](Desktop/parity.md#verify-an-estimate) explains windows and costs.
+
+```sh
+agentmeter savings --fleet --json
+agentmeter fleet --by hosts --host studio --details --json
+```
 
 Each completed record counts as one prompt. Haiku 5.5 uses the higher rates when fresh plus cached input exceeds 100,000 tokens in that record. Aggregated records can skew that estimate. Cache writes are priced as normal input. The app uses a dated offline price list and makes no API calls. Actual savings depend on model quality, tokenization, subscriptions, electricity and hardware.
 
@@ -170,7 +177,7 @@ Use `agentmeter query --provider local --by model --since today` to inspect repo
 
 ## Machine reports
 
-### Direct connections in the v0.4.7 Mac dashboard
+### Direct connections in the Mac dashboard
 
 1. Open **Fleet → Add computer or server**. Choose a saved SSH computer or enter its short hostname, IPv4 address or SSH alias.
 2. Pick Windows or Mac/Linux. Model names are included by default for these direct connections. Clear the checkbox to hide them. Select **Connect**.
@@ -178,7 +185,7 @@ Use `agentmeter query --provider local --by model --since today` to inspect repo
 
 Each host needs a trusted, noninteractive SSH login from this Mac. Tailscale can provide the route. AgentMeter leaves SSH configuration, keys and firewall rules unchanged. Windows uses the per-user AgentMeter Qt installation under LocalAppData. Mac and Linux servers need the native `agentmeter` CLI on PATH or in `~/.local/bin`. A server can run headless. An inference endpoint alone cannot expose the machine's process and resource counters.
 
-The dashboard polls once a minute while running, including when its window is hidden. It keeps up to one hour of resource samples in Application Support. Each connection runs one aggregate report. Token totals require local logs on the remote host. Model names are optional. Snapshots include anonymous recent session counters. They exclude prompts, commands, paths, session identifiers and account credentials. An unavailable host ages out of live totals after 150 seconds. Refresh retries immediately. Use only a single connection per physical host to avoid double counting.
+The dashboard polls once a minute while running, including when its window is hidden. It keeps up to one hour of resource samples in Application Support. Each connection runs one aggregate report. Token totals require local logs on the remote host. Model names are optional. Snapshots include anonymous recent session counters. They exclude prompts, commands, paths, session identifiers and account credentials. An unavailable host ages out of live totals after 150 seconds. Refresh retries immediately. Reuse the same machine label across connection methods to avoid double counting.
 
 ### One local query for the fleet
 
@@ -206,7 +213,7 @@ Direct snapshots include available tool usage, costs, models, recent sessions, q
 
 ### Shared folders on all platforms
 
-Open **Fleet** and choose a private reports folder. AgentMeter picks up new host files automatically. This adds to Local AI → Machines and the optional speed monitor. Set up a dedicated synced directory or mount a private share on each machine. For Tailscale, use an existing file share mounted via the server’s tailnet address. Give each host a different label. Tailscale alone does not transfer these files.
+Open **Fleet** and choose a private reports folder. AgentMeter picks up new host files automatically. Fleet shows this computer, trusted SSH connections and shared reports together. The optional speed monitor remains available on the Mac desktop panel. Set up a dedicated synced directory or mount a private share on each machine. For Tailscale, use an existing file share mounted via the server’s tailnet address. Give each host a different label. Tailscale alone does not transfer these files.
 
 On a Mac or Linux runner, replace the folder with its local mount point.
 
@@ -224,7 +231,7 @@ The reporter runs until stopped. On macOS, add `--announce` to the Swift command
 
 Add `--history` to the reporting command for a resource chart per host. The sender retains the last sample per minute for the current run, up to an hour. It writes these measurements inside the existing report. History is off by default and restarts empty. The [format guide](METRICS.md#fleet-history) describes the fields and limits.
 
-Read **Fleet** or query `agentmeter machines --json` on your Mac. Filter with `--name studio`. Only fresh hosts contribute to the rollup. CPU is weighted by logical cores on reporting hosts. Each host counts tokens from its own midnight. Machines with copied logs can duplicate usage. One reporter per physical host with unique logs is recommended. Enable `--details` for tool-level impact, recent agent estimates and token costs. Swift uses a current dashboard snapshot when available. Headless Swift reads Codex, Claude, Grok and configured Local AI JSONL. Qt reads its own sources including Antigravity. Current snapshots do not transfer remote session contents, accounts, quota credentials or full history.
+Read **Fleet** or query `agentmeter machines --json` on your Mac. Filter with `--name studio`. Only fresh hosts contribute to the rollup. CPU is weighted by logical cores on reporting hosts. Each host counts tokens from its own midnight. Machines with copied logs can duplicate usage. One reporter per physical host with unique logs is recommended. Enable `--details` for tool-level impact, recent agent estimates and token costs. Detailed reporters, including the standard Qt report, can include numeric local usage totals for today, seven days and all recorded time. Swift uses a current dashboard snapshot when available. Headless Swift reads Codex, Claude, Grok and configured Local AI JSONL. Qt reads its own sources including Antigravity. Current snapshots do not transfer remote session contents, accounts, quota credentials or full history.
 
 ### Basic resource-only reporting
 
@@ -238,7 +245,7 @@ A second Mac or Linux machine can run just the headless reporter. Build with `sw
 
 Keep the reporter running in a terminal or a user-managed service. Ctrl-C stops it. Without `--every` it measures once. Without `--folder` it prints a one-second JSON sample to standard output. No service is installed automatically.
 
-In **Local AI → Machines**, select the local copy of that folder. The same reports are available with `agentmeter machines --json` or `agentmeter machines --folder DIR --name lab-server`. Each host replaces one small file named after its unique label. Use separate labels for each publisher. Basic reports contain aggregate counters and runtime families. They omit prompts, command arguments, process IDs, project names and model identifiers. The app does not create a network listener or transfer files itself.
+In **Fleet**, select the local copy of that folder. The same reports are available with `agentmeter machines --json` or `agentmeter machines --folder DIR --name lab-server`. Each host replaces one small file named after its unique label. Use separate labels for each publisher. Basic reports contain aggregate counters and runtime families. They omit prompts, command arguments, process IDs, project names and model identifiers. The app does not create a network listener or transfer files itself.
 
 The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchronized. A report older than 150 seconds or more than 10 seconds in the future is marked stale. Reports are snapshots, separate from local history and token accounting. CPU uses each host’s logical processors. Linux reports summed RSS, which can include shared pages multiple times. Linux I/O may include completed children. Host CPU does not account for container quotas.
 

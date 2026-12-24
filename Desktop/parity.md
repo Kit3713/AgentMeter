@@ -1,0 +1,51 @@
+# AgentMeter platform coverage
+
+This checklist describes the v0.5.0 source. Check the installed version with `agentmeter --version`. Older reporters can send fewer fields. A dash means the measurement is missing.
+
+| Task | macOS native | Windows x64 | Linux x86-64 |
+|---|---|---|---|
+| Local model API comparison | Local AI, Fleet, desktop panel, CLI | Local AI, Fleet, widget, CLI | Local AI, Fleet, widget, CLI |
+| Local comparison periods | Today, 7 days, all recorded | Same | Same |
+| Widget periods for this computer | Today, week, month, all | Same | Same |
+| Remote API comparison | Fleet, CLI, desktop panel | Fleet, CLI | Fleet, CLI |
+| Connect machines | SSH, private folder, Bonjour names | SSH, private folder | SSH, private folder |
+| AI process impact | Direct and child processes | Direct and child processes | Direct and child processes |
+| Machine disk counters | disk0 | PhysicalDisk total | Whole device-backed block devices |
+| Per-process I/O | macOS storage counters | File, network and device transfers | Process storage counters |
+| Memory basis | Physical footprint | Working set | RSS |
+| GPU attribution | Supported Apple hardware | Unavailable | Unavailable |
+| Claude quota data | Status line and independent terminal checks | Status line | Status line |
+| Usage history | Indexed SQLite archive | Incremental today, date range from logs | Incremental today, date range from logs |
+| Menu and widgets | Menu bar and desktop panel | Tray and floating widget | Tray when supported and floating widget |
+
+## Verify an estimate
+
+Connect a dedicated usage folder for a local runtime. A running server alone provides no token counts. Each completed record needs a timestamp, usage and a stable ID. Open **Local AI** to compare the workload with Claude API list prices. In **Fleet**, inspect a machine or the remote total. The current machine stays separate. In Qt, choose **Compare local AI savings by machine**. On the Mac expand the savings section. Use the widget for calendar periods, where the week starts on Monday and the month starts on the first.
+
+```sh
+agentmeter savings --json
+agentmeter savings --fleet --json
+agentmeter fleet --by hosts --host studio --details --json
+```
+
+The first command uses this machine. The second uses only fresh remote reports with comparison data. Compare `reporting` with `hosts` to check coverage. The third retrieves one cached host including available savings, I/O and usage. Those queries require no model calls.
+
+For each period, `total` counts fresh input, cache reads and output once. `records` counts completed requests. The `longInput`, `longCached`, `longOutput` and `longPrompts` fields are subsets. Apply any high-input multiplier only to records above the threshold. An input of 90,000 new and 10,000 cached tokens stays at the ordinary rate. One more cached token moves that request into the higher tier for Haiku 5.5.
+
+Use `components` to see USD for input, cache reads and output. Their sum gives `cost` for a single model. Each model is a separate alternative for the same tokens. Adding the three estimates would triple-count the workload. Values use the dated built-in catalog in `ratesPerMillion`. Paid-provider estimates use the effective catalog including any overrides. Subscriptions, power, hardware and model quality affect actual savings.
+
+Detailed reporters can include three numeric usage summaries, including an all-recorded bucket. The receiving machine calculates the dollar amounts. No prompt text or API keys are required. The all-recorded period depends on the retained archive or logs. Each host uses its own calendar. Use the same host ID for SSH and a shared folder. A fresh SSH report wins. A fresh folder report takes over when SSH is stale. Distinct host IDs or copied logs may double count usage.
+
+## Diagnose a busy machine
+
+Open **Disk I/O** to compare reads and writes. Compare direct AI writes and linked child writes with the independent host counters. A compiler can dominate writes even while the launching assistant is waiting. Process counters and device counters have different scopes. Dividing them cannot establish an exact share of SSD writes or drive wear.
+
+In Qt use **Diagnostics** to check thresholds, missing counters, unreadable logs, agent warnings and stale quotas. Review the largest measured contributor and click a finding to inspect it. A rate needs two samples. A gap, reset or new process can leave a reading unavailable. Shared memory may be counted more than once.
+
+```sh
+agentmeter disk --json
+agentmeter impact --by provider --sort write --json
+agentmeter diagnose --json
+```
+
+The two CLI implementations have different flags and JSON layouts beyond these shared commands. See [Qt setup](README.md) and the [native CLI guide](../README.md). For a reproducible issue, include the OS, app version, reporter version and a synthetic example. Remove private hostnames, paths, session IDs and logs.
