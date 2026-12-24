@@ -64,3 +64,26 @@ with tempfile.TemporaryDirectory() as tmp:
     windows = query()["quotas"]
     assert windows["1/300"]["remainingPct"] == 60 and windows["1/10080"]["remainingPct"] == 100
     print("PASS · Qt CLI, AG SQLite, DeepSeek, Qwen, Gemini, date filters, independent Claude windows")
+    extra = feeds / "Mixed"
+    extra.mkdir()
+    rows = [
+        {"id":"a", "usage":{"input_tokens":12,"cache_creation_input_tokens":3,
+          "cache_read_input_tokens":5,"output_tokens":4}, "stop_reason":"max_tokens",
+          "content":[{"type":"tool_use","input":"private"}],"time_to_first_token_ms":0},
+        {"id":"b", "usage":{"prompt_tokens":100001,"completion_tokens":10,
+          "completion_tokens_details":{"accepted_prediction_tokens":0,"audio_tokens":True}},
+          "choices":[{"finish_reason":"stop"}], "time_to_first_token_ms":10001},
+        {"id":"c","done":True,"prompt_eval_count":10,"eval_count":20,"eval_duration":1000000000},
+        {"id":"d","done":True,"prompt_eval_count":0,"eval_count":80,"eval_duration":3000000000}
+    ]
+    (extra / "test.jsonl").write_text("".join(json.dumps(dict(row, timestamp=timestamp, model="demo"))+"\n" for row in rows))
+    profile=query("--by","models","--filter","Mixed")["models"]["API / Mixed · demo"]
+    assert profile["total"]==100145 and profile["records"]==4
+    assert profile["limited"]==profile["completed"]==profile["tool-calls"]==1
+    assert profile["blocked"]==0 and profile["blockedKnown"]==2 and "audio-output" not in profile
+    assert profile["decode-tps"]==25 and profile["accepted-prediction"]==0
+    timing=profile["distributions"]["ttft-ms"]
+    assert timing["counts"]==[1,0,0,0,0,1] and timing["p50Bin"]==0 and timing["p95Bin"]==5
+    assert profile["distributions"]["inputWithReads"]["tokensByBin"]==[30,0,0,0,0,100001]
+    assert "private" not in json.dumps(profile)
+    print("PASS · Qt per-model input volume, timing ranges, outcomes and rate coverage")

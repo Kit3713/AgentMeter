@@ -1,4 +1,5 @@
 #include "priceeditor.h"
+#include "modelprofile.h"
 #include "live.h"
 #include "fleet.h"
 #include "insights.h"
@@ -75,7 +76,7 @@ QString reading(int id, const Snapshot &s)
     case 8: return value("directProcesses","");
     case 9: return compact(m.output);
     case 10: return QString::number(m.minutes.size());
-    case 11: return compact(m.json()["peakMinute"].toInteger());
+    case 11: return compact(m.peakMinute());
     case 12: return m.writesKnown ? compact(m.write)+(m.writesKnown<m.records ? "*" : "") : "—";
     case 13: return m.thinkingKnown ? compact(m.thinking)+(m.thinkingKnown<m.records ? "*" : "") : "—";
     case 14: return compact(m.records);
@@ -247,6 +248,7 @@ class Window : public QWidget {
     QTableWidget *table = new QTableWidget;
     QComboBox *group = new QComboBox, *range = new QComboBox;
     Bars *bars = new Bars;
+    ModelProfilePanel *profile = new ModelProfilePanel;
     QComboBox *metric = new QComboBox;
     qint64 first = -1, end = -1;
     QLabel *selection = new QLabel, *legend = new QLabel;
@@ -444,6 +446,11 @@ class Window : public QWidget {
         const auto &groups = scoped;
         auto it = groups.constFind(chosen);
         const auto &m = it==groups.cend() ? sourceTotal : it.value();
+        if (group->currentIndex()==1 && it!=groups.cend()) {
+            const auto &snap=scopeData();
+            if (first<0) profile->inspect(m,snap.periodStart,snap.periodEnd);
+            else profile->inspect(m.slice(first,end),qMax(first*60,snap.periodStart),qMin(end*60,snap.periodEnd));
+        } else profile->hide();
         const auto endAt = historic() ? qMin(past.now,through->date().addDays(1).startOfDay().toSecsSinceEpoch()-1) : data.now;
         const auto rangeStart = period->currentIndex()==4 && !past.all.minutes.isEmpty() ?
              past.all.minutes.firstKey()*60 : from->date().startOfDay().toSecsSinceEpoch();
@@ -455,7 +462,7 @@ class Window : public QWidget {
         bars->set(m,endAt,step,metric->currentIndex(),metric->currentText(),first,historic() ? rangeStart/60 : -1);
         summary->setText((it==groups.cend() ? (source.isEmpty() ? QString("All sources") : source) : chosen) + "    ·    " +
             QLocale().toString(m.total()) + (historic() ? " in range    ·    " : " today    ·    ") + QString::number(m.minutes.size()) +
-            " active min    ·    " + compact(m.json()["peakMinute"].toInteger()) + " peak/min   ·   API est. "+m.money());
+            " active min    ·    " + compact(m.peakMinute()) + " peak/min   ·   API est. "+m.money());
     }
     void fill() {
         rebuildScope();
@@ -513,7 +520,7 @@ class Window : public QWidget {
             };
             cell(m.total()); cell(m.fresh); cell(m.cached); cell(m.output); cell(m.fresh+m.output);
             cell(m.records); cell(m.write,m.writesKnown); cell(m.thinking,m.thinkingKnown);
-            cell(m.minutes.size()); cell(m.json()["peakMinute"].toInteger()); cell(m.peak); cell(m.longInput);
+            cell(m.minutes.size()); cell(m.peakMinute()); cell(m.peak); cell(m.longInput);
             cell(m.metric(11)); cell(m.metric(10));
             for (int k=0;k<detailNames().size();++k) cell(m.metric(k+12),m.samples.value(detailNames()[k]));
             for (double dollars : {m.usd(),m.inputUSD,m.cachedUSD,m.writeUSD,m.outputUSD}) {
@@ -636,6 +643,8 @@ public:
         metric->addItems({"Total","Fresh input","Cache reads","Output","Excl. reads","Records","Writes","Thinking","Max excl.","Long input","Cache hit %","Avg output"});
         metric->addItems({"5m cache writes","1h cache writes","Web searches","Web fetches","Mean turn (ms)","Mean first token (ms)",
                           "Mean load (ms)","Mean decode (ms)","Mean prefill (ms)","Mean total (ms)"});
+        metric->addItems({"Decode tok/s","Prefill tok/s","Audio input","Audio output","Prediction accepted","Prediction rejected","Tool prompt tokens",
+                          "Tool calls","Normal stops","Limit stops","Tool stops","Safety stops","Failed records","Other stops"});
         metric->addItem("API cost");
         chartHead->addWidget(metric);
         range->addItems({"Last hour  ·  1 min","Last 5 hours  ·  5 min","Today  ·  30 min"});
@@ -647,11 +656,12 @@ public:
         group->addItems({"Providers","Models","Sessions","Busy / recent"});
         controls->addWidget(group);
         controls->addWidget(selection);
-        bars->inspect = [this](qint64 lo,qint64 hi){first=lo; end=hi; chosen.clear(); fill();};
+        bars->inspect = [this](qint64 lo,qint64 hi){first=lo; end=hi; if (group->currentIndex()!=1) chosen.clear(); fill();};
         controls->addStretch();
         auto clear = new QPushButton("Clear filters");
         controls->addWidget(clear);
         body->addLayout(controls);
+        body->addWidget(profile);
         body->addWidget(table,1);
         table->verticalHeader()->hide();
         table->verticalHeader()->setDefaultSectionSize(37);
@@ -959,7 +969,13 @@ public:
         if (!source.isEmpty() || sourceTotal.total()!=s.all.total()) return false;
         group->setCurrentIndex(1);
         range->setCurrentIndex(1);
-        if (table->rowCount()!=s.models.size()) return false;
+        if (table->rowCount()!=s.models.size() || metric->count()!=13+detailNames().size()) return false;
+        table->selectRow(0);
+        if (profile->isHidden()) return false;
+        if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-model.png"); }
+        bars->inspect(s.now/60,s.now/60+1);
+        if (profile->isHidden() || chosen.isEmpty()) return false;
+        resetSlice();
         group->setCurrentIndex(3);
         if (table->rowCount()!=s.agents().size()) return false;
         group->setCurrentIndex(0);
@@ -980,6 +996,18 @@ public:
 int selfTest()
 {
     if (!QSqlDatabase::isDriverAvailable("QSQLITE")) return 40;
+    Metrics sample;
+    for (const auto &pair : QList<QPair<int,int>>{{61,9999},{120,60},{179,120},{240,30},{300,9999}}) {
+        Event e;
+        e.at=pair.first; e.output=pair.second;
+        sample.add(e,true);
+    }
+    const auto pace=sample.observedOutput(61,310);
+    if (pace["lastMinuteTPS"].toDouble()!=.5 || pace["peakMinuteTPS"].toDouble()!=3 ||
+        qAbs(pace["averageTPS"].toDouble()-210./180.)>1e-8 || !sample.observedOutput(0,59).isEmpty()) return 41;
+    const auto partial=sample.slice(2,5).distributions()["output"].toObject();
+    if (partial["samples"].toInt()!=3 || partial["max"].toInt()!=120 ||
+        partial["tokensByBin"].toArray().at(0).toInt()!=90) return 42;
     QTemporaryDir dir;
     if (!dir.isValid()) return 1;
     QSettings::setDefaultFormat(QSettings::IniFormat);

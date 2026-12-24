@@ -678,7 +678,107 @@ private struct UsageDetailRow: View {
   }
 }
 
+private struct ModelInspector: View {
+  let usage: Report.Values
+  @AppStorage("modelDistribution") private var dimension = 0
+  @AppStorage("modelVolume") private var volume = false
+  private func tile(_ title:String,_ value:String,_ note:String) -> some View {
+    VStack(alignment:.leading,spacing:3) {
+      Text(title).foregroundStyle(soft).font(.caption)
+      Text(value).font(.system(.headline,design:.rounded)).monospacedDigit()
+      Text(note).foregroundStyle(soft).font(.caption2)
+    }.lineLimit(1).minimumScaleFactor(0.75).frame(maxWidth:.infinity,alignment:.leading)
+  }
+  private func column(_ v:ModelDistribution,_ i:Int,_ peak:Int) -> some View {
+    let weighted = volume && v.dimension<3
+    let n = weighted ? v.volume[i] : v.bins[i]
+    let sum = weighted ? v.volume.reduce(0,+) : v.samples
+    let fraction = sum == 0 ? "—" : pct(100 * Double(n) / Double(sum))
+    let color = i == v.p95 ? palette[1] : accent
+    return VStack(spacing:5) {
+      Text(n.formatted()).bold().foregroundStyle(n == 0 ? soft : .white)
+      ZStack(alignment:.bottom) {
+        RoundedRectangle(cornerRadius:4).fill(.white.opacity(0.05)).frame(height:52)
+        RoundedRectangle(cornerRadius:4).fill(color.gradient)
+          .frame(height:n == 0 ? 0 : max(2,52*Double(n)/Double(peak)))
+      }
+      Text(v.label(i)).lineLimit(1).minimumScaleFactor(0.65)
+    }.frame(maxWidth:.infinity).contentShape(Rectangle())
+      .help(fraction + (weighted ? " of tokens" : " of reporting records") + " · " + v.bins[i].formatted() + " records")
+      .accessibilityElement(children:.combine)
+  }
+  private func chart(_ v:ModelDistribution) -> some View {
+    let peak = max(1,(volume && v.dimension<3 ? v.volume : v.bins).max() ?? 0)
+    return VStack(alignment:.leading,spacing:8) {
+      HStack {
+        if v.dimension<3 {
+          Picker("Measure",selection:$volume) {
+            Text("Records").tag(false)
+            Text("Tokens").tag(true)
+          }.labelsHidden().pickerStyle(.segmented).frame(width:172)
+        } else { Text("Records by latency").bold() }
+        Spacer()
+        Text(v.samples.formatted() + " / " + usage.requests.formatted() + " reporting · " + v.unit)
+          .foregroundStyle(soft)
+      }
+      HStack(alignment:.bottom,spacing:8) {
+        ForEach(0..<6,id:\.self) { i in
+          column(v,i,peak)
+        }
+      }
+      HStack {
+        Text("Record median  " + v.label(v.p50)).foregroundStyle(accent)
+        Text("P95  " + v.label(v.p95)).foregroundStyle(palette[1])
+        Spacer()
+        Text("Min  " + v.minimum.formatted() + "    Max  " + v.maximum.formatted())
+      }.help("Median and P95 show the ranges containing the 50th and 95th percentile records. Min and max are exact.")
+    }.font(.caption.monospacedDigit())
+  }
+  var body: some View {
+    let c = usage.cost
+    VStack(alignment:.leading,spacing:12) {
+      HStack(spacing:12) {
+        tile("API equivalent",c.label,c.coverage)
+        tile("Per priced record", c.priced == 0 ? "—" : String(format:"$%.5f",c.total/Double(c.priced)), "Excludes plan fees")
+        tile("Reasoning", usage.counts.reasoning?.formatted() ?? "—", pct(usage.thinkingShare) + " of covered output")
+        tile("Inputs >100k",usage.longPrompts.formatted(),usage.longInput.formatted() + " tokens incl. reads")
+      }
+      if let rate=usage.lastOutputTPS, let peak=usage.peakOutputTPS, let mean=usage.averageOutputTPS {
+        HStack(spacing:12) {
+          tile("Observed output",String(format:"%.2f tok/s",rate),"Last full minute")
+          tile("Peak output rate",String(format:"%.2f tok/s",peak),"One clock minute")
+          tile("Average output",String(format:"%.2f tok/s",mean),"Includes quiet minutes")
+          tile("Decode speed",usage.value("decode-tps").map { $0.formatted() + " tok/s" } ?? "—",
+               String(usage.known("decode-tps")) + " timed samples")
+        }.help("Observed output sums all logged responses including parallel work. Decode speed uses reported evaluation time.")
+      }
+      if c.priced > 0 {
+        HStack(spacing:12) {
+          Text("Input " + APICost.usd(c.input))
+          Text("Reads " + APICost.usd(c.cached))
+          Text("Writes " + APICost.usd(c.writes))
+          Text("Output " + APICost.usd(c.output))
+          Spacer()
+          Text(c.assumed.formatted() + " assumed")
+        }.font(.caption.monospacedDigit()).foregroundStyle(soft)
+      }
+      Picker("Distribution",selection:$dimension) {
+        ForEach(0..<6,id:\.self) { d in
+          Text(ModelDistribution.titles[d]).tag(d)
+        }
+      }.labelsHidden().pickerStyle(.segmented)
+      if let v = usage.distribution(dimension) {
+        chart(v)
+      } else {
+        Text("No " + ModelDistribution.titles[dimension].lowercased() + " samples in this selection.")
+          .font(.callout).foregroundStyle(soft)
+      }
+    }.padding(12).background(ink.opacity(0.58),in:RoundedRectangle(cornerRadius:9))
+  }
+}
+
 private struct TokenMix: View {
+  var showProfile = false
   let key: String
   let usage: Report.Values
   let total: Int
@@ -713,6 +813,7 @@ private struct TokenMix: View {
       }.font(.callout.monospacedDigit()).textSelection(.enabled)
       Text("\(usage.requests.formatted()) records   ·   \(pct(usage.cacheRate)) cached input   ·   \(usage.peakUncached.formatted()) peak uncached   ·   \(usage.averageUncached?.formatted() ?? "—") avg. uncached")
         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+      if showProfile { ModelInspector(usage:usage) }
       if !usage.samples.isEmpty {
         LazyVGrid(columns:[GridItem(.adaptive(minimum:160),alignment:.leading)], alignment:.leading) {
           ForEach(Report.extras.filter { usage.known($0) > 0 },id:\.self) { k in
@@ -922,7 +1023,7 @@ struct HistoryView: View {
                     }
                   }.contentShape(Rectangle())
               }.buttonStyle(.plain).help(open ? "Collapse " + key : "Inspect token mix for " + key)
-              if open { TokenMix(key:display,usage:c,total:total.total) }
+              if open { TokenMix(showProfile:store.group == "Models",key:display,usage:c,total:total.total) }
             }
           }
         }
@@ -1419,6 +1520,11 @@ struct SettingsView: View {
 }
 
 private let usageLabels = [
+  "decode-tps":"Decode tok/s","prefill-tps":"Prefill tok/s",
+  "audio-input":"Audio input","audio-output":"Audio output","tool-prompt":"Tool prompt tokens",
+  "accepted-prediction":"Prediction accepted","rejected-prediction":"Prediction rejected","tool-calls":"Tool calls",
+  "completed":"Normal stops","limited":"Limit stops","tool-stop":"Tool stops","blocked":"Safety stops",
+  "failed":"Failed records","other-stop":"Other stops",
   "api-microusd":"API cost",
   "write":"Cache writes","thinking":"Thinking","cache-rate":"Cache hit %","output-share":"Output %",
   "thinking-share":"Thinking %","write-share":"Writes %","peak-input":"Max input","peak-output":"Max output",

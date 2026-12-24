@@ -79,8 +79,42 @@ struct Fact: Codable {
   var time: Int, source: Int, model: String, session: String, counts: Counts
 
 }
+struct ModelDistribution {
+  static let titles = ["Input incl. reads","Output","Excl. reads","First token","Turn time","Total time"]
+  let dimension: Int
+  let bins: [Int], bounds: [Int], volume: [Int]
+  let minimum: Int, maximum: Int, p50: Int, p95: Int
+  var samples: Int { bins.reduce(0,+) }
+  var key: String { String(cString:am_dimension(Int32(dimension))) }
+  var unit: String { dimension < 3 ? "tokens" : "ms" }
+  init(_ profile: inout AMModelProfile, _ dimension:Int) {
+    self.dimension = dimension
+    let d = Int32(dimension)
+    bins = (0..<6).map { Int(am_frequency(&profile,d,Int32($0))) }
+    volume = dimension<3 ? (0..<6).map { Int(am_volume(&profile,d,Int32($0))) } : []
+    bounds = (0..<5).map { Int(am_bound(d,Int32($0))) }
+    minimum = Int(am_extreme(&profile,d,0))
+    maximum = Int(am_extreme(&profile,d,1))
+    p50 = Int(am_percentile_bin(&profile,d,50))
+    p95 = Int(am_percentile_bin(&profile,d,95))
+  }
+  func label(_ index: Int) -> String {
+    guard bins.indices.contains(index) else { return "—" }
+    if index == 5 { return "> " + bounds[4].formatted() }
+    return (index == 0 ? "0" : (bounds[index-1]+1).formatted()) + "–" + bounds[index].formatted()
+  }
+  var json: [String:Any] {
+    var values: [String:Any] = ["unit":unit,"samples":samples,"min":minimum,"max":maximum,"upperInclusive":bounds,
+     "counts":bins,"p50Bin":p50,"p95Bin":p95]
+    if !volume.isEmpty { values["tokensByBin"] = volume }
+    return values
+  }
+}
+
 struct Report {
-  static let extras = ["cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms"]
+  static let outcomes = ["completed","limited","tool-stop","blocked","failed","other-stop"]
+  static let extras = ["cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms",
+    "decode-tps","prefill-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"] + outcomes
   static let metrics = [
     "total", "uncached", "input", "cached", "output", "write", "thinking", "responses",
     "cache-rate", "average-uncached", "peak-uncached", "peak-input", "peak-output", "cache-reads", "long-prompts",
@@ -95,7 +129,7 @@ struct Report {
     "--limit",
   ]
   static let commands = [
-    "-q", "query", "tokens", "models", "agents", "history", "disk", "impact", "diagnose", "resets",
+    "-q", "query", "tokens", "models", "tps", "agents", "history", "disk", "impact", "diagnose", "resets",
     "brief", "claude", "quotas", "prices", "report", "machines", "savings", "alerts", "sources",
     "--json", "statusline",
   ]
@@ -106,11 +140,13 @@ struct Report {
       agentmeter report --help         headless Mac/Linux aggregate reporter
       agentmeter machines --help       inspect reports from a shared folder
       agentmeter savings [--json]      local model tokens at Claude API list prices
+      agentmeter tps [--json]          output tok/s last complete minute, timed local speeds by model
       agentmeter -q                    one line of quotas, activity and pace
       agentmeter prices [--json]        effective USD rates per million text tokens
       agentmeter sources               source keys, configured accounts and coverage
       agentmeter query --help          filters, grouping and examples
-      agentmeter tokens | models       today's exact counts
+      agentmeter tokens | models       today's token counts
+      agentmeter models --json         today's model profiles by account, up to 1,000 groups
       agentmeter agents [--json]       busy sessions, recent traffic and subagents
       agentmeter quotas [--json]       used and left, sources, timestamps and stale windows
       agentmeter history 5m            1m, 5m, 15m, 1h or 1d buckets
@@ -155,7 +191,13 @@ struct Report {
     Claude creation tokens. Searches and fetches are server-side request counts.
     Details show reported write/thinking subtotals with known record counts.
     Available indexed history. Dates are local. Intraday labels include the UTC offset.
+    Model groups with --details --json include distributions by size and timing.
+    observedOutput reports last, peak and mean output tok/s for complete clock minutes.
+    decode-tps and prefill-tps use reported evaluation durations only.
+    p50Bin and p95Bin are zero-based ranges. The last bucket is above all bounds.
+    Outcome counts include only records with a reported finish reason.
     Examples
+      agentmeter models --json
       agentmeter query --since 1h --by session --metric uncached --limit 3
       agentmeter query --provider codex --by model --metric output --json
       agentmeter query --since 30m --by account --compare
@@ -165,6 +207,8 @@ struct Report {
     if args.contains("--json") {
       json([
         "commands": commands,
+        "tps":"--json for the last full clock minute, observed output vs timed decode and prefill tok/s",
+        "models":"--json for account-model totals, size and timing distributions, API cost, coverage and outcomes",
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
         "agents":"busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",
@@ -239,6 +283,33 @@ struct Report {
     }
   }
   struct Values {
+    // Allocate only for model groups. One fixed-size profile per group.
+    private var shape: [AMModelProfile] = []
+    private var outputPace = AMOutputPace()
+    var lastOutputTPS: Double? { outputPace.end>outputPace.start ? Double(outputPace.last)/60 : nil }
+    var peakOutputTPS: Double? { outputPace.end>outputPace.start ? Double(outputPace.peak)/60 : nil }
+    var averageOutputTPS: Double? {
+      outputPace.end>outputPace.start ? Double(outputPace.total)/Double(outputPace.end-outputPace.start) : nil
+    }
+    var paceDetails: [String:Any] {
+      guard let lastOutputTPS, let peakOutputTPS, let averageOutputTPS else { return [:] }
+      var fields: [String:Any] = ["from":outputPace.start,"until":outputPace.end,
+        "lastMinuteTPS":lastOutputTPS,"peakMinuteTPS":peakOutputTPS,"averageTPS":averageOutputTPS]
+      if outputPace.peak>0 { fields["peakAt"] = outputPace.peakAt }
+      return fields
+    }
+    func distribution(_ dimension:Int) -> ModelDistribution? {
+      guard var profile = shape.first else { return nil }
+      let value = ModelDistribution(&profile,dimension)
+      return value.samples > 0 ? value : nil
+    }
+    var distributions: [String:Any] {
+      var result = [String:Any]()
+      for d in 0..<6 {
+        if let v = distribution(d) { result[v.key] = v.json }
+      }
+      return result
+    }
     var cost = APICost()
     var counts = Counts(), requests = 0
     var sums = [String:Int](), samples = [String:Int]()
@@ -303,7 +374,23 @@ struct Report {
       result.merge(cost.details) { _, new in new }
       return result
     }
-    mutating func add(_ c: Counts, at time:Int? = nil, price:APICost? = nil) {
+    mutating func add(_ c: Counts, at time:Int? = nil, price:APICost? = nil, profile:Bool = false,
+                      window:Range<Int>? = nil) {
+      if let time, let window {
+        if requests==0 { outputPace=am_pace_window(Int64(window.lowerBound),Int64(window.upperBound)) }
+        am_pace_add(&outputPace,Int64(time),Int64(c.output))
+      }
+      if profile {
+        if shape.isEmpty { shape.append(AMModelProfile()) }
+        am_observe(&shape[0],0,Int64(c.fresh + c.cached))
+        am_observe(&shape[0],1,Int64(c.output))
+        am_observe(&shape[0],2,Int64(c.uncached))
+        if let fields = c.telemetry {
+          for d in 3...5 {
+            if let n = fields[String(cString:am_dimension(Int32(d)))] { am_observe(&shape[0],Int32(d),Int64(n)) }
+          }
+        }
+      }
       if let price { cost += price }
       if let time {
         let minute = time - time % 60
@@ -329,6 +416,18 @@ struct Report {
       if c.cached > 0 { cacheReads += 1 }
       if let fields = c.telemetry {
         for (key,n) in fields {
+          if n>0 && (key=="eval-ms" || key=="prefill-ms") {
+            let rate = key=="eval-ms" ? "decode-tps" : "prefill-tps"
+            sums[rate,default:0] += key=="eval-ms" ? c.output : c.cached+c.fresh
+            samples[rate,default:0] += 1
+          }
+          if key == "finish-code" {
+            for (i, name) in Report.outcomes.enumerated() {
+              sums[name,default:0] += n == i+1 ? 1 : 0
+              samples[name,default:0] += 1
+            }
+            continue
+          }
           sums[key,default:0] += n
           samples[key,default:0] += 1
         }
@@ -380,6 +479,10 @@ struct Report {
       default:
         if Report.extras.contains(metric) {
           guard let n = sums[metric] else { return nil }
+          if metric=="decode-tps" || metric=="prefill-tps" {
+            let ms = sums[metric=="decode-tps" ? "eval-ms" : "prefill-ms"] ?? 0
+            return ms>0 ? Int((1000*Double(n)/Double(ms)).rounded()) : nil
+          }
           return metric.hasSuffix("-ms") ? average(n, known(metric)) : n
         }
         return counts.total
@@ -412,6 +515,7 @@ struct Report {
     let compare = args.contains("--compare")
     let details = seen.contains("--details")
     if details && compare { fail("Use --details or --compare separately.") }
+    let profile = details && ["model","provider-model","account-model"].contains(group)
     var overall = Values()
     let prior = start - (end - start)
     if compare && prior < 0 { fail("Select a bounded period to compare.") }
@@ -469,7 +573,7 @@ struct Report {
         if f.time < start {
           past[key, default: Values()].add(f.counts, at:f.time, price:price)
         } else {
-          current[key, default: Values()].add(f.counts, at:f.time, price:price)
+          current[key, default: Values()].add(f.counts, at:f.time, price:price, profile:profile, window:profile ? start..<end : nil)
           if details { overall.add(f.counts, at:f.time, price:price) }
         }
       }
@@ -486,6 +590,10 @@ struct Report {
       let total = overall.details("All matched", total: overall.counts.total)
       let entries = labels.prefix(limit).map { key -> [String:Any] in
         var row = current[key]!.details(key,total:overall.counts.total)
+        if profile {
+          row["distributions"] = current[key]!.distributions
+          row["observedOutput"] = current[key]!.paceDetails
+        }
         if let title = names[key] { row["name"] = title }
         return row
       }

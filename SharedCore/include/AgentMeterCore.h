@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include "Pricing.h"
+#include "ModelProfile.h"
 #include <string.h>
 #ifdef __cplusplus
 extern "C" {

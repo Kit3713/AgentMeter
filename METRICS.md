@@ -22,6 +22,37 @@ AgentMeter sums recorded usage events. A record may represent multiple calls. Co
 
 Swift keeps optional numeric event fields in a separate table so existing indexes stay readable. Older records do not retroactively acquire information that was never indexed. Restarting mid-turn can leave a timing unpaired. No session timestamps are used to guess time to first token. The Qt history reader reparses local files, so deleted logs cannot be reconstructed.
 
+## Model profiles in 0.4.2 development builds
+
+In a provider’s **Models** view, expand a row on macOS or select a row in Qt. History and Quotas also expose model comparisons. Pick input including cache reads, output, tokens excluding reads, time to first token, turn duration or total duration. Select a time interval to narrow the records. Hover over a bin to see its share.
+
+**Records** shows how often a size occurs. **Tokens** shows how much volume those records contributed to that measure. For instance, nineteen 1,000-token inputs and one 100,501-token input put just 5% of records above 100,000, yet that one record accounts for over 84% of input tokens. Median and P95 always describe the record distribution. They identify a range, while the minimum and maximum are exact.
+
+### Tokens per second
+
+- **Observed output** counts recorded output, including reported reasoning already in output, in complete clock minutes. The last minute, busiest minute and average include quiet time. Parallel work and responses recorded on completion can cause spikes. A zero means no recorded output during that interval. No complete minute means no rate.
+- **Decode tok/s** divides total output tokens by total reported evaluation time across matching events with a positive duration. **Prefill tok/s** uses prompt tokens and positive prompt evaluation durations. These are time-weighted, rounded to whole tok/s and available for timed Ollama records. Durations are rounded to milliseconds. A missing or zero duration contributes neither tokens nor time.
+- **First token**, **turn** and **total** timings can include network waits, tool calls and other delays. AgentMeter does not derive decode speed from them.
+
+Use these from the native CLI. The first command reads just one minute of the local index.
+
+~~~sh
+agentmeter tps --json
+agentmeter models --json
+agentmeter query --since 5h --by account-model --details --json
+agentmeter query --since 7d --by model --metric decode-tps --json
+~~~
+
+Qt exposes the same profiles through `--json --by models`. For a narrow query use `--json --by models --filter NAME --minutes 15` with the dashboard running, or add `--scan`. This includes the current partial minute in totals. Observed rates use only complete minutes.
+
+In model JSON, `observedOutput` has exclusive `until`, `from`, `lastMinuteTPS`, `peakMinuteTPS`, `averageTPS` and, when positive, `peakAt` in Unix seconds. `distributions` includes counts, token volume for size measures, reporting samples, units, exact extrema and upper-inclusive bin boundaries. The final bin is open-ended. `p50Bin` and `p95Bin` use zero-based nearest-rank indices.
+
+### Optional response metadata
+
+Where supplied, the readers accept Anthropic cache creation and read fields, response timing, audio and prediction token details, Gemini tool-prompt tokens and explicit tool call arrays. Each reported stop reason counts once per usage record. The categories are normal completion, limit, tool handoff, safety stop, failure and other. For a multi-candidate response, the first choice or candidate supplies the outcome. A tool handoff may be one step in a longer task. Errors with no token record are outside this count. These counters never increase token totals. Cost remains a text-rate estimate, excluding separate media and tool pricing.
+
+The new fields retain only numeric measurements and category codes. They do not store tool arguments, response bodies, prompts or credentials. Coverage distinguishes explicit zero from missing data. Prior indexed records support size distributions and observed rates immediately. Fields absent from those records cannot be recovered from the index.
+
 ## Native CLI
 
 ~~~sh

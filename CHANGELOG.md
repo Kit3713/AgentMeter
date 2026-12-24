@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased · 0.4.2
+
+- Inspect per-model distributions of record sizes, token volume and timing in both dashboards and CLIs.
+- Compare recorded output per second with measured local decode and prefill throughput.
+- Count reported stop categories, tool calls, audio and prediction tokens, Gemini tool prompts and Anthropic feed cache usage.
+- See [measurement definitions and coverage](METRICS.md#model-profiles-in-042-development-builds) before interpreting the new readings.
+
 ## 0.4.1 · Downloadable Qt desktops
 
 - Add a per-user Windows x64 installer with Start menu shortcut and CLI.

@@ -5,9 +5,16 @@
 
 int runQuery(int argc, char **argv);
 
+inline const QStringList &outcomes()
+{
+    static const QStringList names{"completed","limited","tool-stop","blocked","failed","other-stop"};
+    return names;
+}
+
 inline const QStringList &detailNames()
 {
-    static const QStringList names{"cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms"};
+    static const QStringList names = QStringList{"cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms",
+        "decode-tps","prefill-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"} + outcomes();
     return names;
 }
 
@@ -32,15 +39,24 @@ struct Bucket {
     qint64 write = 0, thinking = 0, writesKnown = 0, thinkingKnown = 0, longInput = 0;
     qint64 last = 0;
     QMap<QString,qint64> sums, samples;
+    // One implicitly shared profile on model groups only. Copies detach when updated.
+    QList<AMModelProfile> shape;
     void detail(const QString &key, qint64 n);
+    QJsonObject distributions() const;
     qint64 total() const { return fresh + cached + output; }
-    void add(const Event &e);
+    void add(const Event &e, bool profile = false);
     void combine(const Bucket &b);
     qint64 metric(int index) const;
 };
 struct Metrics : Bucket {
     QMap<qint64, Bucket> minutes;
-    void add(const Event &e);
+    void add(const Event &e, bool profile = false);
+    QJsonObject observedOutput(qint64 from, qint64 until) const;
+    qint64 peakMinute() const {
+        qint64 peakTokens=0;
+        for (const auto &m : minutes) peakTokens=qMax(peakTokens,m.total());
+        return peakTokens;
+    }
     QJsonObject json() const;
     Metrics slice(qint64 first, qint64 end) const;
 };
@@ -57,7 +73,7 @@ Processes processes();
 QJsonObject rates(const Processes &before, const Processes &now, double seconds, int cores);
 
 struct Snapshot {
-    qint64 now = 0;
+    qint64 now = 0, periodStart = 0, periodEnd = 0;
     int files = 0, unreadable = 0;
     bool partial = false;
     QJsonObject impact, quotas;

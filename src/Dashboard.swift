@@ -152,6 +152,8 @@ final class Store: ObservableObject {
       do {
         let db = try Archive()
         if tokens {
+          next.window = first..<max(first,last)
+          if let slice { subset.window = slice.clamped(to:first..<max(first,last)) }
           next.scope = scope
           next.model = model
           next.dailyChart = last - first > 172800
@@ -186,6 +188,7 @@ final class Store: ObservableObject {
     loading = true
     historyQueue.async { [weak self] in
       var subset = Period()
+      subset.window = window.clamped(to:0..<(epoch()+1))
       do {
         try Archive().visit(window.lowerBound,window.upperBound,only:only) { _, f in
           if (model == "*" || model == f.model) &&
@@ -463,6 +466,7 @@ struct Period {
       sessions = [String: Usage](), families = [String: Usage](), accounts = [String: Usage]()
   var overall = Usage(), loads = [Load](), notice = "", scope = "*"
   var model = "*", modelNames = Set<String>(), dailyChart = false
+  var window: Range<Int>?
   var step = 3600
   var first = Int.max, last = 0
   private var cachedDay = -1, nextDay = -1
@@ -477,7 +481,7 @@ struct Period {
     days[cachedDay, default: Usage()].add(f.counts, at:f.time, price:price)
     families[Report.family(f.source), default: Usage()].add(f.counts, at:f.time, price:price)
     accounts[providers[f.source], default: Usage()].add(f.counts, at:f.time, price:price)
-    models[providers[f.source] + " · " + f.model, default: Usage()].add(f.counts, at:f.time, price:price)
+    models[providers[f.source] + " · " + f.model, default: Usage()].add(f.counts, at:f.time, price:price, profile:true, window:window)
     sessions[f.session, default: Usage()].add(f.counts, at:f.time, price:price)
     overall.add(f.counts, at:f.time, price:price)
     first = min(first, f.time)

@@ -7,12 +7,60 @@
 
 void Bucket::detail(const QString &key, qint64 n)
 {
-    if (n>=0) { sums[key] += n; ++samples[key]; }
+    if (n<0) return;
+    if (key=="finish-code") {
+        for (int i=0; i<outcomes().size(); ++i) {
+            sums[outcomes()[i]] += n==i+1;
+            ++samples[outcomes()[i]];
+        }
+        return;
+    }
+    sums[key] += n;
+    ++samples[key];
+    if (!shape.isEmpty()) {
+        if (key=="ttft-ms") am_observe(&shape[0],3,n);
+        if (key=="turn-ms") am_observe(&shape[0],4,n);
+        if (key=="total-ms") am_observe(&shape[0],5,n);
+    }
 }
 
-void Bucket::add(const Event &e)
+QJsonObject Bucket::distributions() const
 {
-    for (auto [key,n] : e.details.asKeyValueRange()) detail(key,n);
+    QJsonObject result;
+    if (shape.isEmpty()) return result;
+    const auto &p=shape.front();
+    for (int d=0;d<6;++d) {
+        if (!p.samples[d]) continue;
+        QJsonArray counts, bounds, volume;
+        for (int i=0;i<6;++i) {
+            counts.append(qint64(p.bins[d][i]));
+            if (d<3) volume.append(qint64(p.volume[d][i]));
+            if (i<5) bounds.append(qint64(am_bound(d,i)));
+        }
+        QJsonObject values{
+            {"unit",d<3 ? "tokens" : "ms"},{"samples",qint64(p.samples[d])},
+            {"min",qint64(p.minimum[d])},{"max",qint64(p.maximum[d])},
+            {"upperInclusive",bounds},{"counts",counts},{"p50Bin",am_percentile_bin(&p,d,50)},
+            {"p95Bin",am_percentile_bin(&p,d,95)}};
+        if (d<3) values["tokensByBin"]=volume;
+        result[QString::fromLatin1(am_dimension(d))]=values;
+    }
+    return result;
+}
+
+void Bucket::add(const Event &e, bool profile)
+{
+    if (profile) {
+        if (shape.isEmpty()) shape.append(AMModelProfile{});
+        am_observe(&shape[0],0,e.fresh+e.cached);
+        am_observe(&shape[0],1,e.output);
+        am_observe(&shape[0],2,e.fresh+e.output);
+    }
+    for (auto [key,n] : e.details.asKeyValueRange()) {
+        if (key=="eval-ms" && n>0) detail("decode-tps",e.output);
+        if (key=="prefill-ms" && n>0) detail("prefill-tps",e.cached+e.fresh);
+        detail(key,n);
+    }
     last = qMax(last,e.at);
     ++records;
     priced+=e.cost.priced; assumed+=e.cost.assumed;
@@ -28,6 +76,10 @@ void Bucket::add(const Event &e)
 
 void Bucket::combine(const Bucket &b)
 {
+    if (!b.shape.isEmpty()) {
+        if (shape.isEmpty()) shape = b.shape;
+        else am_merge_profile(&shape[0], &b.shape.front());
+    }
     for (auto [key,n] : b.sums.asKeyValueRange()) {
         sums[key] += n;
         samples[key] += b.samples.value(key);
@@ -46,6 +98,10 @@ qint64 Bucket::metric(int index) const
     if (index>=12 && index-12<detailNames().size()) {
         const auto key = detailNames()[index-12];
         if (!samples.value(key)) return -1;
+        if (key=="decode-tps" || key=="prefill-tps") {
+            const auto ms=sums.value(key=="decode-tps" ? "eval-ms" : "prefill-ms");
+            return ms>0 ? qRound64(1000.*sums.value(key)/ms) : -1;
+        }
         return key.endsWith("-ms") ? qRound64(double(sums.value(key))/samples.value(key)) : sums.value(key);
     }
     switch (index) {
@@ -64,10 +120,10 @@ qint64 Bucket::metric(int index) const
     }
 }
 
-void Metrics::add(const Event &e)
+void Metrics::add(const Event &e, bool profile)
 {
-    Bucket::add(e);
-    minutes[e.at/60].add(e);
+    Bucket::add(e,profile);
+    minutes[e.at/60].add(e,profile);
 }
 
 Metrics Metrics::slice(qint64 first, qint64 end) const
@@ -78,6 +134,19 @@ Metrics Metrics::slice(qint64 first, qint64 end) const
         out.minutes.insert(it.key(),it.value());
     }
     return out;
+}
+
+QJsonObject Metrics::observedOutput(qint64 from, qint64 until) const
+{
+    auto pace=am_pace_window(from,until);
+    if (pace.end<=pace.start) return {};
+    for (auto it=minutes.lowerBound(pace.start/60);it!=minutes.end() && it.key()<pace.end/60;++it)
+        am_pace_add(&pace,it.key()*60,it.value().output);
+    QJsonObject result{{"from",qint64(pace.start)},{"until",qint64(pace.end)},
+        {"lastMinuteTPS",pace.last/60.},{"peakMinuteTPS",pace.peak/60.},
+        {"averageTPS",double(pace.total)/(pace.end-pace.start)}};
+    if (pace.peak>0) result["peakAt"]=qint64(pace.peakAt);
+    return result;
 }
 
 QJsonObject Metrics::json() const
@@ -104,6 +173,7 @@ QJsonObject Metrics::json() const
     row["outputUSD"]=money(outputUSD); row["writeUSD"]=money(writeUSD);
     row["pricedRecords"]=priced; row["assumedRecords"]=assumed;
     row["avgOutput"] = records ? QJsonValue(metric(11)) : QJsonValue::Null;
+    if (!shape.isEmpty()) row["distributions"] = distributions();
     return row;
 }
 
@@ -150,6 +220,10 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
     for (auto [key,m] : items.asKeyValueRange()) {
         if (!filter.isEmpty() && !key.contains(filter,Qt::CaseInsensitive)) continue;
         QJsonObject row = (minutes ? m.slice(now/60+1-minutes,now/60+1) : m).json();
+        if (group=="models") {
+            const auto from=minutes ? qMax(periodStart,(now/60+1-minutes)*60) : periodStart;
+            row["observedOutput"]=m.observedOutput(from,periodEnd);
+        }
         if (group=="agents" || group=="sessions") {
             row["busy"] = busy.contains(key);
             if (jobs.contains(key)) row["jobs"]=jobs.value(key);
@@ -192,7 +266,7 @@ bool Reader::add(QString id, Event e)
             qMax<qint64>(0,e.details.value("cache-5m")),qMax<qint64>(0,e.details.value("cache-1h")));
     result.all.add(e);
     result.providers[e.provider].add(e);
-    result.models[e.provider + " · " + e.model].add(e);
+    result.models[e.provider + " · " + e.model].add(e,true);
     const auto session = e.provider + " · " + e.session;
     result.sessions[session].add(e);
     if (e.at >= result.lastSeen.value(session)) {
@@ -206,6 +280,44 @@ static qint64 number(QJsonValue v, qint64 missing = 0)
 {
     const auto n = v.toInteger(-1);
     return n >= 0 && n <= 1000000000 ? n : missing;
+}
+
+static void enrich(Event &e,const QJsonObject &row)
+{
+    const auto choice=row["choices"].toArray().at(0).toObject();
+    const auto candidate=row["candidates"].toArray().at(0).toObject();
+    for (const QJsonValue &v : QList<QJsonValue>{row["stop_reason"],row["finish_reason"],choice["finish_reason"],
+         candidate["finishReason"],row["done_reason"],row["incomplete_details"]["reason"],row["status"]}) {
+        if (v.toString().isEmpty()) continue;
+        e.details["finish-code"]=am_finish(v.toString().toLower().toUtf8().constData());
+        break;
+    }
+    const auto tools=choice["message"]["tool_calls"];
+    const auto content=row.contains("content") ? row["content"] : row["output"];
+    if (tools.isArray()) e.details["tool-calls"]=tools.toArray().size();
+    else if (content.isArray()) {
+        qint64 n=0;
+        for (QJsonValue item : content.toArray()) {
+            const QString type=item["type"].toString();
+            if (type=="tool_use" || type=="server_tool_use" || type=="function_call") ++n;
+        }
+        e.details["tool-calls"]=n;
+    }
+    if (!e.details.contains("total-ms")) e.details["total-ms"]=number(row["duration_ms"],-1);
+    e.details["ttft-ms"]=number(row["time_to_first_token_ms"],-1);
+}
+
+static void anthropic(Event &e,const QJsonObject &usage)
+{
+    e.write = number(usage["cache_creation_input_tokens"], -1);
+    e.fresh = number(usage["input_tokens"]) + qMax<qint64>(0, e.write);
+    e.cached = number(usage["cache_read_input_tokens"]);
+    e.output = number(usage["output_tokens"]);
+    e.thinking = number(usage["output_tokens_details"]["thinking_tokens"], -1);
+    e.details = {{"cache-5m",number(usage["cache_creation"]["ephemeral_5m_input_tokens"],-1)},
+                 {"cache-1h",number(usage["cache_creation"]["ephemeral_1h_input_tokens"],-1)},
+                 {"searches",number(usage["server_tool_use"]["web_search_requests"],-1)},
+                 {"fetches",number(usage["server_tool_use"]["web_fetch_requests"],-1)}};
 }
 
 void Reader::parse(const QByteArray &line, const QString &source, const QString &session)
@@ -238,15 +350,8 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
     if (source == "Claude Code" && row["type"] == "assistant") {
         const auto message = row["message"].toObject(), usage = message["usage"].toObject();
         e.model = message["model"].toString();
-        e.write = number(usage["cache_creation_input_tokens"], -1);
-        e.fresh = number(usage["input_tokens"]) + qMax<qint64>(0, e.write);
-        e.cached = number(usage["cache_read_input_tokens"]);
-        e.output = number(usage["output_tokens"]);
-        e.thinking = number(usage["output_tokens_details"]["thinking_tokens"], -1);
-        e.details = {{"cache-5m",number(usage["cache_creation"]["ephemeral_5m_input_tokens"],-1)},
-                     {"cache-1h",number(usage["cache_creation"]["ephemeral_1h_input_tokens"],-1)},
-                     {"searches",number(usage["server_tool_use"]["web_search_requests"],-1)},
-                     {"fetches",number(usage["server_tool_use"]["web_fetch_requests"],-1)}};
+        anthropic(e,usage);
+        enrich(e,message);
         add(message["id"].toString(), e);
     } else if (source == "Codex" && row["type"] == "token_usage_record") {
         const auto p = row["payload"].toObject(), u = p["usage"].toObject();
@@ -305,17 +410,31 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
             const auto out = number(u["candidatesTokenCount"],-1);
             if (out<0) return;
             e.output = out+qMax<qint64>(0,e.thinking);
+            e.details["tool-prompt"]=number(u["toolUsePromptTokenCount"],-1);
         } else if (row["usage"].isObject()) {
             const auto u = row["usage"].toObject();
-            e.cached = number(u["prompt_tokens_details"]["cached_tokens"],number(u["input_tokens_details"]["cached_tokens"],number(u["prompt_cache_hit_tokens"],number(u["cached_tokens"]))));
-            e.fresh = number(u["prompt_tokens"],number(u["input_tokens"],-1)) - e.cached;
-            e.output = number(u["completion_tokens"],number(u["output_tokens"],-1));
-            e.thinking = number(u["completion_tokens_details"]["reasoning_tokens"],number(u["output_tokens_details"]["reasoning_tokens"],-1));
+            if (u.contains("input_tokens") && (u.contains("cache_creation_input_tokens") || u.contains("cache_read_input_tokens") || u.contains("server_tool_use"))) {
+                if (number(u["input_tokens"],-1)<0 || number(u["output_tokens"],-1)<0) return;
+                anthropic(e,u);
+            } else {
+                const auto in=u.contains("prompt_tokens_details") ? u["prompt_tokens_details"] : u["input_tokens_details"];
+                const auto out=u.contains("completion_tokens_details") ? u["completion_tokens_details"] : u["output_tokens_details"];
+                e.cached=number(in["cached_tokens"],number(u["prompt_cache_hit_tokens"],number(u["cached_tokens"])));
+                e.fresh=number(u["prompt_tokens"],number(u["input_tokens"],-1))-e.cached;
+                e.output=number(u["completion_tokens"],number(u["output_tokens"],-1));
+                e.thinking=number(out["reasoning_tokens"],-1);
+                e.write=number(u["cache_write_input_tokens"],-1);
+                e.details["audio-input"]=number(in["audio_tokens"],-1);
+                e.details["audio-output"]=number(out["audio_tokens"],-1);
+                e.details["accepted-prediction"]=number(out["accepted_prediction_tokens"],-1);
+                e.details["rejected-prediction"]=number(out["rejected_prediction_tokens"],-1);
+            }
         } else {
             e.fresh = number(row["input"],-1);
             e.cached = number(row["cached"]);
             e.output = number(row["output"],-1);
         }
+        enrich(e,row);
         add(id, e);
     }
 }
@@ -415,6 +534,8 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
     }
     result.now = QDateTime::currentSecsSinceEpoch();
     windowEnd = until.isValid() ? qMin(result.now,until.addDays(1).startOfDay().toSecsSinceEpoch()-1) : result.now;
+    result.periodStart=day.startOfDay().toSecsSinceEpoch();
+    result.periodEnd=windowEnd+1;
     result.partial = false;
     result.unreadable = result.files = 0;
     const auto current = processes();

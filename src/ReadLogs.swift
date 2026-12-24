@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import AgentMeterCore
 
 typealias ObjectMap = [String: Any]
 func number(_ d: ObjectMap, _ k: String) -> Int { min(1_000_000_000, max(0, d[k] as? Int ?? 0)) }
@@ -51,6 +52,38 @@ final class LogReader {
          let v = raw as? Int, (0...1_000_000_000).contains(v) { result[name] = v }
     }
     return result.isEmpty ? nil : result
+  }
+  // Only aggregate numeric metadata. No free-form tool names, arguments or content.
+  private func enrich(_ row:ObjectMap, _ c:inout Counts) {
+    let choice = (row["choices"] as? [ObjectMap])?.first
+    let candidate = (row["candidates"] as? [ObjectMap])?.first
+    let incomplete = row["incomplete_details"] as? ObjectMap
+    let stop = (row["stop_reason"] ?? row["finish_reason"] ?? choice?["finish_reason"]) as? String
+    let fallback = (candidate?["finishReason"] ?? row["done_reason"] ?? incomplete?["reason"]) as? String
+    var extra = c.telemetry ?? [:]
+    if let reason = stop ?? fallback ?? row["status"] as? String, !reason.isEmpty {
+      extra["finish-code"] = Int(am_finish(reason.lowercased()))
+    }
+    if let tools = (choice?["message"] as? ObjectMap)?["tool_calls"] as? [Any] {
+      extra["tool-calls"] = tools.count
+    } else if let content = (row["content"] ?? row["output"]) as? [ObjectMap] {
+      extra["tool-calls"] = content.filter { ["tool_use","server_tool_use","function_call"].contains($0["type"] as? String ?? "") }.count
+    }
+    let t = fields([("ttft-ms",row["time_to_first_token_ms"]), ("total-ms",row["duration_ms"])])
+    extra.merge(t ?? [:]) { old,_ in old }
+    c.telemetry = extra.isEmpty ? nil : extra
+  }
+  private func anthropic(_ usage:ObjectMap) -> Counts {
+    let creation = usage["cache_creation"] as? ObjectMap
+    let server = usage["server_tool_use"] as? ObjectMap
+    let extra = fields([("cache-5m",creation?["ephemeral_5m_input_tokens"]),
+                        ("cache-1h",creation?["ephemeral_1h_input_tokens"]),
+                        ("searches",server?["web_search_requests"]),("fetches",server?["web_fetch_requests"])])
+    let details = usage["output_tokens_details"] as? ObjectMap
+    let data = fields([("write",usage["cache_creation_input_tokens"]),("think",details?["thinking_tokens"])])
+    return Counts(fresh:number(usage,"input_tokens") + (data?["write"] ?? 0),
+                  cached:number(usage,"cache_read_input_tokens"),output:number(usage,"output_tokens"),
+                  write:data?["write"],reasoning:data?["think"],telemetry:extra)
   }
   var offsets = [String: UInt64]()
   let assistant = Data("\"assistant\"".utf8)
@@ -190,19 +223,9 @@ final class LogReader {
         let usage = m["usage"] as? ObjectMap, let id = m["id"] as? String
       else { return }
       if let childID { h.child(s,childID,t,m["model"] as? String ?? "Claude") }
-      let creation = usage["cache_creation"] as? ObjectMap
-      let server = usage["server_tool_use"] as? ObjectMap
-      let extra = fields([("cache-5m",creation?["ephemeral_5m_input_tokens"]),
-                          ("cache-1h",creation?["ephemeral_1h_input_tokens"]),
-                          ("searches",server?["web_search_requests"]),("fetches",server?["web_fetch_requests"])])
-      let write = usage["cache_creation_input_tokens"] as? Int
-      let think = (usage["output_tokens_details"] as? ObjectMap)?["thinking_tokens"] as? Int
-      h.record(
-        id, index, m["model"] as? String ?? "Claude", s, t,
-        Counts(
-          fresh: number(usage, "input_tokens") + (write ?? 0),
-          cached: number(usage, "cache_read_input_tokens"), output: number(usage, "output_tokens"),
-          write: write, reasoning: think, telemetry:extra))
+      var counts = anthropic(usage)
+      enrich(m,&counts)
+      h.record(id,index,m["model"] as? String ?? "Claude",s,t,counts)
     } else if let p = obj["payload"] as? ObjectMap {
       if p["type"] as? String == "task_complete", let match = latestResponse.removeValue(forKey:s),
          match.turn == p["turn_id"] as? String,
@@ -329,19 +352,30 @@ extension LogReader {
       let reads = valid(u["cachedContentTokenCount"]) ?? 0
       let thoughts = valid(u["thoughtsTokenCount"])
       guard reads <= input else { return }
-      counts = Counts(fresh:input-reads,cached:reads,output:output+(thoughts ?? 0),reasoning:thoughts)
+      counts = Counts(fresh:input-reads,cached:reads,output:output+(thoughts ?? 0),reasoning:thoughts,
+                      telemetry:fields([("tool-prompt",u["toolUsePromptTokenCount"])]))
     } else if let usage = json["usage"] as? ObjectMap {
       guard let input = valid(usage["prompt_tokens"] ?? usage["input_tokens"]),
         let out = valid(usage["completion_tokens"] ?? usage["output_tokens"]) else { return }
-      let details = (usage["prompt_tokens_details"] ?? usage["input_tokens_details"]) as? ObjectMap
-      let cached = valid(details?["cached_tokens"] ?? usage["prompt_cache_hit_tokens"] ?? usage["cached_tokens"]) ?? 0
-      guard cached <= input else { return }
-      let detailsOut = (usage["completion_tokens_details"] ?? usage["output_tokens_details"]) as? ObjectMap
-      counts = Counts(fresh:input-cached,cached:cached,output:out,reasoning:valid(detailsOut?["reasoning_tokens"]))
+      if usage["input_tokens"] != nil && (usage["cache_creation_input_tokens"] != nil ||
+        usage["cache_read_input_tokens"] != nil || usage["server_tool_use"] != nil) {
+        counts = anthropic(usage)
+      } else {
+        let details = (usage["prompt_tokens_details"] ?? usage["input_tokens_details"]) as? ObjectMap
+        let cached = valid(details?["cached_tokens"] ?? usage["prompt_cache_hit_tokens"] ?? usage["cached_tokens"]) ?? 0
+        guard cached <= input else { return }
+        let detailsOut = (usage["completion_tokens_details"] ?? usage["output_tokens_details"]) as? ObjectMap
+        let extra = fields([("audio-input",details?["audio_tokens"]),("audio-output",detailsOut?["audio_tokens"]),
+                            ("accepted-prediction",detailsOut?["accepted_prediction_tokens"]),
+                            ("rejected-prediction",detailsOut?["rejected_prediction_tokens"])])
+        counts = Counts(fresh:input-cached,cached:cached,output:out,write:valid(usage["cache_write_input_tokens"]),
+                        reasoning:valid(detailsOut?["reasoning_tokens"]),telemetry:extra)
+      }
     } else {
       guard let input = valid(json["input"]),let out = valid(json["output"]) else { return }
       counts = Counts(fresh:input,cached:valid(json["cached"]) ?? 0,output:out)
     }
+    enrich(json,&counts)
     let session = (json["session"] as? String).flatMap {
       $0.range(of:#"\A[A-Za-z0-9_-]+\z"#,options:.regularExpression) == nil ? nil : String($0.suffix(10))
     }

@@ -26,7 +26,12 @@ python3 - "$HOME/Library/Application Support/AgentMeter/claude-limits.json" <<'C
 import json,sys
 assert [(r['minutes'],r['used']) for r in json.load(open(sys.argv[1]))]==[(300,36),(10080,0)]
 CHECK
-echo "PASS • fresh CLI totals and independent Claude quota receipt"
+"$cli" tps --json | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["until"]%60==0 and d["until"]-d["from"]==60
+assert sum(row["output"] for row in d["rows"])/60==d["observedTPS"]'
+echo "PASS • fresh CLI totals, complete-minute TPS and independent Claude quota receipt"
 
 "$cli" report --name fresh-test --tokens | python3 -c '
 import json,sys
@@ -60,6 +65,21 @@ x=json.load(sys.stdin)
 assert not x["partial"] and x["today"]["total"]==60
 assert x["today"]["pricedRecords"]==2 and abs(x["today"]["estimatedUSD"]-.0004596)<1e-10
 assert {k:v["total"] for k,v in x["providers"].items()} == {"Codex":30,"Claude Code":20,"Grok":10}'
+  "$cli" models --json > "$area/models-swift"
+  "$2" --json --scan --by models > "$area/models-qt"
+  python3 - "$area/models-swift" "$area/models-qt" <<'MODELS'
+import sys,json
+swift={r["key"].split(" · ",1)[1]:r for r in json.load(open(sys.argv[1]))["rows"]}
+qt={k.split(" · ",1)[1]:v for k,v in json.load(open(sys.argv[2]))["models"].items()}
+assert len(swift)==3 and swift.keys()==qt.keys()
+for name, row in swift.items():
+    assert row["distributions"]==qt[name]["distributions"]
+    assert sum(row["distributions"]["inputWithReads"]["counts"])==row["records"]==1
+for row in (swift["claude-opus-5-6"], qt["claude-opus-5-6"]):
+    assert row["tool-calls"]==row["tool-stop"]==row["limitedKnown"]==1
+    assert row["limited"]==0 and "omitted" not in json.dumps(row)
+print("PASS • Swift and Qt model distributions, tool counts, coverage and privacy")
+MODELS
   "$2" --report qt-node --models --folder "$area/fleet"
   "$cli" machines --folder "$area/fleet" --json | python3 -c '
 import json,sys

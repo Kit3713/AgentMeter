@@ -115,3 +115,75 @@ extension MetricsTests {
     XCTAssertEqual(h.pending.last?.1.counts.telemetry?["eval-ms"],121)
   }
 }
+
+extension MetricsTests {
+  func testModelProfileBoundariesAndPartialTiming() throws {
+    var v = Report.Values()
+    for i in 1...20 {
+      let meta = i <= 2 ? ["ttft-ms":i == 1 ? 0 : 10001,"finish-code":i] : nil
+      v.add(Counts(fresh:i == 20 ? 100001 : 500,cached:500,output:64,telemetry:meta),profile:true)
+    }
+    let input = try XCTUnwrap(v.distribution(0))
+    XCTAssertEqual(input.bins,[19,0,0,0,0,1])
+    XCTAssertEqual(input.volume,[19000,0,0,0,0,100501])
+    XCTAssertEqual(input.p95,0)
+    XCTAssertEqual(input.maximum,100501)
+    let ttft = try XCTUnwrap(v.distribution(3))
+    XCTAssertEqual(ttft.minimum,0)
+    XCTAssertEqual(ttft.samples,2)
+    XCTAssertEqual(ttft.p50,0)
+    XCTAssertEqual(ttft.p95,5)
+    XCTAssertNil(v.distribution(4))
+    XCTAssertEqual(v.known("blocked"),2)
+    XCTAssertEqual(v.value("blocked"),0)
+    XCTAssertEqual(v.value("limited"),1)
+    XCTAssertTrue(JSONSerialization.isValidJSONObject(v.distributions))
+  }
+
+  func testMetadataAndWeightedThroughput() throws {
+    let h=History(), reader=LogReader(h)
+    let row:ObjectMap=["id":"test","created":h.now,"model":"m","duration_ms":300,
+      "usage":["input_tokens":20,"output_tokens":10,"cache_creation_input_tokens":5,
+               "cache_read_input_tokens":100,"server_tool_use":["web_search_requests":2]],
+      "stop_reason":"max_tokens","content":[["type":"tool_use","input":"private argument"]]]
+    reader.local(row,0)
+    reader.local(row,0)
+    reader.local(["created":h.now,"id":"x","model":"m","usage":["prompt_tokens":50,"completion_tokens":20,
+      "prompt_tokens_details":["audio_tokens":7],"completion_tokens_details":["rejected_prediction_tokens":4,
+      "accepted_prediction_tokens":0,"audio_tokens":true]]],0)
+    XCTAssertEqual(h.pending.count,2)
+    var v=Report.Values()
+    for (_,f) in h.pending { v.add(f.counts,profile:true) }
+    XCTAssertEqual(v.counts.total,205)
+    XCTAssertEqual(v.value("searches"),2)
+    XCTAssertEqual(v.value("tool-calls"),1)
+    XCTAssertEqual(v.value("total-ms"),300)
+    XCTAssertEqual(v.value("limited"),1)
+    XCTAssertEqual(v.value("audio-input"),7)
+    XCTAssertEqual(v.value("accepted-prediction"),0)
+    XCTAssertEqual(v.value("rejected-prediction"),4)
+    XCTAssertNil(v.value("audio-output"))
+    XCTAssertNil(v.value("decode-tps"))
+    v.add(Counts(fresh:4,output:20,telemetry:["eval-ms":1000,"prefill-ms":100]))
+    v.add(Counts(fresh:40,output:80,telemetry:["eval-ms":3000,"prefill-ms":0]))
+    XCTAssertEqual(v.value("decode-tps"),25)
+    XCTAssertEqual(v.value("prefill-tps"),40)
+    XCTAssertEqual(v.known("prefill-tps"),1)
+  }
+}
+
+extension MetricsTests {
+  func testOutputPaceExcludesPartialMinutes() {
+    var profile = Report.Values()
+    for (time,tokens) in [(61,9999),(120,60),(179,120),(240,30),(300,9999)] {
+      profile.add(Counts(output:tokens),at:time,profile:true,window:61..<310)
+    }
+    XCTAssertEqual(profile.lastOutputTPS,0.5)
+    XCTAssertEqual(profile.peakOutputTPS,3)
+    XCTAssertEqual(profile.averageOutputTPS,210.0/180.0)
+    XCTAssertNil(profile.value("decode-tps"))
+    var short = Report.Values()
+    short.add(Counts(output:5),at:12,profile:true,window:0..<59)
+    XCTAssertNil(short.lastOutputTPS)
+  }
+}
