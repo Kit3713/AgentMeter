@@ -6,6 +6,8 @@
 - Pause and resume polling for a registered connection while preserving its history. Refresh the relevant route from a finding. Separate folder controls from SSH actions on narrow Qt windows.
 - Read timestamped LM Studio v1 summaries. Distinguish mean reported speed from timed decode and count only uncached input for newly imported Ollama prefill timings.
 
+- Reopen the Mac desktop panel on the display where you left it. If that display is disconnected, show the panel on the main one and move it back when the display returns.
+
 ## 0.6.0 · Private fleet aggregation
 
 - Configure a named desktop or headless aggregator from any desktop or CLI. Preview per-user setup over an existing trusted SSH connection.
