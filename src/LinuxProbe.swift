@@ -7,6 +7,7 @@ final class LinuxProbe {
   private var tracker = ProcessTracker()
   private var priorTime: Double?, priorWall: Int?
   private var priorCPU: (busy: Double, total: Double)?
+  private var priorDisk = [String: (read: Int, write: Int)]()
   private let uid = geteuid()
   private let ticks = sysconf(Int32(_SC_CLK_TCK))
   private let page = sysconf(Int32(_SC_PAGESIZE))
@@ -89,6 +90,35 @@ final class LinuxProbe {
     return min(100, 100 * (next.busy - priorCPU.busy) / (next.total - priorCPU.total))
   }
 
+  static func diskBytes(_ raw:String) -> (read:Int,write:Int)? {
+    let fields=raw.split(whereSeparator:{ $0.isWhitespace })
+    guard fields.count>=7, let read=Int(fields[2]),let write=Int(fields[6]),
+          read>=0,write>=0,read<=Int.max/512,write<=Int.max/512 else { return nil }
+    return (read*512,write*512)
+  }
+
+  private func diskDelta(continuous:Bool) -> (read:Int?,write:Int?) {
+    var next=[String:(read:Int,write:Int)]()
+    defer { priorDisk=next }
+    // Whole device-backed disks only. Summing partitions or virtual volumes
+    // would count the same underlying I/O several times.
+    for name in (try? FileManager.default.contentsOfDirectory(atPath:"/sys/block")) ?? [] {
+      let root="/sys/block/"+name
+      guard !name.hasPrefix("sr"), FileManager.default.fileExists(atPath:root+"/device"),
+            let stat=text(root+"/stat"), let values=Self.diskBytes(stat) else { continue }
+      next[name]=values
+    }
+    guard continuous,!next.isEmpty,next.count==priorDisk.count else { return (nil,nil) }
+    var read=0,write=0
+    for (name,v) in next {
+      guard let old=priorDisk[name],v.read>=old.read,v.write>=old.write,
+            v.read-old.read<=Int.max-read,v.write-old.write<=Int.max-write else { return (nil,nil) }
+      read+=v.read-old.read
+      write+=v.write-old.write
+    }
+    return (read,write)
+  }
+
   func sample(_ now: Int, children: Bool, extra: Set<String> = []) -> Impact {
     let time = ProcessInfo.processInfo.systemUptime
     let dt = time - (priorTime ?? time)
@@ -103,9 +133,10 @@ final class LinuxProbe {
     }
     let physical = bytes("MemTotal") ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
     let records = counters()
+    let disk = diskDelta(continuous:continuous)
     let load = Load(t: now, seconds: continuous ? dt : 0, cores: cores, physical: physical,
       systemCPU: systemCPU(), swap: diffCounter(bytes("SwapTotal"), bytes("SwapFree")),
-      thermal: "Unknown", diskRead: nil, diskWrite: nil, direct: nil, children: nil, other: nil,
+      thermal: "Unknown", diskRead: disk.read, diskWrite: disk.write, direct: nil, children: nil, other: nil,
       visible: records.count, sampled: 0)
     var impact = tracker.update(records, load: load, monitor: Int(getpid()), children: children, extra: extra)
     impact.notes.append("Linux host capacity. Summed RSS may include shared pages more than once. Process I/O can include completed children.")

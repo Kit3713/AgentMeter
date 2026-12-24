@@ -347,11 +347,30 @@ class Window : public QWidget {
     }
     void refreshFleet() {
         if (tabs->currentIndex()!=7 || fleetReader.isRunning()) return;
+        if (testing) {
+            fleetReader.setFuture(QtConcurrent::run([] { return QJsonObject{}; }));
+            return;
+        }
         auto path=prefs.value("fleetFolder").toString();
         fleetReader.setFuture(QtConcurrent::run([path]{return Fleet::read(path,Hub::cache());}));
     }
     void renderFleet() {
         const auto f=fleetReader.result();
+        if (tabs->currentIndex()!=7) return;
+        const auto live=f["hosts"].toInt();
+        const QStringList titles{"Remote AI CPU","AI memory","AI writes / sec","API estimate"};
+        const QStringList values{f["aiCPUPercent"].isDouble()?QString::number(f["aiCPUPercent"].toDouble(),'f',1)+"%":QString("—"),
+            byteLabel(f["memoryBytes"]),byteLabel(f["writeBps"],true),
+            f["estimatedUSD"].isDouble()?Savings::dollars(f["estimatedUSD"].toDouble()):QString("—")};
+        const QStringList notes{"Weighted by cores",QString("%1 live machines").arg(live),
+            QString("%1 shell jobs").arg(f["jobs"].toInteger()),QString("%1 / %2 priced").arg(f["priced"].toInteger()).arg(f["records"].toInteger())};
+        const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
+        for (int i=0;i<cards.size();++i) {
+            cards[i]->setText(titles[i]+"<br><span style='font-size:21px;color:"+colors[i]+"'><b>"+
+                values[i].toHtmlEscaped()+"</b></span><br>"+(live ? notes[i] : QString("No live remotes")));
+            cards[i]->setToolTip("Fresh remote reports only · "+notes[i]);
+            cards[i]->show();
+        }
         QSet<QString> expanded;
         for (int i=0;i<hosts->topLevelItemCount();++i)
             if (hosts->topLevelItem(i)->isExpanded()) expanded.insert(hosts->topLevelItem(i)->text(0));
@@ -387,7 +406,7 @@ class Window : public QWidget {
         QSignalBlocker costGuard(costHost);
         comparisons.clear();
         costHost->clear();
-        costHost->addItem("Local cost comparisons…",QString());
+        costHost->addItem("Compare local AI savings by machine…",QString());
         if (f["savingsHosts"].toInt()) {
             costHost->addItem(QString("Remote fleet · %1/%2 live hosts").arg(f["savingsHosts"].toInt()).arg(f["hosts"].toInt()),"@remote");
             comparisons["@remote"]=f["localUsage"].toArray();
@@ -411,11 +430,13 @@ class Window : public QWidget {
             auto host=new QTreeWidgetItem(hosts,QStringList{id,r["platform"].toString(),r["fresh"].toBool()?"Live":"Stale",
                 show(r["aiCPUPercent"]),byteLabel(r["aiMemoryBytes"]),byteLabel(r["writeBytesPerSecond"],true)});
             host->setText(1,r["platform"].toString()+" · "+(here ? "Local" : r["connection"]=="ssh" ? "SSH" : "Folder"));
+            if (r["systemCPUPercent"].isDouble()) new QTreeWidgetItem(host,QStringList{"System","Whole machine","",show(r["systemCPUPercent"])});
             if (here) host->setToolTip(0,"This computer is separate from remote totals.");
             if (r["diskWriteBytesPerSecond"].isDouble() || r["readBytesPerSecond"].isDouble()) {
                 new QTreeWidgetItem(host,QStringList{"AI reads",r["platform"]=="Windows"?"Transfers":"Storage",byteLabel(r["readBytesPerSecond"],true)});
                 new QTreeWidgetItem(host,QStringList{"Host disk","Reads",byteLabel(r["diskReadBytesPerSecond"],true),"","",byteLabel(r["diskWriteBytesPerSecond"],true)});
-                new QTreeWidgetItem(host,QStringList{"Child tools","Writes",byteLabel(r["childWriteBytesPerSecond"],true)});
+                new QTreeWidgetItem(host,QStringList{"AI clients","Direct writes","","","",byteLabel(r["directWriteBytesPerSecond"],true)});
+                new QTreeWidgetItem(host,QStringList{"Child tools","Writes","","","",byteLabel(r["childWriteBytesPerSecond"],true)});
             }
             for (QJsonValue t : r["tools"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["id"].toString(),"",size(t["agents"]),show(t["cpuPercent"]),
@@ -495,6 +516,32 @@ class Window : public QWidget {
     QSystemTrayIcon tray{icon()};
     QMenu popup;
     QWidget panel;
+    QLabel *panelCosts = new QLabel;
+    void updatePanelCosts() {
+        const bool visible=prefs.value("panelSavings",true).toBool() &&
+            data.localUsage.size()==3 && data.calendarUsage.size()==2;
+        panelCosts->setVisible(visible);
+        if (!visible) return;
+        const auto rolling=Savings::estimate(data.localUsage).value("periods").toArray();
+        const auto calendar=Savings::estimate(data.calendarUsage).value("periods").toArray();
+        const QJsonArray columns{rolling.at(0),calendar.at(0),calendar.at(1),rolling.at(2)};
+        QString text="<b>Local AI · API equivalent</b>";
+        if (data.partial || data.unreadable) text+=" · partial";
+        text+="<table cellspacing='4'><tr><td>USD</td>";
+        for (auto label : {"Today","Week","Month","All"}) text+="<td align='right'>"+QString(label)+"</td>";
+        for (const auto &model:Savings::models) {
+            text+="</tr><tr><td>"+model.mid(7)+"</td>";
+            for (QJsonValue col:columns) {
+                auto usd=col["cost"][model].toDouble();
+                auto display=usd>=100 ? "$"+QString::number(usd,'f',0) : Savings::dollars(usd);
+                text+="<td align='right'>"+display.toHtmlEscaped()+"</td>";
+            }
+        }
+        text+="</tr><tr><td>Tokens</td>";
+        for (QJsonValue col:columns) text+="<td align='right'>"+compact(col["total"].toInteger())+"</td>";
+        panelCosts->setText(text+"</tr></table>");
+        panelCosts->setToolTip("Week starts Monday. Month starts on the first. Estimates exclude electricity, hardware and subscriptions.");
+    }
     QVBoxLayout *tiles = new QVBoxLayout(&panel);
     QGridLayout *metricGrid = new QGridLayout;
     QString accentColor=accents.first();
@@ -861,6 +908,9 @@ class Window : public QWidget {
         auto top = new QCheckBox("Keep widget above windows");
         top->setChecked(prefs.value("top",true).toBool());
         displayForm->addRow(top);
+        auto showSavings=new QCheckBox("Show local AI at Claude API prices when available");
+        showSavings->setChecked(prefs.value("panelSavings",true).toBool());
+        displayForm->addRow(showSavings);
         QList<QLabel*> samples;
         for (int i=0;i<4;++i) {
             auto sample=new QLabel(stylePage);
@@ -985,6 +1035,7 @@ class Window : public QWidget {
         prefs.setValue("warnRAM",ramLimit->value());
         prefs.setValue("warnWrite",writeLimit->value());
         prefs.setValue("top",top->isChecked());
+        prefs.setValue("panelSavings",showSavings->isChecked());
         bool visible = panel.isVisible();
         panel.setWindowFlag(Qt::WindowStaysOnTopHint,top->isChecked());
         if (visible) panel.show();
@@ -1358,8 +1409,12 @@ public:
             }
         });
         connect(&pollTimer,&QTimer::timeout,this,&Window::pollFleet);
-        hosts->setHeaderLabels({"Host / Tool","OS","Status / Est.","AI CPU %","RAM","Writes","Input","Cached","Output","API est. $"});
-        hosts->setColumnWidth(0,185);
+        hosts->setHeaderLabels({"Host / Tool","OS / Source","Status / Est.","CPU %","RAM","Writes","Input","Cached","Output","API est. $"});
+        hosts->setColumnWidth(0,165);
+        hosts->setColumnWidth(1,145);
+        hosts->setColumnWidth(2,105);
+        hosts->setColumnWidth(3,68);
+        hosts->setMinimumHeight(150);
         auto trendControls=new QHBoxLayout;
         fleetHost->setAccessibleName("History host");
         fleetField->addItems({"AI CPU","AI memory","AI write rate","Runtime CPU"});
@@ -1677,6 +1732,9 @@ public:
         panel.setMinimumWidth(250);
         tiles->addWidget(panelState);
         tiles->addLayout(metricGrid);
+        panelCosts->setTextFormat(Qt::RichText);
+        panelCosts->hide();
+        tiles->addWidget(panelCosts);
         tiles->setSizeConstraint(QLayout::SetFixedSize);
         popup.addAction("Open AgentMeter",this,&Window::reveal);
         popup.addSeparator();
@@ -1757,6 +1815,7 @@ public:
         links[4]->setText(flags ? QString("  Diagnostics     %1").arg(flags) : "  Diagnostics");
         links[0]->setText("  Agents     "+reading(25,data));
         panelState->setText("AgentMeter   /   " + state);
+        updatePanelCosts();
         QStringList tooltip{"AgentMeter  ·  "+state};
         for (int i=0;i<4;++i) {
             int k = slotId("widget",i);
@@ -1780,7 +1839,7 @@ public:
         fill();
     }
     void updateCards() {
-        if (tabs->currentIndex()==2) return;
+        if (tabs->currentIndex()==2 || tabs->currentIndex()==7) return;
         const bool quotas=tabs->currentIndex()==6;
         for (int i=0;i<cards.size();++i) {
             const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
@@ -1826,6 +1885,8 @@ public:
     }
     bool exercise(const Snapshot &s) {
         display(s);
+        if (panelCosts->isHidden() || !panelCosts->text().contains("Month") ||
+            !panelCosts->text().contains("Opus")) return failure(__LINE__);
         show();
         if (tabs->currentIndex()!=0 || group->currentIndex()!=3) return failure(__LINE__);
         const auto render=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
@@ -1867,7 +1928,16 @@ public:
             links.at(index)->click();
             qApp->processEvents();
             if (heading->text()!=tabs->tabText(index)) return failure(__LINE__);
-            if (!render.isEmpty() && (index==1 || index==3 || index==4))
+            if (index==7) {
+                fleetReader.waitForFinished();
+                qApp->processEvents();
+                if (!cards[0]->text().contains("No live remotes")) return failure(__LINE__);
+                if (costHost->count()!=2 || hosts->topLevelItemCount()!=1) return failure(__LINE__);
+                costHost->setCurrentIndex(1);
+                if (costTable->isHidden() || costTable->rowCount()!=12) return failure(__LINE__);
+                qApp->processEvents();
+            }
+            if (!render.isEmpty() && (index==1 || index==2 || index==3 || index==4 || index==7))
                 grab().save(render+"-page"+QString::number(index)+".png");
         }
         panel.show();

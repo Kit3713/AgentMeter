@@ -34,6 +34,7 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,b
         const auto value=impact[key+"Bps"];
         if (value.isDouble()) result[key+"BytesPerSecond"]=qRound64(value.toDouble());
     }
+    if (impact["systemCPUPercent"].isDouble()) result["systemCPUPercent"]=impact["systemCPUPercent"];
     if (!s.localUsage.isEmpty() && !s.partial && !s.unreadable) result["localUsage"]=s.localUsage;
     QMap<QString,Bucket> totals;
     QMap<QString,QJsonObject> resources;
@@ -334,6 +335,31 @@ inline bool decode(QJsonObject &report,qint64 &total,qint64 &agents,bool direct=
     report=clean;
     return true;
 }
+// Roll up only known counters and weight CPU by reporting cores. Keep
+// priced API traffic separate from hypothetical local inference costs.
+inline QJsonObject resources(const QJsonArray &reports) {
+    QJsonObject out;
+    qint64 cores=0,jobs=0,records=0,priced=0;
+    double cpu=0;
+    for (QJsonValue r:reports) {
+        if (!r["fresh"].toBool()) continue;
+        if (r["aiCPUPercent"].isDouble()) {
+            cores+=r["cores"].toInteger();
+            cpu+=r["cores"].toDouble()*r["aiCPUPercent"].toDouble();
+        }
+        if (r["aiMemoryBytes"].isDouble()) out["memoryBytes"]=out.value("memoryBytes").toInteger()+r["aiMemoryBytes"].toInteger();
+        if (r["writeBytesPerSecond"].isDouble()) out["writeBps"]=out.value("writeBps").toInteger()+r["writeBytesPerSecond"].toInteger();
+        jobs+=r["jobs"].toInteger();
+        for (QJsonValue t:r["tools"].toArray()) {
+            records+=t["records"].toInteger();
+            priced+=t["priced"].toInteger();
+            if (t["estimatedUSD"].isDouble()) out["estimatedUSD"]=out.value("estimatedUSD").toDouble()+t["estimatedUSD"].toDouble();
+        }
+    }
+    if (cores>0) out["aiCPUPercent"]=cpu/cores;
+    out["jobs"]=jobs; out["records"]=records; out["priced"]=priced;
+    return out;
+}
 inline QJsonObject read(const QString &path,const QString &directPath={}) {
     QJsonArray reports;
     int live=0, skipped=0, partial=0;
@@ -398,6 +424,9 @@ inline QJsonObject read(const QString &path,const QString &directPath={}) {
         }
         reports.append(r);
     }
-    return {{"localUsage",usage},{"savingsHosts",covered},{"leaders",leaders},{"reporting",reporting},{"machines",reports},{"hosts",live},{"tokens",tokens},{"partialHosts",partial},{"estimatedAgents",agents},{"ignored",skipped}};
+    auto result=resources(reports);
+    const QJsonObject totals{{"localUsage",usage},{"savingsHosts",covered},{"leaders",leaders},{"reporting",reporting},{"machines",reports},{"hosts",live},{"tokens",tokens},{"partialHosts",partial},{"estimatedAgents",agents},{"ignored",skipped}};
+    for (auto it=totals.begin();it!=totals.end();++it) result[it.key()]=it.value();
+    return result;
 }
 }

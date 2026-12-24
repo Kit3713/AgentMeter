@@ -123,7 +123,11 @@ struct DesktopPanelView: View {
         if usage { usageRows(d.meter) }
         if agents { agentRows(d) }
         if speeds, SpeedReport.address(monitor) != nil { speedRows() }
-        if savings, let s = state.savings, s.first != nil { savingsRows(s) }
+        if savings, !Savings.indices.isEmpty, let s = state.savings, s.first != nil { savingsRows(s) }
+        if savings && machines {
+          let (combined,covered,live)=MachineReport.comparison(state.machines,epoch())
+          if covered>0 { savingsRows(combined,title:"Remote API equivalent · \(covered)/\(live) live") }
+        }
         if machines { machineRows(d) }
         if d.meter.updated < epoch() - 150 {
           Text("Last reading \(duration(epoch() - d.meter.updated)) ago").foregroundStyle(.orange)
@@ -147,7 +151,7 @@ struct DesktopPanelView: View {
       Toggle("Limits and tokens", isOn: $usage)
       Toggle("Active agents and titles", isOn: $agents)
       if SpeedReport.address(monitor) != nil { Toggle("Local model speeds", isOn: $speeds) }
-      if !Savings.indices.isEmpty { Toggle("Local usage at Claude API prices", isOn: $savings) }
+      Toggle("Local and fleet API estimates", isOn: $savings)
       Toggle("Machines", isOn: $machines)
       Divider()
       Toggle("Float above windows", isOn: $float)
@@ -253,8 +257,8 @@ struct DesktopPanelView: View {
       }
     }
   }
-  @ViewBuilder private func savingsRows(_ s: Savings) -> some View {
-    section("Local usage at Claude API prices")
+  @ViewBuilder private func savingsRows(_ s: Savings,title:String="Local usage at Claude API prices") -> some View {
+    section(title)
     VStack(alignment: .leading, spacing: 4) {
       columns("Estimated USD", s.periods.map(\.id)).foregroundStyle(soft)
       ForEach(ClaudePrice.list, id: \.name) { price in
@@ -494,7 +498,7 @@ final class DesktopPanel {
       DispatchQueue.main.async {
         guard let self else { return }
         self.adding = false
-        if let next { self.state.savings = next }
+        self.state.savings = next
         DispatchQueue.main.async { self.fit() }
       }
     }

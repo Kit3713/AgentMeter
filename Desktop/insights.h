@@ -104,8 +104,9 @@ public:
         show();
         auto amounts=Savings::estimate(usage);
         const auto periods=amounts.value("periods").toArray();
-        setRowCount(8);
-        const QStringList names=Savings::models+QStringList{"Fresh input","Cache reads","Output","Requests","Long prompts"};
+        const QStringList names=Savings::models+QStringList{"Total tokens","Fresh input","Cache reads","Output","Requests","Long prompts",
+            "Long · fresh input","Long · cache reads","Long · output"};
+        setRowCount(int(names.size()));
         for (int i=0;i<names.size();++i) {
             auto label=new QTableWidgetItem(names[i]);
             setItem(i,0,label);
@@ -115,7 +116,7 @@ public:
             }
             for (int j=0;j<periods.size();++j) {
                 const auto r=periods.at(j);
-                const QStringList keys{"input","cached","output","records","longPrompts"};
+                const QStringList keys{"total","input","cached","output","records","longPrompts","longInput","longCached","longOutput"};
                 auto item=new QTableWidgetItem(i<3 ? Savings::dollars(r["cost"][names[i]].toDouble()) :
                     QLocale().toString(r[keys[i-3]].toInteger()));
                 item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
@@ -128,7 +129,7 @@ public:
                 setItem(i,j+1,item);
             }
         }
-        setToolTip(amounts.value("assumptions").toString());
+        setToolTip("Rates dated "+amounts.value("pricesChecked").toString()+" · "+amounts.value("assumptions").toString());
     }
 };
 
@@ -311,6 +312,8 @@ class Insights : public QWidget {
 
             row({"Storage",QSqlDatabase::isDriverAvailable("QSQLITE")?"SQLite ready":"Missing SQLite","Required for Antigravity"});
             row({"Tray",QSystemTrayIcon::isSystemTrayAvailable()?"Available":"No host","No host means closing quits"});
+            if (last.impact["systemCPUPercent"].isDouble())
+                row({"Host CPU",QString::number(last.impact["systemCPUPercent"].toDouble(),'f',1)+"%","All processes · compare with AI CPU on Performance"});
             row({"CPU coverage",last.impact["cpuSamples"].toInt(),"Of "+QString::number(last.impact["linkedProcesses"].toInt())+" recognized processes"});
 
             row({"Busy turns",int(last.busy.size()),"Explicit turn or PID evidence"});
@@ -342,7 +345,8 @@ class Insights : public QWidget {
             savings->load(last.localUsage);
             context->setText(last.localUsage.isEmpty() ? "Connect a completed local usage log in Settings to compare Claude API costs." :
                 (last.partial || last.unreadable ? QString("Partial coverage · ") : QString())+
-                "Local usage at Claude API rates · hover for price breakdowns. Excludes power, hardware and subscriptions.");
+                "Local usage since "+QDateTime::fromSecsSinceEpoch(last.firstLocal).date().toString(Qt::ISODate)+
+                " · Hover for USD components. Estimates exclude power, hardware and subscriptions.");
         }
         auto display = [](QJsonValue n,int f)->QVariant {
             if (!n.isDouble()) return QString("—");

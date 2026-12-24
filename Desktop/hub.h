@@ -207,6 +207,7 @@ inline int cli(QStringList args) {
     const auto fleet=Fleet::read(QSettings().value("fleetFolder").toString(),cache());
     QList<QPair<double,QJsonObject>> rows;
     QSet<QString> seen;
+    QJsonArray included;
     int fresh=0,stale=0,partial=0;
     qint64 tokens=0,agents=0;
     for (QJsonValue r : fleet["machines"].toArray()) {
@@ -226,7 +227,7 @@ inline int cli(QStringList args) {
             qint64 n=0,a=0;
             auto copy=r.toObject();
             if (!Fleet::decode(copy,n,a)) continue;
-            if (live) { tokens+=n; agents+=a; }
+            if (live) { tokens+=n; agents+=a; included.append(r); }
             QJsonObject summary{{"fresh",live},{"platform",r["platform"]},{"tokens",n},{"agents",a},{"aiCPUPercent",r["aiCPUPercent"]},
                 {"memoryBytes",r["aiMemoryBytes"]},{"details",r["readings"].isObject()},{"truncated",r["truncated"]}};
             for (const auto &key:{QString("read"),QString("write"),QString("directWrite"),QString("childWrite"),QString("diskRead"),QString("diskWrite")})
@@ -271,7 +272,11 @@ inline int cli(QStringList args) {
     for (int i=0;i<limit && i<rows.size();++i) top.append(rows[i].second);
     for (QJsonValue p : list()) if (!seen.contains(p["id"].toString()) && (host.isEmpty() || host==p["id"])) missing.append(p["id"]);
     QJsonObject out{{"fresh",fresh},{"stale",stale},{"partial",partial},{"rows",top},{"matches",int(rows.size())},{"missing",missing}};
-    if (group=="hosts") { out["tokens"]=tokens; out["estimatedAgents"]=agents; }
+    if (group=="hosts") {
+        out["tokens"]=tokens; out["estimatedAgents"]=agents;
+        const auto totals=Fleet::resources(included);
+        for (auto it=totals.begin();it!=totals.end();++it) out[it.key()]=it.value();
+    }
     return send(out);
 }
 }

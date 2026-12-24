@@ -149,3 +149,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert local["total"]==60 and local["cached"]==30 and local["prefill-tps"]==200 and local["decode-tps"]==50
     print("PASS · Cohere, Bedrock, llama.cpp timed prefill and decode")
     print("PASS · Qt per-model input volume, timing ranges, outcomes and rate coverage")
+    # Use an isolated XDG settings directory on Linux. Native macOS preferences
+    # can outlive a temporary HOME and must never be modified by this fixture.
+    if sys.platform == "linux":
+        def run(*args):
+            return json.loads(subprocess.check_output([binary,*args],env=env))
+        folder=home/"local test"
+        folder.mkdir()
+        assert run("local","--folder",str(folder))=={"configured":True,"readable":True}
+        usage={"id":"local-1","created":now,"input":90000,"cached":10001,"output":1000,"model":"demo"}
+        (folder/"data.jsonl").write_text((json.dumps(usage)+"\n")*2)
+        result=run("savings","--json")
+        p=result["periods"][0]
+        assert p["total"]==101001 and p["records"]==p["longPrompts"]==1
+        for name,parts in p["components"].items():
+            assert abs(sum(parts.values())-p["cost"][name])<1e-10
+        remote=run("report","--name","lab","--details")
+        assert remote["localUsage"][0]["records"]==1 and "local-1" not in json.dumps(remote)
+        assert not run("local","--disconnect")["configured"] and (folder/"data.jsonl").is_file()
+        print("PASS · headless local setup, savings, reporting and disconnect")

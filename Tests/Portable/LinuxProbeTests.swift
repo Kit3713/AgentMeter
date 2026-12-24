@@ -21,6 +21,15 @@ final class LinuxProbeTests: XCTestCase {
     XCTAssertEqual(host.busy, 45)
   }
 
+  func testWholeDeviceSectors() throws {
+    let sample = try XCTUnwrap(LinuxProbe.diskBytes("  10 2 3 400 5 6 7 80 9 0 0"))
+    XCTAssertEqual(sample.read,1536)
+    XCTAssertEqual(sample.write,3584)
+    XCTAssertNil(LinuxProbe.diskBytes("1 2 3 4"))
+    XCTAssertNil(LinuxProbe.diskBytes("1 2 -3 4 5 6 7"))
+    XCTAssertNil(LinuxProbe.diskBytes("1 2 3 4 5 6 9223372036854775807"))
+  }
+
   func testLinuxHost() {
     let snapshot = LinuxProbe().sample(1, children: true)
     XCTAssertGreaterThan(snapshot.load.cores, 0)

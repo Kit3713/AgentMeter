@@ -392,6 +392,7 @@ enum MachineCommand {
       if options["--json"] != nil {
         let data = reports.map { r -> [String:Any] in
           var fields = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as? [String:Any]) ?? [:]
+          fields["connection"]=inventory.connections[r.id.lowercased()]
           fields["fresh"] = r.fresh(now)
           fields["ageSeconds"] = now - r.timestamp
           fields["memoryBasis"] = r.platform == "Linux" ? "rss" : r.platform == "Windows" ? "workingSet" : "footprint"
@@ -464,10 +465,6 @@ enum MachineCommand {
     repeat {
       let sample = probe.sample(epoch(),children:true)
       var report = MachineReport(name:name,platform:platform,sample:sample)
-      if detailed, !Savings.indices.isEmpty, let archive=try? Archive(),
-         let local=try? Savings.load(archive,report.timestamp), local.first != nil {
-        report.localUsage=local.numeric
-      }
       if let live = recentMeter(), options["--tokens"] == nil {
         report.enrich(sample,meter:live,shareModels:shareModels)
         if snapshot { report.capture(sample,live,shareModels) }
@@ -480,6 +477,10 @@ enum MachineCommand {
         report.tokensPartial = counter.partial
         if snapshot { report.capture(sample,counter.meter,shareModels) }
         if detailed { report.enrich(sample,meter:counter.meter,shareModels:shareModels) }
+      }
+      if detailed, report.tokensPartial != true, !Savings.indices.isEmpty, let archive=try? Archive(),
+         let local=try? Savings.load(archive,report.timestamp), local.first != nil {
+        report.localUsage=local.numeric
       }
       if options["--history"] != nil && report.valid && sample.load.visible>0 { report.includeHistory(&history) }
       if report.valid && sample.load.visible > 0 {

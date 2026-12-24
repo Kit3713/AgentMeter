@@ -328,22 +328,28 @@ bool Reader::add(QString id, Event e)
     seen.insert(key);
     if (comparison) {
         if (!result.firstLocal || result.firstLocal>e.at) result.firstLocal=e.at;
-        auto &periods=result.localUsage;
-        if (periods.isEmpty()) for (int i=0;i<3;++i) {
-            QJsonObject bucket;
-            for (const auto &key:Savings::fields) bucket[key]=0;
-            periods.append(bucket);
-        }
-        const int first=e.at>=result.periodStart ? 0 : e.at>=day.addDays(-6).startOfDay().toSecsSinceEpoch()?1:2;
-        const qint64 amounts[]={e.fresh,e.cached,e.output,1};
-        for (int i=first;i<3;++i) {
+        // Classify by each request's input before merging. The calendar widget
+        // uses Monday and month boundaries, which can occur in either order.
+        auto addBucket=[&](QJsonArray &periods,int i,bool include) {
+            if (i>=periods.size()) {
+                QJsonObject zero;
+                for (const auto &key:Savings::fields) zero[key]=0;
+                periods.append(zero);
+            }
+            if (!include) return;
+            const qint64 amounts[]={e.fresh,e.cached,e.output,1};
             auto bucket=periods[i].toObject();
             for (int j=0;j<(e.fresh+e.cached>100000 ? 8 : 4);++j) {
-                auto k=Savings::fields[j];
+                const auto &k=Savings::fields[j];
                 bucket[k]=bucket.value(k).toInteger()+amounts[j%4];
             }
             periods[i]=bucket;
-        }
+        };
+        addBucket(result.localUsage,0,e.at>=result.periodStart);
+        addBucket(result.localUsage,1,e.at>=sevenStart);
+        addBucket(result.localUsage,2,true);
+        addBucket(result.calendarUsage,0,e.at>=monday);
+        addBucket(result.calendarUsage,1,e.at>=monthStart);
         if (e.at<result.periodStart) return true;
     }
     if (e.model.isEmpty()) e.model = "Unknown";
@@ -691,8 +697,12 @@ void Reader::warmUp()
 Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,bool resourcesOnly,bool localOnly)
 {
     const auto first = since.isValid() ? since : QDate::currentDate();
-    if (day != first) {
+    if (day != first || localRoot != local) {
+        localRoot=local;
         day = first;
+        sevenStart=day.addDays(-6).startOfDay().toSecsSinceEpoch();
+        monday=day.addDays(1-day.dayOfWeek()).startOfDay().toSecsSinceEpoch();
+        monthStart=QDate(day.year(),day.month(),1).startOfDay().toSecsSinceEpoch();
         result = {};
         offsets.clear();
         oversized.clear();

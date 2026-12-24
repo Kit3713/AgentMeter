@@ -275,6 +275,12 @@ HostCounters hostCounters()
 {
     HostCounters h;
 #ifdef Q_OS_WIN
+    FILETIME idle{},kernel{},user{};
+    if (GetSystemTimes(&idle,&kernel,&user)) {
+        auto ticks=[](FILETIME t) { return double(t.dwHighDateTime)*4294967296.0+t.dwLowDateTime; };
+        h.cpuTotal=ticks(kernel)+ticks(user);
+        h.cpuBusy=h.cpuTotal-ticks(idle);
+    }
     MEMORYSTATUSEX memory{};
     memory.dwLength=sizeof(memory);
     if (GlobalMemoryStatusEx(&memory)) {
@@ -306,6 +312,21 @@ HostCounters hostCounters()
         h.devices="PhysicalDisk";
     }
 #elif defined(Q_OS_LINUX)
+    QFile cpu("/proc/stat");
+    if (cpu.open(QIODevice::ReadOnly)) {
+        auto fields=cpu.readLine(1024).simplified().split(' ');
+        if (fields.size()>=9 && fields[0]=="cpu") {
+            double total=0,idle=0;
+            for (int i=1;i<=8;++i) {
+                bool ok=false;
+                double ticks=double(fields[i].toULongLong(&ok));
+                if (!ok) { total=0; break; }
+                total+=ticks;
+                if (i==4 || i==5) idle+=ticks;
+            }
+            if (total>0) { h.cpuBusy=total-idle; h.cpuTotal=total; }
+        }
+    }
     QFile mem("/proc/meminfo");
     if (mem.open(QIODevice::ReadOnly)) for (auto line : mem.read(16384).split('\n')) {
         if (line.startsWith("MemTotal:")) h.physical=line.simplified().split(' ').value(1).toLongLong()*1024;
@@ -362,6 +383,9 @@ void attachHost(QJsonObject &out,const HostCounters &old,const HostCounters &h,d
         return (b-a)/seconds;
     };
     out["sampleSeconds"]=seconds;
+    if (seconds>=0.1 && seconds<=95 && old.cpuBusy>=0 && h.cpuBusy>=old.cpuBusy && h.cpuTotal>old.cpuTotal)
+        out["systemCPUPercent"]=qMin(100.,100*(h.cpuBusy-old.cpuBusy)/(h.cpuTotal-old.cpuTotal));
+    else out.remove("systemCPUPercent");
     out["diskReadBps"]=rate(old.read,h.read);
     out["diskWriteBps"]=rate(old.written,h.written);
     if (h.physical>0) out["physicalBytes"]=h.physical;

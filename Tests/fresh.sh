@@ -206,6 +206,28 @@ import json,sys
 x=json.load(sys.stdin)
 assert x["fresh"]==1 and x["rows"][0]["total"]==20,x'
 fi
+python3 - "$dir/studio.agentmeter.json" "$cli" "${2:-}" <<'SAVINGS'
+import json,sys,subprocess,math
+path=sys.argv[1]
+report=json.load(open(path))
+bucket=dict(input=180000,cached=20001,output=2000,records=2,
+            longInput=90000,longCached=10001,longOutput=1000,longPrompts=1)
+report["localUsage"]=[bucket]*3
+report["tokensPartial"]=False
+json.dump(report,open(path,"w"))
+reports=[json.loads(subprocess.check_output([exe,"savings","--fleet","--json"])) for exe in sys.argv[2:] if exe]
+for x in reports:
+    assert x["reporting"]==x["hosts"]==1
+    assert x["ratesPerMillion"]==reports[0]["ratesPerMillion"]
+    assert [p["period"] for p in x["periods"]]==["Today","7 days","All recorded"]
+    for p in x["periods"]:
+        assert p["total"]==202001 and p["longPrompts"]==1
+        assert math.isclose(p["cost"]["Claude Haiku 5.5"],.05760005)
+        for model,parts in p["components"].items():
+            assert math.isclose(sum(parts.values()),p["cost"][model])
+            assert math.isclose(p["cost"][model],reports[0]["periods"][0]["cost"][model])
+print("PASS • Fleet savings, list rates, cached inputs and per-request long pricing")
+SAVINGS
 python3 - "$dir/studio.agentmeter.json" <<'PY'
 import json,sys,time
 p=sys.argv[1]

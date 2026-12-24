@@ -9,10 +9,33 @@
 int runQuery(int argc, char **argv)
 {
     QCoreApplication app(argc,argv);
+    if (app.arguments().value(1)=="local") {
+        const auto args=app.arguments().mid(2);
+        QSettings settings;
+        if (args.size()==2 && args[0]=="--folder") {
+            const auto dir=QFileInfo(args[1]);
+            if (args[1].isEmpty() || !dir.isDir() || !dir.isReadable() || dir.canonicalFilePath().isEmpty() ||
+                QDir(dir.canonicalFilePath()).isRoot() || dir.canonicalFilePath()==QFileInfo(QDir::homePath()).canonicalFilePath()) {
+                QTextStream(stderr)<<"Choose a readable, dedicated local usage directory."<<Qt::endl;
+                return 1;
+            }
+            settings.setValue("local",dir.canonicalFilePath());
+        } else if (args==QStringList{"--disconnect"}) settings.remove("local");
+        else if (args!=QStringList{"--status"}) {
+            QTextStream(stderr)<<"agentmeter local --folder DIR | --status | --disconnect"<<Qt::endl;
+            return args==QStringList{"--help"} ? 0 : 1;
+        }
+        settings.sync();
+        if (settings.status()!=QSettings::NoError) return 2;
+        const auto path=settings.value("local").toString();
+        QTextStream(stdout)<<QJsonDocument(QJsonObject{{"configured",!path.isEmpty()},
+            {"readable",!path.isEmpty() && QFileInfo(path).isDir() && QFileInfo(path).isReadable()}}).toJson(QJsonDocument::Compact)<<Qt::endl;
+        return 0;
+    }
     if (app.arguments().value(1)=="savings") {
         auto options=app.arguments().mid(2);
         bool json=options.removeAll("--json")>0, fleet=options.removeAll("--fleet")>0;
-        if (!options.isEmpty()) { QTextStream(stderr)<<"agentmeter savings [--fleet] [--json]"<<Qt::endl; return 1; }
+        if (!options.isEmpty()) { QTextStream(stderr)<<"agentmeter savings [--fleet] [--json]"<<Qt::endl; return options==QStringList{"--help"} ? 0 : 1; }
         auto source=fleet ? Fleet::read(QSettings().value("fleetFolder").toString(),Hub::cache()) : liveQuery("providers",{},0);
         if (!fleet && (!source.contains("localUsage") || source.value("partial").toBool() ||
             qAbs(QDateTime::currentSecsSinceEpoch()-source.value("asOf").toInteger())>90)) {
@@ -25,13 +48,15 @@ int runQuery(int argc, char **argv)
         if (fleet) { out["reporting"]=source.value("savingsHosts"); out["hosts"]=source.value("hosts"); }
         else { out["first"]=source.value("firstLocal"); out["partial"]=source.value("partial"); }
         QTextStream(stdout)<<(json ? QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact)) :
-            Savings::text(usage)+"\n"+out.value("assumptions").toString())<<Qt::endl;
+            (fleet ? QString("Local usage from %1 of %2 live remote hosts\n").arg(source["savingsHosts"].toInt()).arg(source["hosts"].toInt()) :
+                source["partial"].toBool() ? QString("Partial local coverage\n") : QString())+
+            Savings::text(usage)+"\nRates dated "+out.value("pricesChecked").toString()+". "+out.value("assumptions").toString())<<Qt::endl;
         return 0;
     }
     if (QStringList{"impact","disk","diagnose"}.contains(app.arguments().value(1))) return resourceQuery(app.arguments());
     if (app.arguments().value(1)=="fleet") return Hub::cli(app.arguments().mid(2));
     QCommandLineParser parser;
-    parser.setApplicationDescription("AgentMeter local usage today. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
+    parser.setApplicationDescription("AgentMeter local usage today. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
     parser.addOption({"snapshot","Include numeric agent, usage, process and quota details on stdout."});
     parser.addOption({"models","Include the top 24 model identifiers in a Fleet report."});
     parser.addOption({"report","Print one Fleet JSON report or write to --folder. Also accepts report --name HOST --details.","host"});

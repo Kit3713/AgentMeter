@@ -81,6 +81,7 @@ inline bool nestedRunner(const QString &origin,const QString &tool,int depth) {
 struct HostCounters {
     qint64 read=-1, written=-1, physical=-1, available=-1;
     QString devices;
+    double cpuBusy=-1, cpuTotal=-1;
 };
 HostCounters hostCounters();
 void attachHost(QJsonObject &impact,const HostCounters &old,const HostCounters &now,double dt);
@@ -95,7 +96,7 @@ struct Snapshot {
     int files = 0, unreadable = 0;
     bool partial = false;
     QJsonObject impact, quotas;
-    QJsonArray localUsage;
+    QJsonArray localUsage, calendarUsage;
     qint64 firstLocal=0;
     double sampleSeconds = 0;
     QStringList detected;
@@ -117,7 +118,8 @@ struct Snapshot {
 
 class Reader {
     QDate day, since, until;
-    qint64 windowEnd = 0;
+    QString localRoot;
+    qint64 windowEnd = 0, sevenStart = 0, monday = 0, monthStart = 0;
     QMap<QString, qint64> offsets;
     QSet<QString> oversized;
     QSet<QByteArray> seen;

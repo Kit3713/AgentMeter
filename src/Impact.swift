@@ -523,7 +523,7 @@ struct ProcessReport {
     }
     if cmd == "disk" {
       print(
-        "seconds=\(Int(l.seconds.rounded())) disk0=\(bytes(l.diskWrite)) clients=\(bytes(l.direct)) children=\(bytes(l.children)) other_sampled=\(bytes(l.other))"
+        "seconds=\(Int(l.seconds.rounded())) hostDisk=\(bytes(l.diskWrite)) clients=\(bytes(l.direct)) children=\(bytes(l.children)) other_sampled=\(bytes(l.other))"
       )
       return
     }

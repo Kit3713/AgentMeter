@@ -117,7 +117,7 @@ private struct LocalSavings: View {
   var body: some View {
     VStack(alignment:.leading,spacing:10) {
       HStack {
-        Text("Estimated Claude API cost").font(.headline)
+        Text("Local AI savings · estimated Claude API cost").font(.headline)
         Spacer()
         if let first = savings?.first {
           Text("Recorded since " + dateAt(first).formatted(date:.abbreviated,time:.omitted)).foregroundStyle(soft)
@@ -136,7 +136,13 @@ private struct LocalSavings: View {
             row("Fresh input",savings.periods.map { $0.counts.fresh.formatted() },.primary)
             row("Cache reads",savings.periods.map { $0.counts.cached.formatted() },.primary)
             row("Output",savings.periods.map { $0.counts.output.formatted() },.primary)
+            row("Requests",savings.periods.map { $0.records.formatted() },.primary)
             row("Long prompts",savings.periods.map { $0.longRecords.formatted() },.primary)
+            if savings.periods.contains(where: { $0.longRecords>0 }) {
+              row("Long · fresh input",savings.periods.map { $0.longCounts.fresh.formatted() },.primary)
+              row("Long · cache reads",savings.periods.map { $0.longCounts.cached.formatted() },.primary)
+              row("Long · output",savings.periods.map { $0.longCounts.output.formatted() },.primary)
+            }
             Divider()
             row("USD per million",["Input","Cache reads","Output"],soft)
             ForEach(ClaudePrice.list,id:\.name) { price in
@@ -217,6 +223,7 @@ private struct LocalTokens: View {
 }
 
 final class MachineState: NSObject, ObservableObject, NetServiceBrowserDelegate {
+  @Published var localSavings:Savings?
   let direct=DirectFleet()
   @Published var nearby = Set<String>()
   private var browser:NetServiceBrowser?
@@ -285,6 +292,7 @@ struct MachineList: View {
     var report=MachineReport(name:"This-Mac",platform:"macOS",sample:sample)
     report.enrich(sample,meter:local.meter,shareModels:true)
     report.capture(sample,local.meter,true)
+    if let s=state.localSavings, s.first != nil { report.localUsage=s.numeric }
     return report
   }
   @ObservedObject var state: MachineState
@@ -352,7 +360,7 @@ struct MachineList: View {
           FleetOverview(summary:FleetSummary(state.result.items,now:now))
           let (estimate,count,live)=MachineReport.comparison(state.result.items,now)
           if count>0 {
-            FleetSavings(value:estimate,label:"Local API equivalent · \(count) of \(live) live hosts").modifier(Panel())
+            FleetSavings(value:estimate,label:"Fleet savings · API equivalent · \(count) of \(live) live hosts").modifier(Panel())
           } else {
             Text("No fresh hosts have reported local cost comparisons. Connect a local usage log on each reporter.").font(.caption).foregroundStyle(soft)
           }
@@ -364,6 +372,12 @@ struct MachineList: View {
           .font(.caption).foregroundStyle(soft)
       }
     }.onAppear { state.discover(discover) }.onDisappear { state.discover(false) }
+    .task(id:now/60) {
+      guard !Savings.indices.isEmpty else { state.localSavings=nil; return }
+      let time=now
+      let value=await Task.detached(priority:.utility) { try? Savings.load(Archive(),time) }.value
+      if !Task.isCancelled { state.localSavings=value }
+    }
     .task(id:"\(state.revision)-\(direct.revision)-\(now/30)") {
       let path=state.path
       state.refreshing = true
@@ -546,16 +560,24 @@ private struct FleetSavings: View {
         ForEach(ClaudePrice.list,id:\.name) { price in
           GridRow {
             Text(price.name)
-            ForEach(value.periods) { p in Text(ClaudePrice.dollars(price.estimate(p))).foregroundStyle(accent) }
+            ForEach(value.periods) { p in
+              Text(ClaudePrice.dollars(price.estimate(p))).foregroundStyle(accent).help(price.breakdown(p))
+            }
           }.help("USD per million · input \(price.input) · cache read \(price.cached) · output \(price.output)")
         }
+        row("Total tokens") { $0.counts.total }
         row("Fresh input") { $0.counts.fresh }
         row("Cache reads") { $0.counts.cached }
         row("Output") { $0.counts.output }
         row("Requests") { $0.records }
         row("Long prompts") { $0.longRecords }
+        if value.periods.contains(where: { $0.longRecords>0 }) {
+          row("Long · fresh input") { $0.longCounts.fresh }
+          row("Long · cache reads") { $0.longCounts.cached }
+          row("Long · output") { $0.longCounts.output }
+        }
       }.monospacedDigit().padding(.vertical,6)
-      Text(Savings.assumptions+" Excludes electricity, hardware and subscriptions. Each host uses its own midnight.").font(.caption).foregroundStyle(soft)
+      Text("Rates dated \(ClaudePrice.checked). "+Savings.assumptions+" Excludes electricity, hardware and subscriptions. Each host uses its own midnight.").font(.caption).foregroundStyle(soft)
     }
   }
   func row(_ name:String,_ number:(Savings.Period)->Int) -> some View {

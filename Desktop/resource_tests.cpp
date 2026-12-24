@@ -43,7 +43,9 @@ int main(int argc,char **argv)
     next[2].born++; next[3].written=-1;
     CHECK(rates(base,next,2,4)["childWriteBps"].isNull());
     HostCounters a{100,900,1024,512,"disk0"},b{104,940,1024,512,"disk0"};
+    a.cpuBusy=100; a.cpuTotal=200; b.cpuBusy=110; b.cpuTotal=240;
     attachHost(impact,a,b,2);
+    CHECK(impact["systemCPUPercent"]==25);
     CHECK(impact["diskWriteBps"]==20 && impact["diskReadBps"]==2);
     b.devices="different";
     attachHost(impact,a,b,2);
@@ -54,6 +56,12 @@ int main(int argc,char **argv)
     QSet<QString> checks;
     for (QJsonValue warning:s.diagnostics()) checks.insert(warning["target"].toString());
     CHECK(checks.contains("cpu") && checks.contains("ram") && checks.contains("disk"));
+    QJsonObject fast{{"fresh",true},{"cores",8},{"aiCPUPercent",25},{"aiMemoryBytes",120}};
+    QJsonObject small{{"fresh",true},{"cores",2},{"aiCPUPercent",100},{"writeBytesPerSecond",12}};
+    QJsonObject stale=small; stale["fresh"]=false;
+    auto fleet=Fleet::resources({fast,small,stale});
+    CHECK(fleet["aiCPUPercent"]==40 && fleet["writeBps"]==12 && fleet["memoryBytes"]==120);
+    CHECK(!fleet.contains("estimatedUSD"));
     auto now=QDateTime::currentSecsSinceEpoch();
     QFile log(dir.filePath("usage.jsonl"));
     CHECK(log.open(QIODevice::WriteOnly));
@@ -68,6 +76,8 @@ int main(int argc,char **argv)
     CHECK(snapshot.all.records==2 && snapshot.localUsage.at(2)["records"]==3);
     CHECK(Savings::valid(snapshot.localUsage) && snapshot.localUsage.at(0)["longPrompts"]==1);
     auto summary=Savings::estimate(snapshot.localUsage);
+    CHECK(snapshot.calendarUsage.size()==2 && snapshot.calendarUsage.at(0)["records"]==2);
+    CHECK(summary.value("periods")[0]["total"]==202001);
     CHECK(qAbs(summary.value("periods")[0]["cost"]["Claude Haiku 5.5"].toDouble()-.05760005)<1e-10);
     auto report=Fleet::report(snapshot,"lab",1.0);
     report["linked"]=0;report["measured"]=0;
@@ -81,5 +91,11 @@ int main(int argc,char **argv)
     CHECK(Fleet::write(dir.filePath("ssh"),report));
     rollup=Fleet::read(dir.filePath("share"),dir.filePath("ssh"));
     CHECK(rollup["hosts"]==1 && rollup["savingsHosts"]==1 && rollup.value("machines")[0]["connection"]=="ssh");
+    CHECK(rollup.value("localUsage")[0]["records"]==2);
+    report["id"]="lab2";
+    CHECK(Fleet::write(dir.filePath("share"),report));
+    rollup=Fleet::read(dir.filePath("share"),dir.filePath("ssh"));
+    CHECK(rollup["savingsHosts"]==2 && rollup.value("localUsage")[0]["records"]==4);
+    CHECK(qAbs(Savings::estimate(rollup.value("localUsage").toArray()).value("periods")[0]["cost"]["Claude Haiku 5.5"].toDouble()-.1152001)<1e-10);
     qInfo()<<"PASS native counters, child attribution, coverage, warnings, local costs, SSH and folder fallback";
 }

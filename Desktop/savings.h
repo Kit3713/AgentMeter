@@ -53,6 +53,7 @@ inline QJsonObject estimate(const QJsonArray &usage) {
             cost[models[j]]=input+cached+output;
             components[models[j]]=QJsonObject{{"input",input},{"cached",cached},{"output",output}};
         }
+        row["total"]=row.value("input").toInteger()+row.value("cached").toInteger()+row.value("output").toInteger();
         row["period"]=periods[i]; row["cost"]=cost; row["components"]=components; rows.append(row);
     }
     return {{"currency","USD"},{"estimate",true},{"basis","Claude API list prices"},{"pricesChecked","2026-12-23"},
@@ -68,6 +69,9 @@ inline QString text(const QJsonArray &usage) {
         QStringList costs;
         for (auto model:models) costs<<model+" "+dollars(p["cost"][model].toDouble());
         lines<<p["period"].toString()+"   "+costs.join("   ·   ");
+        lines<<QString("  %1 tokens · %2 input · %3 cached · %4 output · %5 requests · %6 long")
+            .arg(p["total"].toInteger()).arg(p["input"].toInteger()).arg(p["cached"].toInteger())
+            .arg(p["output"].toInteger()).arg(p["records"].toInteger()).arg(p["longPrompts"].toInteger());
     }
     return lines.join("\n");
 }

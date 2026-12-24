@@ -245,7 +245,7 @@ struct Report {
         "agents":"--view recent|running|attention, --filter TEXT, review counts, machine-wide totals, busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",
         "prices":"effective standard USD rates and overrides, --json",
-        "savings":"local usage logs priced at Claude API list prices, --json",
+        "savings":"local usage logs at Claude API list prices, --fleet for fresh remote hosts, --json for components and rates",
         "brief":"snapshot only, top CPU, memory and write rate, --json",
         "report":"--name HOST [--tokens] [--details] [--snapshot] [--models] [--history] [--announce] [--folder DIR [--every 15..60]]",
         "fleet":"[add HOST [--windows] [--no-models] | remove HOST | list | refresh [HOST] | watch] or [--by GROUP] [--host HOST] [--filter TEXT] [--limit N] [--json]",
@@ -750,6 +750,20 @@ struct ClaudePrice {
   func estimate(_ period: Savings.Period) -> Double {
     cost(period.counts) + (longMultiplier - 1) * cost(period.longCounts)
   }
+  func components(_ p:Savings.Period) -> [String:Double] {
+    let extra=longMultiplier-1
+    func component(_ n:Int,_ longer:Int,_ rate:Double) -> Double {
+      (Double(n)+Double(longer)*extra)*rate/1e6
+    }
+    return ["input":component(p.counts.fresh,p.longCounts.fresh,input),
+            "cached":component(p.counts.cached,p.longCounts.cached,cached),
+            "output":component(p.counts.output,p.longCounts.output,output)]
+  }
+  func breakdown(_ p:Savings.Period) -> String {
+    let parts=components(p)
+    return String(format:"USD · Input %.6f · Cache reads %.6f · Output %.6f",
+      parts["input",default:0],parts["cached",default:0],parts["output",default:0])
+  }
   static func dollars(_ value: Double) -> String {
     value > 0 && value < 0.01 ? "<$0.01" : String(format: "$%.2f", value)
   }
@@ -820,16 +834,11 @@ struct Savings {
     for (i,p) in periods.enumerated() {
       var fields:[String:Any]=numeric[i]
       fields["period"]=p.id
+      fields["total"]=p.counts.total
       var costs=[String:Double](), parts=[String:[String:Double]]()
       for price in ClaudePrice.list {
         costs[price.name]=price.estimate(p)
-        let extra=price.longMultiplier-1
-        func component(_ value:Int,_ long:Int,_ rate:Double) -> Double {
-          (Double(value)+Double(long)*extra)*rate/1e6
-        }
-        parts[price.name]=["input":component(p.counts.fresh,p.longCounts.fresh,price.input),
-          "cached":component(p.counts.cached,p.longCounts.cached,price.cached),
-          "output":component(p.counts.output,p.longCounts.output,price.output)]
+        parts[price.name]=price.components(p)
       }
       fields["cost"]=costs
       fields["components"]=parts
@@ -861,6 +870,7 @@ struct Savings {
     row("Cache reads") { String($0.counts.cached) }
     row("Output") { String($0.counts.output) }
     row("Tokens") { String($0.counts.total) }
+    row("Requests") { String($0.records) }
     row("Long prompts") { String($0.longRecords) }
     print("Prices checked \(ClaudePrice.checked). Excludes electricity and hardware. " + Self.assumptions)
   }
