@@ -77,7 +77,7 @@ assert x["today"]["pricedRecords"]==2 and abs(x["today"]["estimatedUSD"]-.000459
 assert {k:v["total"] for k,v in x["providers"].items()} == {"Codex":30,"Claude Code":20,"Grok":10}'
   "$cli" models --json > "$area/models-swift"
   "$2" --json --scan --by models > "$area/models-qt"
-  python3 - "$area/models-swift" "$area/models-qt" <<'MODELS'
+  python3 - "$area/models-swift" "$area/models-qt" "$cli" "$2" <<'MODELS'
 import sys,json
 swift={r["key"].split(" · ",1)[1]:r for r in json.load(open(sys.argv[1]))["rows"]}
 qt={k.split(" · ",1)[1]:v for k,v in json.load(open(sys.argv[2]))["models"].items()}
@@ -88,6 +88,22 @@ for name, row in swift.items():
 for row in (swift["claude-opus-5-6"], qt["claude-opus-5-6"]):
     assert row["tool-calls"]==2 and row["tool-stop"]==row["limitedKnown"]==1
     assert row["limited"]==0 and "omitted" not in json.dumps(row)
+import subprocess
+keys={k.split(" · ",1)[1]:k for k in json.load(open(sys.argv[2]))["models"]}
+a,b="claude-opus-5-6","gpt-6.3-astra"
+def compare(cmd,left,right):
+    result=json.loads(subprocess.check_output(cmd+["--left",left,"--right",right,"--json"]))
+    assert result["left"]==left and result["right"]==right
+    for bad in (left,"absent"):
+        assert subprocess.run(cmd+["--left",left,"--right",bad,"--json"],capture_output=True).returncode!=0
+    return result["metrics"]
+native=compare([sys.argv[3],"query","--by","model"],a,b)
+desktop=compare([sys.argv[4],"--scan","--by","models"],keys[a],keys[b])
+assert native==desktop, (native,desktop)
+assert native["outputPerRecord"]["delta"]==-1 and native["freshPerRecord"]["delta"]==3
+assert native["limitStopPct"]["left"]==0 and native["limitStopPct"]["right"] is None
+assert native["limitStopPct"]["delta"] is None and native["usdPerPricedRecord"]["leftSamples"]==1
+print("PASS • Swift and Qt model comparisons, unavailable metrics and invalid pairs")
 print("PASS • Swift and Qt model distributions, tool counts, coverage and privacy")
 MODELS
   "$2" --report qt-node --models --folder "$area/fleet"

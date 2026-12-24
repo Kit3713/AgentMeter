@@ -744,6 +744,64 @@ private struct UsageDetailRow: View {
   }
 }
 
+private struct ModelComparison: View {
+  let name: String
+  let usage: Report.Values
+  let models: [String:Report.Values]
+  let baseline: Binding<String>
+
+  private func number(_ value:Double?,_ key:String,delta:Bool = false) -> String {
+    guard let value else { return "—" }
+    let precision = key == "usdPerPricedRecord" ? 7 : key == "records" ? 0 : 2
+    return (delta && value > 0 ? "+" : "") + value.formatted(.number.precision(.fractionLength(0...precision)))
+  }
+  private func reading(_ v:Double?,_ n:Int,_ key:String,_ peak:Double,_ color:Color) -> some View {
+    VStack(alignment:.trailing,spacing:3) {
+      HStack(spacing:5) {
+        Text(number(v,key)).bold()
+        if v != nil && key != "records" {
+          Text("n \(n.formatted())").font(.caption2).foregroundStyle(soft)
+        }
+      }
+      GeometryReader { g in
+        Capsule().fill(.white.opacity(0.08))
+        Capsule().fill(color).frame(width:peak > 0 ? g.size.width * (v ?? 0) / peak : 0)
+      }.frame(height:3)
+    }.frame(minWidth:120,maxWidth:.infinity,alignment:.trailing)
+  }
+  var body: some View {
+    let choices=models.keys.filter { $0 != name }.sorted()
+    let selected=choices.contains(baseline.wrappedValue) ? baseline.wrappedValue : ""
+    if !choices.isEmpty {
+      Picker("Compare with",selection:Binding(get:{selected},set:{baseline.wrappedValue=$0})) {
+        Text("Choose another model").tag("")
+        ForEach(choices,id:\.self) { Text($0).tag($0) }
+      }.accessibilityLabel("Compare \(name) with another model")
+      if let other=models[selected] {
+        Grid(horizontalSpacing:16,verticalSpacing:9) {
+          GridRow {
+            Text("Same interval").foregroundStyle(soft).gridColumnAlignment(.leading)
+            Text(name).foregroundStyle(accent).help(name)
+            Text(selected).foregroundStyle(palette[3]).help(selected)
+            Text("Difference").gridColumnAlignment(.trailing)
+          }.bold().lineLimit(1).truncationMode(.middle)
+          ForEach(usage.comparison(with:other),id:\.key) { r in
+            let peak=max(r.left ?? 0,r.right ?? 0)
+            GridRow {
+              Text(r.label)
+              reading(r.left,r.leftSamples,r.key,peak,accent)
+              reading(r.right,r.rightSamples,r.key,peak,palette[3])
+              Text(number(r.delta,r.key,delta:true)).frame(minWidth:88,alignment:.trailing)
+            }.accessibilityElement(children:.combine)
+          }
+        }.font(.callout.monospacedDigit()).textSelection(.enabled)
+        Text("First minus second · % differences in points · n = reporting records. Costs are API estimates. Workloads may differ.")
+          .font(.caption).foregroundStyle(soft)
+      }
+    }
+  }
+}
+
 private struct ModelInspector: View {
   let usage: Report.Values
   @AppStorage("modelDistribution") private var dimension = 0
@@ -794,10 +852,12 @@ private struct ModelInspector: View {
       }
       HStack {
         Text("Record median  " + v.label(v.p50)).foregroundStyle(accent)
+        Text("P90  " + v.label(v.p90))
         Text("P95  " + v.label(v.p95)).foregroundStyle(palette[1])
+        Text("P99  " + v.label(v.p99))
         Spacer()
         Text("Min  " + v.minimum.formatted() + "    Max  " + v.maximum.formatted())
-      }.help("Median and P95 show the ranges containing the 50th and 95th percentile records. Min and max are exact.")
+      }.help("Percentiles show the range containing the ranked record. Min and max are exact.")
     }.font(.caption.monospacedDigit())
   }
   var body: some View {
@@ -844,7 +904,8 @@ private struct ModelInspector: View {
 }
 
 private struct TokenMix: View {
-  var showProfile = false
+  let baseline: Binding<String>
+  var peers: [String:Report.Values]?
   let key: String
   let usage: Report.Values
   let total: Int
@@ -879,7 +940,10 @@ private struct TokenMix: View {
       }.font(.callout.monospacedDigit()).textSelection(.enabled)
       Text("\(usage.requests.formatted()) records   ·   \(pct(usage.cacheRate)) cached input   ·   \(usage.peakUncached.formatted()) peak uncached   ·   \(usage.averageUncached?.formatted() ?? "—") avg. uncached")
         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-      if showProfile { ModelInspector(usage:usage) }
+      if let peers {
+        ModelComparison(name:key,usage:usage,models:peers,baseline:baseline)
+        ModelInspector(usage:usage)
+      }
       if !usage.samples.isEmpty {
         LazyVGrid(columns:[GridItem(.adaptive(minimum:160),alignment:.leading)], alignment:.leading) {
           ForEach(Report.extras.filter { usage.known($0) > 0 },id:\.self) { k in
@@ -1091,7 +1155,7 @@ struct HistoryView: View {
                     }
                   }.contentShape(Rectangle())
               }.buttonStyle(.plain).help(open ? "Collapse " + key : "Inspect token mix for " + key)
-              if open { TokenMix(showProfile:store.group == "Models",key:display,usage:c,total:total.total) }
+              if open { TokenMix(baseline:$store.comparisonModel,peers:store.group == "Models" ? values : nil,key:display,usage:c,total:total.total) }
             }
           }
         }

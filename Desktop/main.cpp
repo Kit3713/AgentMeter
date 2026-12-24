@@ -473,9 +473,16 @@ class Window : public QWidget {
         const auto &m = it==groups.cend() ? sourceTotal : it.value();
         if (group->currentIndex()==1 && it!=groups.cend()) {
             const auto &snap=scopeData();
-            if (first<0) profile->inspect(m,snap.periodStart,snap.periodEnd);
-            else profile->inspect(m.slice(first,end),qMax(first*60,snap.periodStart),qMin(end*60,snap.periodEnd));
+            if (first<0) profile->inspect(m,snap.periodStart,snap.periodEnd,chosen,groups,first,end);
+            else profile->inspect(m.slice(first,end),qMax(first*60,snap.periodStart),qMin(end*60,snap.periodEnd),chosen,groups,first,end);
         } else profile->hide();
+        if (first<0 && group->currentIndex()==1 && !historic() && !period->currentIndex())
+            selection->setText(profile->comparing() ? "Today  ·  choose No comparison to restore timeline" : "Today  ·  select a bar or row");
+        // Reuse the timeline area for comparisons on compact displays.
+        bars->setVisible(!profile->comparing());
+        legend->setVisible(!profile->comparing());
+        metric->setVisible(!profile->comparing());
+        range->setVisible(!profile->comparing() && !period->currentIndex());
         const auto endAt = historic() ? qMin(past.now,through->date().addDays(1).startOfDay().toSecsSinceEpoch()-1) : data.now;
         const auto rangeStart = period->currentIndex()==4 && !past.all.minutes.isEmpty() ?
              past.all.minutes.firstKey()*60 : from->date().startOfDay().toSecsSinceEpoch();
@@ -686,6 +693,7 @@ public:
         auto clear = new QPushButton("Clear filters");
         controls->addWidget(clear);
         body->addLayout(controls);
+        profile->onComparison([this]{ plot(); });
         body->addWidget(profile);
         body->addWidget(table,1);
         table->verticalHeader()->hide();
@@ -1001,6 +1009,15 @@ public:
         table->selectRow(0);
         if (profile->isHidden()) return false;
         if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-model.png"); }
+        auto compare=profile->findChild<QComboBox*>("modelCompare");
+        if (!compare || compare->count()!=s.models.size() || compare->findData(chosen)>=0) return false;
+        compare->setCurrentIndex(1);
+        const auto baseline=compare->currentData().toString();
+        fill();
+        if (!profile->comparing() || baseline.isEmpty() || baseline!=compare->currentData().toString()) return false;
+        if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-compare.png"); }
+        compare->setCurrentIndex(0);
+        if (profile->comparing() || bars->isHidden()) return false;
         bars->inspect(s.now/60,s.now/60+1);
         if (profile->isHidden() || chosen.isEmpty()) return false;
         resetSlice();
@@ -1023,6 +1040,8 @@ public:
 
 int selfTest()
 {
+    if (am_usage_percentage("12")>=0 || am_usage_percentage("1%2")>=0 ||
+        am_usage_percentage(" 4.5 % ")!=4.5 || am_usage_percentage("0%")!=0) return 48;
     if (!QSqlDatabase::isDriverAvailable("QSQLITE")) return 40;
     QJsonArray processes{
         QJsonObject{{"pid",42},{"parentAI",41},{"cpuPct",8}},

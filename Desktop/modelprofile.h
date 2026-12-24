@@ -1,11 +1,50 @@
 #pragma once
 #include "meter.h"
 #include <QtWidgets>
+#include <functional>
 
 // In-window inspector for the model and exact interval selected in the table.
 class ModelProfilePanel final : public QFrame {
     QComboBox *dimension=new QComboBox, *measure=new QComboBox;
     QLabel *stats=new QLabel, *coverage=new QLabel;
+    QComboBox *compare=new QComboBox;
+    QWidget *histogram=new QWidget, *pairView=new QWidget;
+    QLabel *hint=new QLabel;
+    QList<QLabel*> names, deltas;
+    QList<QProgressBar*> values;
+    QStringList alternatives;
+    static AMModelTotals totals(const Bucket &m) {
+        return {m.records,m.fresh,m.cached,m.output,m.priced,qRound64(m.usd()*1e9)/1e9,
+            m.sums.value("ttft-ms"),m.samples.value("ttft-ms"),m.sums.value("turn-ms"),
+            m.samples.value("turn-ms"),m.sums.value("limited"),m.samples.value("limited")};
+    }
+    static QString number(double value,int i) {
+        if (i==4) return QString::number(value,'f',7);
+        return QLocale().toString(value,'f',i==0 ? 0 : 2);
+    }
+    void renderPair(const Bucket &a,const Bucket &b) {
+        auto left=totals(a),right=totals(b);
+        for (int i=0;i<AM_COMPARISON_COUNT;i++) {
+            const auto x=am_reading(left,i), y=am_reading(right,i);
+            const double maximum=qMax(x.value,y.value);
+            const bool visible=x.value>=0 || y.value>=0;
+            names[i]->setVisible(visible);
+            deltas[i]->setVisible(visible);
+            names[i]->setText(QString::fromLatin1(x.label));
+            int col=0;
+            for (auto r : {x,y}) {
+                auto bar=values[2*i+col++];
+                bar->setVisible(visible);
+                const QString text=r.value<0 ? QString("—") : number(r.value,i)+
+                    (i ? QString("   ·   n %1").arg(r.samples) : QString());
+                bar->setValue(maximum>0 && r.value>0 ? qRound(1000.*r.value/maximum) : 0);
+                bar->setFormat(text);
+                bar->setAccessibleName(names[i]->text()+" "+(col==1?"selected ":"baseline ")+text);
+            }
+            deltas[i]->setText(x.value<0 || y.value<0 ? "—" :
+                (x.value>y.value ? QString("+") : QString())+number(x.value-y.value,i));
+        }
+    }
     QList<QProgressBar*> bars;
     QList<QLabel*> labels;
     AMModelProfile shape{};
@@ -24,7 +63,9 @@ class ModelProfilePanel final : public QFrame {
         const auto p50=am_percentile_bin(&shape,d,50), p95=am_percentile_bin(&shape,d,95);
         coverage->setText(n ? QString("%1/%2 reporting   ·   Median %3   ·   P95 %4   ·   Min %5   ·   Max %6   %7")
             .arg(n).arg(records).arg(range(d,p50),range(d,p95)).arg(shape.minimum[d]).arg(shape.maximum[d])
-            .arg(d<3 ? "tokens" : "ms") : "No samples reported for this measure");
+            .arg(d<3 ? "tokens" : "ms") + QString("   ·   P90 %1   ·   P99 %2")
+                .arg(range(d,am_percentile_bin(&shape,d,90)),range(d,am_percentile_bin(&shape,d,99)))
+            : "No samples reported for this measure");
         for (int i=0;i<am_bin_count(0);i++) {
             auto bar=bars[i];
             bar->setVisible(i<am_bin_count(d));
@@ -46,6 +87,46 @@ public:
     ModelProfilePanel() {
         auto body=new QVBoxLayout(this);
         body->setContentsMargins(8,3,8,4);
+        auto top=new QHBoxLayout;
+        hint->setTextFormat(Qt::PlainText);
+        hint->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        compare->setObjectName("modelCompare");
+        compare->setAccessibleName("Compare selected model with");
+        compare->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        compare->setMinimumContentsLength(14);
+        top->addWidget(hint,1);
+        top->addWidget(new QLabel("Compare with"));
+        top->addWidget(compare,1);
+        body->addLayout(top);
+        auto rows=new QGridLayout(pairView);
+        rows->setContentsMargins(0,0,0,0);
+        rows->setVerticalSpacing(3);
+        rows->setColumnStretch(1,1);
+        rows->setColumnStretch(2,1);
+        for (int i=0;i<AM_COMPARISON_COUNT;i++) {
+            auto label=new QLabel;
+            names<<label; rows->addWidget(label,i,0);
+            for (int j=1;j<=2;j++) {
+                auto bar=new QProgressBar;
+                bar->setRange(0,1000);
+                bar->setFixedHeight(18);
+                bar->setStyleSheet(QString("QProgressBar{background:#253344;border:0;border-radius:3px;color:white;text-align:center;} QProgressBar::chunk{background:%1;border-radius:3px;}").arg(j==1?"#15695e":"#56419b"));
+                values<<bar; rows->addWidget(bar,i,j);
+            }
+            auto delta=new QLabel;
+            delta->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+            deltas<<delta; rows->addWidget(delta,i,3);
+        }
+        auto footnote=new QLabel("Selected − baseline   ·   % in points   ·   n = reporting records   ·   API estimates   ·   Workloads may differ");
+        footnote->setFixedHeight(22);
+        footnote->setToolTip("Difference = selected minus baseline. A dash indicates an unavailable measurement.");
+        rows->addWidget(footnote,AM_COMPARISON_COUNT,0,1,4);
+        pairView->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+        setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Maximum);
+        body->addWidget(pairView);
+        auto plots=new QVBoxLayout(histogram);
+        plots->setContentsMargins(0,0,0,0);
+        body->addWidget(histogram);
         auto header=new QHBoxLayout;
         dimension->addItems({"Input incl. reads","Output","Excl. reads","First token","Turn time","Total time"});
         dimension->setAccessibleName("Model record distribution");
@@ -56,7 +137,8 @@ public:
         connect(measure,&QComboBox::currentIndexChanged,this,[this]{ render(); });
         header->addWidget(coverage,1);
         coverage->setToolTip("Median and P95 are ranges containing the 50th and 95th percentile records.");
-        body->addLayout(header);
+        coverage->setWordWrap(true);
+        plots->addLayout(header);
         auto grid=new QGridLayout;
         for (int i=0;i<am_bin_count(0);i++) {
             auto bar=new QProgressBar;
@@ -69,15 +151,51 @@ public:
             grid->addWidget(bar,0,i);
             grid->addWidget(label,1,i);
         }
-        body->addLayout(grid);
+        plots->addLayout(grid);
         stats->setTextFormat(Qt::PlainText);
         stats->setWordWrap(true);
         stats->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        body->addWidget(stats);
+        plots->addWidget(stats);
         connect(dimension,&QComboBox::currentIndexChanged,this,[this]{ render(); });
         hide();
     }
-    void inspect(const Metrics &b,qint64 from,qint64 until) {
+    bool comparing() const { return !isHidden() && !pairView->isHidden(); }
+    void onComparison(std::function<void()> update) {
+        connect(compare,&QComboBox::currentIndexChanged,this,[update]{ update(); });
+    }
+    void inspect(const Metrics &b,qint64 from,qint64 until,const QString &selected,
+                 const QMap<QString,Metrics> &groups,qint64 first,qint64 end) {
+        QStringList options;
+        for (auto [key,m] : groups.asKeyValueRange()) {
+            if (key==selected) continue;
+            if (first>=0) {
+                auto it=m.minutes.lowerBound(first);
+                if (it==m.minutes.cend() || it.key()>=end) continue;
+            }
+            options<<key;
+        }
+        if (alternatives!=options || compare->count()==0) {
+            const auto previous=compare->currentData().toString();
+            QSignalBlocker quiet(compare);
+            alternatives=options;
+            compare->clear();
+            compare->addItem("No comparison");
+            for (const auto &key : options) compare->addItem(key,key);
+            compare->setCurrentIndex(qMax(0,compare->findData(previous)));
+        }
+        compare->setEnabled(!options.isEmpty());
+        hint->setText(selected);
+        hint->setToolTip(selected);
+        compare->setToolTip(compare->currentText());
+        const auto peer=groups.constFind(compare->currentData().toString());
+        const bool paired=compare->currentIndex()>0 && peer!=groups.cend();
+        pairView->setVisible(paired);
+        histogram->setVisible(!paired);
+        if (paired && b.records) {
+            renderPair(b,first<0 ? peer.value() : peer->slice(first,end));
+            show();
+            return;
+        }
         if (b.shape.isEmpty()) { hide(); return; }
         records=b.records;
         shape=b.shape.front();

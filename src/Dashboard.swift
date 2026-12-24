@@ -147,6 +147,7 @@ final class Store: ObservableObject {
   @Published var timeFilter: Range<Int>?
   @Published var narrowed = Period()
   @Published var expandedUsage: String?
+  @Published var comparisonModel = ""
   @Published var historyDetail = "Tokens"
   @Published var group = "Providers"
   @Published var value = "Total"

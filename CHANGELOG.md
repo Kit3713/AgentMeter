@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.4 · Compare models side by side
+
+- In Models, expand a row and use **Compare with** to compare two groups in the same interval. Both desktops and CLIs use the same calculation for each of eight measurements.
+- Inspect reporting counts alongside cost, time to first token, turn duration and limit stops. Missing values stay unavailable.
+- Inspect P90 and P99 ranges alongside the median, P95 and exact extremes.
+- Reject ambiguous Antigravity quota rows and counts without an explicit percent sign.
+- See the [comparison guide](METRICS.md#compare-two-models) for CLI examples and sample definitions.
+
 ## 0.4.3 · Investigate a resource spike
 
 - Select a resource sample and inspect the associated processes. Recent snapshots stay in memory. The native app also shows model activity recorded during the interval.

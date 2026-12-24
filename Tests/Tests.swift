@@ -82,6 +82,9 @@ import SQLite3
     let probeAG = AGReader(live)
     let future = ISO8601DateFormatter().string(from:dateAt(clock+10000))
     probeAG.limits("Gemini Models\tWeekly Limit Used\t13%\t\(future)\nUnknown\tWeekly Limit Used\t88%\t\(future)")
+    for raw in ["12","1%2","5%%","nan%","101%","-1%"] {
+      probeAG.limits("Gemini Models\tWeekly Limit Used\t\(raw)\t\(future)")
+    }
     let weekly = live.snapshot().meter.tightest(2)
     precondition(weekly?.remaining == 87 && weekly?.window == "7d")
     precondition(live.snapshot().meter.limit(3,10080) == nil)

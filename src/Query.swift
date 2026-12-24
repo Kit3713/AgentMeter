@@ -83,7 +83,7 @@ struct ModelDistribution {
   static let titles = ["Input incl. reads","Output","Excl. reads","First token","Turn time","Total time"]
   let dimension: Int
   let bins: [Int], bounds: [Int], volume: [Int]
-  let minimum: Int, maximum: Int, p50: Int, p95: Int
+  let minimum: Int, maximum: Int, p50: Int, p90: Int, p95: Int, p99: Int
   var samples: Int { bins.reduce(0,+) }
   var key: String { String(cString:am_dimension(Int32(dimension))) }
   var unit: String { dimension < 3 ? "tokens" : "ms" }
@@ -97,7 +97,9 @@ struct ModelDistribution {
     minimum = Int(am_extreme(&profile,d,0))
     maximum = Int(am_extreme(&profile,d,1))
     p50 = Int(am_percentile_bin(&profile,d,50))
+    p90 = Int(am_percentile_bin(&profile,d,90))
     p95 = Int(am_percentile_bin(&profile,d,95))
+    p99 = Int(am_percentile_bin(&profile,d,99))
   }
   func label(_ index: Int) -> String {
     guard bins.indices.contains(index) else { return "—" }
@@ -106,9 +108,29 @@ struct ModelDistribution {
   }
   var json: [String:Any] {
     var values: [String:Any] = ["unit":unit,"samples":samples,"min":minimum,"max":maximum,"upperInclusive":bounds,
-     "counts":bins,"p50Bin":p50,"p95Bin":p95]
+     "counts":bins,"p50Bin":p50,"p90Bin":p90,"p95Bin":p95,"p99Bin":p99]
     if !volume.isEmpty { values["tokensByBin"] = volume }
     return values
+  }
+}
+
+struct ModelContrast {
+  let key:String, label:String
+  let left:Double?, right:Double?
+  let leftSamples:Int, rightSamples:Int
+  var delta:Double? {
+    guard let left, let right else { return nil }
+    return left-right
+  }
+  var json: [String:Any] {
+    ["left":left as Any? ?? NSNull(), "right":right as Any? ?? NSNull(),
+     "delta":delta as Any? ?? NSNull(),"leftSamples":leftSamples,"rightSamples":rightSamples]
+  }
+  init(_ a:AMReading, _ b:AMReading) {
+    key=String(cString:a.key); label=String(cString:a.label)
+    left=a.value<0 ? nil : a.value
+    right=b.value<0 ? nil : b.value
+    leftSamples=Int(a.samples); rightSamples=Int(b.samples)
   }
 }
 
@@ -127,7 +149,7 @@ struct Report {
   ]
   static let flags = [
     "--since", "--until", "--provider", "--account", "--model", "--exact-model", "--session", "--metric", "--by",
-    "--limit",
+    "--limit", "--left", "--right",
   ]
   static let commands = [
     "-q", "query", "tokens", "models", "tps", "agents", "history", "disk", "impact", "diagnose", "resets",
@@ -198,10 +220,13 @@ struct Report {
     Model groups with --details --json include distributions by size and timing.
     observedOutput reports last, peak and mean output tok/s for complete clock minutes.
     decode-tps and prefill-tps use reported evaluation durations only.
-    p50Bin and p95Bin are zero-based ranges. The last bucket is above all bounds.
+    p50Bin, p90Bin, p95Bin and p99Bin are zero-based ranges. The last bucket is above all bounds.
+    --left and --right compare two exact model group keys from the same interval.
+    Deltas are left minus right. Percent differences are percentage points.
     Outcome counts include only records with a reported finish reason.
     Examples
       agentmeter models --json
+      agentmeter query --by model --left MODEL_A --right MODEL_B --json
       agentmeter query --since 1h --by session --metric uncached --limit 3
       agentmeter query --provider codex --by model --metric output --json
       agentmeter query --since 30m --by account --compare
@@ -230,6 +255,7 @@ struct Report {
           "unit": "bytes per sample, cpuPercent of machine, cpuCores in logical cores, legacy cpu in percent per core",
         ],
         "query": [
+          "pair":"--by model|provider-model|account-model --left KEY --right KEY --json (left minus right)",
           "filters": flags, "switches": ["--compare", "--details", "--json"], "metrics": metrics,
           "groups": groups, "default": "today,total,all",
           "time": "30m, 1h, today, yesterday, 7d, month, all or ISO8601",
@@ -313,6 +339,17 @@ struct Report {
         if let v = distribution(d) { result[v.key] = v.json }
       }
       return result
+    }
+    private var modelTotals: AMModelTotals {
+      AMModelTotals(records:Int64(requests), fresh:Int64(counts.fresh), cached:Int64(counts.cached),
+        output:Int64(counts.output), priced:Int64(cost.priced), usd:(cost.total*1e9).rounded()/1e9,
+        ttftMS:Int64(sums["ttft-ms"] ?? 0), ttftSamples:Int64(known("ttft-ms")),
+        turnMS:Int64(sums["turn-ms"] ?? 0), turnSamples:Int64(known("turn-ms")),
+        limited:Int64(sums["limited"] ?? 0),stopSamples:Int64(known("limited")))
+    }
+    func comparison(with other:Values) -> [ModelContrast] {
+      let a=modelTotals, b=other.modelTotals
+      return (0..<Int32(AM_COMPARISON_COUNT)).map { ModelContrast(am_reading(a,$0),am_reading(b,$0)) }
     }
     var cost = APICost()
     var counts = Counts(), requests = 0
@@ -523,7 +560,15 @@ struct Report {
     let compare = args.contains("--compare")
     let details = seen.contains("--details")
     if details && compare { fail("Use --details or --compare separately.") }
-    let profile = details && ["model","provider-model","account-model"].contains(group)
+    let byModel = ["model","provider-model","account-model"].contains(group)
+    let pair = opts["--left"] != nil || opts["--right"] != nil
+    if pair {
+      guard byModel, let left=opts["--left"], let right=opts["--right"], left != right,
+            seen.contains("--json"), !compare, !details, opts["--metric"] == nil, opts["--limit"] == nil else {
+        fail("Use query --by model --left KEY --right KEY --json with two different model keys.")
+      }
+    }
+    let profile = details && byModel
     var overall = Values()
     let prior = start - (end - start)
     if compare && prior < 0 { fail("Select a bounded period to compare.") }
@@ -577,7 +622,8 @@ struct Report {
           key = formatter.string(from: Date(timeIntervalSince1970: Double(bucket)))
           bucketStarts[key] = bucket
         }
-        let price = details || metric == "api-microusd" ? f.cost : nil
+        if pair && key != opts["--left"] && key != opts["--right"] { return }
+        let price = pair || details || metric == "api-microusd" ? f.cost : nil
         if f.time < start {
           past[key, default: Values()].add(f.counts, at:f.time, price:price)
         } else {
@@ -586,6 +632,15 @@ struct Report {
         }
       }
     } catch { fail("Unable to read local history.", 2) }
+    if let left=opts["--left"], let right=opts["--right"] {
+      guard let a=current[left], let b=current[right] else {
+        fail("One or both model keys have no records in this selection.",2)
+      }
+      let fields = Dictionary(uniqueKeysWithValues:a.comparison(with:b).map { ($0.key,$0.json) })
+      json(["from":start,"until":end,"left":left,"right":right,"metrics":fields,
+            "warnings":meter.problems,"by":group])
+      return
+    }
     let timed = groups.suffix(5).contains(group)
     let labels = Set(current.keys).union(past.keys).sorted { a, b in
       if timed { return bucketStarts[a, default: 0] > bucketStarts[b, default: 0] }

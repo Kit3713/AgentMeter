@@ -1,4 +1,5 @@
 import Foundation
+import AgentMeterCore
 import SQLite3
 
 // Read only the numeric fields used by agy 1.6.3. Skip unknown fields and malformed rows.
@@ -135,8 +136,9 @@ final class AGReader {
       let p = name.contains("gemini") ? 2 : (name.contains("claude") || name.contains("gpt") ? 3 : -1)
       let m = label.contains("week") ? 10080 : (label.contains("five hour") || label.contains("5 hour") || label.contains("5h") ? 300 : 0)
       let now = epoch()
-      guard p >= 0, sources[p].enabled, m > 0, label.contains("remaining") || label.contains("used"),
-        let pct = Double(parts[2].trimmingCharacters(in:CharacterSet(charactersIn:" %"))), (0...100).contains(pct),
+      let pct = am_usage_percentage(parts[2])
+      guard p >= 0, sources[p].enabled, m > 0, label.contains("remaining") != label.contains("used"),
+        !parts[2].utf8.contains(0), pct >= 0,
         let reset = parseTime(parts[3].trimmingCharacters(in:.whitespacesAndNewlines)), reset > now else { continue }
       h.observe(Sample(provider:p,minutes:m,used:label.contains("remaining") ? 100-pct : pct,reset:reset,time:now))
       count += 1

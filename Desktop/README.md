@@ -25,6 +25,8 @@ The Qt application is written in [C++](main.cpp) and shares native code in [Shar
 
 ### Model profiles
 
+In v0.4.4, use **Compare with** on a model row or pass two exact model group keys to the CLI with `--json --by models --left KEY --right KEY`. See the [comparison guide](../METRICS.md#compare-two-models).
+
 Select a provider, switch to Models and select a row. Compare records and token volume, then hover over a range for its share. Latency ranges include only records with the corresponding field. The [measurement guide](../METRICS.md#model-profiles-in-042) explains how to interpret those samples. From the bundled CLI, use `--json --by models --filter NAME --minutes 15` with the dashboard open or add `--scan` to read local logs.
 
 To repeat a headless check in a disposable user profile, run this from the folder with the executable AppImage.

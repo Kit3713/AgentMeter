@@ -41,7 +41,8 @@ QJsonObject Bucket::distributions() const
             {"unit",d<3 ? "tokens" : "ms"},{"samples",qint64(p.samples[d])},
             {"min",qint64(p.minimum[d])},{"max",qint64(p.maximum[d])},
             {"upperInclusive",bounds},{"counts",counts},{"p50Bin",am_percentile_bin(&p,d,50)},
-            {"p95Bin",am_percentile_bin(&p,d,95)}};
+            {"p90Bin",am_percentile_bin(&p,d,90)},{"p95Bin",am_percentile_bin(&p,d,95)},
+            {"p99Bin",am_percentile_bin(&p,d,99)}};
         if (d<3) values["tokensByBin"]=volume;
         result[QString::fromLatin1(am_dimension(d))]=values;
     }
@@ -174,7 +175,11 @@ QJsonObject Metrics::json() const
     row["outputUSD"]=money(outputUSD); row["writeUSD"]=money(writeUSD);
     row["pricedRecords"]=priced; row["assumedRecords"]=assumed;
     row["avgOutput"] = records ? QJsonValue(metric(11)) : QJsonValue::Null;
-    if (!shape.isEmpty()) row["distributions"] = distributions();
+    if (!shape.isEmpty()) {
+        row["distributions"] = distributions();
+        for (const QString k : {"ttft-ms","turn-ms"})
+            if (samples.value(k)) row[k+"Sum"]=sums.value(k);
+    }
     return row;
 }
 

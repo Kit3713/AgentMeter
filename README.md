@@ -28,6 +28,8 @@ Compare downloads with [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releas
 
 ## Explore a model
 
+In v0.4.4, select **Compare with** to see two models over the same interval. Check reporting counts for each measurement. [Compare models in the dashboard or CLI](METRICS.md#compare-two-models).
+
 Open a provider in the sidebar and select **Models**. Choose a model to compare request sizes, cache reads, output and latency. Switch between record counts and token volume to spot costly long inputs. The [measurement guide](METRICS.md#model-profiles-in-042) explains how to interpret output per second, reporting coverage and local inference speed.
 
 ## Dashboard and command line

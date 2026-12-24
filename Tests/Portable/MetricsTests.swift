@@ -149,7 +149,9 @@ extension MetricsTests {
     let input = try XCTUnwrap(v.distribution(0))
     XCTAssertEqual(input.bins,[19,0,0,0,0,1,0,0,0,0,0])
     XCTAssertEqual(input.volume,[19000,0,0,0,0,100501,0,0,0,0,0])
+    XCTAssertEqual(input.p90,0)
     XCTAssertEqual(input.p95,0)
+    XCTAssertEqual(input.p99,5)
     XCTAssertEqual(input.maximum,100501)
     let ttft = try XCTUnwrap(v.distribution(3))
     XCTAssertEqual(ttft.minimum,0)
@@ -161,6 +163,24 @@ extension MetricsTests {
     XCTAssertEqual(v.value("blocked"),0)
     XCTAssertEqual(v.value("limited"),1)
     XCTAssertTrue(JSONSerialization.isValidJSONObject(v.distributions))
+  }
+
+  func testModelContrastUsesReportedSamples() throws {
+    var a=Report.Values(), b=Report.Values()
+    a.add(Counts(fresh:10,cached:90,output:8,telemetry:["ttft-ms":0,"finish-code":2]),
+          price:APICost(input:0.12,priced:1,records:1))
+    a.add(Counts(fresh:100,output:2))
+    b.add(Counts(fresh:0,output:0,telemetry:["ttft-ms":10,"finish-code":1]))
+    let rows=Dictionary(uniqueKeysWithValues:a.comparison(with:b).map { ($0.key,$0) })
+    XCTAssertEqual(rows["cachePct"]?.left,45)
+    XCTAssertNil(rows["cachePct"]?.delta)
+    XCTAssertEqual(rows["usdPerPricedRecord"]?.left,0.12)
+    XCTAssertNil(rows["usdPerPricedRecord"]?.right)
+    XCTAssertEqual(rows["firstTokenMs"]?.delta,-10)
+    XCTAssertEqual(rows["firstTokenMs"]?.leftSamples,1)
+    XCTAssertEqual(rows["limitStopPct"]?.delta,100)
+    XCTAssertEqual(rows["outputPerRecord"]?.delta,5)
+    XCTAssertTrue(JSONSerialization.isValidJSONObject(rows.mapValues { $0.json }))
   }
 
   func testMetadataAndWeightedThroughput() throws {

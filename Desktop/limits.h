@@ -128,7 +128,7 @@ inline void check(QJsonObject &limits, bool ag)
     p.setStandardErrorFile(QProcess::nullDevice());
     p.start(binary,QStringList{ag?"usage":"app-server"});
     if (!p.waitForStarted(2000)) return;
-    if (!ag) p.write(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentmeter","title":"AgentMeter","version":"0.4.3"}}}
+    if (!ag) p.write(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentmeter","title":"AgentMeter","version":"0.4.4"}}}
 {"method":"initialized","params":{}}
 {"id":2,"method":"account/rateLimits/read","params":{}}
 )");
@@ -164,10 +164,9 @@ inline void check(QJsonObject &limits, bool ag)
             (fields[0].contains("claude") || fields[0].contains("gpt")) ? 3 : -1;
         const int minutes = label.contains("week") ? 10080 :
             (label.contains("five hour") || label.contains("5 hour") || label.contains("5h")) ? 300 : 0;
-        if (!label.contains("remaining") && !label.contains("used")) continue;
-        bool ok = false;
-        const auto value = fields[2].replace("%","").trimmed().toDouble(&ok);
-        if (!ok) continue;
+        if (label.contains("remaining")==label.contains("used") || fields[2].contains(char(0))) continue;
+        const auto value = am_usage_percentage(fields[2].constData());
+        if (value<0) continue;
         const auto reset = QDateTime::fromString(QString::fromUtf8(line.split('\t')[3].trimmed()),Qt::ISODate).toSecsSinceEpoch();
         observe(limits,provider,minutes,label.contains("remaining") ? 100-value : value,reset,at,"agy usage");
     }

@@ -22,6 +22,30 @@ AgentMeter sums recorded usage events. A record may represent multiple calls. Co
 
 Swift keeps optional numeric event fields in a separate table so existing indexes stay readable. Older records do not retroactively acquire information that was never indexed. Restarting mid-turn can leave a timing unpaired. No session timestamps are used to guess time to first token. The Qt history reader reparses local files, so deleted logs cannot be reconstructed.
 
+## Compare two models
+
+In **History → Models**, select a model, then **Compare with**. Choose another model from the same time and source selection. Use all providers to compare across tools. Select a time bar before choosing a baseline to compare just that interval. On Qt select **No comparison** to restore the timeline.
+
+For native macOS, copy two exact keys from `agentmeter models --json` and use `account-model`. To combine accounts by model name, use `model` instead. On Qt, use the full keys from the `models` object. Substitute your own keys in these examples.
+
+~~~sh
+agentmeter query --by model --left "model-a" --right "model-b" --since 1h --json
+agentmeter.exe --json --by models --left "Claude Code · model-a" --right "Codex · model-b" --minutes 60 --scan
+~~~
+
+Each CLI returns `metrics` with `left`, `right`, `delta`, `leftSamples` and `rightSamples` per measure. The difference is left minus right in the displayed unit, or percentage points for percentages. Missing measurements have null values and no delta. A missing model returns exit code 2. The native duration rolls by the second. Qt uses clock minutes including the current one, bounded by today. To compare both clients over identical boundaries, select a completed local calendar day.
+
+| Measure | How to read it |
+|---|---|
+| Records | Indexed usage events. One task may span multiple events. |
+| Fresh input and output per record | Each total divided by the number of records. Fresh input includes reported cache creation. |
+| Input cached | Total reads as a percentage of total input including reads. Unavailable with zero input. |
+| USD per priced record | Estimated API equivalent divided by the number of records with a matching rate. Subscription fees are excluded. |
+| First token and turn time | Average milliseconds over the records reporting that timing, including explicit zeros. |
+| Limit stops | Percentage of reported finish reasons indicating a length, context or token limit. This measures response endings and says nothing about subscription quota. |
+
+The sample count is the number of contributing records. Each row scales its two bars independently of other rows. The models may have received very different tasks. Compare similar workloads before drawing conclusions about performance or cost.
+
 ## Model profiles in 0.4.2
 
 In a provider’s **Models** view, expand a row on macOS or select a row in Qt. History and Quotas also expose model comparisons. Pick input including cache reads, output, tokens excluding reads, time to first token, turn duration or total duration. Select a time interval to narrow the records. Hover over a bin to see its share.
@@ -45,7 +69,7 @@ agentmeter query --since 7d --by model --metric decode-tps --json
 
 Qt exposes the same profiles through `--json --by models`. For a narrow query use `--json --by models --filter NAME --minutes 15` with the dashboard running, or add `--scan`. This includes the current partial minute in totals. Observed rates use only complete minutes.
 
-In model JSON, `observedOutput` has exclusive `until`, `from`, `lastMinuteTPS`, `peakMinuteTPS`, `averageTPS` and, when positive, `peakAt` in Unix seconds. `distributions` includes counts, token volume for size measures, reporting samples, units, exact extrema and upper-inclusive bin boundaries. Input ranges above 100k end at 128k, 200k, 256k, 512k and 1M. The final bin is open-ended. `p50Bin` and `p95Bin` use zero-based nearest-rank indices.
+In model JSON, `observedOutput` has exclusive `until`, `from`, `lastMinuteTPS`, `peakMinuteTPS`, `averageTPS` and, when positive, `peakAt` in Unix seconds. `distributions` includes counts, token volume for size measures, reporting samples, units, exact extrema and upper-inclusive bin boundaries. Input ranges above 100k end at 128k, 200k, 256k, 512k and 1M. The final bin is open-ended. `p50Bin`, `p90Bin`, `p95Bin` and `p99Bin` use zero-based nearest-rank indices.
 
 ### Optional response metadata
 

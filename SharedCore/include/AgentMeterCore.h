@@ -1,11 +1,12 @@
 #ifndef AGENT_METER_CORE_H
 #define AGENT_METER_CORE_H
-#define AM_VERSION "0.4.3"
+#define AM_VERSION "0.4.4"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
 #include "Pricing.h"
 #include "ModelProfile.h"
+#include "Comparison.h"
 #include <string.h>
 #ifdef __cplusplus
 extern "C" {

@@ -21,6 +21,8 @@ int runQuery(int argc, char **argv)
     const auto help = parser.addHelpOption();
     parser.addOption({"json","Print today's local counters as JSON."});
     parser.addOption({"by","Group rows by providers, models, sessions or agents.","group","providers"});
+    parser.addOption({"left","Compare two exact group keys with --by models --right KEY --json.","key"});
+    parser.addOption({"right","Baseline model group. Differences are left minus right.","key"});
     parser.addOption({"filter","Match part of a group label, case insensitive.","text"});
     parser.addOption({"minutes","Limit grouped values to N clock minutes today including the current minute.","N"});
     parser.addOption({"scan","Read eligible logs once if no running dashboard is available."});
@@ -37,6 +39,14 @@ int runQuery(int argc, char **argv)
         return printHelp(1);
     }
     if (parser.isSet(help)) return printHelp(0);
+    const bool pair=parser.isSet("left") || parser.isSet("right");
+    const auto left=parser.value("left"), right=parser.value("right");
+    if (pair) {
+        if (left.isEmpty() || right.isEmpty() || left==right || parser.value("by")!="models" ||
+            !parser.isSet("json")) return printHelp(1);
+        for (const auto &option : {"machines","report","statusline","prices","version","tree","filter"})
+            if (parser.isSet(option)) return printHelp(1);
+    }
     if (parser.isSet("version")) {
         if (parser.isSet("json")) {
             const QJsonObject v{{"version",AM_VERSION},{"schema",1},{"client","qt"}};
@@ -122,13 +132,37 @@ int runQuery(int argc, char **argv)
         result["tree"]=processTree(rows.toArray(),"cpuPct",parser.value("pid").toLongLong());
         result["scope"]="recognized AI processes only";
     }
-    if (parser.isSet("compact") || parser.isSet("tree")) {
+    if (pair || parser.isSet("compact") || parser.isSet("tree")) {
         QJsonObject concise;
         for (const QString k : {"asOf","partial","stale","readErrors","from","through","groupWindowMinutes",
                                 "liveDashboard","snapshotFallback","scope"})
             if (result.contains(k)) concise[k]=result.value(k);
         const QString field=parser.isSet("tree") ? QString("tree") : group;
-        concise[field]=result.value(field);
+        if (pair) {
+            const auto models=result.value("models").toObject();
+            auto totals=[&](const QString &key) {
+                const auto row=models.value(key).toObject();
+                auto n=[&](const QString &k){ return row.value(k).toInteger(); };
+                // Older live dashboards omit timing sums. A rounded mean cannot replace them.
+                return AMModelTotals{n("records"),n("input"),n("cached"),n("output"),n("pricedRecords"),
+                    row.value("estimatedUSD").toDouble(),n("ttft-msSum"),row.contains("ttft-msSum")?n("ttft-msKnown"):0,
+                    n("turn-msSum"),row.contains("turn-msSum")?n("turn-msKnown"):0,n("limited"),n("limitedKnown")};
+            };
+            const auto a=totals(left), b=totals(right);
+            if (!a.records || !b.records) {
+                QTextStream(stderr)<<"One or both model keys have no records in this selection."<<Qt::endl;
+                return 2;
+            }
+            QJsonObject metrics;
+            auto number=[](double x) { return x<0 ? QJsonValue(QJsonValue::Null) : QJsonValue(x); };
+            for (int i=0;i<AM_COMPARISON_COUNT;++i) {
+                auto l=am_reading(a,i), r=am_reading(b,i);
+                metrics[QString::fromLatin1(l.key)]=QJsonObject{{"left",number(l.value)},{"right",number(r.value)},
+                    {"leftSamples",qint64(l.samples)},{"rightSamples",qint64(r.samples)},
+                    {"delta",l.value<0 || r.value<0 ? QJsonValue(QJsonValue::Null) : QJsonValue(l.value-r.value)}};
+            }
+            concise["left"]=left; concise["right"]=right; concise["metrics"]=metrics;
+        } else concise[field]=result.value(field);
         result=concise;
     }
     QTextStream(stdout) << QJsonDocument(result).toJson(QJsonDocument::Compact) << Qt::endl;
