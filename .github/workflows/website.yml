@@ -19,6 +19,10 @@ jobs:
         with:
           node-version: 24
       - run: node website/build.mjs && node --test website/test.mjs
+      - name: Confirm public download links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node website/check-release.mjs
       - name: Check both hosting modes and start isolated site
         run: |
           TUNNEL_NETWORK=web docker compose -f website/compose.yaml -f website/compose.tunnel.yaml config --quiet

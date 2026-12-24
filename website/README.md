@@ -1,0 +1,76 @@
+# AgentMeter website
+
+The public product site is a static bundle. It includes an interactive demo with synthetic data, desktop and CLI downloads, [support](support.html) and [privacy](privacy.html). It needs no database, application service, API keys or analytics. Build from the repository root so the builder can use the shared app artwork, screenshots and licenses.
+
+**Only publish the website.** Keep the fleet aggregator, mobile feed and SSH access private. Do not mount your home directory, user logs or the repository in the web container. Use a dedicated hostname with the site at its root.
+
+[Desktop preview](preview.webp) · [Mobile preview](mobile.webp)
+
+## Self-host with Cloudflare Tunnel
+
+For a connector running directly on the same machine, use Docker Compose v2.
+
+```sh
+git clone https://github.com/Kit3713/AgentMeter.git
+cd AgentMeter
+docker compose -f website/compose.yaml up -d --build --wait
+curl -I http://127.0.0.1:8787/
+```
+
+1. Confirm the origin returns HTTP 200. By default only the loopback interface on the Docker host receives the published port. To use another port, prefix the Compose command with `SITE_PORT=8788` and adjust the origin URL.
+2. In [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/), select a healthy connector on this host or create one following Cloudflare’s installation steps. Store its credentials outside this repository.
+3. Add a published application route for the public website hostname. Leave the path empty. Choose **HTTP** and set the service to **127.0.0.1:8787**. Cloudflare serves HTTPS to visitors. No inbound router port forward is needed.
+4. Check the public HTTPS homepage, `/support/`, `/privacy/` and a nonexistent page (HTTP 404). Check a download points to the expected GitHub release. Leave script injection and third-party analytics disabled so the privacy page and content policy stay accurate.
+
+For a 502, first test the origin from the connector's machine. If the connector runs in a container, use the next section. A stopped server or connector takes the site offline.
+
+### When cloudflared runs in Docker
+
+Use a dedicated external Docker network shared with your existing connector. Replace `website-tunnel` with that network's name. The override removes the host port and requires Docker Compose 2.24.4 or newer.
+
+```sh
+export TUNNEL_NETWORK=website-tunnel
+docker compose -f website/compose.yaml -f website/compose.tunnel.yaml up -d --build --wait
+```
+
+Set the route's service to **http://agentmeter-site:8787**. Inside the connector, localhost refers to the connector itself. Keep the website off the private fleet network.
+
+### Updates and rollback
+
+Use a dedicated checkout. Save `git rev-parse HEAD` before updating, run `git pull --ff-only`, then repeat the same Compose command. For rollback, build the saved revision from a separate worktree with the same Compose project name. To stop the origin, use the same Compose files with `down`. Remove the public route if retiring the hostname.
+
+## Run directly without Docker
+
+Node.js 24 requires no package installation for the build, server or core tests.
+
+```sh
+node website/build.mjs
+node --test website/test.mjs
+node website/server.mjs
+```
+
+Open [the local preview](http://127.0.0.1:8787/). The server loads the public files once and listens on loopback by default. Restart it after rebuilding. Use a service supervisor if running this way permanently. Set `PORT` to change ports and keep `HOST` unset or set to `127.0.0.1` for a host connector.
+
+## Move to Cloudflare Pages
+
+Use [Pages Git integration](https://developers.cloudflare.com/pages/configuration/build-configuration/) with these settings.
+
+| Setting | Value |
+| --- | --- |
+| Production branch | `main` |
+| Framework preset | None |
+| Root directory | Leave blank (repository root) |
+| Build command | `node website/build.mjs` |
+| Build output directory | `website/dist` |
+| Environment variable | `NODE_VERSION=24` |
+
+Alternatively upload **only the contents of website/dist**, including `_headers` and `404.html`. Each successful [website workflow](../.github/workflows/website.yml) also builds this directory as the `agentmeter-website` artifact. No server, tunnel or data migration is needed on Pages.
+
+Test the Pages preview URL first. When ready, retire the old hostname route and its conflicting DNS record, then attach that hostname under the Pages project's custom domains. Verify HTTPS and downloads again before stopping the old origin. Keep any other tunnel routes intact.
+
+## Maintain the site
+
+- Update [release.mjs](release.mjs) only when a public stable release has all listed files. Run `node website/check-release.mjs` with GitHub CLI to verify the published URLs. Check platform requirements and signing language in the homepage and support guide. Draft builds stay off the download page.
+- Edit [home.html](home.html), [layout.html](layout.html), [support.html](support.html) and [privacy.html](privacy.html). The build copies an explicit list of files. Add new assets to both the builder and Docker context allowlist. Keep real fleet information out of screenshots.
+- The workflow checks routes, downloads, caching, headers and the running image. It exercises keyboard and pointer controls in Chrome across six widths and saves screenshots. Browser testing is optional locally and uses Chrome with `playwright-core` as shown in the workflow.
+- Inter font files are bundled under the [SIL Open Font License](static/fonts/Inter-LICENSE.txt). See the [provider artwork license](../Logos/LICENSE) and [project license](../LICENSE).

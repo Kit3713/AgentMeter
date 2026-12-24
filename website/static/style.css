@@ -215,3 +215,14 @@ summary{cursor:pointer;font-weight:600}
  .compatible .wrap div{font-size:13px}.head .git .ico{display:none}.agent{font-size:.97em}.pane{padding-inline:1em}
 }
 @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+
+@media (scripting:none){
+ #menu,.monitor,.cmds,#copy{display:none}
+ .intro{grid-template-columns:1fr}
+ .pitch p{max-width:570px}
+}
+@media (scripting:none) and (max-width:730px){
+ .head{height:auto;flex-wrap:wrap;padding-block:15px;gap:12px}
+ nav{display:flex;position:static;flex-wrap:wrap;order:3;font-size:14px;padding:0;background:transparent;border:0;gap:12px}
+ nav a{padding:0}
+}
