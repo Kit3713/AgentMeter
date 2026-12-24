@@ -59,7 +59,7 @@ void Bucket::add(const Event &e, bool profile)
     }
     for (auto [key,n] : e.details.asKeyValueRange()) {
         if (key=="eval-ms" && n>0) detail("decode-tps",e.output);
-        if (key=="prefill-ms" && n>0) detail("prefill-tps",e.cached+e.fresh);
+        if (key=="prefill-ms" && n>0) detail("prefill-tps",e.details.value("prefill-count",e.cached+e.fresh));
         detail(key,n);
     }
     last = qMax(last,e.at);
@@ -519,6 +519,20 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
             if (out<0) return;
             e.output = out+qMax<qint64>(0,e.thinking);
             e.details["tool-prompt"]=number(u["toolUsePromptTokenCount"],-1);
+        } else if (row["usage"]["tokens"].isObject()) {
+            const auto u=row["usage"]["tokens"].toObject();
+            e.fresh=number(u["input_tokens"],-1);
+            e.output=number(u["output_tokens"],-1);
+        } else if (row["usage"].toObject().contains("inputTokens")) {
+            const auto u=row["usage"].toObject();
+            const auto input=number(u["inputTokens"],-1), total=number(u["totalTokens"],-1);
+            e.output=number(u["outputTokens"],-1);
+            e.cached=u.contains("cacheReadInputTokens")?number(u["cacheReadInputTokens"],-1):0;
+            e.write=number(u["cacheWriteInputTokens"],-1);
+            const auto write=qMax<qint64>(0,e.write);
+            if (input<0 || e.output<0 || e.cached<0 || (u.contains("cacheWriteInputTokens") && e.write<0) ||
+                (total!=input+e.output+e.cached+write && total!=input+e.output) || total<e.output+e.cached+write) return;
+            e.fresh=total-e.output-e.cached;
         } else if (row["usage"].isObject()) {
             const auto u = row["usage"].toObject();
             if (u.contains("input_tokens") && (u.contains("cache_creation_input_tokens") || u.contains("cache_read_input_tokens") || u.contains("server_tool_use"))) {
@@ -541,6 +555,21 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
             e.fresh = number(row["input"],-1);
             e.cached = number(row["cached"]);
             e.output = number(row["output"],-1);
+        }
+        if (row["timings"].isObject() && !row.contains("eval_count")) {
+            const auto timing=row["timings"].toObject();
+            const auto out=number(timing["predicted_n"],-1), in=number(timing["prompt_n"],-1);
+            const auto cached=timing.contains("cache_n")?number(timing["cache_n"],-1):0;
+            const auto decode=timing["predicted_ms"].toDouble(-1), prompt=timing["prompt_ms"].toDouble(-1);
+            if (out>=0 && out==e.output && decode>=0.5 && decode<=86400000)
+                e.details["eval-ms"]=qRound64(decode);
+            if (in>=0 && cached>=0 && e.fresh>=0 && in+cached==e.fresh+e.cached &&
+                (e.cached==cached || !e.cached) && e.write<0 && prompt>=0.5 && prompt<=86400000) {
+                e.fresh=in;
+                e.cached=cached;
+                e.details["prefill-count"]=in;
+                e.details["prefill-ms"]=qRound64(prompt);
+            }
         }
         enrich(e,row);
         add(id, e);

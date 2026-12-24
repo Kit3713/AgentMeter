@@ -84,6 +84,31 @@ class Insights : public QWidget {
     QComboBox *reference = new QComboBox;
     QPushButton *compare = new QPushButton("Explore all usage");
     QTableWidget *shares = new QTableWidget;
+    QTableWidget *inference=new QTableWidget;
+    void fillInference() {
+        inference->setRowCount(0);
+        const auto end=last.now/60+1;
+        for (auto [name,model] : std::as_const(last.models).asKeyValueRange()) {
+            if (!name.startsWith("Local AI · ")) continue;
+            auto m=model.slice(end-15,end);
+            if (!m.records) continue;
+            auto rate=[&](const QString &key) {
+                const auto v=m.metric(12+int(detailNames().indexOf(key)));
+                return v<0 ? QString("—") : QString("%1 tok/s · %2 timed").arg(v).arg(m.samples.value(key));
+            };
+            const int row=inference->rowCount();
+            inference->insertRow(row);
+            int j=0;
+            const QStringList cells{name.section(" · ",1),QString::number(m.records),QLocale().toString(m.output),
+                rate("prefill-tps"),rate("decode-tps")};
+            for (const auto &text : cells) {
+                auto item=new QTableWidgetItem(text);
+                item->setToolTip(text);
+                inference->setItem(row,j++,item);
+            }
+        }
+        inference->setVisible(inference->rowCount()>0);
+    }
     void comparison() {
         QStringList names = last.providers.keys();
         for (const auto &name : last.detected) if (!names.contains(name)) names << name;
@@ -199,6 +224,7 @@ class Insights : public QWidget {
         const QStringList keys{"cpuPct","memoryBytes","readBps","writeBps"};
         int field = metric->currentIndex();
         bool local = page==3;
+        if (local) fillInference();
         auto display = [](QJsonValue n,int f)->QVariant {
             if (!n.isDouble()) return QString("—");
             return qRound64(n.toDouble()*(f>0 && f<4 ? 0.0001 : 100.0))/100.0;
@@ -325,6 +351,15 @@ public:
         connect(compare,&QPushButton::clicked,this,[this]{if (compareAll) compareAll();});
         layout->addWidget(shares,1);
         layout->addWidget(graph);
+        inference->setColumnCount(5);
+        inference->setHorizontalHeaderLabels({"Model · 15 min","Records","Output","Prefill","Decode"});
+        inference->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        inference->verticalHeader()->hide();
+        inference->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        inference->setMinimumHeight(90);
+        inference->setMaximumHeight(160);
+        inference->hide();
+        layout->addWidget(inference);
         layout->addWidget(findProcess);
         layout->addWidget(rows,1);
         connect(rows,&QTableWidget::cellClicked,this,[this](int i,int) {
@@ -367,6 +402,7 @@ public:
         tree->setVisible(id>=1 && id<=3);
         freeze->setChecked(false);
         shares->setVisible(id==4);
+        inference->hide();
         reference->setVisible(id==4);
         compare->setVisible(id==4);
         graph->setVisible(id<=4);

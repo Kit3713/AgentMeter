@@ -36,7 +36,13 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,b
         const auto tool=row["provider"].toString();
         auto &t=resources[tool];
         t["processes"]=t["processes"].toInt()+1;
-        if (row["local"].toBool() && !runtimes.contains(tool)) runtimes.append(tool);
+        if (row["local"].toBool()) {
+            if (!runtimes.contains(tool)) runtimes.append(tool);
+            if (row["cpuPct"].isDouble())
+                result["runtimeCPUPercent"]=qMin(100.,result.value("runtimeCPUPercent").toDouble()+row["cpuPct"].toDouble());
+            if (row["memoryBytes"].isDouble())
+                result["runtimeMemoryBytes"]=result.value("runtimeMemoryBytes").toInteger()+row["memoryBytes"].toInteger();
+        }
         for (const QString key : {"cpuPct","memoryBytes","readBps","writeBps","gpuMsPerSecond"}) {
             if (!row[key].isDouble()) continue;
             QString k=key=="cpuPct" ? QString("cpuPercent") : key;
@@ -82,6 +88,19 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,b
     result["jobs"]=jobs; result["subagents"]=subs;
     result["tools"]=tools; result["runtimes"]=QJsonArray::fromStringList(runtimes);
     return result;
+}
+inline void includeHistory(QJsonObject &report,QJsonArray &history) {
+    const auto t=report.value("timestamp").toInteger();
+    while (!history.isEmpty() && history.last().toArray().at(0).toInteger()/60>=t/60) history.removeLast();
+    while (!history.isEmpty() && history.first().toArray().at(0).toInteger()/60<=t/60-60) history.removeFirst();
+    auto cpu=[](QJsonValue n){return n.isDouble()?qRound(n.toDouble()*10):-1;};
+    history.append(QJsonArray{t,cpu(report.value("aiCPUPercent")),report.value("aiMemoryBytes").toInteger(-1),
+                              report.value("writeBytesPerSecond").toInteger(-1),cpu(report.value("runtimeCPUPercent"))});
+    report["history"]=history;
+    while (history.size()>1 && QJsonDocument(report).toJson(QJsonDocument::Compact).size()>16384) {
+        history.removeFirst();
+        report["history"]=history;
+    }
 }
 inline bool write(const QString &path,const QJsonObject &report) {
     const auto name=report["id"].toString();
@@ -178,6 +197,20 @@ inline bool decode(QJsonObject &report,qint64 &total,qint64 &agents) {
             filtered.append(out);
         }
         clean[kind]=filtered;
+    }
+    if (r.contains("history")) {
+        const auto records=r["history"].toArray();
+        if (records.isEmpty() || records.size()>60) return false;
+        qint64 prev=0;
+        for (QJsonValue raw : records) {
+            const auto p=raw.toArray();
+            if (p.size()!=5) return false;
+            for (QJsonValue n : p) if (!n.isDouble() || n.toInteger(-2)<-1) return false;
+            if (!am_valid_point(r["timestamp"].toInteger(),prev,p.at(0).toInteger(),p.at(1).toInteger(),
+                p.at(2).toInteger(),p.at(3).toInteger(),p.at(4).toInteger())) return false;
+            prev=p.at(0).toInteger();
+        }
+        clean["history"]=records;
     }
     report=clean;
     return true;

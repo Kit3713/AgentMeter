@@ -2,6 +2,12 @@
 
 This source target uses Qt 6.8 or newer, CMake 3.21+, a C++17 compiler, and the SQLite driver shipped with Qt. Use the open-source shared Qt build with Widgets, Concurrent, Network and SQL. The charts use QPainter. AgentMeter code remains under the repository MIT license. Qt and its plugins retain their own licenses. Before distributing binaries, check [Qt’s licensing terms](https://doc.qt.io/qt-6/licensing.html) and [LGPL obligations](https://www.qt.io/development/open-source-lgpl-obligations) for the exact modules, include required notices, license texts and corresponding library source access, and allow users to replace the libraries. No Qt runtime is vendored in the source tree.
 
+## Fleet and local models in v0.4.6
+
+Run `agentmeter.exe --report workstation --folder D:\Reports --every 30 --history` with an existing private folder. Select the same folder under **Fleet** on the receiving machine. Choose a host and measurement above the chart. Query `agentmeter.exe --machines --folder D:\Reports` for the full report. The AppImage accepts the same options with a Linux path.
+
+**Local AI** shows recent model activity when a dedicated usage folder supplies records. Prefill and decode rates each include the number of timed observations. A runtime process alone cannot establish that a model is generating tokens.
+
 ## Investigate a session in v0.4.5
 
 The dashboard opens on **Agents**. Select a provider in the sidebar to see its model, daily, session and live views. Select **History** to return to all providers. Ctrl+1 through Ctrl+8 switch monitor pages. **Settings** contains separate source and widget controls.

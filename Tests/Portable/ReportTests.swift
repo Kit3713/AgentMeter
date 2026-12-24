@@ -107,6 +107,18 @@ final class ReportTests: XCTestCase {
     var report = MachineReport(name:"worker",platform:"Linux",sample:Impact(load:load,rows:[],notes:[]))
     XCTAssertTrue(report.valid)
     XCTAssertNil(report.tokenSummary)
+    var rolling=report
+    var samples=(0..<80).map { [now-4800+$0*60,0,0,-1,-1] }
+    rolling.includeHistory(&samples)
+    rolling.includeHistory(&samples)
+    XCTAssertEqual(samples.count,60)
+    XCTAssertTrue(rolling.valid)
+    rolling.history=[[now,0,0,0,0],[now,0,0,0,0]]
+    XCTAssertFalse(rolling.valid)
+    rolling.history=[[now,1011,0,0,0]]
+    XCTAssertFalse(rolling.valid)
+    rolling.history=[[now-3600,0,0,0,0]]
+    XCTAssertFalse(rolling.valid)
     let plain = try JSONEncoder().encode(report)
     XCTAssertFalse(String(decoding:plain,as:UTF8.self).contains("tokens"))
     report.tokens = totals

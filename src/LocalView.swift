@@ -24,7 +24,7 @@ struct LocalView: View {
             Button("Enable process monitoring in Settings…") { store.show(6) }
           }
           if !Savings.indices.isEmpty { LocalSavings(now:d.meter.updated,store:store) }
-          LocalTokens(store:store,meter:d.meter)
+          LocalTokens(store:store,meter:d.meter,rates:d.localRates)
           Text("Closing the window keeps monitoring active. Click the Dock icon to reopen it or press ⌘Q to quit.")
             .font(.caption).foregroundStyle(soft)
         }
@@ -182,6 +182,11 @@ private struct LocalSavings: View {
 private struct LocalTokens: View {
   @ObservedObject var store: Store
   let meter: Meter
+  let rates:[String:Report.Values]
+  func speed(_ r:Report.Values, _ key:String) -> String {
+    guard let value=r.value(key) else { return "—" }
+    return value.formatted()+" tok/s · "+String(r.known(key))+" timed"
+  }
   var body: some View {
     let indices = sources.indices.filter { sources[$0].enabled && sources[$0].kind == 6 }
     let totals = sum(indices.map { meter.today[$0] })
@@ -205,6 +210,10 @@ private struct LocalTokens: View {
         UsageRow(label:"Source · model",c:nil,color:soft)
         ForEach(models,id:\.self) { model in
           UsageRow(label:model,c:meter.models[model],color:.white)
+          if let r=rates[model] {
+            Text("15 min · "+String(r.requests)+" records   ·   Prefill "+speed(r,"prefill-tps")+"   ·   Decode "+speed(r,"decode-tps"))
+              .font(.caption).monospacedDigit().foregroundStyle(soft)
+          }
         }
         Divider()
         UsageRow(label:"Total",c:totals,color:accent)
@@ -392,6 +401,33 @@ private struct FleetDetails: View {
     }
   }
 }
+private struct HostHistory: View {
+  let points:[[Int]]
+  @AppStorage("fleetHistoryField") private var field=1
+  var body: some View {
+    let unit=field==2 ? "B" : field==3 ? "B/s" : "%"
+    let values:[(Int,Double)] = points.compactMap { row in
+      guard (1...4).contains(field), row.count==5, row[field]>=0 else { return nil }
+      return (row[0], Double(row[field])/(unit=="%" ? 10 : 1))
+    }
+    VStack(alignment:.leading) {
+      HStack {
+        Text("Last hour · \(values.count) measured minutes")
+        Spacer()
+        Picker("Trend",selection:$field) {
+          Text("AI CPU").tag(1)
+          Text("Memory").tag(2)
+          Text("Writes").tag(3)
+          Text("Runtime CPU").tag(4)
+        }.frame(width:180)
+      }
+      if !values.isEmpty {
+        Plot("Host samples",accent,values,unit,bars:true).frame(height:110)
+      } else { Text("No measurements for this metric.").foregroundStyle(soft) }
+    }
+  }
+}
+
 private struct MachineCard: View {
   let item: MachineReport, now: Int
   var body: some View {
@@ -415,6 +451,7 @@ private struct MachineCard: View {
       }.opacity(fresh ? 1 : 0.55)
       Text(item.runtimes.isEmpty ? "No recognized local runtime" : item.runtimes.joined(separator:"  ·  "))
         .font(.callout).foregroundStyle(soft)
+      if let history=item.history { HostHistory(points:history) }
       if let tools = item.tools { FleetDetails(item:item,tools:tools) }
       if let usage = item.tokenSummary {
         Text("Tokens since host midnight · \(usage)").font(.callout.monospacedDigit())

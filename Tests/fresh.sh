@@ -51,7 +51,7 @@ assert sum(r["input"] + r["cached"] + r["output"] for r in d["tokens"]) == 60
 assert all(set(row)=={"provider","input","cached","output"} for row in d["tokens"])'
 echo "PASS • shared reports contain only provider aggregates"
 mkdir "$area/fleet"
-"$cli" report --name one --details --models --folder "$area/fleet"
+"$cli" report --name one --details --history --models --folder "$area/fleet"
 "$cli" machines --folder "$area/fleet" --json | python3 -c '
 import json,sys
 x=json.load(sys.stdin)
@@ -106,11 +106,11 @@ assert native["limitStopPct"]["delta"] is None and native["usdPerPricedRecord"][
 print("PASS • Swift and Qt model comparisons, unavailable metrics and invalid pairs")
 print("PASS • Swift and Qt model distributions, tool counts, coverage and privacy")
 MODELS
-  "$2" --report qt-node --models --folder "$area/fleet"
+  "$2" --report qt-node --history --models --folder "$area/fleet"
   "$cli" machines --folder "$area/fleet" --json | python3 -c '
 import json,sys
 x=json.load(sys.stdin)
-assert all(len(r["models"])>=2 for r in x["machines"])
+assert all(len(r["models"])>=2 and len(r["history"][0])==5 for r in x["machines"])
 assert x["fleet"]["hosts"]==2 and x["fleet"]["tokens"]==120 and x["fleet"]["priced"]==4, x["fleet"]'
   "$2" --machines --folder "$area/fleet" | python3 -c 'import json,sys; assert json.load(sys.stdin)["hosts"]==2'
   "$cli" report --name tokens-only --tokens --folder "$area/fleet"
@@ -121,6 +121,8 @@ d=json.loads((root/"one.agentmeter.json").read_text())
 d["ignored"]="private-field"
 d["tools"][0]["extra"]="private-field"
 (root/"one.agentmeter.json").write_text(json.dumps(d))
+bad=dict(d,id="invalidhistory",history=[[d["timestamp"],1011,0,0,0]])
+(root/"invalidhistory.agentmeter.json").write_text(json.dumps(bad))
 d["id"]="duplicate"
 d["tools"].append(d["tools"][0])
 (root/"duplicate.agentmeter.json").write_text(json.dumps(d))
@@ -133,6 +135,8 @@ for path in sys.argv[1:]:
     raw=open(path).read()
     assert "private-field" not in raw and "duplicate" not in raw
     data=json.loads(raw)
+    assert "invalidhistory" not in raw
+    assert sum("history" in r for r in data["machines"])==2
     totals=data.get("fleet",data)
     assert totals["hosts"]==3 and totals["tokens"]==180,(totals["hosts"],totals["tokens"])
 CHECK

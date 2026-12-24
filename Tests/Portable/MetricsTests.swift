@@ -136,6 +136,20 @@ extension MetricsTests {
     XCTAssertEqual(totals.known("searches"),1)
     XCTAssertNil(totals.value("load-ms"))
   }
+  func testAdditionalProvidersAndTimedInference() throws {
+    let h=History(), reader=LogReader(h)
+    reader.local(["id":"c","model":"command","created":h.now,"usage":["tokens":["input_tokens":31,"output_tokens":3],
+      "billed_units":["input_tokens":1,"output_tokens":2]]],0)
+    reader.local(["id":"b","model":"nova","created":h.now,"usage":["inputTokens":30,"outputTokens":5,
+      "cacheReadInputTokens":20,"cacheWriteInputTokens":10,"totalTokens":65]],0)
+    reader.local(["id":"bad","model":"nova","created":h.now,"usage":["inputTokens":10,"outputTokens":8,"totalTokens":2]],0)
+    reader.local(["id":"t","model":"local","created":h.now,"usage":["prompt_tokens":50,"completion_tokens":10],
+      "timings":["prompt_n":20 as Any,"cache_n":30,"prompt_ms":100.2,"predicted_n":10,"predicted_ms":200.4]],0)
+    XCTAssertEqual(h.pending.map { $0.1.counts.total },[34,65,60])
+    XCTAssertEqual(h.pending.map { $0.1.counts.cached },[0,20,30])
+    XCTAssertEqual(h.pending.last?.1.counts.telemetry?["prefill-count"],20)
+    XCTAssertEqual(h.pending.last?.1.counts.telemetry?["eval-ms"],200)
+  }
   func testUsageShapes() throws {
     let h = History(), reader = LogReader(h)
     reader.local(["id":"d","created":h.now,"model":"deepseek-chat","usage":["prompt_tokens":50,

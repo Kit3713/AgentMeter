@@ -49,6 +49,14 @@ jobs:
       - run: cmake -S Desktop -B build-desktop -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build-desktop --config Release --parallel 2
       - run: ctest --test-dir build-desktop -C Release --output-on-failure
+        env:
+          AGENTMETER_TEST_VIEW: ${{ github.workspace }}/build-desktop/preview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Synthetic-UI-${{ runner.os }}
+          path: build-desktop/preview-*.png
+          if-no-files-found: error
+          retention-days: 7
       - if: runner.os == 'Windows'
         timeout-minutes: 2
         run: ./build-desktop/Release/agentmeter.exe --help

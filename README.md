@@ -173,6 +173,8 @@ agentmeter.exe --report workstation --models --folder "Z:\AgentReports" --every 
 
 The reporter runs until stopped. On macOS, add `--announce` to the Swift command to advertise the alias on the LAN via Bonjour. No metrics are served on the network. The Fleet page discovers nearby advertising names while open. Use folder discovery across networks. Model names are opt-in with `--models`. Omit that flag for sensitive deployments.
 
+With v0.4.6, add `--history` to the reporting command for a resource chart per host. The sender retains the last sample per minute for the current run, up to an hour. It writes these measurements inside the existing report. History is off by default and restarts empty. The [format guide](METRICS.md#fleet-history) describes the fields and limits.
+
 Read **Fleet** or query `agentmeter machines --json` on your Mac. Filter with `--name studio`. Only fresh hosts contribute to the rollup. CPU is weighted by logical cores on reporting hosts. Each host counts tokens from its own midnight. Machines with copied logs can duplicate usage. One reporter per physical host with unique logs is recommended. Enable `--details` for tool-level impact, recent agent estimates and token costs. Swift uses a current dashboard snapshot when available. Headless Swift reads Codex, Claude, Grok and configured Local AI JSONL. Qt reads its own sources including Antigravity. Current snapshots do not transfer remote session contents, accounts, quota credentials or full history.
 
 ### Basic resource-only reporting

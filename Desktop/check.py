@@ -99,4 +99,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "private" not in json.dumps(profile)
     sessions=query("--by","sessions","--filter","Mixed")["sessions"]
     assert len(sessions)==2 and "private-session" not in json.dumps(sessions)
+    samples=[
+        {"id":"c","model":"command","usage":{"tokens":{"input_tokens":31,"output_tokens":3},"billed_units":{"input_tokens":1}}},
+        {"id":"b","model":"nova","usage":{"inputTokens":30,"outputTokens":5,"cacheReadInputTokens":20,"cacheWriteInputTokens":10,"totalTokens":65}},
+        {"id":"bad","model":"nova","usage":{"inputTokens":10,"outputTokens":8,"totalTokens":2}},
+        {"id":"t","model":"local","usage":{"prompt_tokens":50,"completion_tokens":10},
+         "timings":{"prompt_n":20,"cache_n":30,"prompt_ms":100.2,"predicted_n":10,"predicted_ms":200.4}}
+    ]
+    (extra/"more.jsonl").write_text("".join(json.dumps(dict(row,timestamp=timestamp,id="extra-"+row["id"]))+"\n" for row in samples))
+    models=query("--by","models","--filter","Mixed")["models"]
+    assert models["API / Mixed · command"]["total"]==34 and models["API / Mixed · nova"]["total"]==65
+    local=models["API / Mixed · local"]
+    assert local["total"]==60 and local["cached"]==30 and local["prefill-tps"]==200 and local["decode-tps"]==50
+    print("PASS · Cohere, Bedrock, llama.cpp timed prefill and decode")
     print("PASS · Qt per-model input volume, timing ranges, outcomes and rate coverage")

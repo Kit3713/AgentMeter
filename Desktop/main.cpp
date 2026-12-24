@@ -190,6 +190,24 @@ class Window : public QWidget {
     QWidget *fleetPage=new QWidget;
     QLabel *fleetBanner=new QLabel;
     QTreeWidget *hosts=new QTreeWidget;
+    QComboBox *fleetHost=new QComboBox, *fleetField=new QComboBox;
+    ResourceTrend *fleetChart=new ResourceTrend;
+    QJsonObject histories;
+    void drawHistory() {
+        const auto points=histories.value(fleetHost->currentText()).toArray();
+        const int field=fleetField->currentIndex()+1;
+        const bool cpuMetric=field==1 || field==4;
+        QList<QPair<qint64,double>> values;
+        for (QJsonValue raw : points) {
+            const auto p=raw.toArray();
+            const auto n=p.at(field).toInteger();
+            const auto t=p.at(0).toInteger();
+            if (!values.isEmpty()) for (auto m=values.last().first/60+1;m<t/60;++m) values.append({m*60,-1});
+            values.append({t,n<0 ? -1. : n/(cpuMetric?10.:1048576.)});
+        }
+        fleetChart->set(values,cpuMetric?"%":field==2?" MiB":" MiB/s","Reported hour · hover for local time");
+        for (QWidget *w : QList<QWidget*>{fleetHost,fleetField,fleetChart}) w->setVisible(!points.isEmpty());
+    }
     QFutureWatcher<QJsonObject> fleetReader;
     void refreshFleet() {
         if (tabs->currentIndex()!=7 || fleetReader.isRunning()) return;
@@ -202,6 +220,10 @@ class Window : public QWidget {
         for (int i=0;i<hosts->topLevelItemCount();++i)
             if (hosts->topLevelItem(i)->isExpanded()) expanded.insert(hosts->topLevelItem(i)->text(0));
         hosts->clear();
+        histories={};
+        const auto selectedHost=fleetHost->currentText();
+        QSignalBlocker guard(fleetHost);
+        fleetHost->clear();
         fleetBanner->setText(f.isEmpty() ? "Select a private sync folder or mounted Tailscale share." :
             QString("%1 live hosts  ·  ≈%2 agents  ·  %3 tokens  ·  %4 partial  ·  %5 ignored")
             .arg(f["hosts"].toInt()).arg(f["estimatedAgents"].toInteger()).arg(compact(f["tokens"].toInteger()))
@@ -222,6 +244,10 @@ class Window : public QWidget {
         auto size=[](QJsonValue v) {return v.isDouble() ? compact(v.toInteger()) : QString("—");};
         for (QJsonValue r : f["machines"].toArray()) {
             const auto id=r["id"].toString();
+            if (r["history"].isArray()) {
+                histories[id]=r["history"];
+                fleetHost->addItem(id);
+            }
             auto host=new QTreeWidgetItem(hosts,QStringList{id,r["platform"].toString(),r["fresh"].toBool()?"Live":"Stale",
                 show(r["aiCPUPercent"]),size(r["aiMemoryBytes"]),size(r["writeBytesPerSecond"])});
             for (QJsonValue t : r["tools"].toArray())
@@ -235,6 +261,8 @@ class Window : public QWidget {
                     size(t["input"]),size(t["cached"]),size(t["output"])});
             host->setExpanded(expanded.contains(id));
         }
+        if (histories.contains(selectedHost)) fleetHost->setCurrentText(selectedHost);
+        drawHistory();
     }
     QTabBar *tabs = new QTabBar;
     QList<QPushButton*> links;
@@ -825,7 +853,18 @@ public:
         fleetLayout->addLayout(fleetHead);
         hosts->setHeaderLabels({"Host / Tool","OS","Status / Est.","AI CPU %","RAM B","Write B/s","Input","Cached","Output","API est. $"});
         hosts->setColumnWidth(0,185);
-        fleetLayout->addWidget(hosts);
+        auto trendControls=new QHBoxLayout;
+        fleetHost->setAccessibleName("History host");
+        fleetField->addItems({"AI CPU","AI memory","AI write rate","Runtime CPU"});
+        trendControls->addWidget(fleetHost);
+        trendControls->addWidget(fleetField);
+        trendControls->addStretch();
+        fleetLayout->addLayout(trendControls);
+        fleetLayout->addWidget(fleetChart);
+        fleetLayout->addWidget(hosts,1);
+        connect(fleetHost,&QComboBox::currentIndexChanged,this,[this]{drawHistory();});
+        connect(fleetField,&QComboBox::currentIndexChanged,this,[this]{drawHistory();});
+        drawHistory();
         layout->addWidget(fleetPage,1);
         fleetPage->hide();
         connect(chooseFolder,&QPushButton::clicked,this,[this] {
@@ -1229,6 +1268,7 @@ public:
             resize(1260,810);
         }
         if (providers.isEmpty()) return false;
+        for (auto button : providers) if (button->accessibleName().isEmpty()) return false;
         providers.first()->click();
         if (source!=providers.first()->text() || tabs->currentIndex()!=5) return false;
         links.first()->click();
@@ -1242,6 +1282,8 @@ public:
             links.at(index)->click();
             qApp->processEvents();
             if (heading->text()!=tabs->tabText(index)) return false;
+            if (!render.isEmpty() && (index==1 || index==3 || index==4))
+                grab().save(render+"-page"+QString::number(index)+".png");
         }
         panel.show();
         qApp->processEvents();
@@ -1360,8 +1402,16 @@ int selfTest()
     auto s = scan();
     if (s.all.total()!=145 || scan().all.records!=3 || s.all.cached!=110 || s.all.thinking!=2
         || s.all.thinkingKnown!=1 || s.all.write!=2 || s.all.minutes.size()!=1) return 4;
-    if (!Fleet::write(dir.path(),Fleet::report(s,"test-node",1.0)) ||
-        Fleet::read(dir.path())["hosts"].toInt()!=1 || Fleet::valid("../bad")) return 22;
+    QJsonArray points;
+    auto host=Fleet::report(s,"test-node",1.0);
+    for (int i=61;i>=0;--i) {
+        host["timestamp"]=s.now-i*60;
+        Fleet::includeHistory(host,points);
+    }
+    Fleet::includeHistory(host,points);
+    if (points.size()!=60) return 51;
+    if (!Fleet::write(dir.path(),host) ||
+        Fleet::read(dir.path())["machines"].toArray().at(0)["history"].toArray().size()!=60 || Fleet::valid("../bad")) return 22;
     const auto extra = head + R"("id":"deep","model":"deepseek","usage":{"prompt_tokens":20,"prompt_cache_hit_tokens":15,"completion_tokens":5}})" + "\n";
     if (!write(".agentmeter/feeds/DeepSeek/usage.jsonl",extra+extra)) return 8;
     const auto grok = QByteArray("{\"timestamp\":")+QByteArray::number(s.now)+R"(,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":5,"outputTokens":4}}}})"+"\n";

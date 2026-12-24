@@ -163,3 +163,25 @@ agentmeter agents --view running --filter codex
 agentmeter --json --by agents --view attention --compact
 agentmeter --json --by agents --view running --filter codex
 ~~~
+
+## Fleet history
+
+The optional reporter flag `--history` includes a numeric series under `history` in each host's existing version 1 file. Full machine queries include it. Compact summaries exclude it. Each row holds Unix seconds, AI CPU in tenths of a percent, AI memory bytes, write bytes per second and local runtime CPU in tenths of a percent, in that order. A value of -1 means unavailable. The CPU denominator is that host's total logical processor capacity. Memory and I/O have the same platform limitations as the live report.
+
+The sender keeps the latest sample per UTC minute from the current run, capped at 60 minutes. Reports remain limited to 16 KiB. Old samples drop first when space is tight. There is no backfill. Restarting the reporter clears the series. Stale reports can still show their last history. The series never contributes to the sum of live token usage.
+
+## Additional usage formats
+
+Use one dedicated JSONL feed per source. Each completed record needs a stable unique response ID, a model label and an ISO timestamp or Unix creation time. Add these in the exporter if the provider omits them. No browser, API key or provider account is needed to read the file.
+
+- For [Cohere](https://docs.cohere.com/reference/chat), the reader counts `usage.tokens` and excludes `billed_units` from token volume.
+- For [Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_TokenUsage.html), the reader accepts input, output and cache counters only when the reported total reconciles. Writes count within fresh input. Reads count once.
+- For [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md), add the final `timings` object to the usage response. Processed prompt tokens plus cache must agree with input. Predicted tokens must agree with output. Each speed uses the sum of timed tokens divided by the corresponding sum of durations rounded to milliseconds. Mismatched or absent timing does not supply a rate.
+
+~~~json
+{"id":"a","model":"command","created":1798000000,"usage":{"tokens":{"input_tokens":31,"output_tokens":3}}}
+{"id":"b","model":"nova","created":1798000000,"usage":{"inputTokens":30,"outputTokens":5,"cacheReadInputTokens":20,"cacheWriteInputTokens":10,"totalTokens":65}}
+{"id":"c","model":"local","created":1798000000,"usage":{"prompt_tokens":50,"completion_tokens":10},"timings":{"prompt_n":20,"cache_n":30,"prompt_ms":100,"predicted_n":10,"predicted_ms":200}}
+~~~
+
+The last example reports 60 total tokens, 200 processed prompt tokens per second and 50 generated tokens per second. The 30 cached tokens contribute zero to the prompt processing speed. The local model view uses recent observations from today, up to 15 minutes.

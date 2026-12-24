@@ -1,4 +1,5 @@
 import Foundation
+import AgentMeterCore
 
 // Detailed reports contain tool families, never command lines, filenames or session IDs.
 struct FleetTool: Identifiable, Codable {
@@ -85,6 +86,13 @@ struct FleetSummary: Codable {
 /// A single host's aggregate readings. Intentionally no paths, process names, IDs or prompts.
 struct MachineReport: Identifiable, Codable {
   var version = 1
+  var history:[[Int]]?
+  mutating func includeHistory(_ prior:inout [[Int]]) {
+    prior.removeAll { $0[0]/60 <= timestamp/60-60 || $0[0]/60 >= timestamp/60 }
+    func tenths(_ n:Double?) -> Int { n.map { Int(($0*10).rounded()) } ?? -1 }
+    prior.append([timestamp,tenths(aiCPUPercent),aiMemoryBytes ?? -1,writeBytesPerSecond ?? -1,tenths(runtimeCPUPercent)])
+    history=prior
+  }
   var models:[FleetModel]?
   var tools:[FleetTool]?, jobs:Int?, busy:Int?, subagents:Int?, workers:Int?
   var launches:[String:[String:Int]]?
@@ -173,6 +181,14 @@ struct MachineReport: Identifiable, Codable {
       (0...10000000).contains(linked), (0...linked).contains(measured),
       runtimes.count <= 16, runtimes.allSatisfy(LocalEngine.isLocal)
     else { return false }
+    if let history {
+      guard !history.isEmpty, history.count<=60 else { return false }
+      var previous:Int64=0
+      for p in history {
+        guard p.count==5, am_valid_point(Int64(timestamp),previous,Int64(p[0]),Int64(p[1]),Int64(p[2]),Int64(p[3]),Int64(p[4])) else { return false }
+        previous=Int64(p[0])
+      }
+    }
     if let models, models.count > 24 || !models.allSatisfy({ $0.valid }) { return false }
     if let tools {
       guard tools.count <= 32, tools.allSatisfy({ $0.valid }), Set(tools.map { $0.id }).count == tools.count else { return false }
@@ -252,12 +268,13 @@ struct SpeedReport: Decodable {
 
 enum MachineCommand {
   static let guide = """
-  agentmeter report --name HOST [--tokens] [--details] [--models] [--announce] [--folder DIR [--every 15..60]]
+  agentmeter report --name HOST [--tokens] [--details] [--models] [--history] [--announce] [--folder DIR [--every 15..60]]
   agentmeter machines [--folder DIR] [--name HOST] [--json] [--compact]
   report measures this machine independently for one second. Without --folder it prints JSON.
   A folder must already exist. Use a unique label per machine. With --every, keep updating a
   single HOST.agentmeter.json file until stopped. No network listener or automatic file transfer.
   --details includes per-tool CPU, memory, disk, available GPU, estimated activity and cost.
+  --history includes one resource sample per minute over the last hour of this run.
   --models adds up to 24 model names and token breakdowns. Use only with trusted recipients.
   --announce advertises only the host alias via Bonjour on macOS with --every.
   --tokens adds today's Codex, Claude Code, local AI and Grok totals from this user's local logs, counted
@@ -271,7 +288,7 @@ enum MachineCommand {
     let send = args[0] == "report"
     while let key = it.next() {
       guard options[key] == nil else { Report.fail(guide) }
-      if (["--json","--compact"].contains(key) && !send) || (["--tokens","--details","--models","--announce"].contains(key) && send) { options[key] = "yes"; continue }
+      if (["--json","--compact"].contains(key) && !send) || (["--tokens","--details","--models","--history","--announce"].contains(key) && send) { options[key] = "yes"; continue }
       guard key == "--name" || key == "--folder" || (send && key == "--every"),
         let value = it.next(), !value.isEmpty, !value.hasPrefix("--") else { Report.fail(guide) }
       options[key] = value
@@ -310,6 +327,7 @@ enum MachineCommand {
             print(" ",tool.id,"≈",tool.agents,"agents",pct(tool.cpuPercent),"CPU",bytes(tool.memoryBytes),tool.total,"tokens",tool.costText)
           }
           for model in r.models ?? [] { print(" ",model.line) }
+          if let history=r.history { print(" ",history.count,"resource samples · use --json for measurements") }
           if let usage = r.tokenSummary { print("  tokens since host midnight ·",usage) }
         }
         if reports.isEmpty { print("No matching reports") }
@@ -357,6 +375,7 @@ enum MachineCommand {
     if interval == 0 { _ = counter?.update(epoch()) }
     _ = probe.sample(epoch(),children:true)
     Thread.sleep(forTimeInterval:1)
+    var history=[[Int]]()
     repeat {
       let sample = probe.sample(epoch(),children:true)
       var report = MachineReport(name:name,platform:platform,sample:sample)
@@ -371,9 +390,14 @@ enum MachineCommand {
         report.tokensPartial = counter.partial
         if detailed { report.enrich(sample,meter:counter.meter,shareModels:shareModels) }
       }
+      if options["--history"] != nil && report.valid && sample.load.visible>0 { report.includeHistory(&history) }
       if report.valid && sample.load.visible > 0 {
         do {
-          let bytes = try JSONEncoder().encode(report)
+          var bytes = try JSONEncoder().encode(report)
+          while bytes.count>16384, (report.history?.count ?? 0)>1 {
+            report.history?.removeFirst()
+            bytes=try JSONEncoder().encode(report)
+          }
           guard bytes.count <= 16384 else { Report.fail("Report too large. Try without --models.",2) }
           if let folder {
             let url = folder.appendingPathComponent(name + MachineReport.suffix)

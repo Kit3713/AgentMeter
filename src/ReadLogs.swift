@@ -385,6 +385,19 @@ extension LogReader {
       guard reads <= input else { return }
       counts = Counts(fresh:input-reads,cached:reads,output:output+(thoughts ?? 0),reasoning:thoughts,
                       telemetry:fields([("tool-prompt",u["toolUsePromptTokenCount"])]))
+    } else if let u=json["usage"] as? ObjectMap, let tokens=u["tokens"] as? ObjectMap {
+      // Cohere reports measured tokens separately from billed units.
+      guard let input=valid(tokens["input_tokens"]), let output=valid(tokens["output_tokens"]) else { return }
+      counts=Counts(fresh:input,output:output)
+    } else if let u=json["usage"] as? ObjectMap, u["inputTokens"] != nil {
+      // Bedrock exporters differ in whether the cache is included in input.
+      // Only accept an interpretation that reconciles with the reported total.
+      guard let input=valid(u["inputTokens"]),let output=valid(u["outputTokens"]),
+        let total=valid(u["totalTokens"]),let read=valid(u["cacheReadInputTokens"] ?? 0),
+        let write=valid(u["cacheWriteInputTokens"] ?? 0),
+        total==input+output+read+write || total==input+output,
+        total>=output+read+write else { return }
+      counts=Counts(fresh:total-output-read,cached:read,output:output,write:valid(u["cacheWriteInputTokens"]))
     } else if let usage = json["usage"] as? ObjectMap {
       guard let input = valid(usage["prompt_tokens"] ?? usage["input_tokens"]),
         let out = valid(usage["completion_tokens"] ?? usage["output_tokens"]) else { return }
@@ -405,6 +418,26 @@ extension LogReader {
     } else {
       guard let input = valid(json["input"]),let out = valid(json["output"]) else { return }
       counts = Counts(fresh:input,cached:valid(json["cached"]) ?? 0,output:out)
+    }
+    if let t=json["timings"] as? ObjectMap, !ollama {
+      func ms(_ key:String) -> Int? {
+        guard let n=t[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+          (0.5...86400000).contains(n.doubleValue) else { return nil }
+        return Int(n.doubleValue.rounded())
+      }
+      var extra=counts.telemetry ?? [:]
+      if let n=valid(t["predicted_n"]), n==counts.output, let duration=ms("predicted_ms") {
+        extra["eval-ms"]=duration
+      }
+      if let n=valid(t["prompt_n"]), let read=valid(t["cache_n"] ?? 0),
+         n+read==counts.fresh+counts.cached, (counts.cached==read || counts.cached==0),
+         counts.write==nil, let duration=ms("prompt_ms") {
+        counts.cached=read
+        counts.fresh=n
+        extra["prefill-count"]=n
+        extra["prefill-ms"]=duration
+      }
+      if !extra.isEmpty { counts.telemetry=extra }
     }
     enrich(json,&counts)
     let session = (json["session"] as? String).flatMap {

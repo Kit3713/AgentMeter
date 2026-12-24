@@ -1,6 +1,6 @@
 #ifndef AGENT_METER_CORE_H
 #define AGENT_METER_CORE_H
-#define AM_VERSION "0.4.5"
+#define AM_VERSION "0.4.6"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -11,6 +11,16 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// Fleet history is a sparse rolling hour, one sample per UTC minute.
+// Each point is [unix seconds, AI CPU tenths of %, bytes, write B/s, runtime CPU tenths of %].
+// -1 denotes unavailable and never contributes to a chart or average.
+static inline bool am_valid_point(int64_t now,int64_t previous,int64_t t,int64_t cpu,
+                                  int64_t ram,int64_t writes,int64_t runtime) {
+    return t>0 && t<=now && t/60>now/60-60 && (!previous || t/60>previous/60) &&
+           cpu>=-1 && cpu<=1010 && runtime>=-1 && runtime<=1010 &&
+           ram>=-1 && ram<=1000000000000000LL && writes>=-1 && writes<=1000000000000000LL;
+}
 
 // Review signals describe observations only. A long task may be perfectly healthy.
 static inline bool am_long_run(bool busy, int64_t start, int64_t now) {

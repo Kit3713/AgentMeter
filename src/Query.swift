@@ -246,7 +246,7 @@ struct Report {
         "prices":"effective standard USD rates and overrides, --json",
         "savings":"local usage logs priced at Claude API list prices, --json",
         "brief":"snapshot only, top CPU, memory and write rate, --json",
-        "report":"--name HOST [--tokens] [--details] [--models] [--announce] [--folder DIR [--every 15..60]]",
+        "report":"--name HOST [--tokens] [--details] [--models] [--history] [--announce] [--folder DIR [--every 15..60]]",
         "machines":"[--folder DIR] [--name HOST] [--json] [--compact] for just fleet totals, leaders and coverage",
         "impact": [
           "filters": ["--provider", "--limit", "--sort", "--by provider", "--since", "--until",
@@ -465,7 +465,7 @@ struct Report {
         for (key,n) in fields {
           if n>0 && (key=="eval-ms" || key=="prefill-ms") {
             let rate = key=="eval-ms" ? "decode-tps" : "prefill-tps"
-            sums[rate,default:0] += key=="eval-ms" ? c.output : c.cached+c.fresh
+            sums[rate,default:0] += key=="eval-ms" ? c.output : (fields["prefill-count"] ?? (c.cached+c.fresh))
             samples[rate,default:0] += 1
           }
           if key == "finish-code" {

@@ -12,6 +12,7 @@ int runQuery(int argc, char **argv)
     parser.addOption({"report","Write a detailed aggregate report for Fleet.","host"});
     parser.addOption({"folder","Existing private reports directory.","path"});
     parser.addOption({"every","Keep reporting at intervals of 15-60 seconds.","seconds"});
+    parser.addOption({"history","Include up to 60 minute samples of resource use in --report."});
     parser.addOption({"machines","Read Fleet reports from --folder as JSON."});
     parser.addOption({"prices","Print the effective offline token rate catalog in USD."});
     parser.addOption({"version","Print AgentMeter version and exit."});
@@ -40,6 +41,7 @@ int runQuery(int argc, char **argv)
         return printHelp(1);
     }
     if (parser.isSet(help)) return printHelp(0);
+    if (parser.isSet("history") && !parser.isSet("report")) return printHelp(1);
     const auto view=parser.value("view");
     if (parser.isSet("view")) {
         if (parser.value("by")!="agents" || !QStringList{"running","attention","recent"}.contains(view)) return printHelp(1);
@@ -84,6 +86,7 @@ int runQuery(int argc, char **argv)
         if (!Fleet::valid(name) || path.isEmpty() || !QDir(path).exists() ||
             (parser.isSet("every") && (interval<15 || interval>60))) return printHelp(1);
         Reader reader;
+        QJsonArray history;
         auto scan=[&]{return reader.scan(QDir::homePath(),QSettings().value("local").toString(),!interval);};
         scan();
         QElapsedTimer timer; timer.start();
@@ -91,7 +94,9 @@ int runQuery(int argc, char **argv)
         do {
             auto s=scan();
             auto elapsed=timer.restart()/1000.;
-            if (elapsed>0 && elapsed<=95 && !Fleet::write(path,Fleet::report(s,name,elapsed,parser.isSet("models")))) {
+            auto report=Fleet::report(s,name,elapsed,parser.isSet("models"));
+            if (elapsed>0 && elapsed<=95 && parser.isSet("history")) Fleet::includeHistory(report,history);
+            if (elapsed>0 && elapsed<=95 && !Fleet::write(path,report)) {
                 QTextStream(stderr)<<"Unable to save Fleet report."<<Qt::endl;
                 return 2;
             }

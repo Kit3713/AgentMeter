@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.6 · Fleet history and local inference
+
+- Use `--history` with a reporter to include up to one hour of CPU, memory, write rate and runtime CPU samples. The option is off by default.
+- See per-model prefill and decode rates for recent local usage with timing evidence.
+- Import Cohere token records, reconcilable Amazon Bedrock counts and llama.cpp timing fields. See [accepted records](METRICS.md#additional-usage-formats).
+- Capture synthetic Qt screenshots on Windows, Linux and Mac as separate test artifacts.
+
 ## 0.4.5 · Investigate active agents
 
 - Open the Qt app directly on Agents. Select providers in the sidebar, see live CPU beside token traffic, and switch between focused column sets.

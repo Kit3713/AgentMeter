@@ -19,6 +19,7 @@ struct Activity {
   }
 }
 struct ViewData {
+  var localRates=[String:Report.Values]()
   var activity = [String: Activity]()
   var names = [String: String]()
   var impact: Impact?
@@ -204,7 +205,13 @@ final class History {
     }
     recentFacts.removeAll { $0.time <= now - 1800 }
     var activity = [String: Activity]()
-    for f in recentFacts { activity[f.session, default: Activity()].add(f, now: now) }
+    var localRates=[String:Report.Values]()
+    for f in recentFacts {
+      activity[f.session, default: Activity()].add(f, now: now)
+      if f.time>now-900 && f.time>=today && sources[f.source].kind==6 {
+        localRates[keys[f.source]+" "+f.model,default:Report.Values()].add(f.counts)
+      }
+    }
     for key in children.keys {
       let fresh = (children[key] ?? [:]).filter { $0.value.time > now - 120 }
       children[key] = fresh.isEmpty ? nil : fresh
@@ -251,7 +258,7 @@ final class History {
       projectedHour: forecast, limits: limits, exhaust: risks, days: days, models: models,
       problems: issues.sorted(),quietReview:agents.filter { !$0.running && $0.last < now-120 && $0.review?.flagged == true },costs:costs,fiveHourTokens:fiveHours)
     if reuseTimeline, let time = cachedTimeline {
-      return ViewData(activity:activity,meter:meter,time:time,hourly:hourly,daily:daily,agents:agents)
+      return ViewData(localRates:localRates,activity:activity,meter:meter,time:time,hourly:hourly,daily:daily,agents:agents)
     }
     let start = end - 899 * 60
     let minutes = (0..<900).map { j -> [Int] in
@@ -263,6 +270,6 @@ final class History {
       minuteStart: start, minutes: minutes, hours: hourly.map(values), days: daily.map(values))
     cachedTimeline = series
     return ViewData(
-      activity: activity, meter: meter, time: series, hourly: hourly, daily: daily, agents: agents)
+      localRates:localRates, activity: activity, meter: meter, time: series, hourly: hourly, daily: daily, agents: agents)
   }
 }
