@@ -1,0 +1,53 @@
+name: AIPocket
+options:
+  bundleIdPrefix: biz.collver
+  deploymentTarget: {iOS: "26.0"}
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    DEVELOPMENT_TEAM: FXCB8996U3
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  AIPocket:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    dependencies: [{target: PocketWidget}]
+    settings: {base: {PRODUCT_BUNDLE_IDENTIFIER: biz.collver.aipocket, ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon}}
+    entitlements: {path: Generated/App.entitlements, properties: {keychain-access-groups: [$(AppIdentifierPrefix)biz.collver.aipocket.shared]}}
+    info:
+      path: Generated/App-Info.plist
+      properties:
+        CFBundleDisplayName: AI Monitor
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSApplicationCategoryType: public.app-category.utilities
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+  PocketWidget:
+    type: app-extension
+    platform: iOS
+    sources: [Widget, Shared]
+    settings: {base: {PRODUCT_BUNDLE_IDENTIFIER: biz.collver.aipocket.widget}}
+    entitlements: {path: Generated/Widget.entitlements, properties: {keychain-access-groups: [$(AppIdentifierPrefix)biz.collver.aipocket.shared]}}
+    info:
+      path: Generated/Widget-Info.plist
+      properties:
+        CFBundleDisplayName: AI Monitor
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension: {NSExtensionPointIdentifier: com.apple.widgetkit-extension}
+  PocketTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests, Shared, {path: ../sample.json, buildPhase: resources}]
+    settings: {base: {PRODUCT_BUNDLE_IDENTIFIER: biz.collver.aipocket.tests, GENERATE_INFOPLIST_FILE: YES}}
+schemes:
+  AIPocket:
+    build: {targets: {AIPocket: all}}
+    test: {targets: [PocketTests]}

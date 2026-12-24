@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Gauge dial arc (250-degree sweep centered at 54,56 with radius 22) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36,68.65 A22,22 0 1,1 72,68.65"
+        android:strokeColor="#5CE1CA"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.5" />
+    <!-- Scale ticks -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M35.5,56 L38.5,56 M40.9,42.9 L43.0,45.0 M54,37.5 L54,40.5 M67.1,42.9 L65.0,45.0 M69.5,56 L72.5,56"
+        android:strokeColor="#5CE1CA"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <!-- Gauge needle -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,56 L64.5,46.5"
+        android:strokeColor="#5CE1CA"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.0" />
+    <!-- Center hub -->
+    <path
+        android:fillColor="#5CE1CA"
+        android:pathData="M54,51.8 A4.2,4.2 0 1,1 54,60.2 A4.2,4.2 0 1,1 54,51.8 Z" />
+</vector>

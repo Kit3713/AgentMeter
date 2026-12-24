@@ -249,6 +249,10 @@ In **Fleet**, select the local copy of that folder. The same reports are availab
 
 The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchronized. A report older than 150 seconds or more than 10 seconds in the future is marked stale. Reports are snapshots, separate from local history and token accounting. CPU uses each host’s logical processors. Linux reports summed RSS, which can include shared pages multiple times. Linux I/O may include completed children. Host CPU does not account for container quotas.
 
+## Phone apps
+
+[Phone](Phone/README.md) holds companion apps for iPhone and Android, each with a Home Screen widget. They show limits, local model speeds, machines, agents and savings. The phone reads one JSON document from an address on your own private network. Nothing is served until you set that up, and session titles are left out unless you ask for them.
+
 ## Read the dashboard
 
 Switch to AgentMeter with the Dock or ⌘Tab. Click the Dock icon or press ⌘1 to bring back the dashboard. The menu bar rings also toggle the window. ⌘, opens Settings. Closing the window (⌘W) keeps monitoring active. Quit with ⌘Q or the sidebar power button.

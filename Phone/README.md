@@ -1,0 +1,65 @@
+# AgentMeter on the phone
+
+See your own AI machines from your phone: what is left of your usage limits, how fast your local models are running,
+CPU and memory, active agents, and what the local work would have cost at Claude API prices. iPhone and Android, each
+with a Home Screen widget.
+
+<img src="docs/phone.png" width="320" alt="The main screen with sample readings: four tiles, limits, local models, CPU share, savings and agents">
+
+Read-only and private. The apps read one JSON document from an address you type in, over HTTPS. There is no account,
+no analytics and no other server.
+
+## What you need
+
+- A Mac running AgentMeter, for limits, savings, agents and machines.
+- An always-on Linux computer that serves the feed, so the phone still gets an answer while the Mac sleeps.
+- Optional: [AI speed monitor](https://github.com/abc3-Mac/ai-speed-monitor) on that computer, for live model speeds.
+  Without it that card stays empty.
+- A private network the phone can join. These steps use [Tailscale](https://tailscale.com). Do not put the feed on a
+  public address: it has no login.
+
+## Set up the feed
+
+On the Linux computer (Python 3, no packages):
+
+1. Copy `feed/feed.py` and `feed/feed.env.example` to `~/ai-pocket/`, and rename the second one `feed.env`.
+2. Put your user name in `feed/ai-pocket-feed.service`, copy it to `/etc/systemd/system/`, then
+   `sudo systemctl enable --now ai-pocket-feed`.
+3. Publish it on your private network: `tailscale serve --bg --https=443 http://127.0.0.1:8097`. If another machine
+   does the publishing, set `POCKET_BIND` and add that machine to `POCKET_ALLOW`.
+
+On the Mac, run `feed/mac_push.py YOUR_SERVER` every minute, with launchd for example. It sends its part over SSH. When
+the Mac sleeps, model speeds stay live and the phone shows when the Mac was last seen.
+
+Session titles can reveal what you are working on, so the phone shows only the tool name. Pass `--titles` to send them.
+
+Type the address in the app, for example `monitor.example.ts.net`.
+
+## Install on Android
+
+Download [AI-Pocket-Monitor-1.0.apk](https://github.com/abc3-Mac/ai-pocket-monitor/releases/download/v1.0/AI-Pocket-Monitor-1.0.apk)
+on the phone and open it (Android 10 or later). Android asks you to allow installing from your browser, because it is not
+from the Play Store. There is no iPhone download: build that one yourself, below.
+
+## Build the apps
+
+- **iPhone:** Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen). In `ios/project.yml` set your own team and
+  bundle identifiers, run `xcodegen generate`, and open the project. `testflight.sh archive` and `testflight.sh upload`
+  send a build to TestFlight.
+- **Android:** Android SDK 37 and Gradle 9.9. In `android/`, `gradle :app:assembleDebug`. Release builds are unsigned
+  unless `~/.config/ai-pocket-android.properties` names a key.
+
+## Tests
+
+`python3 feed/test_feed.py`, `gradle :app:testDebugUnitTest` in `android/`, and the `AIPocket` scheme in Xcode.
+
+`SPEC.md` describes the document and how both apps behave; `sample.json` is an example of it.
+
+## Next step
+
+The scripts in `feed/` are a bridge. AgentMeter could write this document itself, switched off by default, which would
+remove the script on the Mac and the one-minute delay.
+
+## Credits
+
+The Android app was written with Google Antigravity and the rest with Claude. MIT, like the rest of AgentMeter.

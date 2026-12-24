@@ -1,0 +1,15 @@
+[Unit]
+Description=Private feed for the phone monitor (port 8097, readable by the publishing host only)
+After=network-online.target
+[Service]
+User=YOUR_USER
+WorkingDirectory=/home/YOUR_USER/ai-pocket
+EnvironmentFile=/home/YOUR_USER/ai-pocket/feed.env
+ExecStart=/usr/bin/python3 /home/YOUR_USER/ai-pocket/feed.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+MemoryMax=200M
+[Install]
+WantedBy=multi-user.target

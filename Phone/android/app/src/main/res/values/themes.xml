@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AIPocketMonitor" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#12151D</item>
+        <item name="android:colorBackground">#12151D</item>
+    </style>
+</resources>

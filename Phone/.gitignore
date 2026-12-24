@@ -1,0 +1,14 @@
+.DS_Store
+build/
+.gradle/
+*.xcodeproj/
+Generated/
+local.properties
+__pycache__/
+*.env
+mac.json
+*.jks
+keystore.properties
+!feed.env.example
+!sample.json
+!Contents.json
