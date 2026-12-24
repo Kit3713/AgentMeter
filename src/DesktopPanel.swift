@@ -391,7 +391,7 @@ final class DesktopPanel {
     scanning = true
     scanned = epoch()
     DispatchQueue.global(qos: .utility).async { [weak self] in
-      let items = MachineReport.folder.map { MachineReport.scan($0).items } ?? []
+      let items = MachineReport.combined(MachineReport.folder).items
       DispatchQueue.main.async {
         guard let self else { return }
         self.scanning = false

@@ -93,6 +93,8 @@ struct MachineReport: Identifiable, Codable {
     prior.append([timestamp,tenths(aiCPUPercent),aiMemoryBytes ?? -1,writeBytesPerSecond ?? -1,tenths(runtimeCPUPercent)])
     history=prior
   }
+  var readings:[String:[FleetReading]]?
+  var truncated:Bool?
   var models:[FleetModel]?
   var tools:[FleetTool]?, jobs:Int?, busy:Int?, subagents:Int?, workers:Int?
   var launches:[String:[String:Int]]?
@@ -148,6 +150,21 @@ struct MachineReport: Identifiable, Codable {
   let linked: Int, measured: Int, runtimes: [String]
   var tokens: [TokenTotal]?, tokensSince: Int?, tokensPartial: Bool?
   static let suffix = ".agentmeter.json"
+  static let direct = support.appendingPathComponent("DirectFleet",isDirectory:true)
+  static func combined(_ folder:URL?) -> Inventory {
+    var reports=fm.fileExists(atPath:direct.path) ? scan(direct) : Inventory()
+    if let folder, folder.standardizedFileURL != direct.standardizedFileURL {
+      let shared=scan(folder)
+      reports.unavailable = shared.unavailable || reports.unavailable
+      reports.ignored += shared.ignored
+      let ids=Set(reports.items.map { $0.id.lowercased() })
+      for r in shared.items {
+        if ids.contains(r.id.lowercased()) || reports.items.count>=64 { reports.ignored+=1 }
+        else { reports.items.append(r) }
+      }
+    }
+    return reports
+  }
   static let preference = support.appendingPathComponent("reports-folder")
   static var folder: URL? {
     guard let s = try? String(contentsOf: preference, encoding: .utf8), s.hasPrefix("/") else { return nil }
@@ -189,6 +206,9 @@ struct MachineReport: Identifiable, Codable {
         previous=Int64(p[0])
       }
     }
+    for (group,rows) in readings ?? [:] {
+      guard FleetReading.groups.contains(group), rows.count<=96, rows.allSatisfy({ $0.valid(group) }) else { return false }
+    }
     if let models, models.count > 24 || !models.allSatisfy({ $0.valid }) { return false }
     if let tools {
       guard tools.count <= 32, tools.allSatisfy({ $0.valid }), Set(tools.map { $0.id }).count == tools.count else { return false }
@@ -206,11 +226,12 @@ struct MachineReport: Identifiable, Codable {
       && [aiMemoryBytes,runtimeMemoryBytes,writeBytesPerSecond].compactMap { $0 }.allSatisfy { (0...1000000000000000).contains($0) }
   }
   static func read(_ url: URL) -> MachineReport? {
+    let limit=url.deletingLastPathComponent().standardizedFileURL.path == direct.standardizedFileURL.path ? 524288 : 16384
     guard let info = try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
-      info.isRegularFile == true, info.isSymbolicLink == false, (info.fileSize ?? Int.max) <= 16384,
+      info.isRegularFile == true, info.isSymbolicLink == false, (info.fileSize ?? Int.max) <= limit,
       let handle = try? FileHandle(forReadingFrom:url) else { return nil }
     defer { try? handle.close() }
-    guard let data = try? handle.read(upToCount:16385), data.count <= 16384,
+    guard let data = try? handle.read(upToCount:limit+1), data.count <= limit,
       let item = try? JSONDecoder().decode(Self.self,from:data), item.valid,
       url.lastPathComponent == item.id + suffix else { return nil }
     return item
@@ -268,12 +289,13 @@ struct SpeedReport: Decodable {
 
 enum MachineCommand {
   static let guide = """
-  agentmeter report --name HOST [--tokens] [--details] [--models] [--history] [--announce] [--folder DIR [--every 15..60]]
+  agentmeter report --name HOST [--tokens] [--details] [--snapshot] [--models] [--history] [--announce] [--folder DIR [--every 15..60]]
   agentmeter machines [--folder DIR] [--name HOST] [--json] [--compact]
   report measures this machine independently for one second. Without --folder it prints JSON.
   A folder must already exist. Use a unique label per machine. With --every, keep updating a
   single HOST.agentmeter.json file until stopped. No network listener or automatic file transfer.
   --details includes per-tool CPU, memory, disk, available GPU, estimated activity and cost.
+  --snapshot includes numeric activity, usage, quota and process rows on stdout only.
   --history includes one resource sample per minute over the last hour of this run.
   --models adds up to 24 model names and token breakdowns. Use only with trusted recipients.
   --announce advertises only the host alias via Bonjour on macOS with --every.
@@ -288,7 +310,7 @@ enum MachineCommand {
     let send = args[0] == "report"
     while let key = it.next() {
       guard options[key] == nil else { Report.fail(guide) }
-      if (["--json","--compact"].contains(key) && !send) || (["--tokens","--details","--models","--history","--announce"].contains(key) && send) { options[key] = "yes"; continue }
+      if (["--json","--compact"].contains(key) && !send) || (["--snapshot","--tokens","--details","--models","--history","--announce"].contains(key) && send) { options[key] = "yes"; continue }
       guard key == "--name" || key == "--folder" || (send && key == "--every"),
         let value = it.next(), !value.isEmpty, !value.hasPrefix("--") else { Report.fail(guide) }
       options[key] = value
@@ -296,9 +318,8 @@ enum MachineCommand {
     if let name = options["--name"], !MachineReport.validName(name) { Report.fail(guide) }
     let folder = options["--folder"].map { URL(fileURLWithPath:$0,isDirectory:true) }
     if !send {
-      guard let dir = folder ?? MachineReport.folder else { Report.fail("Choose a reports folder or pass --folder DIR.",2) }
-      let inventory = MachineReport.scan(dir)
-      guard !inventory.unavailable else { Report.fail("Reports folder unavailable",2) }
+      let inventory = folder.map(MachineReport.scan) ?? MachineReport.combined(MachineReport.folder)
+      guard !inventory.unavailable || !inventory.items.isEmpty else { Report.fail("Reports folder unavailable",2) }
       let now = epoch()
       let reports = inventory.items.filter { options["--name"] == nil || $0.id == options["--name"] }
       let fleet = FleetSummary(reports,now:now)
@@ -352,7 +373,10 @@ enum MachineCommand {
     #endif
     #if os(macOS) || os(Linux)
     let shareModels = options["--models"] != nil
-    let detailed = options["--details"] != nil || shareModels
+    let snapshot = options["--snapshot"] != nil
+    if snapshot && folder != nil { Report.fail(guide) }
+    let limit=snapshot ? 524288 : 16384
+    let detailed = options["--details"] != nil || shareModels || snapshot
     #if os(macOS)
     var announcement:NetService?
     if options["--announce"] != nil {
@@ -381,6 +405,7 @@ enum MachineCommand {
       var report = MachineReport(name:name,platform:platform,sample:sample)
       if let live = recentMeter(), options["--tokens"] == nil {
         report.enrich(sample,meter:live,shareModels:shareModels)
+        if snapshot { report.capture(sample,live,shareModels) }
         report.tokensPartial = !live.problems.isEmpty
       } else if detailed || counter != nil {
         if counter == nil { counter = TokenCounter() }
@@ -388,17 +413,18 @@ enum MachineCommand {
         report.tokens = counter.update(report.timestamp,budget:interval > 0 ? 5 : 0)
         report.tokensSince = counter.since
         report.tokensPartial = counter.partial
+        if snapshot { report.capture(sample,counter.meter,shareModels) }
         if detailed { report.enrich(sample,meter:counter.meter,shareModels:shareModels) }
       }
       if options["--history"] != nil && report.valid && sample.load.visible>0 { report.includeHistory(&history) }
       if report.valid && sample.load.visible > 0 {
         do {
           var bytes = try JSONEncoder().encode(report)
-          while bytes.count>16384, (report.history?.count ?? 0)>1 {
+          while bytes.count>limit, (report.history?.count ?? 0)>1 {
             report.history?.removeFirst()
             bytes=try JSONEncoder().encode(report)
           }
-          guard bytes.count <= 16384 else { Report.fail("Report too large. Try without --models.",2) }
+          guard bytes.count <= limit else { Report.fail("Report too large. Try without --models.",2) }
           if let folder {
             let url = folder.appendingPathComponent(name + MachineReport.suffix)
             if fm.fileExists(atPath:url.path) && MachineReport.read(url)?.id != name {

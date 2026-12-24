@@ -1,0 +1,410 @@
+import Foundation
+
+
+// Only explicitly selected, already trusted SSH destinations. No host-key prompts,
+// forwarding, credentials, arbitrary shell input or network listeners.
+struct FleetPeer: Codable, Identifiable, Equatable {
+  let host: String
+  let windows: Bool
+  let models: Bool
+  var id: String { host.lowercased().replacingOccurrences(of: ".", with: "-") }
+  var valid: Bool {
+    MachineReport.validName(id) && host.range(of: #"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,31}\z"#,options:.regularExpression) != nil
+  }
+  static func aliases(_ text:String) -> [String] {
+    var names=Set<String>()
+    for line in text.split(whereSeparator:\.isNewline) {
+      let fields=line.prefix(while:{$0 != "#"}).split(whereSeparator:\.isWhitespace)
+      guard fields.first?.lowercased()=="host" else { continue }
+      for field in fields.dropFirst() {
+        let peer=Self(host:String(field),windows:false,models:false)
+        if peer.valid { names.insert(peer.host) }
+      }
+    }
+    return names.sorted()
+  }
+  static var saved: [String] {
+    guard let f=try? FileHandle(forReadingFrom:home.appendingPathComponent(".ssh/config")) else { return [] }
+    defer { try? f.close() }
+    guard let data=try? f.read(upToCount:262144) else { return [] }
+    return aliases(String(decoding:data,as:UTF8.self))
+  }
+  var arguments: [String]? {
+    guard valid else { return nil }
+    let flags=models ? " --models" : ""
+    let command:String
+    if windows {
+      // Older Qt clients write a single aggregate in a new private temporary directory.
+      let script="""
+      $ErrorActionPreference='Stop'
+      $cli=Join-Path $env:LOCALAPPDATA 'Programs\\AgentMeter\\agentmeter.exe'
+      if (!(Test-Path -LiteralPath $cli)) {
+        $cli=(Get-Command agentmeter.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+        if (!$cli) { exit 41 }
+      }
+      $v=& $cli --version --json | ConvertFrom-Json
+      if ($v.version -and [version]$v.version -ge [version]'0.4.7') {
+        & $cli report --name \(id) --details --snapshot\(flags)
+        exit $LASTEXITCODE
+      }
+      $temp=New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+      $file=Join-Path $temp.FullName '\(id).agentmeter.json'
+      try {
+        & $cli --report \(id) --folder $temp.FullName\(flags)
+        if ($LASTEXITCODE -ne 0) { exit 42 }
+        [Console]::Write([IO.File]::ReadAllText($file))
+      } finally {
+        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+        Remove-Item -LiteralPath $temp.FullName
+      }
+      """
+      guard let encoded=script.data(using:.utf16LittleEndian)?.base64EncodedString() else { return nil }
+      command="powershell.exe -NoProfile -NonInteractive -EncodedCommand "+encoded
+    } else {
+      command="PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH; agentmeter report --name \(id) --details --snapshot\(flags)"
+    }
+    return ["-T","-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oConnectTimeout=6",
+            "-oForwardAgent=no","-oClearAllForwardings=yes","-oPermitLocalCommand=no",
+            "-oControlMaster=no","-oControlPath=none","-oRequestTTY=no","--",host,command]
+  }
+  func accept(_ bytes:Data, now:Int) -> MachineReport? {
+    guard valid, bytes.count<=524288, var report=try? JSONDecoder().decode(MachineReport.self,from:bytes),
+          report.valid, report.id==id, report.fresh(now), (report.platform=="Windows")==windows else { return nil }
+    if !models {
+      report.models=nil
+      report.readings?.removeValue(forKey:"models")
+      report.readings=report.readings?.mapValues { rows in rows.map { var row=$0; row.model=nil; return row } }
+    }
+    return report
+  }
+  enum Failure: String, Error {
+    case storage="Unable to save the local report."
+    case unavailable="Check the computer name, SSH access and trusted host key."
+    case missing="AgentMeter CLI missing. Check the selected system and installation."
+    case rejected="No valid recent report. Check the clock and AgentMeter version."
+  }
+  func fetch() -> Result<MachineReport, Failure> {
+    guard let args=arguments else { return .failure(.unavailable) }
+    let process=Process(), pipe=Pipe()
+    process.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
+    process.arguments=args
+    process.standardInput=FileHandle.nullDevice
+    process.standardOutput=pipe
+    process.standardError=FileHandle.nullDevice
+    do { try process.run() } catch { return .failure(.unavailable) }
+    let timeout=DispatchWorkItem { if process.isRunning { process.terminate() } }
+    DispatchQueue.global().asyncAfter(deadline:.now()+22,execute:timeout)
+    defer { timeout.cancel(); try? pipe.fileHandleForReading.close() }
+    var data=Data()
+    while let chunk=try? pipe.fileHandleForReading.read(upToCount:524289-data.count), !chunk.isEmpty {
+      data.append(chunk)
+      if data.count>524288 { if process.isRunning { process.terminate() }; return .failure(.rejected) }
+    }
+    process.waitUntilExit()
+    switch process.terminationStatus {
+    case 0:
+      guard let report=accept(data,now:epoch()) else { return .failure(.rejected) }
+      return .success(report)
+    case 41,127: return .failure(.missing)
+    default: return .failure(.unavailable)
+    }
+  }
+}
+
+import AgentMeterCore
+
+struct FleetReading: Codable {
+  let tool:String
+  var model:String?
+  var values:[String:Double]
+  static let groups=["agents","quotas","processes","usage","models"]
+  static let allowed:Set<String> = {
+    let basic="last total input cached output uncached records peakUncached write writeKnown thinking thinkingKnown activeMinutes peakMinute peakMinuteAt longInput cachePct estimatedUSD inputUSD cachedUSD outputUSD writeUSD pricedRecords assumedRecords avgOutput ttft-msSum turn-msSum last15mUncached last15mOutput running jobs subagents busySince contextCapacity cpuPct memoryBytes readBps writeBps gpuMsPerSecond minutes sourceIndex usedPct remainingPct reset observed uncapped"
+    let extra="cache-5m cache-1h searches fetches turn-ms ttft-ms load-ms eval-ms prefill-ms total-ms decode-tps prefill-tps audio-input audio-output accepted-prediction rejected-prediction tool-prompt tool-calls completed limited tool-stop blocked failed other-stop".split(separator:" ").map(String.init)
+    return Set(basic.split(separator:" ").map(String.init)+extra+extra.map{$0+"Known"})
+  }()
+  func valid(_ group:String) -> Bool {
+    guard FleetTool(id:tool).valid, values.allSatisfy({ Self.allowed.contains($0.key) && $0.value.isFinite && abs($0.value)<=1e16 }) else { return false }
+    if let model, !FleetModel(tool:tool,model:model,input:0,cached:0,output:0).valid { return false }
+    if group=="quotas" {
+      guard let index=values["sourceIndex"], [0,1,2,3].contains(index), [300,10080].contains(values["minutes"] ?? 0),
+            values["observed"] != nil, values["reset"] != nil else { return false }
+      if values["uncapped"]==1 { return index<=1 && values["minutes"]==300 && values["usedPct"]==nil && values["remainingPct"]==nil }
+      guard let used=values["usedPct"], let left=values["remainingPct"], (0...100).contains(used), abs(100-used-left)<0.001 else { return false }
+    }
+    return true
+  }
+  func current(_ now:Int) -> Bool {
+    guard let p=values["sourceIndex"], let minutes=values["minutes"], let reset=values["reset"], let observed=values["observed"],
+          (0...3).contains(p), [300,10080].contains(minutes) else { return false }
+    return am_quota_fresh(Int32(p),Int32(minutes),values["usedPct"] ?? 0,Int64(reset),Int64(observed),Int64(now))
+  }
+  var label:String {
+    let name=values["sourceIndex"]==2 ? "AG Gemini" : values["sourceIndex"]==3 ? "AG Claude/GPT" : tool
+    return name+(model.map{" · "+$0} ?? "")
+  }
+}
+
+extension MachineReport {
+  mutating func capture(_ sample:Impact,_ meter:Meter,_ modelsEnabled:Bool) {
+    var result=[String:[FleetReading]]()
+    let families=["Codex","Claude","Antigravity","Antigravity","Grok","Other","Local AI"]
+    func family(_ i:Int) -> String { families[sources[i].kind] }
+    func numbers(_ c:Counts) -> [String:Double] {
+      var row=["total":Double(c.total),"input":Double(c.fresh),"cached":Double(c.cached),"output":Double(c.output),"uncached":Double(c.uncached)]
+      row["write"]=c.write.map(Double.init)
+      row["thinking"]=c.reasoning.map(Double.init)
+      row["cachePct"]=c.cachePercent
+      return row
+    }
+    func add(_ group:String,_ tool:String,_ values:[String:Double],_ model:String?=nil) {
+      if (result[group]?.count ?? 0)>=96 { truncated=true; return }
+      var row=FleetReading(tool:tool,model:modelsEnabled ? model : nil,values:values)
+      if !row.valid(group) { row.model=nil }
+      if row.valid(group) { result[group,default:[]].append(row) }
+    }
+    for i in meter.today.indices where sources.indices.contains(i) && meter.today[i].total>0 {
+      var row=numbers(meter.today[i])
+      if let costs=meter.costs,costs.indices.contains(i) {
+        row["records"]=Double(costs[i].records)
+        row["pricedRecords"]=Double(costs[i].priced)
+        if costs[i].priced>0 { row["estimatedUSD"]=costs[i].total }
+      }
+      add("usage",family(i),row)
+    }
+    if modelsEnabled {
+      for (key,c) in meter.models.sorted(by:{$0.value.total>$1.value.total}) {
+        let parts=key.split(separator:" ",maxSplits:1)
+        guard parts.count==2,let i=keys.firstIndex(of:String(parts[0])) else { continue }
+        add("models",family(i),numbers(c),String(parts[1]))
+      }
+    }
+    for a in meter.recent where sources.indices.contains(a.provider) && a.visible("recent",now:timestamp) {
+      var row=numbers(a.counts)
+      row["running"]=a.running ? 1 : 0
+      row["last"]=Double(a.last)
+      row["busySince"]=a.busySince.map(Double.init)
+      row["jobs"]=a.jobs.map{Double($0.count)}
+      row["subagents"]=a.children.map{Double($0.count)}
+      row["contextCapacity"]=a.contextCapacity.map(Double.init)
+      row["last15mUncached"]=a.last15m.map{Double($0.uncached)}
+      row["last15mOutput"]=a.last15m.map{Double($0.output)}
+      add("agents",family(a.provider),row,a.model)
+    }
+    for i in 0..<4 where sources.indices.contains(i) {
+      for minutes in [300,10080] {
+        let uncapped=minutes==300 && meter.noFiveHourCap(i,at:timestamp) != nil
+        guard let q=meter.limit(i,uncapped ? 10080 : minutes), q.valid(timestamp) else { continue }
+        var row=["sourceIndex":Double(i),"minutes":Double(minutes),"observed":Double(q.time),"reset":Double(q.reset)]
+        if uncapped { row["uncapped"]=1 } else { row["usedPct"]=q.used; row["remainingPct"]=q.leftPct }
+        add("quotas",family(i),row)
+      }
+    }
+    for p in sample.rows {
+      var row=[String:Double]()
+      row["cpuPct"]=sample.load.share(p.cpu)
+      row["memoryBytes"]=p.memory.map(Double.init)
+      row["readBps"]=perSecond(p.read,sampleSeconds).map(Double.init)
+      row["writeBps"]=perSecond(p.written,sampleSeconds).map(Double.init)
+      row["gpuMsPerSecond"]=p.gpuMsPerSecond
+      add("processes",p.provider,row)
+    }
+    readings=result
+  }
+}
+
+enum FleetHub {
+  static let root=support.appendingPathComponent("FleetConnections",isDirectory:true)
+  static func config(_ peer:FleetPeer) -> URL { root.appendingPathComponent(peer.id+".json") }
+  static func file(_ peer:FleetPeer) -> URL { MachineReport.direct.appendingPathComponent(peer.id+MachineReport.suffix) }
+  static func list() -> [FleetPeer] {
+    let files=(try? fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)) ?? []
+    var result=[FleetPeer]()
+    for url in files.sorted(by:{$0.lastPathComponent<$1.lastPathComponent}) where url.pathExtension=="json" {
+      guard let meta=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+            meta.isRegularFile==true, meta.isSymbolicLink==false,(meta.fileSize ?? Int.max)<1024,
+            let data=try? Data(contentsOf:url),let peer=try? JSONDecoder().decode(FleetPeer.self,from:data),
+            peer.valid,config(peer).lastPathComponent==url.lastPathComponent else { continue }
+      result.append(peer)
+      if result.count>=16 { break }
+    }
+    return result
+  }
+  static func add(_ peer:FleetPeer) throws {
+    guard peer.valid, list().count<16 else { throw FleetPeer.Failure.rejected }
+    try ensureSupport()
+    try fm.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+    try JSONEncoder().encode(peer).write(to:config(peer),options:.withoutOverwriting)
+  }
+  static func remove(_ peer:FleetPeer) throws {
+    guard list().contains(peer) else { throw FleetPeer.Failure.rejected }
+    try fm.removeItem(at:config(peer))
+    if MachineReport.read(file(peer))?.id==peer.id { try fm.removeItem(at:file(peer)) }
+  }
+  static func save(_ received:MachineReport,for peer:FleetPeer) throws {
+    guard list().contains(peer),received.id==peer.id,received.valid else { throw FleetPeer.Failure.rejected }
+    try fm.createDirectory(at:MachineReport.direct,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+    let dest=file(peer)
+    let last=MachineReport.read(dest)
+    if let last, last.timestamp>received.timestamp && last.fresh(epoch()) { return }
+    var history=last?.history ?? [], report=received
+    report.includeHistory(&history)
+    let data=try JSONEncoder().encode(report)
+    guard data.count<=524288, report.valid else { throw FleetPeer.Failure.rejected }
+    try data.write(to:dest,options:.atomic)
+    if !list().contains(peer) { try? fm.removeItem(at:dest) }
+  }
+  static func pull(_ peer:FleetPeer) -> Result<Void,FleetPeer.Failure> {
+    switch peer.fetch() {
+    case .failure(let e): return .failure(e)
+    case .success(let report):
+      do { try save(report,for:peer); return .success(()) }
+      catch { return .failure(.storage) }
+    }
+  }
+  static let groups=["hosts","providers","history"]+FleetReading.groups
+  static let guide="""
+  agentmeter fleet                        Cached totals, no SSH requests
+  agentmeter fleet --by agents --limit 3 --json
+  agentmeter fleet --by models --host msi --filter Claude --details --json
+  agentmeter fleet --by hosts|providers|usage|models|agents|quotas|processes|history
+    [--host HOST] [--filter TEXT] [--limit 1..100] [--details] [--json]
+  agentmeter fleet add HOST [--windows] [--no-models]
+  agentmeter fleet list | remove HOST | refresh [HOST] | watch
+  Add a trusted SSH alias or hostname. Mac dashboard auto-pulls every minute.
+  For a headless hub run watch in the foreground. Refresh polls once.
+  Detail queries exclude stale machines. Use machines --json for full cached reports.
+  """
+  static func run(_ args:[String]) {
+    let json=args.contains("--json")
+    let a=args.filter{$0 != "--json"}
+    let peers=list()
+    func emit(_ result:Any) {
+      if json { Report.json(result) }
+      else if let data=try? JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]) {
+        print(String(decoding:data,as:UTF8.self))
+      }
+    }
+    func match(_ value:String) -> FleetPeer? { peers.first { $0.host.lowercased()==value.lowercased() || $0.id==value.lowercased() } }
+    switch a.first {
+    case "add":
+      guard a.count>=2, a.dropFirst(2).allSatisfy({["--windows","--no-models","--models"].contains($0)}),
+            !(a.contains("--models") && a.contains("--no-models")) else { Report.fail(guide) }
+      let p=FleetPeer(host:a[1],windows:a.contains("--windows"),models:!a.contains("--no-models"))
+      if !peers.contains(p) {
+        do { try add(p) } catch { Report.fail("Invalid or conflicting alias, connection limit or storage error.",2) }
+      }
+      emit(["registered":p.id,"models":p.models,"automatic":"Mac dashboard or fleet watch"])
+    case "list":
+      guard a.count==1 else { Report.fail(guide) }
+      emit(["connections":peers.map { ["host":$0.host,"id":$0.id,"windows":$0.windows,"models":$0.models] as [String:Any] }])
+    case "remove":
+      guard a.count==2,let p=match(a[1]) else { Report.fail(guide) }
+      do { try remove(p) } catch { Report.fail("Could not remove the connection or cached report.",2) }
+      emit(["removed":p.id])
+    case "refresh","watch":
+      let watch=a.first=="watch"
+      guard a.count==1 || (!watch && a.count==2 && match(a[1]) != nil) else { Report.fail(guide) }
+      repeat {
+        let start=Date()
+        let targets=a.count==2 ? [match(a[1])!] : list()
+        let lock=NSLock()
+        var results=[String:String]()
+        DispatchQueue.concurrentPerform(iterations:targets.count) { i in
+          let target=targets[i], status=pull(target)
+          lock.lock(); defer { lock.unlock() }
+          switch status {
+          case .success: results[target.id]="ok"
+          case .failure(let reason): results[target.id]=reason.rawValue
+          }
+        }
+        emit(["results":results])
+        if !watch && results.values.contains(where:{$0 != "ok"}) { exit(2) }
+        if watch { Thread.sleep(until:start.addingTimeInterval(60)) }
+      } while watch
+    default:
+      var opts=[String:String]()
+      var it=a.makeIterator()
+      while let key=it.next() {
+        guard opts[key]==nil else { Report.fail(guide) }
+        if key=="--details" { opts[key]="yes"; continue }
+        guard ["--by","--filter","--limit","--host"].contains(key),let v=it.next(),!v.hasPrefix("--") else { Report.fail(guide) }
+        opts[key]=v
+      }
+      let group=opts["--by"] ?? "hosts", filter=opts["--filter"] ?? ""
+      let host=opts["--host"].map{match($0)?.id ?? $0}
+      guard groups.contains(group),let limit=Int(opts["--limit"] ?? "10"),(1...100).contains(limit) else { Report.fail(guide) }
+      let inventory=MachineReport.combined(MachineReport.folder)
+      let reports=inventory.items.filter{host==nil || $0.id==host}
+      let now=epoch(), total=FleetSummary(reports,now:now)
+      var out:[String:Any]=["fresh":total.hosts,"stale":total.stale,"partial":total.partialHosts,
+        "missing":peers.filter{p in (host==nil || host==p.id) && !reports.contains{$0.id==p.id}}.map(\.id)]
+      if inventory.unavailable || inventory.ignored>0 { out["incomplete"]=true }
+      if group=="hosts" {
+        out["tokens"]=total.tokens; out["estimatedAgents"]=total.estimatedAgents; out["estimatedUSD"]=total.estimatedUSD
+        out["aiCPUPercent"]=total.aiCPUPercent; out["memoryBytes"]=total.memoryBytes
+      }
+      var rows=[(Double,[String:Any])]()
+      let detailed=opts["--details"] != nil
+      for r in reports where group=="hosts" || r.fresh(now) {
+        func append(_ fields:[String:Any],_ score:Double) {
+          var row=fields
+          row["host"]=r.id; row["ageSeconds"]=max(0,now-r.timestamp)
+          let label=[r.id,fields["tool"] as? String,fields["model"] as? String].compactMap{$0}.joined(separator:" ")
+          if filter.isEmpty || label.localizedCaseInsensitiveContains(filter) { rows.append((score,row)) }
+        }
+        switch group {
+        case "hosts":
+          var fields:[String:Any]=["fresh":r.fresh(now),"platform":r.platform,"details":r.readings != nil]
+          fields["aiCPUPercent"]=r.aiCPUPercent; fields["memoryBytes"]=r.aiMemoryBytes
+          fields["agents"]=r.tools?.reduce(0){$0+$1.agents}
+          fields["tokens"]=r.tools?.reduce(0){$0+$1.total}
+          fields["truncated"]=r.truncated
+          append(fields,r.aiCPUPercent ?? -1)
+        case "providers":
+          for t in r.tools ?? [] {
+            var fields:[String:Any]=["tool":t.id,"total":t.total,"agents":t.agents]
+            fields["cpuPct"]=t.cpuPercent; fields["estimatedUSD"]=t.estimatedUSD
+            if detailed,let data=try? JSONEncoder().encode(t),let raw=try? JSONSerialization.jsonObject(with:data) as? [String:Any] {
+              fields.merge(raw){a,_ in a}
+            }
+            append(fields,Double(t.total))
+          }
+        case "history":
+          for point in r.history ?? [] {
+            var f:[String:Any]=["timestamp":point[0]]
+            if point[1]>=0 { f["cpuPct"]=Double(point[1])/10 }
+            if point[2]>=0 { f["memoryBytes"]=point[2] }
+            if point[3]>=0 { f["writeBps"]=point[3] }
+            if point[4]>=0 { f["runtimeCPUPercent"]=Double(point[4])/10 }
+            append(f,Double(point[0]))
+          }
+        default:
+          if group=="models" && r.readings?["models"]==nil {
+            for m in r.models ?? [] {
+              append(["tool":m.tool,"model":m.model,"input":m.input,"cached":m.cached,"output":m.output],Double(m.input+m.cached+m.output))
+            }
+          }
+          for row in r.readings?[group] ?? [] {
+            if group=="quotas" && !row.current(now) { continue }
+            let v=row.values
+            var fields:[String:Any]=["tool":row.tool]
+            fields["model"]=row.model
+            for (key,value) in v where detailed || ["total","output","estimatedUSD","running","last15mUncached","cpuPct","memoryBytes","minutes","remainingPct","reset","uncapped","sourceIndex"].contains(key) { fields[key]=value }
+            let score:Double
+            switch group {
+            case "agents": score=v["last15mUncached"] ?? v["total"] ?? 0
+            case "quotas": score=v["usedPct"] ?? -1
+            case "processes": score=v["cpuPct"] ?? -1
+            default: score=v["total"] ?? 0
+            }
+            append(fields,score)
+          }
+        }
+      }
+      out["matches"]=rows.count
+      out["rows"]=rows.sorted{$0.0>$1.0}.prefix(limit).map{$0.1}
+      emit(out)
+    }
+  }
+}

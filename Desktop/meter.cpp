@@ -681,6 +681,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
     result.unreadable = result.files = 0;
     const auto current = processes();
     const auto elapsed = clock.isValid() ? clock.elapsed()/1000.0 : 0;
+    result.sampleSeconds = elapsed;
     result.impact = rates(previous,current,elapsed,QThread::idealThreadCount());
     QJsonArray clients;
     const auto ids = current.keys();

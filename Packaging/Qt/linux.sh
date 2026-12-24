@@ -59,3 +59,29 @@ xvfb-run -a "$image" --self-test
 "$image" --ipc-test
 python3 Desktop/check.py "$image"
 mv qtbase-6.8.3.tar.gz dist/
+
+# A separate headless distribution. No Qt GUI, Widgets, window plugins or FUSE.
+server="$PWD/AgentMeter-CLI"
+mkdir -p "$server"/{lib,sqldrivers}
+cp build-desktop/agentmeter "$server/lib/agentmeter"
+cp "$root/usr/plugins/sqldrivers/libqsqlite.so" "$server/sqldrivers/"
+for file in "$server/lib/agentmeter" "$server/sqldrivers/libqsqlite.so"; do
+    deps=$(LD_LIBRARY_PATH="$qt/lib" ldd "$file")
+    if grep -E 'not found|libQt6(Gui|Widgets)' <<<"$deps"; then exit 1; fi
+    awk '/libQt6|libicu/ && $2 == "=>" {print $1, $3}' <<<"$deps" |
+      while read -r soname library; do cp -L "$library" "$server/lib/$soname"; done
+done
+cp -R "$root"/{LICENSE,NOTICE.txt,licenses} "$server/"
+cat > "$server/agentmeter" <<'SH'
+#!/bin/sh
+set -eu
+base=$(dirname "$(readlink -f "$0")")
+export LD_LIBRARY_PATH="$base/lib"
+export QT_PLUGIN_PATH="$base"
+exec "$base/lib/agentmeter" "$@"
+SH
+chmod +x "$server/agentmeter"
+unset DISPLAY WAYLAND_DISPLAY
+"$server/agentmeter" report --name lab --details | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["platform"]=="Linux" and d["id"]=="lab" and "models" not in d'
+python3 Desktop/check.py "$server/agentmeter"
+tar -czf "dist/AgentMeter-$version-Linux-x86_64-CLI.tar.gz" AgentMeter-CLI

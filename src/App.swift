@@ -27,6 +27,7 @@ struct RootView: View {
       "eco": true, "writes": 25, "rings": true, "ringCount": 5, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
       "desktopPanel": false, "panelUsage": true, "panelAgents": true, "panelSavings": true, "panelSpeeds": true, "panelMachines": true,
     ])
+    store.inventory.direct.start()
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     status.button?.title = "AgentMeter"
     status.button?.target = self

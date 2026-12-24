@@ -61,6 +61,17 @@ with tempfile.TemporaryDirectory() as tmp:
         return json.loads(subprocess.check_output([binary, "--json", "--scan", *args], env=env))
     version=json.loads(subprocess.check_output([binary,"--version","--json"],env=env))
     assert version["client"]=="qt" and version["schema"]==1
+    headless=json.loads(subprocess.check_output([binary,"report","--name","studio","--details"],env=env))
+    assert headless["id"]=="studio" and headless["tools"] and "models" not in headless
+    assert not set(headless).intersection({"sessions","quotas","paths","processes","agents"})
+    print("PASS · Headless SSH report with aggregate counters only")
+    direct=json.loads(subprocess.check_output([binary,"report","--name","studio","--details","--snapshot","--models"],env=env))
+    assert direct["readings"]["usage"] and direct["readings"]["models"]
+    for rows in direct["readings"].values():
+        assert len(rows)<=96
+        for row in rows:
+            assert set(row)<= {"tool","model","values"} and all(type(n) in (int,float) for n in row["values"].values())
+    print("PASS · Detailed fleet counters, limited fields and no private session data")
     compact=query("--by","models","--compact","--filter","Qwen")
     assert len(compact["models"])==1 and "impact" not in compact and "today" not in compact and "quotas" not in compact
     tree=query("--tree")

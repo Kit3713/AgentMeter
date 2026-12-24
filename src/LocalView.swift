@@ -14,7 +14,7 @@ struct LocalView: View {
         .foregroundStyle(soft)
     }
     if store.machines {
-      MachineList(now:d.meter.updated, state:store.inventory)
+      MachineList(now:epoch(), state:store.inventory)
     } else {
       ScrollView {
         VStack(alignment:.leading, spacing:14) {
@@ -225,6 +225,7 @@ private struct LocalTokens: View {
 }
 
 final class MachineState: NSObject, ObservableObject, NetServiceBrowserDelegate {
+  let direct=DirectFleet()
   @Published var nearby = Set<String>()
   private var browser:NetServiceBrowser?
   func discover(_ enabled:Bool) {
@@ -278,6 +279,12 @@ final class MachineState: NSObject, ObservableObject, NetServiceBrowserDelegate 
 }
 
 struct MachineList: View {
+  @ObservedObject var direct:DirectFleet
+  init(now:Int,state:MachineState) {
+    self.now=now
+    self.state=state
+    self.direct=state.direct
+  }
   @AppStorage("fleetDiscovery") var discover = true
   let now: Int
   @ObservedObject var state: MachineState
@@ -285,29 +292,47 @@ struct MachineList: View {
     ScrollView {
       VStack(alignment:.leading,spacing:14) {
         HStack {
-          Text("Machine reports").font(.headline)
+          Text("Computers and servers").font(.headline)
           Spacer()
           if state.refreshing { ProgressView().controlSize(.small) }
-          if state.path != nil {
-            Button("Refresh") { state.revision += 1 }.disabled(state.refreshing)
-            Button("Disconnect") { state.disconnect() }
+          Button("Refresh") { direct.refresh(); state.revision += 1 }.disabled(state.refreshing)
+          Button("Add computer or server…") { direct.adding=true }.buttonStyle(.borderedProminent)
+            .disabled(direct.peers.count>=16)
+        }.sheet(isPresented:$direct.adding) { ConnectMachine(fleet:direct) }
+        if !direct.error.isEmpty { Text(direct.error).foregroundStyle(.orange) }
+        if !direct.peers.isEmpty { Text("Updates automatically every minute while AgentMeter runs.").font(.caption).foregroundStyle(soft) }
+        ForEach(direct.peers) { peer in
+          HStack {
+            Image(systemName:peer.windows ? "pc" : "server.rack")
+            Text(verbatim:peer.host).bold()
+            if direct.busy.contains(peer.id) { ProgressView().controlSize(.small) }
+            Text(direct.messages[peer.id] ?? "Connecting…").font(.callout).foregroundStyle(soft)
+            Spacer()
+            Button("Disconnect") { direct.remove(peer) }
+              .help("Stop polling and remove this computer’s local report. SSH settings are unchanged.")
           }
-          Button(state.path == nil ? "Choose reports folder…" : "Change folder…") { state.choose() }
         }
+        DisclosureGroup("Shared folder and discovery") {
+          HStack {
+            Button(state.path == nil ? "Choose reports folder…" : "Change folder…") { state.choose() }
+            if state.path != nil { Button("Disconnect folder") { state.disconnect() } }
+            Spacer()
+          }
         Toggle("Find nearby reporters with Bonjour",isOn:$discover)
           .onChange(of:discover) { _,v in state.discover(v) }
         if !state.nearby.isEmpty {
           Text("Nearby · " + state.nearby.sorted().joined(separator:" · ")).foregroundStyle(accent)
         }
         if let path = state.path { Text(path.path).font(.caption).foregroundStyle(soft).lineLimit(1).truncationMode(.middle) }
+        }
         if !state.error.isEmpty { Text(state.error).foregroundStyle(.orange) }
         if state.result.unavailable { Text("Folder unavailable. Check the mount or choose a different folder.").foregroundStyle(.orange) }
         if state.result.ignored > 0 { Text("Skipped \(state.result.ignored) invalid, unreadable or excess files.").foregroundStyle(.orange) }
         if state.result.items.isEmpty {
           VStack(alignment:.leading,spacing:12) {
             Label("See a server’s impact here",systemImage:"server.rack").font(.title3.bold())
-            Text("Give each runner a unique name. Choose the same private sync folder or shared volume mounted over Tailscale. Each new report appears automatically.")
-            Text("Bonjour lists advertised names only. Enable detailed reporting on each host to include tool activity and API estimates.")
+            Text("Add a saved computer to follow its AI agents, memory, CPU and writes. Include model names to compare models on your local inference server.")
+            Text("Requires AgentMeter on the remote machine and an existing trusted SSH connection. Shared reports are also supported.")
               .foregroundStyle(soft)
             Link("Reporter setup and examples",destination:URL(string:"https://github.com/Kit3713/AgentMeter#machine-reports")!)
           }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
@@ -322,10 +347,10 @@ struct MachineList: View {
           .font(.caption).foregroundStyle(soft)
       }
     }.onAppear { state.discover(discover) }.onDisappear { state.discover(false) }
-    .task(id:"\(state.revision)-\(now/30)") {
-      guard let path = state.path else { state.refreshing = false; return }
+    .task(id:"\(state.revision)-\(direct.revision)-\(now/30)") {
+      let path=state.path
       state.refreshing = true
-      let scanned = await Task.detached(priority:.utility) { MachineReport.scan(path) }.value
+      let scanned = await Task.detached(priority:.utility) { MachineReport.combined(path) }.value
       guard !Task.isCancelled else { return }
       state.result = scanned
       state.refreshing = false
@@ -453,6 +478,13 @@ private struct MachineCard: View {
         .font(.callout).foregroundStyle(soft)
       if let history=item.history { HostHistory(points:history) }
       if let tools = item.tools { FleetDetails(item:item,tools:tools) }
+      if let groups=item.readings {
+        if item.truncated==true { Text("Large report · some rows omitted").foregroundStyle(.orange) }
+        if fresh { FleetMetrics(groups:groups,now:now) }
+        else { Text("Waiting for a current sample to show activity and quotas.").foregroundStyle(.orange) }
+      } else {
+        Text("Aggregate report · connect a v0.4.7 or newer reporter for detailed activity.").font(.caption).foregroundStyle(soft)
+      }
       if let usage = item.tokenSummary {
         Text("Tokens since host midnight · \(usage)").font(.callout.monospacedDigit())
       }

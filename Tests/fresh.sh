@@ -185,3 +185,36 @@ import sys,json
 assert abs(json.load(sys.stdin)["today"]["estimatedUSD"]-.000625)<1e-10'
 fi
 echo "PASS • rate catalog and custom API prices"
+
+# The hub and all queries below deliberately run without a network connection.
+"$cli" fleet add studio --windows --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["models"]'
+"$cli" fleet list --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["connections"][0]["windows"]'
+"$cli" fleet --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["missing"]==["studio"]'
+if "$cli" fleet add '-V' >/dev/null 2>&1; then exit 1; fi
+if "$cli" fleet --limit 0 >/dev/null 2>&1; then exit 1; fi
+dir="$HOME/Library/Application Support/AgentMeter/DirectFleet"
+mkdir -p "$dir"
+"$cli" report --name studio --details --models --snapshot >"$dir/studio.agentmeter.json"
+"$cli" fleet --by models --host studio --limit 1 --json | python3 -c '
+import json,sys
+x=json.load(sys.stdin)
+assert x["fresh"]==1 and x["matches"]>=2 and len(x["rows"])==1 and x["rows"][0]["total"]==30,x'
+if [[ -n "${2:-}" ]]; then
+  "$2" report --name studio --details --models --snapshot >"$dir/studio.agentmeter.json"
+  "$cli" fleet --by usage --host studio --filter Claude --details --json | python3 -c '
+import json,sys
+x=json.load(sys.stdin)
+assert x["fresh"]==1 and x["rows"][0]["total"]==20,x'
+fi
+python3 - "$dir/studio.agentmeter.json" <<'PY'
+import json,sys,time
+p=sys.argv[1]
+r=json.load(open(p))
+r['timestamp']=int(time.time())-160
+r.pop('tokens',None)
+json.dump(r,open(p,'w'))
+PY
+"$cli" fleet --by models --json | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["stale"]==1 and not x["rows"],x'
+"$cli" fleet remove studio --json >/dev/null
+test ! -e "$dir/studio.agentmeter.json"
+echo "PASS • CLI setup, cache-only queries, rank, filter, stale exclusion and disconnect"

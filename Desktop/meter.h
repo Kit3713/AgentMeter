@@ -79,6 +79,7 @@ struct Snapshot {
     int files = 0, unreadable = 0;
     bool partial = false;
     QJsonObject impact, quotas;
+    double sampleSeconds = 0;
     QStringList detected;
     QMap<QString,qint64> busy, agentPIDs;
     QMap<QString,QJsonArray> jobs;

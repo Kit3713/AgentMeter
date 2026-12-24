@@ -153,7 +153,7 @@ struct Report {
   ]
   static let commands = [
     "-q", "query", "tokens", "models", "tps", "agents", "history", "disk", "impact", "diagnose", "resets",
-    "brief", "claude", "quotas", "prices", "report", "machines", "savings", "alerts", "sources",
+    "brief", "claude", "quotas", "prices", "report", "machines", "fleet", "savings", "alerts", "sources",
     "--json", "statusline",
   ]
   static let guide = """
@@ -161,6 +161,7 @@ struct Report {
       agentmeter claude [--json]       Claude totals and primary quota feed status
       agentmeter brief [--json]        busiest tools, system and local runtime impact
       agentmeter report --help         headless Mac/Linux aggregate reporter
+      agentmeter fleet --help          add SSH hosts, watch or query the local fleet cache
       agentmeter machines --help       inspect reports from a shared folder
       agentmeter savings [--json]      local model tokens at Claude API list prices
       agentmeter tps [--json]          output tok/s last complete minute, timed local speeds by model
@@ -246,7 +247,8 @@ struct Report {
         "prices":"effective standard USD rates and overrides, --json",
         "savings":"local usage logs priced at Claude API list prices, --json",
         "brief":"snapshot only, top CPU, memory and write rate, --json",
-        "report":"--name HOST [--tokens] [--details] [--models] [--history] [--announce] [--folder DIR [--every 15..60]]",
+        "report":"--name HOST [--tokens] [--details] [--snapshot] [--models] [--history] [--announce] [--folder DIR [--every 15..60]]",
+        "fleet":"[add HOST [--windows] [--no-models] | remove HOST | list | refresh [HOST] | watch] or [--by GROUP] [--host HOST] [--filter TEXT] [--limit N] [--json]",
         "machines":"[--folder DIR] [--name HOST] [--json] [--compact] for just fleet totals, leaders and coverage",
         "impact": [
           "filters": ["--provider", "--limit", "--sort", "--by provider", "--since", "--until",

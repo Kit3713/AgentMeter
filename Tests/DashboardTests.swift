@@ -12,6 +12,42 @@ import SwiftUI
     let fixture = URL(fileURLWithPath:CommandLine.arguments[1]).resolvingSymlinksInPath()
     precondition(home.resolvingSymlinksInPath().path == fixture.path)
     try ensureSupport()
+    precondition(FleetPeer.aliases("Host lab msi *.company\n# Host blocked\nHost -V") == ["lab","msi"])
+    for host in ["-v","name;exit","spaces here","@x","a/b","*.local","x\n",""] {
+      precondition(FleetPeer(host:host,windows:true,models:false).arguments==nil)
+    }
+    let remote=FleetPeer(host:"lab",windows:false,models:false)
+    precondition(remote.arguments?.last?.contains("--models")==false)
+    let now=epoch()
+    let response=Data(#"{"version":1,"id":"lab","platform":"Linux","sampleSeconds":1,"cores":4,"timestamp":\#(now),"linked":0,"measured":0,"runtimes":[],"models":[],"private":"discard"}"#.utf8)
+    guard let remoteReport=remote.accept(response,now:now) else { fatalError("Invalid host report") }
+    precondition(remoteReport.models==nil && remote.accept(response,now:now+200)==nil)
+    precondition(remote.accept(Data(count:16385),now:now)==nil)
+    precondition(FleetPeer(host:"other",windows:false,models:true).accept(response,now:now)==nil)
+    precondition(FleetPeer(host:"lab",windows:true,models:true).accept(response,now:now)==nil)
+    let window=FleetReading(tool:"Claude",values:["sourceIndex":1,"minutes":300,"usedPct":0,"remainingPct":100,"observed":Double(now),"reset":Double(now+5)])
+    precondition(window.valid("quotas") && window.current(now) && !window.current(now+5))
+    try FleetHub.add(remote)
+    precondition(FleetHub.list()==[remote])
+    var detail=remoteReport
+    detail.readings=["quotas":[window],"agents":[FleetReading(tool:"Claude",model:"opus",values:["total":300])]]
+    let snapshotData=try JSONEncoder().encode(detail)
+    guard let stripped=remote.accept(snapshotData,now:now) else { fatalError("Missing detailed report") }
+    precondition(stripped.readings?["agents"]?.first?.model==nil)
+    try FleetHub.save(stripped,for:remote)
+    precondition(MachineReport.read(FleetHub.file(remote))?.history?.count==1)
+    try FleetHub.remove(remote)
+    do { try FleetHub.save(stripped,for:remote); fatalError("Reconnected after removal") } catch {}
+    precondition(!fm.fileExists(atPath:FleetHub.file(remote).path))
+    precondition(remote.accept(Data(count:524289),now:now)==nil)
+    let encoded=try JSONEncoder().encode(remoteReport)
+    precondition(!String(decoding:encoded,as:UTF8.self).contains("private"))
+    try fm.createDirectory(at:MachineReport.direct,withIntermediateDirectories:true)
+    try encoded.write(to:MachineReport.direct.appendingPathComponent("lab.agentmeter.json"))
+    try encoded.write(to:fixture.appendingPathComponent("lab.agentmeter.json"))
+    let combined=MachineReport.combined(fixture)
+    precondition(combined.items.count==1 && combined.ignored==1)
+    print("PASS • SSH aliases, host binding, expiry, size, privacy and direct / shared duplicates")
     var interval = Load(t:100, seconds:10, cores:8, physical:1000, systemCPU:nil, swap:nil,
       thermal:"Unknown", diskRead:nil, diskWrite:nil, direct:nil, children:nil, other:nil, visible:0, sampled:0)
     interval.runtimeObservedSeconds=0

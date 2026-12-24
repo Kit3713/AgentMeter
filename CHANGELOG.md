@@ -1,6 +1,18 @@
 # Changelog
 
+## 0.4.7 · Direct Fleet connections
+
+- Add a Windows computer, Mac or Linux inference server from the Mac Fleet page using an existing trusted SSH connection. Choose whether to share model names.
+- Poll connected computers while the dashboard runs, keep an hour of local resource samples and show the same host reports in the CLI and desktop panel.
+- Prefer the open Qt dashboard’s aggregate counters for one-shot Fleet reports. Fall back to local measurements when it is unavailable.
+
+- Set up trusted connections from the native CLI. Filter cached usage, models, agents, quota windows and process measurements without making another SSH call.
+- Run a headless Swift hub or deploy a standalone Qt reporter without a graphical session on Windows and Linux.
+
 ## 0.4.6 · Fleet history and local inference
+
+- Configure Claude Code subscription reporting from Qt Settings or Quotas, preserve existing integrations and check fresh receipts with `--claude-connection status`.
+- Adapt the Qt sidebar, cards and session name column to compact displays and capture native Windows screenshots at three display scales.
 
 - Use `--history` with a reporter to include up to one hour of CPU, memory, write rate and runtime CPU samples. The option is off by default.
 - See per-model prefill and decode rates for recent local usage with timing evidence.

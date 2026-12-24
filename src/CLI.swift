@@ -13,6 +13,11 @@ import Foundation
     }
     if arg == "help" || args.contains("--help") || args.contains("-h") {
       let topic = arg == "help" ? args.dropFirst().first ?? "" : arg
+      if topic=="fleet" {
+        if args.contains("--json") { Report.json(["fleet":FleetHub.guide,"groups":FleetHub.groups]) }
+        else { print(FleetHub.guide) }
+        return
+      }
       if !args.contains("--json") && ["machines","report"].contains(topic) { print(MachineCommand.guide); return }
       if !args.contains("--json") && ["impact", "disk", "diagnose"].contains(topic) {
         print(ProcessReport.guide)
@@ -38,6 +43,7 @@ import Foundation
         Report.fail("Use agentmeter models [--json] or agentmeter query --help")
       }
     case "query", "impact", "agents": break
+    case "fleet": FleetHub.run(Array(args.dropFirst())); return
     case "machines","report": MachineCommand.run(args); return
     case "savings": Savings.run(args); return
     case "brief","disk", "diagnose","claude","quotas","tps":

@@ -9,8 +9,9 @@ int runQuery(int argc, char **argv)
     QCoreApplication app(argc,argv);
     QCommandLineParser parser;
     parser.setApplicationDescription("AgentMeter local usage today. Queries the open dashboard. No provider calls.");
+    parser.addOption({"snapshot","Include numeric agent, usage, process and quota details on stdout."});
     parser.addOption({"models","Include the top 24 model identifiers in a Fleet report."});
-    parser.addOption({"report","Write a detailed aggregate report for Fleet.","host"});
+    parser.addOption({"report","Print one Fleet JSON report or write to --folder. Also accepts report --name HOST --details.","host"});
     parser.addOption({"folder","Existing private reports directory.","path"});
     parser.addOption({"every","Keep reporting at intervals of 15-60 seconds.","seconds"});
     parser.addOption({"history","Include up to 60 minute samples of resource use in --report."});
@@ -38,7 +39,15 @@ int runQuery(int argc, char **argv)
         QTextStream(status ? stderr : stdout) << parser.helpText() << Qt::endl;
         return status;
     };
-    if (!parser.parse(app.arguments())) {
+    // Match the native Swift reporter over SSH and keep existing Qt flags working.
+    auto arguments=app.arguments();
+    if (arguments.value(1)=="report") {
+        if (arguments.size()<4 || arguments[2]!="--name" || !Fleet::valid(arguments[3])) return printHelp(1);
+        arguments.removeAt(1);
+        arguments[1]="--report";
+        arguments.removeAll("--details");
+    }
+    if (!parser.parse(arguments)) {
         QTextStream(stderr) << parser.errorText() << Qt::endl;
         return printHelp(1);
     }
@@ -52,6 +61,8 @@ int runQuery(int argc, char **argv)
         if (action=="status") return 0;
         return result["configuration"]==(action=="connect" ? "configured" : "off") ? 0 : 2;
     }
+    const bool snapshot=parser.isSet("snapshot");
+    if (snapshot && (!parser.isSet("report") || parser.isSet("folder"))) return printHelp(1);
     if (parser.isSet("history") && !parser.isSet("report")) return printHelp(1);
     const auto view=parser.value("view");
     if (parser.isSet("view")) {
@@ -94,8 +105,31 @@ int runQuery(int argc, char **argv)
     if (parser.isSet("report")) {
         const auto name=parser.value("report"), path=parser.value("folder");
         const auto interval=parser.value("every").toInt();
-        if (!Fleet::valid(name) || path.isEmpty() || !QDir(path).exists() ||
+        if (!Fleet::valid(name) || (parser.isSet("folder") && (path.isEmpty() || !QDir(path).exists())) ||
+            (path.isEmpty() && parser.isSet("every")) ||
             (parser.isSet("every") && (interval<15 || interval>60))) return printHelp(1);
+        auto deliver=[&](const QJsonObject &payload) {
+            if (!path.isEmpty()) return Fleet::write(path,payload);
+            const auto bytes=QJsonDocument(payload).toJson(QJsonDocument::Compact);
+            if (bytes.size()>(snapshot ? 524288 : 16384)) return false;
+            QTextStream(stdout)<<QString::fromUtf8(bytes)<<Qt::endl;
+            return true;
+        };
+        // Short-lived remote pollers should reuse an open dashboard without rescanning logs.
+        if (!interval && !parser.isSet("history")) {
+            auto group=QString(snapshot?"fleetSnapshot":"fleet")+(parser.isSet("models")?"Models":"");
+            auto result=liveQuery(group,name,0);
+            const auto readings=result.value("readings"), truncated=result.value("truncated");
+            const auto age=QDateTime::currentSecsSinceEpoch()-result.value("timestamp").toInteger();
+            qint64 tokens=0,agents=0;
+            if (result.value("id")==name && age>=-5 && age<90 && (!snapshot || readings.isObject()) && Fleet::decode(result,tokens,agents)) {
+                if (snapshot) {
+                    result["readings"]=readings;
+                    if (truncated.toBool()) result["truncated"]=true;
+                }
+                return deliver(result) ? 0 : 2;
+            }
+        }
         Reader reader;
         QJsonArray history;
         auto scan=[&]{return reader.scan(QDir::homePath(),QSettings().value("local").toString(),!interval);};
@@ -105,9 +139,9 @@ int runQuery(int argc, char **argv)
         do {
             auto s=scan();
             auto elapsed=timer.restart()/1000.;
-            auto report=Fleet::report(s,name,elapsed,parser.isSet("models"));
+            auto report=Fleet::report(s,name,elapsed,parser.isSet("models"),snapshot);
             if (elapsed>0 && elapsed<=95 && parser.isSet("history")) Fleet::includeHistory(report,history);
-            if (elapsed>0 && elapsed<=95 && !Fleet::write(path,report)) {
+            if (elapsed<=0 || elapsed>95 || !deliver(report)) {
                 QTextStream(stderr)<<"Unable to save Fleet report."<<Qt::endl;
                 return 2;
             }

@@ -40,6 +40,8 @@ if ($LASTEXITCODE -or $prices.currency -ne 'USD') { throw "Installed CLI failed"
 if ($env:GITHUB_ACTIONS -eq 'true') {
     $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP "Claude test $([guid]::NewGuid())"
     $cli = "$dest/agentmeter.exe"
+    $fleet = & $cli report --name testhost --details | ConvertFrom-Json
+    if ($LASTEXITCODE -or $fleet.id -ne 'testhost' -or $fleet.platform -ne 'Windows' -or $fleet.models) { throw 'Headless Windows report failed' }
     $state = & $cli --claude-connection connect | ConvertFrom-Json
     if ($LASTEXITCODE -or $state.configuration -ne 'configured') { throw 'Could not connect test profile' }
     $config = Get-Content -LiteralPath "$env:CLAUDE_CONFIG_DIR/settings.json" -Raw | ConvertFrom-Json
@@ -59,3 +61,12 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
     $state = & $cli --claude-connection disconnect | ConvertFrom-Json
     if ($state.configuration -ne 'off') { throw 'Could not disconnect test profile' }
 }
+
+# Also deliver the headless runner without the GUI, windows plugins or installer.
+$headless = New-Item -ItemType Directory 'AgentMeter-CLI'
+Copy-Item "$stage/agentmeter.exe","$stage/Qt6Core.dll","$stage/Qt6Network.dll","$stage/Qt6Sql.dll","$stage/LICENSE","$stage/NOTICE.txt" $headless
+Copy-Item "$stage/licenses","$stage/sqldrivers" $headless -Recurse
+Copy-Item "$($crt.FullName)/*.dll" $headless
+$report = & "$headless/agentmeter.exe" report --name lab --details | ConvertFrom-Json
+if ($LASTEXITCODE -or $report.id -ne 'lab' -or $report.platform -ne 'Windows') { throw 'CLI-only report failed' }
+Compress-Archive -Path $headless.FullName -DestinationPath "dist/AgentMeter-$version-Windows-x64-CLI.zip"

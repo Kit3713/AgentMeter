@@ -1,5 +1,6 @@
 #pragma once
 #include "meter.h"
+#include "limits.h"
 
 // Same opt-in, bounded report as the Swift host. Never share paths or process IDs.
 namespace Fleet {
@@ -13,7 +14,7 @@ inline QString family(QString name) {
     if (name.startsWith("API / ")) return "Other";
     return name;
 }
-inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,bool shareModels=false) {
+inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,bool shareModels=false,bool snapshot=false) {
 #if defined(Q_OS_WIN)
     const QString os="Windows";
 #elif defined(Q_OS_MACOS)
@@ -84,6 +85,74 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,b
             if (models.size()>=24) break;
         }
         result["models"]=models;
+    }
+    if (snapshot) {
+        // Never export raw session keys, PIDs, commands, paths or arbitrary JSON.
+        const QRegularExpression modelName("\\A[A-Za-z0-9][A-Za-z0-9._:/+@ -]{0,95}\\z");
+        QJsonObject readings;
+        auto append=[&](QString group,QString tool,QString model,const QJsonObject &fields) {
+            auto rows=readings[group].toArray();
+            if (rows.size()>=96) { result["truncated"]=true; return; }
+            QJsonObject numbers;
+            for (auto it=fields.begin();it!=fields.end();++it)
+                if (it.value().isDouble() && std::isfinite(it.value().toDouble()) && qAbs(it.value().toDouble())<=1e16)
+                    numbers.insert(it.key(),it.value());
+            QJsonObject entry{{"tool",family(tool)},{"values",numbers}};
+            if (shareModels && modelName.match(model).hasMatch()) entry["model"]=model;
+            rows.append(entry);
+            readings[group]=rows;
+        };
+        const auto windows=Limits::fresh(s.quotas,s.now);
+        for (int p=0;p<4;++p) for (int minutes : {300,10080}) {
+            auto w=windows.value(Limits::key(p,minutes)).toObject();
+            if (w.isEmpty()) continue;
+            w["minutes"]=minutes;
+            w["sourceIndex"]=p;
+            if (w["uncapped"].toBool()) {
+                w["uncapped"]=1;
+                const auto weekly=windows.value(Limits::key(p,10080)).toObject();
+                w["observed"]=weekly["observed"];
+                w["reset"]=weekly["reset"];
+            }
+            append("quotas",Limits::providers()[p],{},w);
+        }
+        for (QJsonValue row : impact["processes"].toArray()) {
+            QJsonObject values;
+            for (const auto k : {"cpuPct","memoryBytes","readBps","writeBps","gpuMsPerSecond"})
+                if (row[k].isDouble()) values[k]=row[k];
+            append("processes",row["provider"].toString(),{},values);
+        }
+        const auto recent=s.agents();
+        auto keys=recent.keys();
+        std::sort(keys.begin(),keys.end(),[&](const auto &a,const auto &b){
+            if (s.busy.contains(a)!=s.busy.contains(b)) return s.busy.contains(a);
+            return s.lastSeen.value(a)>s.lastSeen.value(b);
+        });
+        for (const auto &key : keys) {
+            if (readings.value("agents").toArray().size()>=96) { result["truncated"]=true; break; }
+            const auto &m=*recent.constFind(key);
+            auto row=m.json();
+            const auto window=m.slice(s.now/60-14,s.now/60+1);
+            row["last15mUncached"]=window.fresh+window.output;
+            row["last15mOutput"]=window.output;
+            row["running"]=s.busy.contains(key)?1:0;
+            row["jobs"]=int(s.jobs.value(key).size());
+            row["subagents"]=int(s.subagents.value(key).size());
+            append("agents",key.section(" · ",0,0),s.sessionModels.value(key),row);
+        }
+        for (auto [key,m] : s.providers.asKeyValueRange()) append("usage",key,{},m.json());
+        if (shareModels) {
+            auto ordered=s.models.keys();
+            std::sort(ordered.begin(),ordered.end(),[&](const auto &a,const auto &b){
+                return s.models.constFind(a)->total()>s.models.constFind(b)->total();
+            });
+            for (const auto &key : ordered) {
+                if (readings.value("models").toArray().size()>=96) { result["truncated"]=true; break; }
+                const auto model=key.section(" · ",1);
+                if (modelName.match(model).hasMatch()) append("models",key.section(" · ",0,0),model,s.models.constFind(key)->json());
+            }
+        }
+        result["readings"]=readings;
     }
     result["jobs"]=jobs; result["subagents"]=subs;
     result["tools"]=tools; result["runtimes"]=QJsonArray::fromStringList(runtimes);

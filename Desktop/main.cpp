@@ -1576,6 +1576,7 @@ int ipcTest()
 {
     Snapshot s;
     s.now = QDateTime::currentSecsSinceEpoch();
+    s.sampleSeconds=10;
     s.models["API / DeepSeek · deepseek"].add({s.now,"DeepSeek","deepseek","test",5,15,5});
     QLocalServer server;
     const auto socketName = "am-test-"+QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
@@ -1591,7 +1592,15 @@ int ipcTest()
     const auto report = request.result();
     if (!report["liveDashboard"].toBool() || report["models"].toObject().size()!=1 ||
         report["models"]["API / DeepSeek · deepseek"]["total"].toInt()!=25) return 15;
-    qInfo("PASS: live dashboard query");
+    auto remote = QtConcurrent::run([socketName]{return liveQuery("fleet","lab",0,socketName);});
+    while (!remote.isFinished()) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents,20);
+        QThread::msleep(1);
+    }
+    auto r=remote.result();
+    if (r["id"]!="lab" || r["sampleSeconds"].toInt()!=10 || r.contains("models") ||
+        r.contains("sessions") || r.contains("quotas") || r.contains("impact")) return 16;
+    qInfo("PASS: live dashboard query and private fleet snapshot");
     return 0;
 }
 } // namespace

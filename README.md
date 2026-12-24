@@ -161,6 +161,42 @@ Use `agentmeter query --provider local --by model --since today` to inspect repo
 
 ## Machine reports
 
+### Direct connections in the v0.4.7 Mac dashboard
+
+1. Open **Fleet → Add computer or server**. Choose a saved SSH computer or enter its short hostname, IPv4 address or SSH alias.
+2. Pick Windows or Mac/Linux. Model names are included by default for these direct connections. Clear the checkbox to hide them. Select **Connect**.
+3. Look for an update time next to the host. Expand **Tools** for provider activity. Run `agentmeter machines --json` locally to query the same saved samples. **Disconnect** stops collection and removes that local report.
+
+Each host needs a trusted, noninteractive SSH login from this Mac. Tailscale can provide the route. AgentMeter leaves SSH configuration, keys and firewall rules unchanged. Windows uses the per-user AgentMeter Qt installation under LocalAppData. Mac and Linux servers need the native `agentmeter` CLI on PATH or in `~/.local/bin`. A server can run headless. An inference endpoint alone cannot expose the machine's process and resource counters.
+
+The dashboard polls once a minute while running, including when its window is hidden. It keeps up to one hour of resource samples in Application Support. Each connection runs one aggregate report. Token totals require local logs on the remote host. Model names are optional. Snapshots include anonymous recent session counters. They exclude prompts, commands, paths, session identifiers and account credentials. An unavailable host ages out of live totals after 150 seconds. Refresh retries immediately. Use only a single connection per physical host to avoid double counting.
+
+### One local query for the fleet
+
+On the Mac, use the dashboard or the native CLI to add trusted SSH aliases. They share the same connection list. The CLI also works as a hub on Linux when built with Swift. Only the explicitly registered hosts are contacted. Do not run a separate watcher alongside a running dashboard.
+
+```sh
+agentmeter fleet add msi --windows
+agentmeter fleet add lab --no-models
+agentmeter fleet list --json
+agentmeter fleet refresh msi      # optional immediate pull
+agentmeter fleet --json
+agentmeter fleet --by agents --limit 3 --json
+agentmeter fleet --by models --host msi --filter Claude --details --json
+agentmeter fleet --by quotas --json
+agentmeter fleet --by processes --limit 5 --json
+agentmeter fleet --by history --host lab --limit 60 --json
+agentmeter fleet remove lab
+```
+
+The dashboard connects at startup and polls every minute, including when the window is hidden. CLI registrations are picked up at the next poll. Without a dashboard, run `agentmeter fleet watch` in the foreground on the hub. Only `refresh` and `watch` start SSH from the CLI. Ask Claude to use `agentmeter fleet --json` first and query a single group when needed. The default summary covers connected and shared-folder machines. Use `agentmeter brief --json` for the Mac itself. Each row includes sample age. Detail queries skip stale machines, and quotas expire independently. Read `agentmeter machines --json` for all saved measurements including stale samples.
+
+**Headless reporters.** Windows and Linux can use the Qt CLI-only archive. Keep the extracted directory together. Put the directory containing `agentmeter` or `agentmeter.exe` on the SSH user's PATH. On Linux you can also symlink the launcher into `~/.local/bin`. Build from source with `cmake -S Desktop -B build-cli -DAGENTMETER_CLI_ONLY=ON` and `cmake --build build-cli --config Release`. The reporter runs on demand without a desktop or listening port. To check it directly, use `agentmeter report --name lab --details --snapshot --models`. Older Windows v0.4.5 and v0.4.6 installations return aggregate reports only. Update both ends for detail.
+
+Direct snapshots include available tool usage, costs, models, recent sessions, quota windows, process counters and hardware impact. Expand a section and then a row in Fleet to inspect its measurements. Each group has a limit of 96 rows and SSH reports are limited to 512 KiB. Missing provider data, limited log access and unreported GPU or timing data can leave gaps. Session and process rows describe a single sample. Their order can change. Full remote logs and historical queries stay on the source host.
+
+### Shared folders on all platforms
+
 Open **Fleet** and choose a private reports folder. AgentMeter picks up new host files automatically. This adds to Local AI → Machines and the optional speed monitor. Set up a dedicated synced directory or mount a private share on each machine. For Tailscale, use an existing file share mounted via the server’s tailnet address. Give each host a different label. Tailscale alone does not transfer these files.
 
 On a Mac or Linux runner, replace the folder with its local mount point.
