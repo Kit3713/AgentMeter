@@ -55,6 +55,7 @@ def check(cli, reader):
                 if (root/"HubLocal.json").is_file(): break
                 time.sleep(.1)
             assert (root/"HubLocal.json").is_file(),"Missing local report"
+            run("watch",ok=False)
             direct=root/"DirectFleet"
             direct.mkdir(exist_ok=True)
             now=int(time.time())
@@ -74,6 +75,9 @@ def check(cli, reader):
             assert feed["mac"]["tokensToday"]>=80 and feed["mac"]["activeAgents"]>=3
             assert len(feed["limits"])==1 and feed["limits"][0]["windows"][0]["left"]==75
             assert feed["savings"]["tokens"]==[24,24,24]
+            by_host={m["name"]:m for m in feed["machines"]}
+            assert by_host["work"]["tokensToday"]==80 and by_host["work"]["activeAgents"]==3
+            assert "tokensToday" not in by_host["sleep"]
             assert b"private" not in data
             assert get("/feed.json")[0]==404 and get(key,"POST")[0]==404
             run("hub","central","--phone","--share")

@@ -402,6 +402,7 @@ class Window : public QWidget {
         for (QJsonValue p : Hub::list()) {
             const auto host=p["host"].toString();
             connections->addItem(host);
+            if (!Hub::claim()) { notices[host]="Using background watcher or storage unavailable"; continue; }
             if (pending.contains(host)) continue;
             pending.insert(host);
             auto worker=new QFutureWatcher<QString>(this);

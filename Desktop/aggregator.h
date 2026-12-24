@@ -6,6 +6,12 @@
 // validated Fleet reports. Linked reports are view-only and never re-exported.
 namespace Hub {
 constexpr int maxBundle=4194304;
+inline bool claim() {
+    static bool owner=false; // called from the main thread
+    if (!owner && QDir().mkpath(root()))
+        owner=am_claim_watcher((root()+"/FleetWatcher.lock").toUtf8())==1;
+    return owner;
+}
 inline QString roleFile() { return root()+"/aggregator.json"; }
 inline QString localFile() { return root()+"/HubLocal.json"; }
 inline QString linkFile(QString host) { return cache()+"/"+id(host)+".linked"; }
@@ -119,13 +125,19 @@ inline QJsonObject phone(const QJsonArray &reports,qint64 now) {
     for (QJsonValue m:reports) {
         const auto host=m["id"].toString();
         const auto t=m["timestamp"].toInteger();
-        machines.append(QJsonObject{{"name",host},{"seen",t},{"cpu",m["aiCPUPercent"]},{"mem",m["aiMemoryBytes"]}});
-        if (t<now-150 || t>now+10) continue;
+        QJsonObject machine{{"name",host},{"seen",t},{"cpu",m["aiCPUPercent"]},{"mem",m["aiMemoryBytes"]}};
+        if (t<now-150 || t>now+10) { machines.append(machine); continue; }
         auto copy=m.toObject();
         qint64 n=0,a=0;
         if (!Fleet::decode(copy,n,a,true)) continue;
         total+=n; active+=a; ++fresh; seen=qMax(seen,t);
-        if (m["tokensPartial"].toBool() || (!m["tools"].isArray() && !m["tokens"].isArray())) ++partial;
+        if (m["tools"].isArray() || m["tokens"].isArray()) machine["tokensToday"]=n;
+        if (m["tools"].isArray()) machine["activeAgents"]=a;
+        machine["writeBps"]=m["writeBytesPerSecond"];
+        const bool incomplete=m["tokensPartial"].toBool() || (!m["tools"].isArray() && !m["tokens"].isArray());
+        machine["partial"]=incomplete;
+        if (incomplete) ++partial;
+        machines.append(machine);
         usage=Savings::combine(usage,m["localUsage"].toArray());
         for (QJsonValue row:m["readings"]["agents"].toArray()) if (agents.size()<96)
             agents.append(QJsonObject{{"title",host+" · "+row["tool"].toString()},{"busy",row["values"]["running"].toInt()==1}});
@@ -171,6 +183,7 @@ public:
     QString tick(const Snapshot *gui=nullptr) {
         const auto config=role();
         if (config.isEmpty()) return {};
+        if (!claim()) return "Using background watcher or storage unavailable";
         bool unavailable=false;
         if (!config["key"].toString().isEmpty() && (!thread || thread->isFinished())) {
             auto fd=am_phone_open(8098);

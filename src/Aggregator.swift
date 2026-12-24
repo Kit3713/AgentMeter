@@ -137,6 +137,14 @@ struct HubRole: Codable, Equatable {
 
 final class Aggregator {
   static let shared=Aggregator()
+  private static var owner=false
+  static func claim() -> Bool {
+    if !owner {
+      guard (try? ensureSupport()) != nil else { return false }
+      owner=am_claim_watcher(support.appendingPathComponent("FleetWatcher.lock").path)==1
+    }
+    return owner
+  }
   private let worker=DispatchQueue(label:"AgentMeter.aggregator",qos:.utility)
   private var serving=false
   private var counter:TokenCounter?
@@ -214,6 +222,13 @@ extension Aggregator {
     for r in reports {
       var machine:[String:Any]=["name":r.id,"seen":r.timestamp]
       machine["cpu"]=r.aiCPUPercent; machine["mem"]=r.aiMemoryBytes
+      if r.fresh(now) {
+        let summary=FleetSummary([r],now:now)
+        if r.tokens != nil || r.tools != nil { machine["tokensToday"]=summary.tokens }
+        if r.tools != nil { machine["activeAgents"]=summary.estimatedAgents }
+        machine["writeBps"]=r.writeBytesPerSecond
+        machine["partial"]=summary.partialHosts>0
+      }
       machines.append(machine)
       guard r.fresh(now) else { continue }
       for a in r.readings?["agents"] ?? [] where agents.count<96 {

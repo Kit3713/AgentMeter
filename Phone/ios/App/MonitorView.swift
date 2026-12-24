@@ -58,7 +58,7 @@ struct MonitorView: View {
       Card("Local models · tokens per second") { ForEach(models.indices, id: \.self) { model(models[$0]) } }
     }
     if let machines = f.machines, !machines.isEmpty {
-      Card("AI share of CPU") { ForEach(machines.indices, id: \.self) { machine(machines[$0], now) } }
+      Card("Machines · AI resource use") { ForEach(machines.indices, id: \.self) { machine(machines[$0], now) } }
     }
     if let s = f.savings { Card("Local usage at Claude API prices", old ? last : "Estimate, not a bill") { savings(s) } }
     if let agents = f.mac?.agents, !agents.isEmpty {
@@ -120,7 +120,15 @@ struct MonitorView: View {
   private func machine(_ m: Feed.Machine, _ now: Double) -> some View {
     let old = m.seen.map { now - $0 > Feed.old } ?? true
     return HStack {
-      Text(m.name ?? "—")
+      VStack(alignment:.leading,spacing:3) {
+        Text(m.name ?? "—")
+        if !old, let tokens=m.tokensToday {
+          Text(Format.tokens(tokens)+" tokens"+(m.partial==true ? " · partial" : "")).font(.caption).foregroundStyle(Color.soft)
+        }
+        if !old, let count=m.activeAgents {
+          Text("≈"+Format.speed(count)+" agents"+(m.writeBps.map{" · "+Format.bytes($0)+"/s writes"} ?? "")).font(.caption).foregroundStyle(Color.soft)
+        }
+      }
       Spacer()
       if old { Text("last seen " + Format.ago(m.seen, now)).foregroundStyle(Color.soft) }
       else {

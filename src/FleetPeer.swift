@@ -365,6 +365,7 @@ enum FleetHub {
       emit(["removed":p.id])
     case "refresh","watch":
       let watch=a.first=="watch"
+      if watch && !Aggregator.claim() { Report.fail("Another watcher owns this profile or storage is unavailable.",2) }
       guard a.count==1 || (!watch && a.count==2 && match(a[1]) != nil) else { Report.fail(guide) }
       repeat {
         let start=Date()

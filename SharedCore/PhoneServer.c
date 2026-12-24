@@ -127,3 +127,23 @@ void am_phone_reply(intptr_t client,const void *json,size_t count) {
     if (send_bytes(c,header,n) && count) send_bytes(c,(const char*)json,(int)count);
     drop(c);
 }
+
+// One automatic polling owner per profile, even if the CLI runs at login and
+// the user later opens the GUI. OS releases the handle on process exit.
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
+int am_claim_watcher(const char *path) {
+#ifdef _WIN32
+    wchar_t wide[4096];
+    if (!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,wide,4096)) return 0;
+    HANDLE file=CreateFileW(wide,GENERIC_WRITE,0,NULL,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
+    return file!=INVALID_HANDLE_VALUE;
+#else
+    int fd=open(path,O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
+    if (fd<0) return 0;
+    if (flock(fd,LOCK_EX|LOCK_NB)==0) return 1;
+    close(fd);
+    return 0;
+#endif
+}

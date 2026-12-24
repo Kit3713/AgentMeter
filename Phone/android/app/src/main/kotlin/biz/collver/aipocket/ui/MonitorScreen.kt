@@ -789,7 +789,7 @@ private fun CpuShareCard(
     effectiveNow: Long,
     modifier: Modifier = Modifier,
 ) {
-    SectionCard(title = "AI share of CPU", modifier = modifier) {
+    SectionCard(title = "Machines · AI resource use", modifier = modifier) {
         machines.forEachIndexed { index, machine ->
             if (index > 0) {
                 HorizontalDivider(color = TrackDark)
@@ -815,11 +815,17 @@ private fun CpuShareCard(
                         fontWeight = FontWeight.Medium,
                         color = PrimaryText,
                     )
-                    Text(
-                        text = memText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SoftText,
-                    )
+                    if (!isStale) {
+                        Text(text = memText, style = MaterialTheme.typography.bodySmall, color = SoftText)
+                        machine.tokensToday?.let {
+                            Text(text = Format.formatTokens(it) + " tokens" + (if (machine.partial == true) " · partial" else ""),
+                                style = MaterialTheme.typography.bodySmall, color = SoftText)
+                        }
+                        machine.activeAgents?.let {
+                            val writes = machine.writeBps?.let { speed -> " · " + Format.formatBytes(speed) + "/s writes" }.orEmpty()
+                            Text(text = "≈$it agents$writes", style = MaterialTheme.typography.bodySmall, color = SoftText)
+                        }
+                    }
                 }
 
                 if (isStale) {

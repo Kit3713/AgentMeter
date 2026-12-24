@@ -9,6 +9,7 @@ final class DirectFleet: ObservableObject {
   @Published var settingUp=false
   @Published var hubState=""
   func publish() {
+    if HubRole.load() != nil && !Aggregator.claim() { hubState="Using background watcher or storage unavailable"; return }
     Aggregator.shared.tick(gui:true) { status in
       DispatchQueue.main.async { self.hubState=status }
     }
@@ -44,6 +45,7 @@ final class DirectFleet: ObservableObject {
   }
   func poll(_ peer:FleetPeer) {
     guard peers.contains(peer), !busy.contains(peer.id) else { return }
+    guard Aggregator.claim() else { messages[peer.id]="Using background watcher or storage unavailable"; return }
     let token=UUID()
     pending[peer.id]=token
     busy.insert(peer.id)

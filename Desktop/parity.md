@@ -1,6 +1,6 @@
 # AgentMeter platform coverage
 
-This checklist describes the v0.5.0 source. Check the installed version with `agentmeter --version`. Older reporters can send fewer fields. A dash means the measurement is missing.
+This checklist describes the v0.6.0 source. Check the installed version with `agentmeter --version`. Older reporters can send fewer fields. A dash means the measurement is missing.
 
 | Task | macOS native | Windows x64 | Linux x86-64 |
 |---|---|---|---|
@@ -9,7 +9,10 @@ This checklist describes the v0.5.0 source. Check the installed version with `ag
 | Widget periods for this computer | Today, week, month, all | Same | Same |
 | Remote API comparison | Fleet, CLI, desktop panel | Fleet, CLI | Fleet, CLI |
 | Connect machines | SSH, private folder, Bonjour names | SSH, private folder | SSH, private folder |
-| Send readings to a phone feed | Settings, CLI (after v0.5.0) | — | — |
+| [Fleet aggregator and private phone summary](../FLEET.md) | Desktop, CLI | Desktop, CLI | Desktop, CLI |
+| Remote setup and hub links | Desktop, CLI | Desktop, CLI | Desktop, CLI |
+| Optional watcher | LaunchAgent | Login task | systemd user unit |
+| Original Python phone relay sender | Settings, CLI | — | — |
 | AI process impact | Direct and child processes | Direct and child processes | Direct and child processes |
 | Machine disk counters | disk0 | PhysicalDisk total | Whole device-backed block devices |
 | Per-process I/O | macOS storage counters | File, network and device transfers | Process storage counters |

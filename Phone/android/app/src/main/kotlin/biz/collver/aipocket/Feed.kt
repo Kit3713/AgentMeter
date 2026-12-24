@@ -49,7 +49,7 @@ data class FleetStatus(val fresh: Int = 0, val stale: Int = 0, val partial: Int 
 data class MacSection(
     val seen: Long? = null,
     val tokensToday: Long? = null,
-    val activeAgents: Int? = null,
+    val activeAgents: Long? = null,
     val agents: List<AgentStatus>? = null,
 )
 
@@ -90,6 +90,10 @@ data class MachineStatus(
     val name: String? = null,
     val cpu: Double? = null,
     val mem: Long? = null,
+    val tokensToday: Long? = null,
+    val activeAgents: Long? = null,
+    val writeBps: Long? = null,
+    val partial: Boolean? = null,
     val seen: Long? = null,
 )
 

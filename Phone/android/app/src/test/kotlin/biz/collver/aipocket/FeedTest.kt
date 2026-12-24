@@ -37,7 +37,7 @@ class FeedTest {
         val mac = feed.mac!!
         assertEquals(1799999960L, mac.seen)
         assertEquals(42500000L, mac.tokensToday)
-        assertEquals(2, mac.activeAgents)
+        assertEquals(2L, mac.activeAgents)
         assertEquals(2, mac.agents?.size)
         assertEquals("Example session", mac.agents?.get(0)?.title)
         assertEquals(true, mac.agents?.get(0)?.busy)

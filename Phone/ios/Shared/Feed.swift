@@ -9,7 +9,7 @@ struct Feed: Codable, Equatable {
   struct Model: Codable, Equatable {
     var name: String?, detail: String?, speed: Double?, busy: Bool?, tempC: Double?, hot: Bool?, seen: Double?
   }
-  struct Machine: Codable, Equatable { var name: String?, cpu: Double?, mem: Double?, seen: Double? }
+  struct Machine: Codable, Equatable { var name: String?, cpu: Double?, mem: Double?, seen: Double?, tokensToday: Double?, activeAgents: Double?, writeBps: Double?, partial: Bool? }
   struct Row: Codable, Equatable { var name: String?, usd: [Double?]? }
   struct Savings: Codable, Equatable { var seen: Double?, periods: [String]?, rows: [Row]?, tokens: [Double?]? }
 

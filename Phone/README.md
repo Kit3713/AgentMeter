@@ -9,7 +9,11 @@ with a Home Screen widget.
 Read-only and private. The apps read one JSON document from an address you type in, over HTTPS. There is no account,
 no analytics and no other server.
 
-## What you need
+## Built-in aggregator · 0.6
+
+Use [Fleet setup](../FLEET.md) on a desktop or server and paste its private HTTPS URL including the generated path. A single aggregator can collect machines over SSH and keep reporting when a laptop sleeps. It works on a private LAN, VPN or tailnet. No separate Python relay is needed. The dedicated speed monitor integration below remains available through the original relay.
+
+## Original relay · what you need
 
 - A Mac running AgentMeter, for limits, savings, agents and machines.
 - An always-on Linux computer that serves the feed, so the phone still gets an answer while the Mac sleeps.

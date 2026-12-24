@@ -234,6 +234,7 @@ inline int cli(QStringList args) {
     }
     if (action=="refresh" || action=="watch") {
         if (args.size()>(action=="watch" ? 1 : 2)) return help();
+        if (action=="watch" && !claim()) return send({{"error","Another watcher owns this profile or storage is unavailable."}},2);
         Publisher publisher;
         do {
             QElapsedTimer clock; clock.start();

@@ -1,12 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 · Private fleet aggregation
 
+- Configure a named desktop or headless aggregator from any desktop or CLI. Preview per-user setup over an existing trusted SSH connection.
+- Link read-only fleets without re-exporting another aggregator’s machines. Count identical labels once and drop expired readings from totals.
+- Connect a phone to one private HTTPS address. View machine activity, last-seen times, incomplete coverage and savings while a laptop sleeps.
 - Add iPhone and Android companion apps in [Phone](Phone/README.md).
 - Send the Mac's readings to a private phone feed from Settings or `agentmeter phone`. Off by default. Session titles are left out unless included.
-
-## Unreleased
-
 - Leave idle sessions opened by the Claude desktop app on Mac out of the active agent estimate.
 
 ## 0.5.0 · Fleet, local AI savings and disk diagnostics
