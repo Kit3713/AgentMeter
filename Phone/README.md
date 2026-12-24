@@ -4,7 +4,18 @@ See your own AI machines from your phone: what is left of your usage limits, how
 CPU and memory, active agents, and what the local work would have cost at Claude API prices. iPhone and Android, each
 with a Home Screen widget.
 
-<img src="docs/phone.png" width="320" alt="The main screen with sample readings: four tiles, limits, local models, CPU share, savings and agents">
+<table>
+<tr>
+<td><img src="docs/iphone-fleet.png" width="300" alt="iPhone screen with fleet totals, limits by machine and four machines, one of them asleep"></td>
+<td><img src="docs/iphone-models.png" width="300" alt="iPhone screen with token and agent totals, limits, live local model speeds and savings"></td>
+</tr>
+<tr>
+<td><b>Built-in aggregator.</b> Every machine in your fleet, with a sleeping laptop marked by when it was last seen.</td>
+<td><b>Original relay.</b> Live speed and temperature for local models from an AI speed monitor.</td>
+</tr>
+</table>
+
+*The iPhone app with made-up sample readings.*
 
 Read-only and private. The apps read one JSON document from an address you type in, over HTTPS. There is no account,
 no analytics and no other server.

@@ -14,6 +14,8 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 [Download the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE)
 
+**On your phone** · [Check limits, machines, agents and savings from an iPhone or Android phone](#phone-apps). Read-only, private and without an account.
+
 **Fleet aggregation in the 0.6 source** · [Set up a private aggregator, link another fleet or connect your phone](FLEET.md). Use a desktop or the headless CLI on macOS, Windows or Linux.
 
 ## Windows, Linux and macOS downloads
@@ -253,7 +255,32 @@ The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchroni
 
 ## Phone apps
 
-The [iPhone and Android companions](Phone/README.md) read one private HTTPS feed. On a Mac, Windows computer or Linux server, enable the [built-in aggregator](FLEET.md#private-phone-connection) for fleet totals, individual machines, limits and savings. The aggregator listens only on loopback. Configure a private HTTPS proxy to reach it from the phone. Keep the full address private.
+Check on your AI machines when you are away from them. The [iPhone and Android companions](Phone/README.md) show:
+
+- What is left of your Claude Code, Codex and other limits, and when each window starts again.
+- Tokens today and the estimated number of active agents.
+- CPU, memory and last-seen time for each machine.
+- What local model usage would have cost at Claude API prices.
+- Live tokens per second and graphics temperature for local models, with the original relay.
+
+Each app has a Home Screen widget. The apps only read. They connect to your own address and nothing else, with no account and no analytics.
+
+<table>
+<tr>
+<td><img src="Phone/docs/iphone-fleet.png" width="300" alt="iPhone screen with fleet totals, limits by machine and four machines, one of them asleep"></td>
+<td><img src="Phone/docs/iphone-models.png" width="300" alt="iPhone screen with token and agent totals, limits, live local model speeds and savings"></td>
+</tr>
+<tr>
+<td><b>Built-in aggregator.</b> Every machine in your fleet, with a sleeping laptop marked by when it was last seen.</td>
+<td><b>Original relay.</b> Live speed and temperature for local models from an AI speed monitor.</td>
+</tr>
+</table>
+
+*The iPhone app with made-up sample readings.*
+
+**Get the app.** [Build either one from source](Phone/README.md#build-the-apps). There is an [earlier Android download](Phone/README.md#install-on-android) for the original relay. The iPhone app has no public download yet.
+
+**Connect it.** Both apps read one private HTTPS feed. On a Mac, Windows computer or Linux server, enable the [built-in aggregator](FLEET.md#private-phone-connection) for fleet totals, individual machines, limits and savings. The aggregator listens only on loopback. Configure a private HTTPS proxy to reach it from the phone. Keep the full address private.
 
 The original relay supports dedicated local model speed readings. Use **Settings → Phone** on Mac or `agentmeter phone connect HOST` to send readings to that relay over SSH. This separate option leaves session titles out by default.
 
