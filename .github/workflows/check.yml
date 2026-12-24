@@ -65,7 +65,11 @@ jobs:
             $p = Start-Process ./build-desktop/Release/AgentMeterDesktop.exe -ArgumentList '--self-test' -Wait -PassThru
             if ($p.ExitCode -or !(Test-Path "$env:AGENTMETER_TEST_VIEW-narrow.png")) { throw "Native preview failed at $scale" }
           }
+      - if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: Get-ChildItem build-desktop/preview-*.txt | Get-Content
       - uses: actions/upload-artifact@v4
+        if: success() || failure()
         with:
           name: Synthetic-UI-${{ runner.os }}
           path: build-desktop/preview-*.png
