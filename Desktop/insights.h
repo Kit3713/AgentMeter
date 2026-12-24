@@ -199,7 +199,7 @@ class Insights : public QWidget {
                      reset ? QString::number(q["remainingPct"].toDouble(),'f',1)+"%" : "—";
                 row({Limits::providers()[p],m==300 ? "5 hours" : "7 days",left,
                     reset ? QDateTime::fromSecsSinceEpoch(reset).toString("ddd hh:mm") : "—",
-                    q["source"].toString("—"),reset ? QDateTime::fromSecsSinceEpoch(q["observed"].toInteger()).toString("hh:mm:ss") : "—"});
+                    q["source"].toString(p==1 && !reset ? "Claude quotas…" : "—"),reset ? QDateTime::fromSecsSinceEpoch(q["observed"].toInteger()).toString("hh:mm:ss") : "—"});
             }
             return;
         }

@@ -28,6 +28,13 @@ def blob(key, payload):
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp)
     env = {**os.environ, "HOME": tmp, "CFFIXED_USER_HOME": tmp, "XDG_DATA_HOME": tmp, "XDG_CONFIG_HOME": tmp}
+    env["CLAUDE_CONFIG_DIR"] = str(home/"Claude test")
+    def connection(action):
+        return json.loads(subprocess.check_output([binary, "--claude-connection", action], env=env))
+    assert connection("status")["configuration"]=="off"
+    assert connection("connect")["configuration"]=="configured"
+    assert connection("status")["configuration"]=="configured"
+    assert connection("disconnect")["configuration"]=="off"
     # Synthetic Antigravity metadata. Both the source and steps databases stay read-only to the app.
     db = home / ".gemini/antigravity-cli/conversations/11111111-2222-3333-4444-555555555555.db"
     db.parent.mkdir(parents=True)
@@ -67,6 +74,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for k, pct in [("five_hour", 40), ("seven_day", 0)]:
         payload = {"rate_limits": {k: {"used_percentage": pct, "resets_at": now+7200}}}
         subprocess.run([binary, "--statusline"], input=json.dumps(payload).encode(), env=env, check=True)
+    assert connection("status")["seven_day"]["remainingPct"]==100
     windows = query()["quotas"]
     assert windows["1/300"]["remainingPct"] == 60 and windows["1/10080"]["remainingPct"] == 100
     print("PASS · Qt CLI, AG SQLite, DeepSeek, Qwen, Gemini, date filters, independent Claude windows")

@@ -35,3 +35,27 @@ foreach ($test in '--self-test','--ipc-test') {
 }
 $prices = & "$dest/agentmeter.exe" --prices | ConvertFrom-Json
 if ($LASTEXITCODE -or $prices.currency -ne 'USD') { throw "Installed CLI failed" }
+
+# In a disposable runner only, exercise the installed command with a spaced path.
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP "Claude test $([guid]::NewGuid())"
+    $cli = "$dest/agentmeter.exe"
+    $state = & $cli --claude-connection connect | ConvertFrom-Json
+    if ($LASTEXITCODE -or $state.configuration -ne 'configured') { throw 'Could not connect test profile' }
+    $config = Get-Content -LiteralPath "$env:CLAUDE_CONFIG_DIR/settings.json" -Raw | ConvertFrom-Json
+    $command = $config.statusLine.command
+    $reset = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+3600
+    $json = @{rate_limits=@{seven_day=@{used_percentage=23;resets_at=$reset}}} | ConvertTo-Json -Compress -Depth 4
+    $env:PATH += ";$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $json | powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded
+    if ($LASTEXITCODE) { throw 'Status line failed in PowerShell' }
+    $state = & $cli --claude-connection status | ConvertFrom-Json
+    if ($state.seven_day.remainingPct -ne 77) { throw 'Missing weekly window' }
+    $json.Replace('seven_day','five_hour') | & "$env:ProgramFiles/Git/bin/bash.exe" -c $command
+    if ($LASTEXITCODE) { throw 'Status line failed in Git Bash' }
+    $state = & $cli --claude-connection status | ConvertFrom-Json
+    if ($state.five_hour.remainingPct -ne 77 -or $state.seven_day.remainingPct -ne 77) { throw 'Independent windows failed' }
+    $state = & $cli --claude-connection disconnect | ConvertFrom-Json
+    if ($state.configuration -ne 'off') { throw 'Could not disconnect test profile' }
+}

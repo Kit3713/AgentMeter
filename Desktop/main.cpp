@@ -1,3 +1,4 @@
+#include "claudeconnection.h"
 #include "priceeditor.h"
 #include "modelprofile.h"
 #include "live.h"
@@ -518,7 +519,46 @@ class Window : public QWidget {
         checkCodex->setChecked(prefs.value("checkCodex").toBool());
         checkAgy->setChecked(prefs.value("checkAgy").toBool());
         form->addRow(checkCodex,checkAgy);
-        form->addRow(new QLabel("Optional checks contact signed-in CLIs every 3 minutes.\nFor Claude Code, use the --statusline command in the setup guide."));
+        form->addRow(new QLabel("Optional checks contact signed-in CLIs every 3 minutes."));
+        auto connectClaude=new QPushButton;
+        auto receipt=new QLabel;
+        receipt->setWordWrap(true);
+        receipt->setMinimumWidth(340);
+        receipt->setTextFormat(Qt::PlainText);
+        auto refreshClaude=[=]{
+            const auto r=ClaudeConnection::status();
+            const auto state=r["configuration"].toString();
+            const bool linked=state=="configured";
+            connectClaude->setText(linked ? "Disconnect Claude quotas" : "Connect Claude quotas");
+            connectClaude->setEnabled(linked || state=="off");
+            QString description=linked ? "Status line configured." : state=="off" ? "Token logs and subscription limits are separate." :
+                state=="custom" ? "A custom status line is already installed. AgentMeter will preserve it." :
+                "Check the installed CLI and Claude settings file ("+state+").";
+            QStringList reports;
+            if (r.contains("five_hour")) reports<<"5h";
+            if (r.contains("seven_day")) reports<<"7d";
+            if (!reports.isEmpty()) description+=" Receiving "+reports.join(" and ")+" limits.";
+            else if (linked) description+=r.contains("lastReceipt") ? " No fresh limits. Check your Claude Code subscription." :
+                " Waiting for a quota report. Use Claude Code in a new terminal with your subscription. Desktop alone may not send limits.";
+            receipt->setText(description);
+        };
+        connectClaude->setToolTip(ClaudeConnection::path());
+        form->addRow(connectClaude);
+        form->addRow(receipt);
+        refreshClaude();
+        QTimer receiptTimer;
+        connect(&receiptTimer,&QTimer::timeout,&dialog,refreshClaude);
+        receiptTimer.start(5000);
+        connect(connectClaude,&QPushButton::clicked,&dialog,[&]{
+            const bool remove=ClaudeConnection::status()["configuration"]=="configured";
+            const auto question=remove ? "Remove only AgentMeter’s Claude Code status line?" :
+                "Add AgentMeter to your personal Claude Code status line? It receives local status data and stores only quota windows. Existing commands are preserved.";
+            if (QMessageBox::question(&dialog,"Claude Code subscription",question+QString("\n\n")+ClaudeConnection::path())!=QMessageBox::Yes) return;
+            const auto r=ClaudeConnection::status(remove?"disconnect":"connect");
+            if (r["configuration"]!=(remove?"off":"configured"))
+                QMessageBox::warning(&dialog,"Claude Code","Could not change the connection. Check settings and try again.");
+            refreshClaude();
+        });
         auto badge = new QComboBox;
         badge->addItems({"Pulse icon","AI CPU %","Cache hit %","Codex left","Claude left","AG Gemini left","AG Claude/GPT left"});
         badge->setCurrentIndex(prefs.value("badge",0).toInt());
@@ -858,6 +898,12 @@ public:
         heading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         head->addWidget(heading,1);
         status->setObjectName("status");
+        auto connection=new QPushButton("Claude quotas…");
+        connection->setToolTip("Configure Claude Code subscription reports in Settings");
+        connect(connection,&QPushButton::clicked,this,&Window::customize);
+        connect(tabs,&QTabBar::currentChanged,connection,[connection](int index){connection->setVisible(index==6);});
+        connection->hide();
+        head->addWidget(connection);
         head->addWidget(status);
         layout->addLayout(head);
         strip->setHorizontalSpacing(10);
@@ -1422,6 +1468,7 @@ int selfTest()
         partial["tokensByBin"].toArray().at(0).toInt()!=90) return 42;
     QTemporaryDir dir;
     if (!dir.isValid()) return 1;
+    if (!ClaudeConnection::test(dir.path())) return 51;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,dir.path());
     auto write = [&](QString name,QByteArray data) {
@@ -1582,7 +1629,7 @@ int main(int argc, char **argv)
         QFrame#chartBox QWidget { background:transparent; }
         QLabel#chartTitle { font-size:15px; font-weight:600; }
         QTableWidget::item { padding:3px 7px; }
-        QTableWidget::item:selected { color:white; }
+        QTableWidget::item:selected, QTableView::item:selected { color:white; background:#22504d; }
         QComboBox QAbstractItemView { background:#24262c; selection-background-color:#255049; }
         QLineEdit:focus,QComboBox:focus,QPushButton:focus { border-color:#55c6b3; }
         QHeaderView::section { background:#24262d; padding:8px; border:0; color:#c7d6e5; }

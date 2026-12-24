@@ -1,3 +1,4 @@
+#include "claudeconnection.h"
 #include "prices.h"
 #include "live.h"
 #include "fleet.h"
@@ -28,6 +29,7 @@ int runQuery(int argc, char **argv)
     parser.addOption({"filter","Match part of a group label, case insensitive.","text"});
     parser.addOption({"minutes","Limit grouped values to N clock minutes today including the current minute.","N"});
     parser.addOption({"scan","Read eligible logs once if no running dashboard is available."});
+    parser.addOption({"claude-connection","Inspect or change your personal Claude Code status line. Preserves custom commands.","status|connect|disconnect"});
     parser.addOption({"statusline","Read Claude Code status line JSON on stdin. Store quota fields only."});
     parser.addOption({"from","Scan local logs starting on this date (YYYY-MM-DD). Requires --scan.","date"});
     parser.addOption({"through","Last calendar day to include (YYYY-MM-DD). Requires --from.","date"});
@@ -41,6 +43,15 @@ int runQuery(int argc, char **argv)
         return printHelp(1);
     }
     if (parser.isSet(help)) return printHelp(0);
+    if (parser.isSet("claude-connection")) {
+        const auto action=parser.value("claude-connection");
+        if (!QStringList{"status","connect","disconnect"}.contains(action) ||
+            parser.optionNames().size()!=1 || !parser.positionalArguments().isEmpty()) return printHelp(1);
+        auto result=ClaudeConnection::status(action);
+        QTextStream(stdout)<<QJsonDocument(result).toJson(QJsonDocument::Compact)<<Qt::endl;
+        if (action=="status") return 0;
+        return result["configuration"]==(action=="connect" ? "configured" : "off") ? 0 : 2;
+    }
     if (parser.isSet("history") && !parser.isSet("report")) return printHelp(1);
     const auto view=parser.value("view");
     if (parser.isSet("view")) {
