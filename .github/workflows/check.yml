@@ -1,88 +1,49 @@
-name: AgentMeter desktop and CLI
-on: [push, pull_request]
+name: Windows native preview of packaged builds
+on:
+  push:
+    branches: [qa/windows-native-previews]
 permissions:
+  actions: read
   contents: read
 jobs:
-  test:
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: bash Packaging/release.sh
-      - run: bash Tests/dashboard.sh
-      - run: AgentMeter.app/Contents/Helpers/agentmeter --help
-      - run: swift test
-  linux-core:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
-      - run: swift test
-      - run: swift run agentmeter help --json
-      - name: Verify a headless server round trip
-        run: |
-          directory=$(mktemp -d)
-          swift run agentmeter report --name linux-ci --folder "$directory"
-          swift run agentmeter machines --folder "$directory" --json | python3 -c 'import json,sys; x=json.load(sys.stdin)["machines"][0]; assert x["platform"]=="Linux" and x["fresh"] and x["cores"]>0'
-  desktop-qt:
+  preview:
+    runs-on: windows-2022
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, ubuntu-24.04, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+        include:
+          - version: 0.4.5
+            build: 51500875336
+            sha256: d73428263787f405ede5b3edd298eb8c8acce92f0b97adf10180276069a90c4c
+          - version: 0.4.6
+            build: 51501991170
+            sha256: 2d3b9777e3bd34de8cf2847aa52f8b73b688f7d7e5af9a8607ac277cc554c61b
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          persist-credentials: false
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth desktop-file-utils
-      - uses: jurplel/install-qt-action@v4
-        with:
-          # Older Qt Mac kits link the AGL framework removed from the current SDK.
-          version: ${{ runner.os == 'macOS' && '6.11.2' || '6.8.3' }}
-      - run: cmake -S Desktop -B build-desktop -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build-desktop --config Release --parallel 2
-      - run: ctest --test-dir build-desktop -C Release --output-on-failure
-        env:
-          AGENTMETER_TEST_VIEW: ${{ github.workspace }}/build-desktop/preview
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.build }}
+          name: AgentMeter-Windows-x64
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-Item "AgentMeter-${{ matrix.version }}-Windows-x64-Setup.exe"
+          if ((Get-FileHash $exe.FullName -Algorithm SHA256).Hash -ne '${{ matrix.sha256 }}') { throw 'Unexpected installer' }
+          $dest = Join-Path $env:RUNNER_TEMP 'AgentMeter'
+          $p = Start-Process $exe.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -PassThru -Wait
+          if ($p.ExitCode) { throw "Setup failed $($p.ExitCode)" }
+          $env:QT_QPA_PLATFORM = 'windows'
+          foreach ($scale in '1','1.25','1.5') {
+            $env:QT_SCALE_FACTOR = $scale
+            $env:AGENTMETER_TEST_VIEW = Join-Path $env:GITHUB_WORKSPACE "scale-$scale"
+            $p = Start-Process "$dest/AgentMeterDesktop.exe" -ArgumentList '--self-test' -Wait -PassThru
+            if ($p.ExitCode) { throw "Dashboard test failed at $scale" }
+            if (!(Test-Path "scale-$scale-compact.png")) { throw 'Missing preview' }
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: Synthetic-UI-${{ runner.os }}
-          path: build-desktop/preview-*.png
+          name: Native-Windows-${{ matrix.version }}
+          path: scale-*.png
           if-no-files-found: error
           retention-days: 7
-      - if: runner.os == 'Windows'
-        timeout-minutes: 2
-        run: ./build-desktop/Release/agentmeter.exe --help
-      - if: runner.os == 'macOS'
-        run: |
-          swift build -c release
-          bash Tests/fresh.sh .build/release/agentmeter build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
-          python3 Desktop/check.py build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
-      - if: runner.os == 'Linux'
-        run: python3 Desktop/check.py build-desktop/AgentMeterDesktop
-
-      - name: Fetch matching Qt Base sources and notices
-        if: runner.os != 'macOS'
-        shell: bash
-        run: curl --fail --location --retry 3 https://codeload.github.com/qt/qtbase/tar.gz/refs/tags/v6.8.3 -o qtbase-6.8.3.tar.gz
-      - name: Install and test the Windows setup executable
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./Packaging/Qt/windows.ps1
-      - name: Build and test the Linux AppImage
-        if: runner.os == 'Linux'
-        run: bash Packaging/Qt/linux.sh
-      - uses: actions/upload-artifact@v4
-        if: runner.os != 'macOS'
-        with:
-          name: AgentMeter-${{ runner.os }}-x64
-          path: dist/*
-          compression-level: 0
-          if-no-files-found: error
