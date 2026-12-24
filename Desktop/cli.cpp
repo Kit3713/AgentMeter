@@ -6,9 +6,121 @@
 #include "fleet.h"
 #include "limits.h"
 
+static int waitForQuota(const QStringList &args)
+{
+    auto help=[](int status) {
+        QTextStream(status ? stderr : stdout)
+            <<"agentmeter wait claude|codex|gemini|AGC --window 5h|7d --below USED_PERCENT [--timeout SECONDS] [--json]\n"
+            <<"Read local dashboard and Claude status data every 15s. Only fresh readings strictly below the threshold qualify.\n"
+            <<"Timeout exits 3 (default 86400, 0 checks once, max 604800)."<<Qt::endl;
+        return status;
+    };
+    if (args==QStringList{"--help"} || args==QStringList{"-h"}) return help(0);
+    const QMap<QString,int> aliases{{"claude",1},{"codex",0},{"gemini",2},{"cx",0},{"cc",1},{"agg",2},{"agc",3}};
+    const int provider=aliases.value(args.value(0).toLower(),-1);
+    if (provider<0) return help(1);
+    QMap<QString,QString> options;
+    for (int i=1;i<args.size();++i) {
+        const auto flag=args.at(i);
+        if (options.contains(flag)) return help(1);
+        if (flag=="--json") { options.insert(flag,"yes"); continue; }
+        if (!QStringList{"--window","--below","--timeout"}.contains(flag) || ++i>=args.size()) return help(1);
+        options.insert(flag,args.at(i));
+    }
+    const auto window=options.value("--window");
+    auto threshold=options.value("--below").toDouble();
+    bool ok=false;
+    const int seconds=options.value("--timeout","86400").toInt(&ok);
+    if (!(threshold>0 && threshold<=100) || (window!="5h" && window!="7d") || !ok || seconds<0 || seconds>604800)
+        return help(1);
+    const auto minutes=window=="5h" ? 300 : 10080;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    for (;;) {
+        auto snapshot=liveQuery("providers",{},0);
+        if (snapshot.isEmpty()) snapshot=readSummary("providers",{});
+        auto now=QDateTime::currentSecsSinceEpoch();
+        const auto age=now-snapshot["asOf"].toInteger();
+        auto limits=age>=-5 && age<=90 ? snapshot["quotas"].toObject() : QJsonObject{};
+        Limits::local(limits,QDir::homePath(),now);
+        const auto row=limits.value(Limits::key(provider,minutes)).toObject();
+        if (row["usedPct"].isDouble() && row["usedPct"].toDouble()<threshold) {
+            const QStringList keys{"CX","CC","AGG","AGC"};
+            auto result=row;
+            result["account"]=keys.at(provider);
+            if (options.contains("--json")) QTextStream(stdout)<<QJsonDocument(result).toJson(QJsonDocument::Compact)<<Qt::endl;
+            else QTextStream(stdout)<<keys.at(provider)<<" "<<window<<" "<<row["usedPct"].toDouble()<<"% used · "
+                                    <<row["remainingPct"].toDouble()<<"% left"<<Qt::endl;
+            return 0;
+        }
+        auto left=seconds*1000LL-elapsed.elapsed();
+        if (left<=0) {
+            QTextStream(stderr)<<"Timeout waiting for a fresh reading below the threshold."<<Qt::endl;
+            return 3;
+        }
+        QThread::msleep(static_cast<unsigned long>(qMin<qint64>(15000,left)));
+    }
+}
+
 int runQuery(int argc, char **argv)
 {
     QCoreApplication app(argc,argv);
+    if (app.arguments().value(1)=="helpers") {
+        auto usage=[](int code) {
+            QTextStream(code ? stderr : stdout)<<"agentmeter helpers --json [--session ID] [--limit 1-1000] [--scan]"<<Qt::endl;
+            return code;
+        };
+        const auto args=app.arguments().mid(2);
+        if (args==QStringList{"--help"}) return usage(0);
+        QString session;
+        int limit=20;
+        QSet<QString> seen;
+        for (int i=0;i<args.size();++i) {
+            const auto flag=args.at(i);
+            if (seen.contains(flag)) return usage(1);
+            seen.insert(flag);
+            if (flag=="--json" || flag=="--scan") continue;
+            if (++i>=args.size() || args[i].isEmpty() || args[i].startsWith("--")) return usage(1);
+            if (flag=="--session") session=args[i];
+            else if (flag=="--limit") {
+                limit=args.at(i).toInt();
+                if (limit<1 || limit>1000) return usage(1);
+            } else return usage(1);
+        }
+        if (!seen.contains("--json")) return usage(1);
+        auto data=liveQuery("helpers",session,0);
+        if (!data.contains("helpers") && seen.contains("--scan"))
+            data=Reader().scan(QDir::homePath(),QSettings().value("local").toString(),true).json("helpers",session);
+        const auto age=QDateTime::currentSecsSinceEpoch()-data["asOf"].toInteger();
+        if (!data.contains("helpers") || age < -5 || age>90) {
+            QTextStream(stderr)<<"Open an updated dashboard or use --scan."<<Qt::endl;
+            return 2;
+        }
+        const auto groups=data["helpers"].toObject();
+        QStringList keys;
+        qint64 total=0;
+        for (auto i=groups.begin();i!=groups.end();++i) {
+            if (!session.isEmpty() && i.value().toObject()["session"].toString()!=session) continue;
+            keys<<i.key();
+            total+=i.value().toObject()["total"].toInteger();
+        }
+        std::sort(keys.begin(),keys.end(),[&](const QString &a,const QString &b) {
+            auto x=groups.value(a)["total"].toInteger(), y=groups.value(b)["total"].toInteger();
+            return x==y ? a<b : x>y;
+        });
+        QJsonArray rows;
+        for (const auto &key : keys.mid(0,limit)) {
+            QJsonObject row{{"key",key}};
+            for (const auto *field : {"models","total","uncached","cached","output","records","pricedRecords","estimatedUSD"})
+                row[field]=groups.value(key)[field];
+            rows.append(row);
+        }
+        const QJsonObject out{{"asOf",data.value("asOf")},{"matches",qint64(keys.size())},{"total",total},
+                              {"partial",data.value("partial")},{"rows",rows}};
+        QTextStream(stdout)<<QJsonDocument(out).toJson(QJsonDocument::Compact)<<Qt::endl;
+        return data["partial"].toBool() ? 2 : 0;
+    }
+    if (app.arguments().value(1)=="wait") return waitForQuota(app.arguments().mid(2));
     if (app.arguments().value(1)=="local") {
         const auto args=app.arguments().mid(2);
         QSettings settings;
@@ -56,7 +168,7 @@ int runQuery(int argc, char **argv)
     if (QStringList{"impact","disk","diagnose"}.contains(app.arguments().value(1))) return resourceQuery(app.arguments());
     if (app.arguments().value(1)=="fleet") return Hub::cli(app.arguments().mid(2));
     QCommandLineParser parser;
-    parser.setApplicationDescription("AgentMeter local usage today. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
+    parser.setApplicationDescription("AgentMeter local usage today. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Use helpers --json for a short Claude breakdown. See wait --help for quiet quota notifications. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
     parser.addOption({"snapshot","Include numeric agent, usage, process and quota details on stdout."});
     parser.addOption({"models","Include the top 24 model identifiers in a Fleet report."});
     parser.addOption({"report","Print one Fleet JSON report or write to --folder. Also accepts report --name HOST --details.","host"});
@@ -71,7 +183,7 @@ int runQuery(int argc, char **argv)
     parser.addOption({"compact","Return just the requested group, tree or fleet summary plus status."});
     const auto help = parser.addHelpOption();
     parser.addOption({"json","Print today's local counters as JSON."});
-    parser.addOption({"by","Group rows by providers, models, sessions or agents.","group","providers"});
+    parser.addOption({"by","Group rows by providers, models, sessions, agents or helpers (Claude parent split including unattributed).","group","providers"});
     parser.addOption({"left","Compare two exact group keys with --by models --right KEY --json.","key"});
     parser.addOption({"right","Baseline model group. Differences are left minus right.","key"});
     parser.addOption({"view","With --by agents, show recent, running, today or attention.","scope","recent"});

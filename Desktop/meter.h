@@ -105,7 +105,9 @@ struct Snapshot {
     QMap<QString,QMap<QString,qint64>> subagents;
     QJsonObject estimates() const;
     QJsonArray diagnostics() const;
-    QMap<QString,QString> sessionModels;
+    QMap<QString,QString> sessionModels, sessionNames;
+    QMap<QString,Metrics> helpers;
+    QMap<QString,QSet<QString>> helperModels;
     QMap<QString,qint64> lastSeen, ended;
     QMap<QString, Metrics> providers, models, sessions;
     Metrics all;
@@ -128,6 +130,7 @@ class Reader {
         qint64 minute;
         bool reported;
         QSet<QByteArray> calls;
+        QString helper;
     };
     QHash<QByteArray,Fragment> fragments;
     QMap<QString,QByteArray> checkpoints;
@@ -143,8 +146,8 @@ class Reader {
     std::unique_ptr<AMGPUState,decltype(&am_gpu_free)> gpu{am_gpu_create(),am_gpu_free};
 #endif
     QElapsedTimer clock;
-    bool add(QString id, Event e);
-    void parse(const QByteArray &line, const QString &source, const QString &session);
+    bool add(QString id, Event e, const QString &split = {});
+    void parse(const QByteArray &line, const QString &source, const QString &session, const QString &helper);
     void antigravity(const QString &path, int &rows);
 public:
     explicit Reader(QDate from = {}, QDate through = {}) : since(from), until(through) {}

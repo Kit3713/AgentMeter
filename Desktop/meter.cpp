@@ -216,6 +216,7 @@ QJsonObject Snapshot::agentInfo(const QString &key) const
 {
     QJsonObject row{{"busy",busy.contains(key)},{"review",agentReview(key)},
                     {"recentSubagents",qint64(subagents.value(key).size())}};
+    if (sessionNames.contains(key)) row["name"]=sessionNames.value(key);
     if (agentPIDs.contains(key)) row["pid"]=agentPIDs.value(key);
     if (busy.contains(key)) row["busySince"]=busy.value(key);
     if (lastSeen.contains(key)) row["lastActivity"]=lastSeen.value(key);
@@ -229,7 +230,7 @@ bool Snapshot::matchesAgent(const QString &key,const QJsonObject &row,const QStr
 {
     const auto term=text.trimmed();
     auto hit=[&](const QString &s){ return s.contains(term,Qt::CaseInsensitive); };
-    if (hit(key) || hit(row["lastModel"].toString()) || hit(row["pid"].toVariant().toString())) return true;
+    if (hit(key) || hit(row["name"].toString()) || hit(row["lastModel"].toString()) || hit(row["pid"].toVariant().toString())) return true;
     for (const auto &id : row["children"].toArray()) if (hit(id.toString())) return true;
     for (QJsonValue job : row["jobs"].toArray()) {
         if (hit(job["id"].toString()) || hit(job["pid"].toVariant().toString())) return true;
@@ -284,12 +285,22 @@ QJsonObject Snapshot::estimates() const
 
 QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
 {
-    const auto items = group=="attention" ? agents("attention") : group=="agents" ? agents() : group=="sessions" ? sessions :
+    const auto items = group=="helpers" ? helpers : group=="attention" ? agents("attention") : group=="agents" ? agents() : group=="sessions" ? sessions :
                        group=="models" ? models : providers;
     QJsonObject groups;
     for (auto [key,m] : items.asKeyValueRange()) {
         if (!filter.isEmpty() && !key.contains(filter,Qt::CaseInsensitive)) continue;
         QJsonObject row = (minutes ? m.slice(now/60+1-minutes,now/60+1) : m).json();
+        if (group=="helpers") {
+            if (!row["records"].toInteger()) continue;
+            row["session"]=key.section('/',0,-2);
+            row["helper"]=key.section('/',-1);
+            if (!minutes) {
+                auto names=helperModels.value(key).values();
+                names.sort();
+                row["models"]=QJsonArray::fromStringList(names);
+            }
+        }
         if (group=="models") {
             const auto from=minutes ? qMax(periodStart,(now/60+1-minutes)*60) : periodStart;
             row["observedOutput"]=m.observedOutput(from,periodEnd);
@@ -319,7 +330,7 @@ static QByteArray digest(const QString &value)
     return QCryptographicHash::hash(value.toUtf8(), QCryptographicHash::Sha256).left(16);
 }
 
-bool Reader::add(QString id, Event e)
+bool Reader::add(QString id, Event e, const QString &split)
 {
     const bool comparison=e.provider=="Local AI" && !since.isValid();
     if (e.at<=0 || (!comparison && e.at < result.periodStart) || e.at > windowEnd || id.isEmpty()
@@ -363,6 +374,10 @@ bool Reader::add(QString id, Event e)
     result.models[e.provider + " · " + e.model].add(e,true);
     const auto session = e.provider + " · " + e.session;
     result.sessions[session].add(e);
+    if (!split.isEmpty()) {
+        result.helpers[split].add(e);
+        result.helperModels[split].insert(e.model);
+    }
     if (e.at >= result.lastSeen.value(session)) {
         result.lastSeen[session] = e.at;
         result.sessionModels[session] = e.model;
@@ -414,12 +429,23 @@ static void anthropic(Event &e,const QJsonObject &usage)
                  {"fetches",number(usage["server_tool_use"]["web_fetch_requests"],-1)}};
 }
 
-void Reader::parse(const QByteArray &line, const QString &source, const QString &session)
+void Reader::parse(const QByteArray &line, const QString &source, const QString &session, const QString &helper)
 {
     if ((source == "Claude Code" && !line.contains("\"assistant\""))
-        || (source == "Codex" && !line.contains("\"token_usage_record\"") && !line.contains("\"token_count\"") && !line.contains("\"task_") && !line.contains("\"turn_aborted\""))
+        || (source == "Codex" && !line.contains("\"session_meta\"") && !line.contains("\"turn_context\"") && !line.contains("\"token_usage_record\"") && !line.contains("\"token_count\"") && !line.contains("\"task_") && !line.contains("\"turn_aborted\""))
         || (source == "Grok" && !line.contains("turn_completed"))) return;
     const auto row = QJsonDocument::fromJson(line).object();
+    if (source=="Codex" && (row["type"]=="session_meta" || row["type"]=="turn_context")) {
+        auto path=row["payload"]["cwd"].toString();
+        if (path.size()>4096 || path.contains("://")) return;
+        const auto parts=path.replace('\\','/').split('/',Qt::SkipEmptyParts);
+        const auto label=parts.value(parts.size()-1);
+        if (label.isEmpty() || label=="." || label==".." || label.endsWith(':')) return;
+        for (QChar c : std::as_const(label))
+            if (c.category()==QChar::Other_Control || c.category()==QChar::Other_Format) return;
+        result.sessionNames[source+" · "+session]=label.left(80).trimmed();
+        return;
+    }
     const auto timestamp = row["timestamp"].toString(row["created_at"].toString(row["createTime"].toString()));
     Event e{QDateTime::fromString(timestamp, Qt::ISODateWithMs).toSecsSinceEpoch(), source, {}, session};
     if (source == "Codex" && row["type"] == "event_msg" && e.at <= windowEnd && e.at >= day.startOfDay().toSecsSinceEpoch()) {
@@ -472,16 +498,17 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
         }
         const bool reported=e.details.contains("tool-calls");
         if (reported) e.details["tool-calls"]=calls.size()+anonymous;
-        if (add(id,e)) {
+        const auto split=source+" · "+session+"/"+(helper.isEmpty() ? QString("unattributed") : helper);
+        if (add(id,e,split)) {
             const auto model=e.model.isEmpty() ? QString("Unknown") : e.model.left(96).simplified();
-            fragments.insert(key,Fragment{source+" · "+model,source+" · "+session,e.at/60,reported,calls});
+            fragments.insert(key,Fragment{source+" · "+model,source+" · "+session,e.at/60,reported,calls,split});
         } else if (!calls.isEmpty() && fragments.contains(key)) {
             auto &first=fragments[key];
             const auto prior=first.calls.size();
             first.calls.unite(calls);
             if (first.calls.size()==prior) return;
             // Late calls belong to the original response minute. Never charge the response twice.
-            for (auto *m : {&result.all,&result.providers[source],&result.models[first.model],&result.sessions[first.session]}) {
+            for (auto *m : {&result.all,&result.providers[source],&result.models[first.model],&result.sessions[first.session],&result.helpers[first.helper]}) {
                 for (auto *b : {static_cast<Bucket*>(m),&m->minutes[first.minute]}) {
                     b->sums["tool-calls"]+=first.calls.size()-prior;
                     if (!first.reported) ++b->samples["tool-calls"];
@@ -859,8 +886,11 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
             if (!stream.seek(pos)) { ++result.unreadable; continue; }
             const auto folder = QFileInfo(path).dir();
             QString session = file.completeBaseName();
-            if (source == "Claude Code" && path.contains("/subagents/"))
+            QString helper;
+            if (source == "Claude Code" && path.contains("/subagents/")) {
+                helper=QString::fromLatin1(digest(session).toHex().left(10));
                 session = path.section("/subagents/",0,0).section('/',-1);
+            }
             if (source == "Grok") session = folder.dirName();
             session = QString::fromLatin1(digest(session).toHex().left(10));
             while (!stream.atEnd() && budget > 0) {
@@ -878,7 +908,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
                         if (row["type"]=="assistant" && when>result.now-120 && when<=result.now)
                             result.subagents[source+" · "+session][QString::fromLatin1(digest(file.completeBaseName()).toHex().left(10))]=when;
                     }
-                    parse(line,source,session);
+                    parse(line,source,session,helper);
                 }
                 pos = stream.pos();
             }

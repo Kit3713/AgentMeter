@@ -77,6 +77,8 @@ struct Fact: Codable {
       priced:Int(price.priced),records:1,assumed:Int(price.assumed))
   }
   var time: Int, source: Int, model: String, session: String, counts: Counts
+  var helper: String? = nil
+  var helperKey: String { session + "/" + (helper ?? "unattributed") }
 
 }
 struct ModelDistribution {
@@ -145,15 +147,20 @@ struct Report {
     "average-input", "average-output", "long-input", "output-share", "thinking-share", "write-share", "api-microusd",
   ] + extras
   static let groups = [
-    "all", "provider", "account", "model", "provider-model", "account-model", "session", "minute", "5m", "15m", "hour", "day",
+    "all", "provider", "account", "model", "provider-model", "account-model", "session", "helper", "minute", "5m", "15m", "hour", "day",
   ]
   static let flags = [
-    "--since", "--until", "--provider", "--account", "--model", "--exact-model", "--session", "--metric", "--by",
+    "--since", "--until", "--provider", "--account", "--model", "--exact-model", "--session", "--helper", "--metric", "--by",
     "--limit", "--left", "--right",
   ]
+  static let waitGuide = """
+    agentmeter wait claude|codex|gemini|AGC|ACCOUNT --window 5h|7d --below USED_PERCENT [--timeout SECONDS] [--json]
+    Checks local dashboard and Claude status data every 15s. Returns immediately if already below the threshold.
+    Only a fresh percentage can wake it. Timeout exits 3 (default 86400, 0 checks once, max 604800).
+    """
   static let commands = [
     "-q", "query", "tokens", "models", "tps", "agents", "history", "disk", "impact", "diagnose", "resets",
-    "brief", "claude", "quotas", "prices", "report", "machines", "fleet", "phone", "savings", "alerts", "sources",
+    "brief", "claude", "quotas", "wait", "helpers", "prices", "report", "machines", "fleet", "phone", "savings", "alerts", "sources",
     "--json", "statusline",
   ]
   static let guide = """
@@ -175,6 +182,8 @@ struct Report {
       agentmeter agents [--json]       busy sessions, recent traffic and subagents
         --view recent|running|attention   --filter TEXT (ID, provider, model, PID or job)
         Attention includes failed, blocked or length stops in 15 min and busy runs ≥15 min.
+      agentmeter helpers --json       Claude totals by helper today [--session ID] [--limit N]
+      agentmeter wait claude --window 7d --below 80   wait for less than 80% used
       agentmeter quotas [--json]       used and left, sources, timestamps and stale windows
       agentmeter history 5m            1m, 5m, 15m, 1h or 1d buckets
       agentmeter impact [--json]       process and machine load
@@ -228,8 +237,11 @@ struct Report {
     --left and --right compare two exact model group keys from the same interval.
     Deltas are left minus right. Percent differences are percentage points.
     Outcome counts include only records with a reported finish reason.
+    --by helper splits Claude sessions into helper IDs and unattributed usage (including the parent).
+    --helper SESSION/ID filters any grouping. These tokens already count toward the parent.
     Examples
       agentmeter models --json
+      agentmeter query --by helper --details --json
       agentmeter query --by model --left MODEL_A --right MODEL_B --json
       agentmeter query --since 1h --by session --metric uncached --limit 3
       agentmeter query --provider codex --by model --metric output --json
@@ -242,6 +254,8 @@ struct Report {
         "commands": commands, "version": AM_VERSION, "schema": 1,
         "tps":"--json for the last full clock minute, observed output vs timed decode and prefill tok/s",
         "models":"--json for account-model totals, size and timing distributions, API cost, coverage and outcomes",
+        "helpers":"--json [--session ID] [--limit N] today by Claude helper, including parent / unattributed",
+        "wait":waitGuide,
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
         "agents":"--view recent|running|attention, --filter TEXT, review counts, machine-wide totals, busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",
@@ -592,18 +606,23 @@ struct Report {
         if allowed.isEmpty { fail("No matching source. Run agentmeter sources.") }
       }
     }
-    guard let db = try? Archive(resolveSessions:group == "session" || opts["--session"] != nil) else {
+    let splitHelpers = group == "helper" || opts["--helper"] != nil
+    guard let db = try? Archive(resolveSessions:splitHelpers || group == "session" || opts["--session"] != nil) else {
       fail("Usage index unavailable. Open AgentMeter.", 2)
     }
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     // The two local 01:00 hours at the end of DST are different buckets.
     formatter.dateFormat = group == "day" ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm Z"
+    var helperModels=[String:Set<String>]()
+    if splitHelpers { allowed=allowed.filter { sources[$0].kind == 1 } }
     var bucketStarts = [String: Int]()
     var current = [String: Values]()
     var past = [String: Values]()
     do {
-      try db.visit(compare ? prior : start, end) { _, f in
+      try db.visit(compare ? prior : start, end, only:Set(allowed), helpers:splitHelpers) { _, f in
+        if splitHelpers && sources[f.source].kind != 1 { return }
+        if let helper = opts["--helper"], helper != f.helperKey { return }
         guard allowed.contains(f.source) else { return }
         if let exact = opts["--exact-model"], f.model != exact { return }
         if let filter = opts["--model"], !f.model.localizedCaseInsensitiveContains(filter) {
@@ -619,6 +638,9 @@ struct Report {
         case "provider": key = family(f.source)
         case "account": key = providers[f.source]
         case "session": key = f.session
+        case "helper":
+          key = f.helperKey
+          if details { helperModels[key,default:[]].insert(f.model) }
         case "model": key = f.model
         case "provider-model": key = family(f.source) + " · " + f.model
         case "account-model": key = keys[f.source] + " · " + f.model
@@ -664,6 +686,11 @@ struct Report {
         if profile {
           row["distributions"] = current[key]!.distributions
           row["observedOutput"] = current[key]!.paceDetails
+        }
+        if group=="helper", let separator=key.lastIndex(of:"/") {
+          row["session"]=String(key[..<separator])
+          row["helper"]=String(key[key.index(after:separator)...])
+          row["models"]=helperModels[key]?.sorted()
         }
         if let title = names[key] { row["name"] = title }
         return row

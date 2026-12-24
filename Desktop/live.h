@@ -13,7 +13,7 @@ inline QString meterSocket()
 }
 inline bool validGroup(const QString &name)
 {
-    return QStringList{"providers","models","sessions","agents"}.contains(name);
+    return QStringList{"providers","models","sessions","agents","helpers"}.contains(name);
 }
 inline bool serve(QLocalServer &server, const Snapshot &data, const QString &name = meterSocket(), std::function<void()> reveal = {})
 {

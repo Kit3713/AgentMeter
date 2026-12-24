@@ -10,6 +10,7 @@ final class Archive {
   enum Failure: Error { case database }
   static let file = support.appendingPathComponent("activity.sqlite")
   private var db: OpaquePointer?
+  private var hasHelpers = false
   private var hasTelemetry = false
   private var ids = [Int: Int]()
   private var lookup = [Int: Int]()
@@ -62,6 +63,7 @@ final class Archive {
         PRAGMA synchronous=NORMAL;
         CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY, identity TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS events(src INTEGER, eid TEXT, t INTEGER, model TEXT, session TEXT, fresh INTEGER, cached INTEGER, output INTEGER, w INTEGER, r INTEGER, UNIQUE(src,eid));
+        CREATE TABLE IF NOT EXISTS helper_links(src INTEGER,eid TEXT,parent TEXT,helper TEXT,PRIMARY KEY(src,eid)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS telemetry(src INTEGER, eid TEXT, data TEXT, PRIMARY KEY(src,eid)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS tool_calls(src INTEGER,eid TEXT,call INTEGER,PRIMARY KEY(src,eid,call)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS eventTime ON events(t);
@@ -71,6 +73,7 @@ final class Archive {
         """)
     }
     try rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='telemetry'") { _ in hasTelemetry = true }
+    try rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='helper_links'") { _ in hasHelpers = true }
     for i in sources.indices where sources[i].enabled {
       let identity = "\(sources[i].kind)|\(sources[i].path)"
       if write {
@@ -111,9 +114,10 @@ final class Archive {
     return result
   }
   func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load],
-    names: [String: String] = [:], timings: [(Int,String,[String:Int])] = [], toolCalls: [(Int,String,Set<Int>)] = []
+    names: [String: String] = [:], timings: [(Int,String,[String:Int])] = [], toolCalls: [(Int,String,Set<Int>)] = [],
+    helperLinks: [(Int,String,String,String)] = []
   ) throws {
-    if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty && timings.isEmpty && toolCalls.isEmpty { return }
+    if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty && timings.isEmpty && toolCalls.isEmpty && helperLinks.isEmpty { return }
     try run("BEGIN IMMEDIATE")
     do {
       let event = try prepare("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?)")
@@ -170,6 +174,21 @@ final class Archive {
           }
         }
       }
+      if !helperLinks.isEmpty {
+        // One owner per deduplicated response. Conflicting helper IDs are ambiguous.
+        let link = try prepare("""
+          INSERT INTO helper_links(src,eid,parent,helper)
+          SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM events WHERE src=?1 AND eid=?2 AND session=?3)
+          ON CONFLICT(src,eid) DO UPDATE SET helper=NULL WHERE helper<>excluded.helper
+          """)
+        defer { sqlite3_finalize(link) }
+        for (source,id,parent,helper) in helperLinks {
+          guard let profile = ids[source] else { continue }
+          bind(link,1,profile); bind(link,2,id)
+          bind(link,3,String(parent.dropFirst(keys[source].count+1))); bind(link,4,helper)
+          try step(link)
+        }
+      }
       let cursor = try prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
       defer { sqlite3_finalize(cursor) }
       for (k, n) in changes {
@@ -209,12 +228,16 @@ final class Archive {
     }
     return result
   }
-  func visit(_ start: Int, _ end: Int, only: Set<Int>? = nil, _ block: (String, Fact) -> Void) throws {
+  func visit(_ start: Int, _ end: Int, only: Set<Int>? = nil, helpers: Bool = false, _ block: (String, Fact) -> Void) throws {
     // Resolve indices through this archive's profile map before decoding any telemetry.
     let selected = only.map { $0.compactMap { ids[$0] }.map(String.init).joined(separator:",") } ?? visible
     if selected.isEmpty { return }
-    let join = hasTelemetry ? " LEFT JOIN telemetry USING(src,eid)" : ""
-    let field = hasTelemetry ? "telemetry.data" : "NULL"
+    var join = hasTelemetry ? " LEFT JOIN telemetry USING(src,eid)" : ""
+    var field = hasTelemetry ? "telemetry.data" : "NULL"
+    if helpers && hasHelpers {
+      join += " LEFT JOIN helper_links USING(src,eid)"
+      field += ",helper_links.helper"
+    }
     let decoder = JSONDecoder()
     try rows(
       "SELECT src,eid,t,model,session,fresh,cached,output,w,r,\(field) FROM events\(join) WHERE t>=\(start) AND t<\(end) AND src IN (\(selected)) ORDER BY t"
@@ -228,11 +251,13 @@ final class Archive {
         c.telemetry = try? decoder.decode([String:Int].self,from:Data(string(s,10).utf8))
       }
       let session = string(s,4)
+      let parent = parents[i]?[session] ?? session
+      let child = helpers && hasHelpers ? string(s,11) : ""
       block(
         string(s, 1),
         Fact(
-          time: int(s, 2), source: i, model: string(s, 3), session: keys[i] + "-" + (parents[i]?[session] ?? session),
-          counts: c))
+          time: int(s, 2), source: i, model: string(s, 3), session: keys[i] + "-" + parent,
+          counts: c, helper: child.isEmpty ? (parent != session ? session : nil) : child))
     }
   }
   func loads(_ start: Int, _ end: Int) throws -> [Load] {

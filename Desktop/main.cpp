@@ -1207,6 +1207,7 @@ class Window : public QWidget {
                 if (view->currentIndex()==2) lines<<"Recent stops, sharp cache drops and long runs. A long run can be healthy.";
             } else {
                 const auto info=data.agentInfo(chosen);
+                if (data.sessionNames.contains(chosen)) lines<<data.sessionNames.value(chosen);
                 lines<<chosen;
                 if (info.contains("pid")) lines<<"PID "+QString::number(info["pid"].toInteger());
                 if (info.contains("lastActivity")) lines<<"Last activity "+QDateTime::fromSecsSinceEpoch(info["lastActivity"].toInteger()).toString("hh:mm:ss");
@@ -1216,7 +1217,27 @@ class Window : public QWidget {
                 for (QJsonValue job : info["jobs"].toArray())
                     lines<<QString("%1 · PID %2 · %3").arg(job["id"].toString()).arg(job["pid"].toInt()).arg(job["tools"].toVariant().toStringList().join(" + "));
             }
-            evidence->setText(lines.join("   ·   "));
+            auto text=lines.join("   ·   ");
+            const auto prefix=chosen+"/";
+            QStringList ids;
+            for (auto i=data.helpers.lowerBound(prefix); i!=data.helpers.end() && i.key().startsWith(prefix); ++i)
+                ids<<i.key();
+            if (it!=groups.cend() && !ids.isEmpty()) {
+                std::sort(ids.begin(),ids.end(),[&](const QString &a,const QString &b){
+                    return data.helpers.constFind(a)->total()>data.helpers.constFind(b)->total();
+                });
+                text+="\nToday · included in session · estimated API cost (* partial)";
+                for (const auto &key : std::as_const(ids)) {
+                    const auto &usage=*data.helpers.constFind(key);
+                    auto label=key.mid(prefix.size());
+                    if (label=="unattributed") label="Parent / unattributed";
+                    text+=QString("\n%1   %2 total   %3 uncached   %4 cache reads   %5 out   %6   %7")
+                        .arg(label).arg(usage.total()).arg(usage.fresh+usage.output).arg(usage.cached).arg(usage.output)
+                        .arg(usage.money(),data.helperModels.value(key).values().join(", "));
+                }
+            }
+            detailPane->setMaximumHeight(ids.isEmpty() ? 76 : 175);
+            evidence->setText(text);
         }
         const auto &m = it==groups.cend() ? sourceTotal : it.value();
         if (group->currentIndex()==1 && it!=groups.cend()) {
@@ -1328,8 +1349,10 @@ class Window : public QWidget {
                 if (!data.subagents.value(name).isEmpty()) detail.prepend(QString("%1 subs · ").arg(data.subagents.value(name).size()));
                 const auto reasons=reviewLabel(name);
                 if (!reasons.isEmpty()) detail.prepend(reasons+" · ");
+                const auto displayName=data.sessionNames.contains(name) ? data.sessionNames.value(name)+" · "+name : name;
+                if (data.sessionNames.contains(name)) detail.prepend(data.sessionNames.value(name)+" · ");
                 title->setText(QString("%1 · %2s    %3").arg(state).arg(qMax<qint64>(0,data.now-t))
-                    .arg(data.sessionModels.value(name,"—"))+"\n"+name+(reasons.isEmpty()?QString():"  ·  "+reasons));
+                    .arg(data.sessionModels.value(name,"—"))+"\n"+displayName+(reasons.isEmpty()?QString():"  ·  "+reasons));
                 title->setData(Qt::UserRole+1,detail);
                 title->setForeground(QColor(!reasons.isEmpty() ? "#f4be76" : busy ? "#62ddbd" : "#abc5dd"));
             }

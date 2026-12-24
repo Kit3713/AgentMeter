@@ -11,6 +11,37 @@ import Foundation
     try JSONEncoder().encode(sources).write(to:Source.file)
     let h = History(), iso = ISO8601DateFormatter().string(from:Date(timeIntervalSince1970:Double(epoch()-2)))
     let reader = LogReader(h)
+    if CommandLine.arguments.contains("helpers") {
+      let archive=try Archive(write:true)
+      let file=sources[0].url.appendingPathComponent("codex.jsonl")
+      let context:ObjectMap=["type":"session_meta","payload":["cwd":"C:\\private\\Orchard\\"]]
+      let start:ObjectMap=["type":"event_msg","timestamp":iso,"payload":["type":"task_started","turn_id":"one"]]
+      let data=try JSONSerialization.data(withJSONObject:context)+Data([10])+JSONSerialization.data(withJSONObject:start)+Data([10])
+      try data.write(to:file)
+      reader.offsets[file.path]=UInt64(data.count)
+      reader.read(file,false)
+      precondition(h.names["CX-codex"]=="Orchard")
+      reader.offsets[file.path]=0
+      reader.read(file,false)
+      let parent=sources[1].url.appendingPathComponent("example.jsonl")
+      let dir=sources[1].url.appendingPathComponent("example/subagents/a/b")
+      try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+      for (index,name) in ["","agent-0123456789","agent-9876543210"].enumerated() {
+        let row:ObjectMap=["type":"assistant","timestamp":iso,"message":["id":"m\(index)","model":"claude-opus-5-6",
+          "usage":["input_tokens":4,"cache_read_input_tokens":8,"output_tokens":6+index]]]
+        let url=name.isEmpty ? parent : dir.appendingPathComponent(name+".jsonl")
+        let line=try JSONSerialization.data(withJSONObject:row)+Data([10])
+        try (line+line).write(to:url)
+        reader.read(url,true)
+      }
+      // Simulate an old index before reattaching the persisted helper links.
+      try archive.save(h.pending,changes:[:],samples:[],names:h.renamed)
+      try archive.save([],changes:[:],samples:[],helperLinks:h.helperLinks)
+      try archive.save([],changes:[:],samples:[],helperLinks:h.helperLinks)
+      precondition(h.pending.count==3 && h.sessions["CC-example"]?.total==57)
+      try JSONEncoder().encode(h.snapshot().meter).write(to:cache)
+      return
+    }
     let samples: [(Int,ObjectMap)] = [
       (0,["type":"token_usage_record","timestamp":iso,"payload":["response_id":"a","model":"gpt-6.3-astra",
          "usage":["input_tokens":23,"cached_input_tokens":20,"output_tokens":7]]]),

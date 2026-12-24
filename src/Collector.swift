@@ -24,6 +24,7 @@ final class Collector {
   }
   func commit() {
     guard let archive else {
+      h.helperLinks.removeAll()
       h.pending.removeAll()
       h.timings.removeAll()
       h.toolCalls.removeAll()
@@ -31,7 +32,8 @@ final class Collector {
       return
     }
     do {
-      try archive.save(h.pending, changes: changes, samples: samples, names: h.renamed, timings: h.timings, toolCalls: h.toolCalls)
+      try archive.save(h.pending, changes: changes, samples: samples, names: h.renamed, timings: h.timings, toolCalls: h.toolCalls, helperLinks:h.helperLinks)
+      h.helperLinks.removeAll()
       h.timings.removeAll()
       h.toolCalls.removeAll()
       h.renamed.removeAll()
@@ -217,7 +219,11 @@ final class Collector {
         if url.pathExtension == "jsonl", t >= h.now - 1800 {
           hot[url.path] = UInt64(info.fileSize ?? 0)
         }
-        if url.pathExtension == "jsonl" && positions["j\(kind):" + url.path] == info.fileSize,
+        // One incremental pass over today's pre-upgrade helper logs only.
+        let recover = (kind == 1 && url.pathComponents.contains("subagents") && t >= h.today
+          && positions["helper1:" + url.path] != info.fileSize)
+          || (kind == 0 && t >= h.today && h.names[keys[i] + "-" + sessionID(url,0)] == nil && first)
+        if !recover && url.pathExtension == "jsonl" && positions["j\(kind):" + url.path] == info.fileSize,
            t < h.now - 1800, positions["mtime:" + url.path].map({ $0 / 1_000_000_000 == t }) ?? true {
           continue
         }
@@ -257,7 +263,7 @@ final class Collector {
       dirty = true
       return
     }
-    if h.pending.count >= 2500 || changes.count >= 500 { commit() }
+    if h.pending.count >= 2500 || h.helperLinks.count >= 2500 || changes.count >= 500 { commit() }
     queue.asyncAfter(deadline: .now() + 0.10) { self.batch() }
   }
   func read(_ f: URL) {
@@ -280,7 +286,10 @@ final class Collector {
       }
     } else if f.pathExtension == "jsonl" && kind != 2 && kind != 3 {
       let key = "j\(kind):" + f.path
-      logs.offsets[f.path] = UInt64(max(0, positions[key] ?? 0))
+      let helper = kind == 1 && f.pathComponents.contains("subagents")
+        && (info.contentModificationDate.map(stamp) ?? 0) >= h.today
+      let linkKey = "helper1:" + f.path
+      logs.offsets[f.path] = UInt64(max(0, positions[helper ? linkKey : key] ?? 0))
       var metadata = stat()
       guard stat(f.path,&metadata) == 0 else { return }
       let inode = Int(truncatingIfNeeded:metadata.st_ino)
@@ -290,7 +299,10 @@ final class Collector {
       if let checkpoint = logs.checkpoints[f.path] { position("check:" + f.path,checkpoint) }
       position("inode:" + f.path,inode)
       position("mtime:" + f.path,metadata.st_mtimespec.tv_sec * 1_000_000_000 + metadata.st_mtimespec.tv_nsec)
-      if let offset = logs.offsets[f.path] { position(key, Int(offset)) }
+      if let offset = logs.offsets[f.path] {
+        if helper { position(linkKey,Int(offset)) }
+        if !helper || !logs.more.contains(f.path) || Int(offset) > (positions[key] ?? 0) { position(key, Int(offset)) }
+      }
       if let date = info.contentModificationDate, stamp(date) > h.now - 1800 {
         hot[f.path] = UInt64(info.fileSize ?? 0)
       }

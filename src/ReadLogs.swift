@@ -93,13 +93,25 @@ final class LogReader {
   private func fingerprint<S: Sequence>(_ bytes:S) -> Int where S.Element == UInt8 {
     Int(truncatingIfNeeded:bytes.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 })
   }
+  private var checkedHeader = Set<String>()
   var checkpoints = [String:Int]()
   var offsets = [String: UInt64]()
   let assistant = Data("\"assistant\"".utf8)
-  let tags = ["\"token_usage_record\"", "\"token_count\"", "\"task_", "\"turn_aborted\""].map {
+  let tags = ["\"session_meta\"", "\"turn_context\"", "\"token_usage_record\"", "\"token_count\"", "\"task_", "\"turn_aborted\""].map {
     Data($0.utf8)
   }
   init(_ history: History) { h = history }
+  // Session metadata is usually the first line. Recover only the folder label
+  // when resuming an indexed file, without reading the full conversation again.
+  func folderLabel(_ row:ObjectMap, _ session:String) {
+    guard let type = row["type"] as? String, ["session_meta","turn_context"].contains(type),
+      let payload = row["payload"] as? ObjectMap, let cwd = payload["cwd"] as? String,
+      cwd.utf8.count <= 4096, !cwd.contains("://"),
+      let part = cwd.split(whereSeparator:{ $0 == "/" || $0 == "\\" }).last,
+      part != ".", part != "..", !part.hasSuffix(":"),
+      !part.unicodeScalars.contains(where:{ CharacterSet.controlCharacters.contains($0) }) else { return }
+    h.name(session,String(part))
+  }
   func read(_ url: URL, _ claude: Bool, profile: Int? = nil) {
     let index = profile ?? (claude ? 1 : 0)
     let kind = sources[index].kind
@@ -123,6 +135,14 @@ final class LogReader {
       checkpoints[path] = nil
     }
     defer { checkpoints[path] = checkpoint(offsets[path] ?? 0) }
+    if kind == 0, offset > 0, h.names[s] == nil, !checkedHeader.contains(path) {
+      checkedHeader.insert(path)
+      if (try? handle.seek(toOffset:0)) != nil, let head = try? handle.read(upToCount:262144),
+         let end = head.firstIndex(of:10),
+         let row = try? JSONSerialization.jsonObject(with:head.prefix(upTo:end)) as? ObjectMap {
+        folderLabel(row,s)
+      }
+    }
     guard length != offset else { return }
     let stop = min(length, offset + 4 * 1024 * 1024)
     try? handle.seek(toOffset: offset)
@@ -237,7 +257,12 @@ final class LogReader {
   func parse(_ line: Data, _ s: String, _ claude: Bool, profile: Int? = nil, childID: String? = nil) {
     let index = profile ?? (claude ? 1 : 0)
     guard let obj = try? JSONSerialization.jsonObject(with: line) as? ObjectMap,
-      let ts = obj["timestamp"] as? String, let t = parseTime(ts)
+      let type = obj["type"] as? String else { return }
+    if !claude && (type == "session_meta" || type == "turn_context") {
+      folderLabel(obj,s)
+      return
+    }
+    guard let ts = obj["timestamp"] as? String, let t = parseTime(ts)
     else { return }
     if claude {
       guard obj["type"] as? String == "assistant", let m = obj["message"] as? ObjectMap,
@@ -254,6 +279,10 @@ final class LogReader {
         }
         counts.telemetry?["tool-calls"] = calls.count + anonymous
         if !calls.isEmpty { h.toolCalls.append((index,id,calls)) }
+      }
+      if let childID, !childID.isEmpty, !id.isEmpty, counts.total > 0, t > 0, t <= h.now+120,
+         childID.range(of:#"\A[A-Za-z0-9_-]+\z"#,options:.regularExpression) != nil {
+        h.helperLinks.append((index,id,s,childID))
       }
       h.record(id,index,m["model"] as? String ?? "Claude",s,t,counts)
     } else if let p = obj["payload"] as? ObjectMap {

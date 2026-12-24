@@ -2,6 +2,50 @@ import CoreFoundation
 import AgentMeterCore
 import Foundation
 
+private enum QuotaWait {
+  static func run(_ args:[String]) {
+    let aliases = ["codex":"CX","claude":"CC","gemini":"AGG","agc":"AGC"]
+    guard let name=args.first, let p=keys.firstIndex(of:aliases[name.lowercased()] ?? name.uppercased()),
+          sources[p].enabled, (0...3).contains(sources[p].kind) else { Report.fail(Report.waitGuide) }
+    var values=[String:String]()
+    var it=args.dropFirst().makeIterator()
+    while let key=it.next() {
+      guard values[key]==nil else { Report.fail(Report.waitGuide) }
+      if key=="--json" { values[key]="yes"; continue }
+      guard ["--window","--below","--timeout"].contains(key), let value=it.next() else { Report.fail(Report.waitGuide) }
+      values[key]=value
+    }
+    guard let window=values["--window"], ["5h","7d"].contains(window),
+          let threshold=Double(values["--below"] ?? ""), threshold>0, threshold<=100,
+          let timeout=Int(values["--timeout"] ?? "86400"), (0...604800).contains(timeout)
+    else { Report.fail(Report.waitGuide) }
+    let minutes=window=="5h" ? 300 : 10080
+    let deadline=ProcessInfo.processInfo.systemUptime+Double(timeout)
+    while true {
+      let now=epoch()
+      var latest:Sample?
+      if let data=try? Data(contentsOf:cache), let s=try? JSONDecoder().decode(Meter.self,from:data),
+         s.today.count==sources.count, (now-90...now+5).contains(s.updated) {
+        latest=s.limit(p,minutes)
+      }
+      if p==1, let data=try? Data(contentsOf:ClaudeFeed.file),
+         let samples=try? JSONDecoder().decode([Sample].self,from:data),
+         let q=samples.first(where:{ $0.provider==p && $0.minutes==minutes }),
+         q.time > (latest?.time ?? 0) { latest=q }
+      if let q=latest, q.valid(now), q.used<threshold {
+        if values["--json"] != nil {
+          Report.json(["account":keys[p],"minutes":minutes,"usedPct":q.used,"remainingPct":q.leftPct,
+                       "observed":q.time,"reset":q.reset,"source":q.origin])
+        } else { print(keys[p],window,q.summary) }
+        return
+      }
+      let remaining=deadline-ProcessInfo.processInfo.systemUptime
+      if remaining<=0 { Report.fail("Timeout waiting for a fresh reading below the threshold.",3) }
+      Thread.sleep(forTimeInterval:min(15,remaining))
+    }
+  }
+}
+
 @main struct Command {
   static func main() throws {
     let arg = CommandLine.arguments.dropFirst().first ?? ""
@@ -13,6 +57,10 @@ import Foundation
     }
     if arg == "help" || args.contains("--help") || args.contains("-h") {
       let topic = arg == "help" ? args.dropFirst().first ?? "" : arg
+      if topic=="wait" {
+        if args.contains("--json") { Report.json(["wait":Report.waitGuide]) } else { print(Report.waitGuide) }
+        return
+      }
       if topic=="fleet" {
         if args.contains("--json") { Report.json(["fleet":FleetHub.guide,"groups":FleetHub.groups]) }
         else { print(FleetHub.guide) }
@@ -32,6 +80,7 @@ import Foundation
     }
     guard arg.isEmpty || Report.commands.contains(arg) else { Report.fail("Try agentmeter --help") }
     switch arg {
+    case "wait": QuotaWait.run(Array(args.dropFirst())); return
     case "prices":
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else { Report.fail("Use agentmeter prices [--json]") }
       let catalog = PriceBook.defaults.merging(PriceBook.overrides) { _,new in new }
@@ -46,7 +95,7 @@ import Foundation
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
         Report.fail("Use agentmeter models [--json] or agentmeter query --help")
       }
-    case "query", "impact", "agents": break
+    case "query", "impact", "agents", "helpers": break
     case "fleet": FleetHub.run(Array(args.dropFirst())); return
     case "phone": PhoneFeed.run(Array(args.dropFirst())); return
     case "machines","report": MachineCommand.run(args); return
@@ -245,6 +294,41 @@ import Foundation
         }
       }
       if args.contains("--json") { Report.json(["asOf":s.updated,"stale":stale,"windows":rows,"warnings":s.problems]) }
+    case "helpers":
+      guard !stale else { Report.fail("Stale snapshot. Open AgentMeter.",2) }
+      var it=args.dropFirst().makeIterator(), seen=Set<String>()
+      var session:String?, limit=20
+      let usage="agentmeter helpers --json [--session ID] [--limit 1-1000]"
+      while let flag=it.next() {
+        guard seen.insert(flag).inserted else { Report.fail(usage) }
+        if flag=="--json" { continue }
+        guard let value=it.next(), !value.isEmpty, !value.hasPrefix("--") else { Report.fail(usage) }
+        if flag=="--session" { session=value }
+        else if flag=="--limit", let n=Int(value), (1...1000).contains(n) { limit=n }
+        else { Report.fail(usage) }
+      }
+      guard seen.contains("--json") else { Report.fail(usage) }
+      var grouped=[String:Report.Values](), models=[String:Set<String>]()
+      let allowed=Set(sources.indices.filter { sources[$0].enabled && sources[$0].kind==1 })
+      do {
+        try Archive().visit(midnight(s.updated),s.updated+1,only:allowed,helpers:true) { _,f in
+          guard session==nil || session==f.session else { return }
+          grouped[f.helperKey,default:Report.Values()].add(f.counts,at:f.time,price:f.cost)
+          models[f.helperKey,default:[]].insert(f.model)
+        }
+      } catch { Report.fail("Unable to read local history.",2) }
+      let ranked=grouped.sorted { a,b in
+        let x=a.value.counts.total, y=b.value.counts.total
+        return x==y ? a.key<b.key : x>y
+      }
+      let rows=ranked.prefix(limit).map { key,v -> ObjectMap in
+        let c=v.counts
+        return ["key":key,"models":models[key]?.sorted() ?? [],"total":c.total,"uncached":c.uncached,
+                "cached":c.cached,"output":c.output,"records":v.requests,"pricedRecords":v.cost.priced,
+                "estimatedUSD":v.cost.details["estimatedUSD"] ?? NSNull()]
+      }
+      Report.json(["asOf":s.updated,"matches":ranked.count,"total":ranked.reduce(0){ $0+$1.value.counts.total },
+                   "partial": !s.problems.isEmpty,"rows":rows])
     case "agents":
       guard !stale else { Report.fail("Stale snapshot. Open AgentMeter.",2) }
       var scope="recent", filter="", flagsSeen=Set<String>()
@@ -261,9 +345,11 @@ import Foundation
       }
       if scope=="attention" && s.quietReview == nil { Report.fail("Update the dashboard to enable attention checks.",2) }
       let candidates=s.recent + (scope=="attention" ? (s.quietReview ?? []) : [])
-      let sessions=candidates.filter { $0.visible(scope,now:s.updated) && $0.matches(filter) }
+      let names = (try? Archive(resolveSessions:false))?.names() ?? [:]
+      let sessions=candidates.filter { $0.visible(scope,now:s.updated) && $0.matches(filter,title:names[$0.id] ?? "") }
       if args.contains("--json") {
-        let rows = try JSONSerialization.jsonObject(with:JSONEncoder().encode(sessions))
+        guard var rows = try JSONSerialization.jsonObject(with:JSONEncoder().encode(sessions)) as? [ObjectMap] else { Report.fail("Could not encode sessions.",2) }
+        for i in sessions.indices where sources[sessions[i].provider].kind == 0 { rows[i]["name"] = names[sessions[i].id] }
         Report.json(["asOf":s.updated,"providers":providers,"busy":s.busyCount,"recentOnly":s.recent.count-s.busyCount,
           "estimatedAgents":s.estimatedAgents,"estimatedByProvider":s.estimatedByProvider,"launches":s.launches ?? [:],
           "recentSubagents":s.childCount,"terminalJobs":s.jobCount,"sessions":rows,"view":scope,
@@ -272,7 +358,6 @@ import Foundation
       }
       print("\(scope) · \(sessions.count) matching sessions · machine totals below")
       print("\(flags)≈\(s.estimatedAgents) active agents · \(s.busyCount) busy · \(s.recent.count-s.busyCount) recent · \(s.childCount) recent subagents · \(s.jobCount) terminal jobs • tokens today")
-      let names = (try? Archive(resolveSessions:false))?.names() ?? [:]
       for a in sessions {
         print(
           "\(keys[a.provider]) \(a.model) \(a.id) \(a.counts.total) \(a.running ? "busy":(a.last >= s.updated-120 ? "recent":"quiet")) \(duration(now-a.last)) ago\(names[a.id].map { "  " + $0 } ?? "")"
