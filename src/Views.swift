@@ -239,25 +239,42 @@ private struct AgentEvidence: View {
 struct SessionView: View {
   @ObservedObject var store: Store
   let d: ViewData
+  func detail(_ i:Int) -> String {
+    let m=d.meter
+    switch i {
+    case 13: return "\(m.busyCount) busy · \(m.jobCount) jobs · \(m.childCount) subs"
+    case 0: return compact(sum(m.today).uncached) + " excluding reads"
+    case 3: return d.impact?.load.coreDetail ?? "Share of CPU capacity"
+    case 4: return Glance.reading(18,d) + " direct processes"
+    case 1: return "15 complete minutes"
+    case 7: return "Share of input"
+    case 14: return m.apiCost.coverage
+    case 19...22: return "Lowest fresh quota"
+    case 24,25: return "Reported records only"
+    default: return "Current sample"
+    }
+  }
   var body: some View {
     let m = d.meter
-    let l = d.impact?.load
-    HStack(spacing: 10) {
-      Stat("Est. active agents", "≈" + String(m.estimatedAgents), "\(m.busyCount) busy sessions · \(m.jobCount) jobs")
-        .help("Expand a Claude session to see live terminal jobs. Subagents have reported usage within two minutes.")
-      Stat(
-        "Tokens today", compact(m.totalToday), compact(sum(m.today).uncached) + " excluding reads",
-        palette[0])
-      Stat("AI CPU", pct(l?.machineShare), l?.coreDetail ?? "Share of total capacity", palette[3])
-      Stat("AI footprint", bytes(l?.memory), "System swap " + bytes(l?.swap), palette[1])
+    let fields = Glance.selection("dashboard")
+    if !fields.isEmpty {
+      HStack(spacing:10) {
+        ForEach(Array(fields.enumerated()),id:\.offset) { index, i in
+          Stat(Glance.labels[i],Glance.reading(i,d),detail(i),[accent,palette[0],palette[3],palette[1]][index])
+            .help(Glance.labels[i]+" · "+detail(i))
+        }
+      }
     }
-    HStack {
-      Plot(
-        "Token traffic · 24 h", palette[0], d.hourly.map { ($0.id, Double($0.value)) }, "n",
-        bars: true)
-      Plot(
-        "AI CPU · live", accent, store.liveTrend(d).compactMap { l in l.machineShare.map { (l.t, $0) } }, "%")
-    }.frame(height: 142)
+    if !store.settings.bool(forKey:"hideTraffic") || !store.settings.bool(forKey:"hideCPU") {
+      HStack {
+        if !store.settings.bool(forKey:"hideTraffic") {
+          Plot("Token traffic · 24 h",palette[0],d.hourly.map { ($0.id,Double($0.value)) },"n",bars:true)
+        }
+        if !store.settings.bool(forKey:"hideCPU") {
+          Plot("AI CPU · live",accent,store.liveTrend(d).compactMap { l in l.machineShare.map { (l.t,$0) } },"%")
+        }
+      }.frame(height:142)
+    }
     VStack(alignment: .leading, spacing: 4) {
       AgentEvidence(m:m)
       LiveControls(store: store)
@@ -1532,6 +1549,46 @@ struct SettingsView: View {
       }
     }
   }
+  private var appearance: some View {
+    VStack(alignment:.leading, spacing:12) {
+      HStack {
+        Label("Appearance", systemImage:"paintpalette").font(.headline)
+        Spacer()
+        Button("Reset appearance") {
+          Glance.reset(store.settings)
+          store.objectWillChange.send()
+        }
+      }
+      Picker("Accent",selection:integer("accentIndex")) {
+        ForEach(Glance.names.indices,id:\.self) { i in Text(Glance.names[i]).tag(i) }
+      }.pickerStyle(.segmented)
+      Toggle("Compact cards",isOn:flag("denseCards"))
+      Text("Agents overview").bold()
+      slots("dashboard",4)
+      HStack {
+        Toggle("Hide token traffic",isOn:flag("hideTraffic"))
+        Toggle("Hide CPU chart",isOn:flag("hideCPU"))
+      }
+      Text("Desktop panel").bold()
+      Picker("Layout",selection:integer("panelLayout")) {
+        Text("Grid").tag(0)
+        Text("List").tag(1)
+        Text("Compact").tag(2)
+      }.pickerStyle(.segmented)
+      step("Panel opacity","panelOpacity","%",60...100,2)
+      slots("widget",4)
+      if let d=store.data {
+        HStack {
+          Spacer()
+          VStack(alignment:.leading) {
+            Label("Live preview", systemImage:"rectangle.on.rectangle").foregroundStyle(accent)
+            MetricTiles(d:d)
+          }.padding(10).frame(width:320).background(ink.opacity(Double(store.settings.integer(forKey:"panelOpacity"))/100),in:RoundedRectangle(cornerRadius:12))
+          Spacer()
+        }
+      }
+    }.toggleStyle(.switch).controlSize(.small).modifier(Panel())
+  }
   func connect() {
     let alert = NSAlert()
     alert.messageText = "Add optional Claude Code status line?"
@@ -1578,10 +1635,19 @@ struct SettingsView: View {
               .font(.caption).foregroundStyle(soft)
           }
         }.toggleStyle(.switch).controlSize(.small).modifier(Panel())
+        appearance
         Text("Menu bar & widgets").font(.headline)
         VStack(alignment: .leading, spacing: 12) {
-          Toggle("Show provider rings", isOn: flag("rings"))
-          if store.settings.bool(forKey:"rings") {
+          Picker("Menu icon",selection:integer("menuIcon")) {
+            Text("Provider rings").tag(0)
+            Text("AgentMeter dial").tag(1)
+            Text("Pulse").tag(2)
+            Text("Text only").tag(3)
+          }.pickerStyle(.segmented)
+          if store.settings.integer(forKey:"menuIcon")==0 {
+            Toggle("Show provider rings",isOn:flag("rings"))
+          }
+          if store.settings.integer(forKey:"menuIcon")==0 && store.settings.bool(forKey:"rings") {
             Picker("Maximum rings",selection:integer("ringCount")) {
               ForEach(1...5,id: \.self) { Text(String($0)).tag($0) }
             }.pickerStyle(.segmented).frame(maxWidth:340)
@@ -1594,8 +1660,6 @@ struct SettingsView: View {
           }
           Text("Menu bar readings").bold()
           slots("bar",2)
-          Text("Desktop panel readings").bold()
-          slots("widget",4)
           Toggle("Float panel above windows",isOn:flag("panelFloat"))
           Text("Right-click the menu bar for live readings. Enable the desktop panel above to see widgets. Duplicate readings appear once. CPU uses whole-machine capacity.").font(.caption).foregroundStyle(soft)
         }.toggleStyle(.switch).controlSize(.small).modifier(Panel())

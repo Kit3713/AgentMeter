@@ -277,7 +277,7 @@ final class Store: ObservableObject {
 }
 struct Panel: ViewModifier {
   func body(content: Content) -> some View {
-    content.padding(15).background(
+    content.padding(UserDefaults.standard.bool(forKey:"denseCards") ? 9 : 15).background(
       Color.white.opacity(0.049), in: RoundedRectangle(cornerRadius: 15)
     ).overlay(RoundedRectangle(cornerRadius: 15).stroke(Color.white.opacity(0.08)))
   }
@@ -565,7 +565,7 @@ struct Period {
   }
 }
 let ink = Color(red: 0.055, green: 0.067, blue: 0.09)
-let accent = Color(red: 0.30, green: 0.84, blue: 0.76)
+var accent: Color { Glance.tint(UserDefaults.standard.integer(forKey:"accentIndex")) }
 let soft = Color.white.opacity(0.55)
 let pages = ["History", "Performance", "Agents", "Quotas", "Diagnostics", "Disk I/O", "Settings", "Local AI", "Fleet"]
 let symbols = [
@@ -753,7 +753,7 @@ struct Dashboard: View {
         Text(pages[index]).fontWeight(.medium)
         Spacer()
         if index == 2, let n = store.data?.meter.estimatedAgents {
-          Text(String(n)).font(.caption.monospacedDigit())
+          Text("≈"+String(n)).font(.caption.monospacedDigit())
         }
         if index == 4, let d = store.data,
           !d.meter.signals.isEmpty || !(d.impact?.notes.isEmpty ?? true)

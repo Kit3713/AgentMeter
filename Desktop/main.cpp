@@ -55,7 +55,21 @@ public:
     }
 };
 
-QIcon icon(int percent = -1)
+const QStringList accents{"#5fe1ca","#73baff","#c4a1ff","#ffb570","#ff91b5"};
+QString tint(int n) { return accents.value(n,accents.first()); }
+
+void applyAppearance(int color, bool compactCards)
+{
+    static const QString original=qApp->styleSheet();
+    QString css=original;
+    for (const auto &value : {"#5fe1ca","#5ce1ca","#67d6c2","#60e4c7","#55c6b3","#52bba9"})
+        css.replace(value,tint(color));
+    const auto selection=QColor(tint(color)).darker(420).name();
+    css.replace("#1e3534",selection).replace("#203938",selection);
+    if (compactCards) css.replace("padding:13px","padding:8px").replace("padding:9px 12px","padding:6px 10px");
+    if (css!=qApp->styleSheet()) qApp->setStyleSheet(css);
+}
+QIcon icon(int percent = -1, QString color=accents.first(), bool ringOnly=false)
 {
     if (percent<0) return QIcon(":/AgentMeter.png");
     QPixmap px(64,64);
@@ -65,9 +79,12 @@ QIcon icon(int percent = -1)
     p.setBrush(QColor("#112934"));
     p.setPen(Qt::NoPen);
     p.drawRoundedRect(px.rect(),18,18);
-    p.setPen(QPen(QColor("#59e3c5"),5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+    p.setPen(QPen(QColor("#415262"),ringOnly?10:5));
+    p.drawEllipse(QRect(6,6,52,52));
+    p.setPen(QPen(QColor(color),ringOnly?10:5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
     {
-        p.drawArc(QRect(5,5,54,54),90*16,-percent*360*16/100);
+        p.drawArc(QRect(6,6,52,52),90*16,-qBound(0,percent,100)*360*16/100);
+        if (ringOnly) { p.end(); return QIcon(px); }
         p.setPen(Qt::white);
         QFont font;
         font.setBold(true);
@@ -81,7 +98,7 @@ QIcon icon(int percent = -1)
 const QStringList fields{"Tokens today","Excl. reads","Cache hit","Tokens / min","AI CPU","AI memory",
                          "AI reads / s","AI writes / s","AI processes","Output","Active minutes",
                          "Peak minute","Cache writes","Thinking","Records","Long input","Codex left","Claude left","AG Gemini left","AG Claude/GPT left","Busy agents","Recent agents"
-                         ,"Linked GPU ms/s","Worker GPU ms/s","System GPU","Est. active agents","API estimate","Terminal jobs","Subagents"
+                         ,"Linked GPU ms/s","Worker GPU ms/s","System GPU","Est. active agents","API estimate","Terminal jobs","Subagents","Fresh input","Cache reads","Previous hour"
 };
 QString reading(int id, const Snapshot &s)
 {
@@ -130,6 +147,15 @@ QString reading(int id, const Snapshot &s)
     case 27: {
         int n=0; for (const auto &v : s.jobs) n+=int(v.size());
         return QString::number(n);
+    }
+    case 29: return compact(m.fresh);
+    case 30: return compact(m.cached);
+    case 31: {
+        const auto start=QDateTime::fromSecsSinceEpoch(s.now).date().startOfDay().toSecsSinceEpoch();
+        if (s.now-start<3600) return "—";
+        qint64 sum=0;
+        for (int i=1;i<=60;++i) sum+=m.minutes.value(s.now/60-i).total();
+        return compact(sum);
     }
     case 28: {
         int n=0; for (const auto &v : s.subagents) n+=int(v.size());
@@ -435,6 +461,41 @@ class Window : public QWidget {
     QMenu popup;
     QWidget panel;
     QVBoxLayout *tiles = new QVBoxLayout(&panel);
+    QGridLayout *metricGrid = new QGridLayout;
+    QString accentColor=accents.first();
+    int panelLayout=0;
+    bool dense=false;
+    void appearance() {
+        const int color=prefs.value("accentIndex",0).toInt();
+        accentColor=tint(color);
+        dense=prefs.value("denseCards",false).toBool();
+        applyAppearance(color,dense);
+        panelLayout=qBound(0,prefs.value("panelLayout",0).toInt(),2);
+        panel.setWindowOpacity(qBound(60,prefs.value("panelOpacity",94).toInt(),100)/100.);
+        metricGrid->setSpacing(panelLayout==2 ? 3 : 7);
+        const int columns=panelLayout==0 ? 2 : 1;
+        for (auto label : widgets) metricGrid->removeWidget(label);
+        for (int i=0;i<widgets.size();++i) {
+            widgets[i]->setMinimumWidth(columns==2 ? 150 : 265);
+            widgets[i]->setStyleSheet(panelLayout==2 ? "QLabel#tile {padding:6px;}" : "");
+            metricGrid->addWidget(widgets[i],i/columns,i%columns);
+        }
+    }
+    QIcon trayImage(int badge, const QString &color, bool ringOnly) const {
+        double percent=-1;
+        if (badge==1) percent=data.impact["cpuPct"].toDouble(-1);
+        if (badge==2) percent=data.all.json()["cachePct"].toDouble(-1);
+        if (badge>=3 && badge<=6) {
+            const auto left=reading(badge+13,data);
+            if (left.contains('%')) percent=left.section('%',0,0).toDouble();
+        }
+        return icon(percent<0 ? -1 : qRound(percent),color,ringOnly);
+    }
+    QString widgetValue(int k,int layout,const QString &color) const {
+        if (k<0) return {};
+        return fields[k]+(layout==0?"<br>":"  ·  ")+QString("<span style='color:%1;font-size:%2px'><b>%3</b></span>")
+            .arg(color).arg(layout==0 ? 22 : layout==1 ? 19 : 15).arg(reading(k,data).toHtmlEscaped());
+    }
     QList<QLabel*> cards, widgets;
     QWidget *rail = new QWidget;
     QLabel *brandName = new QLabel;
@@ -599,7 +660,7 @@ class Window : public QWidget {
         }
     }
     int slotId(QString key, int i) const {
-        const QList<int> defaults=key=="dashboard" ? QList<int>{25,0,4,5} : QList<int>{0,3,4,5};
+        const QList<int> defaults=key=="dashboard" ? QList<int>{25,0,4,5} : key=="widget" ? QList<int>{0,25,4,5} : QList<int>{0,3,4,5};
         return qBound(-1,prefs.value(key+QString::number(i),defaults[i]).toInt(),int(fields.size())-1);
     }
     void reveal() { showNormal(); raise(); activateWindow(); }
@@ -630,9 +691,28 @@ class Window : public QWidget {
         form->addRow(priceButton);
         connect(priceButton,&QPushButton::clicked,&dialog,[&]{editPrices(&dialog);});
         QList<QComboBox*> picks;
-        const QStringList areas{"widget","tray"};
+        auto stylePage=new QWidget;
+        auto styleForm=new QFormLayout(stylePage);
+        sections->addTab(stylePage,"Appearance");
+        auto colors=new QComboBox;
+        colors->addItems({"Mint","Sky","Iris","Amber","Rose"});
+        for (int n=0;n<accents.size();++n) {
+            QPixmap dot(14,14); dot.fill(QColor(tint(n))); colors->setItemIcon(n,QIcon(dot));
+        }
+        colors->setCurrentIndex(qBound(0,prefs.value("accentIndex",0).toInt(),4));
+        styleForm->addRow("Accent",colors);
+        auto compact=new QCheckBox("Compact cards and rows");
+        compact->setChecked(dense);
+        styleForm->addRow(compact);
+        auto hideTraffic=new QCheckBox("Hide token traffic");
+        auto hideCPU=new QCheckBox("Hide CPU chart");
+        hideTraffic->setChecked(prefs.value("hideTraffic").toBool());
+        hideCPU->setChecked(prefs.value("hideCPU").toBool());
+        styleForm->addRow(hideTraffic,hideCPU);
+        const QStringList areas{"widget","tray","dashboard"};
         for (const auto &key : areas) {
-            displayForm->addRow(new QLabel(key=="tray" ? "TRAY  ·  menu and tooltip" : "WIDGET  ·  floating panel"));
+            auto target=key=="dashboard" ? styleForm : displayForm;
+            target->addRow(new QLabel(key=="dashboard" ? "AGENTS  ·  overview cards" : key=="tray" ? "TRAY  ·  menu and tooltip" : "WIDGET  ·  floating panel"));
             auto row = new QGridLayout;
             for (int i = 0; i < 4; ++i) {
                 auto combo = new QComboBox;
@@ -642,7 +722,7 @@ class Window : public QWidget {
                 row->addWidget(combo,i/2,i%2);
                 picks.append(combo);
             }
-            displayForm->addRow(row);
+            target->addRow(row);
         }
         auto checkCodex = new QCheckBox("Check Codex account limits");
         auto checkAgy = new QCheckBox("Check Antigravity limits");
@@ -693,9 +773,28 @@ class Window : public QWidget {
             refreshClaude();
         });
         auto badge = new QComboBox;
-        badge->addItems({"Pulse icon","AI CPU %","Cache hit %","Codex left","Claude left","AG Gemini left","AG Claude/GPT left"});
+        badge->addItems({"AgentMeter dial","AI CPU %","Cache hit %","Codex left","Claude left","AG Gemini left","AG Claude/GPT left"});
         badge->setCurrentIndex(prefs.value("badge",0).toInt());
         displayForm->addRow("Tray icon",badge);
+        auto ringOnly=new QCheckBox("Ring only for percentage icons");
+        ringOnly->setChecked(prefs.value("ringOnly").toBool());
+        displayForm->addRow(ringOnly);
+        auto mode=new QComboBox;
+        mode->addItems({"Grid","List","Compact"});
+        mode->setCurrentIndex(panelLayout);
+        styleForm->addRow("Widget layout",mode);
+        auto opacity=new QSpinBox;
+        opacity->setRange(60,100); opacity->setSuffix("%");
+        opacity->setValue(prefs.value("panelOpacity",94).toInt());
+        styleForm->addRow("Widget opacity",opacity);
+        auto preview=new QGridLayout;
+        auto iconPreview=new QLabel;
+        auto menuPreview=new QLabel;
+        styleForm->addRow("Live widget and tray preview",iconPreview);
+        styleForm->addRow(preview);
+        styleForm->addRow(menuPreview);
+        auto reset=new QPushButton("Reset appearance");
+        styleForm->addRow(reset);
         auto interval = new QComboBox;
         for (int n : {5,15,30,60}) interval->addItem(QString::number(n)+" seconds",n);
         interval->setCurrentIndex(interval->findData(prefs.value("interval",15).toInt()));
@@ -703,6 +802,46 @@ class Window : public QWidget {
         auto top = new QCheckBox("Keep widget above windows");
         top->setChecked(prefs.value("top",true).toBool());
         displayForm->addRow(top);
+        QList<QLabel*> samples;
+        for (int i=0;i<4;++i) {
+            auto sample=new QLabel(stylePage);
+            sample->setObjectName("tile");
+            samples.append(sample);
+        }
+        auto updatePreview=[&] {
+            auto color=tint(colors->currentIndex());
+            iconPreview->setPixmap(trayImage(badge->currentIndex(),color,ringOnly->isChecked()).pixmap(30,30));
+            int cols=mode->currentIndex()==0 ? 2 : 1;
+            QStringList trayText;
+            int position=0;
+            for (auto label:samples) preview->removeWidget(label);
+            for (int i=0;i<4;++i) {
+                int k=picks[i]->currentIndex()-1;
+                samples[i]->setVisible(k>=0);
+                if (k>=0) {
+                    samples[i]->setText(widgetValue(k,mode->currentIndex(),color));
+                    samples[i]->setStyleSheet("QLabel#tile {padding:6px;}");
+                    preview->addWidget(samples[i],position/cols,position%cols);
+                    ++position;
+                }
+                int t=picks[i+4]->currentIndex()-1;
+                if (t>=0) trayText<<fields[t]+"  "+reading(t,data);
+            }
+            menuPreview->setWordWrap(true);
+            menuPreview->setTextFormat(Qt::PlainText);
+            menuPreview->setText(trayText.join("    ·    "));
+        };
+        for (auto combo:picks) connect(combo,&QComboBox::currentIndexChanged,&dialog,updatePreview);
+        for (auto combo:{colors,mode,badge}) connect(combo,&QComboBox::currentIndexChanged,&dialog,updatePreview);
+        connect(ringOnly,&QCheckBox::toggled,&dialog,updatePreview);
+        connect(reset,&QPushButton::clicked,&dialog,[&] {
+            colors->setCurrentIndex(0); mode->setCurrentIndex(0); badge->setCurrentIndex(0);
+            opacity->setValue(94); top->setChecked(true);
+            for (auto check:{compact,hideTraffic,hideCPU,ringOnly}) check->setChecked(false);
+            const QList<int> ids{0,25,4,5,0,3,4,5,25,0,4,5};
+            for (int i=0;i<picks.size();++i) picks[i]->setCurrentIndex(ids[i]+1);
+        });
+        updatePreview();
         auto path = new QLineEdit(prefs.value("local").toString());
         path->setPlaceholderText("Optional local model JSONL folder");
         auto browse = new QPushButton("Browse…");
@@ -745,6 +884,14 @@ class Window : public QWidget {
         if (dialog.exec()!=QDialog::Accepted) return;
         for (int i = 0; i < picks.size(); ++i)
             prefs.setValue(areas[i/4]+QString::number(i%4),picks[i]->currentIndex()-1);
+        prefs.setValue("accentIndex",colors->currentIndex());
+        prefs.setValue("panelLayout",mode->currentIndex());
+        prefs.setValue("panelOpacity",opacity->value());
+        prefs.setValue("denseCards",compact->isChecked());
+        prefs.setValue("hideTraffic",hideTraffic->isChecked());
+        prefs.setValue("hideCPU",hideCPU->isChecked());
+        prefs.setValue("ringOnly",ringOnly->isChecked());
+        appearance();
         prefs.setValue("checkCodex",checkCodex->isChecked());
         prefs.setValue("checkAgy",checkAgy->isChecked());
         lastCheck = 0;
@@ -801,9 +948,9 @@ class Window : public QWidget {
             selection->setText(profile->comparing() ? "Today  ·  choose No comparison to restore timeline" : "Today  ·  select a bar or row");
         // Reuse the timeline area for comparisons on compact displays.
         const bool home=tabs->currentIndex()==0;
-        usageBox->setVisible(!profile->comparing());
+        usageBox->setVisible(!profile->comparing() && (!home || !prefs.value("hideTraffic").toBool()));
         trafficHeading->setVisible(home);
-        cpuBox->setVisible(home);
+        cpuBox->setVisible(home && !prefs.value("hideCPU").toBool());
         group->setVisible(!home && source.isEmpty());
         bars->setVisible(!profile->comparing());
         legend->setVisible(!profile->comparing() && !home);
@@ -863,7 +1010,7 @@ class Window : public QWidget {
         fitOverview();
         table->horizontalHeaderItem(0)->setTextAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         table->horizontalHeaderItem(0)->setText(liveSession ? "Activity   ·   model   ·   session" : !source.isEmpty() && group->currentIndex()==0 ? "Day" : group->currentText());
-        table->verticalHeader()->setDefaultSectionSize(liveSession ? 50 : 38);
+        table->verticalHeader()->setDefaultSectionSize(liveSession ? (dense?42:50) : (dense?30:38));
         if (table->isColumnHidden(header->sortIndicatorSection())) table->sortByColumn(1,Qt::DescendingOrder);
         int r = 0;
         for (auto [name,source] : groups.asKeyValueRange()) {
@@ -1375,6 +1522,7 @@ public:
         panel.setWindowFlag(Qt::WindowStaysOnTopHint,prefs.value("top",true).toBool());
         panel.setMinimumWidth(250);
         tiles->addWidget(panelState);
+        tiles->addLayout(metricGrid);
         tiles->setSizeConstraint(QLayout::SetFixedSize);
         popup.addAction("Open AgentMeter",this,&Window::reveal);
         popup.addSeparator();
@@ -1382,7 +1530,7 @@ public:
             auto label = new QLabel;
             label->setMinimumWidth(238);
             label->setObjectName("tile");
-            tiles->addWidget(label);
+
             widgets.append(label);
             auto line = popup.addAction("…");
             line->setEnabled(false);
@@ -1391,6 +1539,7 @@ public:
         auto open = new QPushButton("Open dashboard");
         connect(open,&QPushButton::clicked,this,&Window::reveal);
         tiles->addWidget(open);
+        appearance();
         popup.addSeparator();
         popup.addAction("Show / hide widget",this,&Window::toggleWidget);
         popup.addAction("Customize…",this,&Window::customize);
@@ -1456,11 +1605,9 @@ public:
         QStringList tooltip{"AgentMeter  ·  "+state};
         for (int i=0;i<4;++i) {
             int k = slotId("widget",i);
-            const QString html = k<0 ? "" : fields[k] +
-                "<br><span style='color:#5fe1ca;font-size:22px'><b>"+reading(k,data)+"</b></span>";
-            widgets[i]->setText(html);
+            widgets[i]->setText(widgetValue(k,panelLayout,accentColor));
             widgets[i]->setVisible(k>=0);
-            const QStringList colors{"#56d8c0","#60b6ff","#bb94fc","#ff9e70"};
+            const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
             static const QStringList details{"Including cache reads","Fresh input and output","Share of input","15 complete minutes",
                 "Share of CPU capacity","Direct AI processes","Direct AI processes","Direct AI processes"};
             k=slotId("dashboard",i);
@@ -1471,7 +1618,9 @@ public:
                 const int cores=qMax(1,QThread::idealThreadCount());
                 note=QString("%1 of %2 cores").arg(data.impact.value("cpuPct").toDouble()*cores/100,0,'f',2).arg(cores);
             }
-            if (k==5) note=reading(8,data)+" AI processes";
+            if (k==5) note=reading(8,data)+" direct processes";
+            if (k==26) note=QString("%1 / %2 priced").arg(data.all.priced).arg(data.all.records);
+            if (k==12 || k==13) note="Reported records only";
             if (k>=0) cards[i]->setText(fields[k]+"<br><span style='font-size:22px;color:"+colors[i]+"'><b>"+
                 reading(k,data).toHtmlEscaped()+"</b></span><br><span style='font-size:12px;color:#a7a8b3'>"+
                 note+"</span>");
@@ -1486,14 +1635,7 @@ public:
         }
         tray.setToolTip(tooltip.join("\n"));
         const auto badge = prefs.value("badge",0).toInt();
-        const auto percent = badge==1 ? data.impact["cpuPct"].toDouble(-1) :
-                             badge==2 ? data.all.json()["cachePct"].toDouble(-1) : -1;
-        int value = qRound(percent);
-        if (badge>=3 && badge<=6) {
-            const auto left = reading(badge+13,data);
-            value = left.contains('%') ? qRound(left.section('%',0,0).toDouble()) : -1;
-        }
-        tray.setIcon(icon(value));
+        tray.setIcon(trayImage(badge,accentColor,prefs.value("ringOnly").toBool()));
 
         const auto impact = data.impact;
         noteCoverage(impact);

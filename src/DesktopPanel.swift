@@ -13,9 +13,26 @@ final class PanelState: ObservableObject {
 }
 
 enum Glance {
-  static let labels = ["Today", "Tokens / min", "Busy agents", "AI CPU", "AI memory", "AI writes / s",
-                       "AI reads / s", "Cache hit", "Output today", "Excl. reads", "Linked GPU ms/s", "Previous hour", "Worker GPU ms/s"]
-  static let short = ["Today", "T/m", "Busy", "CPU", "RAM", "W/s", "R/s", "Hit", "Out", "Net", "GPU", "1h", "Worker"]
+  static let labels = ["Tokens today", "Tokens / min", "Busy agents", "AI CPU", "AI memory", "AI writes / s",
+                       "AI reads / s", "Cache hit", "Output today", "Excl. reads", "Linked GPU ms/s", "Previous hour", "Worker GPU ms/s",
+                       "Est. active agents","API estimate","Terminal jobs","Subagents","Recent agents","AI processes",
+                       "Codex left","Claude left","AG Gemini left","AG Claude/GPT left","System GPU","Cache writes","Thinking",
+                       "Fresh input","Cache reads","5h tokens"]
+  static let short = ["Tokens today", "T/m", "Busy", "CPU", "RAM", "W/s", "R/s", "Hit", "Out", "Net", "GPU", "1h", "Worker",
+    "Active","API","Jobs","Subs","Recent","Procs","Codex","Claude","Gemini","AG","GPU %","Writes","Think","Input","Cache","5h"]
+  // Keys use stable, one-based IDs. Zero hides a slot. Never renumber an existing metric.
+  static let dashboardDefaults = [14,1,4,5]
+  static let colors: [Color] = [.init(red:0.37,green:0.88,blue:0.79),.init(red:0.45,green:0.73,blue:1),
+    .init(red:0.77,green:0.63,blue:1),.init(red:1,green:0.71,blue:0.44),.init(red:1,green:0.57,blue:0.71)]
+  static let names = ["Mint","Sky","Iris","Amber","Rose"]
+  static func tint(_ n: Int) -> Color { colors[colors.indices.contains(n) ? n : 0] }
+  static func reset(_ prefs: UserDefaults) {
+    for k in ["accentIndex","denseCards","panelLayout","panelOpacity","panelFloat","menuIcon","rings","ringCount","hideTraffic","hideCPU"] +
+      keys.map({ "hideRing." + $0 }) { prefs.removeObject(forKey:k) }
+    for area in ["dashboard","bar","widget"] {
+      for i in 0..<(area == "bar" ? 2 : 4) { prefs.removeObject(forKey:area+"Slot"+String(i)) }
+    }
+  }
   static func selection(_ area: String) -> [Int] {
     var result = [Int]()
     for i in 0..<(area == "bar" ? 2 : 4) {
@@ -39,12 +56,50 @@ enum Glance {
     case 9: return compact(c.uncached)
     case 12: return gpuText(l?.runtimeGPUMsPerSecond)
     case 10: return gpuText(l?.aiGPUMsPerSecond)
+    case 13: return "≈" + String(m.estimatedAgents)
+    case 14: return m.apiCost.label
+    case 15: return String(m.jobCount)
+    case 16: return String(m.childCount)
+    case 17: return String(max(0,m.recent.count-m.busyCount))
+    case 18: return l?.direct.map(String.init) ?? "—"
+    case 19...22:
+      guard m.today.indices.contains(i-19), let sample = m.tightest(i-19) else { return "—" }
+      return "\(sample.remaining)% " + sample.window
+    case 23: return pct(l?.systemGPUPercent)
+    case 24: return c.write.map { compact($0) } ?? "—"
+    case 25: return c.reasoning.map { compact($0) } ?? "—"
+    case 26: return compact(c.fresh)
+    case 27: return compact(c.cached)
+    case 28: return m.fiveHourTokens.map { compact(sum($0).total) } ?? "—"
     default: return compact(m.projectedHour)
     }
   }
 }
 
+struct MetricTiles: View {
+  let d: ViewData
+  @AppStorage("panelLayout") var layout = 0
+  var body: some View {
+    let fields = Glance.selection("widget")
+    if !fields.isEmpty {
+      LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:layout == 0 ? 2 : 1),spacing:6) {
+        ForEach(fields,id:\.self) { i in
+          HStack {
+            let value = Text(Glance.reading(i,d)).font(.system(size:layout == 2 ? 13 : 16,weight:.semibold,design:.rounded)).foregroundStyle(accent)
+            let name = Text(Glance.labels[i]).font(.caption).foregroundStyle(soft)
+            if layout == 0 { VStack(alignment:.leading, spacing:3) { name; value }; Spacer(minLength:0) }
+            else { name; Spacer(); value }
+          }.lineLimit(1).minimumScaleFactor(0.72).padding(layout == 2 ? 4 : 8)
+            .background(accent.opacity(0.08),in:RoundedRectangle(cornerRadius:8))
+        }
+      }
+    }
+  }
+}
+
 struct DesktopPanelView: View {
+  @AppStorage("panelOpacity") var opacity = 94
+  @AppStorage("panelLayout") var layout = 0
   @ObservedObject var state: PanelState
   @AppStorage("desktopPanel") var shown = false
   @AppStorage("panelFloat") var float = false
@@ -61,18 +116,7 @@ struct DesktopPanelView: View {
     VStack(alignment: .leading, spacing: 9) {
       if let d = state.data {
         header(d)
-        let fields = Glance.selection("widget")
-        if !fields.isEmpty {
-          LazyVGrid(columns: [GridItem(.flexible()),GridItem(.flexible())], spacing: 6) {
-            ForEach(fields, id: \.self) { i in
-              VStack(alignment: .leading, spacing: 3) {
-                Text(Glance.labels[i]).foregroundStyle(soft)
-                Text(Glance.reading(i,d)).font(.system(size:16,weight:.semibold,design:.rounded)).foregroundStyle(accent)
-              }.frame(maxWidth:.infinity,alignment:.leading).padding(7)
-                .background(.white.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
-            }
-          }
-        }
+        MetricTiles(d:d)
         if usage { usageRows(d.meter) }
         if agents { agentRows(d) }
         if speeds, SpeedReport.address(monitor) != nil { speedRows() }
@@ -87,9 +131,9 @@ struct DesktopPanelView: View {
       }
     }
     .font(.system(size: 11)).monospacedDigit().lineLimit(1)
-    .padding(13).frame(width: 300, alignment: .leading)
+    .padding(layout == 2 ? 9 : 13).frame(width: layout == 2 ? 280 : 320, alignment: .leading)
     .background(
-      Color(red: 0.07, green: 0.085, blue: 0.115).opacity(0.94),
+      Color(red: 0.07, green: 0.085, blue: 0.115).opacity(Double(max(60,min(100,opacity)))/100),
       in: RoundedRectangle(cornerRadius: 16, style: .continuous)
     )
     .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(.white.opacity(0.09)))

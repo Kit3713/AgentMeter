@@ -23,6 +23,8 @@ struct RootView: View {
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
     UserDefaults.standard.register(defaults: [
+      "dashboardSlot0":14,"dashboardSlot1":1,"dashboardSlot2":4,"dashboardSlot3":5,
+      "widgetSlot0":1,"widgetSlot1":14,"widgetSlot2":4,"widgetSlot3":5,"panelOpacity":94,
       "planSeconds": 180, "checkClaude": true, "checkCodex": true, "interval": 6, "monitor": true, "children": true, "poll": true, "cpu": 60, "ram": 25,
       "eco": true, "writes": 25, "rings": true, "ringCount": 5, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
       "desktopPanel": false, "panelUsage": true, "panelAgents": true, "panelSavings": true, "panelSpeeds": true, "panelMachines": true,
@@ -207,6 +209,24 @@ struct RootView: View {
     let title = indices.map { providers[$0] + " " + (m.tightest($0).map { $0.window + " " + $0.summary } ?? "—") }
       .joined(separator: "   ")
     status.button?.toolTip = title + " • \(m.busyCount) busy · \(m.recent.count - m.busyCount) recent"
+    let mode = prefs.integer(forKey:"menuIcon")
+    if mode > 0 {
+      let key = "mode" + String(mode)
+      let label = mode == 3 && caption.isEmpty ? "AgentMeter" : caption
+      if status.button?.title != label { status.button?.title = label }
+      if ringState != key {
+        ringState = key
+        status.button?.imagePosition = .imageLeading
+        if mode == 1 {
+          let logo = NSApp.applicationIconImage.copy() as? NSImage
+          logo?.size = NSSize(width:19,height:19)
+          status.button?.image = logo
+        } else if mode == 2 {
+          status.button?.image = NSImage(systemSymbolName:"waveform.path.ecg",accessibilityDescription:"AgentMeter")
+        } else { status.button?.image = nil }
+      }
+      return
+    }
     let showRings = !indices.isEmpty && prefs.bool(forKey: "rings")
     let label = !showRings && caption.isEmpty ? "AgentMeter" : caption
     if status.button?.title != label { status.button?.title = label }
