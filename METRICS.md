@@ -129,7 +129,7 @@ Use final usage records, not streaming fragments or cumulative session totals. E
 
 For each tool, take the greater of two counts. One is busy sessions plus other sessions reporting within 60 seconds and subagents reporting within 60 seconds. The other is named AI commands launched by another recognized AI process, including launches through a shell. Add those per-tool estimates. This avoids adding a terminal twice just because it also produced a token log. Two-minute recent counts are shown separately. Stale busy signals, idle terminals, missed short jobs and multiple agents in one process can affect accuracy.
 
-On Mac, direct child output descriptors tied to a live Claude session identify individual shell jobs. A shared output ID counts once. The bounded inspection reads no command arguments or output contents. Generic shells and compilers alone add no AI agents. Other platforms use session signals and executable ancestry. A sleeping CLI may count. Helpers and renderers are excluded from the nested command count.
+On Mac, direct child output descriptors tied to a live Claude session identify individual shell jobs. A shared output ID counts once. The bounded inspection reads no command arguments or output contents. Generic shells and compilers alone add no AI agents. Other platforms use session signals and executable ancestry. A sleeping CLI may count. Helpers and renderers are excluded from the nested command count. So are sessions the Claude desktop app opens itself, which stay running while idle.
 
 ## Estimated token cost
 

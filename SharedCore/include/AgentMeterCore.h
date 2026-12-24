@@ -110,6 +110,9 @@ static inline bool am_runner(const char *name) {
         if (!strcmp(c.name,commands[i])) return true;
     return false;
 }
+// Claude's Mac app starts each session through this wrapper. It is not a shell, so an
+// open session is still a direct child of the app and does not count as a nested agent.
+static inline bool am_launch_wrapper(const char *name) { return !strcmp(name,"disclaimer"); }
 static inline int am_active_estimate(int sessions,int subs,int nested) {
     return sessions+subs>nested ? sessions+subs : nested;
 }

@@ -33,6 +33,11 @@ int main(int argc,char **argv)
     auto base=attributeProcesses(all,6,true);
     CHECK(base.size()==4 && base[3].inherited=="Claude" && base[4].launchedBy=="Claude");
     CHECK(attributeProcesses(all,6,false).size()==2);
+    // Sessions opened by the Claude app are not nested agents. One started from a session's shell is.
+    Processes desk{{1,{"Claude",10}},{2,{"disclaimer",11}},{3,{"claude",12}},{4,{"zsh",13}},{5,{"claude",14}}};
+    for (int i=2;i<=5;++i) desk[i].parent=i-1;
+    auto opened=attributeProcesses(desk,99,true);
+    CHECK(opened[3].launchedBy.isEmpty() && opened[5].launchedBy=="Claude");
     all[1].written+=10; all[2].written+=4; all[3].written+=8; all[4].written+=20;
     auto next=attributeProcesses(all,6,true);
     auto impact=rates(base,next,2,4);

@@ -49,6 +49,7 @@ Processes attributeProcesses(const Processes &all,qint64 monitor,bool children)
         Sample row=p;
         bool blocked=false;
         auto cursor=all.constFind(pid);
+        int wrappers=0;
         for (int depth=0;depth<=48;++depth) {
             auto lower=cursor->name.toLower();
             if (lower.endsWith(".exe")) lower.chop(4);
@@ -62,10 +63,11 @@ Processes attributeProcesses(const Processes &all,qint64 monitor,bool children)
                     if (!direct) row.inherited=QString::fromUtf8(origin);
                     else if (am_runner(p.name.toUtf8().constData())) {
                         auto tool=QString::fromUtf8(am_client(p.name.toUtf8().constData()).provider);
-                        if (nestedRunner(QString::fromUtf8(origin),tool,depth-1)) row.launchedBy=QString::fromUtf8(origin);
+                        if (nestedRunner(QString::fromUtf8(origin),tool,depth-1-wrappers)) row.launchedBy=QString::fromUtf8(origin);
                     }
                 }
             }
+            if (depth && am_launch_wrapper(cursor->name.toUtf8().constData())) ++wrappers;
             const auto parent=all.constFind(cursor->parent);
             if (parent==all.cend() || !parent->born || parent->born>cursor->born) break;
             if (parent.key()==pid || parent.key()==cursor.key() || depth==48) { blocked=true; break; }

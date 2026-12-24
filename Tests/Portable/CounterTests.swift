@@ -55,6 +55,18 @@ final class CounterTests: XCTestCase {
     live.recent[0].signal="Codex turn ended"
     XCTAssertEqual(live.estimatedAgents,0)
     live=parentAndChild
+    // Sessions opened by the Claude app are not nested agents. One started from a session's shell is.
+    var app = [11:sample(11,1,"Claude"),12:sample(12,11,"disclaimer"),13:sample(13,12,"claude")]
+    var opened = ProcessTracker()
+    live.launches=nil
+    live.recent=[]
+    live.attach(opened.update(app,load:input,monitor:99,children:true))
+    XCTAssertEqual(live.estimatedAgents,0)
+    app[14]=sample(14,13,"zsh")
+    app[15]=sample(15,14,"claude")
+    live.attach(opened.update(app,load:input,monitor:99,children:true))
+    XCTAssertEqual(live.estimatedByProvider["Claude"],1)
+    live=parentAndChild
     var chain=rows
     chain[7]=sample(7,3,"bash")
     chain[8]=sample(8,7,"agy")
