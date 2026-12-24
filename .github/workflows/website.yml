@@ -1,0 +1,43 @@
+name: AgentMeter website
+on:
+  workflow_dispatch:
+  push:
+    paths: ['website/**', '.github/workflows/website.yml', 'Packaging/AgentMeter.png', 'Desktop/screenshots/windows-agents.png', 'Phone/docs/iphone-*.png', 'Logos/**', 'LICENSE']
+  pull_request:
+    paths: ['website/**', '.github/workflows/website.yml', 'Packaging/AgentMeter.png', 'Desktop/screenshots/windows-agents.png', 'Phone/docs/iphone-*.png', 'Logos/**', 'LICENSE']
+permissions:
+  contents: read
+jobs:
+  website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node website/build.mjs && node --test website/test.mjs
+      - name: Check both hosting modes and start isolated site
+        run: |
+          TUNNEL_NETWORK=web docker compose -f website/compose.yaml -f website/compose.tunnel.yaml config --quiet
+          docker compose -f website/compose.yaml up --build --wait --wait-timeout 90
+          curl -fsS http://127.0.0.1:8787/ | cmp - website/dist/index.html
+      - name: Exercise the demo, navigation and mobile layout
+        run: |
+          npm install --prefix website --ignore-scripts --no-save --no-package-lock playwright-core@1.56.1
+          node website/browser-test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: website-previews
+          path: previews/
+          retention-days: 7
+      - name: Save the portable site
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentmeter-website
+          path: website/dist/
+      - if: always()
+        run: docker compose -f website/compose.yaml down

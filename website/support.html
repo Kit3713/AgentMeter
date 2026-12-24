@@ -1,0 +1,13 @@
+<section class="wrap prose">
+<div class="kicker">Support</div><h1>Getting started</h1>
+<p>Start with a <a href="/#download">desktop download</a>. The first scan reads supported activity logs on your computer. Give it a moment to catch up.</p>
+<h2>Install the desktop app</h2>
+<ul><li><strong>macOS</strong> · Run the Apple silicon installer, then open AgentMeter from Applications.</li>
+<li><strong>Windows</strong> · Quit any previous dashboard, run the x64 installer and open AgentMeter from Start. The installer is unsigned. Compare its SHA-256 digest with the <a href="{{file:SHA256SUMS}}">release checksums</a>.</li>
+<li><strong>Linux</strong> · Mark the AppImage executable and launch it from an X11 or XWayland session. Check the <a href="{{repo}}/blob/main/Desktop/README.md#run-a-packaged-build">runtime requirements</a> if it fails to start.</li></ul>
+<h2>Missing readings?</h2>
+<details open><summary>My agent is running but shows no usage</summary><p>Check Diagnostics for the log folders and timestamps. Run a normal task in the provider’s own app. A running process can exist without recent token records. On Windows, a tool running inside WSL may need a Linux reporter.</p></details>
+<details><summary>I see tokens but no subscription limits</summary><p>Check that the provider CLI is signed in to your subscription. In Quotas, connect Claude Code’s status line or enable the supported provider checks in Settings. An eligible response may be needed. A missing percentage means the provider has not supplied a fresh reading.</p></details>
+<details><summary>How do I connect my phone?</summary><p>The phone apps and built-in aggregator are available <a href="{{repo}}/tree/main/Phone">from source</a>. Keep the feed on your private network. The public website and the download packages above do not provide a hosted fleet service.</p></details>
+<h2>Ask the community</h2><p>Use <a href="{{repo}}/discussions">Discussions</a> for setup questions or <a href="{{repo}}/issues/new/choose">file an issue</a> with your operating system, version and steps to reproduce. Use made-up data. Remove names, paths, session IDs, credentials and private URLs. Report sensitive issues <a href="{{repo}}/security/advisories/new">privately</a>.</p>
+</section>

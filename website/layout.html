@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#080b10">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="preload" href="/fonts/inter-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link href="/style.css" rel="stylesheet">
+<script src="/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header><div class="wrap head">
+<a class="brand" href="/"><img src="/icon.png" width="46" height="46" alt="">AgentMeter</a>
+<button id="menu" aria-expanded="false" aria-controls="nav" aria-label="Toggle navigation">{{icon:menu}}</button>
+<nav id="nav"><a href="/#features">Features</a><a href="/#fleet">Fleet</a><a href="/#cli">CLI</a><a href="/#download">Downloads</a><a href="{{repo}}#readme">Docs {{icon:external}}</a></nav>
+<a class="button git" href="{{repo}}">{{icon:github}} GitHub</a>
+</div></header>
+<main id="main">{{body}}</main>
+<footer><div class="wrap">
+<div><a class="brand" href="/"><img src="/icon.png" width="40" height="40" alt="">AgentMeter</a><p>© 2026 AgentMeter contributors · <a href="{{repo}}/blob/main/LICENSE">MIT license</a></p></div>
+<div class="foot-links"><a href="/support/">Support</a><a href="/privacy/">Privacy</a><a href="{{repo}}/blob/main/SECURITY.md">Security</a><a href="{{repo}}/discussions">Discussions</a><a href="{{repo}}/blob/main/CONTRIBUTING.md">Contribute {{icon:external}}</a></div>
+</div></footer>
+</body></html>

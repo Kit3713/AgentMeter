@@ -1,0 +1,83 @@
+<section class="hero" aria-labelledby="headline">
+  <div class="waves" aria-hidden="true"></div>
+  <div class="wrap intro">
+    <div class="pitch">
+      <a class="version" href="{{release}}"><i></i> v{{v}} <span></span> Release notes {{icon:arrow}}</a>
+      <h1 id="headline">Task Manager<br>for <em>AI</em></h1>
+      <p>Track token usage, estimated costs, and the CPU and memory your AI agents use across machines.</p>
+      <div class="actions">
+        <a class="button primary" href="#download">{{icon:download}} Download</a>
+        <a class="button" href="{{repo}}">{{icon:github}} View on GitHub</a>
+      </div>
+      <div class="platforms"><a href="#mac">{{icon:mac}} macOS</a><a href="#win">{{icon:win}} Windows</a><a href="#linux">{{icon:linux}} Linux</a></div>
+    </div>
+    <div class="monitor" aria-label="Interactive AgentMeter preview with sample data">
+      <div class="bar"><div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+        <strong>AgentMeter</strong><span class="sample"><i></i>Demo data</span>
+      </div>
+      <div class="pane">
+        <div class="stats" role="group" aria-label="Chart metric">
+          <button type="button" aria-pressed="true" data-metric="0"><span>{{icon:layers}} Tokens today</span><b>24.8M</b></button>
+          <button type="button" aria-pressed="false" data-metric="1"><span>{{icon:cpu}} AI CPU</span><b>18.4%</b></button>
+          <button type="button" aria-pressed="false" data-metric="2"><span>{{icon:memory}} AI memory</span><b>6.2 <small>GB</small></b></button>
+        </div>
+        <div class="chart-top"><strong id="chart-title">Token traffic</strong><div class="range" role="group" aria-label="Chart range"><button aria-pressed="true">1h</button><button aria-pressed="false">6h</button><button aria-pressed="false">24h</button></div></div>
+        <div id="plot" tabindex="0" role="group" aria-label="Sample traffic. Use arrow keys to inspect points.">
+          <div id="ticks"></div><div id="graph"></div><div id="times"></div>
+          <output hidden></output>
+        </div>
+        <div class="agent-head"><span>Agent</span><span>Tokens today</span><span>CPU</span><span>Memory</span></div>
+        <div role="group" aria-label="Select an agent to isolate its chart">
+          <button class="agent" aria-pressed="false"><span><img src="/claude.svg" alt=""> Claude Code</span><span>12.4M</span><span>9.6%</span><span>2.8 GB</span></button>
+          <button class="agent" aria-pressed="false"><span><img src="/codex.svg" alt=""> Codex</span><span>8.2M</span><span>5.2%</span><span>2.1 GB</span></button>
+          <button class="agent" aria-pressed="false"><span><img src="/antigravity.svg" alt=""> Antigravity</span><span>4.2M</span><span>3.6%</span><span>1.3 GB</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="compatible" aria-label="Supported sources">
+  <div class="wrap"><span>Works with</span><div><img src="/claude.svg" alt="">Claude Code</div><div><img src="/codex.svg" alt="">Codex</div><div><img src="/antigravity.svg" alt="">Antigravity</div><div><img src="/gemini.svg" alt="">Gemini</div><div><img src="/grok.svg" alt="">Grok</div><div>{{icon:cpu}}Local AI</div></div>
+</section>
+<section id="features" class="wrap block">
+  <div class="kicker">Inside AgentMeter</div>
+  <h2>Which agent is using what?</h2>
+  <div class="split">
+    <div class="list">
+      <article>{{icon:layers}}<div><h3>Trace token usage</h3><p>Follow a spike from a provider down to a model or session. Separate fresh input, cache reads and output. Compare estimated API costs where prices are available.</p></div></article>
+      <article>{{icon:pulse}}<div><h3>Find the resource hog</h3><p>Inspect CPU, memory and disk activity from recognized AI tools and their child processes. See whether a busy build or a local model is driving the load.</p></div></article>
+      <article>{{icon:lock}}<div><h3>Check your limits</h3><p>See remaining plan usage and resets when your provider reports them. AgentMeter reads local records and can check limits through the CLIs you enable.</p></div></article>
+      <a class="text-link" href="{{repo}}/blob/main/METRICS.md">How measurements work {{icon:external}}</a>
+    </div>
+    <figure><a href="/agents.png" aria-label="Open full-size Windows dashboard screenshot"><img loading="lazy" src="/agents.png" width="1028" height="749" alt="Windows dashboard with example agent sessions, usage rings and CPU measurements"></a><figcaption>Windows dashboard · Sample data</figcaption></figure>
+  </div>
+</section>
+<section id="fleet" class="tint">
+  <div class="wrap block split fleet">
+    <div class="phones"><img loading="lazy" src="/fleet.png" alt="AgentMeter companion showing a sample fleet" width="722" height="1568"><img loading="lazy" src="/models.png" alt="Phone view of sample local model speeds and savings" width="722" height="1568"></div>
+    <div>
+      <div class="kicker">Fleet</div>
+      <h2>Your machines,<br>one view.</h2>
+      <p>Bring desktops and headless servers together over SSH. Check a remote machine’s usage and resource load without opening another terminal.</p>
+      <aside><b>Available from source</b><p>The private aggregator and phone companions let you check your fleet from iPhone or Android. Use a private LAN or VPN and keep the feed URL private.</p></aside>
+      <div class="actions"><a class="text-link" href="{{repo}}/blob/main/FLEET.md">Fleet setup {{icon:external}}</a><a class="text-link" href="{{repo}}/tree/main/Phone">Mobile apps {{icon:external}}</a></div>
+    </div>
+  </div>
+</section>
+<section class="wrap block split cli" id="cli">
+  <div><div class="kicker">Command line</div><h2>Ask the meter.</h2><p>Check usage from your shell or let an agent query the dashboard. The CLI reads local measurements without spending tokens on a model call.</p><a class="text-link" href="{{repo}}#dashboard-and-command-line">CLI reference {{icon:external}}</a></div>
+  <div class="terminal"><div class="bar">{{icon:terminal}} <strong>Terminal</strong><button id="copy" aria-label="Copy command">{{icon:copy}} Copy</button></div><div class="screen"><code id="command">agentmeter --help</code><pre id="example"></pre></div>
+  <div class="cmds" role="group" aria-label="Command examples"><button aria-pressed="true">Help</button><button aria-pressed="false">macOS</button><button aria-pressed="false">Windows</button><button aria-pressed="false">Linux</button></div></div>
+</section>
+<section class="tint" id="download">
+  <div class="wrap block">
+    <div class="kicker">Stable release · v{{v}}</div><h2>Get AgentMeter</h2>
+    <p>Free and open source. No AgentMeter account required.</p>
+    <div class="downloads">
+      <article id="mac">{{icon:mac}}<h3>macOS</h3><p>Apple silicon · macOS 14+<br>Signed and notarized</p><a class="button primary" href="{{file:mac}}">{{icon:download}} Installer (.pkg)</a><a href="{{file:zip}}">App ZIP</a></article>
+      <article id="win">{{icon:win}}<h3>Windows</h3><p>x64 · Qt included<br>Unsigned installer</p><a class="button primary" href="{{file:win}}">{{icon:download}} Setup (.exe)</a><a href="{{file:winCLI}}">CLI only (.zip)</a></article>
+      <article id="linux">{{icon:linux}}<h3>Linux</h3><p>x86-64 · X11 or XWayland<br>Ubuntu 24.04 or compatible</p><a class="button primary" href="{{file:linux}}">{{icon:download}} AppImage</a><a href="{{file:linuxCLI}}">CLI only (.tar.gz)</a></article>
+    </div>
+    <div class="more"><a href="{{release}}">Release notes {{icon:external}}</a><a href="{{file:SHA256SUMS}}">SHA-256 checksums {{icon:download}}</a><a href="/support/">Installation help {{icon:arrow}}</a></div>
+  </div>
+</section>

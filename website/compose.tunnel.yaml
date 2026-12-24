@@ -1,0 +1,10 @@
+# For an existing containerized cloudflared connector on a dedicated network.
+services:
+  agentmeter-site:
+    ports: !reset []
+    networks:
+      - tunnel
+networks:
+  tunnel:
+    external: true
+    name: ${TUNNEL_NETWORK:?Set TUNNEL_NETWORK to the connector's Docker network}

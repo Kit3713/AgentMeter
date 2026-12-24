@@ -1,0 +1,67 @@
+import {test, before, after} from 'node:test'
+import {once} from 'node:events'
+import {readFileSync} from 'node:fs'
+import assert from 'node:assert/strict'
+import {origin} from './server.mjs'
+import {headers} from './headers.mjs'
+import {download, files, release} from './release.mjs'
+
+let server, url
+const get = (path, options) => fetch(url+path, options)
+before(async()=>{
+  server=origin().listen(0,'127.0.0.1')
+  await once(server,'listening')
+  url='http://127.0.0.1:'+server.address().port
+})
+after(()=>server.close())
+
+test('Pages and local hosting use the same content and headers',async()=>{
+  const rules=readFileSync(new URL('dist/_headers',import.meta.url),'utf8')
+  for (const page of ['/','/privacy/','/support/','/404.html']) {
+    const response=await get(page)
+    assert.equal(response.status,200)
+    const body=await response.text()
+    assert.doesNotMatch(body,/{{/)
+    assert.equal(body,readFileSync(new URL('dist'+page+(page.endsWith('/')?'index.html':''),import.meta.url),'utf8'))
+    for (const [key,value] of Object.entries(headers)) {
+      assert.equal(response.headers.get(key),value)
+      assert.ok(rules.includes('  '+key+': '+value+'\n'))
+    }
+  }
+})
+test('page links, fragments, icon symbols, fonts and images resolve', async()=>{
+  const refs = new Set()
+  for (const page of ['/','/privacy/','/support/','/404.html','/style.css']) {
+    const body=await (await get(page)).text()
+    for (const [,link] of body.matchAll(/(?:href="|src="|url\()([^")]+)/g)) {
+      if (!link.startsWith('https://')) refs.add(new URL(link,url+page).href)
+    }
+  }
+  for (const ref of refs) {
+    const {pathname,hash,origin}=new URL(ref)
+    assert.equal(origin,url)
+    const response=await get(pathname)
+    assert.equal(response.status,200,ref)
+    if(hash) assert.ok((await response.text()).includes('id="'+hash.slice(1)+'"'),ref)
+    else assert.ok((await response.arrayBuffer()).byteLength>0,ref)
+  }
+})
+test('downloads point to one explicit stable release',async()=>{
+  const page=await (await get('/')).text()
+  for(const link of [release,...Object.keys(files).map(download),download('SHA256SUMS')])
+    assert.ok(page.includes('href="'+link+'"'),link)
+  assert.throws(()=>download('typo'))
+})
+test('static origin handles missing content, redirects, methods and revalidation',async()=>{
+  for(const path of ['/missing','/_headers','/server.mjs','/README.md']) {
+    const response=await get(path)
+    assert.equal(response.status,404)
+    assert.match(await response.text(),/Page not found/)
+  }
+  assert.equal((await get('/support',{redirect:'manual'})).headers.get('location'),'/support/')
+  assert.equal((await get('/',{method:'POST'})).status,405)
+  const head=await get('/site.js?cache=1',{method:'HEAD'})
+  assert.equal(await head.text(),'')
+  assert.match(head.headers.get('content-type'),/^text\/javascript/)
+  assert.equal((await get('/site.js',{headers:{'If-None-Match':head.headers.get('etag')}})).status,304)
+})

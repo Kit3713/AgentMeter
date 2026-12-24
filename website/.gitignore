@@ -1,0 +1,5 @@
+dist/
+.wrangler/
+.env*
+node_modules/
+previews/

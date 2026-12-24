@@ -1,0 +1,16 @@
+**
+!LICENSE
+!Logos/LICENSE
+!Logos/*.svg
+!Packaging/AgentMeter.png
+!Desktop/screenshots/windows-agents.png
+!Phone/docs/iphone-fleet.png
+!Phone/docs/iphone-models.png
+!website/*.mjs
+!website/*.html
+!website/icons.svg
+!website/static/*.css
+!website/static/*.svg
+!website/static/*.js
+!website/static/fonts/*.woff2
+!website/static/fonts/Inter-LICENSE.txt
