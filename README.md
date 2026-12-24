@@ -56,6 +56,10 @@ On macOS, click a point in **Performance** or **Disk I/O** to inspect its measur
 
 **Usage sources** include Codex, Claude Code, Antigravity, Grok and compatible JSONL records. **Runtime detection** is independent of provider quotas and token logs.
 
+In v0.4.9, open **Settings → Appearance** on any desktop. Pick four Agents metrics, choose which charts to show, change accent and spacing, and preview the widget in Grid, List or Compact layouts. Reset appearance leaves saved connections, prices and usage alone. On Windows and Linux, **Widget and tray** configures four readings per surface and a dial or live percentage icon. The available tray depends on the desktop.
+
+**Agents** distinguishes busy sessions, terminal jobs and recent subagents. An estimate can include overlapping signals and is not a process count. **Quotas** combines usage, pace, forecast and API-equivalent cost. Choose a provider for its own numbers. Missing quota reports stay unknown. Mac can include linked descendants in CPU and memory. Qt reports direct processes. A platform that cannot measure a counter can show a dash. Qt live traffic uses today’s index, so a full prior hour may be unavailable near midnight. The native Mac chart spans 24 hours.
+
 On macOS, customize **Settings → Menu bar & widgets**. Select the providers, ring limit, two menu readings and four desktop readings. Right-click the menu bar for the full list. The collector keeps running when you hide a ring. Enable the desktop panel to see its widgets.
 
 **Settings → API prices** lists offline text token rates. Choose a model to edit its input, cached input, output, cache-write rates and long-input thresholds. Add a custom model ID or restore its default. Reopen AgentMeter and any long-running reporters to recalculate. New CLI queries read changes immediately. Run `agentmeter prices --json` to inspect the catalog. Qt uses **Customize → API prices** and `--prices`.

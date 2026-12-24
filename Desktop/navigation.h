@@ -46,6 +46,11 @@ public:
         setToolTip(Qt::convertFromPlainText(tip));
         update();
     }
+    void resizeEvent(QResizeEvent *e) override {
+        QAbstractButton::resizeEvent(e);
+        const int needed=width()<200 && !shortWindow.isEmpty() ? 82 : 58;
+        if (height()!=needed) setFixedHeight(needed);
+    }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
@@ -62,13 +67,13 @@ public:
         else p.drawPixmap(QRect(7,18,22,22),logo);
         if (!secondary.isNull()) p.drawPixmap(QRect(20,28,14,14),secondary);
         p.setPen(QColor("#edf1f5"));
-        const auto display=QString(text()).remove("AG ").remove("API / ");
-        p.drawText(38,23,p.fontMetrics().elidedText(display,Qt::ElideRight,shortWindow.isEmpty() || width()<200 ? width()-50 : width()-156));
+        const auto display=width()<200 && text()=="Claude Code" ? QString("Claude") : QString(text()).remove("AG ").remove("API / ");
+        p.drawText(38,23,p.fontMetrics().elidedText(display,Qt::ElideRight,shortWindow.isEmpty() ? width()-44 : width()<200 ? width()-73 : width()-156));
         p.setPen(tint);
         font.setPixelSize(12);
         p.setFont(font);
         p.drawText(38,43,total);
-        if (width()<200) return; // Compact rail keeps percentages in the provider tooltip.
+
         const int x=width()-36;
         if (remaining>=0) {
             const QRectF circle(x,14,28,28);
@@ -84,7 +89,12 @@ public:
         p.setFont(font);
         if (!shortWindow.isEmpty()) {
             p.setPen(QColor("#c5cbd6"));
-            p.drawText(QRect(113,8,x-120,20),Qt::AlignRight|Qt::AlignVCenter,shortWindow);
+            if (width()<200) {
+                p.drawText(QRect(7,47,width()-10,16),Qt::AlignLeft|Qt::AlignVCenter,shortWindow);
+                p.drawText(QRect(7,63,width()-10,16),Qt::AlignLeft|Qt::AlignVCenter,week);
+                return;
+            }
+            p.drawText(QRect(103,8,x-107,20),Qt::AlignRight|Qt::AlignVCenter,shortWindow);
             p.drawText(QRect(100,28,x-107,20),Qt::AlignRight|Qt::AlignVCenter,week);
         }
     }

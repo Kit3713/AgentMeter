@@ -679,7 +679,11 @@ class Window : public QWidget {
         dialog.setWindowTitle("AgentMeter settings");
         auto layout=new QVBoxLayout(&dialog);
         auto sections=new QTabWidget;
-        layout->addWidget(sections);
+        auto scroll=new QScrollArea;
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidget(sections);
+        layout->addWidget(scroll);
         auto form=new QFormLayout;
         auto sourcesPage=new QWidget;
         sourcesPage->setLayout(form);
@@ -827,6 +831,8 @@ class Window : public QWidget {
                 int t=picks[i+4]->currentIndex()-1;
                 if (t>=0) trayText<<fields[t]+"  "+reading(t,data);
             }
+            preview->invalidate();
+            preview->activate();
             menuPreview->setWordWrap(true);
             menuPreview->setTextFormat(Qt::PlainText);
             menuPreview->setText(trayText.join("    ·    "));
@@ -881,6 +887,23 @@ class Window : public QWidget {
             dialog.accept();
         });
         connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        const auto room=screen()->availableGeometry().size()-QSize(40,85);
+        dialog.resize(QSize(620,720).boundedTo(room));
+        if (testing) QTimer::singleShot(0,&dialog,[&] {
+            sections->setCurrentWidget(stylePage);
+            colors->setCurrentIndex(2);
+            mode->setCurrentIndex(2);
+            compact->setChecked(true);
+            hideCPU->setChecked(true);
+            picks[8]->setCurrentIndex(27);
+            picks[1]->setCurrentIndex(31);
+            badge->setCurrentIndex(1);
+            auto prefix=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
+            QTimer::singleShot(0,&dialog,[&dialog,prefix] {
+                if (!prefix.isEmpty()) dialog.grab().save(prefix+"-appearance.png");
+                dialog.accept();
+            });
+        });
         if (dialog.exec()!=QDialog::Accepted) return;
         for (int i = 0; i < picks.size(); ++i)
             prefs.setValue(areas[i/4]+QString::number(i%4),picks[i]->currentIndex()-1);
@@ -892,11 +915,14 @@ class Window : public QWidget {
         prefs.setValue("hideCPU",hideCPU->isChecked());
         prefs.setValue("ringOnly",ringOnly->isChecked());
         appearance();
+        const auto oldChecks=qMakePair(prefs.value("checkCodex").toBool(),prefs.value("checkAgy").toBool());
         prefs.setValue("checkCodex",checkCodex->isChecked());
         prefs.setValue("checkAgy",checkAgy->isChecked());
-        lastCheck = 0;
-        cliLimits = {};
-        checkLimits();
+        if (oldChecks!=qMakePair(checkCodex->isChecked(),checkAgy->isChecked())) {
+            lastCheck = 0;
+            cliLimits = {};
+            checkLimits();
+        }
         prefs.setValue("badge",badge->currentIndex());
         prefs.setValue("interval",interval->currentData());
         prefs.setValue("top",top->isChecked());
@@ -958,7 +984,7 @@ class Window : public QWidget {
         footnote->setVisible(!home);
         clear->setVisible(!home || first>=0 || !chosen.isEmpty() || !agentSearch->text().isEmpty());
         metric->setVisible(!home && !profile->comparing());
-        range->setVisible(!home && !profile->comparing() && !period->currentIndex());
+        range->setVisible(!profile->comparing() && !period->currentIndex() && (!home || !prefs.value("hideTraffic").toBool()));
         const auto endAt = historic() ? qMin(past.now,through->date().addDays(1).startOfDay().toSecsSinceEpoch()-1) : data.now;
         const auto rangeStart = period->currentIndex()==4 && !past.all.minutes.isEmpty() ?
              past.all.minutes.firstKey()*60 : from->date().startOfDay().toSecsSinceEpoch();
@@ -967,8 +993,9 @@ class Window : public QWidget {
         legend->setText(metric->currentIndex()==0
             ? "<span style='color:#50cdb8'>● Fresh input</span>　<span style='color:#9e92fa'>● Cache reads</span>　<span style='color:#f0b579'>● Output</span>　 ·　Hover for precise values"
             : "Clock intervals today    ·    Amber marks the current interval or missing data    ·    Hover for details");
-        bars->set(m,endAt,home?1:step,home?0:metric->currentIndex(),home?"Total":metric->currentText(),first,historic() ? rangeStart/60 : -1);
-        trafficHeading->setText(chosen.isEmpty() ? "Token traffic   ·   last hour" : "Selected session   ·   last hour");
+        bars->set(m,endAt,step,home?0:metric->currentIndex(),home?"Total":metric->currentText(),first,historic() ? rangeStart/60 : -1);
+        trafficHeading->setText((chosen.isEmpty() ? QString("Token traffic") : QString("Selected session"))+
+            "   ·   "+QStringList{"last hour","last 5 hours","today"}.value(range->currentIndex()));
         summary->setText((it==groups.cend() ? (source.isEmpty() ? QString("All sources") : source) : chosen) + "    ·    " +
             QLocale().toString(m.total()) + (historic() ? " in range    ·    " : " today    ·    ") + QString::number(m.minutes.size()) +
             " active min    ·    " + compact(m.peakMinute()) + " peak/min   ·   API est. "+m.money());
@@ -980,6 +1007,25 @@ class Window : public QWidget {
         table->setSortingEnabled(false);
         table->clearSelection();
         const auto scope = first<0 ? sourceTotal : sourceTotal.slice(first,end);
+        if (tabs->currentIndex()==5) {
+            // Scope every number in the header to the selected provider and range.
+            const auto ratio=am_cache_percent(scope.fresh,scope.cached);
+            const bool known=scope.records>0;
+            auto amount=[&](qint64 n){ return known ? compact(n) : QString("—"); };
+            const QStringList names{first>=0 ? "Selected tokens" : historic() ? "Range tokens" : "Tokens today",
+                "Fresh input","Cache reads","API estimate"};
+            const QStringList values{amount(scope.total()),amount(scope.fresh),amount(scope.cached),scope.money()};
+            const QStringList notes{known ? compact(scope.fresh+scope.output)+" excluding reads" : "No matching logs",
+                amount(scope.output)+" output",ratio>=0 ? QString::number(ratio,'f',1)+"% input hit rate" : "No reported input",
+                QString("%1 / %2 priced").arg(scope.priced).arg(scope.records)};
+            const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
+            for (int i=0;i<cards.size();++i) {
+                cards[i]->setText(names[i]+"<br><span style='font-size:22px;color:"+colors[i]+"'><b>"+
+                    values[i].toHtmlEscaped()+"</b></span><br><span style='font-size:12px;color:#a7a8b3'>"+notes[i]+"</span>");
+                cards[i]->setToolTip(names[i]+" · "+values[i]+" · "+notes[i]);
+                cards[i]->show();
+            }
+        }
         selection->setText(first<0 ? (historic() ? QString("Range  ·  %1 records  ·  %2 read errors").arg(scope.records).arg(past.unreadable) : QString("Today  ·  select a bar or row")) :
                            QDateTime::fromSecsSinceEpoch(first*60).toString(historic() ? "dd MMM hh:mm" : "hh:mm")+"   ·   "+
                            QLocale().toString(scope.total())+" tokens   ·   "+QString::number(scope.records)+" records");
@@ -987,7 +1033,7 @@ class Window : public QWidget {
             const auto estimates=data.estimates();
             QStringList counts;
             for (auto it=estimates.begin();it!=estimates.end();++it) counts<<it.key()+" "+QString::number(it.value().toInt());
-            selection->setText(counts.isEmpty() ? "No active agents detected" : "Estimated active   ·   "+counts.join("   ·   "));
+            if (source.isEmpty()) selection->setText(counts.isEmpty() ? "No active agents detected" : "Estimated active   ·   "+counts.join("   ·   "));
             selection->setToolTip("Larger of recent or busy sessions plus recent subagents, or nested AI commands per provider. Waiting commands can count.");
         }
         table->setRowCount(int(groups.size()));
@@ -1098,7 +1144,9 @@ class Window : public QWidget {
         }
     }
 public:
-    explicit Window(bool test=false) : testing(test) {
+    explicit Window(bool test=false)
+        : prefs(test ? QSettings::IniFormat : QSettings::NativeFormat, QSettings::UserScope,
+                QCoreApplication::organizationName(), QCoreApplication::applicationName()), testing(test) {
         setMinimumWidth(660);
         setWindowTitle("AgentMeter  ·  Task Manager for AI");
         setWindowIcon(icon());
@@ -1416,6 +1464,7 @@ public:
             if (tabs->currentIndex()!=5) tabs->setCurrentIndex(5);
             source = name;
             highlight();
+            updateCards();
             workspace->verticalScrollBar()->setValue(0);
             { QSignalBlocker block(sources); sources->setCurrentIndex(index); }
             chosen.clear();
@@ -1443,6 +1492,7 @@ public:
             QSignalBlocker block(sources);
             source.clear();
             highlight();
+            updateCards();
             workspace->verticalScrollBar()->setValue(0);
             sources->setCurrentIndex(0);
             breakdown->hide();
@@ -1613,24 +1663,6 @@ public:
             int k = slotId("widget",i);
             widgets[i]->setText(widgetValue(k,panelLayout,accentColor));
             widgets[i]->setVisible(k>=0);
-            const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
-            static const QStringList details{"Including cache reads","Fresh input and output","Share of input","15 complete minutes",
-                "Share of CPU capacity","Direct AI processes","Direct AI processes","Direct AI processes"};
-            k=slotId("dashboard",i);
-            auto note=details.value(k,k>=16 && k<=19 ? "Remaining" : "Current sample");
-            if (k==25) note=reading(20,data)+" busy · "+reading(27,data)+" jobs · "+reading(28,data)+" subs";
-            if (k==0) note=reading(1,data)+" excluding reads";
-            if (k==4 && data.impact.value("cpuPct").isDouble()) {
-                const int cores=qMax(1,QThread::idealThreadCount());
-                note=QString("%1 of %2 cores").arg(data.impact.value("cpuPct").toDouble()*cores/100,0,'f',2).arg(cores);
-            }
-            if (k==5) note=reading(8,data)+" direct processes";
-            if (k==26) note=QString("%1 / %2 priced").arg(data.all.priced).arg(data.all.records);
-            if (k==12 || k==13) note="Reported records only";
-            if (k>=0) cards[i]->setText(fields[k]+"<br><span style='font-size:22px;color:"+colors[i]+"'><b>"+
-                reading(k,data).toHtmlEscaped()+"</b></span><br><span style='font-size:12px;color:#a7a8b3'>"+
-                note+"</span>");
-            cards[i]->setVisible(k>=0);
             k = slotId("tray",i);
             lines[i]->setVisible(k>=0);
             if (k>=0) {
@@ -1644,8 +1676,34 @@ public:
         tray.setIcon(trayImage(badge,accentColor,prefs.value("ringOnly").toBool()));
 
         const auto impact = data.impact;
+        if (tabs->currentIndex()!=5) updateCards();
         noteCoverage(impact);
         fill();
+    }
+    void updateCards() {
+        const bool quotas=tabs->currentIndex()==6;
+        for (int i=0;i<cards.size();++i) {
+            const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
+            static const QStringList details{"Including cache reads","Fresh input and output","Share of input","15 complete minutes",
+                "Share of CPU capacity","Direct AI processes","Direct AI processes","Direct AI processes"};
+            int k=quotas ? QList<int>{0,31,3,26}[i] : slotId("dashboard",i);
+            auto note=details.value(k,k>=16 && k<=19 ? "Remaining" : "Current sample");
+            if (k==25) note=reading(20,data)+" busy · "+reading(27,data)+" jobs · "+reading(28,data)+" subs";
+            if (k==0) note=reading(1,data)+" excluding reads";
+            if (k==4 && data.impact.value("cpuPct").isDouble()) {
+                const int cores=qMax(1,QThread::idealThreadCount());
+                note=QString("%1 of %2 cores").arg(data.impact.value("cpuPct").toDouble()*cores/100,0,'f',2).arg(cores);
+            }
+            if (k==5) note=reading(8,data)+(reading(8,data)=="1" ? " direct process" : " direct processes");
+            if (k==31) note="Last full 60 minutes";
+            if (k==26) note=QString("%1 / %2 priced").arg(data.all.priced).arg(data.all.records);
+            if (k==12 || k==13) note="Reported records only";
+            if (k>=0) cards[i]->setText((quotas && i==1 ? QString("Next hour") : fields[k])+"<br><span style='font-size:22px;color:"+colors[i]+"'><b>"+
+                reading(k,data).toHtmlEscaped()+"</b></span><br><span style='font-size:12px;color:#a7a8b3'>"+
+                note+"</span>");
+            cards[i]->setVisible(k>=0);
+            if (k>=0) cards[i]->setToolTip(fields[k]+" · "+reading(k,data)+" · "+note);
+        }
     }
     void noteCoverage(const QJsonObject &v) {
         const auto info = QString("Direct processes: %1. Measured CPU %2, memory %3, reads %4, writes %5.")
@@ -1655,8 +1713,7 @@ public:
             const auto k = slotId("widget",i);
             const auto tip = k==3 ? "Previous 15 complete minutes of today" : k>=4 && k<=8 ? info : "";
             widgets[i]->setToolTip(tip);
-            const auto card=slotId("dashboard",i);
-            if (card>=0) cards[i]->setToolTip(fields[card]+" · "+reading(card,data)+(card==25 ? " · Estimated from sessions, subagents and nested tools" : card>=4 && card<=8 ? " · "+info : ""));
+
         }
     }
     bool failure(int line) {
@@ -1727,6 +1784,7 @@ public:
         tabs->setCurrentIndex(6);
         insights->openProvider("Grok");
         if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-provider.png"); }
+        if (!cards[0]->text().contains(">9</b>") || !cards[1]->text().contains("Fresh input")) return failure(__LINE__);
         if (source!="Grok" || sources->currentIndex()<=0 || sourceTotal.total()!=9) return failure(__LINE__);
         tabs->setCurrentIndex(6);
         insights->compareAll();
@@ -1776,6 +1834,14 @@ public:
         if (table->rowCount()!=s.providers.size()) return failure(__LINE__);
         resetSlice();
         metric->setCurrentIndex(0);
+        tabs->setCurrentIndex(6);
+        if (!cards[1]->text().contains("Next hour") || !cards[3]->text().contains("API estimate")) return failure(__LINE__);
+        tabs->setCurrentIndex(0);
+        customize();
+        if (!dense || accentColor!=tint(2) || !cpuBox->isHidden() || panelLayout!=2 ||
+            !cards[0]->text().contains("API estimate") || !widgets[1]->text().contains("Cache reads") ||
+            tray.icon().isNull()) return failure(__LINE__);
+        if (!render.isEmpty()) { panel.show(); qApp->processEvents(); panel.grab().save(render+"-widget.png"); panel.hide(); }
         prefs.setValue("tray0",9);
         prefs.setValue("widget3",-1);
         display(s);

@@ -97,6 +97,19 @@ import SwiftUI
     var view = history.snapshot()
     view.impact=Impact(load:interval,rows:[],notes:[])
     resource.data=view
+    precondition(Glance.labels.count==Glance.short.count)
+    let preferences=UserDefaults.standard
+    preferences.set(14,forKey:"dashboardSlot0")
+    preferences.set(14,forKey:"dashboardSlot1")
+    preferences.set(999,forKey:"dashboardSlot2")
+    preferences.set(15,forKey:"dashboardSlot3")
+    precondition(Glance.selection("dashboard")==[13,14])
+    precondition(Glance.reading(14,view)==view.meter.apiCost.label)
+    for k in Glance.labels.indices { precondition(!Glance.reading(k,view).isEmpty) }
+    preferences.set("preserve",forKey:"sourceFixture")
+    Glance.reset(preferences)
+    precondition(Glance.selection("dashboard").isEmpty && preferences.string(forKey:"sourceFixture")=="preserve")
+    print("PASS • appearance reset, metric selection, missing readings and source preference preservation")
     resource.selectResource(interval)
     precondition(resource.selectedImpact?.load.t==time)
     resource.span="Today"

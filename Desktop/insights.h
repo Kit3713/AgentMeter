@@ -131,12 +131,24 @@ class Insights : public QWidget {
             const auto m = last.providers.value(names[i]);
             const auto percent = am_cache_percent(m.fresh,m.cached);
             const auto share = last.all.total() ? 100.0*m.total()/last.all.total() : -1;
+            const bool known=last.providers.contains(names[i]);
+            const bool comparable=known && last.providers.contains(reference->currentText());
             const auto delta = m.total()-baseline;
-            const QStringList cells{names[i],QLocale().toString(m.total()),QString(),
+            QStringList cells{names[i],QLocale().toString(m.total()),QString(),
                 QLocale().toString(m.fresh+m.output),QLocale().toString(m.output),
                 percent>=0 ? QString::number(percent,'f',1)+"%" : "—",
                 m.money(), names[i]==reference->currentText() ? "Reference" : (delta>0 ? "+" : "")+QLocale().toString(delta)};
-            for (int k=0;k<cells.size();k++) shares->setItem(i,k,new QTableWidgetItem(cells[k]));
+            if (!known) { cells[1]="No logs"; cells[3]=cells[4]="—"; }
+            if (!comparable) cells[7]="—";
+            cells << (known ? QLocale().toString(m.fresh) : "—") << (known ? QLocale().toString(m.cached) : "—")
+                  << (m.writesKnown ? QLocale().toString(m.write) : "—") << (m.thinkingKnown ? QLocale().toString(m.thinking) : "—")
+                  << (known ? QString("%1 / %2").arg(m.priced).arg(m.records) : "—");
+            for (int k=0;k<cells.size();k++) {
+                auto cell=new QTableWidgetItem(cells[k]);
+                cell->setToolTip(cells[k]);
+                if (k==10 || k==11) cell->setToolTip(QString("Reported in %1 / %2 records").arg(k==10 ? m.writesKnown : m.thinkingKnown).arg(m.records));
+                shares->setItem(i,k,cell);
+            }
             auto bar = qobject_cast<QProgressBar*>(shares->cellWidget(i,2));
             if (!bar) {
                 bar = new QProgressBar;
@@ -146,7 +158,7 @@ class Insights : public QWidget {
                 shares->setCellWidget(i,2,bar);
             }
             bar->setValue(qMax(0,qRound(10*share)));
-            bar->setFormat(share<0 ? "—" : QString::number(share,'f',1)+"%");
+            bar->setFormat(!known || share<0 ? "—" : QString::number(share,'f',1)+"%");
         }
     }
     QTableWidget *rows = new QTableWidget;
@@ -188,7 +200,10 @@ class Insights : public QWidget {
             graph->set(points," tokens","All providers · tokens per minute today · last hour");
             info->setText(QString("%1 tokens today   ·   %2 excl. reads   ·   Compare totals against")
                 .arg(QLocale().toString(last.all.total()),QLocale().toString(last.all.fresh+last.all.output)));
-            columns({"Provider","Window","Left","Reset (local)","Source","Checked"});
+            columns({"Provider","Window","Used","Left","Reset (local)","Source","Checked"});
+            rows->horizontalHeader()->setMinimumSectionSize(86);
+            rows->horizontalHeader()->setSectionResizeMode(3,QHeaderView::ResizeToContents);
+            rows->horizontalHeader()->setSectionResizeMode(4,QHeaderView::ResizeToContents);
             auto limits = Limits::fresh(last.quotas,QDateTime::currentSecsSinceEpoch());
             for (int p=0;p<4;++p) for (int m : {300,10080}) {
                 if (!last.detected.contains(Limits::providers()[p]) && !last.providers.contains(Limits::providers()[p]) && !limits.contains(Limits::key(p,300))
@@ -197,7 +212,8 @@ class Insights : public QWidget {
                 const auto reset = q["reset"].toInteger();
                 auto left = q["uncapped"].toBool() ? q["plan"].toString()+" · Unlimited" :
                      reset ? QString::number(q["remainingPct"].toDouble(),'f',1)+"%" : "—";
-                row({Limits::providers()[p],m==300 ? "5 hours" : "7 days",left,
+                row({Limits::providers()[p],m==300 ? "5 hours" : "7 days",
+                    q["remainingPct"].isDouble() ? QString::number(100-q["remainingPct"].toDouble(),'f',1)+"%" : "—",left,
                     reset ? QDateTime::fromSecsSinceEpoch(reset).toString("ddd hh:mm") : "—",
                     q["source"].toString(q["uncapped"].toBool() ? "Weekly plan" : "Connect usage…"),reset ? QDateTime::fromSecsSinceEpoch(q["observed"].toInteger()).toString("hh:mm:ss") : "—"});
             }
@@ -339,9 +355,11 @@ public:
         connect(resume,&QPushButton::clicked,this,[this]{graph->inspect(0);});
         header->addWidget(freeze);
         layout->addLayout(header);
-        shares->setColumnCount(8);
-        shares->setHorizontalHeaderLabels({"Provider","Today","Share","Excl. reads","Output","Hit rate","API est.","Difference"});
-        shares->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        shares->setColumnCount(13);
+        shares->setHorizontalHeaderLabels({"Provider","Today","Share","Excl. reads","Output","Hit rate","API est.","Difference","Fresh input","Cache reads","Cache writes","Thinking","Priced / total"});
+        shares->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+        shares->horizontalHeader()->setDefaultSectionSize(112);
+        shares->setColumnWidth(0,155);
         shares->verticalHeader()->hide();
         shares->verticalHeader()->setDefaultSectionSize(26);
         shares->setEditTriggers(QAbstractItemView::NoEditTriggers);

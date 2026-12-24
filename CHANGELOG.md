@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.9 · Custom dashboards and usage detail
+
+- Choose the four Agents cards, chart visibility, accent and card density on macOS, Windows and Linux. Preview the desktop widget with a grid, list or compact layout.
+- Set tray readings independently, select a live percentage or a dial in Qt, or use rings, the dial, pulse or text on the Mac.
+- Keep both quota windows visible at narrow widths. Show usage and remaining percentages, optional-token coverage, the API estimate and pricing coverage in Qt. History cards follow the provider, time range and chart selection.
+- Verify controls with isolated settings, synthetic usage and a reset test. Display choices do not change how tokens are collected.
+
 ## 0.4.8 · Dashboard reliability and Fleet
 
 - Restore a running dashboard on relaunch. Keep one collector per login and bring the existing Mac window forward.
