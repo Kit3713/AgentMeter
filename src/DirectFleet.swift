@@ -43,8 +43,20 @@ final class DirectFleet: ObservableObject {
     if peers != current { peers=current; revision+=1 }
     for peer in peers { poll(peer) }
   }
+  @Published var pausedIDs=Set<String>()
+  func togglePolling(_ peer:FleetPeer) {
+    do {
+      let value = !FleetHub.paused(peer)
+      try FleetHub.pause(peer,value)
+      error=""
+      if value { pausedIDs.insert(peer.id) }
+      else { pausedIDs.remove(peer.id); poll(peer) }
+    } catch { self.error="Could not change polling for this connection." }
+  }
   func poll(_ peer:FleetPeer) {
     guard peers.contains(peer), !busy.contains(peer.id) else { return }
+    if FleetHub.paused(peer) { pausedIDs.insert(peer.id); return }
+    pausedIDs.remove(peer.id)
     guard Aggregator.claim() else { messages[peer.id]="Using background watcher or storage unavailable"; return }
     let token=UUID()
     pending[peer.id]=token

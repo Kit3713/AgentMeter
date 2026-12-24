@@ -1,6 +1,6 @@
 # AgentMeter platform coverage
 
-This checklist describes the v0.6.0 source. Check the installed version with `agentmeter --version`. Older reporters can send fewer fields. A dash means the measurement is missing.
+This checklist describes the v0.6.1 source. Check the installed version with `agentmeter --version`. Older reporters can send fewer fields. A dash means the measurement is missing.
 
 | Task | macOS native | Windows x64 | Linux x86-64 |
 |---|---|---|---|

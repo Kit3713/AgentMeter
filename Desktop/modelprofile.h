@@ -209,6 +209,8 @@ public:
             .arg(speed["averageTPS"].toDouble(),0,'f',2);
         if (b.samples.value("decode-tps")) text << QString("Decode %1 tok/s (%2 timed)")
             .arg(b.metric(12+detailNames().indexOf("decode-tps"))).arg(b.samples.value("decode-tps"));
+        if (b.samples.value("reported-tps")) text << QString("Mean reported %1 tok/s (%2 requests)")
+            .arg(b.metric(12+detailNames().indexOf("reported-tps"))).arg(b.samples.value("reported-tps"));
         stats->setToolTip("Observed output combines all logged responses, including parallel work. Decode speed requires reported evaluation time.");
         if (b.priced) text << QString("API est. %1  ·  %2/%3 priced  ·  $%4/record").arg(b.money()).arg(b.priced).arg(records).arg(b.usd()/b.priced,0,'f',5);
         if (b.thinkingKnown) text << QString("Thinking %1 (%2/%3)").arg(b.thinking).arg(b.thinkingKnown).arg(records);

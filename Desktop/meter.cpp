@@ -100,6 +100,7 @@ qint64 Bucket::metric(int index) const
     if (index>=12 && index-12<detailNames().size()) {
         const auto key = detailNames()[index-12];
         if (!samples.value(key)) return -1;
+        if (key=="reported-tps") return qRound64(double(sums.value(key))/samples.value(key)/1000.);
         if (key=="decode-tps" || key=="prefill-tps") {
             const auto ms=sums.value(key=="decode-tps" ? "eval-ms" : "prefill-ms");
             return ms>0 ? qRound64(1000.*sums.value(key)/ms) : -1;
@@ -397,7 +398,7 @@ static void enrich(Event &e,const QJsonObject &row)
         e.details["tool-calls"]=n;
     }
     if (!e.details.contains("total-ms")) e.details["total-ms"]=number(row["duration_ms"],-1);
-    e.details["ttft-ms"]=number(row["time_to_first_token_ms"],-1);
+    if (!e.details.contains("ttft-ms")) e.details["ttft-ms"]=number(row["time_to_first_token_ms"],-1);
 }
 
 static void anthropic(Event &e,const QJsonObject &usage)
@@ -524,8 +525,8 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
     } else if (source == "Local AI" || source.startsWith("API / ")) {
         const auto explicitSession=row["session"].toString();
         if (!explicitSession.isEmpty()) e.session=QString::fromLatin1(digest(explicitSession).toHex().left(10));
-        auto id = row["id"].toString(row["responseId"].toString());
-        e.model = row["model"].toString(row["modelVersion"].toString());
+        auto id = row["id"].toString(row["responseId"].toString(row["response_id"].toString()));
+        e.model = row["model"].toString(row["modelVersion"].toString(row["model_instance_id"].toString()));
         if (e.model.isEmpty()) return;
         if (timestamp.isEmpty()) e.at = row["created"].toInteger(row["created_at"].toInteger());
         if (row["done"].toBool() && row.contains("eval_count")) {
@@ -538,7 +539,20 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
                 const auto ns = row[field].toInteger(-1);
                 if (ns>=0 && ns<=86400000000000LL) e.details[key] = qRound64(ns/1e6);
             }
+            if (e.details.contains("prefill-ms")) e.details["prefill-count"]=e.fresh;
             if (id.isEmpty() && !timestamp.isEmpty()) id = e.model + timestamp;
+        } else if (row["stats"].isObject() && row["model_instance_id"].isString()) {
+            const auto stats=row["stats"].toObject();
+            e.fresh=number(stats["input_tokens"],-1);
+            e.output=number(stats["total_output_tokens"],-1);
+            e.thinking=number(stats["reasoning_output_tokens"],-1);
+            if (id.isEmpty() || e.thinking>e.output) return;
+            const QMap<QString,QString> fields{{"reported-tps","tokens_per_second"},
+                {"ttft-ms","time_to_first_token_seconds"},{"load-ms","model_load_time_seconds"}};
+            for (auto [name,key] : fields.asKeyValueRange()) {
+                const auto n=stats.value(key).toDouble(-1);
+                if (n>=0 && n<=86400) e.details[name]=qRound64(n*1000);
+            }
         } else if (row["usageMetadata"].isObject()) {
             const auto u = row["usageMetadata"].toObject();
             e.cached = number(u["cachedContentTokenCount"]);

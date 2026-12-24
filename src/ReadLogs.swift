@@ -351,13 +351,13 @@ extension LogReader {
 extension LogReader {
   // Dedicated local usage folders only. Never save response text or prompt fields.
   func local(_ json: ObjectMap, _ index: Int) {
-    guard let model = (json["model"] ?? json["modelVersion"]) as? String,
+    guard let model = (json["model"] ?? json["modelVersion"] ?? json["model_instance_id"]) as? String,
       model.range(of: #"\A[a-zA-Z0-9./ _:@+-]{1,120}\z"#, options:.regularExpression) != nil
     else { return }
     let iso = (json["timestamp"] ?? json["created_at"] ?? json["createTime"]) as? String
     guard let when = iso.flatMap(parseTime) ?? (json["created"] as? Int) ?? (json["created_at"] as? Int) else { return }
     let ollama = json["done"] as? Bool == true && json["eval_count"] != nil
-    let identifier = (json["id"] ?? json["responseId"]) as? String ?? (ollama ? model + "@" + (iso ?? "") : "")
+    let identifier = (json["id"] ?? json["responseId"] ?? json["response_id"]) as? String ?? (ollama ? model + "@" + (iso ?? "") : "")
     guard !identifier.isEmpty, identifier.utf8.count <= 256 else { return }
     func valid(_ raw:Any?) -> Int? {
       guard let value = raw as? NSNumber, String(cString:value.objCType) != "c",
@@ -377,7 +377,20 @@ extension LogReader {
           extra[name] = Int((Double(ns)/1_000_000).rounded())
         }
       }
+      if extra["prefill-ms"] != nil { extra["prefill-count"]=input-cached }
       counts = Counts(fresh:input-cached,cached:cached,output:out,telemetry:extra.isEmpty ? nil : extra)
+    } else if let stats=json["stats"] as? ObjectMap, json["model_instance_id"] is String {
+      guard let input=valid(stats["input_tokens"]),let output=valid(stats["total_output_tokens"]) else { return }
+      let thinking=valid(stats["reasoning_output_tokens"])
+      guard (thinking ?? 0)<=output else { return }
+      var extra=[String:Int]()
+      for (name,field) in [("reported-tps","tokens_per_second"),("ttft-ms","time_to_first_token_seconds"),
+                           ("load-ms","model_load_time_seconds")] {
+        guard let n=stats[field] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              (0...86400).contains(n.doubleValue) else { continue }
+        extra[name]=Int((n.doubleValue*1000).rounded())
+      }
+      counts=Counts(fresh:input,output:output,reasoning:thinking,telemetry:extra)
     } else if let u = json["usageMetadata"] as? ObjectMap {
       guard let input = valid(u["promptTokenCount"]), let output = valid(u["candidatesTokenCount"]) else { return }
       let reads = valid(u["cachedContentTokenCount"]) ?? 0

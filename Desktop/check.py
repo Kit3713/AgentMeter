@@ -136,6 +136,13 @@ with tempfile.TemporaryDirectory() as tmp:
     sessions=query("--by","sessions","--filter","Mixed")["sessions"]
     assert len(sessions)==2 and "private-session" not in json.dumps(sessions)
     samples=[
+        {"id":"lm","model_instance_id":"studio","stats":{"input_tokens":50,"total_output_tokens":20,
+            "reasoning_output_tokens":7,"tokens_per_second":23.75,"time_to_first_token_seconds":0.125,
+            "model_load_time_seconds":1.5}},
+        {"id":"lmBad","model_instance_id":"studio","stats":{"input_tokens":1,"total_output_tokens":1,
+            "reasoning_output_tokens":2}},
+        {"id":"ollama","model":"cached","done":True,"prompt_eval_count":50,"prompt_eval_cached_count":30,
+            "eval_count":9,"prompt_eval_duration":100000000,"eval_duration":300000000},
         {"id":"c","model":"command","usage":{"tokens":{"input_tokens":31,"output_tokens":3},"billed_units":{"input_tokens":1}}},
         {"id":"b","model":"nova","usage":{"inputTokens":30,"outputTokens":5,"cacheReadInputTokens":20,"cacheWriteInputTokens":10,"totalTokens":65}},
         {"id":"bad","model":"nova","usage":{"inputTokens":10,"outputTokens":8,"totalTokens":2}},
@@ -145,6 +152,11 @@ with tempfile.TemporaryDirectory() as tmp:
     (extra/"more.jsonl").write_text("".join(json.dumps(dict(row,timestamp=timestamp,id="extra-"+row["id"]))+"\n" for row in samples))
     models=query("--by","models","--filter","Mixed")["models"]
     assert models["API / Mixed · command"]["total"]==34 and models["API / Mixed · nova"]["total"]==65
+    lm=models["API / Mixed · studio"]
+    assert lm["total"]==70 and lm["thinking"]==7 and lm["reported-tps"]==24 and "decode-tps" not in lm
+    assert lm["ttft-ms"]==125 and lm["load-ms"]==1500
+    assert models["API / Mixed · cached"]["prefill-tps"]==200
+    print("PASS · LM Studio v1 reported speed and Ollama uncached prefill")
     local=models["API / Mixed · local"]
     assert local["total"]==60 and local["cached"]==30 and local["prefill-tps"]==200 and local["decode-tps"]==50
     print("PASS · Cohere, Bedrock, llama.cpp timed prefill and decode")

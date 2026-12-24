@@ -137,7 +137,7 @@ struct ModelContrast {
 struct Report {
   static let outcomes = ["completed","limited","tool-stop","blocked","failed","other-stop"]
   static let extras = ["cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms",
-    "decode-tps","prefill-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"] + outcomes
+    "decode-tps","prefill-tps","reported-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"] + outcomes
   static let metrics = [
     "total", "uncached", "input", "cached", "output", "write", "thinking", "responses",
     "cache-rate", "average-uncached", "peak-uncached", "peak-input", "peak-output", "cache-reads", "long-prompts",
@@ -529,6 +529,9 @@ struct Report {
       default:
         if Report.extras.contains(metric) {
           guard let n = sums[metric] else { return nil }
+          if metric=="reported-tps" {
+            return Int((Double(n)/Double(max(1,known(metric)))/1000).rounded())
+          }
           if metric=="decode-tps" || metric=="prefill-tps" {
             let ms = sums[metric=="decode-tps" ? "eval-ms" : "prefill-ms"] ?? 0
             return ms>0 ? Int((1000*Double(n)/Double(ms)).rounded()) : nil

@@ -389,12 +389,13 @@ class Window : public QWidget {
         if (!hubStatus.isEmpty()) lines<<hubStatus;
         for (QJsonValue p : Hub::list()) {
             const auto name=p["host"].toString();
-            lines<<name+(p["hub"].toBool()?" (aggregator)":"")+"   ·   "+(pending.contains(name) ? "Refreshing…" : notices.value(name,"Waiting for report"));
+            lines<<name+(p["hub"].toBool()?" (aggregator)":"")+"   ·   "+(p["paused"].toBool() ? "Polling paused" : pending.contains(name) ? "Refreshing…" : notices.value(name,"Waiting for report"));
         }
         connectionState->setText(lines.join("\n"));
         connectionState->setVisible(!lines.isEmpty());
     }
-    void pollFleet() {
+    void pollFleet() { pollSelected(QString()); }
+    void pollSelected(const QString &only) {
         if (testing) return;
         hubStatus=publisher.tick(&data);
         const auto selected=connections->currentText();
@@ -402,6 +403,7 @@ class Window : public QWidget {
         for (QJsonValue p : Hub::list()) {
             const auto host=p["host"].toString();
             connections->addItem(host);
+            if (p["paused"].toBool() || (!only.isEmpty() && host!=only)) continue;
             if (!Hub::claim()) { notices[host]="Using background watcher or storage unavailable"; continue; }
             if (pending.contains(host)) continue;
             pending.insert(host);
@@ -536,6 +538,44 @@ class Window : public QWidget {
                 here ? QString("Local") : via=="ssh" ? QString("SSH") : QString("Folder")));
             if (r["systemCPUPercent"].isDouble()) new QTreeWidgetItem(host,QStringList{"System","Whole machine","",show(r["systemCPUPercent"])});
             if (here) host->setToolTip(0,"This computer is separate from remote totals.");
+            else {
+                const auto findings=Fleet::diagnostics(r.toObject(),QDateTime::currentSecsSinceEpoch(),true);
+                const auto target=via.startsWith("hub:") ? via.mid(4) : via=="ssh" ? id : QString();
+                const QMap<QString,QString> names{{"cpuPct","AI CPU"},{"runtimeCPUPercent","Runtime CPU"},
+                    {"memoryBytes","AI memory"},{"writeBps","AI writes"},{"coverage","Report"}};
+                if (!findings.isEmpty()) {
+                    auto group=new QTreeWidgetItem(host,QStringList{"Diagnostics",findings.first()["state"].toString()});
+                    group->setExpanded(true);
+                    for (QJsonValue row : findings) {
+                        auto format=[&](QJsonValue v) {
+                            if (!v.isDouble()) return QString("—");
+                            if (row["unit"]=="percent") return QString::number(v.toDouble(),'f',1)+"%";
+                            return byteLabel(v,row["unit"]=="bytes/s");
+                        };
+                        const auto metric=row["metric"].toString();
+                        QString line=names.value(metric)+"   ·   "+row["state"].toString();
+                        if (metric!="coverage") line+=QString("   ·   %1 → %2   ·   %3/15 → %4/5 min")
+                            .arg(format(row["baselineMedian"]),format(row["recentMedian"]))
+                            .arg(row["baselineSamples"].toInt()).arg(row["recentSamples"].toInt());
+                        auto item=new QTreeWidgetItem(group,QStringList{line});
+                        item->setFirstColumnSpanned(true);
+                        item->setToolTip(0,line+"\n"+row["action"].toString());
+                        if (row["rank"].toInt()>=2) item->setForeground(0,QColor("#ffac76"));
+                        auto action=new QTreeWidgetItem(item,QStringList{row["action"].toString()});
+                        action->setFirstColumnSpanned(true);
+                    }
+                    QString alias;
+                    for (int index=0;index<connections->count();++index)
+                        if (Hub::id(connections->itemText(index))==target) alias=connections->itemText(index);
+                    if (!alias.isEmpty()) {
+                        auto button=new QPushButton("Refresh "+alias);
+                        button->setEnabled(!Hub::paused(alias) && !pending.contains(alias));
+                        connect(button,&QPushButton::clicked,this,[this,alias]{pollSelected(alias);});
+                        hosts->setItemWidget(group,1,button);
+                        group->setText(2,findings.first()["state"].toString());
+                    }
+                }
+            }
             if (r["diskWriteBytesPerSecond"].isDouble() || r["readBytesPerSecond"].isDouble()) {
                 new QTreeWidgetItem(host,QStringList{"AI reads",r["platform"]=="Windows"?"Transfers":"Storage",byteLabel(r["readBytesPerSecond"],true)});
                 new QTreeWidgetItem(host,QStringList{"Host disk","Reads",byteLabel(r["diskReadBytesPerSecond"],true),"","",byteLabel(r["diskWriteBytesPerSecond"],true)});
@@ -1481,6 +1521,7 @@ public:
         auto chooseFolder=new QPushButton("Choose reports folder…");
         fleetHead->addWidget(fleetBanner,1);
         auto methods=new QHBoxLayout;
+        auto folders=new QHBoxLayout;
         auto add=new QPushButton("Add via SSH…");
         methods->addWidget(add);
         auto setupButton=new QPushButton("Remote setup…");
@@ -1489,14 +1530,16 @@ public:
         auto hubButton=new QPushButton("Aggregator…");
         methods->addWidget(hubButton);
         connect(hubButton,&QPushButton::clicked,this,&Window::configureHub);
-        methods->addWidget(chooseFolder);
-        methods->addWidget(folderState,1);
+        methods->addStretch();
+        folders->addWidget(chooseFolder);
+        folders->addWidget(folderState,1);
         folderState->setTextFormat(Qt::PlainText);
         folderState->setMinimumWidth(0);
         folderState->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-        methods->addWidget(disconnectFolder);
+        folders->addWidget(disconnectFolder);
         connect(disconnectFolder,&QPushButton::clicked,this,[this]{prefs.remove("fleetFolder");refreshFleet();});
         fleetLayout->addLayout(methods);
+        fleetLayout->addLayout(folders);
         fleetBanner->setWordWrap(true);
         fleetLayout->addLayout(fleetHead);
         auto manage=new QHBoxLayout;
@@ -1504,13 +1547,39 @@ public:
         auto retry=new QPushButton("Refresh");
         auto forget=new QPushButton("Disconnect");
         connections->setAccessibleName("SSH hosts");
-        manage->addWidget(retry); manage->addWidget(connections,1); manage->addWidget(forget);
+        auto pause=new QPushButton("Pause");
+        auto syncButtons=[this,pause,retry,forget] {
+            const auto host=connections->currentText();
+            pause->setText(Hub::paused(host)?"Resume":"Pause");
+            pause->setEnabled(!host.isEmpty());
+            retry->setEnabled(!host.isEmpty() && !Hub::paused(host));
+            forget->setEnabled(!host.isEmpty());
+        };
+        connect(connections,&QComboBox::currentTextChanged,this,syncButtons);
+        connect(pause,&QPushButton::clicked,this,[this,syncButtons]{
+            const auto host=connections->currentText();
+            if (!Hub::setPaused(host,!Hub::paused(host))) {
+                QMessageBox::warning(this,"Fleet","Could not update polling."); return;
+            }
+            syncButtons();
+            if (!Hub::paused(host)) pollSelected(host);
+            describeHost();
+        });
+        pause->setToolTip("Pause polling here. Running tasks on the other computer continue.");
+        retry->setToolTip("Refresh the selected SSH connection");
+        syncButtons();
+        connections->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        manage->addWidget(connections,1); manage->addWidget(retry); manage->addWidget(pause); manage->addWidget(forget);
         fleetLayout->addLayout(manage);
         connectionState->setWordWrap(true);
         connectionState->setTextFormat(Qt::PlainText);
         fleetLayout->addWidget(connectionState);
         connect(add,&QPushButton::clicked,this,&Window::addComputer);
-        connect(retry,&QPushButton::clicked,this,[this]{pollFleet(); refreshFleet();});
+        connect(retry,&QPushButton::clicked,this,[this]{
+            const auto name=connections->currentText();
+            if (!name.isEmpty()) pollSelected(name);
+            refreshFleet();
+        });
         connect(forget,&QPushButton::clicked,this,[this]{
             const auto name=connections->currentText();
             if (!name.isEmpty() && QMessageBox::question(this,"Disconnect "+name,"Stop polling and remove the cached report?")==QMessageBox::Yes) {

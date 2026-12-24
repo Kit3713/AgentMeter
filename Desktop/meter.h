@@ -14,7 +14,7 @@ inline const QStringList &outcomes()
 inline const QStringList &detailNames()
 {
     static const QStringList names = QStringList{"cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms",
-        "decode-tps","prefill-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"} + outcomes();
+        "decode-tps","prefill-tps","reported-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"} + outcomes();
     return names;
 }
 

@@ -91,16 +91,44 @@ def check(cli, reader):
         assert {m["id"] for m in exported["machines"]}=={"central","work","sleep"}
         run("add","family","--hub","--exclude","my-mac",exe=reader)
         assert run("list")["connections"][0]["hub"]
-        remote=dict(sample,id="studio")
+        assert run("pause","family")=={"id":"family","paused":True}
+        assert run("list",exe=reader)["connections"][0]["paused"]
+        run("pause","unregistered",ok=False)
+        assert run("--by","diagnostics","--host","family",exe=reader)["rows"][0]["state"]=="missing"
+        assert run("refresh",exe=reader)["results"]=={"family":"paused"}
+        run("refresh","family",ok=False)
+        history=[[now-i*60,900 if i<5 else 110,2**30 if i<5 else 0,
+                  3000000 if i<5 else 0,-1 if i<3 else 300] for i in range(19,-1,-1)]
+        remote=dict(sample,id="studio",platform="Windows",history=history)
         bundle=dict(schema=1,generated=now,machines=[remote,dict(sample,id="work"),dict(sample,id="my-mac")])
         link=direct/"family.linked"
         link.write_text(json.dumps(bundle))
         for exe in [cli,reader]:
+            diags=run("--by","diagnostics","--details","--host","studio",exe=exe)
+            findings={f["metric"]:f for f in diags["rows"]}
+            cpu=findings["cpuPct"]
+            assert cpu["state"]=="high" and cpu["recentMedian"]==90 and cpu["baselineMedian"]==11
+            assert cpu["recentSamples"]==5 and cpu["baselineSamples"]==15
+            assert cpu["refreshTarget"]=="family" and cpu["paused"]
+            assert findings["runtimeCPUPercent"]["state"]=="insufficient"
+            assert findings["memoryBytes"]["state"]==findings["writeBps"]["state"]=="increase"
+            assert "Windows" in findings["writeBps"]["action"]
+            old=run("--by","diagnostics","--host","sleep",exe=exe)["rows"]
+            assert len(old)==1 and old[0]["state"]=="stale" and "recentMedian" not in old[0]
+            assert run("--by","diagnostics","--filter","increase",exe=exe)["matches"]==2
             view=run(exe=exe)
             assert view["tokens"]==160 and view["fresh"]==2 and view["stale"]==1,view
             assert {r["host"] for r in view["rows"]}=={"studio","sleep","work"}
             assert "studio" not in json.dumps(run("export",exe=exe))
             assert "private-model" not in json.dumps(run("--by","agents","--host","studio","--details",exe=exe))
+        spike=[[now-i*60,1000 if i==0 else 100,0,0,0] for i in range(19,-1,-1)]
+        link.write_text(json.dumps(dict(bundle,machines=[dict(remote,history=spike)])))
+        for exe in [cli,reader]:
+            checks=run("--by","diagnostics","--host","studio",exe=exe)["rows"]
+            assert len(checks)==4 and all(r["state"]=="within-range" for r in checks)
+        assert run("resume","family",exe=reader)=={"id":"family","paused":False}
+        assert not run("list")["connections"][0]["paused"]
+        print("PASS",cli,"· linked diagnostic routing, medians, missing metrics, stale reports and pause/resume")
         link.write_text(json.dumps(dict(bundle,machines=[remote,remote])))
         assert run()["tokens"]==80
         link.write_text(json.dumps(dict(bundle,generated=now+1000)))

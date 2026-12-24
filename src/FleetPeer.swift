@@ -153,7 +153,7 @@ struct FleetReading: Codable {
   static let groups=["agents","quotas","processes","usage","models"]
   static let allowed:Set<String> = {
     let basic="last total input cached output uncached records peakUncached write writeKnown thinking thinkingKnown activeMinutes peakMinute peakMinuteAt longInput cachePct estimatedUSD inputUSD cachedUSD outputUSD writeUSD pricedRecords assumedRecords avgOutput ttft-msSum turn-msSum last15mUncached last15mOutput running jobs subagents busySince contextCapacity cpuPct memoryBytes readBps writeBps gpuMsPerSecond minutes sourceIndex usedPct remainingPct reset observed uncapped"
-    let extra="cache-5m cache-1h searches fetches turn-ms ttft-ms load-ms eval-ms prefill-ms total-ms decode-tps prefill-tps audio-input audio-output accepted-prediction rejected-prediction tool-prompt tool-calls completed limited tool-stop blocked failed other-stop".split(separator:" ").map(String.init)
+    let extra="cache-5m cache-1h searches fetches turn-ms ttft-ms load-ms eval-ms prefill-ms total-ms decode-tps prefill-tps reported-tps audio-input audio-output accepted-prediction rejected-prediction tool-prompt tool-calls completed limited tool-stop blocked failed other-stop".split(separator:" ").map(String.init)
     return Set(basic.split(separator:" ").map(String.init)+extra+extra.map{$0+"Known"})
   }()
   func valid(_ group:String) -> Bool {
@@ -269,9 +269,19 @@ enum FleetHub {
     try fm.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
     try JSONEncoder().encode(peer).write(to:config(peer),options:.withoutOverwriting)
   }
+  // Keep the pause marker independent of the registration and cached readings.
+  static func marker(_ peer:FleetPeer) -> URL { root.appendingPathComponent(peer.id+".paused") }
+  static func paused(_ peer:FleetPeer) -> Bool { peer.valid && fm.fileExists(atPath:marker(peer).path) }
+  static func pause(_ peer:FleetPeer,_ value:Bool) throws {
+    guard list().contains(peer) else { throw FleetPeer.Failure.rejected }
+    guard value != paused(peer) else { return }
+    if value { try Data().write(to:marker(peer),options:.withoutOverwriting) }
+    else { try fm.removeItem(at:marker(peer)) }
+  }
   static func remove(_ peer:FleetPeer) throws {
     guard list().contains(peer) else { throw FleetPeer.Failure.rejected }
     try fm.removeItem(at:config(peer))
+    if paused(peer) { try fm.removeItem(at:marker(peer)) }
     if peer.hub==true && fm.fileExists(atPath:HubRole.bundle(peer).path) { try fm.removeItem(at:HubRole.bundle(peer)) }
     if MachineReport.read(file(peer))?.id==peer.id { try fm.removeItem(at:file(peer)) }
   }
@@ -289,6 +299,7 @@ enum FleetHub {
     if !list().contains(peer) { try? fm.removeItem(at:dest) }
   }
   static func pull(_ peer:FleetPeer) -> Result<Void,FleetPeer.Failure> {
+    guard !paused(peer), list().contains(peer) else { return .failure(.rejected) }
     if peer.hub==true {
       return peer.request().flatMap { data in
         do { try HubRole.save(data,peer:peer); return .success(()) }
@@ -302,12 +313,12 @@ enum FleetHub {
       catch { return .failure(.storage) }
     }
   }
-  static let groups=["hosts","providers","history"]+FleetReading.groups
+  static let groups=["hosts","providers","history","diagnostics"]+FleetReading.groups
   static let guide="""
   agentmeter fleet                        Cached totals, no SSH requests
   agentmeter fleet --by agents --limit 3 --json
   agentmeter fleet --by models --host msi --filter Claude --details --json
-  agentmeter fleet --by hosts|providers|usage|models|agents|quotas|processes|history
+  agentmeter fleet --by hosts|providers|usage|models|agents|quotas|processes|history|diagnostics
     [--host HOST] [--filter TEXT] [--limit 1..100] [--details] [--json]
   agentmeter fleet add HOST [--windows] [--no-models]
   \(RemoteSetup.help)
@@ -318,10 +329,10 @@ enum FleetHub {
   agentmeter fleet add HOST --hub [--windows] [--exclude MY_NAME]
   Run the dashboard or fleet watch. Use a private HTTPS proxy to 127.0.0.1:8098.
   Hub links import direct hosts only. Never publish the private phone path.
-  agentmeter fleet list | remove HOST | refresh [HOST] | watch
+  agentmeter fleet list | pause HOST | resume HOST | remove HOST | refresh [HOST] | watch
   Add a trusted SSH alias or hostname. Mac dashboard auto-pulls every minute.
   For a headless hub run watch in the foreground. Refresh polls once.
-  Detail queries exclude stale machines. Use machines --json for full cached reports.
+  Diagnostics include stale machines. Other detail queries require fresh samples. Use machines --json for full cached reports.
   """
   static func run(_ args:[String]) {
     let json=args.contains("--json")
@@ -358,7 +369,11 @@ enum FleetHub {
       emit(["registered":p.id,"models":p.models,"automatic":"Mac dashboard or fleet watch"])
     case "list":
       guard a.count==1 else { Report.fail(guide) }
-      emit(["connections":peers.map { ["host":$0.host,"id":$0.id,"windows":$0.windows,"models":$0.models,"hub":$0.hub==true,"exclude":$0.exclude ?? ""] as [String:Any] }])
+      emit(["connections":peers.map { ["host":$0.host,"id":$0.id,"paused":paused($0),"windows":$0.windows,"models":$0.models,"hub":$0.hub==true,"exclude":$0.exclude ?? ""] as [String:Any] }])
+    case "pause","resume":
+      guard a.count==2,let p=match(a[1]) else { Report.fail(guide) }
+      do { try pause(p,a.first=="pause") } catch { Report.fail("Could not update polling.",2) }
+      emit(["id":p.id,"paused":paused(p)])
     case "remove":
       guard a.count==2,let p=match(a[1]) else { Report.fail(guide) }
       do { try remove(p) } catch { Report.fail("Could not remove the connection or cached report.",2) }
@@ -373,7 +388,11 @@ enum FleetHub {
         let lock=NSLock()
         var results=[String:String]()
         DispatchQueue.concurrentPerform(iterations:targets.count) { i in
-          let target=targets[i], status=pull(target)
+          let target=targets[i]
+          if paused(target) {
+            lock.lock(); results[target.id]="paused"; lock.unlock(); return
+          }
+          let status=pull(target)
           lock.lock(); defer { lock.unlock() }
           switch status {
           case .success: results[target.id]="ok"
@@ -388,7 +407,7 @@ enum FleetHub {
           done.wait()
         }
         emit(["results":results])
-        if !watch && results.values.contains(where:{$0 != "ok"}) { exit(2) }
+        if !watch && results.values.contains(where:{$0 != "ok" && ($0 != "paused" || a.count==2)}) { exit(2) }
         if watch { Thread.sleep(until:start.addingTimeInterval(60)) }
       } while watch
     default:
@@ -415,12 +434,12 @@ enum FleetHub {
       }
       var rows=[(Double,[String:Any])]()
       let detailed=opts["--details"] != nil
-      for r in reports where group=="hosts" || r.fresh(now) {
+      for r in reports where group=="hosts" || group=="diagnostics" || r.fresh(now) {
         func append(_ fields:[String:Any],_ score:Double) {
           var row=fields
           row["connection"]=inventory.connections[r.id.lowercased()]
           row["host"]=r.id; row["ageSeconds"]=max(0,now-r.timestamp)
-          let label=[r.id,fields["tool"] as? String,fields["model"] as? String].compactMap{$0}.joined(separator:" ")
+          let label=[r.id,fields["tool"] as? String,fields["model"] as? String,fields["metric"] as? String,fields["state"] as? String].compactMap{$0}.joined(separator:" ")
           if filter.isEmpty || label.localizedCaseInsensitiveContains(filter) { rows.append((score,row)) }
         }
         switch group {
@@ -443,6 +462,14 @@ enum FleetHub {
               fields.merge(raw){a,_ in a}
             }
             append(fields,Double(t.total))
+          }
+        case "diagnostics":
+          for finding in r.diagnostics(at:now) {
+            var fields=finding.fields(detailed)
+            let route=inventory.connections[r.id.lowercased()] ?? ""
+            let target=route.hasPrefix("hub:") ? String(route.dropFirst(4)) : route=="ssh" ? r.id : ""
+            if let p=match(target) { fields["refreshTarget"]=p.id; fields["paused"]=paused(p) }
+            append(fields,Double(finding.rank))
           }
         case "history":
           for point in r.history ?? [] {
@@ -474,6 +501,16 @@ enum FleetHub {
             }
             append(fields,score)
           }
+        }
+      }
+      if group=="diagnostics", let missing=out["missing"] as? [String] {
+        for id in missing {
+          guard let p=match(id),filter.isEmpty || (id+" coverage missing").localizedCaseInsensitiveContains(filter) else { continue }
+          let hold=paused(p)
+          var row:[String:Any]=["host":id,"metric":"coverage","unit":"status","state":"missing",
+                                "refreshTarget":id,"paused":hold,"connection":p.hub==true ? "hub":"ssh"]
+          if detailed { row["action"]=hold ? "Resume polling when ready." : "Verify SSH access and the installed reporter, then refresh." }
+          rows.append((5,row))
         }
       }
       out["matches"]=rows.count

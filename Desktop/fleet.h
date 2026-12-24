@@ -105,6 +105,10 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,b
             for (auto it=fields.begin();it!=fields.end();++it)
                 if (it.value().isDouble() && std::isfinite(it.value().toDouble()) && qAbs(it.value().toDouble())<=1e16)
                     numbers.insert(it.key(),it.value());
+            // v1 strict readers reject unknown numeric fields. Keep direct
+            // request rates local until a capability exchange is available.
+            numbers.remove("reported-tps");
+            numbers.remove("reported-tpsKnown");
             QJsonObject entry{{"tool",family(tool)},{"values",numbers}};
             if (shareModels && modelName.match(model).hasMatch()) entry["model"]=model;
             rows.append(entry);
@@ -439,5 +443,38 @@ inline QJsonObject read(const QString &path,const QString &directPath={},const Q
     const QJsonObject totals{{"localUsage",usage},{"savingsHosts",covered},{"leaders",leaders},{"reporting",reporting},{"machines",reports},{"hosts",live},{"tokens",tokens},{"partialHosts",partial},{"estimatedAgents",agents},{"ignored",skipped}};
     for (auto it=totals.begin();it!=totals.end();++it) result[it.key()]=it.value();
     return result;
+}
+}
+
+namespace Fleet {
+inline QJsonArray diagnostics(const QJsonObject &report,qint64 now,bool details) {
+    int64_t points[60*5];
+    int n=0;
+    for (QJsonValue value : report.value("history").toArray()) {
+        const auto p=value.toArray();
+        if (n>=60 || p.size()!=5) continue;
+        for (int i=0;i<5;i++) points[n*5+i]=p.at(i).toInteger(-1);
+        ++n;
+    }
+    bool partial=report.value("truncated").toBool() || report.value("tokensPartial").toBool() ||
+        (!report.value("tools").isArray() && !report.value("tokens").isArray());
+    QJsonArray rows;
+    for (int i=0;i<=4;i++) {
+        const auto h=am_health(now,report.value("timestamp").toInteger(),points,n,i,partial,
+                               report.value("platform")=="Windows");
+        if (h.rank<0) continue;
+        QJsonObject row{{"metric",QString::fromUtf8(h.metric)},{"unit",QString::fromUtf8(h.unit)},
+            {"state",QString::fromUtf8(h.state)},{"rank",h.rank}};
+        if (h.recent>=0) row["recentMedian"]=h.recent;
+        if (h.baseline>=0) row["baselineMedian"]=h.baseline;
+        if (details) {
+            row["recentSamples"]=h.recentCount; row["baselineSamples"]=h.baselineCount;
+            row["action"]=QString::fromUtf8(h.action);
+        }
+        int pos=0;
+        while (pos<rows.size() && rows.at(pos)["rank"].toInt()>=h.rank) ++pos;
+        rows.insert(pos,row);
+    }
+    return rows;
 }
 }

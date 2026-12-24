@@ -28,6 +28,8 @@ inline QJsonObject json(const QString &path,int limit) {
     if (QFileInfo(path).isSymLink() || !QFileInfo(path).isFile() || f.size()>limit || !f.open(QIODevice::ReadOnly)) return {};
     return QJsonDocument::fromJson(f.read(limit+1)).object();
 }
+inline QString marker(QString host) { return config()+"/"+id(host)+".paused"; }
+inline bool paused(QString host) { return valid(host) && QFileInfo::exists(marker(host)); }
 inline QJsonArray list() {
     QJsonArray result;
     for (const auto &name : QDir(config()).entryList({"*.json"},QDir::Files|QDir::NoSymLinks)) {
@@ -36,7 +38,7 @@ inline QJsonArray list() {
         if (!valid(host) || id(host)+".json"!=name || !p.value("windows").isBool() || !p.value("models").isBool()) continue;
         const auto exclude=p.value("exclude").toString();
         if (!exclude.isEmpty() && !Fleet::valid(exclude)) continue;
-        result.append(QJsonObject{{"host",host},{"id",id(host)},{"windows",p["windows"]},{"models",p["models"]},
+        result.append(QJsonObject{{"host",host},{"id",id(host)},{"paused",paused(host)},{"windows",p["windows"]},{"models",p["models"]},
             {"hub",p.value("hub").toBool()},{"exclude",exclude}});
         if (result.size()==16) break;
     }
@@ -58,10 +60,21 @@ inline bool add(QString host,bool windows,bool models,bool hub=false,QString exc
     f.remove();
     return false;
 }
+inline bool setPaused(QString host,bool pause) {
+    if (!valid(host)) return false;
+    for (QJsonValue p : list()) if (p["id"]==id(host)) {
+        if (pause==paused(host)) return true;
+        if (!pause) return QFile::remove(marker(host));
+        QFile file(marker(host));
+        return file.open(QIODevice::WriteOnly|QIODevice::NewOnly,QFile::ReadOwner|QFile::WriteOwner);
+    }
+    return false;
+}
 inline bool remove(QString host) {
     if (!valid(host)) return false;
     for (QJsonValue p : list()) if (p["id"]==id(host)) {
         if (!QFile::remove(settings(host))) return false;
+        if (paused(host) && !QFile::remove(marker(host))) return false;
         if (p["hub"].toBool() && QFileInfo::exists(linkFile(host)) && !QFile::remove(linkFile(host))) return false;
         return !QFileInfo::exists(sample(host)) || QFile::remove(sample(host));
     }
@@ -132,6 +145,7 @@ inline bool save(QJsonValue peer,QByteArray raw) {
     return true;
 }
 inline QString pull(QJsonValue peer) {
+    if (paused(peer["host"].toString())) return "paused";
     const auto args=arguments(peer);
     if (args.isEmpty() || !list().contains(peer)) return "Invalid host";
     const auto limit=peer["hub"].toBool()?maxBundle:524288;
@@ -168,7 +182,7 @@ inline int cli(QStringList args) {
         return status;
     };
     auto help=[&](int code=1) {
-        return send({{"setup","fleet setup HOST --os linux|macos|windows [--install] [--hub NAME --phone|--share] [--add HOST|--link HUB] [--windows] [--start] [--apply] · previews unless --apply"},{"fleet","hub NAME [--phone] [--share] | hub [address|off] | address HOST [--windows] | add HOST [--windows] [--no-models] [--hub [--exclude MY_NAME]] | list | remove HOST | refresh [HOST] | watch | --by hosts|providers|models|agents|quotas|processes|usage|history [--host HOST] [--filter TEXT] [--details] [--limit 1..100] [--json]"},{"network","Watch or open the dashboard. Phone uses a private HTTPS proxy to 127.0.0.1:8098. Never publish the private path."}},code);
+        return send({{"setup","fleet setup HOST --os linux|macos|windows [--install] [--hub NAME --phone|--share] [--add HOST|--link HUB] [--windows] [--start] [--apply] · previews unless --apply"},{"fleet","hub NAME [--phone] [--share] | hub [address|off] | address HOST [--windows] | add HOST [--windows] [--no-models] [--hub [--exclude MY_NAME]] | list | pause HOST | resume HOST | remove HOST | refresh [HOST] | watch | --by hosts|providers|models|agents|quotas|processes|usage|history|diagnostics [--host HOST] [--filter TEXT] [--details] [--limit 1..100] [--json]"},{"network","Watch or open the dashboard. Phone uses a private HTTPS proxy to 127.0.0.1:8098. Never publish the private path."}},code);
     };
     if (args.contains("--help") || args.value(0)=="help") return help(0);
     const auto action=args.value(0),name=args.value(1);
@@ -228,6 +242,10 @@ inline int cli(QStringList args) {
         if (!add(name,args.contains("--windows"),!args.contains("--no-models") && !args.contains("--hub"),args.contains("--hub"),exclude)) return send({{"error","Could not save host. Check alias and connection limit."}},2);
         return send({{"registered",id(name)},{"models",!args.contains("--no-models") && !args.contains("--hub")}});
     }
+    if (action=="pause" || action=="resume") {
+        if (args.size()!=2 || !setPaused(name,action=="pause")) return send({{"error","Could not update polling."}},2);
+        return send({{"id",id(name)},{"paused",paused(name)}});
+    }
     if (action=="remove") {
         if (args.size()!=2 || !remove(name)) return help();
         return send({{"removed",id(name)}});
@@ -245,6 +263,11 @@ inline int cli(QStringList args) {
             QStringList names;
             for (QJsonValue peer : peers) {
                 if (!name.isEmpty() && peer["id"]!=id(name)) continue;
+                if (peer["paused"].toBool()) {
+                    results[peer["id"].toString()]="paused";
+                    if (!name.isEmpty()) return send({{"results",results}},2);
+                    continue;
+                }
                 names<<peer["id"].toString();
                 tasks.append(QtConcurrent::run([peer]{return pull(peer);}));
             }
@@ -271,8 +294,9 @@ inline int cli(QStringList args) {
     }
     const auto group=opt.value("--by","hosts"),host=id(opt.value("--host")),filter=opt.value("--filter");
     const auto limit=opt.value("--limit","10").toInt();
-    if (limit<1 || limit>100 || !QStringList{"hosts","providers","models","agents","quotas","processes","usage","history"}.contains(group)) return help();
+    if (limit<1 || limit>100 || !QStringList{"hosts","providers","models","agents","quotas","processes","usage","history","diagnostics"}.contains(group)) return help();
     const auto fleet=inventory();
+    const auto registered=list();
     QList<QPair<double,QJsonObject>> rows;
     QSet<QString> seen;
     QJsonArray included;
@@ -284,10 +308,10 @@ inline int cli(QStringList args) {
         seen.insert(key);
         const bool live=r["fresh"].toBool();
         if (live) ++fresh; else ++stale;
-        if (!live && group!="hosts") continue;
-        if (live && r["tokensPartial"].toBool()) ++partial;
+        if (!live && group!="hosts" && group!="diagnostics") continue;
+        if (live && (r["tokensPartial"].toBool() || (!r["tokens"].isArray() && !r["tools"].isArray()))) ++partial;
         auto append=[&](QJsonObject row,double score) {
-            if (!filter.isEmpty() && !(key+" "+row.value("tool").toString()+" "+row.value("model").toString()).contains(filter,Qt::CaseInsensitive)) return;
+            if (!filter.isEmpty() && !(key+" "+row.value("tool").toString()+" "+row.value("model").toString()+" "+row.value("metric").toString()+" "+row.value("state").toString()).contains(filter,Qt::CaseInsensitive)) return;
             row["connection"]=r["connection"]; row["host"]=key; row["ageSeconds"]=qMax<qint64>(0,r["ageSeconds"].toInteger());
             rows.append(qMakePair(score,row));
         };
@@ -308,6 +332,18 @@ inline int cli(QStringList args) {
                 QJsonObject row=details ? t.toObject() : QJsonObject{{"agents",t["agents"]},{"cpuPct",t["cpuPercent"]},{"estimatedUSD",t["estimatedUSD"]}};
                 row["tool"]=t["id"]; row["total"]=total;
                 append(row,total);
+            }
+        } else if (group=="diagnostics") {
+            for (QJsonValue entry : Fleet::diagnostics(r.toObject(),QDateTime::currentSecsSinceEpoch(),details)) {
+                auto row=entry.toObject();
+                const auto rank=row.take("rank").toInt();
+                const auto route=r["connection"].toString();
+                const auto target=route.startsWith("hub:") ? route.mid(4) : route=="ssh" ? key : QString();
+                for (QJsonValue peer : registered) if (peer["id"]==target) {
+                    row["refreshTarget"]=target;
+                    row["paused"]=peer["paused"];
+                }
+                append(row,rank);
             }
         } else if (group=="history") {
             for (QJsonValue point : r["history"].toArray()) {
@@ -335,10 +371,22 @@ inline int cli(QStringList args) {
             }
         }
     }
-    std::stable_sort(rows.begin(),rows.end(),[](const auto &a,const auto &b){return a.first>b.first;});
+
     QJsonArray top,missing;
-    for (int i=0;i<limit && i<rows.size();++i) top.append(rows[i].second);
     for (QJsonValue p : list()) if ((p["hub"].toBool() ? !QFileInfo::exists(linkFile(p["host"].toString())) : !seen.contains(p["id"].toString())) && (host.isEmpty() || host==p["id"])) missing.append(p["id"]);
+    if (group=="diagnostics") for (QJsonValue value : missing) {
+        const auto target=value.toString();
+        if (!filter.isEmpty() && !(target+" coverage missing").contains(filter,Qt::CaseInsensitive)) continue;
+        for (QJsonValue p : registered) if (p["id"]==target) {
+            const bool hold=p["paused"].toBool();
+            QJsonObject entry{{"metric","coverage"},{"unit","status"},{"state","missing"},{"host",target},
+                {"refreshTarget",target},{"paused",hold},{"connection",p["hub"].toBool()?"hub":"ssh"}};
+            if (details) entry["action"]=hold?"Resume polling when ready.":"Verify SSH access and the installed reporter, then refresh.";
+            rows.append(qMakePair(5.,entry));
+        }
+    }
+    std::stable_sort(rows.begin(),rows.end(),[](const auto &a,const auto &b){return a.first>b.first;});
+    for (int i=0;i<limit && i<rows.size();++i) top.append(rows[i].second);
     QJsonObject out{{"fresh",fresh},{"stale",stale},{"partial",partial},{"rows",top},{"matches",int(rows.size())},{"missing",missing}};
     if (group=="hosts") {
         out["tokens"]=tokens; out["estimatedAgents"]=agents;
