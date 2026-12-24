@@ -28,7 +28,14 @@ import Foundation
     }
     precondition(h.pending.count == 3)
     let archive = try Archive(write:true)
-    try archive.save(h.pending,changes:[:],samples:[],toolCalls:h.toolCalls)
+    let load = Load(t:h.now,seconds:60,cores:8,physical:100000,systemCPU:30,swap:nil,thermal:"Unknown",
+      diskRead:nil,diskWrite:nil,cpu:80,memory:4096,written:120,direct:100,children:20,other:nil,visible:3,sampled:3)
+    let linked = [ImpactRow(id:10,parent:1,root:10,name:"claude",provider:"Claude",child:false,cpu:50),
+                  ImpactRow(id:11,parent:10,root:10,name:"shell",provider:"Claude",child:true,cpu:10),
+                  ImpactRow(id:12,parent:11,root:12,name:"codex",provider:"Codex",child:false,cpu:20)]
+    try JSONEncoder().encode(Impact(load:load,rows:linked,notes:[])).write(to:Impact.file)
+    try String(h.now).write(to:isolated.appendingPathComponent("when"),atomically:true,encoding:.utf8)
+    try archive.save(h.pending,changes:[:],samples:[load],toolCalls:h.toolCalls)
     let restarted = LogReader(History())
     let path = sources[1].url.appendingPathComponent("sample.jsonl")
     var row = samples[1].1

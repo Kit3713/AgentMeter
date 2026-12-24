@@ -326,6 +326,17 @@ struct MachineList: View {
 
 private struct FleetOverview: View {
   let summary:FleetSummary
+  func leader(_ key:String,_ title:String) -> some View {
+    let top = summary.leaders[key]
+    let value = top.map { key == "cpuPercent" ? pct($0.value) : bytes(Int($0.value)) + (key == "writeBps" ? "/s" : "") }
+    return VStack(alignment:.leading,spacing:4) {
+      Text(title).font(.caption).foregroundStyle(soft)
+      Text(top?.host ?? "—").bold().lineLimit(1).foregroundStyle(accent)
+      Text("\(value ?? "—") · \(summary.reporting[key] ?? 0)/\(summary.hosts) reporting")
+        .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
+    }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
+      .background(.white.opacity(0.045),in:RoundedRectangle(cornerRadius:9))
+  }
   var body: some View {
     VStack(alignment:.leading,spacing:8) {
       Text(summary.label).font(.headline).foregroundStyle(accent)
@@ -334,6 +345,11 @@ private struct FleetOverview: View {
         Stat("Memory",bytes(summary.memoryBytes),"Reported AI memory",palette[0])
         Stat("Writes / sec",bytes(summary.writeBps),"Measured hosts",palette[3])
         Stat("Jobs",String(summary.jobs),"Reported shell jobs",palette[1])
+      }
+      HStack(spacing:10) {
+        leader("cpuPercent","Highest AI CPU share")
+        leader("memoryBytes","Most AI memory")
+        leader("writeBps","Highest AI write rate")
       }
       ForEach(summary.byProvider.keys.sorted(),id:\.self) { name in
         let count = summary.byProvider[name] ?? 0

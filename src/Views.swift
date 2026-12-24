@@ -271,6 +271,44 @@ struct SessionView: View {
     ).font(.caption).foregroundStyle(soft)
   }
 }
+private struct SampleInspector: View {
+  @ObservedObject var store: Store
+  let sample: Load
+  var body: some View {
+    VStack(alignment:.leading,spacing:8) {
+      HStack {
+        Label("Selected sample",systemImage:"scope").foregroundStyle(accent).bold()
+        Text(dateAt(sample.t),format:.dateTime.month().day().hour().minute().second())
+        Text("· \(duration(Int(sample.seconds.rounded()))) ending here").foregroundStyle(soft)
+        Spacer()
+        Button("Clear selection") { store.selectResource(nil) }
+      }
+      HStack(spacing:16) {
+        Text("AI CPU  " + pct(sample.machineShare))
+        Text("RAM  " + bytes(sample.memory))
+        Text("Read  " + bytes(perSecond(sample.read,sample.seconds)) + "/s")
+        Text("Write  " + bytes(perSecond(sample.written,sample.seconds)) + "/s")
+        Text("GPU  " + gpuText(sample.aiGPUMsPerSecond) + " ms/s")
+      }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+      if let traffic = store.overlap {
+        Text("\(traffic.tokens.formatted()) tokens in \(traffic.records) indexed records · coincident activity only")
+          .foregroundStyle(soft)
+        ForEach(Array(traffic.ranked.prefix(3)),id:\.self) { key in
+          let count = traffic.byModel[key] ?? 0
+          HStack {
+            Text(key).lineLimit(1).frame(width:235,alignment:.leading).help(key)
+            ProgressView(value:Double(count),total:Double(max(1,traffic.tokens))).tint(accent)
+            Text(count.formatted()).monospacedDigit().frame(width:116,alignment:.trailing)
+          }
+        }
+      } else { Text(store.overlapNotice).foregroundStyle(soft) }
+      Text(store.selectedImpact == nil ? "Only aggregates are available for this sample. Process snapshots stay in memory for up to 60 updates." :
+        "The table shows processes captured at this sample. Collection continues in the background.")
+        .font(.caption).foregroundStyle(soft)
+    }.font(.callout).modifier(Panel())
+  }
+}
+
 struct SystemView: View {
   @ObservedObject var store: Store
   let d: ViewData, disk: Bool
@@ -284,7 +322,11 @@ struct SystemView: View {
   var body: some View {
     let live = store.span == "Live"
     let samples = live ? store.liveTrend(d) : store.period.loads
-    let l = d.impact?.load
+    let l = store.selectedLoad ?? d.impact?.load
+    let selection = store.selectedLoad?.t
+    let pick: (Int) -> Void = { t in
+      store.selectResource(t == selection ? nil : samples.first { $0.t == t })
+    }
     let dt = samples.reduce(0) { $0 + $1.seconds }
     let writes = measuredSum(samples.map { $0.written })
     let ram = samples.compactMap { $0.peakMemoryBytes ?? $0.memory }.max()
@@ -304,8 +346,8 @@ struct SystemView: View {
             "Separate disk counter", palette[0])
         }
         HStack {
-          Plot("AI reads", palette[0], series(samples, \.read), "B/s")
-          Plot("AI writes", accent, series(samples, \.written), "B/s")
+          Plot("AI reads", palette[0], series(samples, \.read), "B/s",selected:selection,select:pick)
+          Plot("AI writes", accent, series(samples, \.written), "B/s",selected:selection,select:pick)
         }.frame(height: 154)
         VStack(alignment: .leading, spacing: 7) {
           let all = Double(max(1, (writes ?? 0) + (other ?? 0)))
@@ -348,29 +390,35 @@ struct SystemView: View {
         HStack {
           if store.settings.bool(forKey:"cpuChart") {
             Plot(live ? "AI CPU · capacity" : "AI CPU · mean", accent,
-              samples.compactMap { l in l.machineShare.map { (l.t, $0) } }, "%")
+              samples.compactMap { l in l.machineShare.map { (l.t, $0) } }, "%",selected:selection,select:pick)
           } else {
-            Plot("System CPU", accent, samples.compactMap { l in l.systemCPU.map { (l.t, $0) } }, "%")
+            Plot("System CPU", accent, samples.compactMap { l in l.systemCPU.map { (l.t, $0) } }, "%",selected:selection,select:pick)
           }
           Plot(
             "AI memory", palette[3], samples.compactMap { l in l.memory.map { (l.t, Double($0)) } },
-            "B")
+            "B",selected:selection,select:pick)
         }.frame(height: 150)
         if live, let l {
           CPUContext(load: l)
           GPUContext(store:store, load:l, samples:samples)
         }
       }
-      if live, let impact = d.impact {
+      if let sample = store.selectedLoad {
+        SampleInspector(store:store,sample:sample)
+      } else if !samples.isEmpty {
+        Label("Click a point to inspect CPU, memory, I/O and model activity together.",systemImage:"cursorarrow.click")
+          .font(.caption).foregroundStyle(soft)
+      }
+      if live, let impact = selection == nil ? d.impact : store.selectedImpact {
         ProcessTable(store: store, impact: impact)
-      } else {
+      } else if !live {
         HStack {
           Plot(
             disk ? "Direct writes" : "AI reads", accent, series(samples, disk ? \.direct : \.read),
-            "B/s")
+            "B/s",selected:selection,select:pick)
           Plot(
             disk ? "Child writes" : "AI writes", palette[3],
-            series(samples, disk ? \.children : \.written), "B/s")
+            series(samples, disk ? \.children : \.written), "B/s",selected:selection,select:pick)
         }
         Text(
           "Minute summaries begin when monitoring starts. Only sampled intervals are shown. Select Live to inspect current processes."
@@ -411,6 +459,9 @@ private struct GPUContext: View {
   let load: Load
   let samples: [Load]
   var body: some View {
+    let pick: (Int) -> Void = { t in
+      store.selectResource(t == store.selectedLoad?.t ? nil : samples.first { $0.t == t })
+    }
     let device = samples.compactMap { s in s.systemGPUPercent.map { (s.t,$0) } }
     let linked = samples.compactMap { s in s.aiGPUMsPerSecond.map { (s.t,$0) } }
     if load.systemGPUPercent != nil || load.aiGPUMsPerSecond != nil {
@@ -430,8 +481,8 @@ private struct GPUContext: View {
         }.monospacedDigit()
         if !device.isEmpty || !linked.isEmpty {
           HStack {
-            if !device.isEmpty { Plot("Whole Mac · GPU busy",palette[0],device,"%") }
-            if !linked.isEmpty { Plot("Linked processes · GPU time",palette[3],linked,"gpu") }
+            if !device.isEmpty { Plot("Whole Mac · GPU busy",palette[0],device,"%",selected:store.selectedLoad?.t,select:pick) }
+            if !linked.isEmpty { Plot("Linked processes · GPU time",palette[3],linked,"gpu",selected:store.selectedLoad?.t,select:pick) }
           }.frame(height:124)
         }
         Text("Linked time includes app rendering and can overlap. See Local AI for named model workers.")
@@ -484,6 +535,7 @@ struct ProcessTable: View {
         path.append("Parent PID \(node.parent)")
         break
       }
+      guard (parent.born ?? 0) <= (node.born ?? UInt64.max) else { break }
       node = parent
     }
     return path.reversed().joined(separator: " → ")
@@ -507,7 +559,9 @@ struct ProcessTable: View {
   }
   var body: some View {
     let l = impact.load
-    let rows = filteredRows
+    let ranked = filteredRows
+    let tree = store.treeMode && !store.grouped ? ProcessTree(ranked) : nil
+    let rows = tree?.rows ?? ranked
     let subset = ClientLoad("Selection", rows)
     let selectedImpact = Impact(load:l, rows:rows, notes:[])
     let names = Set(impact.rows.map { $0.provider }).union([store.provider]).subtracting([
@@ -515,10 +569,14 @@ struct ProcessTable: View {
     ]).sorted()
     VStack(alignment: .leading, spacing: 7) {
       HStack {
-        Picker("Display", selection: $store.grouped) {
-          Text("By app").tag(true)
-          Text("By process").tag(false)
-        }.labelsHidden().pickerStyle(.segmented).frame(width: 178)
+        Picker("Display",selection:Binding<Int>(
+          get:{ store.grouped ? 0 : store.treeMode ? 2 : 1 },
+          set:{ store.grouped = $0 == 0; store.treeMode = $0 == 2; store.details = nil }
+        )) {
+          Text("Apps").tag(0)
+          Text("Processes").tag(1)
+          Text("Tree").tag(2)
+        }.labelsHidden().pickerStyle(.segmented).frame(width: 212)
         Text(String(rows.count)).foregroundStyle(soft)
         Spacer()
         if store.grouped {
@@ -583,12 +641,15 @@ struct ProcessTable: View {
             }
           } else {
             ForEach(rows) { r in
-              let selected = store.details == r.id
+              let selected = store.details == r.id && store.detailBirth == r.born
+              let depth = tree?.depth[r.id] ?? 0
+              let prefix = tree == nil ? (r.child ? "↳  " : "") : String(repeating:"   ",count:min(6,depth)) + (depth > 0 ? "↳ " : "")
               Button {
+                store.detailBirth = r.born
                 store.details = selected ? nil : r.id
               } label: {
                 line(
-                  r.provider, (r.child ? "↳  " : "") + r.name, String(r.id), pct(l.share(r.cpu)),
+                  r.provider, prefix + r.name, String(r.id), pct(l.share(r.cpu)),
                   bytes(r.memory), bytes(perSecond(r.read, l.seconds)),
                   bytes(perSecond(r.written, l.seconds)), store.sorting == "GPU" ? gpuText(r.gpuMsPerSecond) : l.coreLabel(r.cpu)
                 )
@@ -596,13 +657,18 @@ struct ProcessTable: View {
                 .background(alignment: .leading) {
                   GeometryReader { g in
                     Rectangle().fill(accent.opacity(0.095)).frame(
-                      width: g.size.width * max(0, rank(r)) / max(1, rows.first.map(rank) ?? 1))
+                      width: g.size.width * max(0, rank(r)) / max(1, ranked.first.map(rank) ?? 1))
                   }
                 }
                 .background(selected ? Color.white.opacity(0.075) : .clear).contentShape(
                   Rectangle())
               }.buttonStyle(.plain)
               if selected {
+                if let tree {
+                  let branch = ClientLoad("Branch",tree.branch(r.id))
+                  Text("Visible branch · \(branch.count) processes · \(pct(l.share(branch.cpu))) CPU · \(bytes(branch.memory)) RAM · \(bytes(perSecond(branch.written,l.seconds)))/s writes")
+                    .font(.callout.monospacedDigit()).foregroundStyle(.white)
+                }
                 Text(description(r)).font(.caption).foregroundStyle(accent)
                   .fixedSize(horizontal: false, vertical: true)
                   .frame(maxWidth: .infinity, alignment: .leading)
@@ -1191,6 +1257,26 @@ struct QuotasView: View {
     }
   }
 }
+private struct HelperStatus: View {
+  var body: some View {
+    let bundle = Bundle.main
+    let version = bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
+    let expected = bundle.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter")
+    let link = home.appendingPathComponent(".local/bin/agentmeter")
+    let target = link.resolvingSymlinksInPath()
+    let matches = target == expected.resolvingSymlinksInPath() && fm.isExecutableFile(atPath:target.path)
+    return VStack(alignment:.leading,spacing:6) {
+      Label("AgentMeter \(version) · " + (matches ? "CLI link matches this app" : "Check the CLI link"),
+            systemImage:matches ? "checkmark.circle" : "exclamationmark.triangle")
+        .foregroundStyle(matches ? accent : Color.orange).bold()
+      if !matches {
+        Text("The default helper link is missing or points elsewhere. Check your shell with agentmeter --version. Existing links are preserved.")
+        Text("Bundled helper  " + expected.path).font(.caption.monospaced()).textSelection(.enabled)
+      }
+    }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
+  }
+}
+
 struct DiagnosticsView: View {
   @ObservedObject var store: Store
   let d: ViewData
@@ -1198,6 +1284,7 @@ struct DiagnosticsView: View {
     let notices = d.meter.signals + (d.impact?.notes ?? ["Process sampling is off."])
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
+        HelperStatus()
         Text("Current observations").font(.headline)
         if notices.isEmpty {
           Label("No active warnings in measured data", systemImage: "checkmark.circle")

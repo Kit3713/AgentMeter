@@ -21,6 +21,17 @@ final class CounterTests: XCTestCase {
     rows[4]?.cpu = 5
     rows[6]?.cpu = 12
     let impact = tracker.update(rows,load:input,monitor:5,children:true)
+    let hierarchy=ProcessTree(impact.rows.reversed())
+    XCTAssertEqual(hierarchy.rows.map(\.id),[1,3,4,2])
+    XCTAssertEqual(hierarchy.depth[4],2)
+    XCTAssertEqual(hierarchy.branch(3).map(\.id),[3,4])
+    XCTAssertEqual(ProcessTree(impact.rows,root:3).rows.map(\.id),[3,4])
+    XCTAssertTrue(ProcessTree(impact.rows,root:9999).rows.isEmpty)
+    var cyclic = impact.rows
+    cyclic[0].parent=2
+    XCTAssertEqual(Set(ProcessTree(cyclic).rows.map(\.id)).count,4)
+    cyclic[0].born=999
+    XCTAssertEqual(ProcessTree(cyclic).depth[2],0)
     XCTAssertEqual(impact.rows.map(\.id),[1,2,3,4])
     XCTAssertEqual(impact.load.machineShare ?? -1, 100 * 7.0 / 18, accuracy: 0.0001)
     XCTAssertEqual(impact.load.coreLabel(impact.load.cpu),"7.00")

@@ -37,11 +37,16 @@ The examples below use the native macOS app. For Qt, see [Windows and Linux CLI 
 | What are you trying to find? | Dashboard | Terminal |
 |---|---|---|
 | Which tool is slowing down my Mac? | Performance → Tools → Freeze | `agentmeter brief` |
+| Which jobs are running beneath an AI client? | Performance → Tree → select a row | `agentmeter impact --tree --limit 30 --json` |
+| What was happening at a CPU peak? | Performance → click a sample | `agentmeter impact --since 1h --json` then `agentmeter impact --at UNIX --json` |
+| Which host has the highest AI write rate? | Fleet → Highest AI write rate | `agentmeter machines --compact` |
 | Which session used the most new tokens? | Agents → 15m uncached | `agentmeter query --since 15m --by session --metric uncached --limit 3` |
 | What is a local model server using? | Local AI → This Mac | `agentmeter impact --scope local --by provider` |
 | What would local tokens cost at API rates? | Local AI → This Mac | `agentmeter savings` |
 | What would paid usage cost at API rates? | History → Cost | `agentmeter query --by provider-model --details --json` |
 | What is happening on my other machines? | Fleet | `agentmeter machines --json` |
+
+On macOS, click a point in **Performance** or **Disk I/O** to inspect its measurements and the three models with the most recorded tokens during that interval. The latest 60 process snapshots received by the dashboard stay in memory. Older samples have aggregate data only. A matching time does not prove that a model caused a CPU or disk spike. [Read about attribution and CLI filters](METRICS.md#investigating-a-spike).
 
 **Usage sources** include Codex, Claude Code, Antigravity, Grok and compatible JSONL records. **Runtime detection** is independent of provider quotas and token logs.
 

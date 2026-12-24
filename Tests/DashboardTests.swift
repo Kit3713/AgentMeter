@@ -52,6 +52,19 @@ import SwiftUI
     history.record("3",1,"claude-opus-5-6","CC-three",time,Counts(fresh:2,cached:0,output:3))
     history.record("4",4,"grok","GR-four",time,Counts(fresh:1,cached:0,output:1))
     try db.save(history.pending,changes:[:],samples:[])
+    interval.t=time
+    let traffic = try SampleUsage(interval,db:db)
+    precondition(traffic.from==time-9 && traffic.until==time+1)
+    precondition(traffic.tokens==169 && traffic.records==4 && traffic.byModel.count==4)
+    let resource = Store()
+    resource.span="Live"
+    var view = history.snapshot()
+    view.impact=Impact(load:interval,rows:[],notes:[])
+    resource.data=view
+    resource.selectResource(interval)
+    precondition(resource.selectedImpact?.load.t==time)
+    resource.span="Today"
+    precondition(resource.selectedLoad==nil && resource.selectedImpact==nil)
     let root = Store()
     root.data = history.snapshot()
     root.show(3)

@@ -14,6 +14,10 @@ int runQuery(int argc, char **argv)
     parser.addOption({"every","Keep reporting at intervals of 15-60 seconds.","seconds"});
     parser.addOption({"machines","Read Fleet reports from --folder as JSON."});
     parser.addOption({"prices","Print the effective offline token rate catalog in USD."});
+    parser.addOption({"version","Print AgentMeter version and exit."});
+    parser.addOption({"tree","Return recognized AI process ancestry with --json."});
+    parser.addOption({"pid","Restrict --tree to a recognized root PID.","PID"});
+    parser.addOption({"compact","Return just the requested group, tree or fleet summary plus status."});
     const auto help = parser.addHelpOption();
     parser.addOption({"json","Print today's local counters as JSON."});
     parser.addOption({"by","Group rows by providers, models, sessions or agents.","group","providers"});
@@ -33,6 +37,16 @@ int runQuery(int argc, char **argv)
         return printHelp(1);
     }
     if (parser.isSet(help)) return printHelp(0);
+    if (parser.isSet("version")) {
+        if (parser.isSet("json")) {
+            const QJsonObject v{{"version",AM_VERSION},{"schema",1},{"client","qt"}};
+            QTextStream(stdout)<<QJsonDocument(v).toJson(QJsonDocument::Compact)<<Qt::endl;
+        } else QTextStream(stdout)<<"AgentMeter "<<AM_VERSION<<Qt::endl;
+        return 0;
+    }
+    if (parser.isSet("pid") && (!parser.isSet("tree") || parser.value("pid").toLongLong()<=0)) return printHelp(1);
+    if (parser.isSet("tree") && (parser.isSet("by") || parser.isSet("minutes") || parser.isSet("from")
+        || parser.isSet("filter") || !parser.isSet("json") || parser.isSet("machines"))) return printHelp(1);
     if (parser.isSet("prices")) {
         const auto custom=Prices::read();
         QJsonObject d{{"fields",QJsonArray::fromStringList(Prices::fields)},{"rates",Prices::catalog(custom)},
@@ -41,7 +55,8 @@ int runQuery(int argc, char **argv)
         return 0;
     }
     if (parser.isSet("machines")) {
-        const auto r=Fleet::read(parser.value("folder"));
+        auto r=Fleet::read(parser.value("folder"));
+        if (parser.isSet("compact")) r.remove("machines");
         if (r.isEmpty()) return printHelp(1);
         QTextStream(stdout)<<QJsonDocument(r).toJson(QJsonDocument::Compact)<<Qt::endl;
         return 0;
@@ -98,6 +113,24 @@ int runQuery(int argc, char **argv)
     result["stale"] = age < -5 || age > 90;
     result["quotas"] = result["stale"].toBool() ? QJsonObject() :
         Limits::fresh(result["quotas"].toObject(),QDateTime::currentSecsSinceEpoch());
+    if (parser.isSet("tree")) {
+        const auto rows=result.value("impact").toObject().value("processes");
+        if (!rows.isArray()) {
+            QTextStream(stderr)<<"No process sample available. Open the dashboard or add --scan."<<Qt::endl;
+            return 2;
+        }
+        result["tree"]=processTree(rows.toArray(),"cpuPct",parser.value("pid").toLongLong());
+        result["scope"]="recognized AI processes only";
+    }
+    if (parser.isSet("compact") || parser.isSet("tree")) {
+        QJsonObject concise;
+        for (const QString k : {"asOf","partial","stale","readErrors","from","through","groupWindowMinutes",
+                                "liveDashboard","snapshotFallback","scope"})
+            if (result.contains(k)) concise[k]=result.value(k);
+        const QString field=parser.isSet("tree") ? QString("tree") : group;
+        concise[field]=result.value(field);
+        result=concise;
+    }
     QTextStream(stdout) << QJsonDocument(result).toJson(QJsonDocument::Compact) << Qt::endl;
     return result["stale"].toBool() || result["partial"].toBool() ? 2 : 0;
 }

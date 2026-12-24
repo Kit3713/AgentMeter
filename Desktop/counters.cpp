@@ -104,7 +104,7 @@ Processes processes()
     }
 #endif
     for (auto it=found.begin();it!=found.end();++it) {
-        if (!am_runner(it->name.toUtf8().constData())) continue;
+        const bool runner=am_runner(it->name.toUtf8().constData());
         auto pid=it.key();
         for (int depth=0;depth<48;++depth) {
             const auto parent=parents.value(pid);
@@ -114,7 +114,8 @@ Processes processes()
                 if (p.born>it->born) break;
                 auto origin=QString::fromUtf8(am_client(p.name.toUtf8().constData()).provider);
                 auto tool=QString::fromUtf8(am_client(it->name.toUtf8().constData()).provider);
-                if (depth>0 || origin!=tool) it->launchedBy=origin;
+                it->parentAI=parent;
+                if (runner && (depth>0 || origin!=tool)) it->launchedBy=origin;
                 break;
             }
             pid=parent;
@@ -146,4 +147,47 @@ QJsonObject rates(const Processes &before, const Processes &now, double seconds,
             {"memoryBytes",nRam ? QJsonValue(ram) : QJsonValue::Null},
             {"readBps",nRead ? QJsonValue(read / seconds) : QJsonValue::Null},
             {"writeBps",nWrite ? QJsonValue(write / seconds) : QJsonValue::Null}};
+}
+
+// Directly recognized AI processes only. parentAI can bridge intermediate shells.
+// Always include orphans and break cycles in incomplete or stale samples.
+QJsonArray processTree(const QJsonArray &rows,const QString &rank,qint64 root)
+{
+    QMap<qint64,QJsonObject> byPid;
+    QHash<qint64,QList<qint64>> children;
+    for (QJsonValue item : rows) {
+        const auto pid=item["pid"].toInteger();
+        if (pid>0) byPid.insert(pid,item.toObject());
+    }
+    auto ids=byPid.keys();
+    std::stable_sort(ids.begin(),ids.end(),[&](qint64 a,qint64 b){
+        return byPid.constFind(a)->value(rank).toDouble(-1)>byPid.constFind(b)->value(rank).toDouble(-1);
+    });
+    QList<qint64> starts;
+    for (auto id : ids) {
+        auto parent=byPid.value(id)["parentAI"].toInteger();
+        if (parent!=id && byPid.contains(parent)) children[parent].append(id);
+        else starts.append(id);
+    }
+    if (root>0) {
+        if (!byPid.contains(root)) return {};
+        starts={root};
+    } else starts.append(ids);
+    QJsonArray result;
+    QSet<qint64> seen;
+    for (auto id : starts) {
+        if (seen.contains(id)) continue;
+        QList<QPair<qint64,int>> stack{{id,0}};
+        while (!stack.isEmpty()) {
+            auto [pid,depth]=stack.takeLast();
+            if (seen.contains(pid)) continue;
+            seen.insert(pid);
+            auto row=byPid.value(pid);
+            row["depth"]=depth;
+            result.append(row);
+            const auto group=children.value(pid);
+            for (auto it=group.crbegin();it!=group.crend();++it) stack.append({*it,depth+1});
+        }
+    }
+    return result;
 }

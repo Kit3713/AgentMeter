@@ -196,7 +196,7 @@ class Window : public QWidget {
         fleetReader.setFuture(QtConcurrent::run([path]{return Fleet::read(path);}));
     }
     void renderFleet() {
-        auto f=fleetReader.result();
+        const auto f=fleetReader.result();
         QSet<QString> expanded;
         for (int i=0;i<hosts->topLevelItemCount();++i)
             if (hosts->topLevelItem(i)->isExpanded()) expanded.insert(hosts->topLevelItem(i)->text(0));
@@ -205,6 +205,18 @@ class Window : public QWidget {
             QString("%1 live hosts  ·  ≈%2 agents  ·  %3 tokens  ·  %4 partial  ·  %5 ignored")
             .arg(f["hosts"].toInt()).arg(f["estimatedAgents"].toInteger()).arg(compact(f["tokens"].toInteger()))
             .arg(f["partialHosts"].toInt()).arg(f["ignored"].toInt()));
+        if (f["hosts"].toInt()>0) {
+            auto leader=[&](const QString &key,const QString &caption) {
+                auto row=f["leaders"][key].toObject();
+                QString label=row["host"].toString("—");
+                if (!row.isEmpty()) label+=" "+(key=="cpuPercent" ? QString::number(row["value"].toDouble(),'f',1)+"%" :
+                    compact(row["value"].toInteger())+(key=="writeBps" ? "/s" : "B"));
+                return caption+"  "+label+QString(" (%1/%2)").arg(f["reporting"][key].toInt()).arg(f["hosts"].toInt());
+            };
+            fleetBanner->setText(fleetBanner->text()+"\n"+leader("cpuPercent","Top CPU")+"    ·    "+
+                leader("memoryBytes","Memory")+"    ·    "+leader("writeBps","Writes"));
+            fleetBanner->setToolTip("Highest positive measurements on fresh hosts. Counts show reporting hosts / live hosts.");
+        }
         auto show=[](QJsonValue v) {return v.isDouble() ? QString::number(v.toDouble(),'f',1) : QString("—");};
         auto size=[](QJsonValue v) {return v.isDouble() ? compact(v.toInteger()) : QString("—");};
         for (QJsonValue r : f["machines"].toArray()) {
@@ -964,6 +976,9 @@ public:
         tabs->setCurrentIndex(6);
         const auto preview = qEnvironmentVariable("AGENTMETER_TEST_VIEW");
         if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-quota.png"); }
+        tabs->setCurrentIndex(1);
+        if (!insights->checkSelection()) return false;
+        tabs->setCurrentIndex(6);
         insights->openProvider("Grok");
         if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-provider.png"); }
         if (source!="Grok" || sources->currentIndex()<=0 || sourceTotal.total()!=9) return false;
@@ -1009,6 +1024,15 @@ public:
 int selfTest()
 {
     if (!QSqlDatabase::isDriverAvailable("QSQLITE")) return 40;
+    QJsonArray processes{
+        QJsonObject{{"pid",42},{"parentAI",41},{"cpuPct",8}},
+        QJsonObject{{"pid",43},{"parentAI",41},{"cpuPct",12}},
+        QJsonObject{{"pid",41},{"cpuPct",4}},
+        QJsonObject{{"pid",44},{"parentAI",45}},
+        QJsonObject{{"pid",45},{"parentAI",44}}};
+    const auto branch=processTree(processes,"cpuPct",41);
+    if (branch.size()!=3 || branch[1]["pid"].toInt()!=43 || branch[2]["depth"].toInt()!=1 ||
+        processTree(processes).size()!=5 || !processTree(processes,"cpuPct",99).isEmpty()) return 47;
     Metrics sample;
     for (const auto &pair : QList<QPair<int,int>>{{61,9999},{120,60},{179,120},{240,30},{300,9999}}) {
         Event e;

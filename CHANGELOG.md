@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3 · Investigate a resource spike
+
+- Select a resource sample and inspect the associated processes. Recent snapshots stay in memory. The native app also shows model activity recorded during the interval.
+- Explore AI process trees in both desktops and CLIs. Search macOS sessions by PID, job, tool or subagent.
+- Compare the busiest reporting machines and see how many hosts supplied each counter. Request a compact fleet summary.
+- Speed up native token and throughput queries by skipping historical session resolution when unnecessary. Add version checks, native helper diagnostics and compact Qt queries.
+
 ## 0.4.2 · Model insights and measurement accuracy
 
 - Inspect per-model distributions of record sizes, token volume and timing in both dashboards and CLIs.

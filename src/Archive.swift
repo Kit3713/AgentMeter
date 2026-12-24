@@ -51,7 +51,7 @@ final class Archive {
     }
     if rc != SQLITE_DONE { throw Failure.database }
   }
-  init(write: Bool = false, url: URL = Archive.file) throws {
+  init(write: Bool = false, url: URL = Archive.file, resolveSessions: Bool = true) throws {
     let flags = write ? SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY
     guard sqlite3_open_v2(url.path, &db, flags, nil) == SQLITE_OK else { throw Failure.database }
     sqlite3_busy_timeout(db, 600)
@@ -91,7 +91,7 @@ final class Archive {
     // Earlier versions indexed subagents by filename. Resolve them from existing
     // cursor metadata without discarding history or rereading transcripts.
     let claude = ids.keys.filter { sources[$0].kind == 1 }
-    if !claude.isEmpty {
+    if resolveSessions && !claude.isEmpty {
       try rows("SELECT key FROM cursors WHERE key LIKE 'j1:%/subagents/%.jsonl'") { stmt in
         let path = String(string(stmt,0).dropFirst(3))
         guard let index = claude.first(where: { path.hasPrefix(sources[$0].url.path + "/") }) else { return }

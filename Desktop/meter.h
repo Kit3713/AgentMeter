@@ -67,8 +67,10 @@ struct Sample {
     double seconds = -1;
     qint64 memory = -1, read = -1, written = -1;
     QString launchedBy;
+    qint64 parentAI = 0;
 };
 using Processes = QHash<qint64, Sample>;
+QJsonArray processTree(const QJsonArray &rows, const QString &rank = "cpuPct", qint64 root = 0);
 Processes processes();
 QJsonObject rates(const Processes &before, const Processes &now, double seconds, int cores);
 

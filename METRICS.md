@@ -60,6 +60,14 @@ For Claude Code, the first indexed usage for a message supplies the token charge
 - Local runtime CPU seconds use measured intervals only. Older rollups without measured durations are excluded from this integral and flagged in the CLI.
 - Log cursors check a bounded tail for changes on resume. Replacement records with new IDs enter history. Historical records remain in the index. Changes outside the checkpoint or with unchanged metadata may require a rescan.
 
+## Investigating a spike
+
+The native CLI returns `peakCPUSampleEnd` in `agentmeter impact --since 1h --json` when CPU was measured. Pass that Unix second to `agentmeter impact --at UNIX --json`. The selected rollup includes the peak, while the returned CPU percentage describes the interval mean. For a sample ending at second T and lasting N rounded seconds, the usage lookup spans [T+1−N, T+1). A gap produces an unavailable result. Records can arrive late or be written only at completion. Process identities are absent from archived rollups.
+
+On macOS, `agentmeter impact --tree --pid 1234 --limit 50 --json` includes the selected process and visible descendants in parent-first order. Each row reports its own counters. The `matched` object totals the selected branch before the limit. Scope and provider filters apply before building the tree. Hidden parents become boundaries. With child tracking off, only recognized processes appear. The desktop groups the visible branch in the same way. PID changes, missing permissions and short-lived jobs can leave gaps.
+
+Fleet leaders compare fresh hosts only. CPU is a share of the individual host’s capacity. Memory accounting varies by OS, and Windows I/O includes transfers beyond disk. Zero is a measurement, but no host is named as a leader for a metric when all readings are zero or missing. Each reporting count shows how many fresh hosts supplied that metric. No additional network services or persistent process history are required.
+
 ## Native CLI
 
 ~~~sh

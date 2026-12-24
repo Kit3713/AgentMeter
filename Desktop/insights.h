@@ -7,7 +7,28 @@ class ResourceTrend : public QWidget {
     QList<QPair<qint64,double>> samples;
     QString unit, caption;
 public:
-    ResourceTrend() { setMinimumHeight(130); setMouseTracking(true); }
+    qint64 selected=0;
+    std::function<void(qint64)> inspect;
+    ResourceTrend() {
+        setMinimumHeight(130);
+        setMouseTracking(true);
+        setFocusPolicy(Qt::StrongFocus);
+        setAccessibleName("Resource history. Select with arrow keys, Escape to resume.");
+    }
+    void mousePressEvent(QMouseEvent *e) override {
+        if (!inspect || samples.isEmpty() || e->button()!=Qt::LeftButton) return;
+        const auto i=qBound(0,int(e->position().x()*samples.size()/width()),int(samples.size())-1);
+        inspect(samples[i].first==selected ? 0 : samples[i].first);
+    }
+    void keyPressEvent(QKeyEvent *e) override {
+        if (!inspect || samples.isEmpty()) return;
+        if (e->key()==Qt::Key_Escape) { inspect(0); return; }
+        if (e->key()!=Qt::Key_Left && e->key()!=Qt::Key_Right) { QWidget::keyPressEvent(e); return; }
+        int i=int(samples.size())-1;
+        if (selected) for (int k=0;k<samples.size();++k) if (samples[k].first==selected)
+            i=qBound(0,k+(e->key()==Qt::Key_Left ? -1 : 1),int(samples.size())-1);
+        inspect(samples[i].first);
+    }
     void set(QList<QPair<qint64,double>> points,QString suffix,QString title="Latest 60 samples") {
         caption=title;
         samples = points;
@@ -32,10 +53,12 @@ public:
         if (samples.isEmpty()) return;
         double dx = double(width())/samples.size();
         for (int i=0;i<samples.size();++i) {
+            if (samples[i].first==selected)
+                p.fillRect(QRectF(i*dx,19,dx,height()-19),QColor("#3d526e"));
             const auto v = samples[i].second;
             if (v<0) continue;
             const auto h = 2+(height()-30)*v/qMax(0.001,top);
-            p.fillRect(QRectF(i*dx,height()-h,qMin(36.,dx*0.85),h),QColor("#54d5bf"));
+            p.fillRect(QRectF(i*dx,height()-h,qMin(36.,dx*0.85),h),samples[i].first==selected ? QColor("#ffb76d") : QColor("#54d5bf"));
         }
     }
 };
@@ -88,6 +111,10 @@ class Insights : public QWidget {
     ResourceTrend *graph = new ResourceTrend;
     QCheckBox *freeze = new QCheckBox("Freeze display");
     QList<QPair<qint64,QJsonObject>> trend;
+    QCheckBox *tree=new QCheckBox("Tree");
+    QLineEdit *findProcess=new QLineEdit;
+    QPushButton *resume=new QPushButton("Clear selection");
+    QList<QPair<qint64,QJsonObject>> pinned;
     Snapshot last;
     int page = 0;
     void columns(QStringList names) {
@@ -108,7 +135,7 @@ class Insights : public QWidget {
         }
     }
     void render() {
-        if (freeze->isChecked() || !page) return;
+        if (!page) return;
         if (page==4) {
             comparison();
             QList<QPair<qint64,double>> points;
@@ -136,6 +163,7 @@ class Insights : public QWidget {
         if (page==5) {
             info->setText("Collection health   ·   No prompts, command arguments or response text in reports.");
             columns({"Check","Reading","Interpretation"});
+            row({"Version",AM_VERSION,"Use --version to compare the CLI"});
             row({"Collection",last.partial?"Indexing":"Ready",QString::number(last.files)+" eligible files"});
             row({"Read errors",last.unreadable,"Check permissions if nonzero"});
             row({"Storage",QSqlDatabase::isDriverAvailable("QSQLITE")?"SQLite ready":"Missing SQLite","Required for Antigravity"});
@@ -148,6 +176,9 @@ class Insights : public QWidget {
                 row({provider,m.records,"Latest "+QDateTime::fromSecsSinceEpoch(m.last).toString("hh:mm:ss")});
             return;
         }
+        const auto &visibleTrend=pinned.isEmpty() ? trend : pinned;
+        auto impact=visibleTrend.isEmpty() ? last.impact : visibleTrend.constLast().second;
+        for (const auto &point : visibleTrend) if (point.first==graph->selected) impact=point.second;
         const QStringList keys{"cpuPct","memoryBytes","readBps","writeBps"};
         int field = metric->currentIndex();
         bool local = page==3;
@@ -156,7 +187,7 @@ class Insights : public QWidget {
             return qRound64(n.toDouble()*(f>0 && f<4 ? 0.0001 : 100.0))/100.0;
         };
         QList<QPair<qint64,double>> series;
-        for (const auto &point : trend) {
+        for (const auto &point : visibleTrend) {
             if (field==4) {
                 const auto value = point.second[local ? "runtimeGPUMsPerSecond" : "aiGPUMsPerSecond"];
                 series.append({point.first,value.toDouble(-1)});
@@ -172,7 +203,9 @@ class Insights : public QWidget {
             }
             series.append({point.first,known ? total/(field ? 1e6 : 1.0) : -1});
         }
-        graph->set(series,QStringList{"%"," MB"," MB/s"," MB/s"," ms/s"}[field]);
+        const auto caption=graph->selected ? "Selected  "+QDateTime::fromSecsSinceEpoch(graph->selected).toString("HH:mm:ss")+
+            "   ·   Process readings below" : "Click a sample to inspect processes";
+        graph->set(series,QStringList{"%"," MB"," MB/s"," MB/s"," ms/s"}[field],caption);
         const int sort = rows->horizontalHeader()->sortIndicatorSection();
         const auto order = rows->horizontalHeader()->sortIndicatorOrder();
         QStringList headers{"Process","PID","CPU %","RAM MB","Read MB/s","Write MB/s"};
@@ -181,19 +214,29 @@ class Insights : public QWidget {
 #endif
         headers << "Role" << "Launched by";
         columns(headers);
-        for (QJsonValue p : last.impact["processes"].toArray()) {
+        auto processes=impact["processes"].toArray();
+        const auto filter=findProcess->text().trimmed();
+        if (tree->isChecked()) processes=processTree(processes,field==4 ? QString("gpuMsPerSecond") : keys[field]);
+        for (QJsonValue p : processes) {
             if (local && !p["local"].toBool()) continue;
-            QVariantList cells{p["name"].toString(),p["pid"].toInteger(),display(p["cpuPct"],0),
+            const auto name=p["name"].toString();
+            if (!filter.isEmpty() && !name.contains(filter,Qt::CaseInsensitive) &&
+                !p["provider"].toString().contains(filter,Qt::CaseInsensitive) &&
+                QString::number(p["pid"].toInteger())!=filter) continue;
+            const auto depth=p["depth"].toInt();
+            const auto prefix=depth ? QString(qMin(6,depth)*2,' ')+"↳ " : QString();
+            QVariantList cells{prefix+name,p["pid"].toInteger(),display(p["cpuPct"],0),
                 display(p["memoryBytes"],1),display(p["readBps"],2),display(p["writeBps"],3)};
             const auto role = p["gpuScope"].toString("other");
 #ifdef Q_OS_MACOS
             cells << (local && role!="worker" ? QVariant("—") : display(p["gpuMsPerSecond"],4));
 #endif
-            cells << role << p["launchedBy"].toString("—");
+            const auto parent=p["parentAI"].toInteger();
+            cells << role << (parent ? p["launchedBy"].toString()+" #"+QString::number(parent) : "—");
             row(cells);
         }
-        rows->setSortingEnabled(true);
-        rows->sortByColumn(sort>=2 && sort<headers.size()-1 ? sort : field+2,sort>=2 && sort<headers.size()-1 ? order : Qt::DescendingOrder);
+        rows->setSortingEnabled(!tree->isChecked());
+        if (!tree->isChecked()) rows->sortByColumn(sort>=2 && sort<headers.size()-1 ? sort : field+2,sort>=2 && sort<headers.size()-1 ? order : Qt::DescendingOrder);
         QString hint = local ? QString("Local logs today   ·   %1 tokens   ·   %2 records   ·   Runtime processes below")
             .arg(last.providers.value("Local AI").total()).arg(last.providers.value("Local AI").records)
             : page==2 ? "Per-process I/O counters. Windows includes non-disk transfers. These rates cannot measure SSD wear."
@@ -201,13 +244,13 @@ class Insights : public QWidget {
         if (!rows->rowCount()) hint += "   ·   No matching processes";
 #ifdef Q_OS_MACOS
         if (local) {
-            const int workers = last.impact["workerProcesses"].toInt();
-            hint += workers ? QString("   ·   GPU measured for %1/%2 workers").arg(last.impact["runtimeGPUProcesses"].toInt()).arg(workers)
+            const int workers = impact["workerProcesses"].toInt();
+            hint += workers ? QString("   ·   GPU measured for %1/%2 workers").arg(impact["runtimeGPUProcesses"].toInt()).arg(workers)
                             : "   ·   No recognized local worker";
             hint += ". Worker GPU time excludes app graphics and cannot confirm inference.";
         } else if (field==4) {
             hint = "Linked GPU time includes app rendering. Overlapping queues may exceed 1,000 ms/s.";
-            const auto busy = last.impact["systemGPUPercent"];
+            const auto busy = impact["systemGPUPercent"];
             if (busy.isDouble()) hint += QString("   ·   Whole Mac %1% busy").arg(busy.toDouble(),0,'f',1);
         }
 #endif
@@ -230,6 +273,23 @@ public:
         header->addWidget(reference);
         header->addWidget(compare);
         header->addWidget(metric);
+        header->addWidget(tree);
+        header->addWidget(resume);
+        resume->hide();
+        findProcess->setPlaceholderText("Search process, provider or PID");
+        findProcess->setClearButtonEnabled(true);
+        tree->setToolTip("Nearest recognized AI ancestor. Intermediate shells may be omitted. Siblings ranked by the selected metric.");
+        connect(tree,&QCheckBox::toggled,this,[this]{render();});
+        connect(findProcess,&QLineEdit::textChanged,this,[this]{render();});
+        graph->inspect=[this](qint64 t) {
+            if (page<1 || page>3) return;
+            graph->selected=t;
+            if (t && pinned.isEmpty()) pinned=trend;
+            if (!t && !freeze->isChecked()) pinned.clear();
+            resume->setVisible(t!=0);
+            render();
+        };
+        connect(resume,&QPushButton::clicked,this,[this]{graph->inspect(0);});
         header->addWidget(freeze);
         layout->addLayout(header);
         shares->setColumnCount(8);
@@ -248,6 +308,7 @@ public:
         connect(compare,&QPushButton::clicked,this,[this]{if (compareAll) compareAll();});
         layout->addWidget(shares,1);
         layout->addWidget(graph);
+        layout->addWidget(findProcess);
         layout->addWidget(rows,1);
         connect(rows,&QTableWidget::cellClicked,this,[this](int i,int) {
             if (page==4 && openProvider && rows->item(i,0)) openProvider(rows->item(i,0)->text());
@@ -257,11 +318,36 @@ public:
         rows->setShowGrid(false);
         rows->setAlternatingRowColors(true);
         rows->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        connect(freeze,&QCheckBox::toggled,this,[this]{ render(); });
+        connect(freeze,&QCheckBox::toggled,this,[this](bool checked){
+            if (checked && pinned.isEmpty()) pinned=trend;
+            if (!checked) { pinned.clear(); graph->selected=0; resume->hide(); }
+            render();
+        });
         connect(metric,&QComboBox::currentIndexChanged,this,[this]{ render(); });
+    }
+    bool checkSelection() {
+        if (page!=1 || trend.isEmpty()) return false;
+        auto prior=trend.constLast().first;
+        tree->setChecked(true);
+        graph->inspect(prior);
+        if (graph->selected!=prior || pinned.isEmpty()) return false;
+        auto next=last;
+        next.now=prior+1;
+        next.impact["processes"]=QJsonArray{};
+        reading(next);
+        if (pinned.constLast().first!=prior || graph->selected!=prior) return false;
+        graph->inspect(0);
+        tree->setChecked(false);
+        return pinned.isEmpty() && rows->rowCount()==0;
     }
     void showPage(int id) {
         page = id;
+        graph->selected=0;
+        resume->hide();
+        pinned.clear();
+        findProcess->clear();
+        findProcess->setVisible(id>=1 && id<=3);
+        tree->setVisible(id>=1 && id<=3);
         freeze->setChecked(false);
         shares->setVisible(id==4);
         reference->setVisible(id==4);
@@ -279,6 +365,6 @@ public:
         last = value;
         if (trend.isEmpty() || value.now>trend.last().first) trend.append({value.now,value.impact});
         if (trend.size()>60) trend.removeFirst();
-        render();
+        if (!freeze->isChecked() && !graph->selected) render();
     }
 };

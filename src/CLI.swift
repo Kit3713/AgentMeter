@@ -1,10 +1,16 @@
 import CoreFoundation
+import AgentMeterCore
 import Foundation
 
 @main struct Command {
   static func main() throws {
     let arg = CommandLine.arguments.dropFirst().first ?? ""
     let args = Array(CommandLine.arguments.dropFirst())
+    if arg == "--version" {
+      if args.contains("--json") { Report.json(["version":AM_VERSION,"client":"native","schema":1]) }
+      else { print("AgentMeter",AM_VERSION) }
+      return
+    }
     if arg == "help" || args.contains("--help") || args.contains("-h") {
       let topic = arg == "help" ? args.dropFirst().first ?? "" : arg
       if !args.contains("--json") && ["machines","report"].contains(topic) { print(MachineCommand.guide); return }
@@ -128,7 +134,7 @@ import Foundation
       let end = s.updated - s.updated % 60
       var groups = [String:Report.Values]()
       do {
-        try Archive().visit(end-60,end) { _,f in
+        try Archive(resolveSessions:false).visit(end-60,end) { _,f in
           groups[keys[f.source] + " · " + f.model, default:Report.Values()].add(f.counts)
         }
       } catch { Report.fail("Unable to read local history.",2) }
@@ -232,7 +238,7 @@ import Foundation
         return
       }
       print("\(flags)≈\(s.estimatedAgents) active agents · \(s.busyCount) busy · \(s.recent.count-s.busyCount) recent · \(s.childCount) recent subagents · \(s.jobCount) terminal jobs • tokens today")
-      let names = (try? Archive())?.names() ?? [:]
+      let names = (try? Archive(resolveSessions:false))?.names() ?? [:]
       for a in s.recent {
         print(
           "\(keys[a.provider]) \(a.model) \(a.id) \(a.counts.total) \(a.running ? "busy":"recent") \(duration(now-a.last)) ago\(names[a.id].map { "  " + $0 } ?? "")"

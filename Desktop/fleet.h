@@ -186,6 +186,15 @@ inline QJsonObject read(const QString &path) {
     QJsonArray reports;
     int live=0, skipped=0, partial=0;
     qint64 agents=0, tokens=0;
+    QJsonObject leaders,reporting;
+    auto measure=[&](const QString &key,const QString &host,QJsonValue v) {
+        if (!v.isDouble()) return;
+        reporting[key]=reporting.value(key).toInt()+1;
+        const auto old=leaders.value(key).toObject();
+        if (v.toDouble()>0 && (old.isEmpty() || v.toDouble()>old["value"].toDouble() ||
+            (v.toDouble()==old["value"].toDouble() && host<old["host"].toString())))
+            leaders[key]=QJsonObject{{"host",host},{"value",v}};
+    };
     const auto now=QDateTime::currentSecsSinceEpoch();
     QDir dir(path);
     if (path.isEmpty() || !dir.exists()) return {};
@@ -206,12 +215,16 @@ inline QJsonObject read(const QString &path) {
         r["fresh"]=fresh; r["ageSeconds"]=age;
         if (fresh) {
             ++live;
+            measure("cpuPercent",id,r.value("aiCPUPercent"));
+            measure("memoryBytes",id,r.value("aiMemoryBytes"));
+            measure("writeBps",id,r.value("writeBytesPerSecond"));
+            measure("runtimeCPUPercent",id,r.value("runtimeCPUPercent"));
             agents+=estimated;
             tokens+=count;
             if (r["tokensPartial"].toBool() || (!r.contains("tokens") && !r.contains("tools"))) ++partial;
         }
         reports.append(r);
     }
-    return {{"machines",reports},{"hosts",live},{"tokens",tokens},{"partialHosts",partial},{"estimatedAgents",agents},{"ignored",skipped}};
+    return {{"leaders",leaders},{"reporting",reporting},{"machines",reports},{"hosts",live},{"tokens",tokens},{"partialHosts",partial},{"estimatedAgents",agents},{"ignored",skipped}};
 }
 }

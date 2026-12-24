@@ -15,6 +15,7 @@ func gpuText(_ n: Double?) -> String {
   return n > 0 && n < 0.1 ? "<0.1" : String(format:"%.1f",n)
 }
 struct ImpactRow: Codable, Identifiable {
+  var born: UInt64? = nil
   var launchedBy: String? = nil
   var gpuMsPerSecond: Double?
   var id: Int, parent: Int, root: Int, name: String, provider: String, child: Bool
@@ -149,7 +150,7 @@ struct ProcessTracker {
       }
       rows.append(
         ImpactRow(
-          id: r.pid, parent: r.parent, root: root, name: r.name, provider: brand, child: child,
+          born: r.born, id: r.pid, parent: r.parent, root: root, name: r.name, provider: brand, child: child,
           cpu: percent, memory: r.memory, read: diffCounter(r.read, old?.read), written: writes))
     }
     for i in rows.indices where !rows[i].child && am_runner(rows[i].name) {
@@ -274,9 +275,59 @@ extension Meter {
     return notices + alarms(updated)
   }
 }
+// Preorder traversal preserves caller ranking among siblings. Filtered parents,
+// missing processes and PID reuse all create roots. Never emit a PID twice.
+struct ProcessTree {
+  var rows = [ImpactRow]()
+  var depth = [Int:Int]()
+  init(_ ranked:[ImpactRow], root:Int? = nil) {
+    let lookup = Dictionary(ranked.map { ($0.id,$0) },uniquingKeysWith:{ a,_ in a })
+    var children = [Int:[ImpactRow]](), roots = [ImpactRow]()
+    for r in ranked {
+      if let p = lookup[r.parent], p.id != r.id, (p.born ?? 0) <= (r.born ?? UInt64.max) {
+        children[p.id,default:[]].append(r)
+      } else { roots.append(r) }
+    }
+    let starts = root.map { lookup[$0].map { [$0] } ?? [] } ?? (roots + ranked)
+    for first in starts where depth[first.id] == nil {
+      var stack = [(first,0)]
+      while let (r,level) = stack.popLast() {
+        guard depth[r.id] == nil else { continue }
+        depth[r.id] = level
+        rows.append(r)
+        for child in (children[r.id] ?? []).reversed() { stack.append((child,level+1)) }
+      }
+    }
+  }
+  func branch(_ pid:Int) -> [ImpactRow] {
+    guard let i = rows.firstIndex(where: { $0.id == pid }), let level = depth[pid] else { return [] }
+    return [rows[i]] + rows.dropFirst(i+1).prefix { (depth[$0.id] ?? 0) > level }
+  }
+}
+
+// Tokens are timestamped events near a resource reading. They cannot identify which process caused it.
+struct SampleUsage {
+  let from:Int, until:Int
+  var tokens = 0, records = 0, byModel = [String:Int]()
+  init(_ sample:Load, db:Archive) throws {
+    until = sample.t + 1
+    from = until - max(1,Int(sample.seconds.rounded()))
+    try db.visit(from,until) { _,f in
+      tokens += f.counts.total
+      records += 1
+      byModel[keys[f.source] + " · " + f.model,default:0] += f.counts.total
+    }
+  }
+  var ranked:[String] { byModel.keys.sorted {
+    let a=byModel[$0] ?? 0, b=byModel[$1] ?? 0
+    return a == b ? $0 < $1 : a > b
+  } }
+}
 struct ProcessReport {
   static let guide = """
     agentmeter impact [--provider name] [--sort cpu|ram|read|write|gpu] [--limit 1..100] [--json]
+    agentmeter impact --tree [--pid ROOT] [--limit 1..100] [--json]
+    agentmeter impact --at UNIX [--json]     nearest archived interval ending at or after UNIX
     agentmeter impact --by provider [--sort write] [--limit 5] [--json]
     agentmeter impact --since 1h|today|7d|month|all [--until YYYY-MM-DD] [--json]
     agentmeter disk [--json]
@@ -304,6 +355,8 @@ struct ProcessReport {
       }
       return
     }
+    var tree = false
+    var at: Int?
     var scope = "all"
     var pid: Int?
     var liveOptions = false
@@ -318,7 +371,9 @@ struct ProcessReport {
     while let a = it.next() {
       guard seen.insert(a).inserted else { Report.fail(guide) }
       if a == "--json" { continue }
+      if cmd == "impact" && a == "--tree" { tree = true; liveOptions = true; continue }
       guard cmd == "impact", let v = it.next(), !v.hasPrefix("--"), !v.isEmpty else { Report.fail(guide) }
+      if a == "--at", let t = Int(v), t > 0, t <= epoch() { at = t; continue }
       if a != "--since" && a != "--until" { liveOptions = true }
       if a == "--scope", ["direct","children","all","local"].contains(v) {
         scope = v
@@ -340,13 +395,31 @@ struct ProcessReport {
         Report.fail(guide)
       }
     }
+    if tree && grouped { Report.fail(guide) }
+    if let at {
+      guard !liveOptions, since == nil, until == nil else { Report.fail(guide) }
+      guard let db = try? Archive(resolveSessions:false),
+        let l = try? db.loads(at,at+161).first, l.t-at < max(1,Int(l.seconds.rounded())),
+        let traffic = try? SampleUsage(l,db:db) else { Report.fail("No archived measurement covers that second.",2) }
+      if json {
+        Report.json(["from":traffic.from,"until":traffic.until,"sampleEnd":l.t,"seconds":l.seconds,
+          "cpuPercent":l.machineShare as Any,"memoryBytes":l.memory as Any,"read":l.read as Any,
+          "written":l.written as Any,"tokens":traffic.tokens,"records":traffic.records,
+          "tokensByModel":traffic.byModel,"attribution":"time overlap only"])
+      } else {
+        print("Sample ending",l.t,pct(l.machineShare),"CPU",bytes(l.memory),"RAM",bytes(l.written),"written")
+        print(traffic.tokens,"tokens in",traffic.records,"records · time overlap only")
+        for key in traffic.ranked { print(key,traffic.byModel[key] ?? 0) }
+      }
+      return
+    }
     if since != nil || until != nil {
       guard let since, !liveOptions, let start = Report.moment(since, meter.updated),
         let end = until.map({ Report.moment($0, meter.updated) })
           ?? (since == "yesterday" ? Report.moment("today", meter.updated) : meter.updated + 1),
         end > start, end <= meter.updated + 1
       else { Report.fail(guide) }
-      guard let s = try? Archive().loads(start, end) else { Report.fail("History unavailable", 2) }
+      guard let s = try? Archive(resolveSessions:false).loads(start, end) else { Report.fail("History unavailable", 2) }
       let cpu = s.compactMap { $0.peakCPUPercent ?? $0.machineShare }
       let seconds = s.reduce(0.0) { $0 + $1.seconds }
       let peak = cpu.max()
@@ -365,6 +438,7 @@ struct ProcessReport {
           "runtimeObservedSeconds": runtimeSeconds, "runtimeCoreSeconds": coreSeconds,
           "runtimeRead": measuredSum(runtime.map { $0.runtimeRead }) as Any,
           "runtimeWritten": runtimeWrites as Any,
+          "peakCPUSampleEnd": s.max(by:{ ($0.peakCPUPercent ?? $0.machineShare ?? -1) < ($1.peakCPUPercent ?? $1.machineShare ?? -1) }).flatMap { peak == nil ? nil : $0.t } as Any,
           "from": start, "until": end, "observedSeconds": seconds, "samples": s.count,
           "averageCPUPercent": Load.averageCPU(s) as Any, "peakCPUPercent": peak as Any, "peakMemoryBytes": ram as Any, "read": read as Any,
           "written": written as Any, "direct": direct as Any, "children": child as Any,
@@ -390,9 +464,9 @@ struct ProcessReport {
     let age = epoch() - l.t
     let filtered = impact.rows.filter { row in
       (provider.isEmpty || row.provider.lowercased() == provider) &&
-        (scope == "all" || (scope == "local" ? row.isLocal : (scope == "children") == row.child)) && (pid == nil || pid == row.id)
+        (scope == "all" || (scope == "local" ? row.isLocal : (scope == "children") == row.child)) && (tree || pid == nil || pid == row.id)
     }
-    let matched = ClientLoad("matched", filtered)
+    let matched = ClientLoad("matched", tree ? ProcessTree(filtered,root:pid).rows : filtered)
     func object<T: Encodable>(_ item: T, _ cpu: Double?) -> [String:Any] {
       guard let encoded = try? JSONEncoder().encode(item),
         var obj = try? JSONSerialization.jsonObject(with: encoded) as? [String:Any]
@@ -427,11 +501,16 @@ struct ProcessReport {
       default: return row.cpu ?? -1
       }
     }
-    let rows = filtered
-      .sorted { value($0) > value($1) }
+    let ordered = filtered.sorted { value($0) == value($1) ? $0.id < $1.id : value($0) > value($1) }
+    let hierarchy = tree ? ProcessTree(ordered,root:pid) : nil
+    let rows = hierarchy?.rows ?? ordered
     if json {
       let list = cmd == "disk" ? [] : Array(rows.prefix(limit))
-      Report.json(["ageSeconds":age, "returnedCount":list.count, "load":object(l,l.cpu), "rows":list.map { object($0,$0.cpu) },
+      Report.json(["ageSeconds":age, "returnedCount":list.count, "load":object(l,l.cpu), "rows":list.map { row -> [String:Any] in
+          var result = object(row,row.cpu)
+          if let hierarchy { result["depth"] = hierarchy.depth[row.id] }
+          return result
+        },
         "matched":object(matched,matched.cpu), "notes":impact.notes])
       return
     }
@@ -451,7 +530,7 @@ struct ProcessReport {
     print("PID parent provider process link CPU% cores RAM read write GPU-ms/s scope")
     for row in rows.prefix(limit) {
       print(
-        row.id, row.parent, row.provider, row.name, row.child ? "child" : "direct", pct(l.share(row.cpu)), l.coreLabel(row.cpu),
+        String(repeating:"  ",count:min(32,hierarchy?.depth[row.id] ?? 0)) + String(row.id), row.parent, row.provider, row.name, row.child ? "child" : "direct", pct(l.share(row.cpu)), l.coreLabel(row.cpu),
         bytes(row.memory), bytes(row.read), bytes(row.written), gpuText(row.gpuMsPerSecond), row.gpuScope)
     }
   }

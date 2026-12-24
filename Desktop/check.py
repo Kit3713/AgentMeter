@@ -52,6 +52,12 @@ with tempfile.TemporaryDirectory() as tmp:
         (folder / "data.jsonl").write_text((json.dumps(row)+"\n")*2)
     def query(*args):
         return json.loads(subprocess.check_output([binary, "--json", "--scan", *args], env=env))
+    version=json.loads(subprocess.check_output([binary,"--version","--json"],env=env))
+    assert version["client"]=="qt" and version["schema"]==1
+    compact=query("--by","models","--compact","--filter","Qwen")
+    assert len(compact["models"])==1 and "impact" not in compact and "today" not in compact and "quotas" not in compact
+    tree=query("--tree")
+    assert "tree" in tree and "impact" not in tree and all("depth" in p for p in tree["tree"])
     result = query()
     assert result["today"]["total"] == 213 and result["today"]["records"] == 5
     assert result["providers"]["AG Gemini"]["total"] == result["providers"]["AG Claude/GPT"]["total"] == 18

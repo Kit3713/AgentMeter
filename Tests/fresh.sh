@@ -17,6 +17,16 @@ d=json.load(sys.stdin)
 assert d["overall"]["total"]==60
 assert d["overall"]["pricedRecords"]==2 and abs(d["overall"]["estimatedUSD"]-.0004596)<1e-10
 assert {x["key"]:x["total"] for x in d["rows"]}=={"Codex":30,"Claude Code":20,"Grok":10}'
+"$cli" --version --json | python3 -c 'import sys,json; assert json.load(sys.stdin)["client"]=="native"'
+"$cli" impact --tree --pid 11 --json | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert [(r["id"],r["depth"]) for r in d["rows"]]==[(11,0),(12,1)] and d["matched"]["count"]==2'
+"$cli" impact --at "$(cat "$HOME/when")" --json | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["cpuPercent"]==10 and d["tokens"]==sum(d["tokensByModel"].values())==60 and d["records"]==3'
+echo "PASS • live subtree and archived sample with model activity"
 # No real provider login, network requests, or model calls.
 reset=$(($(date +%s)+3600))
 printf '{"rate_limits":{"five_hour":{"used_percentage":36,"resets_at":%s}}}' "$reset" | "$cli" statusline | grep -q 'CC 5h 64% left'
@@ -109,6 +119,15 @@ for path in sys.argv[1:]:
     data=json.loads(raw)
     totals=data.get("fleet",data)
     assert totals["hosts"]==3 and totals["tokens"]==180,(totals["hosts"],totals["tokens"])
+CHECK
+  "$cli" machines --compact --folder "$area/fleet" > "$area/compact-swift"
+  "$2" --machines --compact --folder "$area/fleet" > "$area/compact-qt"
+  python3 - "$area/compact-swift" "$area/compact-qt" <<'CHECK'
+import sys,json
+a,b=[json.load(open(p)) for p in sys.argv[1:]]
+assert "machines" not in a and "machines" not in b
+for key in ["hosts","tokens","reporting","leaders","partialHosts"]:
+    assert a["fleet"][key]==b[key], key
 CHECK
   echo "PASS • Swift and Qt agree on detailed, token-only and duplicate Fleet reports"
 fi

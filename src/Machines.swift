@@ -29,6 +29,18 @@ struct FleetModel:Codable {
   var line:String { "\(tool) · \(model)   ·   \(input.formatted()) input   \(cached.formatted()) cached   \(output.formatted()) output" }
 }
 struct FleetSummary: Codable {
+  struct Leader: Codable {
+    let host:String, value:Double
+  }
+  var leaders = [String:Leader]()
+  var reporting = [String:Int]()
+  private mutating func measure(_ key:String,_ host:String,_ value:Double?) {
+    guard let value else { return }
+    reporting[key,default:0] += 1
+    guard value > 0 else { return }
+    if let old = leaders[key], old.value > value || (old.value == value && old.host <= host) { return }
+    leaders[key] = Leader(host:host,value:value)
+  }
   var partialHosts = 0
   var hosts = 0, stale = 0, detailed = 0, estimatedAgents = 0, jobs = 0
   var tokens = 0, priced = 0, records = 0
@@ -39,6 +51,10 @@ struct FleetSummary: Codable {
     for r in reports {
       guard r.fresh(now) else { stale += 1; continue }
       hosts += 1
+      measure("cpuPercent",r.id,r.aiCPUPercent)
+      measure("memoryBytes",r.id,r.aiMemoryBytes.map(Double.init))
+      measure("writeBps",r.id,r.writeBytesPerSecond.map(Double.init))
+      measure("runtimeCPUPercent",r.id,r.runtimeCPUPercent)
       if r.tokensPartial == true || (r.tokens == nil && r.tools == nil) { partialHosts += 1 }
       if let n = r.aiCPUPercent { cores += r.cores; cpu += n * Double(r.cores) }
       if let n = r.aiMemoryBytes { memoryBytes = (memoryBytes ?? 0) + n }
@@ -237,7 +253,7 @@ struct SpeedReport: Decodable {
 enum MachineCommand {
   static let guide = """
   agentmeter report --name HOST [--tokens] [--details] [--models] [--announce] [--folder DIR [--every 15..60]]
-  agentmeter machines [--folder DIR] [--name HOST] [--json]
+  agentmeter machines [--folder DIR] [--name HOST] [--json] [--compact]
   report measures this machine independently for one second. Without --folder it prints JSON.
   A folder must already exist. Use a unique label per machine. With --every, keep updating a
   single HOST.agentmeter.json file until stopped. No network listener or automatic file transfer.
@@ -255,7 +271,7 @@ enum MachineCommand {
     let send = args[0] == "report"
     while let key = it.next() {
       guard options[key] == nil else { Report.fail(guide) }
-      if (key == "--json" && !send) || (["--tokens","--details","--models","--announce"].contains(key) && send) { options[key] = "yes"; continue }
+      if (["--json","--compact"].contains(key) && !send) || (["--tokens","--details","--models","--announce"].contains(key) && send) { options[key] = "yes"; continue }
       guard key == "--name" || key == "--folder" || (send && key == "--every"),
         let value = it.next(), !value.isEmpty, !value.hasPrefix("--") else { Report.fail(guide) }
       options[key] = value
@@ -269,6 +285,11 @@ enum MachineCommand {
       let now = epoch()
       let reports = inventory.items.filter { options["--name"] == nil || $0.id == options["--name"] }
       let fleet = FleetSummary(reports,now:now)
+      if options["--compact"] != nil {
+        let summary = try? JSONSerialization.jsonObject(with:JSONEncoder().encode(fleet))
+        Report.json(["fleet":summary ?? [:],"ignored":inventory.ignored])
+        return
+      }
       if options["--json"] != nil {
         let data = reports.map { r -> [String:Any] in
           var fields = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as? [String:Any]) ?? [:]

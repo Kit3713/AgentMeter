@@ -600,6 +600,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
         const auto p = current.value(pid);
         const auto client = am_client(p.name.toUtf8().constData());
         QJsonObject row = rates(previous,Processes{{pid,p}},elapsed,QThread::idealThreadCount());
+        if (p.parentAI>0) row["parentAI"]=p.parentAI;
         if (!p.launchedBy.isEmpty()) row["launchedBy"]=p.launchedBy;
         row["pid"] = pid;
         row["name"] = p.name;

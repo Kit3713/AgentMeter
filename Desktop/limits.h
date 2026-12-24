@@ -128,7 +128,7 @@ inline void check(QJsonObject &limits, bool ag)
     p.setStandardErrorFile(QProcess::nullDevice());
     p.start(binary,QStringList{ag?"usage":"app-server"});
     if (!p.waitForStarted(2000)) return;
-    if (!ag) p.write(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentmeter","title":"AgentMeter","version":"0.4.2"}}}
+    if (!ag) p.write(R"({"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentmeter","title":"AgentMeter","version":"0.4.3"}}}
 {"method":"initialized","params":{}}
 {"id":2,"method":"account/rateLimits/read","params":{}}
 )");

@@ -18,9 +18,11 @@ final class Store: ObservableObject {
   @Published var compareBase = -1
   @Published var compareMetric = "Total"
   @Published var compareWindow = "Today"
+  private var retainsProcesses = true
   func compare(_ section:String, fiveHours:Bool = false) {
     if section == "Overview" { comparison = nil; return }
     let page = comparison ?? Store()
+    page.retainsProcesses = false
     page.tab = 0
     page.group = section
     page.data = data
@@ -60,6 +62,37 @@ final class Store: ObservableObject {
   @Published var setupClaude = UserDefaults.standard.object(forKey:"checkClaude") as? Bool ?? true
   @Published var setupCodex = UserDefaults.standard.object(forKey:"checkCodex") as? Bool ?? true
   @Published var setupPoll = UserDefaults.standard.object(forKey:"poll") as? Bool ?? true
+  @Published var treeMode = false
+  @Published var detailBirth: UInt64?
+  // Only the primary dashboard retains recent process snapshots. No extra disk writes.
+  private var processHistory = [Impact]()
+  @Published var selectedLoad: Load?
+  @Published var selectedImpact: Impact?
+  @Published var overlap: SampleUsage?
+  @Published var overlapNotice = ""
+  private var sampleTicket = 0
+  func selectResource(_ sample: Load?) {
+    sampleTicket += 1
+    let ticket = sampleTicket
+    selectedLoad = sample
+    selectedImpact = nil
+    details = nil
+    overlap = nil
+    overlapNotice = ""
+    guard let sample else { return }
+    if span == "Live" {
+      selectedImpact = processHistory.last { $0.load.t == sample.t }
+    }
+    overlapNotice = "Checking indexed activity…"
+    historyQueue.async { [weak self] in
+      let traffic = try? SampleUsage(sample, db:Archive(resolveSessions:false))
+      DispatchQueue.main.async {
+        guard let self, ticket == self.sampleTicket else { return }
+        self.overlap = traffic
+        self.overlapNotice = traffic == nil ? "Usage index unavailable" : ""
+      }
+    }
+  }
   @Published var processSearch = ""
   @Published var processScope = "All"
   var chartMinutes: Int { max(1, settings.integer(forKey:"chartMinutes")) }
@@ -71,13 +104,27 @@ final class Store: ObservableObject {
   @Published var frozen: ViewData?
   @Published var data: ViewData? {
     didSet {
-      if frozen != nil && data?.impact == nil { frozen = nil }
+      if let impact = data?.impact {
+        if retainsProcesses && pinnedSource == nil && processHistory.last?.load.t != impact.load.t {
+          processHistory.append(impact)
+          if processHistory.count > 60 { processHistory.removeFirst() }
+        }
+      } else {
+        processHistory.removeAll()
+        if selectedLoad != nil { selectResource(nil) }
+        if frozen != nil { frozen = nil }
+      }
       inspector?.data = data
       if tab == 3 { comparison?.data = data }
     }
   }
   @Published var tab = 2 {
-    didSet { if !isResourcePage && frozen != nil { frozen = nil } }
+    didSet {
+      if !isResourcePage {
+        if frozen != nil { frozen = nil }
+        if selectedLoad != nil { selectResource(nil) }
+      }
+    }
   }
   var isResourcePage: Bool { tab == 1 || tab == 5 }
   @Published var order = 0
@@ -91,7 +138,7 @@ final class Store: ObservableObject {
   @Published var setup = !fm.fileExists(atPath: Source.file.path)
   @Published var interval = "Auto"
   @Published var span = "Today" {
-    didSet { if span != oldValue && frozen != nil { frozen = nil } }
+    didSet { if span != oldValue { frozen = nil; selectResource(nil) } }
   }
   @Published var from = dateAt(midnight(epoch(), -30))
   @Published var to = Date()
@@ -324,7 +371,7 @@ struct LiveControls: View {
   @ObservedObject var store: Store
   var body: some View {
     HStack {
-      TextField("Filter by title, provider, model or session", text: $store.filter).textFieldStyle(
+      TextField("Search title, provider, model, PID, job or subagent", text: $store.filter).textFieldStyle(
         .roundedBorder)
       Toggle("Busy or recent", isOn: $store.recentOnly)
       Picker("Rank by", selection: $store.order) {
@@ -366,6 +413,14 @@ struct LiveTable: View {
     let prefix = (jobs > 0 ? "\(jobs) jobs · " : "") + (a.children.map { "\($0.count) sub · " } ?? "")
     return prefix + (d.names[a.id] ?? providers[a.provider]) + " · " + a.model + " · " + a.id
   }
+  func matches(_ a: Agent) -> Bool {
+    let filter = store.filter.trimmingCharacters(in:.whitespaces)
+    if filter.isEmpty { return true }
+    let fields = [providers[a.provider],a.id,a.model,d.names[a.id] ?? "",a.signal ?? "",a.processID.map(String.init) ?? ""]
+    if fields.contains(where: { $0.localizedCaseInsensitiveContains(filter) }) { return true }
+    if a.jobs?.contains(where:{ "\($0.id) \($0.pid) \($0.label)".localizedCaseInsensitiveContains(filter) }) == true { return true }
+    return a.children?.contains { "\($0.model) \($0.id)".localizedCaseInsensitiveContains(filter) } == true
+  }
   func rank(_ a: Agent) -> Int {
     let v = d.activity[a.id] ?? Activity()
     switch store.order {
@@ -395,9 +450,7 @@ struct LiveTable: View {
     let now = d.meter.updated
     let agents = d.agents.filter { a in
       (!store.recentOnly || a.running || a.last >= now - 120)
-        && (store.filter.isEmpty
-          || (providers[a.provider] + " " + a.id + " " + a.model + " " + (d.names[a.id] ?? "")).localizedCaseInsensitiveContains(
-            store.filter))
+        && matches(a)
     }.sorted { a, b in
       if a.running != b.running { return a.running }
       return rank(a) == rank(b) ? a.last > b.last : rank(a) > rank(b)
@@ -515,6 +568,7 @@ private struct ReadingStatus: View {
     if let d = store.frozen ?? store.data {
       if store.isResourcePage && store.span == "Live" && d.impact != nil {
         Button {
+          if store.frozen != nil { store.selectResource(nil) }
           store.frozen = store.frozen == nil ? store.data : nil
         } label: {
           Label(store.frozen == nil ? "Freeze" : "Resume",

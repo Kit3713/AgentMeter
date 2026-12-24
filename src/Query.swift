@@ -152,6 +152,9 @@ struct Report {
       agentmeter quotas [--json]       used and left, sources, timestamps and stale windows
       agentmeter history 5m            1m, 5m, 15m, 1h or 1d buckets
       agentmeter impact [--json]       process and machine load
+      agentmeter impact --tree        show linked processes, optionally below --pid N
+      agentmeter impact --at UNIX     archived sample and overlapping usage
+      agentmeter --version [--json]    identify the installed helper
       agentmeter diagnose              resource warnings and session changes
       agentmeter disk                  host, client and child process writes
       agentmeter resets | alerts       fresh windows or attention needed
@@ -207,7 +210,7 @@ struct Report {
   static func help(_ args: [String]) {
     if args.contains("--json") {
       json([
-        "commands": commands,
+        "commands": commands, "version": AM_VERSION, "schema": 1,
         "tps":"--json for the last full clock minute, observed output vs timed decode and prefill tok/s",
         "models":"--json for account-model totals, size and timing distributions, API cost, coverage and outcomes",
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
@@ -217,10 +220,10 @@ struct Report {
         "savings":"local usage logs priced at Claude API list prices, --json",
         "brief":"snapshot only, top CPU, memory and write rate, --json",
         "report":"--name HOST [--tokens] [--details] [--models] [--announce] [--folder DIR [--every 15..60]]",
-        "machines":"[--folder DIR] [--name HOST] [--json]",
+        "machines":"[--folder DIR] [--name HOST] [--json] [--compact] for just fleet totals, leaders and coverage",
         "impact": [
           "filters": ["--provider", "--limit", "--sort", "--by provider", "--since", "--until",
-                      "--scope", "--pid"],
+                      "--scope", "--pid", "--tree", "--at"],
           "liveScopes": ["direct", "children", "all", "local"],
           "sort": ["cpu", "ram", "read", "write", "gpu"],
           "scope": "global load, filtered process rows",
@@ -536,7 +539,7 @@ struct Report {
         if allowed.isEmpty { fail("No matching source. Run agentmeter sources.") }
       }
     }
-    guard let db = try? Archive() else {
+    guard let db = try? Archive(resolveSessions:group == "session" || opts["--session"] != nil) else {
       fail("Usage index unavailable. Open AgentMeter.", 2)
     }
     let formatter = DateFormatter()

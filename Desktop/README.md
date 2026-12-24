@@ -69,17 +69,27 @@ Use the fully qualified path to agentmeter.exe on Windows, with escaped backslas
 4. To import additional services, choose **Customize → Add provider** to create a new feed directory, or open the existing API usage folders. Put JSONL files under ~/.agentmeter/feeds/ProviderName/ using one directory per provider or account. Choose a dedicated, non-overlapping folder for Ollama or other local inference logs. See [formats and field meanings](../METRICS.md).
 5. Hover over a provider in the strip for its token mix and quota, then click it to open Models, Sessions, Daily or Live agents in the main window. Grok and custom feeds can appear before their first record. Use **Quotas** for today's totals and select a reference provider to compare shares and differences. **Explore all usage** opens the all-source charts. Use History for providers, models and sessions. Choose a measure, click a row to chart it, or click a bar to narrow the table. Historical periods require Load range. This can read a large amount of data for All time. The top cards, tray, resource views and widget stay live when viewing history.
 
+## Inspect a resource spike
+
+Open Performance or Disk I/O. Select a sample to hold its process table while collection continues. Use Left and Right to move between points, then Escape or Clear selection to return to live readings. The dashboard keeps 60 recent samples in memory. Search by process name, provider or PID. Enable Tree to group recognized AI processes under their nearest recognized ancestor. Intermediate shells and other unrecognized jobs are omitted. Siblings are ranked by the selected resource.
+
 ## Agent queries
 
 Use the CLI in the table above. Examples use the Linux name.
 
 ~~~sh
 ./AgentMeterDesktop --help
+./AgentMeterDesktop --version --json
+./AgentMeterDesktop --json --tree
+./AgentMeterDesktop --json --tree --pid 1234
+./AgentMeterDesktop --json --by models --compact --filter Claude
 ./AgentMeterDesktop --json --by models --filter Claude
 ./AgentMeterDesktop --json --by agents
 ./AgentMeterDesktop --json --by sessions --minutes 15
 ./AgentMeterDesktop --json --scan --by providers --from 2026-12-01 --through 2026-12-10
 ~~~
+
+Use `--compact` to keep the requested group and freshness fields while omitting unrelated process and quota data. With `--machines --folder DIR --compact`, the CLI returns the fleet summary, including the highest positive CPU, memory and write readings and their reporting counts. Stale hosts do not contribute to those rankings.
 
 Default queries use a same-user local socket. No TCP server or model call is required. If the OS blocks local sockets, the app writes an atomic local summary at most every 30 seconds. This fallback supports unwindowed groups and text filters. A minutes query needs the live connection or explicit --scan. The latter allows reading the logs in a separate process. A single scan cannot calculate CPU or I/O deltas. Dates are local, inclusive and require --scan. Group filters leave the overall total unchanged. A stale or incomplete result exits with status 2. The summary can contain model labels, shortened session identifiers, process names and PIDs. Treat it as private.
 
