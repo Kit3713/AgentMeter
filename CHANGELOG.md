@@ -1,12 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Leave idle sessions opened by the Claude desktop app on Mac out of the active agent estimate.
+
 ## 0.5.0 · Fleet, local AI savings and disk diagnostics
 
 - Inspect the local machine, SSH peers and shared-folder reports in Fleet. Count one fresh report per host label and fall back to shared data if SSH expires.
 - Compare local AI usage with Opus, Sonnet and Haiku API prices by machine and across fresh remote hosts. Inspect input, cache reads, output, requests, long prompts and dollar components. Compare today, seven days and all recorded traffic, with calendar week and month totals in local widgets.
 - Inspect direct and child process I/O alongside host disk counters on Windows and Linux. Windows process transfers can include network and device traffic. Diagnose high CPU, memory and writes, missing measurements and agent warnings.
 - Configure a Qt local log folder without a GUI. Query `savings --fleet --json`, `disk --json`, `impact --by provider --sort write --json` and `diagnose --json`. See [supported features and measurement limits](Desktop/parity.md).
-- Leave idle sessions opened by the Claude desktop app on Mac out of the active agent estimate.
 
 ## 0.4.9 · Custom dashboards and usage detail
 

@@ -57,17 +57,17 @@ Download from [GitHub Releases](https://github.com/Kit3713/AgentMeter/releases/l
 **Linux x86-64** — Target Ubuntu 24.04 or compatible, with X11 or XWayland, standard desktop graphics libraries and libxcb-cursor0. In the download directory run
 
 ~~~sh
-chmod +x AgentMeter-0.4.9-Linux-x86_64.AppImage
-./AgentMeter-0.4.9-Linux-x86_64.AppImage
+chmod +x AgentMeter-0.5.0-Linux-x86_64.AppImage
+./AgentMeter-0.5.0-Linux-x86_64.AppImage
 ~~~
 
-If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.4.9-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
+If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.5.0-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
 
 The Qt application is written in [C++](main.cpp) and shares native code in [SharedCore](../SharedCore). See [packaging scripts](../Packaging/Qt) and the [CI workflow](../.github/workflows/check.yml). Packaged builds include shared Qt libraries, notices and licenses. The matching Qt Base source archive is a separate release download for developers.
 
 ### Release checks
 
-[v0.4.9 CI](https://github.com/Kit3713/AgentMeter/actions/runs/51511720115) installed the Windows x64 setup executable on Windows Server 2022 and ran the installed desktop and CLI checks. Ubuntu 24.04 ran the x86-64 AppImage under a virtual X display. The Qt tests on macOS compared the same synthetic model usage, model comparisons, fragmented tool calls and Fleet reports against the native CLI.
+[v0.5.0 CI](https://github.com/Kit3713/AgentMeter/actions/runs/51522164421) installed the Windows x64 setup executable on Windows Server 2022 and ran the installed desktop and CLI checks. Ubuntu 24.04 ran the x86-64 AppImage under a virtual X display. The Qt tests on macOS compared the same synthetic model usage, model comparisons, fragmented tool calls and Fleet reports against the native CLI.
 
 We verified the installed Windows Claude status line with synthetic percentages from PowerShell and Git Bash, and captured native Qt previews at 100%, 125% and 150% scaling. Earlier hardware checks included the v0.4.4 installer and the v0.4.5 dashboard on Windows 11. Hardware counters, desktop tray behavior and live provider accounts still need per-machine validation.
 
@@ -82,8 +82,8 @@ Select a provider, switch to Models and select a row. Compare records and token 
 To repeat a headless check in a disposable user profile, run this from the folder with the executable AppImage.
 
 ~~~sh
-QT_QPA_PLATFORM=offscreen ./AgentMeter-0.4.9-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
-./AgentMeter-0.4.9-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
+QT_QPA_PLATFORM=offscreen ./AgentMeter-0.5.0-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
+./AgentMeter-0.5.0-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
 ~~~
 
 Qt’s offscreen plugin can print `This plugin does not support propagateSizeHints()`. Check for the final PASS messages and a zero exit status. These tests cannot verify physical displays, window placement or desktop-specific tray integration.

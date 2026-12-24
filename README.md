@@ -18,14 +18,14 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 See the [platform checklist and savings examples](Desktop/parity.md). The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. Windows and Linux packages include the Qt runtime and SQLite plugin. No developer tools are required.
 
-| Platform | v0.4.9 download | Launch |
+| Platform | v0.5.0 download | Launch |
 |---|---|---|
-| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-Windows-x64-Setup.exe) | Quit the previous dashboard, install for your account and open AgentMeter from Start. The EXE is unsigned. |
-| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-Linux-x86_64.AppImage) | Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
-| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
-| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
+| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.5.0/AgentMeter-0.5.0-Windows-x64-Setup.exe) | Quit the previous dashboard, install for your account and open AgentMeter from Start. The EXE is unsigned. |
+| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.5.0/AgentMeter-0.5.0-Linux-x86_64.AppImage) | Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
+| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.5.0/AgentMeter-0.5.0-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.5.0/AgentMeter-0.5.0-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
+| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.5.0/AgentMeter-0.5.0-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.5.0/AgentMeter-0.5.0-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
 
-Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
+Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.5.0/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
 
 ![Windows Agents dashboard showing provider limits, activity charts and sessions](Desktop/screenshots/windows-agents.png)
 
@@ -162,7 +162,7 @@ Open **Local AI** for live CPU, memory and I/O charts. Select a runtime to inspe
 {"id":"demo-001","model":"example-local","created":1798005600,"usage":{"prompt_tokens":120,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":40}}}
 ```
 
-**Local AI savings** in the v0.5.0 source compares today's local traffic, the last seven calendar days and all recorded usage at [standard API prices](https://platform.claude.com/docs/en/about-claude/pricing). Expand the assumptions to check USD rates per million tokens. Use `agentmeter savings` or `agentmeter savings --json` for the same comparison, including input, cache reads and output. Only enabled Local AI logs count. An empty log produces no estimate.
+**Local AI savings** in v0.5.0 compares today's local traffic, the last seven calendar days and all recorded usage at [standard API prices](https://platform.claude.com/docs/en/about-claude/pricing). Expand the assumptions to check USD rates per million tokens. Use `agentmeter savings` or `agentmeter savings --json` for the same comparison, including input, cache reads and output. Only enabled Local AI logs count. An empty log produces no estimate.
 
 Use **Fleet** to inspect each machine or compare all fresh remote reports. Use the same host label for both connections. A fresh SSH report takes priority, with automatic fallback to a fresh folder report. The dashboard keeps this computer separate from remote totals. The [savings guide](Desktop/parity.md#verify-an-estimate) explains windows and costs.
 
