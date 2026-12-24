@@ -90,9 +90,10 @@ struct ModelDistribution {
   init(_ profile: inout AMModelProfile, _ dimension:Int) {
     self.dimension = dimension
     let d = Int32(dimension)
-    bins = (0..<6).map { Int(am_frequency(&profile,d,Int32($0))) }
-    volume = dimension<3 ? (0..<6).map { Int(am_volume(&profile,d,Int32($0))) } : []
-    bounds = (0..<5).map { Int(am_bound(d,Int32($0))) }
+    let count = Int(am_bin_count(d))
+    bins = (0..<count).map { Int(am_frequency(&profile,d,Int32($0))) }
+    volume = dimension<3 ? (0..<count).map { Int(am_volume(&profile,d,Int32($0))) } : []
+    bounds = (0..<(count-1)).map { Int(am_bound(d,Int32($0))) }
     minimum = Int(am_extreme(&profile,d,0))
     maximum = Int(am_extreme(&profile,d,1))
     p50 = Int(am_percentile_bin(&profile,d,50))
@@ -100,7 +101,7 @@ struct ModelDistribution {
   }
   func label(_ index: Int) -> String {
     guard bins.indices.contains(index) else { return "—" }
-    if index == 5 { return "> " + bounds[4].formatted() }
+    if index == bounds.count { return "> " + bounds[index-1].formatted() }
     return (index == 0 ? "0" : (bounds[index-1]+1).formatted()) + "–" + bounds[index].formatted()
   }
   var json: [String:Any] {
@@ -377,7 +378,11 @@ struct Report {
     mutating func add(_ c: Counts, at time:Int? = nil, price:APICost? = nil, profile:Bool = false,
                       window:Range<Int>? = nil) {
       if let time, let window {
-        if requests==0 { outputPace=am_pace_window(Int64(window.lowerBound),Int64(window.upperBound)) }
+        if requests==0 {
+          // An unbounded query starts at this group's first recorded minute.
+          let start = window.lowerBound == 0 ? time - time % 60 : window.lowerBound
+          outputPace=am_pace_window(Int64(start),Int64(window.upperBound))
+        }
         am_pace_add(&outputPace,Int64(time),Int64(c.output))
       }
       if profile {

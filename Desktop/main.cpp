@@ -107,10 +107,11 @@ class Bars : public QWidget {
     QList<Bucket> buckets;
 public:
     std::function<void(qint64,qint64)> inspect;
+    int current=-1;
     void clear() { selected=-1; update(); }
     void mousePressEvent(QMouseEvent *e) override {
         if (!inspect || values.isEmpty()) return;
-        const int i = qBound(0,int(e->position().x()*60/width()),59);
+        const int i = qBound(0,int(e->position().x()*values.size()/width()),int(values.size())-1);
         selected = selected==i ? -1 : i;
         const auto t = start+i*step;
         inspect(selected<0 ? -1 : t,t+step);
@@ -121,20 +122,27 @@ public:
     void set(const Metrics &m, qint64 now, int interval, int metric, QString label, qint64 pinned, qint64 anchor)
     {
         step = interval;
+        int count=60;
         start = anchor>=0 ? anchor : (now/60/step - 59)*step;
+        if (anchor<0 && interval==30) {
+            const auto day=QDateTime::fromSecsSinceEpoch(now).date();
+            start=day.startOfDay().toSecsSinceEpoch()/60;
+            count=qMax(1,int((day.addDays(1).startOfDay().toSecsSinceEpoch()/60-start+step-1)/step));
+        }
+        current=int((now/60-start)/step);
         unit = label;
-        selected = pinned>=start && pinned<start+60*step ? int((pinned-start)/step) : -1;
-        buckets.fill(Bucket{},60);
-        values.fill(0,60);
+        selected = pinned>=start && pinned<start+count*step ? int((pinned-start)/step) : -1;
+        buckets.fill(Bucket{},count);
+        values.fill(0,count);
         for (auto [minute,n] : m.minutes.asKeyValueRange())
-            if (minute >= start && minute < start+60*step && minute <= now/60) buckets[(minute-start)/step].combine(n);
-        for (int i=0;i<60;++i) values[i] = buckets[i].metric(metric);
+            if (minute >= start && minute < start+count*step && minute <= now/60) buckets[(minute-start)/step].combine(n);
+        for (int i=0;i<count;++i) values[i] = buckets[i].metric(metric);
         update();
     }
     void mouseMoveEvent(QMouseEvent *event) override
     {
         if (values.isEmpty()) return;
-        const int i = qBound(0,int(event->position().x()*60/width()),59);
+        const int i = qBound(0,int(event->position().x()*values.size()/width()),int(values.size())-1);
         const auto time = QDateTime::fromSecsSinceEpoch((start+i*step)*60);
         QToolTip::showText(event->globalPosition().toPoint(),time.toString(step>30 ? "dd MMM hh:mm" : "hh:mm") + "   " +
                            unit + "   " + (unit=="API cost" ? buckets[i].money() : values[i]<0 ? QString("—") : QLocale().toString(values[i])) +
@@ -146,11 +154,11 @@ public:
     {
         if (values.isEmpty()) return;
         QPainter p(this);
-        const double w = width()/60.;
+        const double w = width()/double(values.size());
         const double peak = qMax<qint64>(1,*std::max_element(values.cbegin(),values.cend()));
         for (int j = 0; j < 4; ++j)
             p.fillRect(0,5+j*(height()-28)/3,width(),1,QColor("#2c3948"));
-        for (int i = 0; i < 60; ++i) {
+        for (int i = 0; i < values.size(); ++i) {
             if (i==selected) p.fillRect(QRectF(w*i,0,w,height()-23),QColor("#344e64"));
             const double h = (height()-28)*qMax<qint64>(0,values[i])/peak;
             if (unit=="Total" && values[i]>0) {
@@ -164,12 +172,12 @@ public:
                 segment(buckets[i].cached,QColor("#9e92fa"));
                 segment(buckets[i].output,QColor("#f0b579"));
             } else {
-                p.fillRect(QRectF(w*i,height()-23-h,w-2,h),i==59 ? QColor("#eab776") : QColor("#50cdb8"));
+                p.fillRect(QRectF(w*i,height()-23-h,w-2,h),i==current ? QColor("#eab776") : QColor("#50cdb8"));
                 if (values[i]<0 && buckets[i].records) p.fillRect(QRectF(w*i,height()-26,w-2,3),QColor("#eab776"));
             }
-            if (i%15==0 || i==59) {
+            if ((i%qMax(1,int(values.size()/4))==0 && i+3<values.size()) || i==values.size()-1) {
                 p.setPen(QColor("#acbdcd"));
-                p.drawText(i==59 ? width()-42 : int(i*w),height()-3,
+                p.drawText(i==values.size()-1 ? width()-42 : int(i*w),height()-3,
                            QDateTime::fromSecsSinceEpoch((start+i*step)*60).toString(step>30 ? "dd MMM" : "hh:mm"));
             }
         }
@@ -194,7 +202,9 @@ class Window : public QWidget {
             if (hosts->topLevelItem(i)->isExpanded()) expanded.insert(hosts->topLevelItem(i)->text(0));
         hosts->clear();
         fleetBanner->setText(f.isEmpty() ? "Select a private sync folder or mounted Tailscale share." :
-            QString("%1 live hosts  ·  ≈%2 agents  ·  Expand a machine for tool details").arg(f["hosts"].toInt()).arg(f["estimatedAgents"].toInt()));
+            QString("%1 live hosts  ·  ≈%2 agents  ·  %3 tokens  ·  %4 partial  ·  %5 ignored")
+            .arg(f["hosts"].toInt()).arg(f["estimatedAgents"].toInteger()).arg(compact(f["tokens"].toInteger()))
+            .arg(f["partialHosts"].toInt()).arg(f["ignored"].toInt()));
         auto show=[](QJsonValue v) {return v.isDouble() ? QString::number(v.toDouble(),'f',1) : QString("—");};
         auto size=[](QJsonValue v) {return v.isDouble() ? compact(v.toInteger()) : QString("—");};
         for (QJsonValue r : f["machines"].toArray()) {
@@ -204,6 +214,9 @@ class Window : public QWidget {
             for (QJsonValue t : r["tools"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["id"].toString(),"",size(t["agents"]),show(t["cpuPercent"]),
                     size(t["memoryBytes"]),size(t["writeBps"]),size(t["input"]),size(t["cached"]),size(t["output"]),show(t["estimatedUSD"])});
+            if (r["tools"].toArray().isEmpty()) for (QJsonValue t : r["tokens"].toArray())
+                new QTreeWidgetItem(host,QStringList{t["provider"].toString(),"Tokens only","","","","",
+                    size(t["input"]),size(t["cached"]),size(t["output"])});
             for (QJsonValue t : r["models"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["model"].toString(),t["tool"].toString(),"","","","",
                     size(t["input"]),size(t["cached"]),size(t["output"])});
@@ -1044,6 +1057,18 @@ int selfTest()
     if (!write(".codex/sessions/a.jsonl",head+R"("type":"event_msg","payload":{"type":"task_complete","turn_id":"t","duration_ms":550}})"+"\n")) return 12;
     s = scan();
     if (!s.busy.isEmpty() || s.all.metric(16)!=550) return 13;
+    auto logged=s;
+    logged.impact={}; // The machine running the test may itself have live nested agents.
+    const auto estimates=logged.estimates();
+    if (estimates.contains("Codex") || estimates.contains("Local AI") || estimates.contains("API / DeepSeek")) return 31;
+    Snapshot child;
+    child.now=100;
+    child.lastSeen["Claude Code · child"]=99;
+    child.subagents["Claude Code · child"]["worker"]=99;
+    if (child.estimates()["Claude"].toInt()!=1) return 32;
+    Metrics history;
+    history.minutes[100].output=120;
+    if (history.observedOutput(0,6125)["averageTPS"].toDouble()!=1) return 33;
     Processes a{{1,{"codex",11,0,120,90,3}}}, b{{1,{"codex",11,14,135,100,15}}};
     auto impact = rates(a,b,2,16);
     if (impact["cpuPct"].toDouble()!=43.75 || impact["writeBps"].toDouble()!=6) return 5;

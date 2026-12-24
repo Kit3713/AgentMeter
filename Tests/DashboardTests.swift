@@ -12,6 +12,17 @@ import SwiftUI
     let fixture = URL(fileURLWithPath:CommandLine.arguments[1]).resolvingSymlinksInPath()
     precondition(home.resolvingSymlinksInPath().path == fixture.path)
     try ensureSupport()
+    var interval = Load(t:100, seconds:10, cores:8, physical:1000, systemCPU:nil, swap:nil,
+      thermal:"Unknown", diskRead:nil, diskWrite:nil, direct:nil, children:nil, other:nil, visible:0, sampled:0)
+    interval.runtimeObservedSeconds=0
+    var pieces = Array(repeating:interval,count:6)
+    pieces[0].runtimeObservedSeconds=10
+    pieces[0].runtimeCPU=100
+    let sparse = Collector.average(pieces)
+    precondition(sparse.runtimeCPU==100 && sparse.runtimeObservedSeconds==10 && sparse.seconds==60)
+    for i in 1..<6 { pieces[i].runtimeObservedSeconds=10; pieces[i].runtimeCPU=0 }
+    let full = Collector.average(pieces)
+    precondition(full.runtimeObservedSeconds==60 && abs((full.runtimeCPU ?? 0)*0.6-10)<0.001)
     let pricing = PriceEditor()
     pricing.select("claude-opus-5-6")
     precondition(pricing.values.count == 8 && pricing.values[0] == "4.0")
@@ -62,6 +73,10 @@ import SwiftUI
     settle(claude)
     precondition(claude.narrowed.overall.counts.total == 58)
     precondition(claude.narrowed.models.values.first?.distribution(2)?.volume.first == 33)
+    claude.period.window = time..<(time+1)
+    claude.inspect((time-60)..<(time+60))
+    settle(claude)
+    precondition(claude.timeFilter == time..<(time+1) && claude.narrowed.overall.counts.total == 58)
     root.openSource(4)
     settle(root.inspector!)
     precondition(root.inspector!.period.overall.counts.total == 2)

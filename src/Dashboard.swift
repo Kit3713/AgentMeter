@@ -173,16 +173,18 @@ final class Store: ObservableObject {
       DispatchQueue.main.async { [weak self] in
         guard let self, self.ticket == id else { return }
         self.period = next
+        if slice != nil { self.timeFilter = subset.window }
         self.narrowed = subset
         self.loading = false
       }
     }
   }
-  func inspect(_ window: Range<Int>?) {
+  func inspect(_ requested: Range<Int>?) {
+    let window = requested.map { raw in period.window.map { raw.clamped(to:$0) } ?? raw }
     timeFilter = window
     narrowed = Period()
-    guard let window else { return }
     ticket += 1
+    guard let window, !window.isEmpty else { loading = false; timeFilter = nil; return }
     let id = ticket, scope = usageScope, model = modelFilter
     let only = pinnedSource.map { Set([$0]) }
     loading = true

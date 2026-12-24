@@ -117,6 +117,29 @@ extension MetricsTests {
 }
 
 extension MetricsTests {
+  func testReplacedLogWithSameSize() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".jsonl")
+    defer { try? FileManager.default.removeItem(at:url) }
+    let history=History(), reader=LogReader(history)
+    let iso=ISO8601DateFormatter().string(from:Date())
+    for id in ["a","b","b"] {
+      let line = "{\"type\":\"token_usage_record\",\"timestamp\":\"\(iso)\",\"payload\":{\"response_id\":\"\(id)\",\"usage\":{\"input_tokens\":5}}}\n"
+      try Data(line.utf8).write(to:url,options:.atomic)
+      reader.read(url,false)
+    }
+    XCTAssertEqual(history.pending.count,2)
+  }
+  func testAllHistoryStartsAtFirstRecordMinute() {
+    var v = Report.Values()
+    v.add(Counts(fresh:0,cached:0,output:120),at:6001,profile:true,window:0..<6125)
+    XCTAssertEqual(v.paceDetails["averageTPS"] as? Double,1)
+    XCTAssertEqual(v.lastOutputTPS,0)
+    XCTAssertEqual(v.peakOutputTPS,2)
+    for raw in [true, -1, 1.5, 1_000_000_001] as [Any] {
+      XCTAssertEqual(number(["value":raw],"value"),0)
+    }
+    XCTAssertEqual(number(["value":1],"value"),1)
+  }
   func testModelProfileBoundariesAndPartialTiming() throws {
     var v = Report.Values()
     for i in 1...20 {
@@ -124,8 +147,8 @@ extension MetricsTests {
       v.add(Counts(fresh:i == 20 ? 100001 : 500,cached:500,output:64,telemetry:meta),profile:true)
     }
     let input = try XCTUnwrap(v.distribution(0))
-    XCTAssertEqual(input.bins,[19,0,0,0,0,1])
-    XCTAssertEqual(input.volume,[19000,0,0,0,0,100501])
+    XCTAssertEqual(input.bins,[19,0,0,0,0,1,0,0,0,0,0])
+    XCTAssertEqual(input.volume,[19000,0,0,0,0,100501,0,0,0,0,0])
     XCTAssertEqual(input.p95,0)
     XCTAssertEqual(input.maximum,100501)
     let ttft = try XCTUnwrap(v.distribution(3))

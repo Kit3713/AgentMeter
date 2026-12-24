@@ -26,12 +26,14 @@ final class Collector {
     guard let archive else {
       h.pending.removeAll()
       h.timings.removeAll()
+      h.toolCalls.removeAll()
       samples.removeAll()
       return
     }
     do {
-      try archive.save(h.pending, changes: changes, samples: samples, names: h.renamed, timings: h.timings)
+      try archive.save(h.pending, changes: changes, samples: samples, names: h.renamed, timings: h.timings, toolCalls: h.toolCalls)
       h.timings.removeAll()
+      h.toolCalls.removeAll()
       h.renamed.removeAll()
       changes.removeAll()
       samples.removeAll()
@@ -72,7 +74,8 @@ final class Collector {
       var info = stat()
       if stat(path, &info) != 0 || info.st_mtimespec.tv_sec < h.now - 1800 {
         hot.removeValue(forKey:path)
-      } else if info.st_size != size {
+      } else if info.st_size != size || positions["mtime:" + path] != info.st_mtimespec.tv_sec * 1_000_000_000 + info.st_mtimespec.tv_nsec
+        || positions["inode:" + path] != Int(truncatingIfNeeded:info.st_ino) {
         changed.insert(path)
       }
     }
@@ -207,7 +210,8 @@ final class Collector {
         if url.pathExtension == "jsonl", t >= h.now - 1800 {
           hot[url.path] = UInt64(info.fileSize ?? 0)
         }
-        if url.pathExtension == "jsonl" && positions["j\(kind):" + url.path] == info.fileSize {
+        if url.pathExtension == "jsonl" && positions["j\(kind):" + url.path] == info.fileSize,
+           t < h.now - 1800, positions["mtime:" + url.path].map({ $0 / 1_000_000_000 == t }) ?? true {
           continue
         }
         if url.pathExtension == "db" && positions["m\(AGReader.cursor(i)):" + url.path] == t
@@ -270,7 +274,15 @@ final class Collector {
     } else if f.pathExtension == "jsonl" && kind != 2 && kind != 3 {
       let key = "j\(kind):" + f.path
       logs.offsets[f.path] = UInt64(max(0, positions[key] ?? 0))
+      var metadata = stat()
+      guard stat(f.path,&metadata) == 0 else { return }
+      let inode = Int(truncatingIfNeeded:metadata.st_ino)
+      if let old = positions["inode:" + f.path], old != inode { logs.offsets[f.path] = 0 }
+      logs.checkpoints[f.path] = positions["check:" + f.path]
       logs.read(f, kind == 1, profile: i)
+      if let checkpoint = logs.checkpoints[f.path] { position("check:" + f.path,checkpoint) }
+      position("inode:" + f.path,inode)
+      position("mtime:" + f.path,metadata.st_mtimespec.tv_sec * 1_000_000_000 + metadata.st_mtimespec.tv_nsec)
       if let offset = logs.offsets[f.path] { position(key, Int(offset)) }
       if let date = info.contentModificationDate, stamp(date) > h.now - 1800 {
         hot[f.path] = UInt64(info.fileSize ?? 0)
@@ -516,7 +528,11 @@ final class Collector {
     result.aiGPUMsPerSecond = mean(\.aiGPUMsPerSecond)
     result.runtimeGPUProcesses = nil
     result.workerProcesses = nil
-    result.runtimeCPU = mean(\.runtimeCPU)
+    // Integrate only measured intervals. A measured zero is different from a gap.
+    let observed = items.reduce(0.0) { $0 + ($1.runtimeObservedSeconds ?? 0) }
+    let cpuTime = items.reduce(0.0) { $0 + ($1.runtimeCPU ?? 0) * ($1.runtimeObservedSeconds ?? 0) }
+    result.runtimeObservedSeconds = observed
+    result.runtimeCPU = observed > 0 ? cpuTime / observed : nil
     result.runtimeRead = total(\.runtimeRead)
     result.runtimeWritten = total(\.runtimeWritten)
     result.directCPU = mean(\.directCPU)

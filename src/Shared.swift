@@ -107,10 +107,13 @@ struct Meter: Codable {
   var launches: [String:[String:Int]]? = nil
   var estimatedByProvider: [String:Int] {
     var sessions = [String:Int](), subs = [String:Int](), nested = [String:Int]()
-    for a in recent where sources.indices.contains(a.provider) {
+    for a in recent where sources.indices.contains(a.provider) && sources[a.provider].kind < 5 {
       let group = Report.family(a.provider)
       let name = group == "Claude Code" ? "Claude" : group
-      if a.running || a.last > updated-60 { sessions[name,default:0] += 1 }
+      let latestChild = a.children?.map(\.time).max() ?? 0
+      if a.running || (a.signal != "Codex turn ended" && a.last > max(updated-60,latestChild)) {
+        sessions[name,default:0] += 1
+      }
       subs[name,default:0] += (a.children ?? []).filter { $0.time > updated-60 }.count
     }
     for targets in (launches ?? [:]).values {

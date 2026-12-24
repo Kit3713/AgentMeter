@@ -18,27 +18,28 @@ static inline int am_finish(const char *s) {
 // Fixed space per model, independent of how many usage events are indexed.
 // Percentiles identify the containing bucket. Never interpolate synthetic timings.
 typedef struct {
-    int64_t bins[6][6], volume[3][6], minimum[6], maximum[6], samples[6];
+    int64_t bins[6][11], volume[3][11], minimum[6], maximum[6], samples[6];
 } AMModelProfile;
 
 static inline const char *am_dimension(int d) {
     static const char *names[] = {"inputWithReads","output","uncached","ttft-ms","turn-ms","total-ms"};
     return d >= 0 && d < 6 ? names[d] : "";
 }
+static inline int am_bin_count(int d) { return d == 0 ? 11 : 6; }
 static inline int64_t am_bound(int d, int i) {
-    static const int bounds[][5] = {
-        {1000,8000,32000,64000,100000}, {64,256,1024,4096,8192},
+    static const int bounds[][10] = {
+        {1000,8000,32000,64000,100000,128000,200000,256000,512000,1000000}, {64,256,1024,4096,8192},
         {256,1024,4096,16000,64000}, {250,500,1000,3000,10000},
         {1000,5000,15000,30000,60000}, {1000,5000,15000,30000,60000}
     };
-    return d >= 0 && d < 6 && i >= 0 && i < 5 ? bounds[d][i] : -1;
+    return d >= 0 && d < 6 && i >= 0 && i+1 < am_bin_count(d) ? bounds[d][i] : -1;
 }
 static inline void am_observe(AMModelProfile *p,int d,int64_t n) {
     if (n<0 || d<0 || d>=6) return;
     if (!p->samples[d] || n<p->minimum[d]) p->minimum[d]=n;
     if (!p->samples[d] || n>p->maximum[d]) p->maximum[d]=n;
     int i=0;
-    while (i<5 && n>am_bound(d,i)) ++i;
+    while (i+1<am_bin_count(d) && n>am_bound(d,i)) ++i;
     ++p->bins[d][i];
     if (d<3) p->volume[d][i]+=n;
     ++p->samples[d];
@@ -49,7 +50,7 @@ static inline void am_merge_profile(AMModelProfile *a,const AMModelProfile *b) {
         if (!a->samples[d] || b->minimum[d]<a->minimum[d]) a->minimum[d]=b->minimum[d];
         if (!a->samples[d] || b->maximum[d]>a->maximum[d]) a->maximum[d]=b->maximum[d];
         a->samples[d]+=b->samples[d];
-        for (int i=0;i<6;i++) {
+        for (int i=0;i<am_bin_count(d);i++) {
             a->bins[d][i]+=b->bins[d][i];
             if (d<3) a->volume[d][i]+=b->volume[d][i];
         }
@@ -58,14 +59,14 @@ static inline void am_merge_profile(AMModelProfile *a,const AMModelProfile *b) {
 static inline int am_percentile_bin(const AMModelProfile *p,int d,int percent) {
     if (d<0 || d>=6 || !p->samples[d] || percent<1 || percent>100) return -1;
     int64_t rank=(p->samples[d]*percent+99)/100;
-    for(int i=0;i<6;i++) if ((rank-=p->bins[d][i])<=0) return i;
+    for(int i=0;i<am_bin_count(d);i++) if ((rank-=p->bins[d][i])<=0) return i;
     return -1;
 }
 static inline int64_t am_volume(const AMModelProfile *p,int d,int bin) {
-    return d>=0 && d<3 && bin>=0 && bin<6 ? p->volume[d][bin] : 0;
+    return d>=0 && d<3 && bin>=0 && bin<am_bin_count(d) ? p->volume[d][bin] : 0;
 }
 static inline int64_t am_frequency(const AMModelProfile *p,int d,int bin) {
-    return d>=0 && d<6 && bin>=0 && bin<6 ? p->bins[d][bin] : 0;
+    return d>=0 && d<6 && bin>=0 && bin<am_bin_count(d) ? p->bins[d][bin] : 0;
 }
 static inline int64_t am_extreme(const AMModelProfile *p,int d,int maximum) {
     if(d<0 || d>=6 || !p->samples[d]) return -1;

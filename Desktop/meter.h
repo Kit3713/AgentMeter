@@ -83,7 +83,7 @@ struct Snapshot {
     QMap<QString,QMap<QString,qint64>> subagents;
     QJsonObject estimates() const;
     QMap<QString,QString> sessionModels;
-    QMap<QString,qint64> lastSeen;
+    QMap<QString,qint64> lastSeen, ended;
     QMap<QString, Metrics> providers, models, sessions;
     Metrics all;
     QJsonObject json(QString group = "providers", QString filter = {}, int minutes = 0) const;
@@ -96,6 +96,15 @@ class Reader {
     QMap<QString, qint64> offsets;
     QSet<QString> oversized;
     QSet<QByteArray> seen;
+    struct Fragment {
+        QString model, session;
+        qint64 minute;
+        bool reported;
+        QSet<QByteArray> calls;
+    };
+    QHash<QByteArray,Fragment> fragments;
+    QMap<QString,QByteArray> checkpoints;
+    QMap<QString,qint64> modified;
     struct Turn { QString id, model; qint64 minute; };
     QMap<QString,Turn> turns;
     Snapshot result;

@@ -36,6 +36,14 @@ final class CounterTests: XCTestCase {
     XCTAssertEqual(live.estimatedAgents,1)
     live.recent[0].children=[ChildActivity(id:"sub",time:live.updated,model:"m")]
     XCTAssertEqual(live.estimatedAgents,2)
+    let parentAndChild=live
+    live.recent[0].running=false
+    XCTAssertEqual(live.estimatedAgents,1)
+    live.launches=nil
+    live.recent=[Agent(id:"CX-a",provider:0,model:"test",last:live.updated,running:false)]
+    live.recent[0].signal="Codex turn ended"
+    XCTAssertEqual(live.estimatedAgents,0)
+    live=parentAndChild
     var chain=rows
     chain[7]=sample(7,3,"bash")
     chain[8]=sample(8,7,"agy")

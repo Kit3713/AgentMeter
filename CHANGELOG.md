@@ -1,11 +1,16 @@
 # Changelog
 
-## Unreleased · 0.4.2
+## 0.4.2 · Model insights and measurement accuracy
 
 - Inspect per-model distributions of record sizes, token volume and timing in both dashboards and CLIs.
 - Compare recorded output per second with measured local decode and prefill throughput.
 - Count reported stop categories, tool calls, audio and prediction tokens, Gemini tool prompts and Anthropic feed cache usage.
-- See [measurement definitions and coverage](METRICS.md#model-profiles-in-042-development-builds) before interpreting the new readings.
+- Split long inputs into finer ranges up to 1M tokens. Start all-time throughput at each model’s first recorded minute.
+- Keep chart selections inside the chosen time interval and size the Qt Today chart to the local day.
+- Merge Claude tool IDs across response fragments, detect replaced logs, and separate explicit API sessions in Qt.
+- Reduce double counting of active children, completed turns and passive inference. Preserve measured CPU time when local samples have gaps.
+- Count token-only hosts in Fleet, reject duplicate tools and filter unsupported Qt report fields.
+- See [measurement definitions and coverage](METRICS.md#model-profiles-in-042) before interpreting the new readings.
 
 ## 0.4.1 · Downloadable Qt desktops
 

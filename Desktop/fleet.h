@@ -98,9 +98,94 @@ inline bool write(const QString &path,const QJsonObject &report) {
     QSaveFile file(dst);
     return file.open(QIODevice::WriteOnly) && file.write(data)==data.size() && file.commit();
 }
+// Project untrusted shared files onto the supported schema before displaying or exporting them.
+inline bool decode(QJsonObject &report,qint64 &total,qint64 &agents) {
+    const auto r=report;
+    auto integer=[](QJsonValue v,qint64 maximum) {
+        const auto n=v.toInteger(-1);
+        return n>=0 && n<=maximum;
+    };
+    auto local=[](const QString &s) {
+        return !s.contains(QChar::Null) && am_local_provider(s.toUtf8().constData());
+    };
+    auto tool=[&](const QString &s) {
+        if (s=="Other" || s=="Local AI") return true;
+        for (const auto &c : am_clients) if (s==QString::fromLatin1(c.provider)) return true;
+        return false;
+    };
+    auto optional=[&](QJsonObject &out,const QJsonObject &in,QString name,double max,bool whole=true) {
+        const auto v=in.value(name);
+        if (v.isUndefined() || v.isNull()) return true;
+        if (whole ? !integer(v,qint64(max)) : (!v.isDouble() || v.toDouble()<0 || v.toDouble()>max)) return false;
+        out[name]=v;
+        return true;
+    };
+    const QStringList platforms{"Linux","macOS","Windows"};
+    if (!platforms.contains(r["platform"].toString()) || !integer(r["cores"],65536) || !r["cores"].toInt() ||
+        !integer(r["linked"],10000000) || !integer(r["measured"],r["linked"].toInteger()) ||
+        r["sampleSeconds"].toDouble()<=0 || r["sampleSeconds"].toDouble()>95 ||
+        !r["runtimes"].isArray() || r["runtimes"].toArray().size()>16) return false;
+    for (QJsonValue v : r["runtimes"].toArray()) if (!local(v.toString())) return false;
+    QJsonObject clean;
+    for (const QString k : {"version","id","platform","timestamp","cores","linked","measured","sampleSeconds","runtimes"})
+        clean[k]=r[k];
+    for (const QString k : {"jobs","busy","subagents","workers"}) if (!optional(clean,r,k,1e7)) return false;
+    for (const QString k : {"aiMemoryBytes","runtimeMemoryBytes","writeBytesPerSecond"}) if (!optional(clean,r,k,1e15)) return false;
+    for (const QString k : {"aiCPUPercent","runtimeCPUPercent","systemCPUPercent"}) if (!optional(clean,r,k,101,false)) return false;
+    if (r["tokensPartial"].isBool()) clean["tokensPartial"]=r["tokensPartial"];
+    if (r.contains("tokens")) {
+        const auto since=r["tokensSince"].toInteger(-1);
+        if (since<0 || since>r["timestamp"].toInteger() || r["timestamp"].toInteger()-since>90000) return false;
+        clean["tokensSince"]=since;
+    }
+    const QStringList providers{"Codex","Claude Code","Grok","Local AI"};
+    static const QRegularExpression modelName("\\A[A-Za-z0-9][A-Za-z0-9._:/+@ -]{0,95}\\z");
+    for (const QString kind : {"tools","tokens","models"}) {
+        if (!r.contains(kind)) continue;
+        const auto rows=r[kind].toArray();
+        if (!r[kind].isArray() || rows.size()>(kind=="tools" ? 32 : kind=="models" ? 24 : 4)) return false;
+        QSet<QString> seen;
+        QJsonArray filtered;
+        for (QJsonValue item : rows) {
+            const auto row=item.toObject();
+            QJsonObject out;
+            for (const QString k : {"input","cached","output"}) {
+                if (!integer(row[k],1000000000000000LL)) return false;
+                out[k]=row[k];
+                if (kind=="tools" || (kind=="tokens" && r["tools"].toArray().isEmpty())) total+=row[k].toInteger();
+            }
+            if (kind=="models") {
+                if (!modelName.match(row["model"].toString()).hasMatch() || !tool(row["tool"].toString())) return false;
+                out["model"]=row["model"]; out["tool"]=row["tool"];
+            } else {
+                const QString key=kind=="tools" ? "id" : "provider";
+                const auto name=row[key].toString();
+                if (seen.contains(name) || !(kind=="tools" ? tool(name) : providers.contains(name))) return false;
+                seen.insert(name); out[key]=name;
+            }
+            if (kind=="tools") {
+                for (const QString k : {"agents","processes","children","records","priced"}) {
+                    if (!integer(row[k],1000000000)) return false;
+                    out[k]=row[k];
+                }
+                if (row["priced"].toInteger()>row["records"].toInteger() ||
+                    row["children"].toInteger()>row["processes"].toInteger()) return false;
+                for (const QString k : {"memoryBytes","readBps","writeBps"}) if (!optional(out,row,k,1e15)) return false;
+                if (!optional(out,row,"cpuPercent",101,false) || !optional(out,row,"estimatedUSD",1e12,false) ||
+                    !optional(out,row,"gpuMsPerSecond",1e10,false)) return false;
+                agents+=row["agents"].toInteger();
+            }
+            filtered.append(out);
+        }
+        clean[kind]=filtered;
+    }
+    report=clean;
+    return true;
+}
 inline QJsonObject read(const QString &path) {
     QJsonArray reports;
-    int live=0, agents=0, skipped=0;
+    int live=0, skipped=0, partial=0;
+    qint64 agents=0, tokens=0;
     const auto now=QDateTime::currentSecsSinceEpoch();
     QDir dir(path);
     if (path.isEmpty() || !dir.exists()) return {};
@@ -111,18 +196,22 @@ inline QJsonObject read(const QString &path) {
         auto r=QJsonDocument::fromJson(file.read(16385)).object();
         auto id=r["id"].toString();
         if (!valid(id) || id+".agentmeter.json"!=name || r["version"].toInt()!=1 ||
-            r["tools"].toArray().size()>32 || r["timestamp"].toInteger()<=0 || r["timestamp"].toInteger()>4102444800LL) {
+            r.value("tools").toArray().size()>32 || r["timestamp"].toInteger()<=0 || r["timestamp"].toInteger()>4102444800LL) {
             ++skipped; continue;
         }
+        qint64 count=0, estimated=0;
+        if (!decode(r,count,estimated)) { ++skipped; continue; }
         const auto age=now-r["timestamp"].toInteger();
         const bool fresh=age>=-10 && age<=150;
         r["fresh"]=fresh; r["ageSeconds"]=age;
         if (fresh) {
             ++live;
-            for (QJsonValue t : r["tools"].toArray()) agents+=qBound(0,t["agents"].toInt(),100000);
+            agents+=estimated;
+            tokens+=count;
+            if (r["tokensPartial"].toBool() || (!r.contains("tokens") && !r.contains("tools"))) ++partial;
         }
         reports.append(r);
     }
-    return {{"machines",reports},{"hosts",live},{"estimatedAgents",agents},{"ignored",skipped}};
+    return {{"machines",reports},{"hosts",live},{"tokens",tokens},{"partialHosts",partial},{"estimatedAgents",agents},{"ignored",skipped}};
 }
 }

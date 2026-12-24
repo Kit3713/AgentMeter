@@ -72,6 +72,7 @@ final class History {
       for c in a.children ?? [] { child(a.id,c.id,c.time,c.model) }
     }
   }
+  var toolCalls = [(Int,String,Set<Int>)]()
   var timings = [(Int,String,[String:Int])]()
   var pending = [(String, Fact)]()
   private var deferred = [String: Fact]()

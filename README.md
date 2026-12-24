@@ -26,6 +26,10 @@ The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray 
 
 Compare downloads with [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.1/SHA256SUMS). The Qt packages are early builds. See [tested environments and limitations](Desktop/README.md#what-was-tested-for-v041). Report platform-specific issues with your OS version and sanitized steps.
 
+## Explore a model
+
+Open a provider in the sidebar and select **Models**. Choose a model to compare request sizes, cache reads, output and latency. Switch between record counts and token volume to spot costly long inputs. The [measurement guide](METRICS.md#model-profiles-in-042) explains how to interpret output per second, reporting coverage and local inference speed.
+
 ## Dashboard and command line
 
 The examples below use the native macOS app. For Qt, see [Windows and Linux CLI examples](Desktop/README.md#agent-queries) and [platform differences](Desktop/README.md#platform-differences).

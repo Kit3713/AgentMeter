@@ -32,10 +32,10 @@ QJsonObject Bucket::distributions() const
     for (int d=0;d<6;++d) {
         if (!p.samples[d]) continue;
         QJsonArray counts, bounds, volume;
-        for (int i=0;i<6;++i) {
+        for (int i=0;i<am_bin_count(d);++i) {
             counts.append(qint64(p.bins[d][i]));
             if (d<3) volume.append(qint64(p.volume[d][i]));
-            if (i<5) bounds.append(qint64(am_bound(d,i)));
+            if (i+1<am_bin_count(d)) bounds.append(qint64(am_bound(d,i)));
         }
         QJsonObject values{
             {"unit",d<3 ? "tokens" : "ms"},{"samples",qint64(p.samples[d])},
@@ -138,6 +138,7 @@ Metrics Metrics::slice(qint64 first, qint64 end) const
 
 QJsonObject Metrics::observedOutput(qint64 from, qint64 until) const
 {
+    if (from==0 || from==QDate(1970,1,1).startOfDay().toSecsSinceEpoch()) from=minutes.isEmpty() ? until : minutes.firstKey()*60;
     auto pace=am_pace_window(from,until);
     if (pace.end<=pace.start) return {};
     for (auto it=minutes.lowerBound(pace.start/60);it!=minutes.end() && it.key()<pace.end/60;++it)
@@ -196,8 +197,13 @@ QJsonObject Snapshot::estimates() const
         if (name=="Claude Code") name="Claude";
         if (name.startsWith("AG ")) name="Antigravity";
         providersSeen.insert(name);
-        if (busy.contains(id) || lastSeen.value(id)>now-60) sessions[name]++;
-        for (auto t : subagents.value(id)) if (t>now-60) subs[name]++;
+        if (name=="Local AI" || name.startsWith("API / ")) continue;
+        auto cutoff=qMax(now-60,ended.value(id));
+        for (auto t : subagents.value(id)) if (t>now-60) {
+            subs[name]++;
+            cutoff=qMax(cutoff,t);
+        }
+        if (busy.contains(id) || lastSeen.value(id)>cutoff) sessions[name]++;
     }
     for (QJsonValue row : impact["processes"].toArray()) if (row["launchedBy"].isString()) {
         auto name=row["provider"].toString();
@@ -344,7 +350,10 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
                 }
             }
         }
-        if (type=="turn_aborted" || type=="task_complete") result.busy.remove(key);
+        if (type=="turn_aborted" || type=="task_complete") {
+            result.busy.remove(key);
+            result.ended[key]=e.at;
+        }
         return;
     }
     if (source == "Claude Code" && row["type"] == "assistant") {
@@ -352,7 +361,37 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
         e.model = message["model"].toString();
         anthropic(e,usage);
         enrich(e,message);
-        add(message["id"].toString(), e);
+        const auto id=message["id"].toString();
+        if (id.isEmpty()) return;
+        const auto key=digest(id);
+        QSet<QByteArray> calls;
+        int anonymous=0;
+        for (QJsonValue block : message["content"].toArray()) {
+            const auto type=block["type"].toString();
+            if (type!="tool_use" && type!="server_tool_use" && type!="function_call") continue;
+            const auto call=block["id"].toString();
+            if (!call.isEmpty()) calls.insert(digest(call));
+            else ++anonymous;
+        }
+        const bool reported=e.details.contains("tool-calls");
+        if (reported) e.details["tool-calls"]=calls.size()+anonymous;
+        if (add(id,e)) {
+            const auto model=e.model.isEmpty() ? QString("Unknown") : e.model.left(96).simplified();
+            fragments.insert(key,Fragment{source+" · "+model,source+" · "+session,e.at/60,reported,calls});
+        } else if (!calls.isEmpty() && fragments.contains(key)) {
+            auto &first=fragments[key];
+            const auto prior=first.calls.size();
+            first.calls.unite(calls);
+            if (first.calls.size()==prior) return;
+            // Late calls belong to the original response minute. Never charge the response twice.
+            for (auto *m : {&result.all,&result.providers[source],&result.models[first.model],&result.sessions[first.session]}) {
+                for (auto *b : {static_cast<Bucket*>(m),&m->minutes[first.minute]}) {
+                    b->sums["tool-calls"]+=first.calls.size()-prior;
+                    if (!first.reported) ++b->samples["tool-calls"];
+                }
+            }
+            first.reported=true;
+        }
     } else if (source == "Codex" && row["type"] == "token_usage_record") {
         const auto p = row["payload"].toObject(), u = p["usage"].toObject();
         e.model = p["model"].toString();
@@ -387,6 +426,8 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
             add(session + (id.isEmpty() ? row["timestamp"].toVariant().toString() : id) + name, e);
         }
     } else if (source == "Local AI" || source.startsWith("API / ")) {
+        const auto explicitSession=row["session"].toString();
+        if (!explicitSession.isEmpty()) e.session=QString::fromLatin1(digest(explicitSession).toHex().left(10));
         auto id = row["id"].toString(row["responseId"].toString());
         e.model = row["model"].toString(row["modelVersion"].toString());
         if (e.model.isEmpty()) return;
@@ -530,6 +571,9 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
         offsets.clear();
         oversized.clear();
         seen.clear();
+        fragments.clear();
+        checkpoints.clear();
+        modified.clear();
         turns.clear();
     }
     result.now = QDateTime::currentSecsSinceEpoch();
@@ -613,10 +657,21 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
             }
             auto &pos = offsets[path];
             if (file.size() < pos) { pos = 0; oversized.remove(path); }
-            if (file.size() == pos) continue;
+            const auto stamp=file.fileInfo().lastModified().toMSecsSinceEpoch();
+            if (file.size()==pos && modified.value(path,-1)==stamp) continue;
             if (budget <= 0) { result.partial = true; continue; }
             QFile stream(path);
-            if (!stream.open(QIODevice::ReadOnly) || !stream.seek(pos)) { ++result.unreadable; continue; }
+            if (!stream.open(QIODevice::ReadOnly)) { ++result.unreadable; continue; }
+            auto checkpoint=[&] {
+                const auto bytes=qMin<qint64>(pos,512);
+                if (!stream.seek(pos-bytes)) return QByteArray{};
+                return QCryptographicHash::hash(stream.read(bytes),QCryptographicHash::Sha256);
+            };
+            if (pos && checkpoints.contains(path) && checkpoint()!=checkpoints[path]) {
+                pos=0;
+                oversized.remove(path);
+            }
+            if (!stream.seek(pos)) { ++result.unreadable; continue; }
             const auto folder = QFileInfo(path).dir();
             QString session = file.completeBaseName();
             if (source == "Claude Code" && path.contains("/subagents/"))
@@ -642,8 +697,10 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
                 }
                 pos = stream.pos();
             }
-            if (stream.error() != QFileDevice::NoError) ++result.unreadable;
             if (budget <= 0 && !stream.atEnd()) result.partial = true;
+            checkpoints[path]=checkpoint();
+            if (stream.error()!=QFileDevice::NoError) ++result.unreadable;
+            else modified[path]=stamp;
         }
     }
     for (auto it=result.busy.begin(); it!=result.busy.end();) {

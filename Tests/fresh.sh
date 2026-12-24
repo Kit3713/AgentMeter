@@ -76,7 +76,7 @@ for name, row in swift.items():
     assert row["distributions"]==qt[name]["distributions"]
     assert sum(row["distributions"]["inputWithReads"]["counts"])==row["records"]==1
 for row in (swift["claude-opus-5-6"], qt["claude-opus-5-6"]):
-    assert row["tool-calls"]==row["tool-stop"]==row["limitedKnown"]==1
+    assert row["tool-calls"]==2 and row["tool-stop"]==row["limitedKnown"]==1
     assert row["limited"]==0 and "omitted" not in json.dumps(row)
 print("PASS • Swift and Qt model distributions, tool counts, coverage and privacy")
 MODELS
@@ -87,7 +87,30 @@ x=json.load(sys.stdin)
 assert all(len(r["models"])>=2 for r in x["machines"])
 assert x["fleet"]["hosts"]==2 and x["fleet"]["tokens"]==120 and x["fleet"]["priced"]==4, x["fleet"]'
   "$2" --machines --folder "$area/fleet" | python3 -c 'import json,sys; assert json.load(sys.stdin)["hosts"]==2'
-  echo "PASS • Swift and Qt agree on shared local fixtures and two-way Fleet reports"
+  "$cli" report --name tokens-only --tokens --folder "$area/fleet"
+  python3 - "$area/fleet" <<'CHECK'
+import json,sys,pathlib
+root=pathlib.Path(sys.argv[1])
+d=json.loads((root/"one.agentmeter.json").read_text())
+d["ignored"]="private-field"
+d["tools"][0]["extra"]="private-field"
+(root/"one.agentmeter.json").write_text(json.dumps(d))
+d["id"]="duplicate"
+d["tools"].append(d["tools"][0])
+(root/"duplicate.agentmeter.json").write_text(json.dumps(d))
+CHECK
+  "$cli" machines --folder "$area/fleet" --json > "$area/swift-fleet"
+  "$2" --machines --folder "$area/fleet" > "$area/qt-fleet"
+  python3 - "$area/swift-fleet" "$area/qt-fleet" <<'CHECK'
+import json,sys
+for path in sys.argv[1:]:
+    raw=open(path).read()
+    assert "private-field" not in raw and "duplicate" not in raw
+    data=json.loads(raw)
+    totals=data.get("fleet",data)
+    assert totals["hosts"]==3 and totals["tokens"]==180,(totals["hosts"],totals["tokens"])
+CHECK
+  echo "PASS • Swift and Qt agree on detailed, token-only and duplicate Fleet reports"
 fi
 
 "$cli" agents --json | python3 -c '

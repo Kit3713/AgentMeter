@@ -696,15 +696,15 @@ private struct ModelInspector: View {
     let fraction = sum == 0 ? "—" : pct(100 * Double(n) / Double(sum))
     let color = i == v.p95 ? palette[1] : accent
     return VStack(spacing:5) {
-      Text(n.formatted()).bold().foregroundStyle(n == 0 ? soft : .white)
+      Text(v.dimension == 0 ? compact(n) : n.formatted()).lineLimit(1).minimumScaleFactor(0.7).bold().foregroundStyle(n == 0 ? soft : .white)
       ZStack(alignment:.bottom) {
         RoundedRectangle(cornerRadius:4).fill(.white.opacity(0.05)).frame(height:52)
         RoundedRectangle(cornerRadius:4).fill(color.gradient)
           .frame(height:n == 0 ? 0 : max(2,52*Double(n)/Double(peak)))
       }
-      Text(v.label(i)).lineLimit(1).minimumScaleFactor(0.65)
+      Text(v.dimension == 0 ? (i == v.bounds.count ? ">1M" : "≤" + compact(v.bounds[i])) : v.label(i)).lineLimit(1).minimumScaleFactor(0.65)
     }.frame(maxWidth:.infinity).contentShape(Rectangle())
-      .help(fraction + (weighted ? " of tokens" : " of reporting records") + " · " + v.bins[i].formatted() + " records")
+      .help(v.label(i) + " · " + n.formatted() + " · " + fraction + (weighted ? " of tokens" : " of reporting records") + " · " + v.bins[i].formatted() + " records")
       .accessibilityElement(children:.combine)
   }
   private func chart(_ v:ModelDistribution) -> some View {
@@ -722,7 +722,7 @@ private struct ModelInspector: View {
           .foregroundStyle(soft)
       }
       HStack(alignment:.bottom,spacing:8) {
-        ForEach(0..<6,id:\.self) { i in
+        ForEach(v.bins.indices,id:\.self) { i in
           column(v,i,peak)
         }
       }
@@ -968,10 +968,12 @@ struct HistoryView: View {
     }
     Plot(
       store.value + " · " + (series.dailyChart ? "daily" : duration(series.step)) + " · click to inspect", accent,
-      plot(series), store.value == "API cost" ? "usd" : store.value.hasSuffix("%") ? "%" : "n", bars:true, selected:store.timeFilter?.lowerBound
+      plot(series), store.value == "API cost" ? "usd" : store.value.hasSuffix("%") ? "%" : "n", bars:true, selected:store.timeFilter.map { range in
+        series.dailyChart ? midnight(range.lowerBound) : range.lowerBound - range.lowerBound % series.step
+      }
     ) { t in
       let end = series.dailyChart ? midnight(t,1) : t + series.step
-      store.inspect(store.timeFilter?.lowerBound == t ? nil : t..<end)
+      store.inspect(store.timeFilter?.lowerBound == max(t,series.window?.lowerBound ?? t) ? nil : t..<end)
     }.frame(height: 134)
     if let range = store.timeFilter {
       HStack {

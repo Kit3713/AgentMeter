@@ -29,6 +29,7 @@ struct FleetModel:Codable {
   var line:String { "\(tool) · \(model)   ·   \(input.formatted()) input   \(cached.formatted()) cached   \(output.formatted()) output" }
 }
 struct FleetSummary: Codable {
+  var partialHosts = 0
   var hosts = 0, stale = 0, detailed = 0, estimatedAgents = 0, jobs = 0
   var tokens = 0, priced = 0, records = 0
   var estimatedUSD:Double?, aiCPUPercent:Double?, memoryBytes:Int?, writeBps:Int?
@@ -38,10 +39,14 @@ struct FleetSummary: Codable {
     for r in reports {
       guard r.fresh(now) else { stale += 1; continue }
       hosts += 1
+      if r.tokensPartial == true || (r.tokens == nil && r.tools == nil) { partialHosts += 1 }
       if let n = r.aiCPUPercent { cores += r.cores; cpu += n * Double(r.cores) }
       if let n = r.aiMemoryBytes { memoryBytes = (memoryBytes ?? 0) + n }
       if let n = r.writeBytesPerSecond { writeBps = (writeBps ?? 0) + n }
-      guard let tools = r.tools else { continue }
+      guard let tools = r.tools, !tools.isEmpty else {
+        for row in r.tokens ?? [] { tokens += row.input + row.cached + row.output }
+        continue
+      }
       detailed += 1
       jobs += r.jobs ?? 0
       for tool in tools {
@@ -57,7 +62,7 @@ struct FleetSummary: Codable {
   }
   var label:String {
     let price = estimatedUSD.map { APICost.usd($0) + (priced < records ? "*" : "") } ?? "—"
-    return "\(hosts) live · \(stale) stale · \(detailed) detailed · ≈\(estimatedAgents) agents · \(compact(tokens)) tokens · API est. \(price)"
+    return "\(hosts) live · \(partialHosts) partial · \(stale) stale · \(detailed) detailed · ≈\(estimatedAgents) agents · \(compact(tokens)) tokens · API est. \(price)"
   }
 }
 

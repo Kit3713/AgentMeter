@@ -3,7 +3,11 @@ import CoreFoundation
 import AgentMeterCore
 
 typealias ObjectMap = [String: Any]
-func number(_ d: ObjectMap, _ k: String) -> Int { min(1_000_000_000, max(0, d[k] as? Int ?? 0)) }
+func number(_ d: ObjectMap, _ k: String) -> Int {
+  guard let raw = d[k] as? NSNumber, CFGetTypeID(raw) != CFBooleanGetTypeID(),
+    let n = d[k] as? Int, (0...1_000_000_000).contains(n) else { return 0 }
+  return n
+}
 func dateAt(_ t: Int) -> Date { Date(timeIntervalSince1970: Double(t)) }
 func stamp(_ d: Date) -> Int { Int(d.timeIntervalSince1970) }
 let calendar = Calendar.autoupdatingCurrent
@@ -85,6 +89,11 @@ final class LogReader {
                   cached:number(usage,"cache_read_input_tokens"),output:number(usage,"output_tokens"),
                   write:data?["write"],reasoning:data?["think"],telemetry:extra)
   }
+  // Stable local fingerprints for deduplication only. Do not persist tool arguments or raw IDs.
+  private func fingerprint<S: Sequence>(_ bytes:S) -> Int where S.Element == UInt8 {
+    Int(truncatingIfNeeded:bytes.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 })
+  }
+  var checkpoints = [String:Int]()
   var offsets = [String: UInt64]()
   let assistant = Data("\"assistant\"".utf8)
   let tags = ["\"token_usage_record\"", "\"token_count\"", "\"task_", "\"turn_aborted\""].map {
@@ -101,8 +110,20 @@ final class LogReader {
     guard let handle = try? FileHandle(forReadingFrom: url) else { return }
     defer { try? handle.close() }
     var offset = offsets[path] ?? 0
-    guard let length = try? handle.seekToEnd(), length != offset else { return }
-    if offset > length { offset = 0 }
+    guard let length = try? handle.seekToEnd() else { return }
+    func checkpoint(_ cursor:UInt64) -> Int? {
+      let count = min(cursor,512)
+      guard count>0, (try? handle.seek(toOffset:cursor-count)) != nil,
+        let bytes = try? handle.read(upToCount:Int(count)), bytes.count == Int(count) else { return nil }
+      return fingerprint(bytes)
+    }
+    if offset > length || (checkpoints[path] != nil && checkpoint(offset) != checkpoints[path]) {
+      offset = 0
+      offsets[path] = 0
+      checkpoints[path] = nil
+    }
+    defer { checkpoints[path] = checkpoint(offsets[path] ?? 0) }
+    guard length != offset else { return }
     let stop = min(length, offset + 4 * 1024 * 1024)
     try? handle.seek(toOffset: offset)
     var pending = Data()
@@ -225,6 +246,15 @@ final class LogReader {
       if let childID { h.child(s,childID,t,m["model"] as? String ?? "Claude") }
       var counts = anthropic(usage)
       enrich(m,&counts)
+      if let content = m["content"] as? [ObjectMap], !id.isEmpty, t <= h.now+120, t>0 {
+        var calls = Set<Int>(), anonymous = 0
+        for item in content where ["tool_use","server_tool_use","function_call"].contains(item["type"] as? String ?? "") {
+          if let key = item["id"] as? String, !key.isEmpty { calls.insert(fingerprint(key.utf8)) }
+          else { anonymous += 1 }
+        }
+        counts.telemetry?["tool-calls"] = calls.count + anonymous
+        if !calls.isEmpty { h.toolCalls.append((index,id,calls)) }
+      }
       h.record(id,index,m["model"] as? String ?? "Claude",s,t,counts)
     } else if let p = obj["payload"] as? ObjectMap {
       if p["type"] as? String == "task_complete", let match = latestResponse.removeValue(forKey:s),

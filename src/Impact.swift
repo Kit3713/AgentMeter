@@ -30,6 +30,7 @@ struct Load: Codable {
   var direct: Int?, children: Int?, other: Int?, visible: Int, sampled: Int
   var directCPU: Double?, childCPU: Double?, peakCPUPercent: Double?, peakMemoryBytes: Int?
   var measuredCPU: Int?, linked: Int?
+  var runtimeObservedSeconds: Double?
   var runtimeCPU: Double?, runtimeMemory: Int?, runtimeRead: Int?, runtimeWritten: Int?
   var monitorCPU: Double?, monitorMemory: Int?, monitorWrites: Int?
 }
@@ -179,6 +180,7 @@ struct ProcessTracker {
     l.measuredCPU = pc.count
     let local = rows.filter { $0.isLocal }
     l.runtimeCPU = cpuSum(local)
+    l.runtimeObservedSeconds = l.runtimeCPU == nil ? 0 : l.seconds
     l.runtimeMemory = measuredSum(local.map { $0.memory })
     l.runtimeRead = measuredSum(local.map { $0.read })
     l.runtimeWritten = measuredSum(local.map { $0.written })
@@ -354,11 +356,12 @@ struct ProcessReport {
       let child = measuredSum(s.map { $0.children })
       let written = measuredSum(s.map { $0.written })
       let runtime = s.filter { $0.runtimeCPU != nil || $0.runtimeMemory != nil }
-      let runtimeSeconds = runtime.filter { $0.runtimeCPU != nil }.reduce(0.0) { $0 + $1.seconds }
-      let coreSeconds = runtime.reduce(0.0) { $0 + ($1.runtimeCPU ?? 0) * $1.seconds / 100 }
+      let runtimeSeconds = runtime.reduce(0.0) { $0 + ($1.runtimeObservedSeconds ?? 0) }
+      let coreSeconds = runtime.reduce(0.0) { $0 + ($1.runtimeCPU ?? 0) * ($1.runtimeObservedSeconds ?? 0) / 100 }
       let runtimeWrites = measuredSum(runtime.map { $0.runtimeWritten })
       if json {
         let answer: [String: Any] = [
+          "runtimeCoverageUnknown": runtime.contains { $0.runtimeObservedSeconds == nil },
           "runtimeObservedSeconds": runtimeSeconds, "runtimeCoreSeconds": coreSeconds,
           "runtimeRead": measuredSum(runtime.map { $0.runtimeRead }) as Any,
           "runtimeWritten": runtimeWrites as Any,

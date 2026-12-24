@@ -11,7 +11,7 @@ class ModelProfilePanel final : public QFrame {
     AMModelProfile shape{};
     qint64 records=0;
     QString range(int d,int i) const {
-        if (i==5) return "> "+QLocale().toString(qint64(am_bound(d,4)));
+        if (i==am_bin_count(d)-1) return "> "+QLocale().toString(qint64(am_bound(d,i-1)));
         return QLocale().toString(qint64(i ? am_bound(d,i-1)+1 : 0))+"–"+QLocale().toString(qint64(am_bound(d,i)));
     }
     void render() {
@@ -20,13 +20,16 @@ class ModelProfilePanel final : public QFrame {
         measure->setVisible(d<3);
         const bool volume=d<3 && measure->currentIndex()==1;
         qint64 total=0;
-        for (int i=0;i<6;++i) total += volume ? shape.volume[d][i] : shape.bins[d][i];
+        for (int i=0;i<am_bin_count(d);++i) total += volume ? shape.volume[d][i] : shape.bins[d][i];
         const auto p50=am_percentile_bin(&shape,d,50), p95=am_percentile_bin(&shape,d,95);
         coverage->setText(n ? QString("%1/%2 reporting   ·   Median %3   ·   P95 %4   ·   Min %5   ·   Max %6   %7")
             .arg(n).arg(records).arg(range(d,p50),range(d,p95)).arg(shape.minimum[d]).arg(shape.maximum[d])
             .arg(d<3 ? "tokens" : "ms") : "No samples reported for this measure");
-        for (int i=0;i<6;i++) {
+        for (int i=0;i<am_bin_count(0);i++) {
             auto bar=bars[i];
+            bar->setVisible(i<am_bin_count(d));
+            labels[i]->setVisible(i<am_bin_count(d));
+            if (i>=am_bin_count(d)) continue;
             const qint64 count=volume ? shape.volume[d][i] : shape.bins[d][i];
             bar->setValue(total ? qRound(1000.*count/total) : 0);
             bar->setFormat(n ? QLocale().toString(count) : "—");
@@ -34,7 +37,9 @@ class ModelProfilePanel final : public QFrame {
                 .arg(volume ? "tokens" : "reporting records").arg(shape.bins[d][i]) : "No volume");
             const QString style=QString("QProgressBar{background:#253344;border:0;border-radius:4px;color:white;text-align:center;font-weight:600;} QProgressBar::chunk{background:%1;border-radius:4px;}").arg(i==p95 ? "#a95332" : "#167364");
             if (bar->styleSheet()!=style) bar->setStyleSheet(style);
-            labels[i]->setText(range(d,i));
+            labels[i]->setToolTip(range(d,i));
+            labels[i]->setText(d ? range(d,i) : (i==am_bin_count(d)-1 ? QString(">1M") :
+                QString("≤%1k").arg(am_bound(d,i)/1000)));
         }
     }
 public:
@@ -53,7 +58,7 @@ public:
         coverage->setToolTip("Median and P95 are ranges containing the 50th and 95th percentile records.");
         body->addLayout(header);
         auto grid=new QGridLayout;
-        for (int i=0;i<6;i++) {
+        for (int i=0;i<am_bin_count(0);i++) {
             auto bar=new QProgressBar;
             bar->setRange(0,1000);
             bar->setFixedHeight(21);

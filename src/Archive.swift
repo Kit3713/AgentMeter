@@ -63,6 +63,7 @@ final class Archive {
         CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY, identity TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS events(src INTEGER, eid TEXT, t INTEGER, model TEXT, session TEXT, fresh INTEGER, cached INTEGER, output INTEGER, w INTEGER, r INTEGER, UNIQUE(src,eid));
         CREATE TABLE IF NOT EXISTS telemetry(src INTEGER, eid TEXT, data TEXT, PRIMARY KEY(src,eid)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS tool_calls(src INTEGER,eid TEXT,call INTEGER,PRIMARY KEY(src,eid,call)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS eventTime ON events(t);
         CREATE TABLE IF NOT EXISTS cursors(key TEXT PRIMARY KEY,pos INTEGER);
         CREATE TABLE IF NOT EXISTS names(src INTEGER, session TEXT, title TEXT, UNIQUE(src,session));
@@ -110,9 +111,9 @@ final class Archive {
     return result
   }
   func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load],
-    names: [String: String] = [:], timings: [(Int,String,[String:Int])] = []
+    names: [String: String] = [:], timings: [(Int,String,[String:Int])] = [], toolCalls: [(Int,String,Set<Int>)] = []
   ) throws {
-    if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty && timings.isEmpty { return }
+    if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty && timings.isEmpty && toolCalls.isEmpty { return }
     try run("BEGIN IMMEDIATE")
     do {
       let event = try prepare("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?)")
@@ -143,6 +144,31 @@ final class Archive {
       }
       for (source,id,fields) in timings {
         if let profile = ids[source] { try persist(profile,id,fields) }
+      }
+      // Merge split assistant blocks in the same transaction as their file cursor.
+      if !toolCalls.isEmpty {
+        let call = try prepare("INSERT OR IGNORE INTO tool_calls VALUES(?,?,?)")
+        defer { sqlite3_finalize(call) }
+        let update = try prepare("""
+          INSERT INTO telemetry(src,eid,data)
+          VALUES(?1,?2,json_object('tool-calls',(SELECT count(*) FROM tool_calls WHERE src=?1 AND eid=?2)))
+          ON CONFLICT(src,eid) DO UPDATE SET data=json_set(telemetry.data,'$.tool-calls',
+            max(coalesce(json_extract(telemetry.data,'$.tool-calls'),0),json_extract(excluded.data,'$.tool-calls')))
+          """)
+        defer { sqlite3_finalize(update) }
+        for (source,id,calls) in toolCalls {
+          guard let profile = ids[source] else { continue }
+          var changed = false
+          for token in calls {
+            bind(call,1,profile); bind(call,2,id); bind(call,3,token)
+            try step(call)
+            if sqlite3_changes(db)>0 { changed = true }
+          }
+          if changed {
+            bind(update,1,profile); bind(update,2,id)
+            try step(update)
+          }
+        }
       }
       let cursor = try prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
       defer { sqlite3_finalize(cursor) }

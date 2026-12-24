@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory() as tmp:
         {"id":"c","done":True,"prompt_eval_count":10,"eval_count":20,"eval_duration":1000000000},
         {"id":"d","done":True,"prompt_eval_count":0,"eval_count":80,"eval_duration":3000000000}
     ]
-    (extra / "test.jsonl").write_text("".join(json.dumps(dict(row, timestamp=timestamp, model="demo"))+"\n" for row in rows))
+    (extra / "test.jsonl").write_text("".join(json.dumps(dict(row, timestamp=timestamp, model="demo",session="private-session-"+str(i%2)))+"\n" for i,row in enumerate(rows)))
     profile=query("--by","models","--filter","Mixed")["models"]["API / Mixed · demo"]
     assert profile["total"]==100145 and profile["records"]==4
     assert profile["limited"]==profile["completed"]==profile["tool-calls"]==1
@@ -84,6 +84,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert profile["decode-tps"]==25 and profile["accepted-prediction"]==0
     timing=profile["distributions"]["ttft-ms"]
     assert timing["counts"]==[1,0,0,0,0,1] and timing["p50Bin"]==0 and timing["p95Bin"]==5
-    assert profile["distributions"]["inputWithReads"]["tokensByBin"]==[30,0,0,0,0,100001]
+    assert profile["distributions"]["inputWithReads"]["tokensByBin"]==[30,0,0,0,0,100001,0,0,0,0,0]
     assert "private" not in json.dumps(profile)
+    sessions=query("--by","sessions","--filter","Mixed")["sessions"]
+    assert len(sessions)==2 and "private-session" not in json.dumps(sessions)
     print("PASS · Qt per-model input volume, timing ranges, outcomes and rate coverage")
