@@ -153,7 +153,7 @@ struct Report {
   ]
   static let commands = [
     "-q", "query", "tokens", "models", "tps", "agents", "history", "disk", "impact", "diagnose", "resets",
-    "brief", "claude", "quotas", "prices", "report", "machines", "fleet", "savings", "alerts", "sources",
+    "brief", "claude", "quotas", "prices", "report", "machines", "fleet", "phone", "savings", "alerts", "sources",
     "--json", "statusline",
   ]
   static let guide = """
@@ -162,6 +162,7 @@ struct Report {
       agentmeter brief [--json]        busiest tools, system and local runtime impact
       agentmeter report --help         headless Mac/Linux aggregate reporter
       agentmeter fleet --help          add SSH hosts, watch or query the local fleet cache
+      agentmeter phone --help          send readings to your own phone feed, off by default
       agentmeter machines --help       inspect reports from a shared folder
       agentmeter savings [--fleet] [--json]      local model tokens at Claude API list prices
       agentmeter tps [--json]          output tok/s last complete minute, timed local speeds by model

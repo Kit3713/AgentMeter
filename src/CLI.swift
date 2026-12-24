@@ -18,6 +18,10 @@ import Foundation
         else { print(FleetHub.guide) }
         return
       }
+      if topic=="phone" {
+        if args.contains("--json") { Report.json(["phone":PhoneFeed.guide]) } else { print(PhoneFeed.guide) }
+        return
+      }
       if !args.contains("--json") && ["machines","report"].contains(topic) { print(MachineCommand.guide); return }
       if !args.contains("--json") && ["impact", "disk", "diagnose"].contains(topic) {
         print(ProcessReport.guide)
@@ -44,6 +48,7 @@ import Foundation
       }
     case "query", "impact", "agents": break
     case "fleet": FleetHub.run(Array(args.dropFirst())); return
+    case "phone": PhoneFeed.run(Array(args.dropFirst())); return
     case "machines","report": MachineCommand.run(args); return
     case "savings":
       if args.contains("--fleet") { MachineReport.fleetSavings(args) } else { Savings.run(args) }

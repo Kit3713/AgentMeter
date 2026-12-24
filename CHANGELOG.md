@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add iPhone and Android companion apps in [Phone](Phone/README.md).
+- Send the Mac's readings to a private phone feed from Settings or `agentmeter phone`. Off by default. Session titles are left out unless included.
+
+## Unreleased
+
 - Leave idle sessions opened by the Claude desktop app on Mac out of the active agent estimate.
 
 ## 0.5.0 · Fleet, local AI savings and disk diagnostics

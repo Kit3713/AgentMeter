@@ -16,9 +16,9 @@ let package = Package(
       exclude: [
         "Antigravity.swift", "App.swift", "Brand.swift", "Collector.swift", "Dashboard.swift",
         "DesktopPanel.swift", "ProviderView.swift",
-        "Views.swift", "LocalView.swift", "DirectFleet.swift",
+        "Views.swift", "LocalView.swift", "DirectFleet.swift", "PhoneView.swift",
         "Setup.swift",
       ],
-      sources: ["Shared.swift", "Query.swift", "Archive.swift", "Impact.swift", "CLI.swift", "MacProbe.swift", "Drive.swift", "LinuxProbe.swift", "Machines.swift", "FleetPeer.swift", "History.swift", "ReadLogs.swift", "Tokens.swift"])
+      sources: ["Shared.swift", "Query.swift", "Archive.swift", "Impact.swift", "CLI.swift", "MacProbe.swift", "Drive.swift", "LinuxProbe.swift", "Machines.swift", "FleetPeer.swift", "PhoneFeed.swift", "History.swift", "ReadLogs.swift", "Tokens.swift"])
   ]
 )

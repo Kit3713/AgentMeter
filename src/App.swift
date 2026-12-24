@@ -30,7 +30,7 @@ struct RootView: View {
       "desktopPanel": false, "panelUsage": true, "panelAgents": true, "panelSavings": true, "panelSpeeds": true, "panelMachines": true,
     ])
     // Only the collector owner may poll the fleet, including during an upgrade.
-    collector.onAcquired = { [weak self] in self?.store.inventory.direct.start() }
+    collector.onAcquired = { [weak self] in self?.store.inventory.direct.start(); self?.store.inventory.phone.start() }
     DistributedNotificationCenter.default().addObserver(self,selector:#selector(revealDashboard(_:)),
       name:Self.revealRequest,object:nil,suspensionBehavior:.deliverImmediately)
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)

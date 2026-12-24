@@ -1725,6 +1725,7 @@ struct SettingsView: View {
           step("AI memory share", "ram", "%", 5...100, 5)
           step("AI write rate", "writes", " MB/s", 5...1000, 5)
         }.modifier(Panel())
+        PhoneSettings(phone:store.inventory.phone)
         ConnectionGuide(m:store.data?.meter)
         Text("Data sources").font(.headline)
         HStack {

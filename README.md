@@ -251,7 +251,7 @@ The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchroni
 
 ## Phone apps
 
-[Phone](Phone/README.md) holds companion apps for iPhone and Android, each with a Home Screen widget. They show limits, local model speeds, machines, agents and savings. The phone reads one JSON document from an address on your own private network. Nothing is served until you set that up, and session titles are left out unless you ask for them.
+[Phone](Phone/README.md) holds companion apps for iPhone and Android, each with a Home Screen widget. They show limits, local model speeds, machines, agents and savings. The phone reads one JSON document from an address on your own private network. Turn on **Settings → Phone** or run `agentmeter phone connect HOST` to send the Mac's readings to an always-on computer that serves that document. This is off by default, uses your existing SSH connection and leaves session titles out unless you include them.
 
 ## Read the dashboard
 

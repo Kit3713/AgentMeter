@@ -28,10 +28,13 @@ On the Linux computer (Python 3, no packages):
 3. Publish it on your private network: `tailscale serve --bg --https=443 http://127.0.0.1:8097`. If another machine
    does the publishing, set `POCKET_BIND` and add that machine to `POCKET_ALLOW`.
 
-On the Mac, run `feed/mac_push.py YOUR_SERVER` every minute, with launchd for example. It sends its part over SSH. When
-the Mac sleeps, model speeds stay live and the phone shows when the Mac was last seen.
+On the Mac, open **AgentMeter → Settings → Phone**, enter the Linux computer's SSH alias and choose **Turn on**, or run
+`agentmeter phone connect YOUR_SERVER`. AgentMeter then sends its part once a minute over your existing SSH connection.
+It is off by default and accepts no connections itself. `agentmeter phone preview` prints exactly what would be sent.
+This needs a version newer than 0.5.0. With 0.5.0, run `feed/mac_push.py YOUR_SERVER` every minute instead.
 
-Session titles can reveal what you are working on, so the phone shows only the tool name. Pass `--titles` to send them.
+When the Mac sleeps, model speeds stay live and the phone shows when the Mac was last seen. Session titles can reveal
+what you are working on, so the phone shows only the tool name unless you include them in the same setting.
 
 Type the address in the app, for example `monitor.example.ts.net`.
 
@@ -54,11 +57,6 @@ from the Play Store. There is no iPhone download: build that one yourself, below
 `python3 feed/test_feed.py`, `gradle :app:testDebugUnitTest` in `android/`, and the `AIPocket` scheme in Xcode.
 
 `SPEC.md` describes the document and how both apps behave; `sample.json` is an example of it.
-
-## Next step
-
-The scripts in `feed/` are a bridge. AgentMeter could write this document itself, switched off by default, which would
-remove the script on the Mac and the one-minute delay.
 
 ## Credits
 

@@ -225,6 +225,7 @@ private struct LocalTokens: View {
 final class MachineState: NSObject, ObservableObject, NetServiceBrowserDelegate {
   @Published var localSavings:Savings?
   let direct=DirectFleet()
+  let phone=PhoneSender()
   @Published var nearby = Set<String>()
   private var browser:NetServiceBrowser?
   func discover(_ enabled:Bool) {
