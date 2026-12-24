@@ -158,6 +158,8 @@ import Foundation
         guard let v=groups[key] else { continue }
         rows.append(["key":key,"records":v.requests,"output":v.counts.output,
           "observedTPS":Double(v.counts.output)/60,
+          "meanReportedTPS":v.value("reported-tps") as Any? ?? NSNull(),
+          "reportedSamples":v.known("reported-tps"),
           "decodeTPS":v.value("decode-tps") as Any? ?? NSNull(),
           "prefillTPS":v.value("prefill-tps") as Any? ?? NSNull()])
       }
@@ -168,6 +170,7 @@ import Foundation
         for key in groups.keys.sorted() {
           guard let v=groups[key] else { continue }
           print(key, String(format:"%.2f",Double(v.counts.output)/60),"observed tok/s",
+            v.value("reported-tps").map { "· "+String($0)+" mean reported tok/s" } ?? "",
             v.value("decode-tps").map { "· "+String($0)+" decode tok/s" } ?? "")
         }
       }

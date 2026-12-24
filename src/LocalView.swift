@@ -209,6 +209,9 @@ private struct LocalTokens: View {
         ForEach(models,id:\.self) { model in
           UsageRow(label:model,c:meter.models[model],color:.white)
           if let r=rates[model] {
+            if r.known("reported-tps")>0 {
+              Text("Mean reported speed · "+speed(r,"reported-tps")).font(.caption).monospacedDigit().foregroundStyle(accent)
+            }
             Text("15 min · "+String(r.requests)+" records   ·   Prefill "+speed(r,"prefill-tps")+"   ·   Decode "+speed(r,"decode-tps"))
               .font(.caption).monospacedDigit().foregroundStyle(soft)
           }

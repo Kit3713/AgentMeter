@@ -165,7 +165,7 @@ class Insights : public QWidget {
             inference->insertRow(row);
             int j=0;
             const QStringList cells{name.section(" · ",1),QString::number(m.records),QLocale().toString(m.output),
-                rate("prefill-tps"),rate("decode-tps")};
+                rate("prefill-tps"),rate("decode-tps"),rate("reported-tps")};
             for (const auto &text : cells) {
                 auto item=new QTableWidgetItem(text);
                 item->setToolTip(text);
@@ -503,9 +503,10 @@ public:
         connect(compare,&QPushButton::clicked,this,[this]{if (compareAll) compareAll();});
         layout->addWidget(shares,1);
         layout->addWidget(graph);
-        inference->setColumnCount(5);
-        inference->setHorizontalHeaderLabels({"Model · 15 min","Records","Output","Prefill","Decode"});
-        inference->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        inference->setColumnCount(6);
+        inference->setHorizontalHeaderLabels({"Model · 15 min","Records","Output","Prefill","Decode","Mean reported"});
+        inference->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        inference->horizontalHeader()->setStretchLastSection(true);
         inference->verticalHeader()->hide();
         inference->setEditTriggers(QAbstractItemView::NoEditTriggers);
         inference->setMinimumHeight(90);

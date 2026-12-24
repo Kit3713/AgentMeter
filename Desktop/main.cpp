@@ -1641,7 +1641,7 @@ public:
         metric->addItems({"Total","Fresh input","Cache reads","Output","Excl. reads","Records","Writes","Thinking","Max excl.","Long input","Cache hit %","Avg output"});
         metric->addItems({"5m cache writes","1h cache writes","Web searches","Web fetches","Mean turn (ms)","Mean first token (ms)",
                           "Mean load (ms)","Mean decode (ms)","Mean prefill (ms)","Mean total (ms)"});
-        metric->addItems({"Decode tok/s","Prefill tok/s","Audio input","Audio output","Prediction accepted","Prediction rejected","Tool prompt tokens",
+        metric->addItems({"Decode tok/s","Prefill tok/s","Mean reported tok/s","Audio input","Audio output","Prediction accepted","Prediction rejected","Tool prompt tokens",
                           "Tool calls","Normal stops","Limit stops","Tool stops","Safety stops","Failed records","Other stops"});
         metric->addItem("API cost");
         chartHead->addWidget(metric);
