@@ -1035,6 +1035,8 @@ public:
         heading->setTextFormat(Qt::PlainText);
         heading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         head->addWidget(heading,1);
+        status->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
+        status->setMinimumWidth(68);
         status->setObjectName("status");
         auto connection=new QPushButton("Connect usage…");
         connection->setToolTip("Connect Claude Code, Codex and Antigravity usage in Settings");
@@ -1151,7 +1153,11 @@ public:
             box->setObjectName("chartBox");
             charts->addWidget(box,1);
         }
-        for (auto title : {trafficHeading,cpuHeading}) title->setObjectName("chartTitle");
+        for (auto title : {trafficHeading,cpuHeading}) {
+            title->setObjectName("chartTitle");
+            title->setWordWrap(true);
+            title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        }
         left->addWidget(trafficHeading);
         left->addWidget(legend);
         left->addWidget(bars);
@@ -1511,106 +1517,121 @@ public:
             if (card>=0) cards[i]->setToolTip(fields[card]+" · "+reading(card,data)+(card==25 ? " · Estimated from sessions, subagents and nested tools" : card>=4 && card<=8 ? " · "+info : ""));
         }
     }
+    bool failure(int line) {
+        auto path=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
+        if (!path.isEmpty()) {
+            QFile report(path+"-failure.txt");
+            if (report.open(QIODevice::WriteOnly)) report.write("Dashboard assertion failed at main.cpp line "+QByteArray::number(line));
+        }
+        return false;
+    }
     bool exercise(const Snapshot &s) {
         display(s);
         show();
-        if (tabs->currentIndex()!=0 || group->currentIndex()!=3) return false;
+        if (tabs->currentIndex()!=0 || group->currentIndex()!=3) return failure(__LINE__);
         const auto render=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
         if (!render.isEmpty()) {
             qApp->processEvents(); grab().save(render+"-agents.png");
             resize(1024,650); qApp->processEvents(); grab().save(render+"-compact.png");
             resize(690,540); qApp->processEvents(); grab().save(render+"-narrow.png");
-            if (tileColumns!=2 || table->columnWidth(0)<215 || rail->width()>200) return false;
+            if (tileColumns!=2 || table->columnWidth(0)<215 || rail->width()>200) return failure(__LINE__);
             resize(490,600); qApp->processEvents();
-            if (width()<660 || cards.first()->width()<174 || workspace->horizontalScrollBar()->maximum()>0) return false;
+            if (render.size()) {
+                QFile sizes(render+"-dimensions.txt");
+                if (sizes.open(QIODevice::WriteOnly)) {
+                    QTextStream log(&sizes);
+                    log << width() << " card " << cards.first()->width() << " horizontal " << workspace->horizontalScrollBar()->maximum();
+                }
+            }
+            if (width()<660 || cards.first()->width()<174 || workspace->horizontalScrollBar()->maximum()>0) return failure(__LINE__);
             resize(1260,810);
         }
-        if (providers.isEmpty() || icon().pixmap(32,32).isNull() || !cards.first()->text().contains("Est. active agents")) return false;
+        if (providers.isEmpty() || icon().pixmap(32,32).isNull() || !cards.first()->text().contains("Est. active agents")) return failure(__LINE__);
         const auto shortcuts=findChildren<QShortcut*>();
         for (int page : {1,0,4,0}) {
             const auto key=QKeySequence("Ctrl+"+QString::number(page+1));
             for (auto shortcut : shortcuts) if (shortcut->key()==key)
                 QMetaObject::invokeMethod(shortcut,"activated",Qt::DirectConnection);
-            if (tabs->currentIndex()!=page) return false;
+            if (tabs->currentIndex()!=page) return failure(__LINE__);
         }
-        for (auto button : providers) if (button->accessibleName().isEmpty()) return false;
+        for (auto button : providers) if (button->accessibleName().isEmpty()) return failure(__LINE__);
         providers.first()->click();
-        if (source!=providers.first()->text() || tabs->currentIndex()!=5) return false;
+        if (source!=providers.first()->text() || tabs->currentIndex()!=5) return failure(__LINE__);
         links.first()->click();
-        if (!source.isEmpty() || tabs->currentIndex()!=0) return false;
+        if (!source.isEmpty() || tabs->currentIndex()!=0) return failure(__LINE__);
         for (int i=0;i<columns->count();++i) {
             columns->setCurrentIndex(i);
-            if (table->isColumnHidden(0) || table->isColumnHidden(1)) return false;
+            if (table->isColumnHidden(0) || table->isColumnHidden(1)) return failure(__LINE__);
         }
         columns->setCurrentIndex(0);
         for (const int index : {0,1,2,3,4,6,7,5}) {
             links.at(index)->click();
             qApp->processEvents();
-            if (heading->text()!=tabs->tabText(index)) return false;
+            if (heading->text()!=tabs->tabText(index)) return failure(__LINE__);
             if (!render.isEmpty() && (index==1 || index==3 || index==4))
                 grab().save(render+"-page"+QString::number(index)+".png");
         }
         panel.show();
         qApp->processEvents();
-        if (table->rowCount()!=s.providers.size()) return false;
+        if (table->rowCount()!=s.providers.size()) return failure(__LINE__);
         table->selectRow(0);
-        if (chosen.isEmpty()) return false;
-        if (sources->count()<2 || sources->tabToolTip(1).isEmpty()) return false;
+        if (chosen.isEmpty()) return failure(__LINE__);
+        if (sources->count()<2 || sources->tabToolTip(1).isEmpty()) return failure(__LINE__);
         tabs->setCurrentIndex(6);
         const auto preview = qEnvironmentVariable("AGENTMETER_TEST_VIEW");
         if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-quota.png"); }
         tabs->setCurrentIndex(1);
-        if (!insights->checkSelection()) return false;
+        if (!insights->checkSelection()) return failure(__LINE__);
         tabs->setCurrentIndex(6);
         insights->openProvider("Grok");
         if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-provider.png"); }
-        if (source!="Grok" || sources->currentIndex()<=0 || sourceTotal.total()!=9) return false;
+        if (source!="Grok" || sources->currentIndex()<=0 || sourceTotal.total()!=9) return failure(__LINE__);
         tabs->setCurrentIndex(6);
         insights->compareAll();
-        if (tabs->currentIndex()!=5 || sourceTotal.total()!=s.all.total()) return false;
+        if (tabs->currentIndex()!=5 || sourceTotal.total()!=s.all.total()) return failure(__LINE__);
         for (int i=1;i<sources->count();++i) if (sources->tabData(i).toString()=="Claude Code") sources->setCurrentIndex(i);
-        if (source!="Claude Code" || breakdown->isHidden() || sourceTotal.total()!=s.providers.value(source).total()) return false;
+        if (source!="Claude Code" || breakdown->isHidden() || sourceTotal.total()!=s.providers.value(source).total()) return failure(__LINE__);
         for (int index : {1,2,0,3}) {
             breakdown->setCurrentIndex(index);
-            if (!index && table->horizontalHeaderItem(0)->text()!="Day") return false;
+            if (!index && table->horizontalHeaderItem(0)->text()!="Day") return failure(__LINE__);
             qint64 sum = 0;
             for (const auto &item : std::as_const(scoped)) sum+=item.total();
-            if (index!=3 && sum!=sourceTotal.total()) return false;
+            if (index!=3 && sum!=sourceTotal.total()) return failure(__LINE__);
         }
         sources->setCurrentIndex(0);
-        if (!source.isEmpty() || sourceTotal.total()!=s.all.total()) return false;
+        if (!source.isEmpty() || sourceTotal.total()!=s.all.total()) return failure(__LINE__);
         group->setCurrentIndex(1);
         range->setCurrentIndex(1);
-        if (table->rowCount()!=s.models.size() || metric->count()!=13+detailNames().size()) return false;
+        if (table->rowCount()!=s.models.size() || metric->count()!=13+detailNames().size()) return failure(__LINE__);
         table->selectRow(0);
-        if (profile->isHidden()) return false;
+        if (profile->isHidden()) return failure(__LINE__);
         if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-model.png"); }
         auto compare=profile->findChild<QComboBox*>("modelCompare");
-        if (!compare || compare->count()!=s.models.size() || compare->findData(chosen)>=0) return false;
+        if (!compare || compare->count()!=s.models.size() || compare->findData(chosen)>=0) return failure(__LINE__);
         compare->setCurrentIndex(1);
         const auto baseline=compare->currentData().toString();
         fill();
-        if (!profile->comparing() || baseline.isEmpty() || baseline!=compare->currentData().toString()) return false;
+        if (!profile->comparing() || baseline.isEmpty() || baseline!=compare->currentData().toString()) return failure(__LINE__);
         if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-compare.png"); }
         compare->setCurrentIndex(0);
-        if (profile->comparing() || bars->isHidden()) return false;
+        if (profile->comparing() || bars->isHidden()) return failure(__LINE__);
         bars->inspect(s.now/60,s.now/60+1);
-        if (profile->isHidden() || chosen.isEmpty()) return false;
+        if (profile->isHidden() || chosen.isEmpty()) return failure(__LINE__);
         resetSlice();
         group->setCurrentIndex(3);
-        if (table->rowCount()!=s.agents().size()) return false;
+        if (table->rowCount()!=s.agents().size()) return failure(__LINE__);
         view->setCurrentIndex(1);
-        if (table->rowCount()!=s.busy.size()) return false;
+        if (table->rowCount()!=s.busy.size()) return failure(__LINE__);
         agentSearch->setText("unmatched-zzzz");
-        if (table->rowCount()) return false;
+        if (table->rowCount()) return failure(__LINE__);
         agentSearch->clear();
         view->setCurrentIndex(2);
-        if (table->rowCount()!=s.agents("attention").size()) return false;
+        if (table->rowCount()!=s.agents("attention").size()) return failure(__LINE__);
         view->setCurrentIndex(0);
         group->setCurrentIndex(0);
         metric->setCurrentIndex(3);
         bars->inspect(s.now/60,s.now/60+1);
-        if (table->rowCount()!=s.providers.size()) return false;
+        if (table->rowCount()!=s.providers.size()) return failure(__LINE__);
         resetSlice();
         metric->setCurrentIndex(0);
         prefs.setValue("tray0",9);
@@ -1843,7 +1864,15 @@ int main(int argc, char **argv)
         QMenu::item:selected { background:#27554f; }
         QToolTip { background:#24262d; color:white; }
     )");
-    if (app.arguments().contains("--self-test")) return selfTest();
+    if (app.arguments().contains("--self-test")) {
+        const int code=selfTest();
+        auto path=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
+        if (code && !path.isEmpty()) {
+            QFile report(path+"-result.txt");
+            if (report.open(QIODevice::WriteOnly)) report.write("Desktop test exit "+QByteArray::number(code));
+        }
+        return code;
+    }
     // Serialize simultaneous launches. Keep the lock for the GUI lifetime only.
     const auto dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QLockFile instance(dir+"/dashboard.lock");
