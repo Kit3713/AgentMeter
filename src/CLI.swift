@@ -4,7 +4,7 @@ import Foundation
 
 private enum AccountCommand {
   static let help="""
-    agentmeter accounts [--provider claude|codex] [--models] [--scan] [--json]
+    agentmeter accounts [--provider claude|codex | --account KEY] [--models] [--scan] [--json]
     agentmeter accounts add claude|codex LABEL LOG_FOLDER
     agentmeter accounts remove KEY
     agentmeter accounts link KEY [16-hex-code] | unlink KEY
@@ -62,7 +62,10 @@ private enum AccountCommand {
       Report.json(result)
       return
     }
-    guard a.isEmpty || (a.count==2 && a[0]=="--provider" && ["claude","codex"].contains(a[1].lowercased())) else { Report.fail(help) }
+    let target = a.count==2 && a[0]=="--account" ? index(a[1]) : nil
+    guard a.isEmpty || (target.map { sources[$0].enabled && sources[$0].kind<2 } ?? false)
+      || (a.count==2 && a[0]=="--provider" && ["claude","codex"].contains(a[1].lowercased()))
+    else { Report.fail(help) }
     let now=epoch()
     var meter:Meter?
     var partial=false
@@ -76,7 +79,8 @@ private enum AccountCommand {
     var rows=[ObjectMap]()
     for i in sources.indices where sources[i].enabled && sources[i].kind<2 {
       let provider=sources[i].kind==1 ? "claude":"codex"
-      if !a.isEmpty && a[1].lowercased() != provider { continue }
+      if let target, target != i { continue }
+      if a.first=="--provider" && a[1].lowercased() != provider { continue }
       var row:ObjectMap=["account":keys[i],"label":providers[i],"provider":provider,"detected":available.contains(i),
                          "attribution":"profile","linked":sources[i].fleetID != nil]
       if let meter,available.contains(i) {

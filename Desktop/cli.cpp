@@ -16,18 +16,21 @@ static int accountsCommand(QStringList args)
     const bool models=args.removeAll("--models");
     args.removeAll("--json");
     if (args.value(0)=="--help") {
-        QTextStream(stdout)<<"agentmeter accounts [--provider claude|codex] [--models] [--scan] [--json]\n"
+        QTextStream(stdout)<<"agentmeter accounts [--provider claude|codex | --account KEY] [--models] [--scan] [--json]\n"
           <<"agentmeter accounts add claude|codex LABEL LOG_FOLDER\n"
           <<"agentmeter accounts remove KEY | link KEY [16-hex-code] | unlink KEY\n"
           <<"Use a separate projects or sessions directory for each login. Reopen after changes."<<Qt::endl;
         return 0;
     }
     const QStringList families{"codex","claude"};
-    if (!args.isEmpty() && args[0]!="--provider") {
+    if (!args.isEmpty() && args[0]!="--provider" && args[0]!="--account") {
         if (scan || models) return 1;
         return print(Accounts::edit(args));
     }
-    if (!args.isEmpty() && (args.size()!=2 || !families.contains(args[1]))) return 1;
+    const bool byAccount=args.value(0)=="--account";
+    const int target=byAccount ? Accounts::find(Accounts::all(),args.value(1)) : -1;
+    if (!args.isEmpty() && (args.size()!=2 || (byAccount ?
+        target<0 || Accounts::all().at(target).kind>1 : !families.contains(args[1])))) return 1;
     if (Accounts::load().isEmpty()) return print({{"error","Check your account settings."}});
     QJsonObject data,modelData;
     if (scan) {
@@ -44,14 +47,14 @@ static int accountsCommand(QStringList args)
     }
     const auto now=QDateTime::currentSecsSinceEpoch();
     const auto age=now-data["asOf"].toInteger();
-    if (age < -5 || age>90 || QDateTime::fromSecsSinceEpoch(now-age).date()!=QDate::currentDate()) data={};
+    if (!Accounts::matches(data) || age < -5 || age>90 || QDateTime::fromSecsSinceEpoch(now-age).date()!=QDate::currentDate()) data={};
     auto limits=data["quotas"].toObject();
     Limits::local(limits,QDir::homePath(),now);
     const auto buckets=modelData["models"].toObject();
     QJsonArray rows;
     for (int i=0;i<Accounts::all().size();++i) {
         const auto &p=Accounts::all().at(i);
-        if (p.kind>1 || (!args.isEmpty() && args[1]!=families[p.kind])) continue;
+        if (p.kind>1 || (byAccount ? i!=target : !args.isEmpty() && args[1]!=families[p.kind])) continue;
         const bool detected=QFileInfo(p.folder).isReadable() && QFileInfo(p.folder).isDir();
         QJsonObject row{{"account",p.key},{"label",p.label},{"provider",families[p.kind]},
             {"detected",detected},{"attribution","profile"},{"linked",!p.link.isEmpty()}};
@@ -59,7 +62,7 @@ static int accountsCommand(QStringList args)
         if (detected && !data.isEmpty()) {
             for (const auto key : {"total","input","output","cached","records","estimatedUSD","pricedRecords"})
                 if (counts.contains(key)) row[key]=counts.value(key);
-            if (models && modelData["asOf"]==data["asOf"]) {
+            if (models && Accounts::matches(modelData) && modelData["asOf"]==data["asOf"]) {
                 QJsonObject details;
                 const auto prefix=p.name()+" · ";
                 for (auto it=buckets.begin();it!=buckets.end();++it) if (it.key().startsWith(prefix)) {
@@ -171,10 +174,10 @@ int runQuery(int argc, char **argv)
         }
         if (!seen.contains("--json")) return usage(1);
         auto data=liveQuery("helpers",session,0);
-        if (!data.contains("helpers") && seen.contains("--scan"))
+        if ((!data.contains("helpers") || !Accounts::matches(data)) && seen.contains("--scan"))
             data=Reader().scan(QDir::homePath(),QSettings().value("local").toString(),true).json("helpers",session);
         const auto age=QDateTime::currentSecsSinceEpoch()-data["asOf"].toInteger();
-        if (!data.contains("helpers") || age < -5 || age>90) {
+        if (!data.contains("helpers") || !Accounts::matches(data) || age < -5 || age>90) {
             QTextStream(stderr)<<"Open an updated dashboard or use --scan."<<Qt::endl;
             return 2;
         }

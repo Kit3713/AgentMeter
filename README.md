@@ -116,7 +116,7 @@ The same setup works from a terminal. Replace the example folders with your own.
 ```sh
 agentmeter accounts add claude Work "$HOME/.claude-work/projects"
 agentmeter accounts add codex Studio "$HOME/.codex-studio/sessions"
-agentmeter accounts --models --json
+agentmeter accounts --account Work --models --json
 agentmeter accounts --provider claude --scan --json
 agentmeter helpers --account Work --json
 agentmeter wait --account Work --window 7d --below 50 --timeout 600 --json

@@ -4,8 +4,7 @@
 // Only touch the personal settings file. Never execute a pre-existing command.
 namespace ClaudeConnection {
 inline QString path() {
-    const auto root=qEnvironmentVariable("CLAUDE_CONFIG_DIR", QDir::homePath()+"/.claude");
-    return QDir::isAbsolutePath(root) ? QDir(root).filePath("settings.json") : QString();
+    return QFileInfo(Accounts::all().at(1).folder).absolutePath()+"/settings.json";
 }
 inline QString command() {
 #ifdef Q_OS_WIN

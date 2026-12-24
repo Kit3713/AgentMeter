@@ -70,6 +70,8 @@ def check(binary, home):
         assert rows[key]["windows"][0].get("usedPct")==used, (key,rows[key])
     assert rows[cc]["windows"][1]["usedPct"]==0 and rows["CC"]["windows"][1]["state"]=="unknown"
     assert len(accounts("--provider","claude")["accounts"])==2
+    assert [r["account"] for r in accounts("--account","PrivateOne")["accounts"]]==[cc]
+    run("accounts","--account","unknown",status=1)
     wait = ["--window","5h","--below","10","--timeout","0","--json"]
     assert run("wait","--account",cc,*wait)["usedPct"]==4
     run("wait","--account","CC",*wait,status=3)

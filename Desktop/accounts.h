@@ -88,6 +88,17 @@ inline const QList<Profile> &all() {
     }();
     return profiles;
 }
+inline QJsonArray keys() {
+    QJsonArray result;
+    for (const auto &p : all()) result.append(p.key);
+    return result;
+}
+inline bool matches(const QJsonObject &snapshot) {
+    // Older dashboards predate configured profiles. Never associate old data
+    // with a new account merely because it has the same label.
+    if (!snapshot.contains("profileKeys")) return all().size()==4;
+    return snapshot.value("profileKeys").toArray()==keys();
+}
 inline int index(const QString &name) {
     const auto &list=all();
     for (int i=0;i<list.size();++i) if (list[i].name()==name) return i;

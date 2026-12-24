@@ -67,7 +67,8 @@ public:
         else p.drawPixmap(QRect(7,18,22,22),logo);
         if (!secondary.isNull()) p.drawPixmap(QRect(20,28,14,14),secondary);
         p.setPen(QColor("#edf1f5"));
-        const auto display=width()<200 && text()=="Claude Code" ? QString("Claude") : QString(text()).remove("AG ").remove("API / ");
+        const auto display=Accounts::base(text())!=text() ? text().section(" / ",1) :
+            width()<200 && text()=="Claude Code" ? QString("Claude") : QString(text()).remove("AG ").remove("API / ");
         p.drawText(38,23,p.fontMetrics().elidedText(display,Qt::ElideRight,shortWindow.isEmpty() ? width()-44 : width()<200 ? width()-73 : width()-156));
         p.setPen(tint);
         font.setPixelSize(12);

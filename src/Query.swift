@@ -255,7 +255,7 @@ struct Report {
         "commands": commands, "version": AM_VERSION, "schema": 1,
         "tps":"--json for the last full clock minute, observed output vs timed decode and prefill tok/s",
         "models":"--json for account-model totals, size and timing distributions, API cost, coverage and outcomes",
-        "accounts":"[--provider claude|codex] [--models] [--scan] [--json] or add, remove, link, unlink",
+        "accounts":"[--provider claude|codex | --account KEY] [--models] [--scan] [--json] or add, remove, link, unlink",
         "helpers":"--json [--account KEY] [--session ID] [--limit N] today by Claude helper, including parent / unattributed",
         "wait":waitGuide,
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
