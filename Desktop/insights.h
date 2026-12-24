@@ -49,7 +49,9 @@ public:
         for (auto item : samples) top = qMax(top,item.second);
         p.setPen(QColor("#9fbace"));
         if (top<0) { p.drawText(0,14,"No measured samples"); return; }
-        p.drawText(0,14,"Peak   "+QString::number(top,'f',2)+unit+"     ·     "+caption);
+        const QString peak="Peak   "+QString::number(top,'f',2)+unit;
+        const auto full=peak+"     ·     "+caption;
+        p.drawText(0,14,p.fontMetrics().horizontalAdvance(full)<=width() ? full : peak);
         if (samples.isEmpty()) return;
         if (unit=="%" && caption=="Direct AI processes") {
             const double step=double(width())/samples.size();

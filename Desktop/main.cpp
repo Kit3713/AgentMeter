@@ -307,6 +307,39 @@ class Window : public QWidget {
     QWidget panel;
     QVBoxLayout *tiles = new QVBoxLayout(&panel);
     QList<QLabel*> cards, widgets;
+    QWidget *rail = new QWidget;
+    QLabel *brandName = new QLabel;
+    QLabel *providerCaption = nullptr;
+    QGridLayout *strip = new QGridLayout;
+    int tileColumns = 0;
+    void fitOverview() {
+        if (columns->currentIndex()!=0 || table->columnCount()==0) return;
+        auto h=table->horizontalHeader();
+        // Leave the model/session readable. Narrow viewports scroll other fields.
+        const int available=table->viewport()->width()-(h->length()-h->sectionSize(0));
+        table->setColumnWidth(0,qMax(215,available));
+    }
+    bool eventFilter(QObject *obj,QEvent *event) override {
+        if (event->type()==QEvent::Resize && obj==table->viewport()) fitOverview();
+        return QWidget::eventFilter(obj,event);
+    }
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        // Use logical pixels. Windows display scaling can leave only 680 available.
+        const bool narrow=width()<1000;
+        rail->setFixedWidth(narrow ? 182 : 280);
+        brandName->setText(narrow ? "<b style='font-size:16px'>AgentMeter</b>" :
+            "<b style='font-size:19px'>AgentMeter</b><br><span style='color:#a4a8b4'>Task Manager for AI</span>");
+        providerCaption->setText(narrow ? "TOKENS TODAY" : "TOKENS TODAY   ·   QUOTA LEFT");
+        const int count=width()-rail->width()<716 ? 2 : 4;
+        if (tileColumns==count) return;
+        tileColumns=count;
+        for (auto card : cards) strip->removeWidget(card);
+        for (int i=0;i<4;++i) {
+            strip->setColumnStretch(i,i<count ? 1 : 0);
+            strip->addWidget(cards[i],i/count,i%count);
+        }
+    }
     QList<QAction*> lines;
     QLabel *status = new QLabel, *summary = new QLabel, *panelState = new QLabel;
     QTableWidget *table = new QTableWidget;
@@ -651,7 +684,8 @@ class Window : public QWidget {
             }
             table->setColumnHidden(j,!show || (!liveSession && j>=live));
         }
-        header->setSectionResizeMode(0,columns->currentIndex()==0 ? QHeaderView::Stretch : QHeaderView::Interactive);
+        header->setSectionResizeMode(0,columns->currentIndex()==0 ? QHeaderView::Fixed : QHeaderView::Interactive);
+        fitOverview();
         table->horizontalHeaderItem(0)->setTextAlignment(Qt::AlignLeft|Qt::AlignVCenter);
         table->horizontalHeaderItem(0)->setText(liveSession ? "Activity   ·   model   ·   session" : group->currentText());
         table->verticalHeader()->setDefaultSectionSize(liveSession ? 50 : 38);
@@ -748,7 +782,6 @@ public:
         auto shell=new QHBoxLayout(this);
         shell->setSpacing(0);
         shell->setContentsMargins(0,0,0,0);
-        auto rail=new QWidget;
         rail->setObjectName("rail");
         rail->setFixedWidth(280);
         shell->addWidget(rail);
@@ -759,7 +792,7 @@ public:
         logo->setPixmap(icon().pixmap(38,38));
         brand->addSpacing(5);
         brand->addWidget(logo);
-        brand->addWidget(new QLabel("<b style='font-size:19px'>AgentMeter</b><br><span style='color:#a4a8b4'>Task Manager for AI</span>"),1);
+        brand->addWidget(brandName,1);
         side->addLayout(brand);
         auto scroll=new QScrollArea;
         scroll->setWidgetResizable(true);
@@ -776,6 +809,7 @@ public:
             caption->setObjectName("caption");
             caption->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
             nav->addWidget(caption);
+            return caption;
         };
         section("MONITOR");
         // The two tab models retain selection and handle keyboard shortcuts.
@@ -799,7 +833,7 @@ public:
             });
         }
         nav->addSpacing(10);
-        section("TOKENS TODAY   ·   QUOTA LEFT");
+        providerCaption=section("TOKENS TODAY   ·   QUOTA LEFT");
         nav->addLayout(providerLayout);
         nav->addStretch();
         auto settings=new QPushButton("Settings");
@@ -826,12 +860,13 @@ public:
         status->setObjectName("status");
         head->addWidget(status);
         layout->addLayout(head);
-        auto strip = new QHBoxLayout;
+        strip->setHorizontalSpacing(10);
         for (int i=0;i<4;++i) {
             auto label = new QLabel;
             label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
             label->setObjectName("tile");
-            strip->addWidget(label,1);
+            label->setWordWrap(true);
+            strip->addWidget(label,0,i);
             cards.append(label);
         }
         layout->addLayout(strip);
@@ -966,6 +1001,7 @@ public:
         profile->onComparison([this]{ plot(); });
         body->addWidget(profile);
         table->setMinimumHeight(145);
+        table->viewport()->installEventFilter(this);
         body->addWidget(table,1);
         table->verticalHeader()->hide();
         table->verticalHeader()->setDefaultSectionSize(37);
@@ -1265,6 +1301,8 @@ public:
         if (!render.isEmpty()) {
             qApp->processEvents(); grab().save(render+"-agents.png");
             resize(1024,650); qApp->processEvents(); grab().save(render+"-compact.png");
+            resize(690,540); qApp->processEvents(); grab().save(render+"-narrow.png");
+            if (tileColumns!=2 || table->columnWidth(0)<215 || rail->width()>200) return false;
             resize(1260,810);
         }
         if (providers.isEmpty()) return false;

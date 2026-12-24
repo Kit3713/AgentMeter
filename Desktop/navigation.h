@@ -63,11 +63,12 @@ public:
         if (!secondary.isNull()) p.drawPixmap(QRect(20,28,14,14),secondary);
         p.setPen(QColor("#edf1f5"));
         const auto display=QString(text()).remove("AG ").remove("API / ");
-        p.drawText(38,23,p.fontMetrics().elidedText(display,Qt::ElideRight,shortWindow.isEmpty()?width()-50:width()-156));
+        p.drawText(38,23,p.fontMetrics().elidedText(display,Qt::ElideRight,shortWindow.isEmpty() || width()<200 ? width()-50 : width()-156));
         p.setPen(tint);
         font.setPixelSize(12);
         p.setFont(font);
         p.drawText(38,43,total);
+        if (width()<200) return; // Compact rail keeps percentages in the provider tooltip.
         const int x=width()-36;
         if (remaining>=0) {
             const QRectF circle(x,14,28,28);
