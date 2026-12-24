@@ -21,7 +21,11 @@ The Qt application is written in [C++](main.cpp) and shares native code in [Shar
 
 ### What was tested for v0.4.4
 
-[Release CI](https://github.com/Kit3713/AgentMeter/actions/runs/51496684973) installed the Windows x64 setup executable on Windows Server 2022 and ran the installed desktop and CLI checks. Ubuntu 24.04 ran the x86-64 AppImage under a virtual X display. The Qt tests on macOS compared the same synthetic model usage, model comparisons, fragmented tool calls and Fleet reports against the native CLI. These checks cover packaged startup and local queries. Physical Windows and Linux desktops, real provider accounts and driver-specific counters still need user testing.
+[Release CI](https://github.com/Kit3713/AgentMeter/actions/runs/51496684973) installed the Windows x64 setup executable on Windows Server 2022 and ran the installed desktop and CLI checks. Ubuntu 24.04 ran the x86-64 AppImage under a virtual X display. The Qt tests on macOS compared the same synthetic model usage, model comparisons, fragmented tool calls and Fleet reports against the native CLI.
+
+The same Windows installer also passed a separate check on a physical Windows 11 x64 laptop. We verified the installer checksum, installed it for one user, confirmed the CLI version, ran the Qt dashboard self-test offscreen, tested local communication between the CLI and dashboard, and loaded the USD price catalog.
+
+This check used synthetic data. Interactive window and tray behavior, live provider accounts, driver-specific counters and the v0.4.4 Linux package on physical hardware still need testing.
 
 ### Model profiles
 
