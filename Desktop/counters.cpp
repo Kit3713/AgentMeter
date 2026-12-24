@@ -3,6 +3,8 @@
 #include <qt_windows.h>
 #include <tlhelp32.h>
 #include <psapi.h>
+#include <pdh.h>
+#include <pdhmsg.h>
 
 // An SSH login may have a different session number from the desktop. Compare
 // account SIDs instead. Skip processes whose owner cannot be established.
@@ -24,6 +26,8 @@ static QByteArray ownerSid(HANDLE process)
 #include <unistd.h>
 #elif defined(Q_OS_MACOS)
 #include <libproc.h>
+#include <IOKit/IOKitLib.h>
+#include <CoreFoundation/CFNumber.h>
 #include <mach/mach_time.h>
 #include <unistd.h>
 #endif
@@ -34,11 +38,58 @@ static bool match(QString name)
     return am_client(name.toUtf8().constData()).provider != nullptr;
 }
 
-Processes processes()
+// Keep only proven same-account ancestry. A recognized nested runner owns its
+// own work. Generic tools never become additional agents.
+Processes attributeProcesses(const Processes &all,qint64 monitor,bool children)
+{
+    Processes result;
+    for (auto [pid,p] : all.asKeyValueRange()) {
+        const bool direct=match(p.name);
+        if (!direct && !children) continue;
+        Sample row=p;
+        bool blocked=false;
+        auto cursor=all.constFind(pid);
+        for (int depth=0;depth<=48;++depth) {
+            auto lower=cursor->name.toLower();
+            if (lower.endsWith(".exe")) lower.chop(4);
+            if (cursor.key()==monitor || lower=="agentmeter" || lower=="agentmeterdesktop") {
+                blocked=true; break;
+            }
+            if (depth && !row.parentAI) {
+                auto origin=am_client(cursor->name.toUtf8().constData()).provider;
+                if (origin) {
+                    row.parentAI=cursor.key();
+                    if (!direct) row.inherited=QString::fromUtf8(origin);
+                    else if (am_runner(p.name.toUtf8().constData())) {
+                        auto tool=QString::fromUtf8(am_client(p.name.toUtf8().constData()).provider);
+                        if (nestedRunner(QString::fromUtf8(origin),tool,depth-1)) row.launchedBy=QString::fromUtf8(origin);
+                    }
+                }
+            }
+            const auto parent=all.constFind(cursor->parent);
+            if (parent==all.cend() || !parent->born || parent->born>cursor->born) break;
+            if (parent.key()==pid || parent.key()==cursor.key() || depth==48) { blocked=true; break; }
+            cursor=parent;
+        }
+        if (!blocked && (direct || row.parentAI)) result.insert(pid,row);
+    }
+    return result;
+}
+
+Processes processes(Sample *self,bool children)
 {
     Processes found;
+    const auto me=QCoreApplication::applicationPid();
     QHash<qint64,qint64> parents;
-    QHash<qint64,quint64> births;
+    QHash<qint64,QString> names;
+    auto candidate=[&](qint64 pid) {
+        if (pid==me) return true;
+        for (int i=0;i<49 && pid>0;++i) {
+            if (match(names.value(pid))) return true;
+            pid=parents.value(pid);
+        }
+        return false;
+    };
 #if defined(Q_OS_WIN)
     auto list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
     if (list == INVALID_HANDLE_VALUE) return found;
@@ -50,8 +101,11 @@ Processes processes()
             const auto name = QString::fromWCharArray(info.szExeFile);
 
             parents[info.th32ProcessID]=info.th32ParentProcessID;
-            if (!match(name)) continue;
-            auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,info.th32ProcessID);
+            names[info.th32ProcessID]=name;
+        } while (Process32NextW(list,&info));
+        for (auto [pid,name] : names.asKeyValueRange()) {
+            if (!candidate(pid)) continue;
+            auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,DWORD(pid));
             if (!handle) continue;
             if (ownerSid(handle)!=owner) { CloseHandle(handle); continue; }
             FILETIME start,exit,kernel,user;
@@ -66,10 +120,10 @@ Processes processes()
                     p.read = qint64(io.ReadTransferCount);
                     p.written = qint64(io.WriteTransferCount);
                 }
-                found.insert(info.th32ProcessID,p);
+                found.insert(pid,p);
             }
             CloseHandle(handle);
-        } while (Process32NextW(list,&info));
+        }
     }
     CloseHandle(list);
 #elif defined(Q_OS_LINUX)
@@ -87,10 +141,14 @@ Processes processes()
         const auto fields = stat.mid(end+2).split(' ');
         if (fields.size() < 22 || fields[0] == "Z") continue;
         parents[id.toLongLong()]=fields[1].toLongLong();
-        births[id.toLongLong()]=fields[19].toULongLong();
-        if (!match(name)) continue;
-        Sample p{name,fields[19].toULongLong(),(fields[11].toDouble()+fields[12].toDouble())/ticks,
-                 fields[21].toLongLong()*page};
+        names[id.toLongLong()]=name;
+        found.insert(id.toLongLong(),{name,fields[19].toULongLong(),(fields[11].toDouble()+fields[12].toDouble())/ticks,
+                 fields[21].toLongLong()*page});
+    }
+    for (auto it=found.begin();it!=found.end();++it) {
+        if (!candidate(it.key())) continue;
+        auto &p=it.value();
+        const auto base="/proc/"+QString::number(it.key());
         QFile io(base + "/io");
         if (io.open(QIODevice::ReadOnly)) {
             for (const auto &line : io.read(2048).split('\n')) {
@@ -98,7 +156,12 @@ Processes processes()
                 if (line.startsWith("write_bytes:")) p.written = line.mid(12).trimmed().toLongLong();
             }
         }
-        found.insert(id.toLongLong(),p);
+        // A process may exit between opening stat and io.
+        QFile check(base+"/stat");
+        if (!check.open(QIODevice::ReadOnly)) { p.read=p.written=-1; continue; }
+        auto stat=check.read(4096);
+        if (stat.mid(stat.lastIndexOf(')')+2).split(' ').value(19).toULongLong()!=p.born)
+            p.read=p.written=-1;
     }
 #elif defined(Q_OS_MACOS)
     mach_timebase_info_data_t scale{};
@@ -111,9 +174,12 @@ Processes processes()
         if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof(info)) != sizeof(info) ||
             info.pbi_uid != geteuid()) continue;
         parents[pid]=info.pbi_ppid;
-        births[pid]=info.pbi_start_tvsec*1000000+info.pbi_start_tvusec;
+
         const auto name = QString::fromUtf8(info.pbi_name[0] ? info.pbi_name : info.pbi_comm);
-        if (!match(name)) continue;
+        names[pid]=name;
+    }
+    for (auto [pid,name] : names.asKeyValueRange()) {
+        if (!candidate(pid)) continue;
         rusage_info_v2 usage{};
         if (proc_pid_rusage(pid,RUSAGE_INFO_V2,reinterpret_cast<rusage_info_t*>(&usage))) continue;
         found.insert(pid,{name,usage.ri_proc_start_abstime,
@@ -121,45 +187,40 @@ Processes processes()
             qint64(usage.ri_phys_footprint),qint64(usage.ri_diskio_bytesread),qint64(usage.ri_diskio_byteswritten)});
     }
 #endif
-    for (auto it=found.begin();it!=found.end();++it) {
-        const bool runner=am_runner(it->name.toUtf8().constData());
-        auto pid=it.key();
-        for (int depth=0;depth<48;++depth) {
-            const auto parent=parents.value(pid);
-            if (parent<=0 || parent==pid || parent==it.key() || births.value(parent)>births.value(pid)) break;
-            if (found.contains(parent)) {
-                const auto p=found.value(parent);
-                if (p.born>it->born) break;
-                auto origin=QString::fromUtf8(am_client(p.name.toUtf8().constData()).provider);
-                auto tool=QString::fromUtf8(am_client(it->name.toUtf8().constData()).provider);
-                it->parentAI=parent;
-                if (runner && nestedRunner(origin,tool,depth)) it->launchedBy=origin;
-                break;
-            }
-            pid=parent;
-        }
-    }
-    return found;
+    for (auto it=found.begin();it!=found.end();++it) it->parent=parents.value(it.key());
+    if (self) *self=found.value(me);
+    return attributeProcesses(found,me,children);
 }
 
 QJsonObject rates(const Processes &before, const Processes &now, double seconds, int cores)
 {
     double cpu = 0;
     qint64 ram = 0, read = 0, write = 0;
-    int nCpu = 0, nRam = 0, nRead = 0, nWrite = 0;
+    int nCpu = 0, nRam = 0, nRead = 0, nWrite = 0, children=0;
+    qint64 directWrite=0, childWrite=0;
+    int directSamples=0, childSamples=0;
     for (auto [pid,p] : now.asKeyValueRange()) {
+        const bool child=!p.inherited.isEmpty();
+        if (child) ++children;
         if (p.memory >= 0) { ram += p.memory; ++nRam; }
         const auto it = before.constFind(pid);
-        if (it == before.cend() || it->born != p.born || it->name != p.name
+        if (it == before.cend() || it->born != p.born || it->name != p.name || it->inherited!=p.inherited || (child && it->parentAI!=p.parentAI)
             || seconds < 0.1 || seconds > 95) continue;
         if (cores > 0 && it->seconds >= 0 && p.seconds >= it->seconds) {
             cpu += (p.seconds - it->seconds) * 100 / seconds / cores;
             ++nCpu;
         }
         if (it->read >= 0 && p.read >= it->read) { read += p.read - it->read; ++nRead; }
-        if (it->written >= 0 && p.written >= it->written) { write += p.written - it->written; ++nWrite; }
+        if (it->written >= 0 && p.written >= it->written) {
+            auto delta=p.written-it->written;
+            write+=delta; ++nWrite;
+            if (child) { childWrite+=delta; ++childSamples; }
+            else { directWrite+=delta; ++directSamples; }
+        }
     }
-    return {{"directProcesses",qint64(now.size())},{"cpuSamples",nCpu},{"memorySamples",nRam},
+    return {{"directProcesses",qint64(now.size()-children)},{"linkedProcesses",qint64(now.size())},{"childProcesses",children},
+            {"directWriteBps",directSamples ? QJsonValue(directWrite/seconds) : QJsonValue::Null},
+            {"childWriteBps",childSamples ? QJsonValue(childWrite/seconds) : QJsonValue::Null},{"cpuSamples",nCpu},{"memorySamples",nRam},
             {"readSamples",nRead},{"writeSamples",nWrite},
             {"cpuPct",nCpu ? QJsonValue(qMin(100.0,cpu)) : QJsonValue::Null},
             {"memoryBytes",nRam ? QJsonValue(ram) : QJsonValue::Null},
@@ -208,4 +269,121 @@ QJsonArray processTree(const QJsonArray &rows,const QString &rank,qint64 root)
         }
     }
     return result;
+}
+
+HostCounters hostCounters()
+{
+    HostCounters h;
+#ifdef Q_OS_WIN
+    MEMORYSTATUSEX memory{};
+    memory.dwLength=sizeof(memory);
+    if (GlobalMemoryStatusEx(&memory)) {
+        h.physical=qint64(memory.ullTotalPhys);
+        h.available=qint64(memory.ullAvailPhys);
+    }
+    // Raw cumulative bytes from PhysicalDisk, independent of process transfers.
+    // Reuse PDH handles on the collector thread. Never require an elevated token.
+    struct Disk {
+        PDH_HQUERY query=nullptr;
+        PDH_HCOUNTER reads=nullptr,writes=nullptr;
+        Disk() {
+            if (PdhOpenQueryW(nullptr,0,&query)!=ERROR_SUCCESS) return;
+            PdhAddEnglishCounterW(query,L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec",0,&reads);
+            PdhAddEnglishCounterW(query,L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec",0,&writes);
+        }
+        ~Disk() { if (query) PdhCloseQuery(query); }
+        qint64 raw(PDH_HCOUNTER counter) {
+            PDH_RAW_COUNTER value{};
+            if (!counter || PdhGetRawCounterValue(counter,nullptr,&value)!=ERROR_SUCCESS ||
+                (value.CStatus!=PDH_CSTATUS_VALID_DATA && value.CStatus!=PDH_CSTATUS_NEW_DATA)) return -1;
+            return value.FirstValue;
+        }
+    };
+    static thread_local Disk disk;
+    if (disk.query && PdhCollectQueryData(disk.query)==ERROR_SUCCESS) {
+        h.read=disk.raw(disk.reads);
+        h.written=disk.raw(disk.writes);
+        h.devices="PhysicalDisk";
+    }
+#elif defined(Q_OS_LINUX)
+    QFile mem("/proc/meminfo");
+    if (mem.open(QIODevice::ReadOnly)) for (auto line : mem.read(16384).split('\n')) {
+        if (line.startsWith("MemTotal:")) h.physical=line.simplified().split(' ').value(1).toLongLong()*1024;
+        if (line.startsWith("MemAvailable:")) h.available=line.simplified().split(' ').value(1).toLongLong()*1024;
+    }
+    // Select whole, device-backed disks. Do not sum partitions, loop devices,
+    // device-mapper volumes or software RAID on top of their backing devices.
+    const QDir block("/sys/block");
+    for (const auto &dev : block.entryList(QDir::Dirs|QDir::NoDotAndDotDot,QDir::Name)) {
+        if (!QFileInfo::exists(block.filePath(dev+"/device")) || dev.startsWith("sr")) continue;
+        QFile stat(block.filePath(dev+"/stat"));
+        if (!stat.open(QIODevice::ReadOnly)) continue;
+        const auto fields=stat.read(1024).simplified().split(' ');
+        bool r=false,w=false;
+        auto reads=fields.value(2).toLongLong(&r), writes=fields.value(6).toLongLong(&w);
+        if (!r || !w || reads<0 || writes<0 || reads>(LLONG_MAX-qMax<qint64>(0,h.read))/512 ||
+            writes>(LLONG_MAX-qMax<qint64>(0,h.written))/512) continue;
+        h.devices+=dev+" ";
+        h.read=qMax<qint64>(0,h.read)+reads*512;
+        h.written=qMax<qint64>(0,h.written)+writes*512;
+    }
+#elif defined(Q_OS_MACOS)
+    h.physical=sysconf(_SC_PHYS_PAGES)*qint64(sysconf(_SC_PAGESIZE));
+    io_service_t disk=IOServiceGetMatchingService(kIOMainPortDefault,IOBSDNameMatching(kIOMainPortDefault,0,"disk0"));
+    if (disk) {
+        io_registry_entry_t parent=0;
+        if (IORegistryEntryGetParentEntry(disk,kIOServicePlane,&parent)==KERN_SUCCESS) {
+            auto stats=IORegistryEntryCreateCFProperty(parent,CFSTR("Statistics"),kCFAllocatorDefault,0);
+            if (stats && CFGetTypeID(stats)==CFDictionaryGetTypeID()) {
+                auto bytes=[&](CFStringRef key) {
+                    auto n=CFDictionaryGetValue(static_cast<CFDictionaryRef>(stats),key);
+                    qint64 amount=-1;
+                    if (n && CFGetTypeID(n)==CFNumberGetTypeID())
+                        CFNumberGetValue(static_cast<CFNumberRef>(n),kCFNumberSInt64Type,&amount);
+                    return amount;
+                };
+                h.read=bytes(CFSTR("Bytes (Read)")); h.written=bytes(CFSTR("Bytes (Write)"));
+                h.devices="disk0";
+            }
+            if (stats) CFRelease(stats);
+            IOObjectRelease(parent);
+        }
+        IOObjectRelease(disk);
+    }
+#endif
+    return h;
+}
+
+void attachHost(QJsonObject &out,const HostCounters &old,const HostCounters &h,double seconds)
+{
+    auto rate=[&](qint64 a,qint64 b)->QJsonValue {
+        if (seconds<0.1 || seconds>95 || h.devices.isEmpty() || h.devices!=old.devices ||
+            a<0 || b<a) return QJsonValue::Null;
+        return (b-a)/seconds;
+    };
+    out["sampleSeconds"]=seconds;
+    out["diskReadBps"]=rate(old.read,h.read);
+    out["diskWriteBps"]=rate(old.written,h.written);
+    if (h.physical>0) out["physicalBytes"]=h.physical;
+    if (h.available>=0) out["availableBytes"]=h.available;
+#if defined(Q_OS_WIN)
+    out["ioSource"]="Windows process transfers (file, network and device)";
+    out["diskSource"]="Windows PhysicalDisk total";
+#elif defined(Q_OS_LINUX)
+    out["ioSource"]="Linux process storage counters";
+    out["diskSource"]="Linux whole block devices";
+#else
+    out["ioSource"]="macOS process storage counters";
+    out["diskSource"]="macOS disk0";
+#endif
+}
+
+QString byteLabel(const QJsonValue &value,bool rate)
+{
+    if (!value.isDouble() || value.toDouble()<0) return "—";
+    const QStringList units{"B","KB","MB","GB","TB","PB"};
+    int unit=0;
+    double amount=value.toDouble();
+    while (amount>=1000 && unit+1<units.size()) { amount/=1000; ++unit; }
+    return QString::number(amount,'f',!unit ? 0 : amount>=100 ? 1 : 2)+" "+units[unit]+(rate ? "/s" : "");
 }

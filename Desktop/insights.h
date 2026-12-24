@@ -1,5 +1,6 @@
 #pragma once
 #include "limits.h"
+#include "savings.h"
 #include <QSqlDatabase>
 #include <QtWidgets>
 
@@ -53,7 +54,7 @@ public:
         const auto full=peak+"     ·     "+caption;
         p.drawText(0,14,p.fontMetrics().horizontalAdvance(full)<=width() ? full : peak);
         if (samples.isEmpty()) return;
-        if (unit=="%" && caption=="Direct AI processes") {
+        if (unit=="%" && caption=="AI processes") {
             const double step=double(width())/samples.size();
             for (int i=0;i<4;++i) p.fillRect(0,24+i*(height()-29)/3,width(),1,QColor("#343843"));
             p.setPen(QPen(QColor("#58d6be"),2.2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
@@ -78,6 +79,67 @@ public:
             const auto h = 2+(height()-30)*v/qMax(0.001,top);
             p.fillRect(QRectF(i*dx,height()-h,qMin(36.,dx*0.85),h),samples[i].first==selected ? QColor("#ffb76d") : QColor("#54d5bf"));
         }
+    }
+};
+
+class CostComparison : public QTableWidget {
+public:
+    CostComparison() {
+        setColumnCount(4);
+        setHorizontalHeaderLabels(QStringList{"Claude API equivalent"}+Savings::periods);
+        horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);
+        horizontalHeader()->setMinimumSectionSize(95);
+        verticalHeader()->hide();
+        verticalHeader()->setDefaultSectionSize(26);
+        setEditTriggers(QAbstractItemView::NoEditTriggers);
+        setAlternatingRowColors(true);
+        setMinimumHeight(160);
+        setMaximumHeight(265);
+        setAccessibleName("Local usage at Claude API prices in USD");
+        hide();
+    }
+    void load(const QJsonArray &usage) {
+        if (usage.isEmpty()) { hide(); return; }
+        show();
+        auto amounts=Savings::estimate(usage);
+        const auto periods=amounts.value("periods").toArray();
+        setRowCount(8);
+        const QStringList names=Savings::models+QStringList{"Fresh input","Cache reads","Output","Requests","Long prompts"};
+        for (int i=0;i<names.size();++i) {
+            auto label=new QTableWidgetItem(names[i]);
+            setItem(i,0,label);
+            if (i<3) {
+                auto rate=Savings::rate(i);
+                label->setToolTip(QString("USD per million   ·   Input %1   ·   Cache %2   ·   Output %3").arg(rate.input).arg(rate.read).arg(rate.output));
+            }
+            for (int j=0;j<periods.size();++j) {
+                const auto r=periods.at(j);
+                const QStringList keys{"input","cached","output","records","longPrompts"};
+                auto item=new QTableWidgetItem(i<3 ? Savings::dollars(r["cost"][names[i]].toDouble()) :
+                    QLocale().toString(r[keys[i-3]].toInteger()));
+                item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
+                if (i<3) {
+                    auto c=r["components"][names[i]];
+                    item->setToolTip(QString("USD   ·   Input %1   ·   Cache %2   ·   Output %3").arg(c["input"].toDouble(),0,'f',6)
+                        .arg(c["cached"].toDouble(),0,'f',6).arg(c["output"].toDouble(),0,'f',6));
+                    item->setForeground(QColor("#62d7c3"));
+                }
+                setItem(i,j+1,item);
+            }
+        }
+        setToolTip(amounts.value("assumptions").toString());
+    }
+};
+
+class RateCell final : public QTableWidgetItem {
+public:
+    explicit RateCell(const QJsonValue &n) : QTableWidgetItem(byteLabel(n,true)) {
+        setData(Qt::UserRole,n.toDouble(-1));
+        setToolTip(n.isDouble() ? QLocale().toString(n.toDouble(),'f',2)+" B/s" : "No paired sample");
+    }
+    bool operator<(const QTableWidgetItem &other) const override {
+        return data(Qt::UserRole).toDouble()<other.data(Qt::UserRole).toDouble();
     }
 };
 
@@ -189,6 +251,9 @@ class Insights : public QWidget {
             rows->setItem(i,j++,item);
         }
     }
+    CostComparison *savings=new CostComparison;
+    QLabel *context=new QLabel;
+    QComboBox *scope=new QComboBox;
     void render() {
         if (!page) return;
         if (page==4) {
@@ -220,37 +285,75 @@ class Insights : public QWidget {
             return;
         }
         if (page==5) {
-            info->setText("Collection health   ·   No prompts, command arguments or response text in reports.");
-            columns({"Check","Reading","Interpretation"});
+            const auto observations=last.diagnostics();
+            int warnings=0;
+            for (QJsonValue x : observations) if (x["severity"]=="warning") ++warnings;
+            info->setText(warnings ? QString("%1 warnings   ·   Choose a finding to inspect it").arg(warnings) :
+                "No active warnings in measured data   ·   Select a finding to inspect it");
+            columns({"Check","Reading","Interpretation and next step"});
+            rows->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);
+            rows->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
+            rows->horizontalHeader()->setMinimumSectionSize(108);
+            for (QJsonValue x : observations) {
+                row({x["check"].toString(),x["reading"].toString(),x["hint"].toString()});
+                const int i=rows->rowCount()-1;
+                rows->item(i,0)->setData(Qt::UserRole,x["target"].toString());
+                rows->item(i,0)->setForeground(x["severity"]=="warning" ? QColor("#ffb76d") : QColor("#7bcaff"));
+            }
+            const auto own=last.impact.value("monitor").toObject();
+            auto pct=[](QJsonValue n) {return n.isDouble() ? QString::number(n.toDouble(),'f',2)+"%" : QString("—");};
+            row({"AgentMeter",pct(own["cpuPct"]),byteLabel(own["memoryBytes"])+" memory   ·   "+byteLabel(own["writeBps"],true)+" writes"});
+            row({"Installed RAM",byteLabel(last.impact["physicalBytes"]),"Available   "+byteLabel(last.impact["availableBytes"])});
+            row({"Host disk",byteLabel(last.impact["diskWriteBps"],true),last.impact["diskSource"].toString()+"   ·   Writes across the host"});
+            row({"AI transfers",byteLabel(last.impact["writeBps"],true),last.impact["ioSource"].toString()+"   ·   Writes"});
             row({"Version",AM_VERSION,"Use --version to compare the CLI"});
             row({"Collection",last.partial?"Indexing":"Ready",QString::number(last.files)+" eligible files"});
-            row({"Read errors",last.unreadable,"Check permissions if nonzero"});
+
             row({"Storage",QSqlDatabase::isDriverAvailable("QSQLITE")?"SQLite ready":"Missing SQLite","Required for Antigravity"});
             row({"Tray",QSystemTrayIcon::isSystemTrayAvailable()?"Available":"No host","No host means closing quits"});
-            row({"CPU coverage",last.impact["cpuSamples"].toInt(),"Of "+QString::number(last.impact["directProcesses"].toInt())+" recognized processes"});
-            row({"Needs attention",int(last.agents("attention").size()),"Agents → Needs attention for stops, cache drops or long runs"});
+            row({"CPU coverage",last.impact["cpuSamples"].toInt(),"Of "+QString::number(last.impact["linkedProcesses"].toInt())+" recognized processes"});
+
             row({"Busy turns",int(last.busy.size()),"Explicit turn or PID evidence"});
             row({"Cache writes",last.all.writesKnown,"Reporting records of "+QString::number(last.all.records)});
             row({"Reasoning",last.all.thinkingKnown,"Reporting records of "+QString::number(last.all.records)});
-            for (const auto &name : last.detected) if (!last.providers.contains(name))
-                row({name,"No logs today","Detected. Check log location or use a reporter inside WSL."});
+
             for (auto [provider,m] : last.providers.asKeyValueRange())
                 row({provider,m.records,"Latest "+QDateTime::fromSecsSinceEpoch(m.last).toString("hh:mm:ss")});
+            rows->resizeRowsToContents();
             return;
         }
         const auto &visibleTrend=pinned.isEmpty() ? trend : pinned;
         auto impact=visibleTrend.isEmpty() ? last.impact : visibleTrend.constLast().second;
         for (const auto &point : visibleTrend) if (point.first==graph->selected) impact=point.second;
-        const QStringList keys{"cpuPct","memoryBytes","readBps","writeBps"};
-        int field = metric->currentIndex();
+        const QStringList keys{"cpuPct","memoryBytes","readBps","writeBps","gpuMsPerSecond","diskReadBps","diskWriteBps","directWriteBps","childWriteBps"};
+        int field = metric->currentData().toInt();
+        if (page==2 && diskSelection) diskSelection(impact);
+        const auto filter=findProcess->text().trimmed();
+        auto matches=[&](const QJsonValue &p) {
+            if (page==3 && !p["local"].toBool()) return false;
+            const bool child=p["child"].toBool();
+            if ((scope->currentIndex()==1 && child) || (scope->currentIndex()==2 && !child)) return false;
+            return filter.isEmpty() || p["name"].toString().contains(filter,Qt::CaseInsensitive)
+                || p["provider"].toString().contains(filter,Qt::CaseInsensitive) || QString::number(p["pid"].toInteger())==filter;
+        };
         bool local = page==3;
-        if (local) fillInference();
+        if (local) {
+            fillInference();
+            savings->load(last.localUsage);
+            context->setText(last.localUsage.isEmpty() ? "Connect a completed local usage log in Settings to compare Claude API costs." :
+                (last.partial || last.unreadable ? QString("Partial coverage · ") : QString())+
+                "Local usage at Claude API rates · hover for price breakdowns. Excludes power, hardware and subscriptions.");
+        }
         auto display = [](QJsonValue n,int f)->QVariant {
             if (!n.isDouble()) return QString("—");
             return qRound64(n.toDouble()*(f>0 && f<4 ? 0.0001 : 100.0))/100.0;
         };
         QList<QPair<qint64,double>> series;
         for (const auto &point : visibleTrend) {
+            if (field>=5) {
+                series.append({point.first,point.second[keys[field]].toDouble(-1)});
+                continue;
+            }
             if (field==4) {
                 const auto value = point.second[local ? "runtimeGPUMsPerSecond" : "aiGPUMsPerSecond"];
                 series.append({point.first,value.toDouble(-1)});
@@ -259,33 +362,41 @@ class Insights : public QWidget {
             double total = 0;
             bool known = false;
             for (QJsonValue p : point.second["processes"].toArray()) {
-                if (local && !p["local"].toBool()) continue;
+                if (!matches(p)) continue;
                 if (!p[keys[field]].isDouble()) continue;
                 known = true;
                 total += p[keys[field]].toDouble();
             }
-            series.append({point.first,known ? total/(field ? 1e6 : 1.0) : -1});
+            series.append({point.first,known ? total/(field==1 ? 1e6 : 1.0) : -1});
         }
         const auto caption=graph->selected ? "Selected  "+QDateTime::fromSecsSinceEpoch(graph->selected).toString("HH:mm:ss")+
             "   ·   Process readings below" : "Click a sample to inspect processes";
-        graph->set(series,QStringList{"%"," MB"," MB/s"," MB/s"," ms/s"}[field],caption);
+        QString unit=field==0 ? "%" : field==1 ? " MB" : field==4 ? " ms/s" : " B/s";
+        if (unit==" B/s") {
+            double peak=0;
+            for (auto item:series) peak=qMax(peak,item.second);
+            const double divisor=peak>=1e9 ? 1e9 : peak>=1e6 ? 1e6 : peak>=1e3 ? 1e3 : 1;
+            unit=divisor==1e9 ? " GB/s" : divisor==1e6 ? " MB/s" : divisor==1e3 ? " KB/s" : " B/s";
+            for (auto &item:series) if (item.second>=0) item.second/=divisor;
+        }
+        graph->set(series,unit,caption);
         const int sort = rows->horizontalHeader()->sortIndicatorSection();
         const auto order = rows->horizontalHeader()->sortIndicatorOrder();
-        QStringList headers{"Process","PID","CPU %","RAM MB","Read MB/s","Write MB/s"};
+        QStringList headers{"Process","PID","CPU %","RAM MB","Read / s","Write / s"};
 #ifdef Q_OS_MACOS
         headers << (local ? "Worker ms/s" : "GPU ms/s");
 #endif
-        headers << "Role" << "Launched by";
+        headers << "Provider" << "Role" << "AI parent";
         columns(headers);
+        rows->horizontalHeader()->setMinimumSectionSize(90);
+        rows->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Interactive);
+        rows->setColumnWidth(0,175);
         auto processes=impact["processes"].toArray();
-        const auto filter=findProcess->text().trimmed();
-        if (tree->isChecked()) processes=processTree(processes,field==4 ? QString("gpuMsPerSecond") : keys[field]);
+        const int rank=field==5 ? 2 : field>5 ? 3 : field;
+        if (tree->isChecked()) processes=processTree(processes,keys[rank]);
         for (QJsonValue p : processes) {
-            if (local && !p["local"].toBool()) continue;
+            if (!matches(p)) continue;
             const auto name=p["name"].toString();
-            if (!filter.isEmpty() && !name.contains(filter,Qt::CaseInsensitive) &&
-                !p["provider"].toString().contains(filter,Qt::CaseInsensitive) &&
-                QString::number(p["pid"].toInteger())!=filter) continue;
             const auto depth=p["depth"].toInt();
             const auto prefix=depth ? QString(qMin(6,depth)*2,' ')+"↳ " : QString();
             QVariantList cells{prefix+name,p["pid"].toInteger(),display(p["cpuPct"],0),
@@ -295,15 +406,23 @@ class Insights : public QWidget {
             cells << (local && role!="worker" ? QVariant("—") : display(p["gpuMsPerSecond"],4));
 #endif
             const auto parent=p["parentAI"].toInteger();
-            cells << role << (parent ? p["launchedBy"].toString()+" #"+QString::number(parent) : "—");
+            cells << p["provider"].toString() << role << (parent ? p["launchedBy"].toString()+" #"+QString::number(parent) : "—");
             row(cells);
+            rows->setItem(rows->rowCount()-1,4,new RateCell(p["readBps"]));
+            rows->setItem(rows->rowCount()-1,5,new RateCell(p["writeBps"]));
         }
         rows->setSortingEnabled(!tree->isChecked());
-        if (!tree->isChecked()) rows->sortByColumn(sort>=2 && sort<headers.size()-1 ? sort : field+2,sort>=2 && sort<headers.size()-1 ? order : Qt::DescendingOrder);
+        if (!tree->isChecked()) rows->sortByColumn(sort>=2 && sort<headers.size()-1 ? sort : rank+2,sort>=2 && sort<headers.size()-1 ? order : Qt::DescendingOrder);
         QString hint = local ? QString("Local logs today   ·   %1 tokens   ·   %2 records   ·   Runtime processes below")
             .arg(last.providers.value("Local AI").total()).arg(last.providers.value("Local AI").records)
             : page==2 ? "Per-process I/O counters. Windows includes non-disk transfers. These rates cannot measure SSD wear."
-            : "Whole-machine CPU capacity. Direct AI executables only. Warm-up and inaccessible counters show a dash.";
+            : "Share of machine capacity. Check Settings for child attribution. Warm-up and inaccessible counters show a dash.";
+        if (page==2) {
+            hint=impact["ioSource"].toString()+"   ·   "+impact["diskSource"].toString()+". Independent counters, not SSD wear.";
+            context->setText(QString("Direct writes   %1     ·     Child writes   %2     ·     Read coverage   %3/%5     ·     Write coverage   %4/%5")
+                .arg(byteLabel(impact["directWriteBps"],true),byteLabel(impact["childWriteBps"],true))
+                .arg(impact["readSamples"].toInt()).arg(impact["writeSamples"].toInt()).arg(impact["linkedProcesses"].toInt()));
+        }
         if (!rows->rowCount()) hint += "   ·   No matching processes";
 #ifdef Q_OS_MACOS
         if (local) {
@@ -320,23 +439,30 @@ class Insights : public QWidget {
         info->setText(hint);
     }
 public:
-    std::function<void(QString)> openProvider;
+    std::function<void(QString)> openProvider,inspectFinding;
+    std::function<void(QJsonObject)> diskSelection;
+    void focusMetric(int field) { metric->setCurrentIndex(metric->findData(field)); }
     std::function<void()> compareAll;
     Insights() {
         auto layout = new QVBoxLayout(this);
         auto header = new QHBoxLayout;
-        metric->addItems({"AI CPU","AI memory","AI reads","AI writes"});
-#ifdef Q_OS_MACOS
-        metric->addItem("Linked GPU");
-#endif
+        scope->addItems({"All linked","Direct only","Children only"});
+        scope->setAccessibleName("Process scope");
+        connect(scope,&QComboBox::currentIndexChanged,this,[this]{render();});
+        info->setTextFormat(Qt::PlainText);
+        layout->addWidget(info);
+        layout->addWidget(context);
+        layout->addWidget(savings);
+        context->setWordWrap(true);
         info->setWordWrap(true);
-        header->addWidget(info,1);
+        header->addWidget(scope);
         reference->setMinimumWidth(198);
         reference->setAccessibleName("Reference provider for token differences");
         header->addWidget(reference);
         header->addWidget(compare);
         header->addWidget(metric);
         header->addWidget(tree);
+        header->addStretch();
         header->addWidget(resume);
         resume->hide();
         findProcess->setPlaceholderText("Search process, provider or PID");
@@ -385,6 +511,11 @@ public:
         layout->addWidget(findProcess);
         layout->addWidget(rows,1);
         connect(rows,&QTableWidget::cellClicked,this,[this](int i,int) {
+            if (page==5 && inspectFinding && rows->item(i,0)) {
+                auto target=rows->item(i,0)->data(Qt::UserRole).toString();
+                if (!target.isEmpty()) inspectFinding(target);
+                return;
+            }
             if (page==4 && openProvider && rows->item(i,0)) openProvider(rows->item(i,0)->text());
         });
         rows->verticalHeader()->hide();
@@ -397,7 +528,10 @@ public:
             if (!checked) { pinned.clear(); graph->selected=0; resume->hide(); }
             render();
         });
-        connect(metric,&QComboBox::currentIndexChanged,this,[this]{ render(); });
+        connect(metric,&QComboBox::currentIndexChanged,this,[this]{
+            rows->horizontalHeader()->setSortIndicator(-1,Qt::DescendingOrder);
+            render();
+        });
     }
     bool checkSelection() {
         if (page!=1 || trend.isEmpty()) return false;
@@ -416,6 +550,23 @@ public:
     }
     void showPage(int id) {
         page = id;
+        QSignalBlocker block(metric),scopeBlock(scope),filterBlock(findProcess),freezeBlock(freeze);
+        metric->clear();
+        metric->addItem("AI CPU",0); metric->addItem("AI memory",1);
+        metric->addItem("AI reads",2); metric->addItem("AI writes",3);
+#ifdef Q_OS_MACOS
+        metric->addItem(id==3 ? "Worker GPU" : "Linked GPU",4);
+#endif
+        if (id==2) {
+            metric->addItem("Host disk reads",5); metric->addItem("Host disk writes",6);
+            metric->addItem("Direct writes",7); metric->addItem("Child writes",8);
+        }
+        scope->setCurrentIndex(0);
+        scope->setVisible(id>=1 && id<=3);
+        context->setVisible(id==2 || id==3);
+        savings->hide();
+
+        rows->horizontalHeader()->setSortIndicator(-1,Qt::DescendingOrder);
         graph->selected=0;
         resume->hide();
         pinned.clear();
@@ -430,9 +581,7 @@ public:
         graph->setVisible(id<=4);
         metric->setVisible(id<4);
         freeze->setVisible(id<4);
-#ifdef Q_OS_MACOS
-        metric->setItemText(4,id==3 ? "Worker GPU" : "Linked GPU");
-#endif
+
         metric->setCurrentIndex(id==2 ? 3 : 0);
         render();
     }

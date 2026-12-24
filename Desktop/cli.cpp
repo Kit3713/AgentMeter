@@ -2,15 +2,36 @@
 #include "claudeconnection.h"
 #include "prices.h"
 #include "live.h"
+#include "resourcequery.h"
 #include "fleet.h"
 #include "limits.h"
 
 int runQuery(int argc, char **argv)
 {
     QCoreApplication app(argc,argv);
+    if (app.arguments().value(1)=="savings") {
+        auto options=app.arguments().mid(2);
+        bool json=options.removeAll("--json")>0, fleet=options.removeAll("--fleet")>0;
+        if (!options.isEmpty()) { QTextStream(stderr)<<"agentmeter savings [--fleet] [--json]"<<Qt::endl; return 1; }
+        auto source=fleet ? Fleet::read(QSettings().value("fleetFolder").toString(),Hub::cache()) : liveQuery("providers",{},0);
+        if (!fleet && (!source.contains("localUsage") || source.value("partial").toBool() ||
+            qAbs(QDateTime::currentSecsSinceEpoch()-source.value("asOf").toInteger())>90)) {
+            auto local=QSettings().value("local").toString();
+            source=Reader().scan(QDir::homePath(),local,true,false,true).json();
+        }
+        auto usage=source.value("localUsage").toArray();
+        if (usage.isEmpty()) { QTextStream(stderr)<<"No completed local usage records. Check Local AI and reporting hosts."<<Qt::endl; return 2; }
+        auto out=Savings::estimate(usage);
+        if (fleet) { out["reporting"]=source.value("savingsHosts"); out["hosts"]=source.value("hosts"); }
+        else { out["first"]=source.value("firstLocal"); out["partial"]=source.value("partial"); }
+        QTextStream(stdout)<<(json ? QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact)) :
+            Savings::text(usage)+"\n"+out.value("assumptions").toString())<<Qt::endl;
+        return 0;
+    }
+    if (QStringList{"impact","disk","diagnose"}.contains(app.arguments().value(1))) return resourceQuery(app.arguments());
     if (app.arguments().value(1)=="fleet") return Hub::cli(app.arguments().mid(2));
     QCommandLineParser parser;
-    parser.setApplicationDescription("AgentMeter local usage today. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
+    parser.setApplicationDescription("AgentMeter local usage today. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
     parser.addOption({"snapshot","Include numeric agent, usage, process and quota details on stdout."});
     parser.addOption({"models","Include the top 24 model identifiers in a Fleet report."});
     parser.addOption({"report","Print one Fleet JSON report or write to --folder. Also accepts report --name HOST --details.","host"});
@@ -135,12 +156,11 @@ int runQuery(int argc, char **argv)
         Reader reader;
         QJsonArray history;
         auto scan=[&]{return reader.scan(QDir::homePath(),QSettings().value("local").toString(),!interval);};
-        scan();
-        QElapsedTimer timer; timer.start();
+        reader.warmUp();
         QThread::sleep(1);
         do {
             auto s=scan();
-            auto elapsed=timer.restart()/1000.;
+            auto elapsed=s.sampleSeconds;
             auto report=Fleet::report(s,name,elapsed,parser.isSet("models"),snapshot);
             if (elapsed>0 && elapsed<=95 && parser.isSet("history")) Fleet::includeHistory(report,history);
             if (elapsed<=0 || elapsed>95 || !deliver(report)) {
@@ -167,7 +187,9 @@ int runQuery(int argc, char **argv)
     auto result = from.isValid() ? QJsonObject() : liveQuery(request,filter,span);
     if (result.isEmpty() && !span && !parser.isSet("scan")) result = readSummary(request,filter);
     if (result.isEmpty() && parser.isSet("scan")) {
-        const auto s = Reader(from,through).scan(QDir::homePath(),QSettings().value("local").toString(),true);
+        Reader reader(from,through);
+        if (parser.isSet("tree")) { reader.warmUp(); QThread::msleep(700); }
+        const auto s = reader.scan(QDir::homePath(),QSettings().value("local").toString(),true);
         result = s.json(request,filter,span);
         result["liveDashboard"] = false;
         if (from.isValid()) {

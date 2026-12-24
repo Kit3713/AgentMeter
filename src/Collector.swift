@@ -614,7 +614,7 @@ enum PlanProbe {
     }
     if !claude {
       let message = """
-      {"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentmeter","title":"AgentMeter","version":"0.4.9"}}}
+      {"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentmeter","title":"AgentMeter","version":"0.5.0"}}}
       {"method":"initialized","params":{}}
       {"id":2,"method":"account/rateLimits/read","params":{}}
 

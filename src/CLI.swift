@@ -45,7 +45,9 @@ import Foundation
     case "query", "impact", "agents": break
     case "fleet": FleetHub.run(Array(args.dropFirst())); return
     case "machines","report": MachineCommand.run(args); return
-    case "savings": Savings.run(args); return
+    case "savings":
+      if args.contains("--fleet") { MachineReport.fleetSavings(args) } else { Savings.run(args) }
+      return
     case "brief","disk", "diagnose","claude","quotas","tps":
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
         Report.fail("Expected agentmeter \(arg) [--json]. Try agentmeter --help.")

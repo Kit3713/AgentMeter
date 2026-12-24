@@ -1,4 +1,5 @@
 #include "prices.h"
+#include "savings.h"
 #include "meter.h"
 #include "limits.h"
 #include <QSqlDatabase>
@@ -309,7 +310,7 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
     int estimated=0;
     for (const auto &n : std::as_const(estimatesByTool)) estimated+=n.toInt();
     return {{"agentReviewVersion",1},{"estimatedAgents",estimated},{"estimatedByProvider",estimatesByTool},{"detected",QJsonArray::fromStringList(detected)},{"asOf",now},{"quotas",quotas},{"today",all.json()},{group,groups},{"impact",impact},
-            {"groupWindowMinutes",minutes},{"files",files},{"partial",partial || unreadable > 0},{"readErrors",unreadable}};
+            {"localUsage",localUsage},{"firstLocal",firstLocal},{"diagnostics",diagnostics()},{"groupWindowMinutes",minutes},{"files",files},{"partial",partial || unreadable > 0},{"readErrors",unreadable}};
 }
 
 static QByteArray digest(const QString &value)
@@ -319,11 +320,32 @@ static QByteArray digest(const QString &value)
 
 bool Reader::add(QString id, Event e)
 {
-    if (e.at < day.startOfDay().toSecsSinceEpoch() || e.at > windowEnd || id.isEmpty()
+    const bool comparison=e.provider=="Local AI" && !since.isValid();
+    if (e.at<=0 || (!comparison && e.at < result.periodStart) || e.at > windowEnd || id.isEmpty()
         || e.total() <= 0 || e.fresh < 0 || e.cached < 0 || e.output < 0) return false;
     const auto key = digest(e.provider + "|" + id);
     if (seen.contains(key)) return false;
     seen.insert(key);
+    if (comparison) {
+        if (!result.firstLocal || result.firstLocal>e.at) result.firstLocal=e.at;
+        auto &periods=result.localUsage;
+        if (periods.isEmpty()) for (int i=0;i<3;++i) {
+            QJsonObject bucket;
+            for (const auto &key:Savings::fields) bucket[key]=0;
+            periods.append(bucket);
+        }
+        const int first=e.at>=result.periodStart ? 0 : e.at>=day.addDays(-6).startOfDay().toSecsSinceEpoch()?1:2;
+        const qint64 amounts[]={e.fresh,e.cached,e.output,1};
+        for (int i=first;i<3;++i) {
+            auto bucket=periods[i].toObject();
+            for (int j=0;j<(e.fresh+e.cached>100000 ? 8 : 4);++j) {
+                auto k=Savings::fields[j];
+                bucket[k]=bucket.value(k).toInteger()+amounts[j%4];
+            }
+            periods[i]=bucket;
+        }
+        if (e.at<result.periodStart) return true;
+    }
     if (e.model.isEmpty()) e.model = "Unknown";
     e.model = e.model.left(96).simplified();
     if (e.provider!="Local AI" && !e.model.contains(QChar::Null))
@@ -659,7 +681,14 @@ void Reader::antigravity(const QString &path, int &rows)
     if (q.lastError().isValid()) ++result.unreadable;
 }
 
-Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
+void Reader::warmUp()
+{
+    previous=processes(&previousSelf,QSettings().value("includeChildren",true).toBool());
+    previousHost=hostCounters();
+    clock.start();
+}
+
+Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,bool resourcesOnly,bool localOnly)
 {
     const auto first = since.isValid() ? since : QDate::currentDate();
     if (day != first) {
@@ -680,10 +709,25 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
     result.periodEnd=windowEnd+1;
     result.partial = false;
     result.unreadable = result.files = 0;
-    const auto current = processes();
+    Sample self;
+    QSettings prefs;
+    const bool children=prefs.value("includeChildren",true).toBool();
+    const auto current = processes(&self,children);
+    const auto host=hostCounters();
     const auto elapsed = clock.isValid() ? clock.elapsed()/1000.0 : 0;
     result.sampleSeconds = elapsed;
     result.impact = rates(previous,current,elapsed,QThread::idealThreadCount());
+    clock.start();
+    attachHost(result.impact,previousHost,host,elapsed);
+    previousHost=host;
+    auto own=rates({{1,previousSelf}},{{1,self}},elapsed,QThread::idealThreadCount());
+    previousSelf=self;
+    result.impact["monitor"]=QJsonObject{{"cpuPct",own["cpuPct"]},{"memoryBytes",own["memoryBytes"]},{"writeBps",own["writeBps"]}};
+    result.impact["includeChildren"]=children;
+    result.impact["thresholds"]=QJsonObject{
+        {"cpuPct",qBound(1,prefs.value("warnCPU",60).toInt(),100)},
+        {"ramPct",qBound(1,prefs.value("warnRAM",25).toInt(),100)},
+        {"writeMBps",qBound(1,prefs.value("warnWrite",25).toInt(),1000)}};
     QJsonArray clients;
     const auto ids = current.keys();
     AMGPUStats stats{};
@@ -703,9 +747,11 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
         if (!p.launchedBy.isEmpty()) row["launchedBy"]=p.launchedBy;
         row["pid"] = pid;
         row["name"] = p.name;
-        row["provider"] = QString::fromUtf8(client.provider);
-        row["local"] = am_local_provider(client.provider);
-        row["gpuScope"] = QString::fromUtf8(client.role);
+        const auto provider=p.inherited.isEmpty() ? QString::fromUtf8(client.provider) : p.inherited;
+        row["provider"]=provider;
+        row["child"]=!p.inherited.isEmpty();
+        row["local"]=am_local_provider(provider.toUtf8().constData());
+        row["gpuScope"] = p.inherited.isEmpty() ? QString::fromUtf8(client.role) : QString("child");
         double rate = -1;
 #ifdef Q_OS_MACOS
         rate = gpuRows[i].rate;
@@ -720,7 +766,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
     result.impact["workerProcesses"] = stats.workerCount;
     result.impact["processes"] = clients;
     previous = current;
-    clock.start();
+    if (resourcesOnly) return result;
     auto config=[&](const char *env,const QString &fallback) {
         const auto path=QDir::fromNativeSeparators(qEnvironmentVariable(env));
         return home==QDir::homePath() && !path.isEmpty() && QDir::isAbsolutePath(path) ?
@@ -749,6 +795,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
     if (QFileInfo(codexRoot).isDir()) result.detected.append("Codex");
     if (QFileInfo(claudeRoot).isDir()) result.detected.append("Claude Code");
     for (auto [source, root] : roots) {
+        if (localOnly && source!="Local AI") continue;
         if (!QFileInfo::exists(root)) continue;
         if (source=="AG") result.detected << "AG Gemini" << "AG Claude/GPT";
         else result.detected.append(source);
@@ -760,7 +807,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
             const auto path = file.filePath();
             if (file.isSymLink() || visited.contains(path)) continue;
             visited.insert(path);
-            if (file.fileInfo().lastModified().date() < day && (source != "AG" ||
+            if (source!="Local AI" && file.fileInfo().lastModified().date() < day && (source != "AG" ||
                  QFileInfo(path+"-wal").lastModified().date() != day)) continue;
             ++result.files;
             if (source == "AG") {
@@ -817,6 +864,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
             else modified[path]=stamp;
         }
     }
+    if (localOnly) return result;
     for (auto it=result.busy.begin(); it!=result.busy.end();) {
         if (qMax(it.value(),result.lastSeen.value(it.key())) < result.now-900) it=result.busy.erase(it);
         else ++it;
@@ -861,4 +909,60 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
         result.busy[key] = at>0 && at<=result.now ? at : result.now;
     }
     return result;
+}
+
+// One set of observations for the dashboard badge, inspector and CLI.
+QJsonArray Snapshot::diagnostics() const
+{
+    QJsonArray items;
+    auto add=[&](QString name,QString reading,QString hint,QString target,QString severity="warning"){
+        items.append(QJsonObject{{"check",name},{"reading",reading},{"hint",hint},{"target",target},{"severity",severity}});
+    };
+    auto leader=[&](const QString &field) {
+        QJsonObject best;
+        for (QJsonValue row : impact["processes"].toArray())
+            if (row[field].toDouble(-1)>best.value(field).toDouble(0)) best=row.toObject();
+        if (best.isEmpty()) return QString();
+        return QString("Largest contributor is %1 (PID %2). ").arg(best["name"].toString()).arg(best["pid"].toInteger());
+    };
+    const auto limits=impact["thresholds"].toObject();
+    const auto cpu=impact["cpuPct"].toDouble(-1), ram=impact["physicalBytes"].toDouble(-1);
+    if (cpu>=limits["cpuPct"].toInt(60))
+        add("High AI CPU",QString::number(cpu,'f',1)+"%",leader("cpuPct")+"Inspect the busiest process tree.","cpu");
+    if (ram>0 && impact["memoryBytes"].toDouble(-1)*100/ram>=limits["ramPct"].toInt(25))
+        add("High AI memory",byteLabel(impact["memoryBytes"]),leader("memoryBytes")+"Compare with installed memory. Shared pages can overlap.","ram");
+    if (impact["writeBps"].toDouble(-1)>=limits["writeMBps"].toInt(25)*1e6)
+        add("High AI writes",byteLabel(impact["writeBps"],true),leader("writeBps")+"Compare child tools and host disk activity.","disk");
+    if (unreadable) add("Unreadable logs",QString::number(unreadable),"Check account access and source locations.","settings");
+    if (partial) add("Indexing","Partial","Wait for collection to finish before comparing totals.","history","info");
+    const auto attention=agents("attention").size();
+    if (attention) add("Agents to review",QString::number(attention),"Inspect stop reasons, long runs and cache changes.","agents");
+    const int count=impact["linkedProcesses"].toInt();
+    if (impact["sampleSeconds"].toDouble()<0.1 || impact["sampleSeconds"].toDouble()>95)
+        add("Rate sampling","Warming up","Two nearby samples are needed for rates.","disk","info");
+    else {
+        if (!impact["diskWriteBps"].isDouble() || !impact["diskReadBps"].isDouble())
+            add("Host disk","Unavailable","Check storage counter access. Virtual hosts can hide devices.","disk");
+        if (count && (impact["readSamples"].toInt()<count || impact["writeSamples"].toInt()<count))
+            add("Process I/O",QString("%1/%2 writers").arg(impact["writeSamples"].toInt()).arg(count),
+                "New or restricted processes may be missing. Recheck after the next refresh.","disk","info");
+    }
+    const auto current=Limits::fresh(quotas,now);
+    for (int i=0;i<4;++i) {
+        const auto provider=Limits::providers()[i];
+        bool reported=false;
+        for (int minutes : {300,10080}) {
+            auto q=current.value(Limits::key(i,minutes));
+            auto left=q["remainingPct"].toDouble(-1);
+            if (left<0) continue;
+            reported=true;
+            if (left<=10) add(provider+(minutes==300 ? " · 5h" : " · 7d"),QString::number(left,'f',1)+"% left",
+                "Check the reset time and other windows.","quotas");
+        }
+        if (!reported && providers.contains(provider))
+            add(provider,"Quota unknown","Check the signed-in account and usage connection.","quotas","info");
+    }
+    for (const auto &name : detected) if (!providers.contains(name))
+        add(name,"No logs today","Check the log location or run a reporter inside WSL.","settings","info");
+    return items;
 }

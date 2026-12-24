@@ -349,6 +349,7 @@ enum FleetHub {
       for r in reports where group=="hosts" || r.fresh(now) {
         func append(_ fields:[String:Any],_ score:Double) {
           var row=fields
+          row["connection"]=inventory.connections[r.id.lowercased()]
           row["host"]=r.id; row["ageSeconds"]=max(0,now-r.timestamp)
           let label=[r.id,fields["tool"] as? String,fields["model"] as? String].compactMap{$0}.joined(separator:" ")
           if filter.isEmpty || label.localizedCaseInsensitiveContains(filter) { rows.append((score,row)) }
@@ -360,6 +361,10 @@ enum FleetHub {
           fields["agents"]=r.tools?.reduce(0){$0+$1.agents}
           fields["tokens"]=r.tools?.reduce(0){$0+$1.total}
           fields["truncated"]=r.truncated
+          if detailed && r.fresh(now) { fields["savings"]=r.savings?.comparison }
+          fields["readBps"]=r.readBytesPerSecond; fields["writeBps"]=r.writeBytesPerSecond
+          fields["diskReadBps"]=r.diskReadBytesPerSecond; fields["diskWriteBps"]=r.diskWriteBytesPerSecond
+          fields["directWriteBps"]=r.directWriteBytesPerSecond; fields["childWriteBps"]=r.childWriteBytesPerSecond
           append(fields,r.aiCPUPercent ?? -1)
         case "providers":
           for t in r.tools ?? [] {

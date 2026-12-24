@@ -5,17 +5,10 @@ struct LocalView: View {
   let d: ViewData
   var body: some View {
     HStack {
-      Picker("Scope",selection:$store.machines) {
-        Text("This Mac").tag(false)
-        Text("Machines").tag(true)
-      }.pickerStyle(.segmented).labelsHidden().frame(width:245)
+      Text("This Mac · Live · up to \(store.chartMinutes) min").foregroundStyle(soft)
       Spacer()
-      Text(store.machines ? "One report per host" : "Live · up to \(store.chartMinutes) min")
-        .foregroundStyle(soft)
+      Button("View all machines in Fleet") { store.show(8) }
     }
-    if store.machines {
-      MachineList(now:epoch(), state:store.inventory)
-    } else {
       ScrollView {
         VStack(alignment:.leading, spacing:14) {
           if let impact = d.impact {
@@ -29,7 +22,6 @@ struct LocalView: View {
             .font(.caption).foregroundStyle(soft)
         }
       }
-    }
   }
 }
 
@@ -280,13 +272,21 @@ final class MachineState: NSObject, ObservableObject, NetServiceBrowserDelegate 
 
 struct MachineList: View {
   @ObservedObject var direct:DirectFleet
-  init(now:Int,state:MachineState) {
+  let local: ViewData
+  init(now:Int,state:MachineState,local:ViewData) {
+    self.local=local
     self.now=now
     self.state=state
     self.direct=state.direct
   }
   @AppStorage("fleetDiscovery") var discover = true
   let now: Int
+  private func localReport(_ sample:Impact) -> MachineReport {
+    var report=MachineReport(name:"This-Mac",platform:"macOS",sample:sample)
+    report.enrich(sample,meter:local.meter,shareModels:true)
+    report.capture(sample,local.meter,true)
+    return report
+  }
   @ObservedObject var state: MachineState
   var body: some View {
     ScrollView {
@@ -296,9 +296,28 @@ struct MachineList: View {
           Spacer()
           if state.refreshing { ProgressView().controlSize(.small) }
           Button("Refresh") { direct.refresh(); state.revision += 1 }.disabled(state.refreshing)
-          Button("Add computer or server…") { direct.adding=true }.buttonStyle(.borderedProminent)
-            .disabled(direct.peers.count>=16)
+        }
+        HStack(alignment:.top,spacing:12) {
+          VStack(alignment:.leading,spacing:8) {
+            Label("Direct SSH",systemImage:"terminal").bold()
+            Text("Poll a trusted computer every minute, including over Tailscale.").foregroundStyle(soft)
+            Button("Add computer or server…") { direct.adding=true }.buttonStyle(.borderedProminent)
+              .disabled(direct.peers.count>=16)
+          }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
+          VStack(alignment:.leading,spacing:8) {
+            Label("Shared folder",systemImage:"folder").bold()
+            Text(state.path?.path ?? "Read reports from a synced folder or mounted share.").lineLimit(2).truncationMode(.middle).foregroundStyle(soft)
+            HStack {
+              Button(state.path == nil ? "Choose reports folder…" : "Change folder…") { state.choose() }
+              if state.path != nil { Button("Disconnect") { state.disconnect() } }
+            }
+          }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
         }.sheet(isPresented:$direct.adding) { ConnectMachine(fleet:direct) }
+        if let sample=local.impact {
+          DisclosureGroup("This Mac · local readings · excluded from remote totals") {
+            MachineCard(item:localReport(sample),now:now)
+          }.modifier(Panel())
+        }
         if !direct.error.isEmpty { Text(direct.error).foregroundStyle(.orange) }
         if !direct.peers.isEmpty { Text("Updates automatically every minute while AgentMeter runs.").font(.caption).foregroundStyle(soft) }
         ForEach(direct.peers) { peer in
@@ -312,18 +331,10 @@ struct MachineList: View {
               .help("Stop polling and remove this computer’s local report. SSH settings are unchanged.")
           }
         }
-        DisclosureGroup("Shared folder and discovery") {
-          HStack {
-            Button(state.path == nil ? "Choose reports folder…" : "Change folder…") { state.choose() }
-            if state.path != nil { Button("Disconnect folder") { state.disconnect() } }
-            Spacer()
-          }
         Toggle("Find nearby reporters with Bonjour",isOn:$discover)
           .onChange(of:discover) { _,v in state.discover(v) }
         if !state.nearby.isEmpty {
           Text("Nearby · " + state.nearby.sorted().joined(separator:" · ")).foregroundStyle(accent)
-        }
-        if let path = state.path { Text(path.path).font(.caption).foregroundStyle(soft).lineLimit(1).truncationMode(.middle) }
         }
         if !state.error.isEmpty { Text(state.error).foregroundStyle(.orange) }
         if state.result.unavailable { Text("Folder unavailable. Check the mount or choose a different folder.").foregroundStyle(.orange) }
@@ -339,9 +350,15 @@ struct MachineList: View {
         }
         if !state.result.items.isEmpty {
           FleetOverview(summary:FleetSummary(state.result.items,now:now))
+          let (estimate,count,live)=MachineReport.comparison(state.result.items,now)
+          if count>0 {
+            FleetSavings(value:estimate,label:"Local API equivalent · \(count) of \(live) live hosts").modifier(Panel())
+          } else {
+            Text("No fresh hosts have reported local cost comparisons. Connect a local usage log on each reporter.").font(.caption).foregroundStyle(soft)
+          }
         }
         ForEach(state.result.items) { item in
-          MachineCard(item:item,now:now)
+          MachineCard(item:item,now:now,connection:state.result.connections[item.id.lowercased()] == "ssh" ? "SSH" : "Shared folder")
         }
         Text("Each percentage uses that machine’s CPU capacity. Reports older than 150 seconds are stale. Reports are snapshots and never added to this Mac’s history.")
           .font(.caption).foregroundStyle(soft)
@@ -455,6 +472,7 @@ private struct HostHistory: View {
 
 private struct MachineCard: View {
   let item: MachineReport, now: Int
+  var connection = "Local"
   var body: some View {
     let fresh = item.fresh(now)
     let age = now - item.timestamp
@@ -463,7 +481,7 @@ private struct MachineCard: View {
     VStack(alignment:.leading,spacing:10) {
       HStack {
         Label(item.id,systemImage:"desktopcomputer").font(.headline)
-        Text("\(item.platform) · \(item.cores) cores").foregroundStyle(soft)
+        Text("\(connection) · \(item.platform) · \(item.cores) cores").foregroundStyle(soft)
         Spacer()
         Text((fresh ? "Reported " : "Stale · ") + time).foregroundStyle(fresh ? accent : Color.orange)
       }
@@ -474,8 +492,21 @@ private struct MachineCard: View {
         metric(basis,bytes(item.aiMemoryBytes))
         metric("AI writes / sec",bytes(item.writeBytesPerSecond))
       }.opacity(fresh ? 1 : 0.55)
+      if item.readBytesPerSecond != nil || item.diskWriteBytesPerSecond != nil {
+        HStack {
+          metric("AI reads / sec",bytes(item.readBytesPerSecond))
+          metric("Direct writes / sec",bytes(item.directWriteBytesPerSecond))
+          metric("Child writes / sec",bytes(item.childWriteBytesPerSecond))
+          metric("Disk reads / sec",bytes(item.diskReadBytesPerSecond))
+          metric("Disk writes / sec",bytes(item.diskWriteBytesPerSecond))
+        }.opacity(fresh ? 1 : 0.55)
+        if item.platform == "Windows" {
+          Text("Windows process transfers include file, network and device activity. Disk totals are measured separately.").font(.caption).foregroundStyle(soft)
+        }
+      }
       Text(item.runtimes.isEmpty ? "No recognized local runtime" : item.runtimes.joined(separator:"  ·  "))
         .font(.callout).foregroundStyle(soft)
+      if fresh, let value=item.savings { FleetSavings(value:value,label:"Local usage at Claude API prices") }
       if let history=item.history { HostHistory(points:history) }
       if let tools = item.tools { FleetDetails(item:item,tools:tools) }
       if let groups=item.readings {
@@ -500,5 +531,38 @@ private struct MachineCard: View {
       Text(name).font(.caption).foregroundStyle(soft)
       Text(value).font(.title3.monospacedDigit().bold())
     }.frame(maxWidth:.infinity,alignment:.leading)
+  }
+}
+
+private struct FleetSavings: View {
+  let value:Savings, label:String
+  var body: some View {
+    DisclosureGroup(label) {
+      Grid(alignment:.trailing,horizontalSpacing:20,verticalSpacing:6) {
+        GridRow {
+          Text("Estimated USD").foregroundStyle(soft)
+          ForEach(value.periods) { Text($0.id).bold() }
+        }
+        ForEach(ClaudePrice.list,id:\.name) { price in
+          GridRow {
+            Text(price.name)
+            ForEach(value.periods) { p in Text(ClaudePrice.dollars(price.estimate(p))).foregroundStyle(accent) }
+          }.help("USD per million · input \(price.input) · cache read \(price.cached) · output \(price.output)")
+        }
+        row("Fresh input") { $0.counts.fresh }
+        row("Cache reads") { $0.counts.cached }
+        row("Output") { $0.counts.output }
+        row("Requests") { $0.records }
+        row("Long prompts") { $0.longRecords }
+      }.monospacedDigit().padding(.vertical,6)
+      Text(Savings.assumptions+" Excludes electricity, hardware and subscriptions. Each host uses its own midnight.").font(.caption).foregroundStyle(soft)
+    }
+  }
+  func row(_ name:String,_ number:(Savings.Period)->Int) -> some View {
+    let amounts=value.periods.map(number)
+    return GridRow {
+      Text(name)
+      ForEach(amounts.indices,id:\.self) { i in Text(amounts[i].formatted()) }
+    }
   }
 }

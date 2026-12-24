@@ -18,7 +18,7 @@ if(APPLE)
     target_link_libraries(MeterEngine PRIVATE "-framework IOKit" "-framework CoreFoundation")
 endif()
 if(WIN32)
-    target_link_libraries(MeterEngine PRIVATE psapi advapi32)
+    target_link_libraries(MeterEngine PRIVATE psapi advapi32 pdh)
 endif()
 if(MSVC)
     target_compile_options(MeterEngine PUBLIC /utf-8)
@@ -47,3 +47,8 @@ qt_add_resources(AgentMeterDesktop "providers" PREFIX "/" FILES
     icons/antigravity.png icons/claude.png icons/codex.png icons/gemini.png icons/grok.png)
 
 qt_add_resources(AgentMeterDesktop "brand" PREFIX "/" BASE "../Packaging" FILES "../Packaging/AgentMeter.png")
+
+# Test-only probe. It is never installed or included in desktop packages.
+qt_add_executable(resource_tests resource_tests.cpp)
+target_link_libraries(resource_tests PRIVATE MeterEngine)
+add_test(NAME resources COMMAND resource_tests)

@@ -68,6 +68,8 @@ struct Sample {
     qint64 memory = -1, read = -1, written = -1;
     QString launchedBy;
     qint64 parentAI = 0;
+    QString inherited;
+    qint64 parent = 0;
 };
 using Processes = QHash<qint64, Sample>;
 QJsonArray processTree(const QJsonArray &rows, const QString &rank = "cpuPct", qint64 root = 0);
@@ -76,7 +78,16 @@ QJsonArray processTree(const QJsonArray &rows, const QString &rank = "cpuPct", q
 inline bool nestedRunner(const QString &origin,const QString &tool,int depth) {
     return depth>0 || (origin!=tool && !(origin=="ChatGPT" && tool=="Codex"));
 }
-Processes processes();
+struct HostCounters {
+    qint64 read=-1, written=-1, physical=-1, available=-1;
+    QString devices;
+};
+HostCounters hostCounters();
+void attachHost(QJsonObject &impact,const HostCounters &old,const HostCounters &now,double dt);
+Processes attributeProcesses(const Processes &all,qint64 monitor,bool children);
+Processes processes(Sample *self=nullptr,bool children=true);
+
+QString byteLabel(const QJsonValue &value,bool rate=false);
 QJsonObject rates(const Processes &before, const Processes &now, double seconds, int cores);
 
 struct Snapshot {
@@ -84,12 +95,15 @@ struct Snapshot {
     int files = 0, unreadable = 0;
     bool partial = false;
     QJsonObject impact, quotas;
+    QJsonArray localUsage;
+    qint64 firstLocal=0;
     double sampleSeconds = 0;
     QStringList detected;
     QMap<QString,qint64> busy, agentPIDs;
     QMap<QString,QJsonArray> jobs;
     QMap<QString,QMap<QString,qint64>> subagents;
     QJsonObject estimates() const;
+    QJsonArray diagnostics() const;
     QMap<QString,QString> sessionModels;
     QMap<QString,qint64> lastSeen, ended;
     QMap<QString, Metrics> providers, models, sessions;
@@ -121,6 +135,8 @@ class Reader {
     QMap<QString,QString> activeTurns;
     Snapshot result;
     Processes previous;
+    Sample previousSelf;
+    HostCounters previousHost;
 #ifdef Q_OS_MACOS
     std::unique_ptr<AMGPUState,decltype(&am_gpu_free)> gpu{am_gpu_create(),am_gpu_free};
 #endif
@@ -130,5 +146,6 @@ class Reader {
     void antigravity(const QString &path, int &rows);
 public:
     explicit Reader(QDate from = {}, QDate through = {}) : since(from), until(through) {}
-    Snapshot scan(const QString &home, const QString &local = {}, bool unlimited = false);
+    void warmUp();
+    Snapshot scan(const QString &home, const QString &local = {}, bool unlimited = false,bool resourcesOnly=false,bool localOnly=false);
 };

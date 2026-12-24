@@ -1,6 +1,7 @@
 #pragma once
 #include "meter.h"
 #include "limits.h"
+#include "savings.h"
 
 // Same opt-in, bounded report as the Swift host. Never share paths or process IDs.
 namespace Fleet {
@@ -26,9 +27,14 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,b
     QJsonObject result{{"version",1},{"id",name},{"platform",os},{"timestamp",s.now},
         {"cores",qMax(1,QThread::idealThreadCount())},{"sampleSeconds",elapsed},
         {"aiCPUPercent",impact["cpuPct"]},{"aiMemoryBytes",impact["memoryBytes"]},
-        {"writeBytesPerSecond",impact["writeBps"].isDouble() ? QJsonValue(qRound64(impact["writeBps"].toDouble())) : QJsonValue(QJsonValue::Null)},{"linked",impact["directProcesses"]},
+        {"writeBytesPerSecond",impact["writeBps"].isDouble() ? QJsonValue(qRound64(impact["writeBps"].toDouble())) : QJsonValue(QJsonValue::Null)},{"linked",impact["linkedProcesses"].isDouble()?impact["linkedProcesses"]:impact["directProcesses"]},
         {"measured",impact["cpuSamples"]},{"tokensPartial",s.partial || s.unreadable>0},
         {"busy",int(s.busy.size())},{"workers",impact["workerProcesses"]}};
+    for (const auto &key : {QString("read"),QString("diskRead"),QString("diskWrite"),QString("directWrite"),QString("childWrite")}) {
+        const auto value=impact[key+"Bps"];
+        if (value.isDouble()) result[key+"BytesPerSecond"]=qRound64(value.toDouble());
+    }
+    if (!s.localUsage.isEmpty() && !s.partial && !s.unreadable) result["localUsage"]=s.localUsage;
     QMap<QString,Bucket> totals;
     QMap<QString,QJsonObject> resources;
     QStringList runtimes;
@@ -37,6 +43,7 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,b
         const auto tool=row["provider"].toString();
         auto &t=resources[tool];
         t["processes"]=t["processes"].toInt()+1;
+        if (row["child"].toBool()) t["children"]=t["children"].toInt()+1;
         if (row["local"].toBool()) {
             if (!runtimes.contains(tool)) runtimes.append(tool);
             if (row["cpuPct"].isDouble())
@@ -61,7 +68,7 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,b
     QJsonArray tools;
     for (auto [key,m] : totals.asKeyValueRange()) {
         auto t=resources.value(key);
-        t["id"]=key; t["processes"]=t.value("processes").toInt(); t["children"]=0;
+        t["id"]=key; t["processes"]=t.value("processes").toInt(); t["children"]=t.value("children").toInt();
         t["agents"]=t.value("agents").toInt();
         t["input"]=m.fresh; t["cached"]=m.cached; t["output"]=m.output;
         t["records"]=m.records; t["priced"]=m.priced;
@@ -218,8 +225,12 @@ inline bool decode(QJsonObject &report,qint64 &total,qint64 &agents,bool direct=
     for (const QString k : {"version","id","platform","timestamp","cores","linked","measured","sampleSeconds","runtimes"})
         clean[k]=r[k];
     for (const QString k : {"jobs","busy","subagents","workers"}) if (!optional(clean,r,k,1e7)) return false;
-    for (const QString k : {"aiMemoryBytes","runtimeMemoryBytes","writeBytesPerSecond"}) if (!optional(clean,r,k,1e15)) return false;
+    for (const QString k : {"aiMemoryBytes","runtimeMemoryBytes","writeBytesPerSecond","readBytesPerSecond","diskReadBytesPerSecond","diskWriteBytesPerSecond","directWriteBytesPerSecond","childWriteBytesPerSecond"}) if (!optional(clean,r,k,1e15)) return false;
     for (const QString k : {"aiCPUPercent","runtimeCPUPercent","systemCPUPercent"}) if (!optional(clean,r,k,101,false)) return false;
+    if (r.contains("localUsage")) {
+        if (!Savings::valid(r["localUsage"].toArray())) return false;
+        clean["localUsage"]=r["localUsage"];
+    }
     if (r["tokensPartial"].isBool()) clean["tokensPartial"]=r["tokensPartial"];
     if (r.contains("tokens")) {
         const auto since=r["tokensSince"].toInteger(-1);
@@ -338,14 +349,16 @@ inline QJsonObject read(const QString &path,const QString &directPath={}) {
     };
     const auto now=QDateTime::currentSecsSinceEpoch();
     if (directPath.isEmpty() && (path.isEmpty() || !QDir(path).exists())) return {};
-    QSet<QString> ids;
+    QMap<QString,QJsonObject> candidates;
+    QJsonArray usage;
+    int covered=0;
     for (const auto &folder : {directPath,path}) {
       if (folder.isEmpty()) continue;
       const bool direct=folder==directPath;
       const int maximum=direct ? 524288 : 16384;
       QDir dir(folder);
       for (const auto &name : dir.entryList({"*.agentmeter.json"},QDir::Files|QDir::NoSymLinks)) {
-        if (reports.size()>=64) break;
+        if (candidates.size()>=128) break;
         QFile file(dir.filePath(name));
         if (file.size()>maximum || !file.open(QIODevice::ReadOnly)) { ++skipped; continue; }
         auto r=QJsonDocument::fromJson(file.read(maximum+1)).object();
@@ -355,12 +368,25 @@ inline QJsonObject read(const QString &path,const QString &directPath={}) {
             ++skipped; continue;
         }
         qint64 count=0, estimated=0;
-        if (ids.contains(id.toLower()) || !decode(r,count,estimated,direct)) { ++skipped; continue; }
-        ids.insert(id.toLower());
+        if (!decode(r,count,estimated,direct)) { ++skipped; continue; }
         const auto age=now-r["timestamp"].toInteger();
         const bool fresh=age>=-10 && age<=150;
         r["fresh"]=fresh; r["ageSeconds"]=age;
-        if (fresh) {
+        r["connection"]=direct ? "ssh" : "folder";
+        const auto prior=candidates.value(id.toLower());
+        if (!prior.isEmpty()) ++skipped;
+        if (prior.isEmpty() || (!prior["fresh"].toBool() && (fresh || prior["timestamp"].toInteger()<r["timestamp"].toInteger())))
+            candidates[id.toLower()]=r;
+      }
+    }
+    for (const auto &r:std::as_const(candidates)) {
+        if (reports.size()>=64) { ++skipped; continue; }
+        const auto id=r["id"].toString();
+        if (r["fresh"].toBool()) {
+            qint64 count=0,estimated=0;
+            auto copy=r;
+            if (!decode(copy,count,estimated,r["connection"]=="ssh")) { ++skipped; continue; }
+            if (r["localUsage"].isArray()) { usage=Savings::combine(usage,r["localUsage"].toArray()); ++covered; }
             ++live;
             measure("cpuPercent",id,r.value("aiCPUPercent"));
             measure("memoryBytes",id,r.value("aiMemoryBytes"));
@@ -371,8 +397,7 @@ inline QJsonObject read(const QString &path,const QString &directPath={}) {
             if (r["tokensPartial"].toBool() || (!r.contains("tokens") && !r.contains("tools"))) ++partial;
         }
         reports.append(r);
-      }
     }
-    return {{"leaders",leaders},{"reporting",reporting},{"machines",reports},{"hosts",live},{"tokens",tokens},{"partialHosts",partial},{"estimatedAgents",agents},{"ignored",skipped}};
+    return {{"localUsage",usage},{"savingsHosts",covered},{"leaders",leaders},{"reporting",reporting},{"machines",reports},{"hosts",live},{"tokens",tokens},{"partialHosts",partial},{"estimatedAgents",agents},{"ignored",skipped}};
 }
 }

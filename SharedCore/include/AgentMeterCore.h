@@ -1,6 +1,6 @@
 #ifndef AGENT_METER_CORE_H
 #define AGENT_METER_CORE_H
-#define AM_VERSION "0.4.9"
+#define AM_VERSION "0.5.0"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>

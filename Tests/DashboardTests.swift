@@ -47,6 +47,23 @@ import SwiftUI
     try encoded.write(to:fixture.appendingPathComponent("lab.agentmeter.json"))
     let combined=MachineReport.combined(fixture)
     precondition(combined.items.count==1 && combined.ignored==1)
+    precondition(combined.connections["lab"]=="ssh")
+    var localCost=Savings()
+    for i in localCost.periods.indices {
+      localCost.periods[i].counts=Counts(fresh:180000,cached:20001,output:2000)
+      localCost.periods[i].longCounts=Counts(fresh:90000,cached:10001,output:1000)
+      localCost.periods[i].records=2
+      localCost.periods[i].longRecords=1
+    }
+    detail.localUsage=localCost.numeric
+    precondition(detail.valid)
+    let (cost,covered,hosts)=MachineReport.comparison([detail],now)
+    precondition(covered==1 && hosts==1 && abs(ClaudePrice.list[2].estimate(cost.periods[0])-0.05760005)<1e-10)
+    let stale=try JSONDecoder().decode(MachineReport.self,from:Data(String(decoding:response,as:UTF8.self).replacingOccurrences(of:String(now),with:String(now-200)).utf8))
+    let fallback=MachineReport.merge(.init(items:[stale]),.init(items:[detail]),now:now)
+    precondition(fallback.items.count==1 && fallback.connections["lab"]=="folder")
+    detail.localUsage?[0]["longInput"]=999999
+    precondition(!detail.valid)
     print("PASS • SSH aliases, host binding, expiry, size, privacy and direct / shared duplicates")
     var interval = Load(t:100, seconds:10, cores:8, physical:1000, systemCPU:nil, swap:nil,
       thermal:"Unknown", diskRead:nil, diskWrite:nil, direct:nil, children:nil, other:nil, visible:0, sampled:0)

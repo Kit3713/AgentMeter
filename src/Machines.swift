@@ -86,6 +86,44 @@ struct FleetSummary: Codable {
 /// A single host's aggregate readings. Intentionally no paths, process names, IDs or prompts.
 struct MachineReport: Identifiable, Codable {
   var version = 1
+  var localUsage:[[String:Int]]?
+  var savings:Savings? {
+    guard let localUsage,localUsage.count==3 else { return nil }
+    var result=Savings()
+    let fields=["input","cached","output","records","longInput","longCached","longOutput","longPrompts"]
+    for (i,r) in localUsage.enumerated() {
+      guard r.count==fields.count else { return nil }
+      for (j,key) in fields.enumerated() {
+        guard let n=r[key], (0...1000000000000000).contains(n),
+              j<4 || n<=r[fields[j-4],default:0], i==0 || n>=localUsage[i-1][key,default:0] else { return nil }
+      }
+      result.periods[i].counts=Counts(fresh:r["input"]!,cached:r["cached"]!,output:r["output"]!)
+      result.periods[i].longCounts=Counts(fresh:r["longInput"]!,cached:r["longCached"]!,output:r["longOutput"]!)
+      result.periods[i].records=r["records"]!
+      result.periods[i].longRecords=r["longPrompts"]!
+    }
+    return result
+  }
+  static func comparison(_ reports:[MachineReport],_ now:Int) -> (Savings,Int,Int) {
+    let live=reports.filter{$0.fresh(now)}
+    let measured=live.compactMap{$0.savings}
+    var total=Savings()
+    for s in measured {
+      for i in total.periods.indices {
+        total.periods[i].counts += s.periods[i].counts
+        total.periods[i].longCounts += s.periods[i].longCounts
+        total.periods[i].records += s.periods[i].records
+        total.periods[i].longRecords += s.periods[i].longRecords
+      }
+    }
+    return (total,measured.count,live.count)
+  }
+  static func fleetSavings(_ args:[String]) {
+    guard args.count<=3 && args.dropFirst().allSatisfy({["--fleet","--json"].contains($0)}) else { Report.fail("agentmeter savings --fleet [--json]") }
+    let (result,count,hosts)=comparison(combined(folder).items,epoch())
+    guard count>0 else { Report.fail("No fresh hosts reported local savings.",2) }
+    result.printComparison(json:args.contains("--json"),reporting:count,hosts:hosts)
+  }
   var history:[[Int]]?
   mutating func includeHistory(_ prior:inout [[Int]]) {
     prior.removeAll { $0[0]/60 <= timestamp/60-60 || $0[0]/60 >= timestamp/60 }
@@ -147,23 +185,40 @@ struct MachineReport: Identifiable, Codable {
   let sampleSeconds: Double
   let systemCPUPercent: Double?, aiCPUPercent: Double?, runtimeCPUPercent: Double?
   let aiMemoryBytes: Int?, runtimeMemoryBytes: Int?, writeBytesPerSecond: Int?
+  let readBytesPerSecond: Int?, diskReadBytesPerSecond: Int?, diskWriteBytesPerSecond: Int?
+  let directWriteBytesPerSecond: Int?, childWriteBytesPerSecond: Int?
   let linked: Int, measured: Int, runtimes: [String]
   var tokens: [TokenTotal]?, tokensSince: Int?, tokensPartial: Bool?
   static let suffix = ".agentmeter.json"
   static let direct = support.appendingPathComponent("DirectFleet",isDirectory:true)
   static func combined(_ folder:URL?) -> Inventory {
-    var reports=fm.fileExists(atPath:direct.path) ? scan(direct) : Inventory()
-    if let folder, folder.standardizedFileURL != direct.standardizedFileURL {
-      let shared=scan(folder)
-      reports.unavailable = shared.unavailable || reports.unavailable
-      reports.ignored += shared.ignored
-      let ids=Set(reports.items.map { $0.id.lowercased() })
-      for r in shared.items {
-        if ids.contains(r.id.lowercased()) || reports.items.count>=64 { reports.ignored+=1 }
-        else { reports.items.append(r) }
+    let ssh=fm.fileExists(atPath:direct.path) ? scan(direct) : Inventory()
+    let shared=folder.flatMap { $0.standardizedFileURL == direct.standardizedFileURL ? nil : scan($0) } ?? Inventory()
+    return merge(ssh,shared,now:epoch())
+  }
+  static func merge(_ ssh:Inventory,_ shared:Inventory,now:Int) -> Inventory {
+    var result=Inventory()
+    result.unavailable=ssh.unavailable || shared.unavailable
+    result.ignored=ssh.ignored+shared.ignored
+    var indexes=[String:Int]()
+    for (source,inventory) in [("ssh",ssh),("folder",shared)] {
+      for item in inventory.items {
+        let id=item.id.lowercased()
+        if let i=indexes[id] {
+          result.ignored+=1
+          let previous=result.items[i]
+          // Prefer the richer SSH sample while fresh. Fall back if a host is offline.
+          guard !previous.fresh(now) && (item.fresh(now) || item.timestamp > previous.timestamp) else { continue }
+          result.items[i]=item
+        } else {
+          guard result.items.count<64 else { result.ignored+=1; continue }
+          indexes[id]=result.items.count
+          result.items.append(item)
+        }
+        result.connections[id]=source
       }
     }
-    return reports
+    return result
   }
   static let preference = support.appendingPathComponent("reports-folder")
   static var folder: URL? {
@@ -186,13 +241,18 @@ struct MachineReport: Identifiable, Codable {
     runtimeCPUPercent = l.share(cpuSum(sample.localRows))
     runtimeMemoryBytes = measuredSum(sample.localRows.map { $0.memory })
     writeBytesPerSecond = perSecond(l.written, l.seconds)
+    readBytesPerSecond = perSecond(l.read, l.seconds)
+    diskReadBytesPerSecond = perSecond(l.diskRead, l.seconds)
+    diskWriteBytesPerSecond = perSecond(l.diskWrite, l.seconds)
+    directWriteBytesPerSecond = perSecond(l.direct, l.seconds)
+    childWriteBytesPerSecond = perSecond(l.children, l.seconds)
     linked = sample.rows.count
     measured = sample.rows.filter { $0.cpu != nil }.count
     runtimes = Set(sample.localRows.map { $0.provider }).sorted()
   }
   func fresh(_ now: Int) -> Bool { (now - 150...now + 10).contains(timestamp) }
   var valid: Bool {
-    guard version == 1, Self.validName(id), ["macOS","Linux","Windows"].contains(platform),
+    guard localUsage==nil || savings != nil, version == 1, Self.validName(id), ["macOS","Linux","Windows"].contains(platform),
       (1...65536).contains(cores), (1...4102444800).contains(timestamp),
       sampleSeconds.isFinite, sampleSeconds > 0, sampleSeconds <= 95,
       (0...10000000).contains(linked), (0...linked).contains(measured),
@@ -223,7 +283,7 @@ struct MachineReport: Identifiable, Codable {
         let tokensSince, (0...timestamp).contains(tokensSince), timestamp - tokensSince <= 90000 else { return false }
     }
     return [aiCPUPercent, runtimeCPUPercent, systemCPUPercent].compactMap { $0 }.allSatisfy { (0...101).contains($0) }
-      && [aiMemoryBytes,runtimeMemoryBytes,writeBytesPerSecond].compactMap { $0 }.allSatisfy { (0...1000000000000000).contains($0) }
+      && [aiMemoryBytes,runtimeMemoryBytes,writeBytesPerSecond,readBytesPerSecond,diskReadBytesPerSecond,diskWriteBytesPerSecond,directWriteBytesPerSecond,childWriteBytesPerSecond].compactMap { $0 }.allSatisfy { (0...1000000000000000).contains($0) }
   }
   static func read(_ url: URL) -> MachineReport? {
     let limit=url.deletingLastPathComponent().standardizedFileURL.path == direct.standardizedFileURL.path ? 524288 : 16384
@@ -243,6 +303,7 @@ struct MachineReport: Identifiable, Codable {
   }
   struct Inventory {
     var items = [MachineReport]()
+    var connections = [String:String]()
     var ignored = 0
     var unavailable = false
   }
@@ -403,6 +464,10 @@ enum MachineCommand {
     repeat {
       let sample = probe.sample(epoch(),children:true)
       var report = MachineReport(name:name,platform:platform,sample:sample)
+      if detailed, !Savings.indices.isEmpty, let archive=try? Archive(),
+         let local=try? Savings.load(archive,report.timestamp), local.first != nil {
+        report.localUsage=local.numeric
+      }
       if let live = recentMeter(), options["--tokens"] == nil {
         report.enrich(sample,meter:live,shareModels:shareModels)
         if snapshot { report.capture(sample,live,shareModels) }

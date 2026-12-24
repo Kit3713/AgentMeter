@@ -21,15 +21,7 @@ QString compact(qint64 n)
     return QString::number(v,'f',!i ? 0 : v >= 100 ? 1 : 2) + suffix[i];
 }
 
-QString bytesText(const QJsonValue &value,bool rate=false)
-{
-    if (!value.isDouble() || value.toDouble()<0) return "—";
-    const QStringList units{"B","KB","MB","GB","TB","PB"};
-    int unit=0;
-    double amount=value.toDouble();
-    while (amount>=1000 && unit+1<units.size()) { amount/=1000; ++unit; }
-    return QString::number(amount,'f',!unit ? 0 : amount>=100 ? 1 : 2)+" "+units[unit]+(rate ? "/s" : "");
-}
+
 
 // The Windows light palette can otherwise erase the outline on a dark surface.
 class DashboardStyle final : public QProxyStyle {
@@ -98,7 +90,7 @@ QIcon icon(int percent = -1, QString color=accents.first(), bool ringOnly=false)
 const QStringList fields{"Tokens today","Excl. reads","Cache hit","Tokens / min","AI CPU","AI memory",
                          "AI reads / s","AI writes / s","AI processes","Output","Active minutes",
                          "Peak minute","Cache writes","Thinking","Records","Long input","Codex left","Claude left","AG Gemini left","AG Claude/GPT left","Busy agents","Recent agents"
-                         ,"Linked GPU ms/s","Worker GPU ms/s","System GPU","Est. active agents","API estimate","Terminal jobs","Subagents","Fresh input","Cache reads","Previous hour"
+                         ,"Linked GPU ms/s","Worker GPU ms/s","System GPU","Est. active agents","API estimate","Terminal jobs","Subagents","Fresh input","Cache reads","Previous hour","Disk reads / s","Disk writes / s","Direct writes / s","Child writes / s"
 };
 QString reading(int id, const Snapshot &s)
 {
@@ -107,7 +99,7 @@ QString reading(int id, const Snapshot &s)
         const auto n = s.impact[key];
         if (!n.isDouble()) return QString("—");
         if (unit == "%" || unit == " ms/s") return QString::number(n.toDouble(),'f',1) + unit;
-        if (unit=="B") return bytesText(n,key.endsWith("Bps"));
+        if (unit=="B") return byteLabel(n,key.endsWith("Bps"));
         return compact(qRound64(n.toDouble())) + unit;
     };
     switch (id) {
@@ -125,7 +117,11 @@ QString reading(int id, const Snapshot &s)
     case 5: return value("memoryBytes","B");
     case 6: return value("readBps","B");
     case 7: return value("writeBps","B");
-    case 8: return value("directProcesses","");
+    case 8: return value("linkedProcesses","");
+    case 32: return value("diskReadBps","B");
+    case 33: return value("diskWriteBps","B");
+    case 34: return value("directWriteBps","B");
+    case 35: return value("childWriteBps","B");
     case 9: return compact(m.output);
     case 10: return QString::number(m.minutes.size());
     case 11: return compact(m.peakMinute());
@@ -262,6 +258,11 @@ public:
 class Window : public QWidget {
     QSettings prefs;
     QWidget *fleetPage=new QWidget;
+    QComboBox *costHost=new QComboBox;
+    QMap<QString,QJsonArray> comparisons;
+    CostComparison *costTable=new CostComparison;
+    QLabel *folderState=new QLabel;
+    QPushButton *disconnectFolder=new QPushButton("Disconnect folder");
     QLabel *fleetBanner=new QLabel;
     QTreeWidget *hosts=new QTreeWidget;
     QComboBox *fleetHost=new QComboBox, *fleetField=new QComboBox;
@@ -360,7 +361,7 @@ class Window : public QWidget {
         QSignalBlocker guard(fleetHost);
         fleetHost->clear();
         fleetBanner->setText(f["machines"].toArray().isEmpty() ? "Add a trusted computer or select a reports folder." :
-            QString("%1 live hosts  ·  ≈%2 agents  ·  %3 tokens  ·  %4 partial  ·  %5 ignored")
+            QString("Remote fleet   ·   %1 live hosts  ·  ≈%2 agents  ·  %3 tokens  ·  %4 partial  ·  %5 ignored")
             .arg(f["hosts"].toInt()).arg(f["estimatedAgents"].toInteger()).arg(compact(f["tokens"].toInteger()))
             .arg(f["partialHosts"].toInt()).arg(f["ignored"].toInt()));
         if (f["hosts"].toInt()>0) {
@@ -368,7 +369,7 @@ class Window : public QWidget {
                 auto row=f["leaders"][key].toObject();
                 QString label=row["host"].toString("—");
                 if (!row.isEmpty()) label+=" "+(key=="cpuPercent" ? QString::number(row["value"].toDouble(),'f',1)+"%" :
-                    bytesText(row["value"],key=="writeBps"));
+                    byteLabel(row["value"],key=="writeBps"));
                 return caption+"  "+label+QString(" (%1/%2)").arg(f["reporting"][key].toInt()).arg(f["hosts"].toInt());
             };
             fleetBanner->setText(fleetBanner->text()+"\n"+leader("cpuPercent","Top CPU")+"    ·    "+
@@ -377,17 +378,48 @@ class Window : public QWidget {
         }
         auto show=[](QJsonValue v) {return v.isDouble() ? QString::number(v.toDouble(),'f',1) : QString("—");};
         auto size=[](QJsonValue v) {return v.isDouble() ? compact(v.toInteger()) : QString("—");};
-        for (QJsonValue r : f["machines"].toArray()) {
-            const auto id=r["id"].toString();
+        const auto path=prefs.value("fleetFolder").toString();
+        disconnectFolder->setVisible(!path.isEmpty());
+        folderState->setText(path.isEmpty() ? "No folder connected" : QDir(path).exists() ? QDir(path).dirName() : "Folder unavailable");
+        folderState->setToolTip(path);
+        auto machines=f["machines"].toArray();
+        const QString previous=costHost->currentData().toString();
+        QSignalBlocker costGuard(costHost);
+        comparisons.clear();
+        costHost->clear();
+        costHost->addItem("Local cost comparisons…",QString());
+        if (f["savingsHosts"].toInt()) {
+            costHost->addItem(QString("Remote fleet · %1/%2 live hosts").arg(f["savingsHosts"].toInt()).arg(f["hosts"].toInt()),"@remote");
+            comparisons["@remote"]=f["localUsage"].toArray();
+        }
+        if (data.now) {
+            auto local=Fleet::report(data,"local",data.sampleSeconds,true,true);
+            local["connection"]="local"; local["fresh"]=true; local["ageSeconds"]=0;
+            machines.prepend(local);
+        }
+        for (QJsonValue r : machines) {
+            const bool here=r["connection"]=="local";
+            const auto id=here ? QString("This computer") : r["id"].toString();
+            if (r["fresh"].toBool() && r["localUsage"].isArray()) {
+                costHost->addItem(id,id);
+                comparisons[id]=r["localUsage"].toArray();
+            }
             if (r["history"].isArray()) {
                 histories[id]=r["history"];
                 fleetHost->addItem(id);
             }
             auto host=new QTreeWidgetItem(hosts,QStringList{id,r["platform"].toString(),r["fresh"].toBool()?"Live":"Stale",
-                show(r["aiCPUPercent"]),bytesText(r["aiMemoryBytes"]),bytesText(r["writeBytesPerSecond"],true)});
+                show(r["aiCPUPercent"]),byteLabel(r["aiMemoryBytes"]),byteLabel(r["writeBytesPerSecond"],true)});
+            host->setText(1,r["platform"].toString()+" · "+(here ? "Local" : r["connection"]=="ssh" ? "SSH" : "Folder"));
+            if (here) host->setToolTip(0,"This computer is separate from remote totals.");
+            if (r["diskWriteBytesPerSecond"].isDouble() || r["readBytesPerSecond"].isDouble()) {
+                new QTreeWidgetItem(host,QStringList{"AI reads",r["platform"]=="Windows"?"Transfers":"Storage",byteLabel(r["readBytesPerSecond"],true)});
+                new QTreeWidgetItem(host,QStringList{"Host disk","Reads",byteLabel(r["diskReadBytesPerSecond"],true),"","",byteLabel(r["diskWriteBytesPerSecond"],true)});
+                new QTreeWidgetItem(host,QStringList{"Child tools","Writes",byteLabel(r["childWriteBytesPerSecond"],true)});
+            }
             for (QJsonValue t : r["tools"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["id"].toString(),"",size(t["agents"]),show(t["cpuPercent"]),
-                    bytesText(t["memoryBytes"]),bytesText(t["writeBps"],true),size(t["input"]),size(t["cached"]),size(t["output"]),show(t["estimatedUSD"])});
+                    byteLabel(t["memoryBytes"]),byteLabel(t["writeBps"],true),size(t["input"]),size(t["cached"]),size(t["output"]),show(t["estimatedUSD"])});
             if (r["tools"].toArray().isEmpty()) for (QJsonValue t : r["tokens"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["provider"].toString(),"Tokens only","","","","",
                     size(t["input"]),size(t["cached"]),size(t["output"])});
@@ -406,7 +438,7 @@ class Window : public QWidget {
                             (v.value("uncapped").toInt() ? QString("Unlimited") : show(v.value("remainingPct"))+"% left") :
                             group=="agents" ? QString(v.value("running").toInt()?"Busy":"Recent") : QString();
                         auto item=new QTreeWidgetItem(header,QStringList{entry["tool"].toString(),entry["model"].toString(),state,
-                            show(v.value("cpuPct")),bytesText(v.value("memoryBytes")),bytesText(v.value("writeBps"),true),
+                            show(v.value("cpuPct")),byteLabel(v.value("memoryBytes")),byteLabel(v.value("writeBps"),true),
                             size(v.value("input")),size(v.value("cached")),size(v.value("output")),show(v.value("estimatedUSD"))});
                         for (auto field=v.begin();field!=v.end();++field)
                             new QTreeWidgetItem(item,QStringList{field.key(),QString::number(field.value().toDouble(),'g',12)});
@@ -416,6 +448,9 @@ class Window : public QWidget {
             if (r["truncated"].toBool()) new QTreeWidgetItem(host,QStringList{"Some rows omitted"});
             host->setExpanded(expanded.contains(id));
         }
+        costHost->setCurrentIndex(qMax(0,costHost->findData(previous)));
+        costHost->setVisible(costHost->count()>1);
+        costTable->load(comparisons.value(costHost->currentData().toString()));
         if (histories.contains(selectedHost)) fleetHost->setCurrentText(selectedHost);
         drawHistory();
     }
@@ -691,6 +726,25 @@ class Window : public QWidget {
         auto displayPage=new QWidget;
         auto displayForm=new QFormLayout(displayPage);
         sections->addTab(displayPage,"Widget and tray");
+        auto children=new QCheckBox("Include tools launched by AI clients");
+        children->setChecked(prefs.value("includeChildren",true).toBool());
+        auto health=new QWidget;
+        auto thresholds=new QFormLayout(health);
+        thresholds->addRow(children);
+        auto threshold=[&](QString label,QString id,int fallback,int maximum,QString suffix) {
+            auto spin=new QSpinBox;
+            spin->setRange(1,maximum);
+            spin->setValue(prefs.value(id,fallback).toInt());
+            spin->setSuffix(suffix);
+            thresholds->addRow(label,spin);
+            return spin;
+        };
+        auto cpuLimit=threshold("AI CPU","warnCPU",60,100," %");
+        auto ramLimit=threshold("AI memory","warnRAM",25,100," % of RAM");
+        auto writeLimit=threshold("AI write rate","warnWrite",25,1000," MB/s");
+        auto guidance=new QLabel("Diagnostics flags a sample at or above a threshold. Windows process I/O includes network and device transfers. Host disk rates are separate.");
+        guidance->setWordWrap(true);
+        thresholds->addRow(guidance);
         auto priceButton=new QPushButton("API prices…");
         form->addRow(priceButton);
         connect(priceButton,&QPushButton::clicked,&dialog,[&]{editPrices(&dialog);});
@@ -698,6 +752,7 @@ class Window : public QWidget {
         auto stylePage=new QWidget;
         auto styleForm=new QFormLayout(stylePage);
         sections->addTab(stylePage,"Appearance");
+        sections->addTab(health,"Diagnostics");
         auto colors=new QComboBox;
         colors->addItems({"Mint","Sky","Iris","Amber","Rose"});
         for (int n=0;n<accents.size();++n) {
@@ -925,6 +980,10 @@ class Window : public QWidget {
         }
         prefs.setValue("badge",badge->currentIndex());
         prefs.setValue("interval",interval->currentData());
+        prefs.setValue("includeChildren",children->isChecked());
+        prefs.setValue("warnCPU",cpuLimit->value());
+        prefs.setValue("warnRAM",ramLimit->value());
+        prefs.setValue("warnWrite",writeLimit->value());
         prefs.setValue("top",top->isChecked());
         bool visible = panel.isVisible();
         panel.setWindowFlag(Qt::WindowStaysOnTopHint,top->isChecked());
@@ -1266,15 +1325,25 @@ public:
         auto fleetHead=new QHBoxLayout;
         auto chooseFolder=new QPushButton("Choose reports folder…");
         fleetHead->addWidget(fleetBanner,1);
-        fleetHead->addWidget(chooseFolder);
+        auto methods=new QHBoxLayout;
+        auto add=new QPushButton("Add via SSH…");
+        methods->addWidget(add);
+        methods->addWidget(chooseFolder);
+        methods->addWidget(folderState,1);
+        folderState->setTextFormat(Qt::PlainText);
+        folderState->setMinimumWidth(0);
+        folderState->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        methods->addWidget(disconnectFolder);
+        connect(disconnectFolder,&QPushButton::clicked,this,[this]{prefs.remove("fleetFolder");refreshFleet();});
+        fleetLayout->addLayout(methods);
         fleetBanner->setWordWrap(true);
         fleetLayout->addLayout(fleetHead);
         auto manage=new QHBoxLayout;
-        auto add=new QPushButton("Add computer…");
+
         auto retry=new QPushButton("Refresh");
         auto forget=new QPushButton("Disconnect");
         connections->setAccessibleName("SSH hosts");
-        manage->addWidget(add); manage->addWidget(retry); manage->addWidget(connections,1); manage->addWidget(forget);
+        manage->addWidget(retry); manage->addWidget(connections,1); manage->addWidget(forget);
         fleetLayout->addLayout(manage);
         connectionState->setWordWrap(true);
         connectionState->setTextFormat(Qt::PlainText);
@@ -1299,6 +1368,10 @@ public:
         trendControls->addStretch();
         fleetLayout->addLayout(trendControls);
         fleetLayout->addWidget(fleetChart);
+        costHost->setAccessibleName("Local cost comparisons by machine");
+        fleetLayout->addWidget(costHost);
+        fleetLayout->addWidget(costTable);
+        connect(costHost,&QComboBox::currentIndexChanged,this,[this]{costTable->load(comparisons.value(costHost->currentData().toString()));});
         fleetLayout->addWidget(hosts,1);
         connect(fleetHost,&QComboBox::currentIndexChanged,this,[this]{drawHistory();});
         connect(fleetField,&QComboBox::currentIndexChanged,this,[this]{drawHistory();});
@@ -1447,6 +1520,31 @@ public:
         });
         connect(range,&QComboBox::currentIndexChanged,this,[this]{ resetSlice(); });
         connect(metric,&QComboBox::currentIndexChanged,this,[this]{ plot(); });
+        insights->diskSelection=[this](QJsonObject sample) {
+            if (tabs->currentIndex()!=2) return;
+            const QStringList keys{"readBps","writeBps","diskReadBps","diskWriteBps"};
+            const QStringList labels{"AI reads","AI writes","Disk reads","Disk writes"};
+            const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
+            for (int i=0;i<cards.size();++i) {
+                auto n=sample.value(keys[i]);
+                QString caption=i>=2 ? "Whole machine" : sample.value("includeChildren").toBool() ? "Clients + tools" : "Direct clients";
+                if (!n.isDouble()) caption=sample.value("sampleSeconds").toDouble()<0.1 ? "Warming up" :
+                    (i<2 && !sample.value("linkedProcesses").toInt()) ? "No AI processes" : "No paired data";
+                cards[i]->setText(labels[i]+"<br><span style='font-size:21px;color:"+colors[i]+"'><b>"+
+                    byteLabel(n,true)+"</b></span><br><span style='font-size:12px;color:#a7a8b3'>"+caption+"</span>");
+                cards[i]->setToolTip(sample.value(i<2 ? "ioSource" : "diskSource").toString());
+                cards[i]->show();
+            }
+        };
+        insights->inspectFinding=[this](const QString &target) {
+            if (target=="settings") { customize(); return; }
+            if (target=="agents") {
+                tabs->setCurrentIndex(0); agentSearch->clear(); view->setCurrentIndex(view->findData("attention"));
+            } else if (target=="history") tabs->setCurrentIndex(5);
+            else if (target=="quotas") tabs->setCurrentIndex(6);
+            else if (target=="disk") tabs->setCurrentIndex(2);
+            else { tabs->setCurrentIndex(1); insights->focusMetric(target=="ram" ? 1 : 0); }
+        };
         insights->openProvider = [this](const QString &name) {
             for (int i=1;i<sources->count();++i) if (sources->tabData(i).toString()==name) {
                 sources->setCurrentIndex(i);
@@ -1640,7 +1738,7 @@ public:
         if (data.now && (recentCPU.isEmpty() || recentCPU.last().first<data.now)) {
             recentCPU.append({data.now,data.impact.value("cpuPct").toDouble(-1)});
             if (recentCPU.size()>60) recentCPU.removeFirst();
-            cpu->set(recentCPU,"%","Direct AI processes");
+            cpu->set(recentCPU,"%","AI processes");
         }
         refreshFleet();
         updateSources();
@@ -1654,7 +1752,8 @@ public:
                      QDateTime::fromSecsSinceEpoch(data.now).toString("hh:mm:ss");
         const auto description = data.files ? QString("%1 local files").arg(data.files) : QString("No logs today · see Settings");
         status->setText("●  "+state+"    ·    "+description);
-        const auto flags=data.agents("attention").size();
+        int flags=0;
+        for (QJsonValue note:data.diagnostics()) if (note["severity"]=="warning") ++flags;
         links[4]->setText(flags ? QString("  Diagnostics     %1").arg(flags) : "  Diagnostics");
         links[0]->setText("  Agents     "+reading(25,data));
         panelState->setText("AgentMeter   /   " + state);
@@ -1681,11 +1780,12 @@ public:
         fill();
     }
     void updateCards() {
+        if (tabs->currentIndex()==2) return;
         const bool quotas=tabs->currentIndex()==6;
         for (int i=0;i<cards.size();++i) {
             const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
             static const QStringList details{"Including cache reads","Fresh input and output","Share of input","15 complete minutes",
-                "Share of CPU capacity","Direct AI processes","Direct AI processes","Direct AI processes"};
+                "Share of CPU capacity","AI processes","AI processes","AI processes"};
             int k=quotas ? QList<int>{0,31,3,26}[i] : slotId("dashboard",i);
             auto note=details.value(k,k>=16 && k<=19 ? "Remaining" : "Current sample");
             if (k==25) note=reading(20,data)+" busy · "+reading(27,data)+" jobs · "+reading(28,data)+" subs";
@@ -1694,7 +1794,7 @@ public:
                 const int cores=qMax(1,QThread::idealThreadCount());
                 note=QString("%1 of %2 cores").arg(data.impact.value("cpuPct").toDouble()*cores/100,0,'f',2).arg(cores);
             }
-            if (k==5) note=reading(8,data)+(reading(8,data)=="1" ? " direct process" : " direct processes");
+            if (k==5) note=reading(8,data)+(reading(8,data)=="1" ? " linked process" : " linked processes");
             if (k==31) note="Last full 60 minutes";
             if (k==26) note=QString("%1 / %2 priced").arg(data.all.priced).arg(data.all.records);
             if (k==12 || k==13) note="Reported records only";
@@ -1706,8 +1806,8 @@ public:
         }
     }
     void noteCoverage(const QJsonObject &v) {
-        const auto info = QString("Direct processes: %1. Measured CPU %2, memory %3, reads %4, writes %5.")
-            .arg(v["directProcesses"].toInt()).arg(v["cpuSamples"].toInt()).arg(v["memorySamples"].toInt())
+        const auto info = QString("Linked processes: %1. Measured CPU %2, memory %3, reads %4, writes %5.")
+            .arg(v["linkedProcesses"].toInt()).arg(v["cpuSamples"].toInt()).arg(v["memorySamples"].toInt())
             .arg(v["readSamples"].toInt()).arg(v["writeSamples"].toInt());
         for (int i=0;i<4;++i) {
             const auto k = slotId("widget",i);
@@ -1929,8 +2029,8 @@ int selfTest()
     const auto estimates=logged.estimates();
     if (estimates.contains("Codex") || estimates.contains("Local AI") || estimates.contains("API / DeepSeek")) return 31;
     if (nestedRunner("ChatGPT","Codex",0) || !nestedRunner("Claude","Codex",0) || !nestedRunner("ChatGPT","Codex",1)) return 51;
-    if (bytesText(3240000000.)!="3.24 GB" || bytesText(1500000000.,true)!="1.50 GB/s" ||
-        bytesText(QJsonValue::Null)!="—" || compact(3240000000LL)!="3.24B") return 52;
+    if (byteLabel(3240000000.)!="3.24 GB" || byteLabel(1500000000.,true)!="1.50 GB/s" ||
+        byteLabel(QJsonValue::Null)!="—" || compact(3240000000LL)!="3.24B") return 52;
     if (!s.detected.contains("Codex") || s.agents("today").size()<s.sessions.size()) return 53;
     Snapshot child;
     child.now=100;

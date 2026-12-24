@@ -51,7 +51,6 @@ final class Store: ObservableObject {
     inspector = page
     page.reload()
   }
-  @Published var machines = false
   var refreshPlans: (() -> Void)?
   var begin: (() -> Void)?
   @Published var savings: Savings?
@@ -718,7 +717,7 @@ struct Dashboard: View {
             } else if store.tab == 0 {
               HistoryView(store: store)
             } else if store.tab == 8 {
-              MachineList(now:d.meter.updated,state:store.inventory)
+              MachineList(now:d.meter.updated,state:store.inventory,local:d)
             } else if store.tab == 7 {
               LocalView(store:store,d:d)
             } else if store.tab == 6 {

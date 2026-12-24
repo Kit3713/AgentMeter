@@ -163,7 +163,7 @@ struct Report {
       agentmeter report --help         headless Mac/Linux aggregate reporter
       agentmeter fleet --help          add SSH hosts, watch or query the local fleet cache
       agentmeter machines --help       inspect reports from a shared folder
-      agentmeter savings [--json]      local model tokens at Claude API list prices
+      agentmeter savings [--fleet] [--json]      local model tokens at Claude API list prices
       agentmeter tps [--json]          output tok/s last complete minute, timed local speeds by model
       agentmeter -q                    one line of quotas, activity and pace
       agentmeter prices [--json]        effective USD rates per million text tokens
@@ -736,11 +736,13 @@ struct ClaudePrice {
   static let checked = "2026-12-23"
   static let page = "https://platform.claude.com/docs/en/about-claude/pricing"
   static let threshold = 100_000
-  static let list = [
-    ClaudePrice(name: "Claude Opus 5.6", input: 4, cached: 0.2, output: 20),
-    ClaudePrice(name: "Claude Sonnet 5.6", input: 2, cached: 0.1, output: 10),
-    ClaudePrice(name: "Claude Haiku 5.5", input: 0.1, cached: 0.01, output: 0.5, longMultiplier: 5),
-  ]
+  static let list: [ClaudePrice] = [
+    ("Claude Opus 5.6","claude-opus-5-6"), ("Claude Sonnet 5.6","claude-sonnet-5-6"),
+    ("Claude Haiku 5.5","claude-haiku-5-5")
+  ].map { name,key in
+    let r=am_find_rate(key)
+    return ClaudePrice(name:name,input:r.input,cached:r.read,output:r.output,longMultiplier:r.longInput)
+  }
   var longMultiplier: Double = 1
   func cost(_ c: Counts) -> Double {
     (Double(c.fresh) * input + Double(c.cached) * cached + Double(c.output) * output) / 1_000_000
@@ -798,25 +800,58 @@ struct Savings {
   static let assumptions = "One record per prompt. Haiku rates are 5× above 100,000 input tokens including cache reads. Cache writes use standard input rates."
   static func run(_ args: [String]) {
     guard args == ["savings"] || args == ["savings", "--json"] else {
-      Report.fail("Usage: agentmeter savings [--json]")
+      Report.fail("Usage: agentmeter savings [--fleet] [--json]")
     }
     guard !indices.isEmpty else { Report.fail("No local usage log connected. See Local AI in AgentMeter.", 2) }
     guard let db = try? Archive(), let s = try? load(db, epoch()) else {
       Report.fail("Usage index unavailable. Open AgentMeter.", 2)
     }
     guard s.first != nil else { Report.fail("No local usage records yet. Check Local AI in AgentMeter.", 2) }
-    if args.contains("--json") {
-      Report.json([
-        "currency": "USD", "pricesChecked": ClaudePrice.checked, "first": s.first as Any? ?? NSNull(),
-        "estimate": true, "basis": "Claude API list prices", "assumptions": assumptions,
-        "periods": s.periods.map { p -> [String: Any] in
-          ["period": p.id, "input": p.counts.fresh, "cached": p.counts.cached, "output": p.counts.output,
-            "records": p.records, "longPrompts": p.longRecords,
-            "cost": Dictionary(uniqueKeysWithValues: ClaudePrice.list.map { ($0.name, $0.estimate(p)) })]
-        },
-      ])
+    s.printComparison(json:args.contains("--json"))
+  }
+  var numeric: [[String:Int]] {
+    periods.map { p in
+      ["input":p.counts.fresh,"cached":p.counts.cached,"output":p.counts.output,"records":p.records,
+       "longInput":p.longCounts.fresh,"longCached":p.longCounts.cached,"longOutput":p.longCounts.output,"longPrompts":p.longRecords]
+    }
+  }
+  var comparison: [String:Any] {
+    var details = [[String:Any]]()
+    for (i,p) in periods.enumerated() {
+      var fields:[String:Any]=numeric[i]
+      fields["period"]=p.id
+      var costs=[String:Double](), parts=[String:[String:Double]]()
+      for price in ClaudePrice.list {
+        costs[price.name]=price.estimate(p)
+        let extra=price.longMultiplier-1
+        func component(_ value:Int,_ long:Int,_ rate:Double) -> Double {
+          (Double(value)+Double(long)*extra)*rate/1e6
+        }
+        parts[price.name]=["input":component(p.counts.fresh,p.longCounts.fresh,price.input),
+          "cached":component(p.counts.cached,p.longCounts.cached,price.cached),
+          "output":component(p.counts.output,p.longCounts.output,price.output)]
+      }
+      fields["cost"]=costs
+      fields["components"]=parts
+      details.append(fields)
+    }
+    let rates=ClaudePrice.list.map { p -> [String:Any] in
+      ["model":p.name,"input":p.input,"cached":p.cached,"output":p.output,
+       "threshold":p.longMultiplier>1 ? ClaudePrice.threshold : 0,"inputMultiplier":p.longMultiplier,"outputMultiplier":p.longMultiplier]
+    }
+    return ["currency":"USD","pricesChecked":ClaudePrice.checked,"first":first as Any? ?? NSNull(),
+      "estimate":true,"basis":"Claude API list prices","assumptions":Self.assumptions,"periods":details,"ratesPerMillion":rates]
+  }
+  func printComparison(json:Bool,reporting:Int?=nil,hosts:Int?=nil) {
+    let s=self
+    if json {
+      var fields=comparison
+      fields["reporting"]=reporting
+      fields["hosts"]=hosts
+      Report.json(fields)
       return
     }
+    if let reporting,let hosts { print("Local usage from \(reporting) of \(hosts) live hosts") }
     func row(_ title: String, _ cell: (Period) -> String) {
       print(([title] + s.periods.map(cell)).joined(separator: "\t"))
     }
@@ -827,6 +862,6 @@ struct Savings {
     row("Output") { String($0.counts.output) }
     row("Tokens") { String($0.counts.total) }
     row("Long prompts") { String($0.longRecords) }
-    print("Prices checked \(ClaudePrice.checked). Excludes electricity and hardware. " + assumptions)
+    print("Prices checked \(ClaudePrice.checked). Excludes electricity and hardware. " + Self.assumptions)
   }
 }

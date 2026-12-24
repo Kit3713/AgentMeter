@@ -1,0 +1,85 @@
+#include "fleet.h"
+#include <cstdio>
+
+#define CHECK(expr) do { if (!(expr)) { qCritical()<<"Resource check failed on line"<<__LINE__<<#expr; return 1; } } while(false)
+
+int main(int argc,char **argv)
+{
+    QCoreApplication app(argc,argv);
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    // Exercise the real process counters on each CI runner. No secrets, AI
+    // credentials, shell commands or user logs are needed to test attribution.
+    Sample first,last;
+    auto h0=hostCounters();
+    processes(&first);
+    QFile file(dir.filePath("probe"));
+    CHECK(file.open(QIODevice::WriteOnly));
+    CHECK(file.write(QByteArray(65536,'x'))==65536 && file.flush());
+    file.close();
+    QThread::msleep(220);
+    processes(&last);
+    auto h1=hostCounters();
+    CHECK(first.born && first.born==last.born);
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+    CHECK(first.written>=0 && last.written>first.written);
+    CHECK(h0.read>=0 && h0.written>=0 && h1.read>=h0.read && h1.written>=h0.written);
+#endif
+    Processes all{{1,{"Claude.exe",10,1,50,0,50}},{2,{"sh",11,1,20,5,10}},
+                  {3,{"clang",12,1,4,0,30}},{4,{"codex",12,2,20,12,35}},
+                  {5,{"other",5,0,0,0,0}},{6,{"agentmeter",14}},{7,{"agy",15}}};
+    all[2].parent=1; all[3].parent=2; all[4].parent=2;
+    all[5].parent=1; all[6].parent=1; all[7].parent=6;
+    auto base=attributeProcesses(all,6,true);
+    CHECK(base.size()==4 && base[3].inherited=="Claude" && base[4].launchedBy=="Claude");
+    CHECK(attributeProcesses(all,6,false).size()==2);
+    all[1].written+=10; all[2].written+=4; all[3].written+=8; all[4].written+=20;
+    auto next=attributeProcesses(all,6,true);
+    auto impact=rates(base,next,2,4);
+    CHECK(impact["writeBps"]==21 && impact["childWriteBps"]==6 && impact["directWriteBps"]==15);
+    CHECK(impact["directProcesses"]==2 && impact["linkedProcesses"]==4);
+    CHECK(rates(next,next,2,4)["writeBps"]==0);
+    CHECK(rates(base,next,96,4)["writeBps"].isNull());
+    next[2].born++; next[3].written=-1;
+    CHECK(rates(base,next,2,4)["childWriteBps"].isNull());
+    HostCounters a{100,900,1024,512,"disk0"},b{104,940,1024,512,"disk0"};
+    attachHost(impact,a,b,2);
+    CHECK(impact["diskWriteBps"]==20 && impact["diskReadBps"]==2);
+    b.devices="different";
+    attachHost(impact,a,b,2);
+    CHECK(impact["diskReadBps"].isNull());
+    Snapshot s;
+    s.impact=impact;
+    s.impact["cpuPct"]=80; s.impact["writeBps"]=30000000; s.impact["memoryBytes"]=500;
+    QSet<QString> checks;
+    for (QJsonValue warning:s.diagnostics()) checks.insert(warning["target"].toString());
+    CHECK(checks.contains("cpu") && checks.contains("ram") && checks.contains("disk"));
+    auto now=QDateTime::currentSecsSinceEpoch();
+    QFile log(dir.filePath("usage.jsonl"));
+    CHECK(log.open(QIODevice::WriteOnly));
+    auto emitRow=[&](int id,int cached,qint64 at) {
+        QJsonObject row{{"id",QString::number(id)},{"model","local"},{"created",at},{"input",90000},{"cached",cached},{"output",1000}};
+        log.write(QJsonDocument(row).toJson(QJsonDocument::Compact)+"\n");
+    };
+    emitRow(1,10000,now); emitRow(1,10000,now); emitRow(2,10001,now); emitRow(3,10000,now-10*86400);
+    log.close();
+    Reader reader;
+    auto snapshot=reader.scan(dir.path(),dir.path(),true,false,true);
+    CHECK(snapshot.all.records==2 && snapshot.localUsage.at(2)["records"]==3);
+    CHECK(Savings::valid(snapshot.localUsage) && snapshot.localUsage.at(0)["longPrompts"]==1);
+    auto summary=Savings::estimate(snapshot.localUsage);
+    CHECK(qAbs(summary.value("periods")[0]["cost"]["Claude Haiku 5.5"].toDouble()-.05760005)<1e-10);
+    auto report=Fleet::report(snapshot,"lab",1.0);
+    report["linked"]=0;report["measured"]=0;
+    CHECK(QDir().mkpath(dir.filePath("ssh")) && QDir().mkpath(dir.filePath("share")));
+    CHECK(Fleet::write(dir.filePath("share"),report));
+    report["timestamp"]=now-180;
+    CHECK(Fleet::write(dir.filePath("ssh"),report));
+    auto rollup=Fleet::read(dir.filePath("share"),dir.filePath("ssh"));
+    CHECK(rollup["hosts"]==1 && rollup["savingsHosts"]==1 && rollup.value("machines")[0]["connection"]=="folder");
+    report["timestamp"]=now;
+    CHECK(Fleet::write(dir.filePath("ssh"),report));
+    rollup=Fleet::read(dir.filePath("share"),dir.filePath("ssh"));
+    CHECK(rollup["hosts"]==1 && rollup["savingsHosts"]==1 && rollup.value("machines")[0]["connection"]=="ssh");
+    qInfo()<<"PASS native counters, child attribution, coverage, warnings, local costs, SSH and folder fallback";
+}

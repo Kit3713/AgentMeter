@@ -219,7 +219,7 @@ inline int cli(QStringList args) {
         if (live && r["tokensPartial"].toBool()) ++partial;
         auto append=[&](QJsonObject row,double score) {
             if (!filter.isEmpty() && !(key+" "+row.value("tool").toString()+" "+row.value("model").toString()).contains(filter,Qt::CaseInsensitive)) return;
-            row["host"]=key; row["ageSeconds"]=qMax<qint64>(0,r["ageSeconds"].toInteger());
+            row["connection"]=r["connection"]; row["host"]=key; row["ageSeconds"]=qMax<qint64>(0,r["ageSeconds"].toInteger());
             rows.append(qMakePair(score,row));
         };
         if (group=="hosts") {
@@ -227,8 +227,12 @@ inline int cli(QStringList args) {
             auto copy=r.toObject();
             if (!Fleet::decode(copy,n,a)) continue;
             if (live) { tokens+=n; agents+=a; }
-            append({{"fresh",live},{"platform",r["platform"]},{"tokens",n},{"agents",a},{"aiCPUPercent",r["aiCPUPercent"]},
-                {"memoryBytes",r["aiMemoryBytes"]},{"details",r["readings"].isObject()},{"truncated",r["truncated"]}},r["aiCPUPercent"].toDouble(-1));
+            QJsonObject summary{{"fresh",live},{"platform",r["platform"]},{"tokens",n},{"agents",a},{"aiCPUPercent",r["aiCPUPercent"]},
+                {"memoryBytes",r["aiMemoryBytes"]},{"details",r["readings"].isObject()},{"truncated",r["truncated"]}};
+            for (const auto &key:{QString("read"),QString("write"),QString("directWrite"),QString("childWrite"),QString("diskRead"),QString("diskWrite")})
+                summary[key+"Bps"]=r[key+"BytesPerSecond"];
+            if (details && live && r["localUsage"].isArray()) summary["savings"]=Savings::estimate(r["localUsage"].toArray());
+            append(summary,r["aiCPUPercent"].toDouble(-1));
         } else if (group=="providers") {
             for (QJsonValue t : r["tools"].toArray()) {
                 const auto total=t["input"].toInteger()+t["cached"].toInteger()+t["output"].toInteger();
