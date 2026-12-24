@@ -61,7 +61,10 @@ enum Glance {
     case 15: return String(m.jobCount)
     case 16: return String(m.childCount)
     case 17: return String(max(0,m.recent.count-m.busyCount))
-    case 18: return l?.direct.map(String.init) ?? "—"
+    case 18:
+      // Load.direct is a byte delta. Count only the direct entries in this sample.
+      guard let impact = d.impact else { return "—" }
+      return String(impact.rows.lazy.filter { !$0.child }.count)
     case 19...22:
       guard m.today.indices.contains(i-19), let sample = m.tightest(i-19) else { return "—" }
       return "\(sample.remaining)% " + sample.window

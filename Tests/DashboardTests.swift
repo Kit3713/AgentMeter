@@ -96,6 +96,16 @@ import SwiftUI
     resource.span="Live"
     var view = history.snapshot()
     view.impact=Impact(load:interval,rows:[],notes:[])
+    var countsFixture = view
+    var written = interval
+    written.direct = 7_847_936
+    let client = ImpactRow(id:10,parent:1,root:10,name:"codex",provider:"Codex",child:false,written:written.direct)
+    let tool = ImpactRow(id:11,parent:10,root:10,name:"swift",provider:"Codex",child:true)
+    countsFixture.impact=Impact(load:written,rows:[client,tool],notes:[])
+    precondition(Glance.reading(18,countsFixture)=="1")
+    precondition(Glance.reading(18,view)=="0")
+    countsFixture.impact=nil
+    precondition(Glance.reading(18,countsFixture)=="—")
     resource.data=view
     precondition(Glance.labels.count==Glance.short.count)
     let preferences=UserDefaults.standard
