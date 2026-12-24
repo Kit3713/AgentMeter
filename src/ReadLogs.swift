@@ -221,7 +221,7 @@ final class LogReader {
          let stamp = row["timestamp"] as? String, let event = parseTime(stamp), event <= h.now+5 {
         let last = max(event,h.lastSeen[key]?.last ?? 0)
         guard last >= h.now-900 else { return }
-        h.turn(key,profile,last,type == "task_started")
+        h.turn(key,profile,last,type == "task_started",id:payload["turn_id"] as? String)
         return
       }
       end = separator ?? 0
@@ -257,9 +257,10 @@ final class LogReader {
       }
       h.record(id,index,m["model"] as? String ?? "Claude",s,t,counts)
     } else if let p = obj["payload"] as? ObjectMap {
-      if p["type"] as? String == "task_complete", let match = latestResponse.removeValue(forKey:s),
+      if p["type"] as? String == "task_complete", let match = latestResponse[s],
          match.turn == p["turn_id"] as? String,
          let timing = fields([("turn-ms",p["duration_ms"]),("ttft-ms",p["time_to_first_token_ms"])]) {
+        latestResponse.removeValue(forKey:s)
         h.timings.append((index,match.id,timing))
       }
       if p["type"] as? String == "token_count", let info = p["info"] as? ObjectMap,
@@ -295,7 +296,7 @@ final class LogReader {
       } else if let k = p["type"] as? String,
         ["task_started", "task_complete", "turn_aborted"].contains(k), t >= h.now - 21600
       {
-        h.turn(s,index,t,k == "task_started")
+        h.turn(s,index,t,k == "task_started",id:p["turn_id"] as? String)
       }
     }
   }

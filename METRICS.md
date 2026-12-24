@@ -144,3 +144,22 @@ Price the fresh input, cache reads, separately priced writes and output once eac
 Use Settings → API prices or Qt Customize → API prices. Enter USD per million tokens using a decimal point. Zero in Short write bills cache creation at the ordinary input rate. The long-input threshold counts cached and fresh input. Above that threshold the two multipliers apply to all input-side rates and output. Zero disables the tier. The −1 setting uses the DeepSeek schedule. For model-specific deals, use the model ID from a log. Custom rates apply on this machine across all accounts that report the same ID. No credentials are needed.
 
 Both clients use ~/.agentmeter/prices.json. New queries see changes immediately. Reopen long-running clients to reprice the current day and history together. The catalog covers 92 standard text-token entries including selected legacy models. Dated GPT and Claude snapshots inherit the base model rate when recognized. Gemini 3.6 and 3.8 Flash use the published promotion through December 31, 2026 UTC. Models without a distinct cache-read rate use the standard input price. Local edits override built-in schedules for the chosen ID. Prices for other modalities, region-specific services, tool calls, and nonstandard service tiers require other billing information and are excluded.
+
+## Agent review
+
+The Agents page defaults to busy or recently observed sessions (two minutes). Running requires a busy signal. Needs attention also includes recently quiet sessions. These stay outside active counts. Search by provider, model, session or child ID, or by job or PID where available. The native app also searches local session titles.
+
+- A reported failure, block or length limit in the most recent 15 minutes qualifies. The count of reported stops indicates how much evidence is available. A missing stop gives no evidence of success.
+- An ongoing busy signal for at least 15 minutes qualifies. A healthy build or a pending prompt can do this.
+- Compare cache reads as a fraction of all input in adjacent 15-minute windows within a session. Require at least 10,000 input tokens in each, a decrease of at least 40 percentage points, and at least 10,000 more fresh input tokens. Model and workload changes can explain this. No cause is inferred.
+
+Native uses rolling seconds. Qt uses the current clock minute and 14 prior minutes, limited to available logs for today. Filtering rows leaves machine estimates unchanged. Qt's minutes option restricts grouped token totals independently of review windows.
+
+~~~sh
+# Native
+agentmeter agents --view attention --json
+agentmeter agents --view running --filter codex
+# Qt
+agentmeter --json --by agents --view attention --compact
+agentmeter --json --by agents --view running --filter codex
+~~~

@@ -118,7 +118,7 @@ public:
             deltas<<delta; rows->addWidget(delta,i,3);
         }
         auto footnote=new QLabel("Selected − baseline   ·   % in points   ·   n = reporting records   ·   API estimates   ·   Workloads may differ");
-        footnote->setFixedHeight(22);
+        footnote->setWordWrap(true);
         footnote->setToolTip("Difference = selected minus baseline. A dash indicates an unavailable measurement.");
         rows->addWidget(footnote,AM_COMPARISON_COUNT,0,1,4);
         pairView->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
@@ -138,12 +138,15 @@ public:
         header->addWidget(coverage,1);
         coverage->setToolTip("Median and P95 are ranges containing the 50th and 95th percentile records.");
         coverage->setWordWrap(true);
+        coverage->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         plots->addLayout(header);
         auto grid=new QGridLayout;
         for (int i=0;i<am_bin_count(0);i++) {
             auto bar=new QProgressBar;
             bar->setRange(0,1000);
             bar->setFixedHeight(21);
+            bar->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+            grid->setColumnStretch(i,1);
             auto label=new QLabel;
             label->setAlignment(Qt::AlignCenter);
             label->setStyleSheet("color:#a6b9ca");

@@ -183,13 +183,69 @@ QJsonObject Metrics::json() const
     return row;
 }
 
-QMap<QString,Metrics> Snapshot::agents() const
+QJsonObject Snapshot::agentReview(const QString &key) const
+{
+    qint64 failed=0, blocked=0, limited=0, reported=0;
+    qint64 f0=0,c0=0,f1=0,c1=0;
+    const auto session=sessions.constFind(key);
+    if (session!=sessions.cend()) {
+        const auto &buckets=session->minutes;
+        for (auto b=buckets.lowerBound(now/60-29); b!=buckets.cend() && b.key()<=now/60; ++b) {
+            if (b.key()<now/60-14) { f0+=b->fresh; c0+=b->cached; continue; }
+            f1+=b->fresh; c1+=b->cached;
+            failed+=b->sums.value("failed");
+            blocked+=b->sums.value("blocked");
+            limited+=b->sums.value("limited");
+            reported+=b->samples.value("failed");
+        }
+    }
+    const bool longRun=am_long_run(busy.contains(key),busy.value(key),now);
+    QJsonObject review{{"failed",failed},{"blocked",blocked},{"limited",limited},{"reported",reported},
+            {"longRun",longRun},{"flagged",am_needs_review(failed,blocked,limited,longRun)}};
+    if (am_cache_drop(f0,c0,f1,c1)) {
+        review["cacheBeforePct"]=qRound(100.0*c0/(double(f0)+c0));
+        review["cacheAfterPct"]=qRound(100.0*c1/(double(f1)+c1));
+        review["flagged"]=true;
+    }
+    return review;
+}
+
+QJsonObject Snapshot::agentInfo(const QString &key) const
+{
+    QJsonObject row{{"busy",busy.contains(key)},{"review",agentReview(key)},
+                    {"recentSubagents",qint64(subagents.value(key).size())}};
+    if (agentPIDs.contains(key)) row["pid"]=agentPIDs.value(key);
+    if (busy.contains(key)) row["busySince"]=busy.value(key);
+    if (lastSeen.contains(key)) row["lastActivity"]=lastSeen.value(key);
+    if (sessionModels.contains(key)) row["lastModel"]=sessionModels.value(key);
+    if (jobs.contains(key)) row["jobs"]=jobs.value(key);
+    if (subagents.contains(key)) row["children"]=QJsonArray::fromStringList(subagents.value(key).keys());
+    return row;
+}
+
+bool Snapshot::matchesAgent(const QString &key,const QJsonObject &row,const QString &text)
+{
+    const auto term=text.trimmed();
+    auto hit=[&](const QString &s){ return s.contains(term,Qt::CaseInsensitive); };
+    if (hit(key) || hit(row["lastModel"].toString()) || hit(row["pid"].toVariant().toString())) return true;
+    for (const auto &id : row["children"].toArray()) if (hit(id.toString())) return true;
+    for (QJsonValue job : row["jobs"].toArray()) {
+        if (hit(job["id"].toString()) || hit(job["pid"].toVariant().toString())) return true;
+        for (const auto &tool : job["tools"].toArray()) if (hit(tool.toString())) return true;
+    }
+    return false;
+}
+
+QMap<QString,Metrics> Snapshot::agents(const QString &view) const
 {
     QMap<QString,Metrics> list;
-    for (auto [id,t] : lastSeen.asKeyValueRange())
-        if (t >= now-120 || busy.contains(id)) list.insert(id,sessions.value(id));
+    if (view!="running") {
+        for (auto [id,t] : lastSeen.asKeyValueRange())
+            if (view=="attention" ? t>=now-900 && agentReview(id)["flagged"].toBool() : t>=now-120)
+                list.insert(id,sessions.value(id));
+    }
     for (const auto &id : busy.keys())
-        if (!list.contains(id)) list.insert(id,{});
+        if (view!="attention" || agentReview(id)["flagged"].toBool()) list.insert(id,sessions.value(id));
     return list;
 }
 
@@ -225,7 +281,7 @@ QJsonObject Snapshot::estimates() const
 
 QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
 {
-    const auto items = group=="agents" ? agents() : group=="sessions" ? sessions :
+    const auto items = group=="attention" ? agents("attention") : group=="agents" ? agents() : group=="sessions" ? sessions :
                        group=="models" ? models : providers;
     QJsonObject groups;
     for (auto [key,m] : items.asKeyValueRange()) {
@@ -235,10 +291,9 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
             const auto from=minutes ? qMax(periodStart,(now/60+1-minutes)*60) : periodStart;
             row["observedOutput"]=m.observedOutput(from,periodEnd);
         }
-        if (group=="agents" || group=="sessions") {
-            row["busy"] = busy.contains(key);
-            if (jobs.contains(key)) row["jobs"]=jobs.value(key);
-            row["recentSubagents"]=qint64(subagents.value(key).size());
+        if (group=="agents" || group=="sessions" || group=="attention") {
+            const auto info=agentInfo(key);
+            for (auto i=info.begin();i!=info.end();++i) row[i.key()]=i.value();
             const auto end = now/60+1;
             const auto recent = m.slice(end-15,end);
             const auto prior = m.slice(end-30,end-15);
@@ -246,15 +301,13 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
             row["last15mOutput"] = recent.output;
             row["last15mRecords"] = recent.records;
             row["delta15mUncached"] = recent.fresh+recent.output-prior.fresh-prior.output;
-            if (busy.contains(key)) row["busySince"] = busy.value(key);
-            if (sessionModels.contains(key)) row["lastModel"] = sessionModels.value(key);
         }
         groups[key] = row;
     }
     auto estimatesByTool=estimates();
     int estimated=0;
     for (const auto &n : std::as_const(estimatesByTool)) estimated+=n.toInt();
-    return {{"estimatedAgents",estimated},{"estimatedByProvider",estimatesByTool},{"detected",QJsonArray::fromStringList(detected)},{"asOf",now},{"quotas",quotas},{"today",all.json()},{group,groups},{"impact",impact},
+    return {{"agentReviewVersion",1},{"estimatedAgents",estimated},{"estimatedByProvider",estimatesByTool},{"detected",QJsonArray::fromStringList(detected)},{"asOf",now},{"quotas",quotas},{"today",all.json()},{group,groups},{"impact",impact},
             {"groupWindowMinutes",minutes},{"files",files},{"partial",partial || unreadable > 0},{"readErrors",unreadable}};
 }
 
@@ -343,10 +396,16 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
         const auto type = row["payload"]["type"].toString();
         const auto key = source + " · " + session;
         if (type=="token_count") Limits::codex(result.quotas,row["payload"]["rate_limits"].toObject(),e.at,false);
-        if (type=="task_started") result.busy[key] = e.at;
+        const auto id=row["payload"]["turn_id"].toString();
+        if (type=="task_started" && e.at>=result.ended.value(key) && e.at>=result.busy.value(key)) {
+            if (!id.isEmpty() && result.busy.contains(key) && activeTurns.value(key)==id) return;
+            activeTurns[key]=id.left(256);
+            result.busy[key]=e.at;
+        }
         if (type=="task_complete" && turns.contains(key)) {
-            const auto turn = turns.take(key);
-            if (!turn.id.isEmpty() && turn.id == row["payload"]["turn_id"].toString()) {
+            const auto turn = turns.value(key);
+            if (!turn.id.isEmpty() && turn.id == id) {
+                turns.remove(key);
                 for (auto *m : {&result.all,&result.providers[source],&result.models[turn.model],&result.sessions[key]}) {
                     for (auto *b : {static_cast<Bucket*>(m),&m->minutes[turn.minute]}) {
                         b->detail("turn-ms",number(row["payload"]["duration_ms"],-1));
@@ -356,6 +415,9 @@ void Reader::parse(const QByteArray &line, const QString &source, const QString 
             }
         }
         if (type=="turn_aborted" || type=="task_complete") {
+            if (e.at<result.busy.value(key) || e.at<result.ended.value(key)) return;
+            if (!id.isEmpty() && !activeTurns.value(key).isEmpty() && activeTurns.value(key)!=id) return;
+            activeTurns.remove(key);
             result.busy.remove(key);
             result.ended[key]=e.at;
         }
@@ -580,6 +642,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
         checkpoints.clear();
         modified.clear();
         turns.clear();
+        activeTurns.clear();
     }
     result.now = QDateTime::currentSecsSinceEpoch();
     windowEnd = until.isValid() ? qMin(result.now,until.addDays(1).startOfDay().toSecsSinceEpoch()-1) : result.now;
@@ -697,7 +760,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
                         const auto row=QJsonDocument::fromJson(line).object();
                         const auto when=QDateTime::fromString(row["timestamp"].toString(),Qt::ISODateWithMs).toSecsSinceEpoch();
                         if (row["type"]=="assistant" && when>result.now-120 && when<=result.now)
-                            result.subagents[source+" · "+session][file.completeBaseName()]=when;
+                            result.subagents[source+" · "+session][QString::fromLatin1(digest(file.completeBaseName()).toHex().left(10))]=when;
                     }
                     parse(line,source,session);
                 }
@@ -717,6 +780,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
     // A busy Claude status must be backed by a live matching process.
     for (auto &rows : result.subagents) rows.removeIf([&](auto it){return it.value()<=result.now-120;});
     result.jobs.clear();
+    result.agentPIDs.clear();
     const QDir claude(home+"/.claude/sessions");
     for (auto it=result.busy.begin();it!=result.busy.end();) {
         if (it.key().startsWith("Claude Code · ")) it=result.busy.erase(it);
@@ -747,6 +811,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
         if (status["status"]!="busy" && !result.jobs.contains(key)) continue;
         auto at = status["statusUpdatedAt"].toInteger();
         if (at>10000000000LL) at/=1000;
+        result.agentPIDs[key] = status["pid"].toInteger();
         result.busy[key] = at>0 && at<=result.now ? at : result.now;
     }
     return result;

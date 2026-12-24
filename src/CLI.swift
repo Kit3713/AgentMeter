@@ -37,10 +37,10 @@ import Foundation
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
         Report.fail("Use agentmeter models [--json] or agentmeter query --help")
       }
-    case "query", "impact": break
+    case "query", "impact", "agents": break
     case "machines","report": MachineCommand.run(args); return
     case "savings": Savings.run(args); return
-    case "brief","disk", "diagnose","claude","agents","quotas","tps":
+    case "brief","disk", "diagnose","claude","quotas","tps":
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
         Report.fail("Expected agentmeter \(arg) [--json]. Try agentmeter --help.")
       }
@@ -89,6 +89,7 @@ import Foundation
     guard
       s.today.count == sources.count && s.week.count == sources.count
         && s.recent.allSatisfy({ keys.indices.contains($0.provider) })
+        && (s.quietReview ?? []).allSatisfy({ keys.indices.contains($0.provider) })
         && s.limits.allSatisfy({ keys.indices.contains($0.provider) && (0...100).contains($0.used) })
     else {
       fputs("Refreshing sources. Reopen AgentMeter if needed.\n", stderr)
@@ -230,19 +231,37 @@ import Foundation
       if args.contains("--json") { Report.json(["asOf":s.updated,"stale":stale,"windows":rows,"warnings":s.problems]) }
     case "agents":
       guard !stale else { Report.fail("Stale snapshot. Open AgentMeter.",2) }
+      var scope="recent", filter="", flagsSeen=Set<String>()
+      var it=args.dropFirst().makeIterator()
+      while let key=it.next() {
+        guard flagsSeen.insert(key).inserted else { Report.fail("Duplicate option \(key)") }
+        if key=="--json" { continue }
+        guard let val=it.next(), !val.isEmpty, !val.hasPrefix("--") else { Report.fail("Expected a value after \(key)") }
+        switch key {
+        case "--view" where ["attention","running","recent"].contains(val): scope=val
+        case "--filter": filter=val
+        default: Report.fail("Use agents [--view recent|running|attention] [--filter TEXT] [--json]")
+        }
+      }
+      if scope=="attention" && s.quietReview == nil { Report.fail("Update the dashboard to enable attention checks.",2) }
+      let candidates=s.recent + (scope=="attention" ? (s.quietReview ?? []) : [])
+      let sessions=candidates.filter { $0.visible(scope,now:s.updated) && $0.matches(filter) }
       if args.contains("--json") {
-        let rows = try JSONSerialization.jsonObject(with:JSONEncoder().encode(s.recent))
+        let rows = try JSONSerialization.jsonObject(with:JSONEncoder().encode(sessions))
         Report.json(["asOf":s.updated,"providers":providers,"busy":s.busyCount,"recentOnly":s.recent.count-s.busyCount,
           "estimatedAgents":s.estimatedAgents,"estimatedByProvider":s.estimatedByProvider,"launches":s.launches ?? [:],
-          "recentSubagents":s.childCount,"terminalJobs":s.jobCount,"sessions":rows])
+          "recentSubagents":s.childCount,"terminalJobs":s.jobCount,"sessions":rows,"view":scope,
+          "matches":sessions.count,"warnings":s.problems])
         return
       }
+      print("\(scope) · \(sessions.count) matching sessions · machine totals below")
       print("\(flags)≈\(s.estimatedAgents) active agents · \(s.busyCount) busy · \(s.recent.count-s.busyCount) recent · \(s.childCount) recent subagents · \(s.jobCount) terminal jobs • tokens today")
       let names = (try? Archive(resolveSessions:false))?.names() ?? [:]
-      for a in s.recent {
+      for a in sessions {
         print(
-          "\(keys[a.provider]) \(a.model) \(a.id) \(a.counts.total) \(a.running ? "busy":"recent") \(duration(now-a.last)) ago\(names[a.id].map { "  " + $0 } ?? "")"
+          "\(keys[a.provider]) \(a.model) \(a.id) \(a.counts.total) \(a.running ? "busy":(a.last >= s.updated-120 ? "recent":"quiet")) \(duration(now-a.last)) ago\(names[a.id].map { "  " + $0 } ?? "")"
         )
+        if let review=a.review, review.flagged { print("  Review",review.summary) }
         if let since = a.busySince { print("  busy for",duration(now-since)) }
         if let c = a.last15m {
           print("  15m",c.uncached,"uncached",c.output,"out",a.records15m ?? 0,"records",a.models15m?.count ?? 0,"models")

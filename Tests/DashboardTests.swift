@@ -67,6 +67,24 @@ import SwiftUI
     precondition(resource.selectedLoad==nil && resource.selectedImpact==nil)
     let root = Store()
     root.data = history.snapshot()
+    let inspect=Store()
+    var sample=history.snapshot()
+    sample.agents[0].running=true
+    sample.agents[0].jobs=(1...31).map { TerminalJob(id:"job-\($0)",pid:4100+$0,start:time,tools:["Codex"]) }
+    sample.agents[0].children=[ChildActivity(id:"child-x",time:time,model:"model-x")]
+    sample.agents[1].counts=Counts(fresh:1000)
+    let table=LiveTable(store:inspect,d:sample)
+    inspect.order=3
+    inspect.agentView="recent"
+    inspect.busyFirst=true
+    precondition(table.visibleAgents.first?.id==sample.agents[0].id)
+    inspect.busyFirst=false
+    precondition(table.visibleAgents.first?.id==sample.agents[1].id)
+    inspect.filter="4131"
+    precondition(table.visibleAgents.map(\.id)==[sample.agents[0].id])
+    inspect.filter="child-x"
+    precondition(table.visibleAgents.count==1)
+    print("PASS • 31 terminal jobs, child search and optional busy-first ranking")
     root.show(3)
     root.compare("Providers")
     let all = root.comparison!

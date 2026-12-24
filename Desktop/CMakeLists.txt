@@ -29,3 +29,7 @@ enable_testing()
 add_test(NAME desktop COMMAND AgentMeterDesktop --self-test)
 set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME ipc COMMAND AgentMeterDesktop --ipc-test)
+
+# Raster resources keep SVG plugins out of the runtime packages.
+qt_add_resources(AgentMeterDesktop "providers" PREFIX "/" FILES
+    icons/antigravity.png icons/claude.png icons/codex.png icons/gemini.png icons/grok.png)

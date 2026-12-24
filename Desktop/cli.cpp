@@ -23,6 +23,7 @@ int runQuery(int argc, char **argv)
     parser.addOption({"by","Group rows by providers, models, sessions or agents.","group","providers"});
     parser.addOption({"left","Compare two exact group keys with --by models --right KEY --json.","key"});
     parser.addOption({"right","Baseline model group. Differences are left minus right.","key"});
+    parser.addOption({"view","With --by agents, show recent, running or attention.","scope","recent"});
     parser.addOption({"filter","Match part of a group label, case insensitive.","text"});
     parser.addOption({"minutes","Limit grouped values to N clock minutes today including the current minute.","N"});
     parser.addOption({"scan","Read eligible logs once if no running dashboard is available."});
@@ -39,6 +40,12 @@ int runQuery(int argc, char **argv)
         return printHelp(1);
     }
     if (parser.isSet(help)) return printHelp(0);
+    const auto view=parser.value("view");
+    if (parser.isSet("view")) {
+        if (parser.value("by")!="agents" || !QStringList{"running","attention","recent"}.contains(view)) return printHelp(1);
+        for (const auto &opt : {"from","through","machines","report","statusline","prices","tree","version"})
+            if (parser.isSet(opt)) return printHelp(1);
+    }
     const bool pair=parser.isSet("left") || parser.isSet("right");
     const auto left=parser.value("left"), right=parser.value("right");
     if (pair) {
@@ -103,11 +110,13 @@ int runQuery(int argc, char **argv)
     const auto span = parser.value("minutes").toInt();
     if (!parser.isSet("json") || !validGroup(group)
         || (parser.isSet("minutes") && (span<1 || span>1500))) return printHelp(1);
-    auto result = from.isValid() ? QJsonObject() : liveQuery(group,parser.value("filter"),span);
-    if (result.isEmpty() && !span && !parser.isSet("scan")) result = readSummary(group,parser.value("filter"));
+    const QString request=view=="attention" ? "attention" : group;
+    const QString filter=group=="agents" ? QString() : parser.value("filter");
+    auto result = from.isValid() ? QJsonObject() : liveQuery(request,filter,span);
+    if (result.isEmpty() && !span && !parser.isSet("scan")) result = readSummary(request,filter);
     if (result.isEmpty() && parser.isSet("scan")) {
         const auto s = Reader(from,through).scan(QDir::homePath(),QSettings().value("local").toString(),true);
-        result = s.json(group,parser.value("filter"),span);
+        result = s.json(request,filter,span);
         result["liveDashboard"] = false;
         if (from.isValid()) {
             result["period"] = result.take("today");
@@ -118,6 +127,22 @@ int runQuery(int argc, char **argv)
     if (result.isEmpty()) {
         QTextStream(stderr) << "Open AgentMeter Desktop or use --scan. A time filter requires the live connection or --scan." << Qt::endl;
         return 2;
+    }
+    if (group=="agents") {
+        if (view=="attention" && !result.contains("agentReviewVersion")) {
+            QTextStream(stderr)<<"Update the dashboard or use --scan for attention checks."<<Qt::endl;
+            return 2;
+        }
+        auto rows=result.take(request).toObject();
+        for (const auto &key : rows.keys()) {
+            const auto row=rows.value(key).toObject();
+            if ((view=="attention" && !row["review"]["flagged"].toBool()) ||
+                (view=="running" && !row["busy"].toBool()) ||
+                !Snapshot::matchesAgent(key,row,parser.value("filter"))) rows.remove(key);
+        }
+        result[group]=rows;
+        result["view"]=view;
+        result["matches"]=qint64(rows.size());
     }
     const auto age = QDateTime::currentSecsSinceEpoch()-result["asOf"].toInteger();
     result["stale"] = age < -5 || age > 90;
@@ -135,7 +160,7 @@ int runQuery(int argc, char **argv)
     if (pair || parser.isSet("compact") || parser.isSet("tree")) {
         QJsonObject concise;
         for (const QString k : {"asOf","partial","stale","readErrors","from","through","groupWindowMinutes",
-                                "liveDashboard","snapshotFallback","scope"})
+                                "liveDashboard","snapshotFallback","scope","view","matches"})
             if (result.contains(k)) concise[k]=result.value(k);
         const QString field=parser.isSet("tree") ? QString("tree") : group;
         if (pair) {

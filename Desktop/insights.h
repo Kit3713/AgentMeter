@@ -51,6 +51,22 @@ public:
         if (top<0) { p.drawText(0,14,"No measured samples"); return; }
         p.drawText(0,14,"Peak   "+QString::number(top,'f',2)+unit+"     ·     "+caption);
         if (samples.isEmpty()) return;
+        if (unit=="%" && caption=="Direct AI processes") {
+            const double step=double(width())/samples.size();
+            for (int i=0;i<4;++i) p.fillRect(0,24+i*(height()-29)/3,width(),1,QColor("#343843"));
+            p.setPen(QPen(QColor("#58d6be"),2.2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            QPointF previous;
+            bool connected=false;
+            for (int i=0;i<samples.size();++i) {
+                if (samples[i].second<0) { connected=false; continue; }
+                const QPointF pt((i+.5)*step,height()-5-(height()-29)*qBound(0.,samples[i].second,100.)/100.);
+                if (connected) p.drawLine(previous,pt);
+                else p.drawEllipse(pt,2,2);
+                connected=true;
+                previous=pt;
+            }
+            return;
+        }
         double dx = double(width())/samples.size();
         for (int i=0;i<samples.size();++i) {
             if (samples[i].first==selected)
@@ -169,6 +185,7 @@ class Insights : public QWidget {
             row({"Storage",QSqlDatabase::isDriverAvailable("QSQLITE")?"SQLite ready":"Missing SQLite","Required for Antigravity"});
             row({"Tray",QSystemTrayIcon::isSystemTrayAvailable()?"Available":"No host","No host means closing quits"});
             row({"CPU coverage",last.impact["cpuSamples"].toInt(),"Of "+QString::number(last.impact["directProcesses"].toInt())+" recognized processes"});
+            row({"Needs attention",int(last.agents("attention").size()),"Agents → Needs attention for stops, cache drops or long runs"});
             row({"Busy turns",int(last.busy.size()),"Explicit turn or PID evidence"});
             row({"Cache writes",last.all.writesKnown,"Reporting records of "+QString::number(last.all.records)});
             row({"Reasoning",last.all.thinkingKnown,"Reporting records of "+QString::number(last.all.records)});

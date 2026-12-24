@@ -130,7 +130,12 @@ final class Store: ObservableObject {
   @Published var order = 0
   @Published var focus: String?
   @Published var filter = ""
-  @Published var recentOnly = true
+  @Published var agentView = UserDefaults.standard.string(forKey:"agentView") ?? "recent" {
+    didSet { UserDefaults.standard.set(agentView,forKey:"agentView") }
+  }
+  @Published var busyFirst = UserDefaults.standard.object(forKey:"busyFirst") as? Bool ?? true {
+    didSet { UserDefaults.standard.set(busyFirst,forKey:"busyFirst") }
+  }
   @Published var draft = sources
   @Published var label = ""
   @Published var sourceKind = 0
@@ -374,7 +379,14 @@ struct LiveControls: View {
     HStack {
       TextField("Search title, provider, model, PID, job or subagent", text: $store.filter).textFieldStyle(
         .roundedBorder)
-      Toggle("Busy or recent", isOn: $store.recentOnly)
+      Picker("Sessions",selection:$store.agentView) {
+        Text("Busy or recent").tag("recent")
+        Text("Running").tag("running")
+        Text("Needs attention").tag("attention")
+        Text("All sessions").tag("all")
+      }.labelsHidden().frame(width:145)
+      Toggle("Busy first",isOn:$store.busyFirst)
+        .help("Turn off to rank busy and quiet sessions together.")
       Picker("Rank by", selection: $store.order) {
         Text("15m excluding cache").tag(0)
         Text("Largest increase").tag(1)
@@ -385,6 +397,10 @@ struct LiveControls: View {
         Text("Busy duration").tag(6)
       }.frame(width: 228)
     }.padding(.vertical, 6)
+    if store.agentView=="attention" {
+      Text("Recent failures, blocked or limited responses, sharp cache drops and sessions busy for ≥15 min. A long run can be healthy.")
+        .font(.caption).foregroundStyle(soft)
+    }
   }
 }
 private struct TerminalJobsView: View {
@@ -414,13 +430,15 @@ struct LiveTable: View {
     let prefix = (jobs > 0 ? "\(jobs) jobs · " : "") + (a.children.map { "\($0.count) sub · " } ?? "")
     return prefix + (d.names[a.id] ?? providers[a.provider]) + " · " + a.model + " · " + a.id
   }
-  func matches(_ a: Agent) -> Bool {
-    let filter = store.filter.trimmingCharacters(in:.whitespaces)
-    if filter.isEmpty { return true }
-    let fields = [providers[a.provider],a.id,a.model,d.names[a.id] ?? "",a.signal ?? "",a.processID.map(String.init) ?? ""]
-    if fields.contains(where: { $0.localizedCaseInsensitiveContains(filter) }) { return true }
-    if a.jobs?.contains(where:{ "\($0.id) \($0.pid) \($0.label)".localizedCaseInsensitiveContains(filter) }) == true { return true }
-    return a.children?.contains { "\($0.model) \($0.id)".localizedCaseInsensitiveContains(filter) } == true
+  var visibleAgents: [Agent] {
+    d.agents.filter { a in
+      a.visible(store.agentView,now:d.meter.updated) && a.matches(store.filter,title:d.names[a.id] ?? "")
+    }.sorted { a,b in
+      if store.busyFirst && a.running != b.running { return a.running }
+      let lhs=rank(a), rhs=rank(b)
+      if lhs != rhs { return lhs>rhs }
+      return a.last == b.last ? a.id<b.id : a.last>b.last
+    }
   }
   func rank(_ a: Agent) -> Int {
     let v = d.activity[a.id] ?? Activity()
@@ -449,19 +467,13 @@ struct LiveTable: View {
   }
   var body: some View {
     let now = d.meter.updated
-    let agents = d.agents.filter { a in
-      (!store.recentOnly || a.running || a.last >= now - 120)
-        && matches(a)
-    }.sorted { a, b in
-      if a.running != b.running { return a.running }
-      return rank(a) == rank(b) ? a.last > b.last : rank(a) > rank(b)
-    }
+    let agents = visibleAgents
     row(
       "Last activity", "Session · model · ID", "15m uncached", "Δ vs prior 15m",
       "Cache hit", "Total today"
     ).font(.caption).foregroundStyle(.secondary).padding(.vertical, 5)
     if agents.isEmpty {
-      Text("No matching sessions. Check Settings for source availability.").foregroundStyle(
+      Text(store.agentView=="attention" ? "No matching review signals in the available records." : "No matching sessions. Check Settings for source availability.").foregroundStyle(
         .secondary
       )
       .padding()
@@ -486,6 +498,14 @@ struct LiveTable: View {
           selected ? Color.white.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 5)
         ).contentShape(Rectangle())
       }.buttonStyle(.plain).help((d.names[a.id].map { $0 + " · " } ?? "") + a.model + " · " + a.id)
+      if let review=a.review, review.flagged {
+        HStack {
+          Image(systemName:"exclamationmark.circle")
+          Text(review.summary)
+          Spacer()
+          Text("\(review.reported) reported stops · 15 min")
+        }.foregroundStyle(.orange).font(.caption.monospacedDigit()).padding(.horizontal,6)
+      }
       if selected {
         VStack(alignment: .leading, spacing: 5) {
           Text(a.id + "  •  " + a.model + "  •  last 15 minutes").bold()

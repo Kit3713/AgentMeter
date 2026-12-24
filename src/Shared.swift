@@ -87,7 +87,40 @@ struct TerminalJob: Codable, Identifiable {
   let id: String, pid: Int, start: Int, tools: [String]
   var label: String { tools.isEmpty ? "Shell" : tools.joined(separator:" + ") }
 }
+struct AgentReview: Codable {
+  var failed:Int, blocked:Int, limited:Int, reported:Int, longRun:Bool
+  var cacheBeforePct:Int?, cacheAfterPct:Int?
+  var flagged:Bool { cacheBeforePct != nil || am_needs_review(Int64(failed),Int64(blocked),Int64(limited),longRun) }
+  var summary:String {
+    var reasons = [String]()
+    if failed>0 { reasons.append("\(failed) failed") }
+    if blocked>0 { reasons.append("\(blocked) blocked") }
+    if limited>0 { reasons.append("\(limited) at response limit") }
+    if let before=cacheBeforePct, let after=cacheAfterPct {
+      reasons.append("Cache reads \(before)% → \(after)%")
+    }
+    if longRun { reasons.append("Busy ≥15 min") }
+    return reasons.joined(separator:" · ")
+  }
+}
 struct Agent: Codable, Identifiable {
+  var review:AgentReview?
+  func matches(_ text:String, title:String = "") -> Bool {
+    let term=text.trimmingCharacters(in:.whitespacesAndNewlines)
+    if term.isEmpty { return true }
+    let fields=[providers[provider],keys[provider],id,model,title,signal ?? "",review?.summary ?? "",processID.map(String.init) ?? ""]
+    if fields.contains(where:{ $0.localizedCaseInsensitiveContains(term) }) { return true }
+    if jobs?.contains(where:{ "\($0.id) \($0.pid) \($0.label)".localizedCaseInsensitiveContains(term) }) == true { return true }
+    return children?.contains { "\($0.model) \($0.id)".localizedCaseInsensitiveContains(term) } == true
+  }
+  func visible(_ scope:String, now:Int) -> Bool {
+    switch scope {
+    case "running": return running
+    case "attention": return review?.flagged == true
+    case "all": return true
+    default: return running || last >= now-120
+    }
+  }
   var jobs: [TerminalJob]? = nil
   var jobsPartial: Bool? = nil
   var children: [ChildActivity]? = nil
@@ -102,6 +135,8 @@ struct Meter: Codable {
     projectedHour: Int
   var limits: [Sample], exhaust: [String: Int], days: [String: Int], models: [String: Counts],
     problems: [String]
+  // Quiet sessions with recent review signals stay outside all activity estimates.
+  var quietReview: [Agent]? = nil
   var costs: [APICost]? = nil
   var apiCost: APICost { (costs ?? []).reduce(into:APICost()) { $0 += $1 } }
   var launches: [String:[String:Int]]? = nil

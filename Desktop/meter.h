@@ -80,7 +80,7 @@ struct Snapshot {
     bool partial = false;
     QJsonObject impact, quotas;
     QStringList detected;
-    QMap<QString,qint64> busy;
+    QMap<QString,qint64> busy, agentPIDs;
     QMap<QString,QJsonArray> jobs;
     QMap<QString,QMap<QString,qint64>> subagents;
     QJsonObject estimates() const;
@@ -89,7 +89,10 @@ struct Snapshot {
     QMap<QString, Metrics> providers, models, sessions;
     Metrics all;
     QJsonObject json(QString group = "providers", QString filter = {}, int minutes = 0) const;
-    QMap<QString,Metrics> agents() const;
+    QJsonObject agentReview(const QString &key) const;
+    QMap<QString,Metrics> agents(const QString &view = "recent") const;
+    static bool matchesAgent(const QString &key, const QJsonObject &row, const QString &text);
+    QJsonObject agentInfo(const QString &key) const;
 };
 
 class Reader {
@@ -109,6 +112,7 @@ class Reader {
     QMap<QString,qint64> modified;
     struct Turn { QString id, model; qint64 minute; };
     QMap<QString,Turn> turns;
+    QMap<QString,QString> activeTurns;
     Snapshot result;
     Processes previous;
 #ifdef Q_OS_MACOS

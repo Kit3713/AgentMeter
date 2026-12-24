@@ -83,6 +83,11 @@ with tempfile.TemporaryDirectory() as tmp:
         {"id":"d","done":True,"prompt_eval_count":0,"eval_count":80,"eval_duration":3000000000}
     ]
     (extra / "test.jsonl").write_text("".join(json.dumps(dict(row, timestamp=timestamp, model="demo",session="private-session-"+str(i%2)))+"\n" for i,row in enumerate(rows)))
+    flagged=query("--by","agents","--view","attention","--filter","demo","--compact")
+    assert flagged["matches"]==1 and next(iter(flagged["agents"].values()))["review"]["limited"]==1
+    assert not query("--by","agents","--view","running","--filter","demo")["agents"]
+    assert "private" not in json.dumps(flagged)
+    print("PASS · Qt attention, running, model search and private session IDs")
     profile=query("--by","models","--filter","Mixed")["models"]["API / Mixed · demo"]
     assert profile["total"]==100145 and profile["records"]==4
     assert profile["limited"]==profile["completed"]==profile["tool-calls"]==1

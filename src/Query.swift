@@ -171,6 +171,8 @@ struct Report {
       agentmeter tokens | models       today's token counts
       agentmeter models --json         today's model profiles by account, up to 1,000 groups
       agentmeter agents [--json]       busy sessions, recent traffic and subagents
+        --view recent|running|attention   --filter TEXT (ID, provider, model, PID or job)
+        Attention includes failed, blocked or length stops in 15 min and busy runs ≥15 min.
       agentmeter quotas [--json]       used and left, sources, timestamps and stale windows
       agentmeter history 5m            1m, 5m, 15m, 1h or 1d buckets
       agentmeter impact [--json]       process and machine load
@@ -239,7 +241,7 @@ struct Report {
         "tps":"--json for the last full clock minute, observed output vs timed decode and prefill tok/s",
         "models":"--json for account-model totals, size and timing distributions, API cost, coverage and outcomes",
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
-        "agents":"busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
+        "agents":"--view recent|running|attention, --filter TEXT, review counts, machine-wide totals, busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",
         "prices":"effective standard USD rates and overrides, --json",
         "savings":"local usage logs priced at Claude API list prices, --json",

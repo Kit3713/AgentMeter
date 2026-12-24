@@ -9,6 +9,7 @@ shutil.copy("LICENSE", root)
 shutil.copy("Packaging/Qt/NOTICE.txt", root)
 folder = root / "licenses"
 folder.mkdir(exist_ok=True)
+shutil.copy("Logos/LICENSE",folder / "LobeHub-icons.txt")
 with tarfile.open("qtbase-6.8.3.tar.gz") as source:
     for item in source:
         if not item.isfile():

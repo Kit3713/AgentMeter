@@ -1,4 +1,5 @@
 import Foundation
+import AgentMeterCore
 
 struct Bar: Identifiable {
   var id: Int, rows = blank()
@@ -42,10 +43,15 @@ final class History {
     guard t > now - 120, t <= now, t >= (children[session]?[id]?.time ?? 0) else { return }
     children[session,default:[:]][id] = ChildActivity(id:id,time:t,model:model)
   }
-  func turn(_ session:String, _ provider:Int, _ t:Int, _ running:Bool) {
+  private var activeTurn = [String:String]()
+  func turn(_ session:String, _ provider:Int, _ t:Int, _ running:Bool, id:String? = nil) {
     guard t >= now - 21600, t <= now + 5 else { return }
     var a = lastSeen[session] ?? Agent(id:session,provider:provider,model:"Codex",last:t)
     guard t >= a.last else { return }
+    let token = id.flatMap { $0.isEmpty || $0.utf8.count>256 ? nil : $0 }
+    if !running, let current=activeTurn[session], let token, current != token { return }
+    if running, a.running, let token, activeTurn[session] == token { return }
+    activeTurn[session] = running ? token : nil
     a.last = t
     a.running = running
     a.busySince = running ? t : nil
@@ -65,6 +71,7 @@ final class History {
     for a in previous.recent where sources.indices.contains(a.provider) && sources[a.provider].enabled {
       if sources[a.provider].kind == 0 && a.running && a.last > now - 900 {
         var restored = a
+        restored.last15m=nil; restored.previous15m=nil; restored.records15m=nil; restored.models15m=nil
         restored.last = max(a.last,lastSeen[a.id]?.last ?? 0)
         restored.signal = "Resumed Codex turn"
         lastSeen[a.id] = restored
@@ -106,6 +113,7 @@ final class History {
       models.removeAll()
       sessions.removeAll()
       lastSeen = lastSeen.filter { $0.value.last >= day - 3600 }
+      activeTurn = activeTurn.filter { lastSeen[$0.key]?.running == true }
       seen = seen.filter { $0.value >= since }
     }
     // Index slightly future-dated records with their file cursor, but do not
@@ -143,6 +151,7 @@ final class History {
       let prior = lastSeen[s]
       var a = Agent(id:s,provider:p,model:model,last:t,running:prior?.running ?? false)
       a.contextCapacity = prior?.contextCapacity
+      if prior?.signal == "Codex turn ended" && prior?.last == t { a.signal = prior?.signal }
       if a.running {
         a.signal = prior?.signal
         a.busySince = prior?.busySince
@@ -209,6 +218,16 @@ final class History {
         a.records15m = detail.current.requests
         a.models15m = detail.byModel
       }
+      let v = activity[k]?.current
+      var review = AgentReview(failed:v?.sums["failed"] ?? 0,blocked:v?.sums["blocked"] ?? 0,
+        limited:v?.sums["limited"] ?? 0,reported:v?.known("failed") ?? 0,
+        longRun:am_long_run(a.running,Int64(a.busySince ?? 0),Int64(now)))
+      if let p=a.previous15m, let c=a.last15m,
+        am_cache_drop(Int64(p.fresh),Int64(p.cached),Int64(c.fresh),Int64(c.cached)) {
+        review.cacheBeforePct=Int((100*Double(p.cached)/(Double(p.cached)+Double(p.fresh))).rounded())
+        review.cacheAfterPct=Int((100*Double(c.cached)/(Double(c.cached)+Double(c.fresh))).rounded())
+      }
+      a.review = review.flagged || review.reported>0 ? review : nil
       a.children = children[k]?.values.sorted { $0.time > $1.time }
       if let child = a.children?.first { a.last = max(a.last,child.time) }
       agents.append(a)
@@ -230,7 +249,7 @@ final class History {
       updated: now, today: daily[6].rows, week: week,
       recent: agents.filter { $0.last >= now - 120 || $0.running }, perMinute: pace / 15,
       projectedHour: forecast, limits: limits, exhaust: risks, days: days, models: models,
-      problems: issues.sorted(),costs:costs,fiveHourTokens:fiveHours)
+      problems: issues.sorted(),quietReview:agents.filter { !$0.running && $0.last < now-120 && $0.review?.flagged == true },costs:costs,fiveHourTokens:fiveHours)
     if reuseTimeline, let time = cachedTimeline {
       return ViewData(activity:activity,meter:meter,time:time,hourly:hourly,daily:daily,agents:agents)
     }

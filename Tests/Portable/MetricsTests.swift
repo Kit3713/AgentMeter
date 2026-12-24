@@ -3,6 +3,45 @@ import XCTest
 @testable import MeterCLI
 
 final class MetricsTests: XCTestCase {
+  func testCacheReviewRequiresVolumeAndFreshGrowth() throws {
+    let h=History(), t=h.now
+    for (id,old,new) in [("drop",90000,10000),("low",9000,0),("stable",90000,85000)] {
+      h.record("a"+id,0,"m",id,t-1000,Counts(fresh:1000,cached:old))
+      h.record("b"+id,0,"m",id,t-10,Counts(fresh:id=="low" ? 3000 : 20000,cached:new))
+    }
+    let hits=h.snapshot().meter.recent.filter { $0.review?.flagged==true }
+    XCTAssertEqual(hits.map(\.id),["drop"])
+    XCTAssertEqual(hits.first?.review?.cacheBeforePct,99)
+    XCTAssertEqual(hits.first?.review?.cacheAfterPct,33)
+  }
+  func testAttentionHasIndependentExpiryAndTurnIdentity() throws {
+    let h=History(), t=h.now
+    h.turn("CX-a",0,t-920,true,id:"a")
+    h.turn("CX-a",0,t-901,true,id:"b")
+    h.turn("CX-a",0,t-2,false,id:"a")
+    h.record("working",0,"model","CX-a",t-5,Counts(fresh:2))
+    for i in 1...6 {
+      h.record("event\(i)",1,"m","CC-review",t-180,Counts(output:2,telemetry:["finish-code":i]))
+    }
+    h.record("old",1,"m","CC-old",t-900,Counts(output:1,telemetry:["finish-code":5]))
+    let meter=h.snapshot().meter
+    XCTAssertEqual(meter.recent.count,1)
+    XCTAssertEqual(meter.busyCount,1)
+    XCTAssertTrue(meter.recent.first?.review?.longRun == true)
+    let quiet=try XCTUnwrap(meter.quietReview?.first)
+    XCTAssertEqual(quiet.id,"CC-review")
+    XCTAssertEqual(quiet.review?.failed,1)
+    XCTAssertEqual(quiet.review?.limited,1)
+    XCTAssertEqual(quiet.review?.blocked,1)
+    XCTAssertEqual(quiet.review?.reported,6)
+    XCTAssertFalse(quiet.visible("recent",now:t))
+    XCTAssertEqual(meter.estimatedAgents,1)
+    h.turn("CX-a",0,t,false,id:"b")
+    XCTAssertEqual(h.snapshot().meter.busyCount,0)
+    h.tick(t+720)
+    XCTAssertTrue(h.snapshot().meter.quietReview?.isEmpty == true)
+  }
+
   func testPerRecordPricing() {
     func quote(_ model:String, _ c:Counts) -> APICost {
       Fact(time:0,source:0,model:model,session:"test",counts:c).cost

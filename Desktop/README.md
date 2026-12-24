@@ -2,6 +2,12 @@
 
 This source target uses Qt 6.8 or newer, CMake 3.21+, a C++17 compiler, and the SQLite driver shipped with Qt. Use the open-source shared Qt build with Widgets, Concurrent, Network and SQL. The charts use QPainter. AgentMeter code remains under the repository MIT license. Qt and its plugins retain their own licenses. Before distributing binaries, check [Qt’s licensing terms](https://doc.qt.io/qt-6/licensing.html) and [LGPL obligations](https://www.qt.io/development/open-source-lgpl-obligations) for the exact modules, include required notices, license texts and corresponding library source access, and allow users to replace the libraries. No Qt runtime is vendored in the source tree.
 
+## Investigate a session in v0.4.5
+
+The dashboard opens on **Agents**. Select a provider in the sidebar to see its model, daily, session and live views. Select **History** to return to all providers. Ctrl+1 through Ctrl+8 switch monitor pages. **Settings** contains separate source and widget controls.
+
+Choose **Needs attention** and select a row to inspect it. Use the column menu to compare timing, cost or outcomes. The same review is available with `agentmeter --json --by agents --view attention --compact`. See [how review signals work](../METRICS.md#agent-review).
+
 ## Run a packaged build
 
 Download from [GitHub Releases](https://github.com/Kit3713/AgentMeter/releases/latest) and compare SHA256SUMS. No Qt SDK is required.
@@ -63,7 +69,7 @@ The Qt runtime, platform plugins and SQLite plugin must be available. For single
 ## First run
 
 1. Start AgentMeter. It reads existing Codex, Claude Code, Grok and Antigravity activity from the standard user directories. Open Diagnostics to check file count, errors, driver availability and field coverage. First readings may be partial until indexing catches up.
-2. Open Customize. Set four dashboard/widget readings and four independent tray menu readings. Choose a tray badge, refresh interval, floating behavior and optional local AI log folder. Click Desktop widget to show the panel. The system tray or menu bar provides Open, Customize and Quit. If your Linux desktop has no [supported tray](https://doc.qt.io/qt-6/qsystemtrayicon.html), keep the window minimized. Closing quits when no tray host is available.
+2. Open Settings. Set four dashboard/widget readings and four independent tray menu readings. Choose a tray badge, refresh interval, floating behavior and optional local AI log folder. Click Desktop widget to show the panel. The system tray or menu bar provides Open, Customize and Quit. If your Linux desktop has no [supported tray](https://doc.qt.io/qt-6/qsystemtrayicon.html), keep the window minimized. Closing quits when no tray host is available.
 3. Enable signed-in Codex and Antigravity checks if desired. The app launches independent codex app-server and agy usage processes about every three minutes. Requires actual CLI executables on PATH. It never types into an existing session. No API keys are requested. Claude Code can pass its quota data to the Qt CLI with the option --statusline. Set that executable in Claude Code’s [status line configuration](https://code.claude.com/docs/en/statusline) only if you do not already have a status line. Preserve existing integrations. On Linux, an example for an installation in /opt/AgentMeter follows.
 
 ~~~json
@@ -72,7 +78,7 @@ The Qt runtime, platform plugins and SQLite plugin must be available. For single
 
 Use the fully qualified path to agentmeter.exe on Windows, with escaped backslashes in JSON. Run a normal eligible Claude Code session after setup. No percentages are entered by hand. A missing window stays unknown. The Qt app can read fresh limits from the native Mac collector when it is running. Independent interactive Claude /usage checks remain native to the Mac app.
 
-4. To import additional services, choose **Customize → Add provider** to create a new feed directory, or open the existing API usage folders. Put JSONL files under ~/.agentmeter/feeds/ProviderName/ using one directory per provider or account. Choose a dedicated, non-overlapping folder for Ollama or other local inference logs. See [formats and field meanings](../METRICS.md).
+4. To import additional services, choose **Settings → Sources and pricing → Add provider** to create a new feed directory, or open the existing API usage folders. Put JSONL files under ~/.agentmeter/feeds/ProviderName/ using one directory per provider or account. Choose a dedicated, non-overlapping folder for Ollama or other local inference logs. See [formats and field meanings](../METRICS.md).
 5. Hover over a provider in the strip for its token mix and quota, then click it to open Models, Sessions, Daily or Live agents in the main window. Grok and custom feeds can appear before their first record. Use **Quotas** for today's totals and select a reference provider to compare shares and differences. **Explore all usage** opens the all-source charts. Use History for providers, models and sessions. Choose a measure, click a row to chart it, or click a bar to narrow the table. Historical periods require Load range. This can read a large amount of data for All time. The top cards, tray, resource views and widget stay live when viewing history.
 
 ## Inspect a resource spike

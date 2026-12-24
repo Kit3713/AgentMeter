@@ -217,6 +217,8 @@ Give your coding assistant a short instruction. “Run `agentmeter -q` when deci
 | Command | Result |
 |---|---|
 | `agentmeter brief --json` | CPU, memory, write leaders and up to two notices from cached data |
+| `agentmeter agents --view attention --json` | Review response issues, cache drops and long runs |
+| `agentmeter agents --view running --filter codex` | Search busy sessions, jobs and child IDs |
 | `agentmeter agents --json` | Busy and recent sessions, status evidence and recent subagents |
 | `agentmeter quotas --json` | Used and remaining percentages, source, timestamps and missing windows |
 | `agentmeter query --by model --metric peak-input --details --limit 5` | Five models ranked by largest recorded input, including cache reads |

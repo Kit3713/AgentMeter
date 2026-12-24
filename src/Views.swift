@@ -1360,7 +1360,12 @@ struct DiagnosticsView: View {
             Text(notice).fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("Inspect") {
-              if notice.contains("reset") || notice.contains("% left") {
+              if notice.hasPrefix("Needs attention ·") {
+                store.filter = ""
+                store.focus = nil
+                store.agentView = "attention"
+                store.show(2)
+              } else if notice.contains("reset") || notice.contains("% left") {
                 store.show(3)
               } else if notice.contains("writes") {
                 store.sorting = "Writes"
@@ -1373,7 +1378,7 @@ struct DiagnosticsView: View {
               } else if let a = d.agents.first(where: { notice.contains($0.id) }) {
                 store.filter = a.id
                 store.focus = a.id
-                store.recentOnly = false
+                store.agentView = "all"
                 store.show(2)
               } else {
                 store.show(6)
@@ -1702,6 +1707,10 @@ struct AgentDetail: View {
       Picker("Trend",selection:$metric) {
         ForEach(["Uncached","Cache reads","Output","Total"],id:\.self) { Text($0) }
       }.labelsHidden().frame(width:125)
+    }
+    if a.review?.cacheBeforePct != nil {
+      Text("Fresh input rose by at least 10K tokens as the cache share fell ≥40 points across two 15-minute windows. A change in workload can cause this.")
+        .font(.caption).foregroundStyle(soft)
     }
     Plot(metric + " · 30 min · partial edges",accent,((now/60-30)...(now/60)).map { minute in
       let c = live.minutes[minute] ?? Counts()

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.5 · Investigate active agents
+
+- Open the Qt app directly on Agents. Select providers in the sidebar, see live CPU beside token traffic, and switch between focused column sets.
+- Filter running and recent sessions or inspect flagged responses, long runs and sharp cache drops in both dashboards and CLIs.
+- Keep quiet sessions with review signals separate from active estimates. Match Codex turn IDs before applying a delayed completion.
+- See [agent review](METRICS.md#agent-review) for thresholds and caveats.
+
 ## 0.4.4 · Compare models side by side
 
 - In Models, expand a row and use **Compare with** to compare two groups in the same interval. Both desktops and CLIs use the same calculation for each of eight measurements.

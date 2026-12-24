@@ -267,6 +267,10 @@ extension Impact {
 extension Meter {
   var signals: [String] {
     var notices = problems
+    let flagged = (recent + (quietReview ?? [])).filter { $0.review?.flagged == true }
+    if !flagged.isEmpty {
+      notices.append("Needs attention · \(flagged.count) sessions with recent stop, cache or duration signals.")
+    }
     for a in recent where a.running && updated - a.last > 300 {
       notices.append(
         a.id + " has a busy signal but no usage for " + duration(updated - a.last)

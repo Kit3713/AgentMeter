@@ -152,6 +152,9 @@ fi
 import json,sys
 x=json.load(sys.stdin)
 assert x["busy"]==0 and x["recentOnly"]==3 and x["recentSubagents"]==0'
+"$cli" agents --view running --json | python3 -c 'import sys,json; assert json.load(sys.stdin)["matches"]==0'
+"$cli" agents --filter claude --json | python3 -c 'import sys,json; assert json.load(sys.stdin)["matches"]==1'
+if "$cli" agents --view invalid --json >/dev/null 2>&1; then exit 1; fi
 "$cli" quotas --json | python3 -c '
 import json,sys
 x=json.load(sys.stdin)

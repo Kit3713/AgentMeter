@@ -34,7 +34,7 @@ inline bool serve(QLocalServer &server, const Snapshot &data, const QString &nam
                 const auto request = QJsonDocument::fromJson(socket->readLine()).object();
                 const auto group = request["group"].toString();
                 const auto span = request["minutes"].toInt();
-                if (validGroup(group) && span >= 0 && span <= 1500 && data.now) {
+                if ((validGroup(group) || group=="attention") && span >= 0 && span <= 1500 && data.now) {
                     auto rows = data.json(group,request["filter"].toString(),span);
                     rows["liveDashboard"] = true;
                     socket->write(QJsonDocument(rows).toJson(QJsonDocument::Compact));
@@ -93,8 +93,14 @@ inline bool saveSummary(const Snapshot &s, const QString &path = snapshotPath())
 inline QJsonObject readSummary(QString group, QString filter, const QString &path = snapshotPath())
 {
     QFile file(path);
-    if (!validGroup(group) || !file.open(QIODevice::ReadOnly) || file.size()>4194304) return {};
+    if ((!validGroup(group) && group!="attention") || !file.open(QIODevice::ReadOnly) || file.size()>4194304) return {};
     auto data = QJsonDocument::fromJson(file.readAll()).object();
+    if (group=="attention" && data.contains("sessions") && data.contains("agents")) {
+        auto rows=data["sessions"].toObject();
+        auto recent=data["agents"].toObject();
+        for (auto i=recent.begin();i!=recent.end();++i) rows[i.key()]=i.value();
+        data[group]=rows;
+    }
     if (!data.contains(group)) return {};
     for (const QString &key : {"providers","models","agents","sessions"})
         if (key!=group) data.remove(key);

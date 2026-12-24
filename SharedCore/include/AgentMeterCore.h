@@ -1,6 +1,6 @@
 #ifndef AGENT_METER_CORE_H
 #define AGENT_METER_CORE_H
-#define AM_VERSION "0.4.4"
+#define AM_VERSION "0.4.5"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -11,6 +11,22 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// Review signals describe observations only. A long task may be perfectly healthy.
+static inline bool am_long_run(bool busy, int64_t start, int64_t now) {
+    return busy && start>0 && now>=start && now-start>=900;
+}
+static inline bool am_needs_review(int64_t failed, int64_t blocked, int64_t limited, bool longRun) {
+    return failed>0 || blocked>0 || limited>0 || longRun;
+}
+
+// Require substantial input on both sides and a rise in fresh work.
+// This observes a change in logged traffic, without inferring a cause.
+static inline bool am_cache_drop(int64_t f0,int64_t c0,int64_t f1,int64_t c1) {
+    double a=(double)f0+c0, b=(double)f1+c1;
+    return f0>=0 && c0>=0 && f1>=0 && c1>=0 && a>=10000 && b>=10000 &&
+           f1-f0>=10000 && 100.0*c0/a-100.0*c1/b>=40.0;
+}
 
 // The same exact basename and role rules feed Swift, Qt and both CLIs.
 // A worker can be idle. Even a positive driver delta cannot prove inference.
