@@ -37,7 +37,16 @@ import SwiftUI
     let restored = try PriceBook.load()
     precondition(restored.isEmpty && pricing.values[0] == "4.0")
     let db = try Archive(write:true)
-    let history = History(), time = epoch()
+    // History captures its clock at initialization. Reading wall time again here can
+    // put the fixture one second ahead of the live meter but inside the SQL query.
+    let history = History()
+    let time = history.now
+    let future = History()
+    future.tick(time - 1)
+    future.record("boundary",1,"claude-opus-5-6","CC-boundary",time,Counts(fresh:2,cached:0,output:3))
+    precondition(future.pending.count == 1 && future.snapshot().meter.apiCost.micro == nil)
+    future.tick(time)
+    precondition(future.snapshot().meter.apiCost.micro == 68)
     history.record("1",0,"shared","CX-one",time,Counts(fresh:20,cached:80,output:4))
     history.record("2",1,"shared","CC-two",time,Counts(fresh:25,cached:25,output:8))
     history.record("3",1,"claude-opus-5-6","CC-three",time,Counts(fresh:2,cached:0,output:3))
