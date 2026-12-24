@@ -153,9 +153,9 @@ See [platform coverage](parity.md) for the remaining differences in GPU, Bonjour
 
 ## Fleet and costs
 
-Choose **Fleet → Add computer** to register a trusted SSH host. Reports refresh every minute while AgentMeter runs. The same user needs SSH access without password prompts and AgentMeter v0.4.7 or later on the remote host. Use OpenSSH in the standard system location. Direct reports include model names unless disabled. Each report includes available process impact, usage, recent agent counters and current quota windows. Select a machine and expand a group to inspect its data.
+Choose **Fleet → Add via SSH** to register a trusted SSH host. Reports refresh every minute while AgentMeter runs. The same user needs SSH access without password prompts and AgentMeter v0.4.7 or later on the remote host. Use OpenSSH in the standard system location. Direct reports include model names unless disabled. Each report includes available process impact, usage, recent agent counters and current quota windows. Select a machine and expand a group to inspect its data.
 
-The same [fleet commands](../README.md#one-local-query-for-the-fleet) configure a headless Qt hub. Use `fleet watch` only when the dashboard is closed. Use `fleet --by agents --limit 3 --json` for a short cached answer. Windows and Linux can act as collectors or reporters.
+Open **Fleet → Remote setup** to preview a per-user install or configure an existing host. Open **Aggregator** to share readings from this computer. The [fleet setup guide](../FLEET.md) covers linked fleets, optional startup, private phone access and uninstallation. On a headless host use the [same CLI commands](../README.md#one-local-query-for-the-fleet). Start `agentmeter fleet watch` to collect. The first watcher owns automatic polling. Use `agentmeter fleet --by agents --limit 3 --json` for a short cached answer.
 
 For shared folders, open Fleet and select your shared directory. The CLI accepts `--report HOST --folder DIR --every 30` for detailed snapshots and `--machines --folder DIR` for the combined JSON. Add `--models` to share up to 24 model identifiers. Each runner needs a unique name. A private sync folder or mounted Tailscale share works with [the Swift reporter](../README.md#machine-reports). The Qt CLI uses its own local settings.
 

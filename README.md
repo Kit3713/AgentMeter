@@ -191,7 +191,7 @@ The dashboard polls once a minute while running, including when its window is hi
 
 ### One local query for the fleet
 
-On the Mac, use the dashboard or the native CLI to add trusted SSH aliases. They share the same connection list. In v0.4.8 the Qt dashboard and CLI can also act as a hub on Windows and Linux. Only the explicitly registered hosts are contacted. Do not run a separate watcher alongside a running dashboard.
+On macOS, Windows and Linux the dashboard and CLI share the same connections for the current user. Open **Fleet → Aggregator** or **Fleet aggregator** to share your local and direct readings. For a server, see [install and configure over SSH](FLEET.md). The first automatic watcher for a profile polls the registered hosts. Another open dashboard can read the cache.
 
 ```sh
 agentmeter fleet add msi --windows
@@ -207,7 +207,7 @@ agentmeter fleet --by history --host lab --limit 60 --json
 agentmeter fleet remove lab
 ```
 
-The dashboard connects at startup and polls every minute, including when the window is hidden. CLI registrations are picked up at the next poll. Without a dashboard, run `agentmeter fleet watch` in the foreground on the hub. Only `refresh` and `watch` start SSH from the CLI. Ask Claude to use `agentmeter fleet --json` first and query a single group when needed. The default summary covers connected and shared-folder machines. Use `agentmeter brief --json` for the Mac itself. Each row includes sample age. Detail queries skip stale machines, and quotas expire independently. Read `agentmeter machines --json` for all saved measurements including stale samples.
+The dashboard connects at startup and polls every minute, including when the window is hidden. CLI registrations are picked up at the next poll. Without a dashboard, run `agentmeter fleet watch` in the foreground on the hub. Within `fleet`, the commands `refresh`, `watch`, `address HOST` and `setup HOST … --apply` can contact a remote machine. A setup preview and ordinary cached queries work offline. Ask Claude to use `agentmeter fleet --json` first and query a single group when needed. The default summary covers connected and shared-folder machines. Use `agentmeter brief --json` for the Mac itself. Each row includes sample age. Detail queries skip stale machines, and quotas expire independently. Read `agentmeter machines --json` for all saved measurements including stale samples.
 
 **Headless reporters.** Windows and Linux can use the Qt CLI-only archive. Keep the extracted directory together. Put the directory containing `agentmeter` or `agentmeter.exe` on the SSH user's PATH. On Linux you can also symlink the launcher into `~/.local/bin`. Build from source with `cmake -S Desktop -B build-cli -DAGENTMETER_CLI_ONLY=ON` and `cmake --build build-cli --config Release`. The reporter runs on demand without a desktop or listening port. To check it directly, use `agentmeter report --name lab --details --snapshot --models`. Older Windows v0.4.5 and v0.4.6 installations return aggregate reports only. Update both ends for detail.
 
@@ -253,7 +253,9 @@ The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchroni
 
 ## Phone apps
 
-[Phone](Phone/README.md) holds companion apps for iPhone and Android, each with a Home Screen widget. They show limits, local model speeds, machines, agents and savings. The phone reads one JSON document from an address on your own private network. Turn on **Settings → Phone** or run `agentmeter phone connect HOST` to send the Mac's readings to an always-on computer that serves that document. This is off by default, uses your existing SSH connection and leaves session titles out unless you include them.
+The [iPhone and Android companions](Phone/README.md) read one private HTTPS feed. On a Mac, Windows computer or Linux server, enable the [built-in aggregator](FLEET.md#private-phone-connection) for fleet totals, individual machines, limits and savings. The aggregator listens only on loopback. Configure a private HTTPS proxy to reach it from the phone. Keep the full address private.
+
+The original relay supports dedicated local model speed readings. Use **Settings → Phone** on Mac or `agentmeter phone connect HOST` to send readings to that relay over SSH. This separate option leaves session titles out by default.
 
 ## Read the dashboard
 
@@ -329,7 +331,9 @@ Tested against Codex CLI 0.177.1, Claude Code 2.1.311 and agy 1.6.3. Log formats
 
 ## Local data and removal
 
-AgentMeter reads local session files, which may contain sensitive content, to extract usage fields. It stores usage event timestamps and counts, source labels and paths, disk samples, aggregate counters, model names, shortened session identifiers, Claude Code session titles and quota samples under `~/Library/Application Support/AgentMeter`. The SQLite index retains recorded usage and minute summaries locally until removed. The latest impact snapshot contains AI-related process names and PIDs. Disabling a source hides its usage and stops new log collection. The optional Claude integration also stores a private settings backup there. Treat this directory as sensitive. No transcript or usage data is uploaded by AgentMeter. The provider's own CLI may contact its service for quotas.
+AgentMeter reads local session files, which may contain sensitive content, to extract usage fields. It stores usage event timestamps and counts, source labels and paths, disk samples, aggregate counters, model names, shortened session identifiers, Claude Code session titles and quota samples under `~/Library/Application Support/AgentMeter`. The SQLite index retains recorded usage and minute summaries locally until removed. The latest impact snapshot contains AI-related process names and PIDs. Disabling a source hides its usage and stops new log collection. The optional Claude integration also stores a private settings backup there. Treat this directory as sensitive. Local monitoring keeps usage on the machine. The provider’s own CLI may contact its service for quotas. If you enable Fleet, shared reports or a phone feed, selected readings can leave this machine. Direct SSH snapshots may include model names. Linked exports omit them. Keep private feed URLs, cached reports and host labels out of public issues.
+
+Before removing an aggregator, run `agentmeter fleet hub off`, turn off its private proxy route and [stop any configured watcher](FLEET.md#per-user-installation-and-startup). Remove redundant connections on the machines that poll it.
 
 To remove, quit the app, remove only the AgentMeter statusLine entry from your Claude settings if you enabled it, then remove the helper symlink and application. Keep the backup until you verify your settings. Deleting local snapshots is optional.
 
