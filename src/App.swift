@@ -27,7 +27,10 @@ struct RootView: View {
       "eco": true, "writes": 25, "rings": true, "ringCount": 5, "startPage": 2, "chartMinutes": 60, "showCores": true, "cpuChart": true,
       "desktopPanel": false, "panelUsage": true, "panelAgents": true, "panelSavings": true, "panelSpeeds": true, "panelMachines": true,
     ])
-    store.inventory.direct.start()
+    // Only the collector owner may poll the fleet, including during an upgrade.
+    collector.onAcquired = { [weak self] in self?.store.inventory.direct.start() }
+    DistributedNotificationCenter.default().addObserver(self,selector:#selector(revealDashboard(_:)),
+      name:Self.revealRequest,object:nil,suspensionBehavior:.deliverImmediately)
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     status.button?.title = "AgentMeter"
     status.button?.target = self
@@ -55,6 +58,17 @@ struct RootView: View {
     panel = DesktopPanel { [weak self] in self?.show() }
     for note in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
       NotificationCenter.default.addObserver(self, selector:#selector(updateVisibility), name:note, object:window)
+    }
+    collector.onDuplicate = {
+      guard let id=Bundle.main.bundleIdentifier,
+            let owner=NSRunningApplication.runningApplications(withBundleIdentifier:id).first(where:{
+              $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
+            }) else { return false }
+      DistributedNotificationCenter.default().postNotificationName(Self.revealRequest,object:nil,userInfo:nil,deliverImmediately:true)
+      owner.unhide()
+      owner.activate(options:[.activateAllWindows])
+      NSApp.terminate(nil)
+      return true
     }
     collector.onBlocked = { message in
       let alert = NSAlert()
@@ -92,6 +106,8 @@ struct RootView: View {
         at: dir.appendingPathComponent("agentmeter"), withDestinationURL: tool)
     }
   }
+  static let revealRequest=Notification.Name("io.github.kit3713.AgentMeter.showDashboard")
+  @objc private func revealDashboard(_ note:Notification) { show() }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     show()

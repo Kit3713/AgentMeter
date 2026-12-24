@@ -128,6 +128,7 @@ final class Collector {
       guard fd >= 0 else { throw Archive.Failure.database }
       if flock(fd,LOCK_EX | LOCK_NB) == 0 {
         lockFD = fd
+        DispatchQueue.main.async { self.onAcquired?() }
         begin()
         return
       }
@@ -136,12 +137,18 @@ final class Collector {
       if attempts > 0 {
         queue.asyncAfter(deadline:.now()+0.25) { self.acquire(attempts-1) }
       } else {
-        DispatchQueue.main.async { self.onBlocked?("AgentMeter is already collecting. Open the existing window from its menu bar icon.") }
+        DispatchQueue.main.async {
+          if self.onDuplicate?() != true {
+            self.onBlocked?("The collector is busy. Open AgentMeter from the menu bar, or quit the previous copy before updating.")
+          }
+        }
       }
     } catch {
       DispatchQueue.main.async { self.onBlocked?("AgentMeter cannot access its Application Support folder.") }
     }
   }
+  var onAcquired: (()->Void)?
+  var onDuplicate: (()->Bool)?
   var onBlocked: ((String)->Void)?
   deinit { if lockFD >= 0 { close(lockFD) } }
   func begin() {
@@ -607,7 +614,7 @@ enum PlanProbe {
     }
     if !claude {
       let message = """
-      {"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentmeter","title":"AgentMeter","version":"0.4.7"}}}
+      {"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentmeter","title":"AgentMeter","version":"0.4.8"}}}
       {"method":"initialized","params":{}}
       {"id":2,"method":"account/rateLimits/read","params":{}}
 

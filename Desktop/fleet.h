@@ -158,7 +158,7 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,b
     result["tools"]=tools; result["runtimes"]=QJsonArray::fromStringList(runtimes);
     return result;
 }
-inline void includeHistory(QJsonObject &report,QJsonArray &history) {
+inline void includeHistory(QJsonObject &report,QJsonArray &history,int limit=16384) {
     const auto t=report.value("timestamp").toInteger();
     while (!history.isEmpty() && history.last().toArray().at(0).toInteger()/60>=t/60) history.removeLast();
     while (!history.isEmpty() && history.first().toArray().at(0).toInteger()/60<=t/60-60) history.removeFirst();
@@ -166,7 +166,7 @@ inline void includeHistory(QJsonObject &report,QJsonArray &history) {
     history.append(QJsonArray{t,cpu(report.value("aiCPUPercent")),report.value("aiMemoryBytes").toInteger(-1),
                               report.value("writeBytesPerSecond").toInteger(-1),cpu(report.value("runtimeCPUPercent"))});
     report["history"]=history;
-    while (history.size()>1 && QJsonDocument(report).toJson(QJsonDocument::Compact).size()>16384) {
+    while (history.size()>1 && QJsonDocument(report).toJson(QJsonDocument::Compact).size()>limit) {
         history.removeFirst();
         report["history"]=history;
     }
@@ -187,7 +187,7 @@ inline bool write(const QString &path,const QJsonObject &report) {
     return file.open(QIODevice::WriteOnly) && file.write(data)==data.size() && file.commit();
 }
 // Project untrusted shared files onto the supported schema before displaying or exporting them.
-inline bool decode(QJsonObject &report,qint64 &total,qint64 &agents) {
+inline bool decode(QJsonObject &report,qint64 &total,qint64 &agents,bool direct=false) {
     const auto r=report;
     auto integer=[](QJsonValue v,qint64 maximum) {
         const auto n=v.toInteger(-1);
@@ -281,10 +281,49 @@ inline bool decode(QJsonObject &report,qint64 &total,qint64 &agents) {
         }
         clean["history"]=records;
     }
+    if (direct && r.contains("readings")) {
+        static const auto allowed=[]{
+            QSet<QString> keys;
+            const QString names="last total input cached output uncached records peakUncached write writeKnown thinking thinkingKnown activeMinutes peakMinute peakMinuteAt longInput cachePct estimatedUSD inputUSD cachedUSD outputUSD writeUSD pricedRecords assumedRecords avgOutput ttft-msSum turn-msSum last15mUncached last15mOutput running jobs subagents busySince contextCapacity cpuPct memoryBytes readBps writeBps gpuMsPerSecond minutes sourceIndex usedPct remainingPct reset observed uncapped";
+            for (const auto &key : names.split(' ')) keys.insert(key);
+            for (const auto &key : detailNames()) { keys.insert(key); keys.insert(key+"Known"); }
+            return keys;
+        }();
+        QJsonObject result;
+        if (!r["readings"].isObject()) return false;
+        for (const QString group : {"usage","models","processes","agents","quotas"}) {
+            auto rows=r["readings"][group].toArray();
+            if (rows.size()>96) return false;
+            QJsonArray safe;
+            for (QJsonValue row : rows) {
+                if (!tool(row["tool"].toString())) return false;
+                QJsonObject entry{{"tool",row["tool"]}},fields;
+                if (modelName.match(row["model"].toString()).hasMatch()) entry["model"]=row["model"];
+                const auto numbers=row["values"].toObject();
+                for (auto i=numbers.begin();i!=numbers.end();++i)
+                    if (allowed.contains(i.key()) && i.value().isDouble() && qAbs(i.value().toDouble())<=1e16) fields[i.key()]=i.value();
+                if (group=="quotas") {
+                    const int provider=fields.value("sourceIndex").toInt(-1);
+                    const bool uncapped=fields.value("uncapped").toInt()==1;
+                    const int span=fields.value("minutes").toInt();
+                    if (provider<0 || provider>3 || (uncapped && (provider>1 || span!=300)) ||
+                        !am_quota_fresh(provider,span,uncapped?0:fields.value("usedPct").toDouble(-1),
+                            fields.value("reset").toInteger(),fields.value("observed").toInteger(),QDateTime::currentSecsSinceEpoch())) continue;
+                    if (uncapped) { fields.remove("usedPct"); fields.remove("remainingPct"); }
+                    else fields["remainingPct"]=100-fields.value("usedPct").toDouble();
+                }
+                entry["values"]=fields;
+                safe.append(entry);
+            }
+            if (!safe.isEmpty()) result[group]=safe;
+        }
+        clean["readings"]=result;
+        if (r["truncated"].toBool()) clean["truncated"]=true;
+    }
     report=clean;
     return true;
 }
-inline QJsonObject read(const QString &path) {
+inline QJsonObject read(const QString &path,const QString &directPath={}) {
     QJsonArray reports;
     int live=0, skipped=0, partial=0;
     qint64 agents=0, tokens=0;
@@ -298,20 +337,26 @@ inline QJsonObject read(const QString &path) {
             leaders[key]=QJsonObject{{"host",host},{"value",v}};
     };
     const auto now=QDateTime::currentSecsSinceEpoch();
-    QDir dir(path);
-    if (path.isEmpty() || !dir.exists()) return {};
-    for (const auto &name : dir.entryList({"*.agentmeter.json"},QDir::Files|QDir::NoSymLinks)) {
+    if (directPath.isEmpty() && (path.isEmpty() || !QDir(path).exists())) return {};
+    QSet<QString> ids;
+    for (const auto &folder : {directPath,path}) {
+      if (folder.isEmpty()) continue;
+      const bool direct=folder==directPath;
+      const int maximum=direct ? 524288 : 16384;
+      QDir dir(folder);
+      for (const auto &name : dir.entryList({"*.agentmeter.json"},QDir::Files|QDir::NoSymLinks)) {
         if (reports.size()>=64) break;
         QFile file(dir.filePath(name));
-        if (file.size()>16384 || !file.open(QIODevice::ReadOnly)) { ++skipped; continue; }
-        auto r=QJsonDocument::fromJson(file.read(16385)).object();
+        if (file.size()>maximum || !file.open(QIODevice::ReadOnly)) { ++skipped; continue; }
+        auto r=QJsonDocument::fromJson(file.read(maximum+1)).object();
         auto id=r["id"].toString();
         if (!valid(id) || id+".agentmeter.json"!=name || r["version"].toInt()!=1 ||
             r.value("tools").toArray().size()>32 || r["timestamp"].toInteger()<=0 || r["timestamp"].toInteger()>4102444800LL) {
             ++skipped; continue;
         }
         qint64 count=0, estimated=0;
-        if (!decode(r,count,estimated)) { ++skipped; continue; }
+        if (ids.contains(id.toLower()) || !decode(r,count,estimated,direct)) { ++skipped; continue; }
+        ids.insert(id.toLower());
         const auto age=now-r["timestamp"].toInteger();
         const bool fresh=age>=-10 && age<=150;
         r["fresh"]=fresh; r["ageSeconds"]=age;
@@ -326,6 +371,7 @@ inline QJsonObject read(const QString &path) {
             if (r["tokensPartial"].toBool() || (!r.contains("tokens") && !r.contains("tools"))) ++partial;
         }
         reports.append(r);
+      }
     }
     return {{"leaders",leaders},{"reporting",reporting},{"machines",reports},{"hosts",live},{"tokens",tokens},{"partialHosts",partial},{"estimatedAgents",agents},{"ignored",skipped}};
 }

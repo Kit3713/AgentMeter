@@ -615,7 +615,7 @@ struct Dashboard: View {
     HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 5) {
         HStack(spacing: 9) {
-          Image(systemName: "waveform.path.ecg.rectangle.fill").font(.title).foregroundStyle(accent)
+          Image(nsImage:NSApplication.shared.applicationIconImage).resizable().frame(width:44,height:44).accessibilityHidden(true)
           VStack(alignment: .leading, spacing: 3) {
             Text("AgentMeter").font(.system(size: 17, weight: .bold, design: .rounded))
             Text("Task Manager for AI").font(.caption).foregroundStyle(soft)

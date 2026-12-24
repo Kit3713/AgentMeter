@@ -1,3 +1,4 @@
+#include "hub.h"
 #include "claudeconnection.h"
 #include "prices.h"
 #include "live.h"
@@ -7,8 +8,9 @@
 int runQuery(int argc, char **argv)
 {
     QCoreApplication app(argc,argv);
+    if (app.arguments().value(1)=="fleet") return Hub::cli(app.arguments().mid(2));
     QCommandLineParser parser;
-    parser.setApplicationDescription("AgentMeter local usage today. Queries the open dashboard. No provider calls.");
+    parser.setApplicationDescription("AgentMeter local usage today. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
     parser.addOption({"snapshot","Include numeric agent, usage, process and quota details on stdout."});
     parser.addOption({"models","Include the top 24 model identifiers in a Fleet report."});
     parser.addOption({"report","Print one Fleet JSON report or write to --folder. Also accepts report --name HOST --details.","host"});
@@ -26,7 +28,7 @@ int runQuery(int argc, char **argv)
     parser.addOption({"by","Group rows by providers, models, sessions or agents.","group","providers"});
     parser.addOption({"left","Compare two exact group keys with --by models --right KEY --json.","key"});
     parser.addOption({"right","Baseline model group. Differences are left minus right.","key"});
-    parser.addOption({"view","With --by agents, show recent, running or attention.","scope","recent"});
+    parser.addOption({"view","With --by agents, show recent, running, today or attention.","scope","recent"});
     parser.addOption({"filter","Match part of a group label, case insensitive.","text"});
     parser.addOption({"minutes","Limit grouped values to N clock minutes today including the current minute.","N"});
     parser.addOption({"scan","Read eligible logs once if no running dashboard is available."});
@@ -66,7 +68,7 @@ int runQuery(int argc, char **argv)
     if (parser.isSet("history") && !parser.isSet("report")) return printHelp(1);
     const auto view=parser.value("view");
     if (parser.isSet("view")) {
-        if (parser.value("by")!="agents" || !QStringList{"running","attention","recent"}.contains(view)) return printHelp(1);
+        if (parser.value("by")!="agents" || !QStringList{"running","attention","recent","today"}.contains(view)) return printHelp(1);
         for (const auto &opt : {"from","through","machines","report","statusline","prices","tree","version"})
             if (parser.isSet(opt)) return printHelp(1);
     }
@@ -96,7 +98,7 @@ int runQuery(int argc, char **argv)
         return 0;
     }
     if (parser.isSet("machines")) {
-        auto r=Fleet::read(parser.value("folder"));
+        auto r=parser.isSet("folder") ? Fleet::read(parser.value("folder")) : Fleet::read(QSettings().value("fleetFolder").toString(),Hub::cache());
         if (parser.isSet("compact")) r.remove("machines");
         if (r.isEmpty()) return printHelp(1);
         QTextStream(stdout)<<QJsonDocument(r).toJson(QJsonDocument::Compact)<<Qt::endl;
@@ -160,7 +162,7 @@ int runQuery(int argc, char **argv)
     const auto span = parser.value("minutes").toInt();
     if (!parser.isSet("json") || !validGroup(group)
         || (parser.isSet("minutes") && (span<1 || span>1500))) return printHelp(1);
-    const QString request=view=="attention" ? "attention" : group;
+    const QString request=view=="attention" ? "attention" : view=="today" ? "sessions" : group;
     const QString filter=group=="agents" ? QString() : parser.value("filter");
     auto result = from.isValid() ? QJsonObject() : liveQuery(request,filter,span);
     if (result.isEmpty() && !span && !parser.isSet("scan")) result = readSummary(request,filter);

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.8 · Dashboard reliability and Fleet
+
+- Restore a running dashboard on relaunch. Keep one collector per login and bring the existing Mac window forward.
+- Keep Codex visible even when no token logs have arrived. Exclude idle desktop helpers from the active estimate. Respect CODEX_HOME and CLAUDE_CONFIG_DIR. Inspect earlier activity under **All sessions today**.
+- Use the same default Agents cards on both desktops. Show recognizable byte units, visible checkboxes, persistent navigation shortcuts, a Day heading and compact cards. Use the segmented activity dial across platforms.
+- Poll SSH reporters from Windows and Linux, configure a headless Qt hub and filter its cached metrics. Windows compares process owners so SSH can observe the same user's desktop activity.
+- The first seven Windows reports are tracked in GitHub issues #4 through #10.
+
 ## 0.4.7 · Direct Fleet connections
 
 - Add a Windows computer, Mac or Linux inference server from the Mac Fleet page using an existing trusted SSH connection. Choose whether to share model names.

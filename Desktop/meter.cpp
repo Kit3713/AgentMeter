@@ -239,6 +239,7 @@ bool Snapshot::matchesAgent(const QString &key,const QJsonObject &row,const QStr
 QMap<QString,Metrics> Snapshot::agents(const QString &view) const
 {
     QMap<QString,Metrics> list;
+    if (view=="today") list=sessions;
     if (view!="running") {
         for (auto [id,t] : lastSeen.asKeyValueRange())
             if (view=="attention" ? t>=now-900 && agentReview(id)["flagged"].toBool() : t>=now-120)
@@ -720,8 +721,15 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
     result.impact["processes"] = clients;
     previous = current;
     clock.start();
+    auto config=[&](const char *env,const QString &fallback) {
+        const auto path=QDir::fromNativeSeparators(qEnvironmentVariable(env));
+        return home==QDir::homePath() && !path.isEmpty() && QDir::isAbsolutePath(path) ?
+            QDir::cleanPath(path) : home+fallback;
+    };
+    const auto claudeRoot=config("CLAUDE_CONFIG_DIR","/.claude");
+    const auto codexRoot=config("CODEX_HOME","/.codex");
     QList<QPair<QString,QString>> roots{
-        {"Claude Code",home + "/.claude/projects"}, {"Codex",home + "/.codex/sessions"},
+        {"Claude Code",claudeRoot+"/projects"}, {"Codex",codexRoot+"/sessions"},
         {"Grok",home + "/.grok/sessions"}, {"AG",home + "/.gemini/antigravity-cli/conversations"},
         {"AG",home + "/.gemini/antigravity/conversations"}};
     if (!local.isEmpty()) roots.append({"Local AI",local});
@@ -733,10 +741,17 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
     int rows = unlimited ? INT_MAX : 512;
     result.detected.clear();
     QSet<QString> visited;
+    for (QJsonValue proc : clients) {
+        const auto name=proc["provider"].toString();
+        if (name=="Codex" || name=="Claude" || name=="Grok")
+            result.detected.append(name=="Claude" ? QString("Claude Code") : name);
+    }
+    if (QFileInfo(codexRoot).isDir()) result.detected.append("Codex");
+    if (QFileInfo(claudeRoot).isDir()) result.detected.append("Claude Code");
     for (auto [source, root] : roots) {
         if (!QFileInfo::exists(root)) continue;
-        if (source=="Grok" || source.startsWith("API / ") || source=="Local AI")
-            result.detected.append(source);
+        if (source=="AG") result.detected << "AG Gemini" << "AG Claude/GPT";
+        else result.detected.append(source);
         if (!QFileInfo(root).isReadable()) { ++result.unreadable; continue; }
         const auto filter = source == "AG" ? "*.db" : source == "Grok" ? "updates.jsonl" : "*.jsonl";
         QDirListing files(root,{QString::fromLatin1(filter)},QDirListing::IteratorFlag::FilesOnly |
@@ -806,12 +821,13 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited)
         if (qMax(it.value(),result.lastSeen.value(it.key())) < result.now-900) it=result.busy.erase(it);
         else ++it;
     }
+    result.detected.removeDuplicates();
     if (home == QDir::homePath()) Limits::local(result.quotas,home,result.now);
     // A busy Claude status must be backed by a live matching process.
     for (auto &rows : result.subagents) rows.removeIf([&](auto it){return it.value()<=result.now-120;});
     result.jobs.clear();
     result.agentPIDs.clear();
-    const QDir claude(home+"/.claude/sessions");
+    const QDir claude(claudeRoot+"/sessions");
     for (auto it=result.busy.begin();it!=result.busy.end();) {
         if (it.key().startsWith("Claude Code · ")) it=result.busy.erase(it);
         else ++it;

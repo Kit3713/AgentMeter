@@ -3,6 +3,23 @@
 #include <qt_windows.h>
 #include <tlhelp32.h>
 #include <psapi.h>
+
+// An SSH login may have a different session number from the desktop. Compare
+// account SIDs instead. Skip processes whose owner cannot be established.
+static QByteArray ownerSid(HANDLE process)
+{
+    HANDLE token=nullptr;
+    if (!OpenProcessToken(process,TOKEN_QUERY,&token)) return {};
+    DWORD size=0;
+    GetTokenInformation(token,TokenUser,nullptr,0,&size);
+    QByteArray user(size,0),sid;
+    if (size && GetTokenInformation(token,TokenUser,user.data(),size,&size)) {
+        const auto value=reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid;
+        if (IsValidSid(value)) sid=QByteArray(static_cast<const char*>(value),GetLengthSid(value));
+    }
+    CloseHandle(token);
+    return sid;
+}
 #elif defined(Q_OS_LINUX)
 #include <unistd.h>
 #elif defined(Q_OS_MACOS)
@@ -27,15 +44,16 @@ Processes processes()
     if (list == INVALID_HANDLE_VALUE) return found;
     PROCESSENTRY32W info{};
     info.dwSize = sizeof(info);
-    DWORD session = 0;
-    if (ProcessIdToSessionId(GetCurrentProcessId(),&session) && Process32FirstW(list,&info)) {
+    const auto owner=ownerSid(GetCurrentProcess());
+    if (!owner.isEmpty() && Process32FirstW(list,&info)) {
         do {
             const auto name = QString::fromWCharArray(info.szExeFile);
-            DWORD id = 0;
+
             parents[info.th32ProcessID]=info.th32ParentProcessID;
-            if (!match(name) || !ProcessIdToSessionId(info.th32ProcessID,&id) || id != session) continue;
+            if (!match(name)) continue;
             auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,info.th32ProcessID);
             if (!handle) continue;
+            if (ownerSid(handle)!=owner) { CloseHandle(handle); continue; }
             FILETIME start,exit,kernel,user;
             if (GetProcessTimes(handle,&start,&exit,&kernel,&user)) {
                 auto ticks = [](FILETIME t){ return (quint64(t.dwHighDateTime)<<32) | t.dwLowDateTime; };
@@ -115,7 +133,7 @@ Processes processes()
                 auto origin=QString::fromUtf8(am_client(p.name.toUtf8().constData()).provider);
                 auto tool=QString::fromUtf8(am_client(it->name.toUtf8().constData()).provider);
                 it->parentAI=parent;
-                if (runner && (depth>0 || origin!=tool)) it->launchedBy=origin;
+                if (runner && nestedRunner(origin,tool,depth)) it->launchedBy=origin;
                 break;
             }
             pid=parent;

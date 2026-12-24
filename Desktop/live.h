@@ -15,7 +15,7 @@ inline bool validGroup(const QString &name)
 {
     return QStringList{"providers","models","sessions","agents"}.contains(name);
 }
-inline bool serve(QLocalServer &server, const Snapshot &data, const QString &name = meterSocket())
+inline bool serve(QLocalServer &server, const Snapshot &data, const QString &name = meterSocket(), std::function<void()> reveal = {})
 {
     server.setSocketOptions(QLocalServer::UserAccessOption);
     if (!server.listen(name)) {
@@ -25,17 +25,20 @@ inline bool serve(QLocalServer &server, const Snapshot &data, const QString &nam
         if (existing.waitForConnected(150) || existing.error()!=QLocalSocket::ConnectionRefusedError) return false;
         if (!QLocalServer::removeServer(name) || !server.listen(name)) return false;
     }
-    QObject::connect(&server,&QLocalServer::newConnection,&server,[&]{
+    QObject::connect(&server,&QLocalServer::newConnection,&server,[&server,&data,reveal]{
         while (auto socket = server.nextPendingConnection()) {
             socket->setReadBufferSize(2048);
             QTimer::singleShot(2000,socket,&QObject::deleteLater);
             QObject::connect(socket,&QLocalSocket::disconnected,socket,&QObject::deleteLater);
-            auto send = [socket,&data] {
+            auto send = [socket,&data,reveal] {
                 if (!socket->canReadLine()) return;
                 const auto request = QJsonDocument::fromJson(socket->readLine()).object();
                 const auto group = request["group"].toString();
                 const auto span = request["minutes"].toInt();
-                if ((group=="fleet" || group=="fleetModels" || group=="fleetSnapshot" || group=="fleetSnapshotModels") && Fleet::valid(request["filter"].toString()) &&
+                if (group=="showDashboard" && reveal) {
+                    reveal();
+                    socket->write(R"({"shown":true})");
+                } else if ((group=="fleet" || group=="fleetModels" || group=="fleetSnapshot" || group=="fleetSnapshotModels") && Fleet::valid(request["filter"].toString()) &&
                     data.sampleSeconds>0 && data.sampleSeconds<=95 && data.now>0) {
                     const auto report=Fleet::report(data,request["filter"].toString(),data.sampleSeconds,group.endsWith("Models"),group.startsWith("fleetSnapshot"));
                     socket->write(QJsonDocument(report).toJson(QJsonDocument::Compact));

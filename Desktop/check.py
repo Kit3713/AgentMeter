@@ -72,6 +72,23 @@ with tempfile.TemporaryDirectory() as tmp:
         for row in rows:
             assert set(row)<= {"tool","model","values"} and all(type(n) in (int,float) for n in row["values"].values())
     print("PASS · Detailed fleet counters, limited fields and no private session data")
+    def fleet(*args):
+        return json.loads(subprocess.check_output([binary,"fleet",*args,"--json"],env=env))
+    assert fleet("add","studio")["registered"]=="studio"
+    assert fleet()["missing"]==["studio"]
+    storage=home/("Library/Application Support" if sys.platform=="darwin" else ".local/share")/"AgentMeter/DirectFleet"
+    storage.mkdir(parents=True,exist_ok=True)
+    sample=storage/"studio.agentmeter.json"
+    sample.write_text(json.dumps(direct))
+    cached=fleet("--by","models","--filter","Qwen","--details")
+    assert cached["fresh"]==1 and len(cached["rows"])==1 and cached["rows"][0]["total"]==59,cached
+    assert fleet("--by","providers","--limit","1")["matches"]>=2
+    direct["timestamp"]-=200
+    sample.write_text(json.dumps(direct))
+    assert fleet("--by","models")["rows"]==[] and fleet()["stale"]==1
+    assert fleet("remove","studio")["removed"]=="studio" and not sample.exists()
+    assert subprocess.run([binary,"fleet","add","-bad"],env=env,stdout=subprocess.DEVNULL).returncode
+    print("PASS · Headless fleet registration, filtering, stale samples and removal")
     compact=query("--by","models","--compact","--filter","Qwen")
     assert len(compact["models"])==1 and "impact" not in compact and "today" not in compact and "quotas" not in compact
     tree=query("--tree")

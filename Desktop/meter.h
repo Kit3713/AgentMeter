@@ -71,6 +71,11 @@ struct Sample {
 };
 using Processes = QHash<qint64, Sample>;
 QJsonArray processTree(const QJsonArray &rows, const QString &rank = "cpuPct", qint64 root = 0);
+// Direct ChatGPT -> Codex children are also present when the desktop is idle.
+// Their CPU/RAM still counts. Actual sessions and shell launches count separately.
+inline bool nestedRunner(const QString &origin,const QString &tool,int depth) {
+    return depth>0 || (origin!=tool && !(origin=="ChatGPT" && tool=="Codex"));
+}
 Processes processes();
 QJsonObject rates(const Processes &before, const Processes &now, double seconds, int cores);
 

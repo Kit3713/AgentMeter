@@ -18,13 +18,13 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. Windows and Linux packages include the Qt runtime and SQLite plugin. No developer tools are required.
 
-| Platform | Download v0.4.6 | Launch |
+| Platform | Latest download | Launch |
 |---|---|---|
-| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.6/AgentMeter-0.4.6-Windows-x64-Setup.exe) | Install for your account and open AgentMeter from Start. The EXE is unsigned. |
-| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.6/AgentMeter-0.4.6-Linux-x86_64.AppImage) | Mark executable and launch on a recent X11 or XWayland desktop. See [Linux requirements](Desktop/README.md). |
-| Apple silicon | [Native installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.6/AgentMeter-0.4.6-macOS-arm64.pkg) | Open the signed and notarized PKG on macOS 14 or later. |
+| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/latest) | Install for your account and open AgentMeter from Start. The EXE is unsigned. |
+| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/latest) | Mark executable and launch on a recent X11 or XWayland desktop. See [Linux requirements](Desktop/README.md). |
+| Apple silicon | [Native installer](https://github.com/Kit3713/AgentMeter/releases/latest) | Open the signed and notarized PKG on macOS 14 or later. |
 
-Compare downloads with [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.6/SHA256SUMS). The Qt packages are early builds. See [tested environments and limitations](Desktop/README.md#what-was-tested-for-v046). Report platform-specific issues with your OS version and sanitized steps.
+Compare downloads with [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/latest). The Qt packages are early builds. See [tested environments and limitations](Desktop/README.md#what-was-tested-for-v046). Report platform-specific issues with your OS version and sanitized steps.
 
 ### Connect Claude Code on Windows and Linux
 
@@ -77,7 +77,7 @@ The Mac app requires Apple silicon and macOS 14 or newer. [Open the latest relea
 ### Build from source
 
 ```sh
-git clone --branch v0.4.6 --depth 1 https://github.com/Kit3713/AgentMeter.git
+git clone --depth 1 https://github.com/Kit3713/AgentMeter.git
 cd AgentMeter
 bash test.sh
 bash build.sh
@@ -173,7 +173,7 @@ The dashboard polls once a minute while running, including when its window is hi
 
 ### One local query for the fleet
 
-On the Mac, use the dashboard or the native CLI to add trusted SSH aliases. They share the same connection list. The CLI also works as a hub on Linux when built with Swift. Only the explicitly registered hosts are contacted. Do not run a separate watcher alongside a running dashboard.
+On the Mac, use the dashboard or the native CLI to add trusted SSH aliases. They share the same connection list. In v0.4.8 the Qt dashboard and CLI can also act as a hub on Windows and Linux. Only the explicitly registered hosts are contacted. Do not run a separate watcher alongside a running dashboard.
 
 ```sh
 agentmeter fleet add msi --windows

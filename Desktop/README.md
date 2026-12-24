@@ -117,6 +117,10 @@ Full Mac process-tree accounting, local model price comparisons, Bonjour names, 
 
 ## Fleet and costs
 
-Open Fleet and select your shared directory. The CLI accepts `--report HOST --folder DIR --every 30` for detailed snapshots and `--machines --folder DIR` for the combined JSON. Add `--models` to share up to 24 model identifiers. Each runner needs a unique name. A private sync folder or mounted Tailscale share works with [the Swift reporter](../README.md#machine-reports). The Qt CLI uses its own local settings.
+In v0.4.8, choose **Fleet → Add computer** to register a trusted SSH host. Reports refresh every minute while AgentMeter runs. The same user needs SSH access without password prompts and AgentMeter v0.4.7 or later on the remote host. Use OpenSSH in the standard system location. Direct reports include model names unless disabled. Each report includes available process impact, usage, recent agent counters and current quota windows. Select a machine and expand a group to inspect its data.
+
+The same [fleet commands](../README.md#one-local-query-for-the-fleet) configure a headless Qt hub. Use `fleet watch` only when the dashboard is closed. Use `fleet --by agents --limit 3 --json` for a short cached answer. Windows and Linux can act as collectors or reporters.
+
+For shared folders, open Fleet and select your shared directory. The CLI accepts `--report HOST --folder DIR --every 30` for detailed snapshots and `--machines --folder DIR` for the combined JSON. Add `--models` to share up to 24 model identifiers. Each runner needs a unique name. A private sync folder or mounted Tailscale share works with [the Swift reporter](../README.md#machine-reports). The Qt CLI uses its own local settings.
 
 Set per-model rates in **Customize → API prices**. Use **Restore Defaults** to remove the selected override. Restart the desktop app or reporter after making changes. The CLI displays the effective catalog with --prices. Select API cost in the chart picker or sort by API est. $. Hover for coverage. The JSON includes a component breakdown in USD. See [measurement notes](../METRICS.md). Agents shows estimates from activity and nested commands. Performance identifies the launching tool where supported. Mac Claude terminal job rows have additional hover details.

@@ -158,7 +158,10 @@ struct ProcessTracker {
       for depth in 0..<48 {
         guard let parent = records[child.parent], parent.pid != child.pid, parent.born <= child.born else { break }
         if let origin = Self.brand(parent.name) {
-          if origin != rows[i].provider || depth > 0 { rows[i].launchedBy = origin }
+          // ChatGPT starts resident Codex helpers even without an active turn.
+          if depth > 0 || (origin != rows[i].provider && !(origin=="ChatGPT" && rows[i].provider=="Codex")) {
+            rows[i].launchedBy = origin
+          }
           break
         }
         child = parent

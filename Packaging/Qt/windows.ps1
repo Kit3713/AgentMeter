@@ -6,6 +6,7 @@ Copy-Item build-desktop/Release/AgentMeterDesktop.exe,build-desktop/Release/agen
 windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --no-system-d3d-compiler "$stage/AgentMeterDesktop.exe"
 if ($LASTEXITCODE) { throw "windeployqt failed" }
 $qt = Split-Path (Split-Path (Get-Command windeployqt.exe).Source)
+Copy-Item "$qt/bin/Qt6Concurrent.dll" $stage -Force
 foreach ($plugin in 'platforms/qwindows.dll','platforms/qoffscreen.dll','sqldrivers/qsqlite.dll') {
     $dir = Split-Path $plugin
     New-Item -ItemType Directory -Force "$stage/$dir" | Out-Null
@@ -64,7 +65,7 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
 
 # Also deliver the headless runner without the GUI, windows plugins or installer.
 $headless = New-Item -ItemType Directory 'AgentMeter-CLI'
-Copy-Item "$stage/agentmeter.exe","$stage/Qt6Core.dll","$stage/Qt6Network.dll","$stage/Qt6Sql.dll","$stage/LICENSE","$stage/NOTICE.txt" $headless
+Copy-Item "$stage/agentmeter.exe","$stage/Qt6Core.dll","$stage/Qt6Concurrent.dll","$stage/Qt6Network.dll","$stage/Qt6Sql.dll","$stage/LICENSE","$stage/NOTICE.txt" $headless
 Copy-Item "$stage/licenses","$stage/sqldrivers" $headless -Recurse
 Copy-Item "$($crt.FullName)/*.dll" $headless
 $report = & "$headless/agentmeter.exe" report --name lab --details | ConvertFrom-Json

@@ -1,3 +1,4 @@
+#include "hub.h"
 #include "claudeconnection.h"
 #include "priceeditor.h"
 #include "modelprofile.h"
@@ -20,8 +21,43 @@ QString compact(qint64 n)
     return QString::number(v,'f',!i ? 0 : v >= 100 ? 1 : 2) + suffix[i];
 }
 
+QString bytesText(const QJsonValue &value,bool rate=false)
+{
+    if (!value.isDouble() || value.toDouble()<0) return "—";
+    const QStringList units{"B","KB","MB","GB","TB","PB"};
+    int unit=0;
+    double amount=value.toDouble();
+    while (amount>=1000 && unit+1<units.size()) { amount/=1000; ++unit; }
+    return QString::number(amount,'f',!unit ? 0 : amount>=100 ? 1 : 2)+" "+units[unit]+(rate ? "/s" : "");
+}
+
+// The Windows light palette can otherwise erase the outline on a dark surface.
+class DashboardStyle final : public QProxyStyle {
+public:
+    DashboardStyle() : QProxyStyle("Fusion") {}
+    void drawPrimitive(PrimitiveElement pe,const QStyleOption *opt,QPainter *p,const QWidget *widget) const override {
+        if (pe!=PE_IndicatorCheckBox) { QProxyStyle::drawPrimitive(pe,opt,p,widget); return; }
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        if (!(opt->state & State_Enabled)) p->setOpacity(.5);
+        const bool on=bool(opt->state & (State_On|State_NoChange));
+        QRectF box=QRectF(opt->rect).adjusted(1,1,-1,-1);
+        p->setBrush(QColor(on ? "#57ddc2" : "#171a20"));
+        p->setPen(QPen(QColor(on || opt->state & (State_MouseOver|State_HasFocus) ? "#57ddc2" : "#b6bdca"),1.5));
+        p->drawRoundedRect(box,3,3);
+        if (on) {
+            p->setPen(QPen(QColor("#10241f"),2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            const QPointF c=box.center();
+            if (opt->state & State_NoChange) p->drawLine(c-QPointF(3,0),c+QPointF(3,0));
+            else p->drawPolyline(QPolygonF{c+QPointF(-3,0),c+QPointF(-1,2),c+QPointF(3,-2)});
+        }
+        p->restore();
+    }
+};
+
 QIcon icon(int percent = -1)
 {
+    if (percent<0) return QIcon(":/AgentMeter.png");
     QPixmap px(64,64);
     px.fill(Qt::transparent);
     QPainter p(&px);
@@ -30,9 +66,7 @@ QIcon icon(int percent = -1)
     p.setPen(Qt::NoPen);
     p.drawRoundedRect(px.rect(),18,18);
     p.setPen(QPen(QColor("#59e3c5"),5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-    if (percent < 0) {
-        p.drawPolyline(QPolygon{{6,33},{16,33},{21,20},{30,48},{39,13},{46,33},{58,33}});
-    } else {
+    {
         p.drawArc(QRect(5,5,54,54),90*16,-percent*360*16/100);
         p.setPen(Qt::white);
         QFont font;
@@ -47,9 +81,7 @@ QIcon icon(int percent = -1)
 const QStringList fields{"Tokens today","Excl. reads","Cache hit","Tokens / min","AI CPU","AI memory",
                          "AI reads / s","AI writes / s","AI processes","Output","Active minutes",
                          "Peak minute","Cache writes","Thinking","Records","Long input","Codex left","Claude left","AG Gemini left","AG Claude/GPT left","Busy agents","Recent agents"
-#ifdef Q_OS_MACOS
-                         ,"Linked GPU ms/s","Worker GPU ms/s","System GPU"
-#endif
+                         ,"Linked GPU ms/s","Worker GPU ms/s","System GPU","Est. active agents","API estimate","Terminal jobs","Subagents"
 };
 QString reading(int id, const Snapshot &s)
 {
@@ -58,6 +90,7 @@ QString reading(int id, const Snapshot &s)
         const auto n = s.impact[key];
         if (!n.isDouble()) return QString("—");
         if (unit == "%" || unit == " ms/s") return QString::number(n.toDouble(),'f',1) + unit;
+        if (unit=="B") return bytesText(n,key.endsWith("Bps"));
         return compact(qRound64(n.toDouble())) + unit;
     };
     switch (id) {
@@ -88,6 +121,20 @@ QString reading(int id, const Snapshot &s)
     case 22: return value("aiGPUMsPerSecond"," ms/s");
     case 23: return value("runtimeGPUMsPerSecond"," ms/s");
     case 24: return value("systemGPUPercent","%");
+    case 25: {
+        int n=0;
+        for (auto v : s.estimates()) n+=v.toInt();
+        return "≈"+QString::number(n);
+    }
+    case 26: return m.money();
+    case 27: {
+        int n=0; for (const auto &v : s.jobs) n+=int(v.size());
+        return QString::number(n);
+    }
+    case 28: {
+        int n=0; for (const auto &v : s.subagents) n+=int(v.size());
+        return QString::number(n);
+    }
     default: {
         const auto limits = Limits::fresh(s.quotas,QDateTime::currentSecsSinceEpoch());
         double left = 101;
@@ -210,10 +257,71 @@ class Window : public QWidget {
         for (QWidget *w : QList<QWidget*>{fleetHost,fleetField,fleetChart}) w->setVisible(!points.isEmpty());
     }
     QFutureWatcher<QJsonObject> fleetReader;
+    QTimer pollTimer;
+    QSet<QString> pending;
+    QMap<QString,QString> notices;
+    QComboBox *connections=new QComboBox;
+    QLabel *connectionState=new QLabel;
+    void describeHost() {
+        QStringList lines;
+        for (QJsonValue p : Hub::list()) {
+            const auto name=p["host"].toString();
+            lines<<name+"   ·   "+(pending.contains(name) ? "Refreshing…" : notices.value(name,"Waiting for report"));
+        }
+        connectionState->setText(lines.join("\n"));
+        connectionState->setVisible(!lines.isEmpty());
+    }
+    void pollFleet() {
+        if (testing) return;
+        const auto selected=connections->currentText();
+        connections->clear();
+        for (QJsonValue p : Hub::list()) {
+            const auto host=p["host"].toString();
+            connections->addItem(host);
+            if (pending.contains(host)) continue;
+            pending.insert(host);
+            auto worker=new QFutureWatcher<QString>(this);
+            connect(worker,&QFutureWatcher<QString>::finished,this,[this,worker,host]{
+                pending.remove(host);
+                const auto result=worker->result();
+                notices[host]=result=="ok" ? "Updated "+QTime::currentTime().toString("hh:mm:ss") : result;
+                worker->deleteLater(); describeHost(); refreshFleet();
+            });
+            worker->setFuture(QtConcurrent::run([p]{return Hub::pull(p);}));
+        }
+        connections->setCurrentText(selected);
+        describeHost();
+    }
+    void addComputer() {
+        QDialog dlg(this);
+        dlg.setWindowTitle("Add computer or server");
+        QFormLayout form(&dlg);
+        QLabel info("Use an existing trusted SSH alias or host, including over Tailscale. The remote account needs AgentMeter 0.4.7 or newer. Each minute, collect activity, quotas and impact without command lines or prompts.");
+        info.setWordWrap(true); info.setMinimumWidth(340);
+        form.addRow(&info);
+        QLineEdit alias;
+        form.addRow("SSH alias",&alias);
+        QComboBox system;
+        system.addItems({"Windows","Mac or Linux"});
+        form.addRow("System",&system);
+        QCheckBox models("Include model names");
+        models.setChecked(true); form.addRow(&models);
+        QDialogButtonBox actions(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        auto ok=actions.button(QDialogButtonBox::Ok);
+        ok->setText("Connect"); ok->setEnabled(false);
+        connect(&alias,&QLineEdit::textChanged,&dlg,[ok](const QString &v){ok->setEnabled(Hub::valid(v.trimmed()));});
+        connect(&actions,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);
+        connect(&actions,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+        form.addRow(&actions);
+        if (dlg.exec()!=QDialog::Accepted) return;
+        if (!Hub::add(alias.text().trimmed(),system.currentIndex()==0,models.isChecked()))
+            QMessageBox::warning(this,"Fleet","Check the alias, permissions or 16-host limit.");
+        else pollFleet();
+    }
     void refreshFleet() {
         if (tabs->currentIndex()!=7 || fleetReader.isRunning()) return;
         auto path=prefs.value("fleetFolder").toString();
-        fleetReader.setFuture(QtConcurrent::run([path]{return Fleet::read(path);}));
+        fleetReader.setFuture(QtConcurrent::run([path]{return Fleet::read(path,Hub::cache());}));
     }
     void renderFleet() {
         const auto f=fleetReader.result();
@@ -225,7 +333,7 @@ class Window : public QWidget {
         const auto selectedHost=fleetHost->currentText();
         QSignalBlocker guard(fleetHost);
         fleetHost->clear();
-        fleetBanner->setText(f.isEmpty() ? "Select a private sync folder or mounted Tailscale share." :
+        fleetBanner->setText(f["machines"].toArray().isEmpty() ? "Add a trusted computer or select a reports folder." :
             QString("%1 live hosts  ·  ≈%2 agents  ·  %3 tokens  ·  %4 partial  ·  %5 ignored")
             .arg(f["hosts"].toInt()).arg(f["estimatedAgents"].toInteger()).arg(compact(f["tokens"].toInteger()))
             .arg(f["partialHosts"].toInt()).arg(f["ignored"].toInt()));
@@ -234,7 +342,7 @@ class Window : public QWidget {
                 auto row=f["leaders"][key].toObject();
                 QString label=row["host"].toString("—");
                 if (!row.isEmpty()) label+=" "+(key=="cpuPercent" ? QString::number(row["value"].toDouble(),'f',1)+"%" :
-                    compact(row["value"].toInteger())+(key=="writeBps" ? "/s" : "B"));
+                    bytesText(row["value"],key=="writeBps"));
                 return caption+"  "+label+QString(" (%1/%2)").arg(f["reporting"][key].toInt()).arg(f["hosts"].toInt());
             };
             fleetBanner->setText(fleetBanner->text()+"\n"+leader("cpuPercent","Top CPU")+"    ·    "+
@@ -250,16 +358,36 @@ class Window : public QWidget {
                 fleetHost->addItem(id);
             }
             auto host=new QTreeWidgetItem(hosts,QStringList{id,r["platform"].toString(),r["fresh"].toBool()?"Live":"Stale",
-                show(r["aiCPUPercent"]),size(r["aiMemoryBytes"]),size(r["writeBytesPerSecond"])});
+                show(r["aiCPUPercent"]),bytesText(r["aiMemoryBytes"]),bytesText(r["writeBytesPerSecond"],true)});
             for (QJsonValue t : r["tools"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["id"].toString(),"",size(t["agents"]),show(t["cpuPercent"]),
-                    size(t["memoryBytes"]),size(t["writeBps"]),size(t["input"]),size(t["cached"]),size(t["output"]),show(t["estimatedUSD"])});
+                    bytesText(t["memoryBytes"]),bytesText(t["writeBps"],true),size(t["input"]),size(t["cached"]),size(t["output"]),show(t["estimatedUSD"])});
             if (r["tools"].toArray().isEmpty()) for (QJsonValue t : r["tokens"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["provider"].toString(),"Tokens only","","","","",
                     size(t["input"]),size(t["cached"]),size(t["output"])});
             for (QJsonValue t : r["models"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["model"].toString(),t["tool"].toString(),"","","","",
                     size(t["input"]),size(t["cached"]),size(t["output"])});
+            host->setText(2,host->text(2)+QString(" · %1s").arg(qMax<qint64>(0,r["ageSeconds"].toInteger())));
+            if (r["fresh"].toBool()) {
+                const auto readings=r["readings"].toObject();
+                for (const auto &group : readings.keys()) {
+                    const auto rows=readings.value(group).toArray();
+                    auto header=new QTreeWidgetItem(host,QStringList{group+"  ·  "+QString::number(rows.size())});
+                    for (QJsonValue entry : rows) {
+                        const auto v=entry["values"].toObject();
+                        const auto state=group=="quotas" ? (v.value("minutes").toInt()==300 ? QString("5h ") : QString("7d "))+
+                            (v.value("uncapped").toInt() ? QString("Unlimited") : show(v.value("remainingPct"))+"% left") :
+                            group=="agents" ? QString(v.value("running").toInt()?"Busy":"Recent") : QString();
+                        auto item=new QTreeWidgetItem(header,QStringList{entry["tool"].toString(),entry["model"].toString(),state,
+                            show(v.value("cpuPct")),bytesText(v.value("memoryBytes")),bytesText(v.value("writeBps"),true),
+                            size(v.value("input")),size(v.value("cached")),size(v.value("output")),show(v.value("estimatedUSD"))});
+                        for (auto field=v.begin();field!=v.end();++field)
+                            new QTreeWidgetItem(item,QStringList{field.key(),QString::number(field.value().toDouble(),'g',12)});
+                    }
+                }
+            }
+            if (r["truncated"].toBool()) new QTreeWidgetItem(host,QStringList{"Some rows omitted"});
             host->setExpanded(expanded.contains(id));
         }
         if (histories.contains(selectedHost)) fleetHost->setCurrentText(selectedHost);
@@ -327,12 +455,12 @@ class Window : public QWidget {
     void resizeEvent(QResizeEvent *event) override {
         QWidget::resizeEvent(event);
         // Use logical pixels. Windows display scaling can leave only 680 available.
-        const bool narrow=width()<1000;
+        const bool narrow=width()<1100;
         rail->setFixedWidth(narrow ? 182 : 280);
         brandName->setText(narrow ? "<b style='font-size:16px'>AgentMeter</b>" :
             "<b style='font-size:19px'>AgentMeter</b><br><span style='color:#a4a8b4'>Task Manager for AI</span>");
         providerCaption->setText(narrow ? "TOKENS TODAY" : "TOKENS TODAY   ·   QUOTA LEFT");
-        const int count=width()-rail->width()<716 ? 2 : 4;
+        const int count=width()-rail->width()<815 ? 2 : 4;
         if (tileColumns==count) return;
         tileColumns=count;
         for (auto card : cards) strip->removeWidget(card);
@@ -434,7 +562,9 @@ class Window : public QWidget {
             sources->setTabText(j+1,QString(name).replace("&","&&")+"  "+compact(data.providers.value(name).total())+
                 (quota=="—" ? QString() : "   "+quota));
             sources->setTabToolTip(j+1,providerTip(name));
-            providers[j]->refresh(name,compact(data.providers.value(name).total()),data.quotas,providerTip(name));
+            const bool known=data.providers.contains(name);
+            const QString hint=known ? providerTip(name) : name+" detected. No token records today. Check the log location and quota connections in Settings.";
+            providers[j]->refresh(name,known ? compact(data.providers.value(name).total()) : QString("No logs"),data.quotas,hint);
         }
         sources->setCurrentIndex(source.isEmpty() ? 0 : names.indexOf(source)+1);
         highlight();
@@ -469,7 +599,7 @@ class Window : public QWidget {
         }
     }
     int slotId(QString key, int i) const {
-        const QList<int> defaults{0,3,4,5};
+        const QList<int> defaults=key=="dashboard" ? QList<int>{25,0,4,5} : QList<int>{0,3,4,5};
         return qBound(-1,prefs.value(key+QString::number(i),defaults[i]).toInt(),int(fields.size())-1);
     }
     void reveal() { showNormal(); raise(); activateWindow(); }
@@ -520,6 +650,9 @@ class Window : public QWidget {
         checkAgy->setChecked(prefs.value("checkAgy").toBool());
         form->addRow(checkCodex,checkAgy);
         form->addRow(new QLabel("Optional checks contact signed-in CLIs every 3 minutes."));
+        auto sourcesHint=new QLabel("Token counts use local sessions. A running app can have no logs for today. Codex uses CODEX_HOME or ~/.codex. Claude uses CLAUDE_CONFIG_DIR or ~/.claude. Sessions in WSL need a Linux reporter.");
+        sourcesHint->setWordWrap(true); sourcesHint->setMinimumWidth(320);
+        form->addRow(sourcesHint);
         auto connectClaude=new QPushButton;
         auto receipt=new QLabel;
         receipt->setWordWrap(true);
@@ -642,6 +775,8 @@ class Window : public QWidget {
             QStringList lines;
             if (it==groups.cend()) {
                 lines << (groups.isEmpty() ? "No matching sessions in this sample." : QString("%1 matches · Select a session to inspect its activity.").arg(groups.size()));
+                if (groups.isEmpty() && !data.sessions.isEmpty() && view->currentIndex()==0 && agentSearch->text().isEmpty())
+                    lines=QStringList{"No busy or recent sessions. Select All sessions today to see earlier usage."};
                 if (view->currentIndex()==2) lines<<"Recent stops, sharp cache drops and long runs. A long run can be healthy.";
             } else {
                 const auto info=data.agentInfo(chosen);
@@ -727,7 +862,7 @@ class Window : public QWidget {
         header->setSectionResizeMode(0,columns->currentIndex()==0 ? QHeaderView::Fixed : QHeaderView::Interactive);
         fitOverview();
         table->horizontalHeaderItem(0)->setTextAlignment(Qt::AlignLeft|Qt::AlignVCenter);
-        table->horizontalHeaderItem(0)->setText(liveSession ? "Activity   ·   model   ·   session" : group->currentText());
+        table->horizontalHeaderItem(0)->setText(liveSession ? "Activity   ·   model   ·   session" : !source.isEmpty() && group->currentIndex()==0 ? "Day" : group->currentText());
         table->verticalHeader()->setDefaultSectionSize(liveSession ? 50 : 38);
         if (table->isColumnHidden(header->sortIndicatorSection())) table->sortByColumn(1,Qt::DescendingOrder);
         int r = 0;
@@ -817,6 +952,7 @@ class Window : public QWidget {
     }
 public:
     explicit Window(bool test=false) : testing(test) {
+        setMinimumWidth(660);
         setWindowTitle("AgentMeter  ·  Task Manager for AI");
         setWindowIcon(icon());
         auto shell=new QHBoxLayout(this);
@@ -863,7 +999,9 @@ public:
             link->setCheckable(true);
             link->setIconSize(QSize(19,19));
             link->setCursor(Qt::PointingHandCursor);
-            link->setShortcut(QKeySequence("Ctrl+"+QString::number(i+1)));
+            auto shortcut=new QShortcut(QKeySequence("Ctrl+"+QString::number(i+1)),this);
+            shortcut->setAutoRepeat(false);
+            connect(shortcut,&QShortcut::activated,link,&QPushButton::click);
             links<<link;
             nav->addWidget(link);
             connect(link,&QPushButton::clicked,this,[this,i]{
@@ -898,8 +1036,8 @@ public:
         heading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         head->addWidget(heading,1);
         status->setObjectName("status");
-        auto connection=new QPushButton("Claude quotas…");
-        connection->setToolTip("Configure Claude Code subscription reports in Settings");
+        auto connection=new QPushButton("Connect usage…");
+        connection->setToolTip("Connect Claude Code, Codex and Antigravity usage in Settings");
         connect(connection,&QPushButton::clicked,this,&Window::customize);
         connect(tabs,&QTabBar::currentChanged,connection,[connection](int index){connection->setVisible(index==6);});
         connection->hide();
@@ -910,6 +1048,7 @@ public:
         for (int i=0;i<4;++i) {
             auto label = new QLabel;
             label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            label->setMinimumWidth(174);
             label->setObjectName("tile");
             label->setWordWrap(true);
             strip->addWidget(label,0,i);
@@ -931,8 +1070,29 @@ public:
         auto chooseFolder=new QPushButton("Choose reports folder…");
         fleetHead->addWidget(fleetBanner,1);
         fleetHead->addWidget(chooseFolder);
+        fleetBanner->setWordWrap(true);
         fleetLayout->addLayout(fleetHead);
-        hosts->setHeaderLabels({"Host / Tool","OS","Status / Est.","AI CPU %","RAM B","Write B/s","Input","Cached","Output","API est. $"});
+        auto manage=new QHBoxLayout;
+        auto add=new QPushButton("Add computer…");
+        auto retry=new QPushButton("Refresh");
+        auto forget=new QPushButton("Disconnect");
+        connections->setAccessibleName("SSH hosts");
+        manage->addWidget(add); manage->addWidget(retry); manage->addWidget(connections,1); manage->addWidget(forget);
+        fleetLayout->addLayout(manage);
+        connectionState->setWordWrap(true);
+        connectionState->setTextFormat(Qt::PlainText);
+        fleetLayout->addWidget(connectionState);
+        connect(add,&QPushButton::clicked,this,&Window::addComputer);
+        connect(retry,&QPushButton::clicked,this,[this]{pollFleet(); refreshFleet();});
+        connect(forget,&QPushButton::clicked,this,[this]{
+            const auto name=connections->currentText();
+            if (!name.isEmpty() && QMessageBox::question(this,"Disconnect "+name,"Stop polling and remove the cached report?")==QMessageBox::Yes) {
+                if (!Hub::remove(name)) QMessageBox::warning(this,"Fleet","Could not remove the connection.");
+                pollFleet(); refreshFleet();
+            }
+        });
+        connect(&pollTimer,&QTimer::timeout,this,&Window::pollFleet);
+        hosts->setHeaderLabels({"Host / Tool","OS","Status / Est.","AI CPU %","RAM","Writes","Input","Cached","Output","API est. $"});
         hosts->setColumnWidth(0,185);
         auto trendControls=new QHBoxLayout;
         fleetHost->setAccessibleName("History host");
@@ -1024,7 +1184,8 @@ public:
         view->addItem("Busy or recent","recent");
         view->addItem("Running","running");
         view->addItem("Needs attention","attention");
-        if (!testing) view->setCurrentIndex(qBound(0,prefs.value("agentView",0).toInt(),2));
+        view->addItem("All sessions today","today");
+        if (!testing) view->setCurrentIndex(qBound(0,prefs.value("agentView",0).toInt(),3));
         agentSearch->setPlaceholderText("Search provider, model, session, PID, job or child");
         agentSearch->setClearButtonEnabled(true);
         filters->addWidget(view);
@@ -1238,7 +1399,8 @@ public:
             if (reason==QSystemTrayIcon::Trigger || reason==QSystemTrayIcon::DoubleClick) reveal();
         });
         if (testing) return;
-        if (!serve(server,data)) status->setToolTip("Another dashboard owns the CLI connection or local IPC is unavailable.");
+        if (!serve(server,data,meterSocket(),[this]{reveal();})) status->setToolTip("Another dashboard owns the CLI connection or local IPC is unavailable.");
+        pollTimer.start(60000); pollFleet();
         tray.setContextMenu(&popup);
         tray.show();
         connect(qApp,&QCoreApplication::aboutToQuit,this,[this]{
@@ -1289,7 +1451,7 @@ public:
         status->setText("●  "+state+"    ·    "+description);
         const auto flags=data.agents("attention").size();
         links[4]->setText(flags ? QString("  Diagnostics     %1").arg(flags) : "  Diagnostics");
-        links[0]->setText(QString("  Agents     %1").arg(data.agents().size()));
+        links[0]->setText("  Agents     "+reading(25,data));
         panelState->setText("AgentMeter   /   " + state);
         QStringList tooltip{"AgentMeter  ·  "+state};
         for (int i=0;i<4;++i) {
@@ -1301,9 +1463,18 @@ public:
             const QStringList colors{"#56d8c0","#60b6ff","#bb94fc","#ff9e70"};
             static const QStringList details{"Including cache reads","Fresh input and output","Share of input","15 complete minutes",
                 "Share of CPU capacity","Direct AI processes","Direct AI processes","Direct AI processes"};
-            if (k>=0) cards[i]->setText(fields[k]+"<br><span style='font-size:24px;color:"+colors[i]+"'><b>"+
+            k=slotId("dashboard",i);
+            auto note=details.value(k,k>=16 && k<=19 ? "Remaining" : "Current sample");
+            if (k==25) note=reading(20,data)+" busy · "+reading(27,data)+" jobs · "+reading(28,data)+" subs";
+            if (k==0) note=reading(1,data)+" excluding reads";
+            if (k==4 && data.impact.value("cpuPct").isDouble()) {
+                const int cores=qMax(1,QThread::idealThreadCount());
+                note=QString("%1 of %2 cores").arg(data.impact.value("cpuPct").toDouble()*cores/100,0,'f',2).arg(cores);
+            }
+            if (k==5) note=reading(8,data)+" AI processes";
+            if (k>=0) cards[i]->setText(fields[k]+"<br><span style='font-size:22px;color:"+colors[i]+"'><b>"+
                 reading(k,data).toHtmlEscaped()+"</b></span><br><span style='font-size:12px;color:#a7a8b3'>"+
-                details.value(k,k>=16 && k<=19 ? "Remaining" : "Current sample")+"</span>");
+                note+"</span>");
             cards[i]->setVisible(k>=0);
             k = slotId("tray",i);
             lines[i]->setVisible(k>=0);
@@ -1336,7 +1507,8 @@ public:
             const auto k = slotId("widget",i);
             const auto tip = k==3 ? "Previous 15 complete minutes of today" : k>=4 && k<=8 ? info : "";
             widgets[i]->setToolTip(tip);
-            cards[i]->setToolTip(tip);
+            const auto card=slotId("dashboard",i);
+            if (card>=0) cards[i]->setToolTip(fields[card]+" · "+reading(card,data)+(card==25 ? " · Estimated from sessions, subagents and nested tools" : card>=4 && card<=8 ? " · "+info : ""));
         }
     }
     bool exercise(const Snapshot &s) {
@@ -1349,9 +1521,18 @@ public:
             resize(1024,650); qApp->processEvents(); grab().save(render+"-compact.png");
             resize(690,540); qApp->processEvents(); grab().save(render+"-narrow.png");
             if (tileColumns!=2 || table->columnWidth(0)<215 || rail->width()>200) return false;
+            resize(490,600); qApp->processEvents();
+            if (width()<660 || cards.first()->width()<174 || workspace->horizontalScrollBar()->maximum()>0) return false;
             resize(1260,810);
         }
-        if (providers.isEmpty()) return false;
+        if (providers.isEmpty() || icon().pixmap(32,32).isNull() || !cards.first()->text().contains("Est. active agents")) return false;
+        const auto shortcuts=findChildren<QShortcut*>();
+        for (int page : {1,0,4,0}) {
+            const auto key=QKeySequence("Ctrl+"+QString::number(page+1));
+            for (auto shortcut : shortcuts) if (shortcut->key()==key)
+                QMetaObject::invokeMethod(shortcut,"activated",Qt::DirectConnection);
+            if (tabs->currentIndex()!=page) return false;
+        }
         for (auto button : providers) if (button->accessibleName().isEmpty()) return false;
         providers.first()->click();
         if (source!=providers.first()->text() || tabs->currentIndex()!=5) return false;
@@ -1391,6 +1572,7 @@ public:
         if (source!="Claude Code" || breakdown->isHidden() || sourceTotal.total()!=s.providers.value(source).total()) return false;
         for (int index : {1,2,0,3}) {
             breakdown->setCurrentIndex(index);
+            if (!index && table->horizontalHeaderItem(0)->text()!="Day") return false;
             qint64 sum = 0;
             for (const auto &item : std::as_const(scoped)) sum+=item.total();
             if (index!=3 && sum!=sourceTotal.total()) return false;
@@ -1517,6 +1699,10 @@ int selfTest()
     logged.impact={}; // The machine running the test may itself have live nested agents.
     const auto estimates=logged.estimates();
     if (estimates.contains("Codex") || estimates.contains("Local AI") || estimates.contains("API / DeepSeek")) return 31;
+    if (nestedRunner("ChatGPT","Codex",0) || !nestedRunner("Claude","Codex",0) || !nestedRunner("ChatGPT","Codex",1)) return 51;
+    if (bytesText(3240000000.)!="3.24 GB" || bytesText(1500000000.,true)!="1.50 GB/s" ||
+        bytesText(QJsonValue::Null)!="—" || compact(3240000000LL)!="3.24B") return 52;
+    if (!s.detected.contains("Codex") || s.agents("today").size()<s.sessions.size()) return 53;
     Snapshot child;
     child.now=100;
     child.lastSeen["Claude Code · child"]=99;
@@ -1580,7 +1766,8 @@ int ipcTest()
     s.models["API / DeepSeek · deepseek"].add({s.now,"DeepSeek","deepseek","test",5,15,5});
     QLocalServer server;
     const auto socketName = "am-test-"+QUuid::createUuid().toString(QUuid::WithoutBraces).left(12);
-    if (!serve(server,s,socketName)) {
+    bool revealed=false;
+    if (!serve(server,s,socketName,[&revealed]{revealed=true;})) {
         qWarning() << "Local socket unavailable" << server.errorString();
         return 14;
     }
@@ -1600,7 +1787,10 @@ int ipcTest()
     auto r=remote.result();
     if (r["id"]!="lab" || r["sampleSeconds"].toInt()!=10 || r.contains("models") ||
         r.contains("sessions") || r.contains("quotas") || r.contains("impact")) return 16;
-    qInfo("PASS: live dashboard query and private fleet snapshot");
+    auto reopen=QtConcurrent::run([socketName]{return liveQuery("showDashboard",{},0,socketName);});
+    while (!reopen.isFinished()) { QCoreApplication::processEvents(QEventLoop::AllEvents,20); QThread::msleep(1); }
+    if (!reopen.result()["shown"].toBool() || !revealed) return 17;
+    qInfo("PASS: live dashboard query, private fleet snapshot and second launch activation");
     return 0;
 }
 } // namespace
@@ -1617,7 +1807,7 @@ int main(int argc, char **argv)
         return runQuery(argc,argv);
     }
     QApplication app(argc,argv);
-    app.setStyle("Fusion");
+    app.setStyle(new DashboardStyle);
     app.setStyleSheet(R"(
         QWidget { background:#111216; color:#e8e9ed; font-size:13px; }
         QWidget#rail { background:#1a1b1f; border-right:1px solid #2e3036; }
@@ -1654,6 +1844,21 @@ int main(int argc, char **argv)
         QToolTip { background:#24262d; color:white; }
     )");
     if (app.arguments().contains("--self-test")) return selfTest();
+    // Serialize simultaneous launches. Keep the lock for the GUI lifetime only.
+    const auto dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    QLockFile instance(dir+"/dashboard.lock");
+    instance.setStaleLockTime(0);
+    if (!dir.isEmpty() && QDir().mkpath(dir) && !instance.tryLock(0) &&
+        instance.error()==QLockFile::LockFailedError) {
+        for (int i=0;i<15;++i) {
+            if (liveQuery("showDashboard",{},0)["shown"].toBool()) return 0;
+            if (instance.tryLock(100)) break;
+        }
+        if (!instance.isLocked()) {
+            QMessageBox::information(nullptr,"AgentMeter","AgentMeter is already open. Use its tray icon to restore the dashboard.");
+            return 0;
+        }
+    }
     Window window;
     window.show();
     return app.exec();

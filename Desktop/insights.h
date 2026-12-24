@@ -191,7 +191,7 @@ class Insights : public QWidget {
             columns({"Provider","Window","Left","Reset (local)","Source","Checked"});
             auto limits = Limits::fresh(last.quotas,QDateTime::currentSecsSinceEpoch());
             for (int p=0;p<4;++p) for (int m : {300,10080}) {
-                if (!last.providers.contains(Limits::providers()[p]) && !limits.contains(Limits::key(p,300))
+                if (!last.detected.contains(Limits::providers()[p]) && !last.providers.contains(Limits::providers()[p]) && !limits.contains(Limits::key(p,300))
                     && !limits.contains(Limits::key(p,10080))) continue;
                 const auto q = limits.value(Limits::key(p,m)).toObject();
                 const auto reset = q["reset"].toInteger();
@@ -199,7 +199,7 @@ class Insights : public QWidget {
                      reset ? QString::number(q["remainingPct"].toDouble(),'f',1)+"%" : "—";
                 row({Limits::providers()[p],m==300 ? "5 hours" : "7 days",left,
                     reset ? QDateTime::fromSecsSinceEpoch(reset).toString("ddd hh:mm") : "—",
-                    q["source"].toString(p==1 && !reset ? "Claude quotas…" : "—"),reset ? QDateTime::fromSecsSinceEpoch(q["observed"].toInteger()).toString("hh:mm:ss") : "—"});
+                    q["source"].toString(q["uncapped"].toBool() ? "Weekly plan" : "Connect usage…"),reset ? QDateTime::fromSecsSinceEpoch(q["observed"].toInteger()).toString("hh:mm:ss") : "—"});
             }
             return;
         }
@@ -216,6 +216,8 @@ class Insights : public QWidget {
             row({"Busy turns",int(last.busy.size()),"Explicit turn or PID evidence"});
             row({"Cache writes",last.all.writesKnown,"Reporting records of "+QString::number(last.all.records)});
             row({"Reasoning",last.all.thinkingKnown,"Reporting records of "+QString::number(last.all.records)});
+            for (const auto &name : last.detected) if (!last.providers.contains(name))
+                row({name,"No logs today","Detected. Check log location or use a reporter inside WSL."});
             for (auto [provider,m] : last.providers.asKeyValueRange())
                 row({provider,m.records,"Latest "+QDateTime::fromSecsSinceEpoch(m.last).toString("hh:mm:ss")});
             return;
