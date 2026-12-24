@@ -87,7 +87,7 @@ enum PhoneFeed {
     let impact = (try? Data(contentsOf:Impact.file)).flatMap { try? JSONDecoder().decode(Impact.self,from:$0) }
     let db = try? Archive(resolveSessions:false)
     let doc = document(meter,impact:impact,savings:Savings.indices.isEmpty ? nil : db.flatMap { try? Savings.load($0,now) },
-      machines:MachineReport.combined(MachineReport.folder).items,names:titles ? db?.names() ?? [:] : [:],titles:titles,now:now)
+      machines:MachineReport.combined(MachineReport.folder,linked:false).items,names:titles ? db?.names() ?? [:] : [:],titles:titles,now:now)
     return try JSONSerialization.data(withJSONObject:doc,options:.sortedKeys)
   }
   static func send(_ link: PhoneLink) -> Result<Void,Failure> {

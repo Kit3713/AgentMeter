@@ -81,7 +81,7 @@ fun ConnectScreen(
             )
 
             Text(
-                text = "Enter your private monitor address. A host name is enough; https:// is added automatically.",
+                text = "Paste your private HTTPS address including the phone path. Connect to your LAN or VPN first.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = SoftText,
             )

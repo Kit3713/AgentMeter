@@ -51,6 +51,7 @@ struct PhoneSettings: View {
   @ObservedObject var phone: PhoneSender
   var body: some View {
     Text("Phone").font(.headline)
+    Text("For one private address across machines, choose Fleet → Fleet aggregator on the always-on machine. Use the separate sender below only with the original phone relay.").foregroundStyle(soft)
     VStack(alignment:.leading,spacing:12) {
       HStack {
         TextField("Always-on computer, such as an SSH alias",text:$phone.draft).textFieldStyle(.roundedBorder)
@@ -65,7 +66,7 @@ struct PhoneSettings: View {
       if !phone.message.isEmpty {
         Text(phone.message).foregroundStyle(phone.message.hasPrefix("Sen") ? accent : .orange)
       }
-      Text("Once a minute, sends limits, token totals, savings, active agents and machine load over your existing SSH connection, for the [phone apps](https://github.com/Kit3713/AgentMeter/tree/main/Phone). AgentMeter does not accept connections. Session titles can reveal what you are working on. Turning this off leaves the last readings on that computer.")
+      Text("Once a minute, sends limits, token totals, savings, active agents and machine load over your existing SSH connection, for the [phone apps](https://github.com/Kit3713/AgentMeter/tree/main/Phone). This sender is outbound only. Session titles can reveal what you are working on. Turning this off leaves the last readings on that computer.")
         .font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
     }.toggleStyle(.switch).controlSize(.small).modifier(Panel()).onAppear(perform:phone.load)
   }

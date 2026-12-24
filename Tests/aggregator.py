@@ -1,0 +1,116 @@
+"""Isolated on macOS and Linux Qt. Use a disposable hosted runner for Windows."""
+import http.client
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+def check(cli, reader):
+    with tempfile.TemporaryDirectory() as tmp:
+        env=dict(os.environ,HOME=tmp,CFFIXED_USER_HOME=tmp,XDG_CONFIG_HOME=tmp+"/config")
+        root=Path(tmp)/"Library/Application Support/AgentMeter"
+        if sys.platform=="linux": root=Path(tmp)/".local/share/AgentMeter"
+        if sys.platform=="win32":
+            if os.getenv("RUNNER_ENVIRONMENT")!="github-hosted": raise RuntimeError("Use a disposable Windows runner")
+            root=Path(os.environ["LOCALAPPDATA"])/"AgentMeter/AgentMeterDesktop"
+            if any((root/f).exists() for f in ("aggregator.json","DirectFleet","FleetConnections","HubLocal.json")):
+                raise RuntimeError("Expected an empty runner profile")
+        def run(*args, exe=cli, ok=True):
+            result=subprocess.run([exe,"fleet",*args,"--json"],env=env,capture_output=True,timeout=15)
+            if not ok:
+                assert result.returncode, args
+                return
+            assert not result.returncode,(args,result.stderr[:120])
+            return json.loads(result.stdout)
+        for target in ["linux","windows","macos"]:
+            args=("setup","server","--os",target,"--install","--hub","central","--link","family","--share","--phone","--start")
+            preview=run(*args)
+            assert preview["applied"] is False and preview==run(*args,exe=reader)
+            assert not (root/"aggregator.json").exists()
+        for args in [("--add","../bad"),("--hub","secret"),("--phone",),("--add","x","--link","y"),("--add","self name")]:
+            run("setup","server","--os","linux",*args,ok=False)
+        run("export",ok=False)
+        run("hub","bad/name","--phone",ok=False)
+        run("hub","central","--phone","--share")
+        assert (root/"aggregator.json").exists()
+        key=run("hub","address")["path"]
+        assert key.endswith("/feed.json") and key not in json.dumps(run("hub"))
+        assert run("hub",exe=reader)["share"]
+        if sys.platform!="win32": assert (root/"aggregator.json").stat().st_mode & 0o077 == 0
+        # No remote hosts are configured while the test watcher runs.
+        watcher=subprocess.Popen([cli,"fleet","watch"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        def get(path,method="GET"):
+            c=http.client.HTTPConnection("127.0.0.1",8098,timeout=4)
+            try:
+                c.request(method,path)
+                r=c.getresponse()
+                return r.status,r.read()
+            finally:
+                c.close()
+        try:
+            for _ in range(180):
+                if (root/"HubLocal.json").is_file(): break
+                time.sleep(.1)
+            assert (root/"HubLocal.json").is_file(),"Missing local report"
+            direct=root/"DirectFleet"
+            direct.mkdir(exist_ok=True)
+            now=int(time.time())
+            sample=dict(version=1,id="work",timestamp=now,cores=8,linked=1,measured=1,
+                        sampleSeconds=10,platform="Linux",runtimes=[],aiMemoryBytes=1024,
+                        tools=[dict(id="Codex",input=50,cached=25,output=5,records=1,priced=0,agents=3,processes=1,children=0)],
+                        readings={"agents":[dict(tool="Codex",model="private-model",values={"running":1})]},
+                        privateTitle="private-task")
+            sample["readings"]["quotas"]=[dict(tool="Codex",values=dict(sourceIndex=0,minutes=300,observed=now,reset=now+600,usedPct=25,remainingPct=75))]
+            sample["localUsage"]=[dict(input=12,cached=8,output=4,records=1,longInput=0,longCached=0,longOutput=0,longPrompts=0)]*3
+            for name,age in [("work",0),("sleep",240)]:
+                (direct/(name+".agentmeter.json")).write_text(json.dumps(dict(sample,id=name,timestamp=now-age)))
+            status,data=get(key)
+            assert status==200,status
+            feed=json.loads(data)
+            assert feed["fleet"]["fresh"]==2 and feed["fleet"]["stale"]==1,feed["fleet"]
+            assert feed["mac"]["tokensToday"]>=80 and feed["mac"]["activeAgents"]>=3
+            assert len(feed["limits"])==1 and feed["limits"][0]["windows"][0]["left"]==75
+            assert feed["savings"]["tokens"]==[24,24,24]
+            assert b"private" not in data
+            assert get("/feed.json")[0]==404 and get(key,"POST")[0]==404
+            run("hub","central","--phone","--share")
+            assert get(key)[0]!=200
+            assert get(run("hub","address")["path"])[0]==200
+        finally:
+            watcher.terminate()
+            watcher.wait(timeout=6)
+        exported=run("export",exe=reader)
+        assert "private" not in json.dumps(exported)
+        assert {m["id"] for m in exported["machines"]}=={"central","work","sleep"}
+        run("add","family","--hub","--exclude","my-mac",exe=reader)
+        assert run("list")["connections"][0]["hub"]
+        remote=dict(sample,id="studio")
+        bundle=dict(schema=1,generated=now,machines=[remote,dict(sample,id="work"),dict(sample,id="my-mac")])
+        link=direct/"family.linked"
+        link.write_text(json.dumps(bundle))
+        for exe in [cli,reader]:
+            view=run(exe=exe)
+            assert view["tokens"]==160 and view["fresh"]==2 and view["stale"]==1,view
+            assert {r["host"] for r in view["rows"]}=={"studio","sleep","work"}
+            assert "studio" not in json.dumps(run("export",exe=exe))
+            assert "private-model" not in json.dumps(run("--by","agents","--host","studio","--details",exe=exe))
+        link.write_text(json.dumps(dict(bundle,machines=[remote,remote])))
+        assert run()["tokens"]==80
+        link.write_text(json.dumps(dict(bundle,generated=now+1000)))
+        assert run()["tokens"]==80
+        run("remove","family")
+        assert not link.exists()
+        run("hub","off")
+        run("export",ok=False)
+        run("hub","address",ok=False)
+        print("PASS",cli,"→",reader,"· phone feed, isolation, expiry, deduplication, one-hop links, rotation and disconnect")
+
+if __name__=="__main__":
+    if len(sys.argv)<2:
+        sys.exit("Usage: python3 Tests/aggregator.py SWIFT_CLI [QT_CLI]")
+    clients=sys.argv[1:]
+    for i,exe in enumerate(clients):
+        check(exe,clients[(i+1)%len(clients)])

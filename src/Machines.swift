@@ -191,10 +191,12 @@ struct MachineReport: Identifiable, Codable {
   var tokens: [TokenTotal]?, tokensSince: Int?, tokensPartial: Bool?
   static let suffix = ".agentmeter.json"
   static let direct = support.appendingPathComponent("DirectFleet",isDirectory:true)
-  static func combined(_ folder:URL?) -> Inventory {
+  static func combined(_ folder:URL?,linked:Bool=true) -> Inventory {
     let ssh=fm.fileExists(atPath:direct.path) ? scan(direct) : Inventory()
     let shared=folder.flatMap { $0.standardizedFileURL == direct.standardizedFileURL ? nil : scan($0) } ?? Inventory()
-    return merge(ssh,shared,now:epoch())
+    var inventory=merge(ssh,shared,now:epoch())
+    if linked { HubRole.appendLinks(&inventory,now:epoch()) }
+    return inventory
   }
   static func merge(_ ssh:Inventory,_ shared:Inventory,now:Int) -> Inventory {
     var result=Inventory()

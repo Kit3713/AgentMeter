@@ -20,6 +20,7 @@ data class Feed(
     val models: List<ModelStatus>? = null,
     val machines: List<MachineStatus>? = null,
     val savings: SavingsSection? = null,
+    val fleet: FleetStatus? = null,
 ) {
     companion object {
         /**
@@ -40,6 +41,9 @@ data class Feed(
         }
     }
 }
+
+@Serializable
+data class FleetStatus(val fresh: Int = 0, val stale: Int = 0, val partial: Int = 0)
 
 @Serializable
 data class MacSection(

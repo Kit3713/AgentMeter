@@ -111,7 +111,7 @@ fun MonitorScreen(
 
     val macSeen = feed?.mac?.seen
     val macStaleMessage: String? = if (Format.isStale(macSeen, effectiveNow)) {
-        "Mac last seen ${Format.formatAge(macSeen, effectiveNow)}"
+        "Last seen ${Format.formatAge(macSeen, effectiveNow)}"
     } else {
         null
     }
@@ -156,6 +156,16 @@ fun MonitorScreen(
                         isInitialFetching = uiState.isInitialFetching,
                         onOpenSettings = onOpenSettings,
                     )
+                }
+
+                feed?.fleet?.let { fleet ->
+                    item(key = "fleet") {
+                        Text(
+                            text = "Fleet · ${fleet.fresh} live · ${fleet.stale} stale · ${fleet.partial} partial",
+                            color = if (fleet.stale > 0 || fleet.partial > 0) WarnOrange else SoftText,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
 
                 // Offline banner if last request failed
@@ -349,7 +359,7 @@ private fun OfflineBanner(
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    text = "Can't reach the monitor. Is Tailscale on?",
+                    text = "Can't reach the monitor. Check your private network and address.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = PrimaryText,
                 )
@@ -839,7 +849,7 @@ private fun SavingsCard(
     modifier: Modifier = Modifier,
 ) {
     val savingsStaleMessage = macStaleMessage ?: if (Format.isStale(savings?.seen, effectiveNow)) {
-        "Mac last seen ${Format.formatAge(savings?.seen, effectiveNow)}"
+        "Last seen ${Format.formatAge(savings?.seen, effectiveNow)}"
     } else {
         null
     }

@@ -289,6 +289,11 @@ struct MachineList: View {
   }
   @AppStorage("fleetDiscovery") var discover = true
   let now: Int
+  private func connection(_ id:String) -> String {
+    let via=state.result.connections[id.lowercased()] ?? ""
+    if via.hasPrefix("hub:") { return "Via "+via.dropFirst(4) }
+    return via=="ssh" ? "SSH" : "Shared folder"
+  }
   private func localReport(_ sample:Impact) -> MachineReport {
     var report=MachineReport(name:"This-Mac",platform:"macOS",sample:sample)
     report.enrich(sample,meter:local.meter,shareModels:true)
@@ -304,6 +309,8 @@ struct MachineList: View {
           Text("Computers and servers").font(.headline)
           Spacer()
           if state.refreshing { ProgressView().controlSize(.small) }
+          Button("Remote setup…") { direct.settingUp=true }
+            .sheet(isPresented:$direct.settingUp) { RemoteSetupView() }
           Button("Refresh") { direct.refresh(); state.revision += 1 }.disabled(state.refreshing)
         }
         HStack(alignment:.top,spacing:12) {
@@ -322,6 +329,7 @@ struct MachineList: View {
             }
           }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
         }.sheet(isPresented:$direct.adding) { ConnectMachine(fleet:direct) }
+        HubSettings(direct:direct).modifier(Panel())
         if let sample=local.impact {
           DisclosureGroup("This Mac · local readings · excluded from remote totals") {
             MachineCard(item:localReport(sample),now:now)
@@ -333,6 +341,7 @@ struct MachineList: View {
           HStack {
             Image(systemName:peer.windows ? "pc" : "server.rack")
             Text(verbatim:peer.host).bold()
+            if peer.hub==true { Text("Aggregator").foregroundStyle(accent) }
             if direct.busy.contains(peer.id) { ProgressView().controlSize(.small) }
             Text(direct.messages[peer.id] ?? "Connecting…").font(.callout).foregroundStyle(soft)
             Spacer()
@@ -367,7 +376,7 @@ struct MachineList: View {
           }
         }
         ForEach(state.result.items) { item in
-          MachineCard(item:item,now:now,connection:state.result.connections[item.id.lowercased()] == "ssh" ? "SSH" : "Shared folder")
+          MachineCard(item:item,now:now,connection:connection(item.id))
         }
         Text("Each percentage uses that machine’s CPU capacity. Reports older than 150 seconds are stale. Reports are snapshots and never added to this Mac’s history.")
           .font(.caption).foregroundStyle(soft)

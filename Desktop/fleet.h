@@ -360,7 +360,7 @@ inline QJsonObject resources(const QJsonArray &reports) {
     out["jobs"]=jobs; out["records"]=records; out["priced"]=priced;
     return out;
 }
-inline QJsonObject read(const QString &path,const QString &directPath={}) {
+inline QJsonObject read(const QString &path,const QString &directPath={},const QJsonArray &linked={}) {
     QJsonArray reports;
     int live=0, skipped=0, partial=0;
     qint64 agents=0, tokens=0;
@@ -404,6 +404,17 @@ inline QJsonObject read(const QString &path,const QString &directPath={}) {
         if (prior.isEmpty() || (!prior["fresh"].toBool() && (fresh || prior["timestamp"].toInteger()<r["timestamp"].toInteger())))
             candidates[id.toLower()]=r;
       }
+    }
+    for (QJsonValue v:linked) {
+        auto r=v.toObject();
+        const auto id=r.value("id").toString().toLower();
+        const auto age=now-r.value("timestamp").toInteger();
+        r["fresh"]=age>=-10 && age<=150;
+        r["ageSeconds"]=age;
+        const auto prior=candidates.value(id);
+        if (!prior.isEmpty()) ++skipped;
+        if (prior.isEmpty() || (r.value("timestamp").toInteger()>prior["timestamp"].toInteger() &&
+            (!prior["fresh"].toBool() || prior["connection"].toString().startsWith("hub:")))) candidates[id]=r;
     }
     for (const auto &r:std::as_const(candidates)) {
         if (reports.size()>=64) { ++skipped; continue; }

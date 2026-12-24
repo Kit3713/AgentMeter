@@ -285,21 +285,118 @@ class Window : public QWidget {
     }
     QFutureWatcher<QJsonObject> fleetReader;
     QTimer pollTimer;
+    Hub::Publisher publisher;
+    QString hubStatus;
+    void remoteSetup() {
+        QDialog dlg(this);
+        dlg.setWindowTitle("Set up a machine over SSH");
+        QFormLayout form(&dlg);
+        QLabel info("Configure one computer you administer. This uses a trusted SSH alias. Nothing is installed until you review and apply the plan.");
+        info.setWordWrap(true); info.setMinimumWidth(410); form.addRow(&info);
+        QLineEdit target,hub,peer;
+        QComboBox os,kind;
+        os.addItems({"Linux","macOS","Windows"});
+        kind.addItems({"Reporter","Linked aggregator"});
+        QCheckBox install("Install matching release for this user");
+        QCheckBox phone("Private phone summary"),share("Read-only SSH fleet export");
+        QCheckBox windows("The added peer runs Windows"),start("Start watcher at user login");
+        form.addRow("Target SSH alias",&target); form.addRow("Target system",&os); form.addRow(&install);
+        form.addRow("Aggregator name (optional)",&hub); form.addRow(&phone); form.addRow(&share);
+        form.addRow("Peer alias on target (optional)",&peer); form.addRow("Peer type",&kind); form.addRow(&windows);
+        form.addRow(&start);
+
+        QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        buttons.button(QDialogButtonBox::Ok)->setText("Review");
+        connect(&buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);
+        connect(&buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+        form.addRow(&buttons);
+        while (dlg.exec()==QDialog::Accepted) {
+            Hub::Setup p{target.text().trimmed(),os.currentText().toLower(),hub.text().trimmed(),peer.text().trimmed(),
+                         install.isChecked(),phone.isChecked(),share.isChecked(),kind.currentIndex()==1,windows.isChecked(),start.isChecked()};
+            if (p.command().isEmpty()) {
+                QMessageBox::warning(this,"Check setup","Use short SSH aliases. Enter a unique aggregator name together with at least one sharing option.");
+                continue;
+            }
+            if (QMessageBox::question(this,"Apply remote setup?",p.preview(),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) continue;
+            auto task=new QFutureWatcher<QString>(this);
+            connectionState->setText("Setting up "+p.host+"…"); connectionState->show();
+            connect(task,&QFutureWatcher<QString>::finished,this,[this,task,p]{
+                auto error=task->result(); task->deleteLater(); describeHost();
+                if (error.isEmpty()) {
+                    QMessageBox::information(this,"Setup complete",p.host+" verified. "+(p.start?"Watcher configured. ":"Run the dashboard or fleet watch there. ")+"Use Add via SSH to view it here.");
+                    if (p.phone && QMessageBox::question(this,"Private phone address","Copy this machine’s private phone path to the clipboard? Append it to the private HTTPS address.")==QMessageBox::Yes) {
+                        auto path=new QFutureWatcher<QString>(this);
+                        connect(path,&QFutureWatcher<QString>::finished,this,[this,path]{
+                            auto value=path->result(); path->deleteLater();
+                            if (value.isEmpty()) QMessageBox::warning(this,"Phone","Unable to read the private path.");
+                            else QApplication::clipboard()->setText(value);
+                        });
+                        path->setFuture(QtConcurrent::run([p]{ QString v; p.apply(&v); return v; }));
+                    }
+                }
+                else QMessageBox::warning(this,"Setup incomplete",error+" Check the target before retrying. Earlier steps may have completed.");
+            });
+            task->setFuture(QtConcurrent::run([p]{return p.apply();}));
+            break;
+        }
+    }
+    void configureHub() {
+        QDialog dlg(this);
+        dlg.setWindowTitle("Fleet aggregator");
+        QFormLayout form(&dlg);
+        auto role=Hub::role();
+        QLabel info("Collect once here while AgentMeter runs. Use an always-on computer for access while your laptop sleeps. Each machine needs a unique name.");
+        info.setWordWrap(true); info.setMinimumWidth(370);
+        form.addRow(&info);
+        QLineEdit name(role.value("name").toString());
+        name.setPlaceholderText("Example: studio-server");
+        form.addRow("This machine",&name);
+        QCheckBox phone("Serve a read-only phone summary on 127.0.0.1:8098");
+        QCheckBox share("Allow fleet export over existing SSH connections");
+        phone.setChecked(!role.value("key").toString().isEmpty());
+        share.setChecked(role.value("share").toBool());
+        form.addRow(&phone); form.addRow(&share);
+        QLabel privacy("Phone includes linked fleets. SSH shares this computer and direct machines only, without model names or session titles. Use a private HTTPS proxy on your LAN or VPN. Keep the phone path private. Saving rotates the path.");
+        privacy.setWordWrap(true); form.addRow(&privacy);
+        QPushButton copy("Copy private phone path");
+        copy.setEnabled(phone.isChecked()); form.addRow(&copy);
+        connect(&copy,&QPushButton::clicked,&dlg,[&]{
+            const auto key=Hub::role().value("key").toString();
+            if (!key.isEmpty()) { QApplication::clipboard()->setText("/"+key+"/feed.json"); copy.setText("Copied · append to your HTTPS address"); }
+        });
+        QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+        auto off=buttons.addButton("Turn off",QDialogButtonBox::DestructiveRole);
+        off->setEnabled(!role.isEmpty());
+        connect(off,&QPushButton::clicked,&dlg,[&]{dlg.done(2);});
+        connect(&buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);
+        connect(&buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+        form.addRow(&buttons);
+        const int result=dlg.exec();
+        if (!result) return;
+        if (result==2 ? !Hub::disable() : !Hub::configure(name.text().trimmed(),phone.isChecked(),share.isChecked()))
+            QMessageBox::warning(this,"Fleet","Check the unique name, sharing options and storage permissions.");
+        else {
+            hubStatus=publisher.tick(&data); describeHost(); refreshFleet();
+            if (result==1 && phone.isChecked()) QMessageBox::information(this,"Phone setup","Forward your private HTTPS address to http://127.0.0.1:8098. Reopen Aggregator and copy the new phone path to append to that address.");
+        }
+    }
     QSet<QString> pending;
     QMap<QString,QString> notices;
     QComboBox *connections=new QComboBox;
     QLabel *connectionState=new QLabel;
     void describeHost() {
         QStringList lines;
+        if (!hubStatus.isEmpty()) lines<<hubStatus;
         for (QJsonValue p : Hub::list()) {
             const auto name=p["host"].toString();
-            lines<<name+"   ·   "+(pending.contains(name) ? "Refreshing…" : notices.value(name,"Waiting for report"));
+            lines<<name+(p["hub"].toBool()?" (aggregator)":"")+"   ·   "+(pending.contains(name) ? "Refreshing…" : notices.value(name,"Waiting for report"));
         }
         connectionState->setText(lines.join("\n"));
         connectionState->setVisible(!lines.isEmpty());
     }
     void pollFleet() {
         if (testing) return;
+        hubStatus=publisher.tick(&data);
         const auto selected=connections->currentText();
         connections->clear();
         for (QJsonValue p : Hub::list()) {
@@ -333,6 +430,11 @@ class Window : public QWidget {
         form.addRow("System",&system);
         QCheckBox models("Include model names");
         models.setChecked(true); form.addRow(&models);
+        QCheckBox link("Read a linked aggregator instead of one machine");
+        QLineEdit exclude; exclude.setPlaceholderText("This machine’s name there (optional)");
+        exclude.setEnabled(false);
+        form.addRow(&link); form.addRow("Exclude",&exclude);
+        connect(&link,&QCheckBox::toggled,&dlg,[&](bool on){exclude.setEnabled(on);models.setDisabled(on);});
         QDialogButtonBox actions(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
         auto ok=actions.button(QDialogButtonBox::Ok);
         ok->setText("Connect"); ok->setEnabled(false);
@@ -341,7 +443,7 @@ class Window : public QWidget {
         connect(&actions,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
         form.addRow(&actions);
         if (dlg.exec()!=QDialog::Accepted) return;
-        if (!Hub::add(alias.text().trimmed(),system.currentIndex()==0,models.isChecked()))
+        if (!Hub::add(alias.text().trimmed(),system.currentIndex()==0,!link.isChecked() && models.isChecked(),link.isChecked(),link.isChecked()?exclude.text().trimmed():QString()))
             QMessageBox::warning(this,"Fleet","Check the alias, permissions or 16-host limit.");
         else pollFleet();
     }
@@ -351,8 +453,7 @@ class Window : public QWidget {
             fleetReader.setFuture(QtConcurrent::run([] { return QJsonObject{}; }));
             return;
         }
-        auto path=prefs.value("fleetFolder").toString();
-        fleetReader.setFuture(QtConcurrent::run([path]{return Fleet::read(path,Hub::cache());}));
+        fleetReader.setFuture(QtConcurrent::run([]{return Hub::inventory();}));
     }
     void renderFleet() {
         const auto f=fleetReader.result();
@@ -429,7 +530,9 @@ class Window : public QWidget {
             }
             auto host=new QTreeWidgetItem(hosts,QStringList{id,r["platform"].toString(),r["fresh"].toBool()?"Live":"Stale",
                 show(r["aiCPUPercent"]),byteLabel(r["aiMemoryBytes"]),byteLabel(r["writeBytesPerSecond"],true)});
-            host->setText(1,r["platform"].toString()+" · "+(here ? "Local" : r["connection"]=="ssh" ? "SSH" : "Folder"));
+            const auto via=r["connection"].toString();
+            host->setText(1,r["platform"].toString()+" · "+(via.startsWith("hub:") ? "Via "+via.mid(4) :
+                here ? QString("Local") : via=="ssh" ? QString("SSH") : QString("Folder")));
             if (r["systemCPUPercent"].isDouble()) new QTreeWidgetItem(host,QStringList{"System","Whole machine","",show(r["systemCPUPercent"])});
             if (here) host->setToolTip(0,"This computer is separate from remote totals.");
             if (r["diskWriteBytesPerSecond"].isDouble() || r["readBytesPerSecond"].isDouble()) {
@@ -1379,6 +1482,12 @@ public:
         auto methods=new QHBoxLayout;
         auto add=new QPushButton("Add via SSH…");
         methods->addWidget(add);
+        auto setupButton=new QPushButton("Remote setup…");
+        methods->addWidget(setupButton);
+        connect(setupButton,&QPushButton::clicked,this,&Window::remoteSetup);
+        auto hubButton=new QPushButton("Aggregator…");
+        methods->addWidget(hubButton);
+        connect(hubButton,&QPushButton::clicked,this,&Window::configureHub);
         methods->addWidget(chooseFolder);
         methods->addWidget(folderState,1);
         folderState->setTextFormat(Qt::PlainText);

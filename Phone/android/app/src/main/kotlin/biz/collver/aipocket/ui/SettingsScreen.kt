@@ -138,6 +138,7 @@ fun SettingsScreen(
                     )
                     OutlinedTextField(
                         value = addressInput,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                         onValueChange = {
                             addressInput = it
                             onAddressEdited()

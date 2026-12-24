@@ -6,6 +6,13 @@ final class DirectFleet: ObservableObject {
   @Published private(set) var busy=Set<String>()
   @Published var revision=0
   @Published var adding=false
+  @Published var settingUp=false
+  @Published var hubState=""
+  func publish() {
+    Aggregator.shared.tick(gui:true) { status in
+      DispatchQueue.main.async { self.hubState=status }
+    }
+  }
   private var timer: Timer?
   private var pending=[String:UUID]()
   @Published var error=""
@@ -30,6 +37,7 @@ final class DirectFleet: ObservableObject {
     revision+=1
   }
   func refresh() {
+    publish()
     let current=FleetHub.list()
     if peers != current { peers=current; revision+=1 }
     for peer in peers { poll(peer) }
@@ -61,13 +69,15 @@ final class FleetForm: ObservableObject {
   @Published var name=""
   @Published var windows=true
   @Published var models=true
+  @Published var hub=false
+  @Published var exclude=""
 }
 
 struct ConnectMachine: View {
   @ObservedObject var fleet:DirectFleet
   @Environment(\.dismiss) var dismiss
   @StateObject private var draft=FleetForm()
-  private var peer:FleetPeer { FleetPeer(host:draft.name.trimmingCharacters(in:.whitespaces),windows:draft.windows,models:draft.models) }
+  private var peer:FleetPeer { FleetPeer(host:draft.name.trimmingCharacters(in:.whitespaces),windows:draft.windows,models:!draft.hub && draft.models,hub:draft.hub ? true:nil,exclude:draft.hub && !draft.exclude.isEmpty ? draft.exclude:nil) }
   var body: some View {
     VStack(alignment:.leading,spacing:16) {
       Label("Add computer or server",systemImage:"desktopcomputer").font(.title2.bold())
@@ -84,7 +94,11 @@ struct ConnectMachine: View {
         Text("Windows").tag(true)
         Text("Mac or Linux server").tag(false)
       }.pickerStyle(.segmented)
-      Toggle("Include model names",isOn:$draft.models)
+      Toggle("Link an aggregator",isOn:$draft.hub)
+      if draft.hub {
+        Text("Read its local and direct machines in one SSH request. Enter this computer’s name on the aggregator to avoid counting it twice.").foregroundStyle(soft)
+        TextField("This computer’s name there (optional)",text:$draft.exclude).textFieldStyle(.roundedBorder)
+      } else { Toggle("Include model names",isOn:$draft.models) }
       Text("Every minute, collect usage, quotas, recent agent activity and resource impact while AgentMeter runs. Prompts, commands and credentials stay on the remote machine.").font(.callout).foregroundStyle(soft)
       if !draft.name.isEmpty && !peer.valid { Text("Use a short name, IPv4 address or SSH alias up to 32 characters.").foregroundStyle(.orange) }
       if fleet.peers.contains(where:{$0.id==peer.id}) { Text("Already added.").foregroundStyle(.orange) }
@@ -153,5 +167,140 @@ struct FleetMetrics: View {
       let rows=(groups[group] ?? []).filter { group != "quotas" || $0.current(now) }
       if !rows.isEmpty { list(rows,group) }
     }
+  }
+}
+
+final class HubForm: ObservableObject {
+  @Published var role=HubRole.load()
+  @Published var name=HubRole.load()?.name ?? ""
+  @Published var phone=HubRole.load()?.phone ?? false
+  @Published var share=HubRole.load()?.share ?? false
+  @Published var note=""
+}
+
+struct HubSettings: View {
+  @ObservedObject var direct:DirectFleet
+  @StateObject private var form=HubForm()
+  var body:some View {
+    DisclosureGroup {
+      VStack(alignment:.leading,spacing:10) {
+        Text("Collect once here while AgentMeter runs. Choose an always-on computer to keep readings available when a laptop sleeps.").foregroundStyle(soft)
+        TextField("Unique machine name, for example studio-server",text:$form.name).textFieldStyle(.roundedBorder)
+        Toggle("Serve phone summary on 127.0.0.1:8098",isOn:$form.phone)
+        Toggle("Allow fleet export over existing SSH connections",isOn:$form.share)
+        Text("Phone includes linked fleets. SSH exports this computer and direct machines only. Neither includes session titles or model names.").font(.callout).foregroundStyle(soft)
+        HStack {
+          Button(form.role?.phone==true && form.phone ? "Save and rotate phone path" : "Enable aggregator") {
+            do {
+              try HubRole.set(form.name,phone:form.phone,share:form.share)
+              form.role=HubRole.load(); form.note=""; direct.publish()
+            } catch { form.note="Choose a unique machine name and check storage access." }
+          }.disabled(!MachineReport.validName(form.name) || !(form.phone || form.share))
+          if form.role != nil {
+            Button("Turn off") {
+              do { try HubRole.off(); form.role=nil; form.note=""; direct.publish() }
+              catch { form.note="Could not disable the aggregator." }
+            }
+          }
+        }
+        if form.role?.phone==true {
+          Text("Point a private HTTPS proxy on your LAN or VPN at http://127.0.0.1:8098. Append this secret path to the HTTPS address on your phone.").foregroundStyle(soft)
+          Button("Copy private phone path") {
+            guard let r=HubRole.load(),r.phone else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString("/"+r.key+"/feed.json",forType:.string)
+            form.note="Private path copied."
+          }
+        }
+        if !form.note.isEmpty { Text(form.note).font(.callout) }
+      }.padding(.top,8)
+    } label: {
+      Label("Fleet aggregator",systemImage:"point.3.connected.trianglepath.dotted").bold()
+      Spacer()
+      Text(form.role.map{$0.name+" · "+direct.hubState} ?? "Off").foregroundStyle(soft)
+    }.onChange(of:direct.hubState) { _,_ in form.role=HubRole.load() }
+  }
+}
+
+final class SetupForm: ObservableObject {
+  @Published var plan=RemoteSetup()
+  @Published var review=false
+  @Published var working=false
+  @Published var result=""
+  @Published var completed=false
+  func copyPath() {
+    let host=plan.target
+    working=true
+    DispatchQueue.global(qos:.utility).async {
+      let path=host.phonePath()
+      DispatchQueue.main.async {
+        self.working=false
+        guard let path else { self.result="Check SSH access and the remote phone setting."; return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path,forType:.string)
+        self.result="Private path copied. Append it to the remote machine’s private HTTPS address."
+      }
+    }
+  }
+  func apply() {
+    let task=plan
+    working=true
+    DispatchQueue.global(qos:.utility).async {
+      let message=task.apply()
+      DispatchQueue.main.async {
+        self.working=false
+        self.completed=message==nil
+        self.result=message.map { $0+" Check earlier steps before retrying." } ??
+          (task.host+" verified. "+(task.start ? "Watcher configured. " : "Run the dashboard or fleet watch there. ")+"Use Add computer or server to view it here.")
+      }
+    }
+  }
+}
+
+struct RemoteSetupView: View {
+  @Environment(\.dismiss) var dismiss
+  @StateObject private var form=SetupForm()
+  var body:some View {
+    VStack(alignment:.leading,spacing:14) {
+      Label("Set up a machine over SSH",systemImage:"desktopcomputer").font(.title2.bold())
+      if form.review {
+        Text(form.plan.preview).lineSpacing(5)
+        if !form.result.isEmpty { Text(form.result).foregroundStyle(form.completed ? accent : .orange) }
+        HStack {
+          if form.working { ProgressView().controlSize(.small); Text("Applying setup…") }
+          Spacer()
+          if form.completed && form.plan.phone { Button("Copy phone path") { form.copyPath() } }
+          if form.completed { Button("Done") { dismiss() } }
+          else {
+            Button("Back") { form.review=false; form.result="" }
+            Button("Apply to "+form.plan.host) { form.apply() }.buttonStyle(.borderedProminent)
+          }
+        }.disabled(form.working)
+      } else {
+        Text("Set up one computer you administer. Review the plan before applying changes.").foregroundStyle(soft)
+        TextField("Trusted SSH alias",text:$form.plan.host)
+        Picker("Target system",selection:$form.plan.os) {
+          Text("Linux").tag("linux"); Text("macOS").tag("macos"); Text("Windows").tag("windows")
+        }.pickerStyle(.segmented)
+        Toggle("Install matching release for this user",isOn:$form.plan.install)
+        Divider()
+        TextField("Aggregator name (optional)",text:$form.plan.hub)
+        Toggle("Private phone summary",isOn:$form.plan.phone)
+        Toggle("Read-only SSH fleet export",isOn:$form.plan.share)
+        Divider()
+        TextField("Peer SSH alias on the target (optional)",text:$form.plan.peer)
+        Toggle("Peer is another aggregator",isOn:$form.plan.link)
+        Toggle("Peer runs Windows",isOn:$form.plan.windows)
+        Toggle("Start watcher at user login",isOn:$form.plan.start)
+        if form.plan.command==nil {
+          Text("Use short aliases. Set an aggregator name together with at least one sharing option.").font(.caption).foregroundStyle(soft)
+        }
+        HStack {
+          Spacer()
+          Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+          Button("Review") { form.review=true }.disabled(form.plan.command==nil).keyboardShortcut(.defaultAction)
+        }
+      }
+    }.padding(24).frame(width:510).textFieldStyle(.roundedBorder).interactiveDismissDisabled(form.working)
   }
 }

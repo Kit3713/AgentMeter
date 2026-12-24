@@ -7,9 +7,11 @@ struct FleetPeer: Codable, Identifiable, Equatable {
   let host: String
   let windows: Bool
   let models: Bool
+  var hub:Bool? = nil
+  var exclude:String? = nil
   var id: String { host.lowercased().replacingOccurrences(of: ".", with: "-") }
   var valid: Bool {
-    MachineReport.validName(id) && host.range(of: #"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,31}\z"#,options:.regularExpression) != nil
+    MachineReport.validName(id) && (exclude.map { $0.isEmpty || MachineReport.validName($0) } ?? true) && host.range(of: #"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,31}\z"#,options:.regularExpression) != nil
   }
   static func aliases(_ text:String) -> [String] {
     var names=Set<String>()
@@ -29,11 +31,21 @@ struct FleetPeer: Codable, Identifiable, Equatable {
     guard let data=try? f.read(upToCount:262144) else { return [] }
     return aliases(String(decoding:data,as:UTF8.self))
   }
-  var arguments: [String]? {
+  var arguments: [String]? { sshArguments() }
+  func sshArguments(phonePath:Bool=false) -> [String]? {
     guard valid else { return nil }
     let flags=models ? " --models" : ""
     let command:String
-    if windows {
+    if hub==true || phonePath {
+      let action=phonePath ? "fleet hub address" : "fleet export"
+      if windows {
+        let script = "$x=Join-Path $env:LOCALAPPDATA 'Programs\\AgentMeter\\agentmeter.exe'; if (!(Test-Path -LiteralPath $x)) { $x=(Get-Command agentmeter.exe -CommandType Application -ErrorAction Stop).Source }; & $x \(action); exit $LASTEXITCODE"
+        guard let encoded=script.data(using:.utf16LittleEndian)?.base64EncodedString() else { return nil }
+        command="powershell.exe -NoProfile -NonInteractive -EncodedCommand "+encoded
+      } else {
+        command="PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH; agentmeter \(action)"
+      }
+    } else if windows {
       // Older Qt clients write a single aggregate in a new private temporary directory.
       let script="""
       $ErrorActionPreference='Stop'
@@ -78,13 +90,31 @@ struct FleetPeer: Codable, Identifiable, Equatable {
     return report
   }
   enum Failure: String, Error {
+    case exists="Installation or service already exists. Nothing was overwritten."
+    case checksum="Package checksum does not match."
+    case platform="Target OS or architecture does not match."
+    case configuration="Check the installed version, names and remote fleet settings."
     case storage="Unable to save the local report."
     case unavailable="Check the computer name, SSH access and trusted host key."
     case missing="AgentMeter CLI missing. Check the selected system and installation."
     case rejected="No valid recent report. Check the clock and AgentMeter version."
   }
   func fetch() -> Result<MachineReport, Failure> {
-    guard let args=arguments else { return .failure(.unavailable) }
+    request().flatMap { data in
+      guard let r=accept(data,now:epoch()) else { return .failure(.rejected) }
+      return .success(r)
+    }
+  }
+  func phonePath() -> String? {
+    guard let cmd=sshArguments(phonePath:true)?.last,case .success(let bytes)=request(setup:cmd),
+      let doc=try? JSONSerialization.jsonObject(with:bytes) as? [String:String],
+      let path=doc["path"],path.range(of:#"\A/[a-f0-9]{32}/feed\.json\z"#,options:.regularExpression) != nil else { return nil }
+    return path
+  }
+  func request(setup:String?=nil) -> Result<Data, Failure> {
+    let maximum = hub==true ? FleetBundle.limit : 524288
+    guard var args=arguments else { return .failure(.unavailable) }
+    if let setup { args[args.count-1]=setup }
     let process=Process(), pipe=Pipe()
     process.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
     process.arguments=args
@@ -93,18 +123,21 @@ struct FleetPeer: Codable, Identifiable, Equatable {
     process.standardError=FileHandle.nullDevice
     do { try process.run() } catch { return .failure(.unavailable) }
     let timeout=DispatchWorkItem { if process.isRunning { process.terminate() } }
-    DispatchQueue.global().asyncAfter(deadline:.now()+22,execute:timeout)
+    DispatchQueue.global().asyncAfter(deadline:.now()+(setup==nil ? 22:210),execute:timeout)
     defer { timeout.cancel(); try? pipe.fileHandleForReading.close() }
     var data=Data()
-    while let chunk=try? pipe.fileHandleForReading.read(upToCount:524289-data.count), !chunk.isEmpty {
+    while let chunk=try? pipe.fileHandleForReading.read(upToCount:maximum+1-data.count), !chunk.isEmpty {
       data.append(chunk)
-      if data.count>524288 { if process.isRunning { process.terminate() }; return .failure(.rejected) }
+      if data.count>maximum { if process.isRunning { process.terminate() }; return .failure(.rejected) }
     }
     process.waitUntilExit()
     switch process.terminationStatus {
     case 0:
-      guard let report=accept(data,now:epoch()) else { return .failure(.rejected) }
-      return .success(report)
+      return .success(data)
+    case 42: return .failure(.exists)
+    case 43: return .failure(.checksum)
+    case 44: return .failure(.platform)
+    case 45,46: return .failure(.configuration)
     case 41,127: return .failure(.missing)
     default: return .failure(.unavailable)
     }
@@ -231,7 +264,7 @@ enum FleetHub {
     return result
   }
   static func add(_ peer:FleetPeer) throws {
-    guard peer.valid, list().count<16 else { throw FleetPeer.Failure.rejected }
+    guard peer.valid, peer.hub==true || peer.id != HubRole.load()?.name, list().count<16 else { throw FleetPeer.Failure.rejected }
     try ensureSupport()
     try fm.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
     try JSONEncoder().encode(peer).write(to:config(peer),options:.withoutOverwriting)
@@ -239,6 +272,7 @@ enum FleetHub {
   static func remove(_ peer:FleetPeer) throws {
     guard list().contains(peer) else { throw FleetPeer.Failure.rejected }
     try fm.removeItem(at:config(peer))
+    if peer.hub==true && fm.fileExists(atPath:HubRole.bundle(peer).path) { try fm.removeItem(at:HubRole.bundle(peer)) }
     if MachineReport.read(file(peer))?.id==peer.id { try fm.removeItem(at:file(peer)) }
   }
   static func save(_ received:MachineReport,for peer:FleetPeer) throws {
@@ -255,6 +289,12 @@ enum FleetHub {
     if !list().contains(peer) { try? fm.removeItem(at:dest) }
   }
   static func pull(_ peer:FleetPeer) -> Result<Void,FleetPeer.Failure> {
+    if peer.hub==true {
+      return peer.request().flatMap { data in
+        do { try HubRole.save(data,peer:peer); return .success(()) }
+        catch { return .failure(.rejected) }
+      }
+    }
     switch peer.fetch() {
     case .failure(let e): return .failure(e)
     case .success(let report):
@@ -270,6 +310,14 @@ enum FleetHub {
   agentmeter fleet --by hosts|providers|usage|models|agents|quotas|processes|history
     [--host HOST] [--filter TEXT] [--limit 1..100] [--details] [--json]
   agentmeter fleet add HOST [--windows] [--no-models]
+  \(RemoteSetup.help)
+  Setup previews only unless --apply is supplied. --start creates a per-user watcher.
+  agentmeter fleet hub NAME [--phone] [--share]   Enable phone or read-only SSH export
+  agentmeter fleet address HOST [--windows]      Read a remote private phone path over SSH
+  agentmeter fleet hub [address|off]              Status, private feed path or disable
+  agentmeter fleet add HOST --hub [--windows] [--exclude MY_NAME]
+  Run the dashboard or fleet watch. Use a private HTTPS proxy to 127.0.0.1:8098.
+  Hub links import direct hosts only. Never publish the private phone path.
   agentmeter fleet list | remove HOST | refresh [HOST] | watch
   Add a trusted SSH alias or hostname. Mac dashboard auto-pulls every minute.
   For a headless hub run watch in the foreground. Refresh polls once.
@@ -278,6 +326,8 @@ enum FleetHub {
   static func run(_ args:[String]) {
     let json=args.contains("--json")
     let a=args.filter{$0 != "--json"}
+    if a.first=="setup" { RemoteSetup.run(a); return }
+    if a.first=="hub" || a.first=="export" { HubRole.run(a); return }
     let peers=list()
     func emit(_ result:Any) {
       if json { Report.json(result) }
@@ -287,17 +337,28 @@ enum FleetHub {
     }
     func match(_ value:String) -> FleetPeer? { peers.first { $0.host.lowercased()==value.lowercased() || $0.id==value.lowercased() } }
     switch a.first {
+    case "address":
+      guard a.count==2 || (a.count==3 && a[2]=="--windows") else { Report.fail(guide) }
+      let p=FleetPeer(host:a[1],windows:a.count==3,models:false)
+      guard let path=p.phonePath() else { Report.fail("Check SSH access and the remote phone setting.",2) }
+      emit(["path":path])
     case "add":
-      guard a.count>=2, a.dropFirst(2).allSatisfy({["--windows","--no-models","--models"].contains($0)}),
-            !(a.contains("--models") && a.contains("--no-models")) else { Report.fail(guide) }
-      let p=FleetPeer(host:a[1],windows:a.contains("--windows"),models:!a.contains("--no-models"))
+      var options=Array(a.dropFirst(2)),exclude:String?
+      if let index=options.firstIndex(of:"--exclude") {
+        guard index+1<options.count,options.contains("--hub") else { Report.fail(guide) }
+        exclude=options[index+1]; options.removeSubrange(index...index+1)
+      }
+      guard a.count>=2,options.allSatisfy({["--windows","--no-models","--models","--hub"].contains($0)}),
+        !(options.contains("--models") && options.contains("--no-models")) else { Report.fail(guide) }
+      let p=FleetPeer(host:a[1],windows:options.contains("--windows"),models:!options.contains("--no-models") && !options.contains("--hub"),
+                      hub:options.contains("--hub") ? true:nil,exclude:exclude)
       if !peers.contains(p) {
         do { try add(p) } catch { Report.fail("Invalid or conflicting alias, connection limit or storage error.",2) }
       }
       emit(["registered":p.id,"models":p.models,"automatic":"Mac dashboard or fleet watch"])
     case "list":
       guard a.count==1 else { Report.fail(guide) }
-      emit(["connections":peers.map { ["host":$0.host,"id":$0.id,"windows":$0.windows,"models":$0.models] as [String:Any] }])
+      emit(["connections":peers.map { ["host":$0.host,"id":$0.id,"windows":$0.windows,"models":$0.models,"hub":$0.hub==true,"exclude":$0.exclude ?? ""] as [String:Any] }])
     case "remove":
       guard a.count==2,let p=match(a[1]) else { Report.fail(guide) }
       do { try remove(p) } catch { Report.fail("Could not remove the connection or cached report.",2) }
@@ -317,6 +378,13 @@ enum FleetHub {
           case .success: results[target.id]="ok"
           case .failure(let reason): results[target.id]=reason.rawValue
           }
+        }
+        if watch && HubRole.load() != nil {
+          let done=DispatchSemaphore(value:0)
+          Aggregator.shared.tick(gui:false) { state in
+            FileHandle.standardError.write(Data((state+"\n").utf8)); done.signal()
+          }
+          done.wait()
         }
         emit(["results":results])
         if !watch && results.values.contains(where:{$0 != "ok"}) { exit(2) }
@@ -338,7 +406,7 @@ enum FleetHub {
       let reports=inventory.items.filter{host==nil || $0.id==host}
       let now=epoch(), total=FleetSummary(reports,now:now)
       var out:[String:Any]=["fresh":total.hosts,"stale":total.stale,"partial":total.partialHosts,
-        "missing":peers.filter{p in (host==nil || host==p.id) && !reports.contains{$0.id==p.id}}.map(\.id)]
+        "missing":peers.filter{p in (host==nil || host==p.id) && (p.hub==true ? !fm.fileExists(atPath:HubRole.bundle(p).path) : !reports.contains{$0.id==p.id})}.map(\.id)]
       if inventory.unavailable || inventory.ignored>0 { out["incomplete"]=true }
       if group=="hosts" {
         out["tokens"]=total.tokens; out["estimatedAgents"]=total.estimatedAgents; out["estimatedUSD"]=total.estimatedUSD

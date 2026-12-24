@@ -21,6 +21,7 @@ targets:
     info:
       path: Generated/App-Info.plist
       properties:
+        NSLocalNetworkUsageDescription: Read the private AgentMeter feed from your chosen machine.
         CFBundleDisplayName: AI Monitor
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -38,6 +39,7 @@ targets:
     info:
       path: Generated/Widget-Info.plist
       properties:
+        NSLocalNetworkUsageDescription: Read the private AgentMeter feed from your chosen machine.
         CFBundleDisplayName: AI Monitor
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

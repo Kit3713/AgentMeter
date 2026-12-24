@@ -13,6 +13,8 @@ struct Feed: Codable, Equatable {
   struct Row: Codable, Equatable { var name: String?, usd: [Double?]? }
   struct Savings: Codable, Equatable { var seen: Double?, periods: [String]?, rows: [Row]?, tokens: [Double?]? }
 
+  struct Fleet: Codable, Equatable { var fresh: Int?, stale: Int?, partial: Int? }
+  var fleet: Fleet?
   var v: Int, now: Double
   var mac: Mac?, limits: [Limit]?, models: [Model]?, machines: [Machine]?, savings: Savings?
 

@@ -35,7 +35,7 @@ struct ConnectView: View {
       VStack(alignment: .leading, spacing: 16) {
         Image(systemName: "gauge.with.dots.needle.67percent").font(.system(size: 54)).foregroundStyle(Color.mint).accessibilityHidden(true)
         Text("AI Pocket Monitor").font(.largeTitle.bold())
-        Text("Enter the address of your monitor on your private network. Turn Tailscale on first.").foregroundStyle(Color.soft)
+        Text("Paste the private HTTPS address from your aggregator, including the phone path. Connect to your LAN or VPN first.").foregroundStyle(Color.soft)
         TextField("monitor.example.ts.net", text: $typed)
           .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).submitLabel(.go)
           .padding(14).background(Color.card, in: RoundedRectangle(cornerRadius: 12)).onSubmit(connect).accessibilityIdentifier("address")
@@ -61,7 +61,7 @@ struct SettingsView: View {
   var body: some View {
     NavigationStack {
       Form {
-        Section("Monitor address") { Text(monitor.address).font(.callout).textSelection(.enabled) }
+        Section("Monitor address") { Text(URL(string:monitor.address)?.host ?? "Private address").font(.callout) }
         Section { Toggle("Show agent titles", isOn: $titles) }
         Section {
           Button("Change address or erase saved data", role: .destructive) { asking = true }

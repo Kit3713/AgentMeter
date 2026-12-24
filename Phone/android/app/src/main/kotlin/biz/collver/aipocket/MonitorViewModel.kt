@@ -154,7 +154,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
                         _uiState.update {
                             it.copy(
                                 isTestingAddress = false,
-                                addressTestError = "Can't reach the monitor (${result.message}). Is Tailscale on?",
+                                addressTestError = "Can't reach the monitor (${result.message}). Check your private network and address.",
                             )
                         }
                     }
@@ -165,7 +165,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update {
                     it.copy(
                         isTestingAddress = false,
-                        addressTestError = "Can't reach the monitor. Is Tailscale on?",
+                        addressTestError = "Can't reach the monitor. Check your private network and address.",
                     )
                 }
             }

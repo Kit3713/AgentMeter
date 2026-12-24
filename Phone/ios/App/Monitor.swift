@@ -19,7 +19,7 @@ import WidgetKit
   /// Saves the address only when it answers with a document this app understands.
   func connect(_ typed: String) async -> String? {
     guard let url = Format.address(typed) else { return "That doesn't look like an address. Example: monitor.example.ts.net" }
-    guard let f = await FeedClient.load(url) else { return "No answer from that address. Is Tailscale on?" }
+    guard let f = await FeedClient.load(url) else { return "No answer from that address. Check your private network and address." }
     Store.address = url.absoluteString
     feed = f; failed = false; address = url.absoluteString
     WidgetCenter.shared.reloadAllTimelines()

@@ -32,14 +32,19 @@ struct MonitorView: View {
   }
   private var offline: some View {
     HStack {
-      Label("Can't reach the monitor. Is Tailscale on?", systemImage: "wifi.slash").foregroundStyle(Color.amber)
+      Label("Can't reach the monitor. Check your private network and address.", systemImage: "wifi.slash").foregroundStyle(Color.amber)
       Spacer()
       Button("Retry") { Task { await monitor.refresh() } }.buttonStyle(.bordered)
     }.font(.callout).padding(14).background(Color.card, in: RoundedRectangle(cornerRadius: 14))
   }
   @ViewBuilder private func cards(_ f: Feed, _ now: Double) -> some View {
     let old = f.macIsOld(now)
-    let last = f.mac?.seen == nil ? "No readings from the Mac yet" : "Mac last seen " + Format.ago(f.mac?.seen, now)
+    let last = f.mac?.seen == nil ? "No live readings yet" : "Last seen " + Format.ago(f.mac?.seen, now)
+    if let fleet=f.fleet {
+      Label("Fleet · \(fleet.fresh ?? 0) live · \(fleet.stale ?? 0) stale · \(fleet.partial ?? 0) partial",systemImage:"server.rack")
+        .font(.callout).foregroundStyle((fleet.stale ?? 0)+(fleet.partial ?? 0)>0 ? Color.amber : Color.soft)
+        .frame(maxWidth:.infinity,alignment:.leading)
+    }
     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 12) {
       tile("Tokens today", Format.tokens(f.mac?.tokensToday), old ? last : nil)
       tile("Active agents", f.mac?.activeAgents.map { "≈" + Format.speed($0) } ?? "—", old ? last : nil)

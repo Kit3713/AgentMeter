@@ -36,7 +36,7 @@ int runQuery(int argc, char **argv)
         auto options=app.arguments().mid(2);
         bool json=options.removeAll("--json")>0, fleet=options.removeAll("--fleet")>0;
         if (!options.isEmpty()) { QTextStream(stderr)<<"agentmeter savings [--fleet] [--json]"<<Qt::endl; return options==QStringList{"--help"} ? 0 : 1; }
-        auto source=fleet ? Fleet::read(QSettings().value("fleetFolder").toString(),Hub::cache()) : liveQuery("providers",{},0);
+        auto source=fleet ? Hub::inventory() : liveQuery("providers",{},0);
         if (!fleet && (!source.contains("localUsage") || source.value("partial").toBool() ||
             qAbs(QDateTime::currentSecsSinceEpoch()-source.value("asOf").toInteger())>90)) {
             auto local=QSettings().value("local").toString();
@@ -144,7 +144,7 @@ int runQuery(int argc, char **argv)
         return 0;
     }
     if (parser.isSet("machines")) {
-        auto r=parser.isSet("folder") ? Fleet::read(parser.value("folder")) : Fleet::read(QSettings().value("fleetFolder").toString(),Hub::cache());
+        auto r=parser.isSet("folder") ? Fleet::read(parser.value("folder")) : Hub::inventory();
         if (parser.isSet("compact")) r.remove("machines");
         if (r.isEmpty()) return printHelp(1);
         QTextStream(stdout)<<QJsonDocument(r).toJson(QJsonDocument::Compact)<<Qt::endl;

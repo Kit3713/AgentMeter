@@ -39,7 +39,9 @@ enum Store {
 /// Stays on the address the user typed: a redirect to another host is refused.
 private final class SameHost: NSObject, URLSessionTaskDelegate {
   func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse, newRequest q: URLRequest) async -> URLRequest? {
-    q.url?.scheme == "https" && q.url?.host == task.originalRequest?.url?.host ? q : nil
+    guard let original=task.originalRequest?.url, let next=q.url, next.scheme=="https", next.host==original.host,
+          (next.port ?? 443)==(original.port ?? 443),next.user==nil,next.password==nil else { return nil }
+    return q
   }
 }
 
@@ -52,7 +54,16 @@ enum FeedClient {
   }()
   /// The current document, saved for the widget and the next start. Nil when it can't be reached or read.
   static func load(_ url: URL, save: Bool = true) async -> Feed? {
-    guard let (data, r) = try? await session.data(from: url), (r as? HTTPURLResponse)?.statusCode == 200, let f = Feed.parse(data) else { return nil }
+    guard let (bytes,r)=try? await session.bytes(from:url), (r as? HTTPURLResponse)?.statusCode==200,
+      r.expectedContentLength<=1_000_000 else { return nil }
+    var data=Data()
+    do {
+      for try await byte in bytes {
+        guard data.count<1_000_000 else { return nil }
+        data.append(byte)
+      }
+    } catch { return nil }
+    guard let f=Feed.parse(data) else { return nil }
     if save { Store.save(data) }
     return f
   }

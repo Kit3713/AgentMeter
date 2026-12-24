@@ -96,7 +96,7 @@ object FeedClient {
                         if (!nextUri.scheme.equals(initialScheme, ignoreCase = true)) {
                             return@withContext FeedResult.Error("Redirect changed scheme.")
                         }
-                        if (!nextUri.host.equals(initialHost, ignoreCase = true)) {
+                        if (!nextUri.host.equals(initialHost, ignoreCase = true) || nextUri.port != currentUri.port) {
                             return@withContext FeedResult.Error("Redirect to another host blocked.")
                         }
                         currentUri = nextUri
@@ -149,7 +149,7 @@ object FeedClient {
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            FeedResult.Error(t.message?.takeIf { it.isNotBlank() } ?: "Connection failed.")
+            FeedResult.Error("Connection failed.")
         }
     }
 }

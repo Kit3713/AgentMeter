@@ -34,18 +34,25 @@ inline QJsonArray list() {
         auto p=json(config()+"/"+name,1024);
         const auto host=p.value("host").toString();
         if (!valid(host) || id(host)+".json"!=name || !p.value("windows").isBool() || !p.value("models").isBool()) continue;
-        result.append(QJsonObject{{"host",host},{"id",id(host)},{"windows",p["windows"]},{"models",p["models"]}});
+        const auto exclude=p.value("exclude").toString();
+        if (!exclude.isEmpty() && !Fleet::valid(exclude)) continue;
+        result.append(QJsonObject{{"host",host},{"id",id(host)},{"windows",p["windows"]},{"models",p["models"]},
+            {"hub",p.value("hub").toBool()},{"exclude",exclude}});
         if (result.size()==16) break;
     }
     return result;
 }
-inline bool add(QString host,bool windows,bool models) {
+}
+#include "aggregator.h"
+namespace Hub {
+inline bool add(QString host,bool windows,bool models,bool hub=false,QString exclude={}) {
+    if ((!exclude.isEmpty() && (!hub || !Fleet::valid(exclude))) || (!hub && role().value("name")==id(host))) return false;
     if (!valid(host) || !QDir().mkpath(config())) return false;
     for (QJsonValue p : list()) if (p["id"]==id(host))
-        return p["host"]==host && p["windows"].toBool()==windows && p["models"].toBool()==models;
+        return p["host"]==host && p["windows"].toBool()==windows && p["models"].toBool()==models && p["hub"].toBool()==hub && p["exclude"]==exclude;
     if (list().size()>=16) return false;
     QFile f(settings(host));
-    const auto bytes=QJsonDocument(QJsonObject{{"host",host},{"windows",windows},{"models",models}}).toJson(QJsonDocument::Compact);
+    const auto bytes=QJsonDocument(QJsonObject{{"host",host},{"windows",windows},{"models",models},{"hub",hub},{"exclude",exclude}}).toJson(QJsonDocument::Compact);
     if (!f.open(QIODevice::WriteOnly|QIODevice::NewOnly,QFile::ReadOwner|QFile::WriteOwner)) return false;
     if (f.write(bytes)==bytes.size() && f.flush()) return true;
     f.remove();
@@ -55,15 +62,18 @@ inline bool remove(QString host) {
     if (!valid(host)) return false;
     for (QJsonValue p : list()) if (p["id"]==id(host)) {
         if (!QFile::remove(settings(host))) return false;
+        if (p["hub"].toBool() && QFileInfo::exists(linkFile(host)) && !QFile::remove(linkFile(host))) return false;
         return !QFileInfo::exists(sample(host)) || QFile::remove(sample(host));
     }
     return false;
 }
-inline QStringList arguments(QJsonValue peer) {
+inline QStringList arguments(QJsonValue peer,bool phonePath=false) {
     const auto host=peer["host"].toString();
     if (!valid(host)) return {};
     QString report=" report --name "+id(host)+" --details --snapshot";
     if (peer["models"].toBool()) report+=" --models";
+    if (peer["hub"].toBool()) report=" fleet export";
+    if (phonePath) report=" fleet hub address";
     QString cmd;
     if (peer["windows"].toBool()) {
         QString script="$x=Join-Path $env:LOCALAPPDATA 'Programs\\AgentMeter\\agentmeter.exe';"
@@ -74,8 +84,11 @@ inline QStringList arguments(QJsonValue peer) {
         cmd="powershell.exe -NoProfile -NonInteractive -EncodedCommand "+QString::fromLatin1(utf16.toBase64());
     } else cmd="PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH; agentmeter"+report;
     return {"-T","-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oConnectTimeout=6","-oForwardAgent=no",
-        "-oClearAllForwardings=yes","-oPermitLocalCommand=no","-oRequestTTY=no","--",host,cmd};
+        "-oClearAllForwardings=yes","-oPermitLocalCommand=no","-oControlMaster=no","-oControlPath=none","-oRequestTTY=no","--",host,cmd};
 }
+}
+#include "remote.h"
+namespace Hub {
 inline bool save(QJsonValue peer,QByteArray raw) {
     const auto host=peer["host"].toString();
     if (!valid(host) || raw.size()>524288 || !list().contains(peer)) return false;
@@ -121,6 +134,7 @@ inline bool save(QJsonValue peer,QByteArray raw) {
 inline QString pull(QJsonValue peer) {
     const auto args=arguments(peer);
     if (args.isEmpty() || !list().contains(peer)) return "Invalid host";
+    const auto limit=peer["hub"].toBool()?maxBundle:524288;
     QProcess ssh;
     ssh.setStandardInputFile(QProcess::nullDevice());
     ssh.setStandardErrorFile(QProcess::nullDevice());
@@ -134,15 +148,15 @@ inline QString pull(QJsonValue peer) {
     QElapsedTimer deadline;
     deadline.start();
     QByteArray data;
-    while (ssh.state()!=QProcess::NotRunning && deadline.elapsed()<22000 && data.size()<=524288) {
+    while (ssh.state()!=QProcess::NotRunning && deadline.elapsed()<22000 && data.size()<=limit) {
         ssh.waitForReadyRead(250);
-        data+=ssh.read(524289-data.size());
+        data+=ssh.read(limit+1-data.size());
     }
     if (ssh.state()!=QProcess::NotRunning) { ssh.kill(); ssh.waitForFinished(1000); return "Timeout or oversized report"; }
-    data+=ssh.read(524289-data.size());
+    data+=ssh.read(limit+1-data.size());
     if (ssh.exitStatus()!=QProcess::NormalExit || ssh.exitCode()) return ssh.exitCode()==255 ?
         "Check SSH and trusted host key" : "Check remote CLI version and system type";
-    return save(peer,data) ? "ok" : "Invalid report or local cache unavailable";
+    return (peer["hub"].toBool()?saveLink(peer,data):save(peer,data)) ? "ok" : "Invalid report or local cache unavailable";
 }
 } // namespace Hub
 
@@ -154,17 +168,65 @@ inline int cli(QStringList args) {
         return status;
     };
     auto help=[&](int code=1) {
-        return send({{"fleet","add HOST [--windows] [--no-models] | list | remove HOST | refresh [HOST] | watch | --by hosts|providers|models|agents|quotas|processes|usage|history [--host HOST] [--filter TEXT] [--details] [--limit 1..100] [--json]"},{"network","Only watch and refresh contact registered hosts."}},code);
+        return send({{"setup","fleet setup HOST --os linux|macos|windows [--install] [--hub NAME --phone|--share] [--add HOST|--link HUB] [--windows] [--start] [--apply] · previews unless --apply"},{"fleet","hub NAME [--phone] [--share] | hub [address|off] | address HOST [--windows] | add HOST [--windows] [--no-models] [--hub [--exclude MY_NAME]] | list | remove HOST | refresh [HOST] | watch | --by hosts|providers|models|agents|quotas|processes|usage|history [--host HOST] [--filter TEXT] [--details] [--limit 1..100] [--json]"},{"network","Watch or open the dashboard. Phone uses a private HTTPS proxy to 127.0.0.1:8098. Never publish the private path."}},code);
     };
     if (args.contains("--help") || args.value(0)=="help") return help(0);
     const auto action=args.value(0),name=args.value(1);
+    if (action=="address") {
+        if (args.size()!=2 && !(args.size()==3 && args[2]=="--windows")) return help();
+        Setup plan; plan.host=name; plan.os=args.size()==3?"windows":"linux";
+        QString path;
+        auto error=plan.apply(&path);
+        if (!error.isEmpty() || path.isEmpty()) return send({{"error","Check SSH access and remote phone setting"}},2);
+        return send({{"path",path}});
+    }
+    if (action=="setup") {
+        Setup plan;
+        if (!plan.parse(args)) return help();
+        bool apply=args.contains("--apply");
+        if (apply) {
+            auto error=plan.apply();
+            if (!error.isEmpty()) return send({{"error",error},{"check","Verify earlier steps before retrying."}},2);
+        }
+        return send({{"target",plan.host},{"plan",plan.preview()},{"applied",apply}});
+    }
+    if (action=="export" && args.size()==1) {
+        const auto r=role();
+        if (!r["share"].toBool()) return send({{"error","Fleet sharing is off"}},2);
+        const auto rows=reports(r,false);
+        QJsonObject out{{"schema",1},{"machines",rows},{"generated",QDateTime::currentSecsSinceEpoch()}};
+        if (role()!=r || QJsonDocument(out).toJson(QJsonDocument::Compact).size()>=maxBundle) return send({{"error","Fleet export unavailable"}},2);
+        return send(out);
+    }
+    if (action=="hub") {
+        if (args.size()==2 && name=="address") {
+            const auto key=role().value("key").toString();
+            if (key.isEmpty()) return send({{"error","Phone sharing is off"}},2);
+            return send({{"path","/"+key+"/feed.json"},{"upstream","http://127.0.0.1:8098"}});
+        }
+        if (args.size()==2 && name=="off") {
+            if (!disable()) return send({{"error","Unable to disable aggregator"}},2);
+        } else if (args.size()>1) {
+            for (auto flag:args.mid(2)) if (flag!="--phone" && flag!="--share") return help();
+            if (!configure(name,args.contains("--phone"),args.contains("--share"))) return help();
+        }
+        const auto r=role();
+        return send({{"enabled",!r.isEmpty()},{"name",r["name"].toString()},{"phone",!r["key"].toString().isEmpty()},
+            {"share",r["share"].toBool()},{"run","Open the dashboard or run agentmeter fleet watch"}});
+    }
     if (action=="list") return args.size()==1 ? send({{"connections",list()}}) : help();
     if (action=="add") {
+        QString exclude;
+        if (args.contains("--exclude")) {
+            int i=args.indexOf("--exclude");
+            if (i<2 || !args.contains("--hub") || !Fleet::valid(args.value(i+1))) return help();
+            exclude=args.takeAt(i+1); args.removeAt(i);
+        }
         for (int i=2;i<args.size();++i)
-            if (!QStringList{"--windows","--no-models","--models"}.contains(args[i])) return help();
+            if (!QStringList{"--windows","--no-models","--models","--hub"}.contains(args[i])) return help();
         if (!valid(name) || (args.contains("--models") && args.contains("--no-models"))) return help();
-        if (!add(name,args.contains("--windows"),!args.contains("--no-models"))) return send({{"error","Could not save host. Check alias and connection limit."}},2);
-        return send({{"registered",id(name)},{"models",!args.contains("--no-models")}});
+        if (!add(name,args.contains("--windows"),!args.contains("--no-models") && !args.contains("--hub"),args.contains("--hub"),exclude)) return send({{"error","Could not save host. Check alias and connection limit."}},2);
+        return send({{"registered",id(name)},{"models",!args.contains("--no-models") && !args.contains("--hub")}});
     }
     if (action=="remove") {
         if (args.size()!=2 || !remove(name)) return help();
@@ -172,6 +234,7 @@ inline int cli(QStringList args) {
     }
     if (action=="refresh" || action=="watch") {
         if (args.size()>(action=="watch" ? 1 : 2)) return help();
+        Publisher publisher;
         do {
             QElapsedTimer clock; clock.start();
             QJsonObject results;
@@ -189,6 +252,10 @@ inline int cli(QStringList args) {
                 auto result=tasks[i].result();
                 results[names[i]]=result; failure|=result!="ok";
             }
+            if (action=="watch") {
+                auto status=publisher.tick();
+                if (!status.isEmpty()) QTextStream(stderr)<<status<<Qt::endl;
+            }
             send({{"results",results}});
             if (action=="refresh") return failure ? 2 : 0;
             QThread::msleep(qMax<qint64>(0,60000-clock.elapsed()));
@@ -204,7 +271,7 @@ inline int cli(QStringList args) {
     const auto group=opt.value("--by","hosts"),host=id(opt.value("--host")),filter=opt.value("--filter");
     const auto limit=opt.value("--limit","10").toInt();
     if (limit<1 || limit>100 || !QStringList{"hosts","providers","models","agents","quotas","processes","usage","history"}.contains(group)) return help();
-    const auto fleet=Fleet::read(QSettings().value("fleetFolder").toString(),cache());
+    const auto fleet=inventory();
     QList<QPair<double,QJsonObject>> rows;
     QSet<QString> seen;
     QJsonArray included;
@@ -270,7 +337,7 @@ inline int cli(QStringList args) {
     std::stable_sort(rows.begin(),rows.end(),[](const auto &a,const auto &b){return a.first>b.first;});
     QJsonArray top,missing;
     for (int i=0;i<limit && i<rows.size();++i) top.append(rows[i].second);
-    for (QJsonValue p : list()) if (!seen.contains(p["id"].toString()) && (host.isEmpty() || host==p["id"])) missing.append(p["id"]);
+    for (QJsonValue p : list()) if ((p["hub"].toBool() ? !QFileInfo::exists(linkFile(p["host"].toString())) : !seen.contains(p["id"].toString())) && (host.isEmpty() || host==p["id"])) missing.append(p["id"]);
     QJsonObject out{{"fresh",fresh},{"stale",stale},{"partial",partial},{"rows",top},{"matches",int(rows.size())},{"missing",missing}};
     if (group=="hosts") {
         out["tokens"]=tokens; out["estimatedAgents"]=agents;
