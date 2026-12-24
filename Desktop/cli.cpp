@@ -308,9 +308,16 @@ int runQuery(int argc, char **argv)
         if (parser.isSet("account")) profile=Accounts::find(list,parser.value("account"));
         else if (qEnvironmentVariableIsSet("CLAUDE_CONFIG_DIR")) {
             profile=-1;
-            const QFileInfo path(Accounts::root("CLAUDE_CONFIG_DIR","/.claude")+"/projects");
-            for (int i=1;i<list.size();++i)
-                if (list[i].kind==1 && (QFileInfo(list[i].folder)==path || list[i].folder==path.filePath())) profile=i;
+            const auto root=QDir::fromNativeSeparators(qEnvironmentVariable("CLAUDE_CONFIG_DIR"));
+            if (!QDir::isAbsolutePath(root)) return 1;
+            const QFileInfo path(QDir(root).filePath("projects"));
+            const auto canonical=path.canonicalFilePath();
+            for (int i=1;i<list.size();++i) {
+                if (list[i].kind!=1) continue;
+                const auto folder=QDir::cleanPath(list[i].folder);
+                if (folder==QDir::cleanPath(path.filePath()) ||
+                    (!canonical.isEmpty() && QFileInfo(folder).canonicalFilePath()==canonical)) profile=i;
+            }
         }
         if (profile<0 || list[profile].kind!=1) return 1;
     }

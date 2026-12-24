@@ -25,8 +25,8 @@ def check(binary, home):
     if sys.platform=="win32":
         # Windows Qt reads LocalAppData. Only use a disposable hosted runner.
         assert os.getenv("RUNNER_ENVIRONMENT")=="github-hosted"
-        root=Path(os.environ["LOCALAPPDATA"])/"AgentMeter/AgentMeterDesktop"
-        assert not (root/"accounts.json").exists() and not (root/"claude-windows.json").exists()
+        windows_data=Path(os.environ["LOCALAPPDATA"])/"AgentMeter/AgentMeterDesktop"
+        assert not (windows_data/"accounts.json").exists() and not (windows_data/"claude-windows.json").exists()
         env.update(CLAUDE_CONFIG_DIR=str(home/".claude"),CODEX_HOME=str(home/".codex"))
     accounts = lambda *args: run("accounts", *args)
     version = run("--version", "--json")["client"]
@@ -112,6 +112,24 @@ def check(binary, home):
     assert new!=cc
     rows = {a["account"]:a for a in accounts("--scan")["accounts"]}
     assert rows[new]["windows"][0]["state"]=="unknown" and rows[cx]["windows"][0]["usedPct"]==26
+    if sys.platform=="win32":
+        # Unlike Unix, Qt uses per-user LocalAppData regardless of HOME. Leave
+        # the subsequent installer smoke test its original, unconfigured state.
+        for name in ("first","second","expired"):
+            run("fleet","remove",name,"--json")
+        for filename in ("accounts.json","claude-windows.json",f"claude-windows-{cc}.json"):
+            (windows_data/filename).unlink()
+    if version=="qt":
+        # Both the configured and unrelated profile directories may be missing.
+        # Two empty canonical paths must never count as an identity match.
+        unknown=home/"unregistered"
+        if sys.platform!="win32":
+            claude.rename(claude.with_name("offline"))
+            run("--claude-connection","connect",extra={"CLAUDE_CONFIG_DIR":str(unknown)},status=1)
+            assert not (unknown/"settings.json").exists()
+        else:
+            # The installer should now be free to select a fresh default home.
+            assert not accounts("--provider","claude")["accounts"][0]["linked"]
     print("PASS",version,"· isolated profiles, quotas, waits, identity reuse, private fleet links and stale hosts")
 
 
