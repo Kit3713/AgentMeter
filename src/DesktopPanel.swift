@@ -300,11 +300,58 @@ struct DesktopPanelView: View {
   }
 }
 
+/// Where the user put the panel: the display and the panel's top left corner on it.
+/// AppKit's own frame restore moves this borderless panel to the main display.
+struct PanelSpot: Codable, Equatable {
+  struct Display { var id: String, frame: NSRect, visible: NSRect }
+  static let key = "desktopPanelSpot"
+  var display: String, right: Double, down: Double
+
+  init?(_ frame: NSRect, on displays: [Display]) {
+    func area(_ d: Display) -> Double {
+      let part = d.frame.intersection(frame)
+      return part.isNull ? 0 : part.width * part.height
+    }
+    guard let home = displays.max(by: { area($0) < area($1) }), area(home) > 0 else { return nil }
+    display = home.id
+    right = frame.minX - home.frame.minX
+    down = home.frame.maxY - frame.maxY
+  }
+  /// Nil while that display is disconnected. Kept in reach if its resolution changed.
+  func topLeft(_ size: NSSize, on displays: [Display]) -> NSPoint? {
+    guard let home = displays.first(where: { $0.id == display }) else { return nil }
+    let x = min(max(home.frame.minX + right, home.frame.minX - size.width + 40), home.frame.maxX - 40)
+    let y = min(max(home.frame.maxY - down, home.frame.minY + 40), home.frame.maxY)
+    return NSPoint(x: x, y: y)
+  }
+  /// Position saved by versions that used AppKit's frame autosave.
+  static func earlier(_ text: String?, on displays: [Display]) -> PanelSpot? {
+    let n = (text ?? "").split(separator: " ").compactMap { Double($0) }
+    guard n.count >= 4 else { return nil }
+    return PanelSpot(NSRect(x: n[0], y: n[1], width: n[2], height: n[3]), on: displays)
+  }
+  static func corner(_ displays: [Display]) -> NSPoint? {
+    displays.first.map { NSPoint(x: $0.visible.maxX - 324, y: $0.visible.maxY - 24) }
+  }
+  static var displays: [Display] {
+    NSScreen.screens.map { screen in
+      let number = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+      let id = CGDisplayCreateUUIDFromDisplayID(number).map {
+        CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
+      return Display(id: id ?? "\(number)", frame: screen.frame, visible: screen.visibleFrame)
+    }
+  }
+}
+
 // SwiftUI takes the click before the window can see a drag, so start the move here.
 private final class DragHost: NSHostingView<DesktopPanelView> {
+  var dragging: () -> Void = {}
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override func mouseDown(with event: NSEvent) {
-    if event.clickCount == 2 { rootView.open() } else { window?.performDrag(with: event) }
+    if event.clickCount == 2 { rootView.open() } else {
+      dragging()
+      window?.performDrag(with: event)
+    }
   }
 }
 
@@ -314,6 +361,7 @@ final class DesktopPanel {
   private var observers = [NSObjectProtocol]()
   private var scanned = 0, scanning = false, added = 0, adding = false
   private var latest: ViewData?
+  private var spot: PanelSpot?, dragStart: NSRect?
   private var timer: Timer?, asking = false, asked = ""
   private lazy var web: URLSession = {
     let c = URLSessionConfiguration.ephemeral
@@ -330,7 +378,11 @@ final class DesktopPanel {
     ) { [weak self] _ in self?.apply() })
     observers.append(NotificationCenter.default.addObserver(
       forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-    ) { [weak self] _ in self?.keepOnScreen() })
+    ) { [weak self] _ in
+      // macOS moves the panel when a display goes away. That is not the user's choice.
+      self?.dragStart = nil
+      self?.place()
+    })
     apply()
   }
   func update(_ d: ViewData) {
@@ -357,6 +409,13 @@ final class DesktopPanel {
     let fresh = window == nil
     let panel = window ?? make()
     window = panel
+    if fresh {
+      spot = settings.data(forKey: PanelSpot.key).flatMap { try? JSONDecoder().decode(PanelSpot.self, from: $0) }
+      if spot == nil {
+        remember(PanelSpot.earlier(settings.string(forKey: "NSWindow Frame AgentMeterDesktopPanel"), on: PanelSpot.displays))
+      }
+      place()
+    }
     let level = settings.bool(forKey: "panelFloat")
       ? NSWindow.Level.floating
       : NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
@@ -386,10 +445,10 @@ final class DesktopPanel {
     panel.isExcludedFromWindowsMenu = true
     panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
     panel.contentView = host
-    if !panel.setFrameUsingName("AgentMeterDesktopPanel"), let screen = NSScreen.main?.visibleFrame {
-      panel.setFrameTopLeftPoint(NSPoint(x: screen.maxX - 324, y: screen.maxY - 24))
+    host.dragging = { [weak self, weak panel] in
+      self?.dragStart = panel?.frame
+      self?.settle()
     }
-    panel.setFrameAutosaveName("AgentMeterDesktopPanel")
     observers.append(NotificationCenter.default.addObserver(
       forName: NSWindow.didChangeOcclusionStateNotification, object: panel, queue: .main
     ) { [weak self, weak panel] _ in
@@ -429,13 +488,30 @@ final class DesktopPanel {
       frame.size = size
       window.setFrame(frame, display: true)
     }
-    keepOnScreen()
   }
-  /// A disconnected display must not leave the panel out of reach.
-  private func keepOnScreen() {
-    guard let window, let main = NSScreen.main?.visibleFrame,
-      !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(window.frame) }) else { return }
-    window.setFrameTopLeftPoint(NSPoint(x: main.maxX - 324, y: main.maxY - 24))
+  /// Return to the chosen display, or wait on the main one while it is disconnected.
+  private func place() {
+    guard let window else { return }
+    let displays = PanelSpot.displays
+    if let point = spot?.topLeft(window.frame.size, on: displays) ?? PanelSpot.corner(displays) {
+      window.setFrameTopLeftPoint(point)
+    }
+  }
+  private func remember(_ next: PanelSpot?) {
+    guard let next, let data = try? JSONEncoder().encode(next) else { return }
+    spot = next
+    UserDefaults.standard.set(data, forKey: PanelSpot.key)
+  }
+  /// Save only a move the user made, once the mouse button is up.
+  private func settle() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+      guard let self, let start = self.dragStart, let frame = self.window?.frame else { return }
+      if NSEvent.pressedMouseButtons & 1 != 0 { return self.settle() }
+      self.dragStart = nil
+      if frame.minX != start.minX || frame.maxY != start.maxY {
+        self.remember(PanelSpot(frame, on: PanelSpot.displays))
+      }
+    }
   }
   private func scan() {
     guard UserDefaults.standard.bool(forKey: "panelMachines"), !scanning, epoch() - scanned >= 30 else { return }

@@ -200,6 +200,23 @@ import SwiftUI
     precondition(root.tab == 3 && root.comparison === all && all.period.overall.counts.total == 169)
     root.show(1)
     precondition(root.comparison == nil && root.inspector == nil)
+    let main = PanelSpot.Display(id: "main", frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+      visible: NSRect(x: 0, y: 48, width: 1512, height: 900))
+    let side = PanelSpot.Display(id: "side", frame: NSRect(x: 1512, y: -98, width: 1920, height: 1080),
+      visible: NSRect(x: 1512, y: -98, width: 1920, height: 1080))
+    let left = PanelSpot.earlier("2656 -23 320 939 1512 -98 1920 1049 ", on: [main, side])!
+    precondition(left.display == "side" && left.right == 1144 && left.down == 66)
+    let kept = try! JSONDecoder().decode(PanelSpot.self, from: JSONEncoder().encode(left))
+    // The height differs on each start, so the top left corner is what must match.
+    precondition(kept.topLeft(NSSize(width: 320, height: 300), on: [main, side]) == NSPoint(x: 2656, y: 916))
+    precondition(kept.topLeft(NSSize(width: 320, height: 300), on: [main]) == nil)
+    precondition(PanelSpot.corner([main]) == NSPoint(x: 1188, y: 924))
+    let moved = PanelSpot.Display(id: "side", frame: NSRect(x: -1920, y: 0, width: 1920, height: 1080), visible: side.visible)
+    precondition(kept.topLeft(NSSize(width: 320, height: 300), on: [main, moved]) == NSPoint(x: -776, y: 1014))
+    let small = PanelSpot.Display(id: "side", frame: NSRect(x: 1512, y: 0, width: 800, height: 600), visible: side.visible)
+    precondition(kept.topLeft(NSSize(width: 320, height: 300), on: [main, small]) == NSPoint(x: 2272, y: 534))
+    precondition(PanelSpot(NSRect(x: 9000, y: 0, width: 320, height: 300), on: [main, side]) == nil)
+    print("PASS • Desktop panel display, restart, disconnected display and changed resolution")
     print("PASS • Quotas totals, weighted cache hit, shared model names, Claude drill-down, selection, Grok and return navigation")
   }
 }

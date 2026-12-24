@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reopen the Mac desktop panel on the display where you left it. If that display is disconnected, show the panel on the main one and move it back when the display returns.
+
 ## 0.6.0 · Private fleet aggregation
 
 - Configure a named desktop or headless aggregator from any desktop or CLI. Preview per-user setup over an existing trusted SSH connection.
