@@ -58,17 +58,20 @@ inline QString configure(const QString &file,const QString &cmd,QString action="
     if (!out.commit()) return "unwritable";
     return action=="connect" ? "configured" : "off";
 }
-inline QJsonObject status(QString action="status") {
-    const auto state=configure(path(),command(),action);
+inline QJsonObject status(QString action="status",int provider=1) {
+    const auto &profile=Accounts::all().at(provider);
+    auto cmd=command();
+    if (provider!=1) cmd.replace("--statusline","--statusline --account "+profile.key);
+    const auto state=configure(QFileInfo(profile.folder).absolutePath()+"/settings.json",cmd,action);
     QJsonObject result{{"configuration",state}};
     QJsonObject fresh;
     const auto now=QDateTime::currentSecsSinceEpoch();
     Limits::local(fresh,QDir::homePath(),now);
     for (int m : {300,10080}) {
-        const auto row=fresh.value(Limits::key(1,m));
+        const auto row=fresh.value(Limits::key(provider,m));
         if (!row.isUndefined()) result[m==300 ? "five_hour" : "seven_day"]=row;
     }
-    if (QFileInfo(Limits::statusPath()).exists()) result["lastReceipt"]=QFileInfo(Limits::statusPath()).lastModified().toSecsSinceEpoch();
+    if (QFileInfo(Limits::statusPath(provider)).exists()) result["lastReceipt"]=QFileInfo(Limits::statusPath(provider)).lastModified().toSecsSinceEpoch();
     return result;
 }
 inline bool test(QString folder) {

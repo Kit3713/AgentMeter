@@ -374,6 +374,7 @@ struct MachineList: View {
         }
         if !state.result.items.isEmpty {
           FleetOverview(summary:FleetSummary(state.result.items,now:now))
+          SubscriptionList(rows:FleetAccount.rollup(state.result.items,now))
           let (estimate,count,live)=MachineReport.comparison(state.result.items,now)
           if count>0 {
             FleetSavings(value:estimate,label:"Fleet savings · API equivalent · \(count) of \(live) live hosts").modifier(Panel())
@@ -408,6 +409,35 @@ struct MachineList: View {
       guard !Task.isCancelled else { return }
       state.result = scanned
       state.refreshing = false
+    }
+  }
+}
+
+private struct SubscriptionList:View {
+  let rows:[FleetAccount]
+  var body:some View {
+    if !rows.isEmpty {
+      DisclosureGroup("Remote accounts · \(rows.count)") {
+        ForEach(rows) { row in
+          VStack(alignment:.leading,spacing:4) {
+            HStack {
+              Text(row.id).bold().textSelection(.enabled)
+              Spacer()
+              Text(row.totals["total"].map { $0.formatted()+" tokens" } ?? "Usage unknown")
+            }
+            HStack {
+              Text(row.hosts.joined(separator:" · "))
+              Spacer()
+              ForEach([300,10080],id:\.self) { minutes in
+                let win=row.windows[minutes]
+                let label=win?["remainingPct"].map { $0.formatted()+"% left" } ?? (win?["uncapped"]==1 ? "Unlimited":"—")
+                Text((minutes==300 ? "5h ":"7d ")+label)
+              }
+            }.foregroundStyle(soft)
+          }.padding(.vertical,4)
+        }
+        Text("Linked plans use one reading per window. Host totals include each machine’s local usage today.").font(.caption)
+      }.modifier(Panel())
     }
   }
 }

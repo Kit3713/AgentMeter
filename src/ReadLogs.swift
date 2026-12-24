@@ -256,8 +256,8 @@ final class LogReader {
   }
   func parse(_ line: Data, _ s: String, _ claude: Bool, profile: Int? = nil, childID: String? = nil) {
     let index = profile ?? (claude ? 1 : 0)
-    guard let obj = try? JSONSerialization.jsonObject(with: line) as? ObjectMap,
-      let type = obj["type"] as? String else { return }
+    guard let obj = try? JSONSerialization.jsonObject(with: line) as? ObjectMap else { return }
+    let type = obj["type"] as? String
     if !claude && (type == "session_meta" || type == "turn_context") {
       folderLabel(obj,s)
       return
@@ -319,7 +319,7 @@ final class LogReader {
             Sample(
               provider: index, minutes: number(d, "window_minutes"), used: raw.doubleValue,
               reset: d["resets_at"] as? Int ?? 0, time: t,
-              weeklyOnlyPlan: index == 0 && k == "primary" && number(d,"window_minutes") == 10080
+              weeklyOnlyPlan: sources[index].kind == 0 && k == "primary" && number(d,"window_minutes") == 10080
                 && q["secondary"] is NSNull ? PlanParser.codexTier(q["plan_type"]) : nil))
         }
       } else if let k = p["type"] as? String,

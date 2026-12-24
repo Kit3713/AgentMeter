@@ -160,7 +160,7 @@ struct Report {
     """
   static let commands = [
     "-q", "query", "tokens", "models", "tps", "agents", "history", "disk", "impact", "diagnose", "resets",
-    "brief", "claude", "quotas", "wait", "helpers", "prices", "report", "machines", "fleet", "phone", "savings", "alerts", "sources",
+    "brief", "claude", "quotas", "wait", "helpers", "accounts", "prices", "report", "machines", "fleet", "phone", "savings", "alerts", "sources",
     "--json", "statusline",
   ]
   static let guide = """
@@ -182,7 +182,8 @@ struct Report {
       agentmeter agents [--json]       busy sessions, recent traffic and subagents
         --view recent|running|attention   --filter TEXT (ID, provider, model, PID or job)
         Attention includes failed, blocked or length stops in 15 min and busy runs ≥15 min.
-      agentmeter helpers --json       Claude totals by helper today [--session ID] [--limit N]
+      agentmeter accounts --json      Claude and Codex profiles, usage and plan windows
+      agentmeter helpers --json       Claude totals by helper today [--account KEY] [--session ID] [--limit N]
       agentmeter wait claude --window 7d --below 80   wait for less than 80% used
       agentmeter quotas [--json]       used and left, sources, timestamps and stale windows
       agentmeter history 5m            1m, 5m, 15m, 1h or 1d buckets
@@ -254,7 +255,8 @@ struct Report {
         "commands": commands, "version": AM_VERSION, "schema": 1,
         "tps":"--json for the last full clock minute, observed output vs timed decode and prefill tok/s",
         "models":"--json for account-model totals, size and timing distributions, API cost, coverage and outcomes",
-        "helpers":"--json [--session ID] [--limit N] today by Claude helper, including parent / unattributed",
+        "accounts":"[--provider claude|codex] [--models] [--scan] [--json] or add, remove, link, unlink",
+        "helpers":"--json [--account KEY] [--session ID] [--limit N] today by Claude helper, including parent / unattributed",
         "wait":waitGuide,
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
         "agents":"--view recent|running|attention, --filter TEXT, review counts, machine-wide totals, busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",

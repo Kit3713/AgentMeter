@@ -79,6 +79,29 @@ def check(cli, reader):
             assert by_host["work"]["tokensToday"]==80 and by_host["work"]["activeAgents"]==3
             assert "tokensToday" not in by_host["sleep"]
             assert b"private" not in data
+            # Same tool, different subscriptions. A shared link has one weekly
+            # balance even if two hosts recorded different usage at different times.
+            account="0123456789abcdef"
+            def quota(key, used, observed):
+                return dict(tool="Codex",account=key,values=dict(sourceIndex=0,minutes=10080,
+                            observed=observed,reset=now+3600,usedPct=used,remainingPct=100-used))
+            try:
+                for name,amount in [("one",12),("two",8)]:
+                    windows=[quota(account,20 if name=="one" else 30,now-(10 if name=="one" else 0))]
+                    if name=="one":
+                        windows.append(quota("CX",91,now))
+                    readings=dict(quotas=windows,usage=[dict(tool="Codex",account=account,values=dict(total=amount))])
+                    (direct/(name+".agentmeter.json")).write_text(json.dumps(dict(sample,id=name,readings=readings)))
+                state,payload=get(key)
+                assert state==200 and account.encode() not in payload
+                plans=json.loads(payload)["limits"]
+                assert len(plans)==3 and sorted(p["windows"][0]["left"] for p in plans)==[9,70,75],plans
+                assert next(p for p in plans if p["windows"][0]["left"]==70)["tokensToday"]==20
+                linked=run("--by","accounts","--filter",account,exe=reader)["rows"]
+                assert len(linked)==1 and linked[0]["total"]==20 and linked[0]["windows"][0]["remainingPct"]==70
+            finally:
+                for name in ("one","two"):
+                    (direct/(name+".agentmeter.json")).unlink(missing_ok=True)
             assert get("/feed.json")[0]==404 and get(key,"POST")[0]==404
             run("hub","central","--phone","--share")
             assert get(key)[0]!=200

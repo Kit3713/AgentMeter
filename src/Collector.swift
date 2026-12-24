@@ -54,7 +54,7 @@ final class Collector {
       h.record(id, f.source, f.model, f.session, f.time, f.counts)
     }
     if let data = try? Data(contentsOf:cache), let previous = try? JSONDecoder().decode(Meter.self,from:data),
-       previous.today.count == sources.count { h.resume(previous) }
+       previous.matchesProfiles { h.resume(previous) }
   }
   lazy var ag = AGReader(h)
   lazy var logs = LogReader(h)
@@ -162,8 +162,16 @@ final class Collector {
     if let data = try? Data(contentsOf: qfile),
       let samples = try? JSONDecoder().decode([String: [Sample]].self, from: data)
     {
-      h.quotas = samples.mapValues {
-        $0.filter { $0.time >= self.h.since && available.contains($0.provider) }
+      // Numeric source positions may have changed since the previous run.
+      for series in samples.values {
+        for var reading in series where reading.time>=h.since {
+          if let id=reading.profileKey {
+            guard let i=keys.firstIndex(of:id) else { continue }
+            reading.provider=i
+          } else if reading.provider>=5 { continue }
+          guard available.contains(reading.provider) else { continue }
+          h.quotas["\(reading.provider)-\(reading.minutes)",default:[]].append(reading)
+        }
       }
     }
     guard !roots.isEmpty else {
@@ -332,8 +340,8 @@ final class Collector {
       h.lastSeen[k]?.processID = nil
       h.lastSeen[k]?.signal = nil
     }
-    if available.contains(1) {
-      let dir = home.appendingPathComponent(".claude/sessions")
+    for index in available where sources[index].kind==1 {
+      guard let dir=sources[index].configRoot?.appendingPathComponent("sessions") else { continue }
       for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
       where f.pathExtension == "json" {
         guard let d = try? Data(contentsOf: f),
@@ -343,9 +351,9 @@ final class Collector {
           let (jobs,partial) = Self.terminalJobs(pid:pid,session:sid),
           obj["status"] as? String == "busy" || !jobs.isEmpty
         else { continue }
-        let k = "CC-" + sid.suffix(10)
+        let k = keys[index]+"-" + sid.suffix(10)
         let started = obj["statusUpdatedAt"] as? Int ?? 0
-        h.claudeBusy(String(k), started > 10_000_000_000 ? started / 1000 : started, pid:Int(pid))
+        h.claudeBusy(String(k), started > 10_000_000_000 ? started / 1000 : started, pid:Int(pid),provider:index)
         h.lastSeen[k]?.jobs = jobs
         h.lastSeen[k]?.jobsPartial = partial
         if obj["status"] as? String != "busy" {
@@ -355,14 +363,10 @@ final class Collector {
         if h.names[k] == nil, let title = obj["name"] as? String { h.name(k, title) }
       }
     }
-    if let data = try? Data(contentsOf: support.appendingPathComponent("claude-limits.json")),
-      let list = try? JSONDecoder().decode([Sample].self, from: data)
-    {
-      if sources[1].enabled {
-        for l in list where l.provider == 1 {
-          if l.time > (h.quotas["1-\(l.minutes)"]?.last?.time ?? 0) { dirty = true }
-          h.observe(l)
-        }
+    for i in sources.indices where sources[i].kind==1 && sources[i].enabled {
+      for l in ClaudeFeed.readings(i) {
+        if l.time > (h.quotas["\(i)-\(l.minutes)"]?.last?.time ?? 0) { dirty=true }
+        h.observe(l)
       }
     }
   }
@@ -376,28 +380,32 @@ final class Collector {
       lastPoll = now
       poll()
     }
-    for (i,key) in ["Codex","Claude"].enumerated() {
-      guard sources[i].enabled && defaults.bool(forKey:"check"+key) else {
+    for i in sources.indices where [0,1].contains(sources[i].kind) {
+      let kind=sources[i].kind
+      let family=kind==1 ? "Claude":"Codex"
+      let key=i<2 ? family : keys[i]
+      guard sources[i].enabled, let root=sources[i].configRoot,
+            (i<2 || available.contains(i)), defaults.bool(forKey:"check"+family) else {
         checked.removeValue(forKey:key)
         h.issues = h.issues.filter { !$0.hasPrefix(key+" quota") }
         continue
       }
-      guard !checking.contains(key) else { continue }
+      guard checking.count<2, !checking.contains(key) else { continue }
       let age = now - (checked[key] ?? 0)
       let local = h.quotas["\(i)-10080"]?.last
       if !force && local?.feed == nil, let local, local.valid(now), now-local.time < min(120,cadence) { continue }
       if age >= 0 && age < (force ? 15 : cadence) { continue }
       checking.insert(key)
       DispatchQueue.global(qos:.utility).async {
-        let (limits,problem) = PlanProbe.run(i == 1)
+        let (limits,problem) = PlanProbe.run(kind==1,root:i<2 ? nil : root)
         self.queue.async {
           self.checking.remove(key)
           self.checked[key] = epoch()
-          guard self.defaults.bool(forKey:"check"+key) else { return }
+          guard self.defaults.bool(forKey:"check"+family) else { return }
           self.h.now = epoch()
           self.h.issues = self.h.issues.filter { !$0.hasPrefix(key + " quota") }
-          if let problem { self.h.issues.insert(problem) }
-          for l in limits { self.h.observe(l) }
+          if let problem { self.h.issues.insert(i<2 ? problem : key+" quota unavailable for "+providers[i]) }
+          for var l in limits { l.provider=i; self.h.observe(l) }
           self.dirty = true
         }
       }
@@ -579,7 +587,7 @@ enum PlanProbe {
   static func executable(_ name:String) -> String? {
     paths.map { $0+name }.first(where:fm.isExecutableFile(atPath:))
   }
-  static func run(_ claude:Bool) -> ([Sample],String?) {
+  static func run(_ claude:Bool,root:URL?=nil) -> ([Sample],String?) {
     guard let path = executable(claude ? "claude" : "codex") else {
       return ([],claude ? "Claude quota · CLI not installed" : "Codex quota check failed")
     }
@@ -590,6 +598,9 @@ enum PlanProbe {
     let documents = home.appendingPathComponent("Documents")
     p.currentDirectoryURL = claude && fm.isExecutableFile(atPath:documents.path) ? documents : support
     var env = ProcessInfo.processInfo.environment
+    // Each optional check runs in its own provider home. Never switch a live session.
+    if let root { env[claude ? "CLAUDE_CONFIG_DIR":"CODEX_HOME"]=root.path }
+    else { env.removeValue(forKey:claude ? "CLAUDE_CONFIG_DIR":"CODEX_HOME") }
     env["TERM"] = "xterm-256color"
     env["PATH"] = paths.joined(separator:":") + ":/usr/bin:/bin:/usr/sbin:/sbin"
     env["DISABLE_AUTOUPDATER"] = "1"

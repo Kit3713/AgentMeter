@@ -21,10 +21,10 @@ public:
             setText(name);
             const QStringList files{"codex","claude","antigravity","antigravity","grok"};
             const QStringList colors{"#67b7ff","#ffa677","#54d8bc","#bf9bff","#a1bce8"};
-            int j=name=="Grok" ? 4 : i;
+            int j=name=="Grok" ? 4 : (i>=0 ? Accounts::all().at(i).kind : -1);
             tint=QColor(colors.value(j,"#96c9ed"));
             logo=j>=0 ? QPixmap(":/icons/"+files[j]+".png") : QPixmap();
-            secondary=i>=2 ? QPixmap(i==2 ? ":/icons/gemini.png" : ":/icons/claude.png") : QPixmap();
+            secondary=(i==2 || i==3) ? QPixmap(i==2 ? ":/icons/gemini.png" : ":/icons/claude.png") : QPixmap();
         }
         total=tokens;
         remaining=-1;

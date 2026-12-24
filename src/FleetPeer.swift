@@ -150,6 +150,7 @@ struct FleetReading: Codable {
   let tool:String
   var model:String?
   var values:[String:Double]
+  var account:String? = nil
   static let groups=["agents","quotas","processes","usage","models"]
   static let allowed:Set<String> = {
     let basic="last total input cached output uncached records peakUncached write writeKnown thinking thinkingKnown activeMinutes peakMinute peakMinuteAt longInput cachePct estimatedUSD inputUSD cachedUSD outputUSD writeUSD pricedRecords assumedRecords avgOutput ttft-msSum turn-msSum last15mUncached last15mOutput running jobs subagents busySince contextCapacity cpuPct memoryBytes readBps writeBps gpuMsPerSecond minutes sourceIndex usedPct remainingPct reset observed uncapped"
@@ -157,6 +158,11 @@ struct FleetReading: Codable {
     return Set(basic.split(separator:" ").map(String.init)+extra+extra.map{$0+"Known"})
   }()
   func valid(_ group:String) -> Bool {
+    if let account {
+      guard ["Claude","Codex"].contains(tool),group != "processes",
+        Source.validLink(account) || account==(tool=="Claude" ? "CC":"CX") ||
+        account.range(of:#"\AP[A-F0-9]{1,16}\z"#,options:.regularExpression) != nil else { return false }
+    }
     guard FleetTool(id:tool).valid, values.allSatisfy({ Self.allowed.contains($0.key) && $0.value.isFinite && abs($0.value)<=1e16 }) else { return false }
     if let model, !FleetModel(tool:tool,model:model,input:0,cached:0,output:0).valid { return false }
     if group=="quotas" {
@@ -174,7 +180,51 @@ struct FleetReading: Codable {
   }
   var label:String {
     let name=values["sourceIndex"]==2 ? "AG Gemini" : values["sourceIndex"]==3 ? "AG Claude/GPT" : tool
-    return name+(model.map{" · "+$0} ?? "")
+    return name+(account.map{" · "+String($0.prefix(8))} ?? "")+(model.map{" · "+$0} ?? "")
+  }
+}
+
+// Only an explicit opaque link can join two hosts. A subscription has one
+// observation per window even when multiple hosts receive the same quota.
+struct FleetAccount:Identifiable {
+  let tool:String, account:String, linked:Bool
+  var hosts=[String]()
+  var totals=[String:Double]()
+  var windows=[Int:[String:Double]]()
+  var id:String { tool+" "+account }
+  var fields:[String:Any] {
+    var result:[String:Any]=["tool":tool,"account":account,"linked":linked,"hosts":hosts,
+                            "windows":windows.keys.sorted().compactMap{windows[$0]}]
+    for (k,v) in totals { result[k]=v }
+    return result
+  }
+  static func rollup(_ reports:[MachineReport],_ now:Int) -> [FleetAccount] {
+    var grouped=[String:FleetAccount]()
+    for host in reports.sorted(by:{$0.id<$1.id}) where host.fresh(now) {
+      for group in ["usage","quotas"] {
+        for row in host.readings?[group] ?? [] {
+          guard let key=row.account,group != "quotas" || row.current(now) else { continue }
+          let linked=Source.validLink(key), name=linked ? key : host.id+"/"+key
+          let id=row.tool+" "+name
+          var value=grouped[id] ?? FleetAccount(tool:row.tool,account:name,linked:linked)
+          if !value.hosts.contains(host.id) { value.hosts.append(host.id) }
+          if group=="usage" {
+            for k in ["input","cached","output","total","records","estimatedUSD","pricedRecords"] {
+              if let n=row.values[k],n>=0 { value.totals[k,default:0]+=n }
+            }
+          } else if let m=row.values["minutes"] {
+            let span=Int(m)
+            let old=value.windows[span]
+            let real=row.values["usedPct"] != nil, prior=old?["usedPct"] != nil
+            if old==nil || (real != prior ? real : (row.values["observed"] ?? 0) > (old?["observed"] ?? 0)) {
+              value.windows[span]=row.values
+            }
+          }
+          grouped[id]=value
+        }
+      }
+    }
+    return grouped.values.sorted{$0.id<$1.id}
   }
 }
 
@@ -190,9 +240,10 @@ extension MachineReport {
       row["cachePct"]=c.cachePercent
       return row
     }
-    func add(_ group:String,_ tool:String,_ values:[String:Double],_ model:String?=nil) {
+    func add(_ group:String,_ tool:String,_ values:[String:Double],_ model:String?=nil,account:Int?=nil) {
       if (result[group]?.count ?? 0)>=96 { truncated=true; return }
       var row=FleetReading(tool:tool,model:modelsEnabled ? model : nil,values:values)
+      if let i=account,sources[i].kind<=1 { row.account=sources[i].fleetID ?? keys[i] }
       if !row.valid(group) { row.model=nil }
       if row.valid(group) { result[group,default:[]].append(row) }
     }
@@ -203,13 +254,13 @@ extension MachineReport {
         row["pricedRecords"]=Double(costs[i].priced)
         if costs[i].priced>0 { row["estimatedUSD"]=costs[i].total }
       }
-      add("usage",family(i),row)
+      add("usage",family(i),row,account:i)
     }
     if modelsEnabled {
       for (key,c) in meter.models.sorted(by:{$0.value.total>$1.value.total}) {
         let parts=key.split(separator:" ",maxSplits:1)
         guard parts.count==2,let i=keys.firstIndex(of:String(parts[0])) else { continue }
-        add("models",family(i),numbers(c),String(parts[1]))
+        add("models",family(i),numbers(c),String(parts[1]),account:i)
       }
     }
     for a in meter.recent where sources.indices.contains(a.provider) && a.visible("recent",now:timestamp) {
@@ -222,15 +273,15 @@ extension MachineReport {
       row["contextCapacity"]=a.contextCapacity.map(Double.init)
       row["last15mUncached"]=a.last15m.map{Double($0.uncached)}
       row["last15mOutput"]=a.last15m.map{Double($0.output)}
-      add("agents",family(a.provider),row,a.model)
+      add("agents",family(a.provider),row,a.model,account:a.provider)
     }
-    for i in 0..<4 where sources.indices.contains(i) {
+    for i in sources.indices where sources[i].enabled && sources[i].kind<4 {
       for minutes in [300,10080] {
         let uncapped=minutes==300 && meter.noFiveHourCap(i,at:timestamp) != nil
         guard let q=meter.limit(i,uncapped ? 10080 : minutes), q.valid(timestamp) else { continue }
-        var row=["sourceIndex":Double(i),"minutes":Double(minutes),"observed":Double(q.time),"reset":Double(q.reset)]
+        var row=["sourceIndex":Double(sources[i].kind),"minutes":Double(minutes),"observed":Double(q.time),"reset":Double(q.reset)]
         if uncapped { row["uncapped"]=1 } else { row["usedPct"]=q.used; row["remainingPct"]=q.leftPct }
-        add("quotas",family(i),row)
+        add("quotas",family(i),row,account:i)
       }
     }
     for p in sample.rows {
@@ -313,12 +364,12 @@ enum FleetHub {
       catch { return .failure(.storage) }
     }
   }
-  static let groups=["hosts","providers","history","diagnostics"]+FleetReading.groups
+  static let groups=["hosts","providers","history","diagnostics","accounts"]+FleetReading.groups
   static let guide="""
   agentmeter fleet                        Cached totals, no SSH requests
   agentmeter fleet --by agents --limit 3 --json
   agentmeter fleet --by models --host msi --filter Claude --details --json
-  agentmeter fleet --by hosts|providers|usage|models|agents|quotas|processes|history|diagnostics
+  agentmeter fleet --by hosts|providers|accounts|usage|models|agents|quotas|processes|history|diagnostics
     [--host HOST] [--filter TEXT] [--limit 1..100] [--details] [--json]
   agentmeter fleet add HOST [--windows] [--no-models]
   \(RemoteSetup.help)
@@ -439,7 +490,7 @@ enum FleetHub {
           var row=fields
           row["connection"]=inventory.connections[r.id.lowercased()]
           row["host"]=r.id; row["ageSeconds"]=max(0,now-r.timestamp)
-          let label=[r.id,fields["tool"] as? String,fields["model"] as? String,fields["metric"] as? String,fields["state"] as? String].compactMap{$0}.joined(separator:" ")
+          let label=[r.id,fields["account"] as? String,fields["tool"] as? String,fields["model"] as? String,fields["metric"] as? String,fields["state"] as? String].compactMap{$0}.joined(separator:" ")
           if filter.isEmpty || label.localizedCaseInsensitiveContains(filter) { rows.append((score,row)) }
         }
         switch group {
@@ -491,6 +542,7 @@ enum FleetHub {
             let v=row.values
             var fields:[String:Any]=["tool":row.tool]
             fields["model"]=row.model
+            fields["account"]=row.account
             for (key,value) in v where detailed || ["total","output","estimatedUSD","running","last15mUncached","cpuPct","memoryBytes","minutes","remainingPct","reset","uncapped","sourceIndex"].contains(key) { fields[key]=value }
             let score:Double
             switch group {
@@ -500,6 +552,13 @@ enum FleetHub {
             default: score=v["total"] ?? 0
             }
             append(fields,score)
+          }
+        }
+      }
+      if group=="accounts" {
+        for account in FleetAccount.rollup(reports,now) {
+          if filter.isEmpty || (account.id+" "+account.hosts.joined(separator:" ")).localizedCaseInsensitiveContains(filter) {
+            rows.append((account.totals["total"] ?? -1,account.fields))
           }
         }
       }

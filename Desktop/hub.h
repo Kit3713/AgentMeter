@@ -182,7 +182,7 @@ inline int cli(QStringList args) {
         return status;
     };
     auto help=[&](int code=1) {
-        return send({{"setup","fleet setup HOST --os linux|macos|windows [--install] [--hub NAME --phone|--share] [--add HOST|--link HUB] [--windows] [--start] [--apply] · previews unless --apply"},{"fleet","hub NAME [--phone] [--share] | hub [address|off] | address HOST [--windows] | add HOST [--windows] [--no-models] [--hub [--exclude MY_NAME]] | list | pause HOST | resume HOST | remove HOST | refresh [HOST] | watch | --by hosts|providers|models|agents|quotas|processes|usage|history|diagnostics [--host HOST] [--filter TEXT] [--details] [--limit 1..100] [--json]"},{"network","Watch or open the dashboard. Phone uses a private HTTPS proxy to 127.0.0.1:8098. Never publish the private path."}},code);
+        return send({{"setup","fleet setup HOST --os linux|macos|windows [--install] [--hub NAME --phone|--share] [--add HOST|--link HUB] [--windows] [--start] [--apply] · previews unless --apply"},{"fleet","hub NAME [--phone] [--share] | hub [address|off] | address HOST [--windows] | add HOST [--windows] [--no-models] [--hub [--exclude MY_NAME]] | list | pause HOST | resume HOST | remove HOST | refresh [HOST] | watch | --by hosts|providers|accounts|models|agents|quotas|processes|usage|history|diagnostics [--host HOST] [--filter TEXT] [--details] [--limit 1..100] [--json]"},{"network","Watch or open the dashboard. Phone uses a private HTTPS proxy to 127.0.0.1:8098. Never publish the private path."}},code);
     };
     if (args.contains("--help") || args.value(0)=="help") return help(0);
     const auto action=args.value(0),name=args.value(1);
@@ -294,7 +294,7 @@ inline int cli(QStringList args) {
     }
     const auto group=opt.value("--by","hosts"),host=id(opt.value("--host")),filter=opt.value("--filter");
     const auto limit=opt.value("--limit","10").toInt();
-    if (limit<1 || limit>100 || !QStringList{"hosts","providers","models","agents","quotas","processes","usage","history","diagnostics"}.contains(group)) return help();
+    if (limit<1 || limit>100 || !QStringList{"hosts","providers","accounts","models","agents","quotas","processes","usage","history","diagnostics"}.contains(group)) return help();
     const auto fleet=inventory();
     const auto registered=list();
     QList<QPair<double,QJsonObject>> rows;
@@ -311,11 +311,13 @@ inline int cli(QStringList args) {
         if (!live && group!="hosts" && group!="diagnostics") continue;
         if (live && (r["tokensPartial"].toBool() || (!r["tokens"].isArray() && !r["tools"].isArray()))) ++partial;
         auto append=[&](QJsonObject row,double score) {
-            if (!filter.isEmpty() && !(key+" "+row.value("tool").toString()+" "+row.value("model").toString()+" "+row.value("metric").toString()+" "+row.value("state").toString()).contains(filter,Qt::CaseInsensitive)) return;
+            if (!filter.isEmpty() && !(key+" "+row.value("account").toString()+" "+row.value("tool").toString()+" "+row.value("model").toString()+" "+row.value("metric").toString()+" "+row.value("state").toString()).contains(filter,Qt::CaseInsensitive)) return;
             row["connection"]=r["connection"]; row["host"]=key; row["ageSeconds"]=qMax<qint64>(0,r["ageSeconds"].toInteger());
             rows.append(qMakePair(score,row));
         };
-        if (group=="hosts") {
+        if (group=="accounts") {
+            included.append(r);
+        } else if (group=="hosts") {
             qint64 n=0,a=0;
             auto copy=r.toObject();
             if (!Fleet::decode(copy,n,a)) continue;
@@ -363,7 +365,7 @@ inline int cli(QStringList args) {
             for (QJsonValue m : readings) {
                 auto v=m["values"].toObject();
                 QJsonObject row=details ? v : QJsonObject{};
-                row["tool"]=m["tool"]; row["model"]=m["model"];
+                row["tool"]=m["tool"]; row["model"]=m["model"]; row["account"]=m["account"];
                 for (QString field : {"total","output","estimatedUSD","running","last15mUncached","cpuPct","memoryBytes","minutes","remainingPct","reset","uncapped","sourceIndex"})
                     if (v.contains(field)) row[field]=v.value(field);
                 const auto sort=group=="agents" ? "last15mUncached" : group=="processes" ? "cpuPct" : group=="quotas" ? "usedPct" : "total";
@@ -372,6 +374,10 @@ inline int cli(QStringList args) {
         }
     }
 
+    if (group=="accounts") for (QJsonValue value : Fleet::accounts(included)) {
+        const auto label=value["tool"].toString()+" "+value["account"].toString()+" "+value["hosts"].toVariant().toStringList().join(" ");
+        if (label.contains(filter,Qt::CaseInsensitive)) rows.append(qMakePair(value["total"].toDouble(-1),value.toObject()));
+    }
     QJsonArray top,missing;
     for (QJsonValue p : list()) if ((p["hub"].toBool() ? !QFileInfo::exists(linkFile(p["host"].toString())) : !seen.contains(p["id"].toString())) && (host.isEmpty() || host==p["id"])) missing.append(p["id"]);
     if (group=="diagnostics") for (QJsonValue value : missing) {

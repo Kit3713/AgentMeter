@@ -177,7 +177,7 @@ class Insights : public QWidget {
     void comparison() {
         QStringList names = last.providers.keys();
         for (const auto &name : last.detected) if (!names.contains(name)) names << name;
-        for (int i=0;i<4;++i) {
+        for (int i=0;i<Accounts::all().size();++i) {
             const auto name = Limits::providers()[i];
             if (!names.contains(name) && (last.quotas.contains(Limits::key(i,300)) ||
                                           last.quotas.contains(Limits::key(i,10080)))) names << name;
@@ -271,7 +271,7 @@ class Insights : public QWidget {
             rows->horizontalHeader()->setSectionResizeMode(3,QHeaderView::ResizeToContents);
             rows->horizontalHeader()->setSectionResizeMode(4,QHeaderView::ResizeToContents);
             auto limits = Limits::fresh(last.quotas,QDateTime::currentSecsSinceEpoch());
-            for (int p=0;p<4;++p) for (int m : {300,10080}) {
+            for (int p=0;p<Accounts::all().size();++p) for (int m : {300,10080}) {
                 if (!last.detected.contains(Limits::providers()[p]) && !last.providers.contains(Limits::providers()[p]) && !limits.contains(Limits::key(p,300))
                     && !limits.contains(Limits::key(p,10080))) continue;
                 const auto q = limits.value(Limits::key(p,m)).toObject();

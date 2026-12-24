@@ -455,7 +455,7 @@ enum MachineCommand {
     func recentMeter() -> Meter? {
       guard detailed, let data = try? Data(contentsOf:cache), let m = try? JSONDecoder().decode(Meter.self,from:data),
         (epoch()-90...epoch()+5).contains(m.updated), midnight(m.updated)==midnight(epoch()),
-        m.today.count == sources.count else { return nil }
+        m.matchesProfiles else { return nil }
       return m
     }
     var counter = options["--tokens"] == nil && (!detailed || recentMeter() != nil) ? nil : TokenCounter()

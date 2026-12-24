@@ -4,6 +4,7 @@ This checklist describes the v0.6.1 source. Check the installed version with `ag
 
 | Task | macOS native | Windows x64 | Linux x86-64 |
 |---|---|---|---|
+| [Claude and Codex profiles](../README.md#multiple-accounts) | Separate folders, limits, helper filters, Fleet links | Same | Same |
 | Local model API comparison | Local AI, Fleet, desktop panel, CLI | Local AI, Fleet, widget, CLI | Local AI, Fleet, widget, CLI |
 | Local comparison periods | Today, 7 days, all recorded | Same | Same |
 | Widget periods for this computer | Today, week, month, all | Same | Same |

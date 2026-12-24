@@ -107,6 +107,29 @@ Every installation starts with the current user’s folders. No shared login, AP
 
 **Explore one provider.** Hover over a sidebar row to see fresh input, cache reads, output, busy sessions and subscription windows. Click anywhere on the row, including the ring, to open Models, Sessions, Daily or Live agents inside the dashboard. Use the model and date controls to narrow a chart, then click a bar or expand a row. The back arrow returns to your previous dashboard filters. The ring shows the lowest remaining percentage among fresh windows. A dash means unavailable.
 
+### Multiple accounts
+
+Available in the **0.6.1 development branch**. Use a dedicated Claude Code configuration directory or Codex home for each login. Register the existing logs in **Manage sources and accounts** on Mac or **Settings → Sources and pricing → Manage Claude and Codex accounts** on Qt. Reopen the dashboard after changes. AgentMeter reads the selected folders without signing in or switching accounts. If two logins share one folder, their usage appears together. Older records cannot be reliably assigned to individual logins in that folder.
+
+The same setup works from a terminal. Replace the example folders with your own. The commands return stable local keys that also work in place of the labels below.
+
+```sh
+agentmeter accounts add claude Work "$HOME/.claude-work/projects"
+agentmeter accounts add codex Studio "$HOME/.codex-studio/sessions"
+agentmeter accounts --models --json
+agentmeter accounts --provider claude --scan --json
+agentmeter helpers --account Work --json
+agentmeter wait --account Work --window 7d --below 50 --timeout 600 --json
+```
+
+The default query uses recent dashboard data and Claude receipts. Use `--scan` for a fresh read of today's logs on a headless machine. Missing limits stay unknown. A wait succeeds only on a fresh numeric **used** percentage strictly below the threshold. A timeout exits with code 3. Claude helper usage already counts toward the parent session.
+
+On macOS, enable independent CLI checks in Settings. Qt reads Codex log windows and can check signed-in Codex homes. For Claude, connect each profile’s status line separately in the app. On Qt you can also run `agentmeter --claude-connection connect --account Work`. The manual status line command is `agentmeter statusline --account KEY`. Keep an existing custom status line intact. A profile needs an eligible Claude Code response to supply a receipt.
+
+**One subscription on several computers**. Run `agentmeter accounts link Work` on one host and use its code with `agentmeter accounts link Work CODE` on the other. Link only profiles sharing the same subscription. Labels may differ. After reopening each reporter, use `agentmeter fleet --by accounts --json` for fresh remote totals, or filter Fleet model and usage queries with `--filter CODE`. Use `accounts unlink Work` to stop grouping or `accounts remove Work` to forget an extra source. Disconnect its status line first. Removing a profile leaves its logs intact.
+
+Detailed SSH snapshots include opaque profile keys or link codes. They omit local account labels and login credentials. Link codes identify matching subscriptions and grant no access. Machines without a link stay separate. Usage totals add each host’s local day and may count mirrored transcripts twice. Each window uses the newest fresh numeric reading, with plan-only information as a fallback. Older reporters and folder summaries can lack account detail.
+
 **Compare sources.** Open Quotas for separate subscription windows, combined token traffic and hourly and daily charts. Change the metric, time window and reference account to see each source’s share and signed difference. Choose Providers to group account families or Accounts to keep individual feeds and Antigravity pools separate. The five-hour token comparison uses 300 completed minutes. It does not estimate a provider’s reset or add subscription percentages.
 
 **Add a card.** Use the plus button beside the sidebar heading or Quotas → Add or manage sources. Grok appears when the enabled sessions folder is readable at launch. For another account, select a format, give the folder a unique label and choose Save and reopen. An empty feed keeps its card. Check the folder if the source is missing.
@@ -148,7 +171,7 @@ The detailed query returns the matching total before limiting rows. Percentages 
 
 **5h breakdown** opens History for the last 300 completed minutes of recorded tokens across providers. These local totals include cache reads and are independent of plan reset times. Use `agentmeter quotas --json` for the same snapshot or `agentmeter query --since 5h --by model` for a rolling query up to the current second.
 
-The first import waits for this choice. Missing folders can mean the provider has never run. Run a task and reopen AgentMeter. For separate accounts, add a unique label and a separate log directory per account, then save and reopen. Accounts sharing logs cannot be separated. Extra profiles track tokens only. Setup allows up to 32 sources including default entries. The menu shows up to five active sources. The sidebar shows all active sources. Use Settings to edit them.
+The first import waits for this choice. Missing folders can mean the provider has never run. Run a task and reopen AgentMeter. For separate accounts, add a unique label and a separate log directory per account, then save and reopen. Accounts sharing logs cannot be separated. The 0.6.1 development branch also supports [per-profile Claude and Codex quotas](#multiple-accounts). Setup allows up to 32 sources including default entries. The menu shows up to five active sources. The sidebar shows all active sources. Use Settings to edit them.
 
 To add another service, choose **Other • AgentMeter JSONL** and point to a dedicated folder containing newline-terminated `.jsonl` records like this one. Supply current ISO 8601 timestamps, a unique ID per event, a model name and integer token counts. Input excludes cache reads. Session is optional and shortened for display.
 

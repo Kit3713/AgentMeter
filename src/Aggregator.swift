@@ -235,7 +235,7 @@ extension Aggregator {
         agents.append(["title":r.id+" · "+a.tool,"busy":a.values["running"]==1])
       }
       for i in 0..<4 {
-        let windows=(r.readings?["quotas"] ?? []).filter{$0.values["sourceIndex"]==Double(i) && $0.current(now)}
+        let windows=(r.readings?["quotas"] ?? []).filter{$0.account==nil && $0.values["sourceIndex"]==Double(i) && $0.current(now)}
         guard !windows.isEmpty else { continue }
         var item:[String:Any]=["name":r.id+" · "+["Codex","Claude Code","AG Gemini","AG Claude/GPT"][i]]
         item["windows"]=windows.compactMap { q -> [String:Any]? in
@@ -246,6 +246,17 @@ extension Aggregator {
         if i<2 { item["tokensToday"]=r.tools?.first{$0.id==["Codex","Claude"][i]}?.total }
         limits.append(item)
       }
+    }
+    for row in FleetAccount.rollup(reports,now) where !row.windows.isEmpty {
+      let label=row.linked ? String(row.account.prefix(8)) : row.account
+      var item:[String:Any]=["name":row.tool+" · "+label]
+      item["tokensToday"]=row.totals["total"]
+      item["windows"]=[300,10080].compactMap { minutes -> [String:Any]? in
+        guard let q=row.windows[minutes],let left=q["remainingPct"],let reset=q["reset"] else { return nil }
+        return ["label":minutes==300 ? "5h":"7d","left":left,"reset":reset]
+      }
+      if row.windows[300]?["uncapped"]==1 { item["plan"]="5h unlimited" }
+      limits.append(item)
     }
     let seen=reports.map(\.timestamp).max() ?? 0
     var doc:[String:Any]=["v":1,"now":now,"machines":machines,"limits":limits,

@@ -506,6 +506,20 @@ class Window : public QWidget {
         folderState->setText(path.isEmpty() ? "No folder connected" : QDir(path).exists() ? QDir(path).dirName() : "Folder unavailable");
         folderState->setToolTip(path);
         auto machines=f["machines"].toArray();
+        const auto subscriptions=Fleet::accounts(machines);
+        if (!subscriptions.isEmpty()) {
+            auto group=new QTreeWidgetItem(hosts,QStringList{"Remote accounts",QString::number(subscriptions.size())});
+            for (QJsonValue row : subscriptions) {
+                QStringList quota;
+                for (QJsonValue w : row["windows"].toArray())
+                    quota<<(w["minutes"].toInt()==300 ? QString("5h "):QString("7d "))+
+                        (w["uncapped"].toInt() ? QString("Unlimited") : show(w["remainingPct"])+"% left");
+                auto item=new QTreeWidgetItem(group,QStringList{row["tool"].toString()+" · "+row["account"].toString(),
+                    row["hosts"].toVariant().toStringList().join(", "),quota.join(" · "),{},{},{},
+                    size(row["input"]),size(row["cached"]),size(row["output"]),show(row["estimatedUSD"])});
+                item->setToolTip(0,"Host totals include each machine’s usage today. Linked accounts share one reading per window.");
+            }
+        }
         const QString previous=costHost->currentData().toString();
         QSignalBlocker costGuard(costHost);
         comparisons.clear();
@@ -602,7 +616,7 @@ class Window : public QWidget {
                         const auto state=group=="quotas" ? (v.value("minutes").toInt()==300 ? QString("5h ") : QString("7d "))+
                             (v.value("uncapped").toInt() ? QString("Unlimited") : show(v.value("remainingPct"))+"% left") :
                             group=="agents" ? QString(v.value("running").toInt()?"Busy":"Recent") : QString();
-                        auto item=new QTreeWidgetItem(header,QStringList{entry["tool"].toString(),entry["model"].toString(),state,
+                        auto item=new QTreeWidgetItem(header,QStringList{entry["tool"].toString()+(entry["account"].isString() ? " · "+entry["account"].toString().left(8):QString()),entry["model"].toString(),state,
                             show(v.value("cpuPct")),byteLabel(v.value("memoryBytes")),byteLabel(v.value("writeBps"),true),
                             size(v.value("input")),size(v.value("cached")),size(v.value("output")),show(v.value("estimatedUSD"))});
                         for (auto field=v.begin();field!=v.end();++field)
@@ -650,7 +664,8 @@ class Window : public QWidget {
         lastCheck = data.now;
         planWatcher.setFuture(QtConcurrent::run([ag,cx]{
             QJsonObject windows;
-            if (cx) Limits::check(windows,false);
+            if (cx) for (int i=0;i<Accounts::all().size();++i)
+                if (Accounts::all().at(i).kind==0) Limits::check(windows,false,i);
             if (ag) Limits::check(windows,true);
             return windows;
         }));
@@ -819,7 +834,7 @@ class Window : public QWidget {
         QStringList names = data.providers.keys();
         for (const auto &name : data.detected) if (!names.contains(name)) names << name;
         for (const auto &name : past.providers.keys()) if (!names.contains(name)) names << name;
-        for (int i=0;i<4;++i) {
+        for (int i=0;i<Accounts::all().size();++i) {
             const auto name = Limits::providers()[i];
             if (!names.contains(name) && (data.quotas.contains(Limits::key(i,300)) ||
                                           data.quotas.contains(Limits::key(i,10080)))) names << name;
@@ -845,7 +860,7 @@ class Window : public QWidget {
             if (j+1==sources->count()) sources->addTab("");
             sources->setTabData(j+1,name);
             const auto id = Limits::providers().indexOf(name);
-            const auto quota = id>=0 ? reading(16+id,data) : QString("—");
+            const auto quota = id>=0 && id<4 ? reading(16+id,data) : QString("—");
             sources->setTabText(j+1,QString(name).replace("&","&&")+"  "+compact(data.providers.value(name).total())+
                 (quota=="—" ? QString() : "   "+quota));
             sources->setTabToolTip(j+1,providerTip(name));
@@ -983,6 +998,62 @@ class Window : public QWidget {
         auto sourcesHint=new QLabel("Token counts use local sessions. A running app can have no logs for today. Codex uses CODEX_HOME or ~/.codex. Claude uses CLAUDE_CONFIG_DIR or ~/.claude. Sessions in WSL need a Linux reporter.");
         sourcesHint->setWordWrap(true); sourcesHint->setMinimumWidth(320);
         form->addRow(sourcesHint);
+        auto manage=new QPushButton("Manage Claude and Codex accounts…");
+        form->addRow(manage);
+        connect(manage,&QPushButton::clicked,&dialog,[&dialog]{
+            const auto profiles=Accounts::load();
+            if (profiles.isEmpty()) return;
+            QStringList options{"Add Claude Code…","Add Codex…"};
+            QList<int> indexes;
+            for (int i=0;i<profiles.size();++i) if (profiles[i].kind<=1) {
+                indexes<<i;
+                options<<profiles[i].name()+" · "+profiles[i].key+(profiles[i].link.isEmpty()?"":" · linked");
+            }
+            auto choose=[&](QString prompt,QStringList choices) {
+                return QInputDialog::getItem(&dialog,"Accounts",prompt,choices,0,false);
+            };
+            int selection=options.indexOf(choose("Use a separate log folder for each login.",options));
+            if (selection<0) return;
+            QStringList args;
+            if (selection<2) {
+                auto label=QInputDialog::getText(&dialog,"Add account","Short local label");
+                if (label.isEmpty()) return;
+                auto folder=QFileDialog::getExistingDirectory(&dialog,selection ? "Choose CODEX_HOME / sessions" : "Choose CLAUDE_CONFIG_DIR / projects");
+                if (folder.isEmpty()) return;
+                args={"add",selection ? "codex":"claude",label,folder};
+            } else {
+                const int i=indexes[selection-2];
+                const auto &p=profiles[i];
+                QStringList actions{"Link subscription across machines"};
+                if (!p.link.isEmpty()) actions<<"Unlink";
+                if (i>=4) actions<<"Remove profile";
+                if (p.kind==1 && Accounts::index(p.name())==i && Accounts::all().at(i).key==p.key)
+                    actions<<"Connect limits"<<"Disconnect limits";
+                auto action=choose(p.name()+"\n"+p.folder,actions);
+                if (action.isEmpty()) return;
+                if (action.endsWith("limits")) {
+                    const auto state=ClaudeConnection::status(action.startsWith("Connect")?"connect":"disconnect",i);
+                    QMessageBox::information(&dialog,"Claude status line",state["configuration"].toString());
+                    return;
+                }
+                if (action.startsWith("Link")) {
+                    bool ok=false;
+                    auto code=QInputDialog::getText(&dialog,"Link subscription","Paste the code from the same plan or leave blank to generate one.",QLineEdit::Normal,p.link,&ok);
+                    if (!ok) return;
+                    args={"link",p.key};
+                    if (!code.isEmpty()) args<<code;
+                } else if (action=="Unlink") args={"unlink",p.key};
+                else {
+                    if (QMessageBox::question(&dialog,"Remove profile","Stop monitoring this folder? Disconnect any Claude status line first. Logs stay on disk.")!=QMessageBox::Yes) return;
+                    args={"remove",p.key};
+                }
+            }
+            auto result=Accounts::edit(args);
+            if (result.contains("error")) { QMessageBox::warning(&dialog,"Accounts",result["error"].toString()); return; }
+            QMessageBox box(QMessageBox::Information,"Accounts",result["account"].toString()+" · Reopen AgentMeter to apply.\n"+result["link"].toString(),QMessageBox::Ok,&dialog);
+            box.setTextInteractionFlags(Qt::TextSelectableByMouse);
+            box.exec();
+        });
         auto connectClaude=new QPushButton;
         auto receipt=new QLabel;
         receipt->setWordWrap(true);
@@ -1989,7 +2060,7 @@ public:
         const auto windows = Limits::fresh(cliLimits,data.now);
         for (const auto &k : windows.keys()) {
             const auto w = windows[k];
-            if ((w["provider"]=="Codex" ? prefs.value("checkCodex") : prefs.value("checkAgy")).toBool() &&
+            if ((Accounts::base(w["provider"].toString())=="Codex" ? prefs.value("checkCodex") : prefs.value("checkAgy")).toBool() &&
                 w["observed"].toInteger()>data.quotas.value(k)["observed"].toInteger()) data.quotas[k] = w;
         }
         data.quotas = Limits::fresh(data.quotas,data.now);

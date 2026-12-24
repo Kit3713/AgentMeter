@@ -2,10 +2,117 @@ import CoreFoundation
 import AgentMeterCore
 import Foundation
 
+private enum AccountCommand {
+  static let help="""
+    agentmeter accounts [--provider claude|codex] [--models] [--scan] [--json]
+    agentmeter accounts add claude|codex LABEL LOG_FOLDER
+    agentmeter accounts remove KEY
+    agentmeter accounts link KEY [16-hex-code] | unlink KEY
+    Choose a dedicated projects (Claude) or sessions (Codex) folder. Reopen the dashboard after edits.
+    Link only one subscription per code. No login changes. --scan reads today's logs on this computer.
+    """
+  static func index(_ text:String) -> Int? {
+    if let i=keys.firstIndex(of:text.uppercased()) { return i }
+    return providers.firstIndex { $0.caseInsensitiveCompare(text) == .orderedSame }
+  }
+  static func run(_ args:[String]) throws {
+    let a=args.filter { $0 != "--json" && $0 != "--scan" && $0 != "--models" }
+    if let op=a.first,["add","remove","link","unlink"].contains(op) {
+      guard !args.contains("--scan"),!args.contains("--models") else { Report.fail(help) }
+      try ensureSupport()
+      let fd=open(support.appendingPathComponent("sources.lock").path,O_CREAT|O_RDWR|O_NOFOLLOW,0o600)
+      guard fd>=0,lockf(fd,F_TLOCK,0)==0 else { Report.fail("Account setup busy.",2) }
+      defer { _=close(fd) }
+      if fm.fileExists(atPath:Source.file.path) {
+        guard let current=try? JSONDecoder().decode([Source].self,from:Data(contentsOf:Source.file)),current==sources,
+              (try? Source.file.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink)==false
+        else { Report.fail("Account settings changed or unreadable. No changes saved.",2) }
+      }
+      var list=sources, key="", result:ObjectMap=["reopen":true]
+      if op=="add" {
+        guard a.count==4, let kind=["codex":0,"claude":1][a[1].lowercased()], list.count<32,
+          a[2].range(of:#"\A[A-Za-z0-9][A-Za-z0-9 ._-]{0,31}\z"#,options:.regularExpression) != nil,
+          index(a[2])==nil, !["claude","gemini","agc","agg","cx","cc"].contains(a[2].lowercased()) else { Report.fail(help) }
+        let folder=URL(fileURLWithPath:a[3],isDirectory:true).standardizedFileURL.resolvingSymlinksInPath()
+        let path=folder.path+"/"
+        guard folder.lastPathComponent==(kind==1 ? "projects":"sessions"),
+          (try? folder.resourceValues(forKeys:[.isDirectoryKey]).isDirectory)==true, fm.isReadableFile(atPath:folder.path),
+          !sources.flatMap(\.folders).contains(where:{ root in
+            let p=root.resolvingSymlinksInPath().path+"/"; return path.hasPrefix(p) || p.hasPrefix(path)
+          }) else { Report.fail("Choose a separate readable projects or sessions folder.") }
+        key=Source.newKey()
+        list.append(Source(label:a[2],key:key,kind:kind,path:folder.path,enabled:true))
+        if kind==1 { result["statusLine"]="agentmeter statusline --account "+key }
+      } else {
+        guard a.count==2 || (a.count==3 && op=="link"),let i=index(a[1]),sources[i].kind<2 else { Report.fail(help) }
+        key=keys[i]
+        if op=="remove" {
+          guard i>=5 else { Report.fail("Built-in sources cannot be removed.") }
+          list.remove(at:i)
+        } else if op=="unlink" { list[i].fleetID=nil }
+        else {
+          let code=a.count==3 ? a[2].lowercased() : list[i].fleetID ?? Source.newLink()
+          guard Source.validLink(code), !list.indices.contains(where:{ $0 != i && list[$0].fleetID==code })
+          else { Report.fail("Use one unique link code per subscription.") }
+          list[i].fleetID=code; result["link"]=code
+        }
+      }
+      try JSONEncoder().encode(list).write(to:Source.file,options:.atomic)
+      result["account"]=key
+      Report.json(result)
+      return
+    }
+    guard a.isEmpty || (a.count==2 && a[0]=="--provider" && ["claude","codex"].contains(a[1].lowercased())) else { Report.fail(help) }
+    let now=epoch()
+    var meter:Meter?
+    var partial=false
+    if args.contains("--scan") {
+      let counter=TokenCounter()
+      _=counter.update(now); meter=counter.meter; partial=counter.partial
+    } else if let bytes=try? Data(contentsOf:cache),let snapshot=try? JSONDecoder().decode(Meter.self,from:bytes),
+              snapshot.matchesProfiles,(now-90...now+5).contains(snapshot.updated),midnight(now)==midnight(snapshot.updated) {
+      meter=snapshot; partial = !snapshot.problems.isEmpty
+    }
+    var rows=[ObjectMap]()
+    for i in sources.indices where sources[i].enabled && sources[i].kind<2 {
+      let provider=sources[i].kind==1 ? "claude":"codex"
+      if !a.isEmpty && a[1].lowercased() != provider { continue }
+      var row:ObjectMap=["account":keys[i],"label":providers[i],"provider":provider,"detected":available.contains(i),
+                         "attribution":"profile","linked":sources[i].fleetID != nil]
+      if let meter,available.contains(i) {
+        let c=meter.today[i]
+        row["total"]=c.total; row["input"]=c.fresh; row["cached"]=c.cached; row["output"]=c.output
+        if args.contains("--models") {
+          let prefix=keys[i]+" "
+          var models=[String:ObjectMap]()
+          for (name,count) in meter.models where name.hasPrefix(prefix) {
+            models[String(name.dropFirst(prefix.count))]=["total":count.total,"input":count.fresh,"cached":count.cached,"output":count.output]
+          }
+          row["models"]=models
+        }
+        row["busy"]=meter.recent.filter{$0.provider==i && $0.running}.count
+        if let costs=meter.costs,costs.indices.contains(i) { row.merge(costs[i].details){a,_ in a} }
+      }
+      let feed=ClaudeFeed.readings(i)
+      var windows=[ObjectMap]()
+      for m in [300,10080] {
+        var w:ObjectMap=["minutes":m,"state":"unknown"]
+        if let q=(feed+(meter?.limits ?? [])).filter({ $0.provider==i && $0.minutes==m }).max(by:{$0.time<$1.time}),q.valid(now) {
+          w["usedPct"]=q.used; w["remainingPct"]=q.leftPct; w["reset"]=q.reset; w["observed"]=q.time; w["state"]="fresh"
+        } else if m==300,let tier=meter?.noFiveHourCap(i,at:now) { w["state"]="uncapped"; w["plan"]=tier }
+        windows.append(w)
+      }
+      row["windows"]=windows; rows.append(row)
+    }
+    Report.json(["accounts":rows,"asOf":meter?.updated as Any? ?? NSNull(),"partial":partial || meter==nil])
+  }
+}
+
 private enum QuotaWait {
   static func run(_ args:[String]) {
+    let args=args.first=="--account" ? Array(args.dropFirst()) : args
     let aliases = ["codex":"CX","claude":"CC","gemini":"AGG","agc":"AGC"]
-    guard let name=args.first, let p=keys.firstIndex(of:aliases[name.lowercased()] ?? name.uppercased()),
+    guard let name=args.first, let p=AccountCommand.index(aliases[name.lowercased()] ?? name),
           sources[p].enabled, (0...3).contains(sources[p].kind) else { Report.fail(Report.waitGuide) }
     var values=[String:String]()
     var it=args.dropFirst().makeIterator()
@@ -25,12 +132,10 @@ private enum QuotaWait {
       let now=epoch()
       var latest:Sample?
       if let data=try? Data(contentsOf:cache), let s=try? JSONDecoder().decode(Meter.self,from:data),
-         s.today.count==sources.count, (now-90...now+5).contains(s.updated) {
+         s.matchesProfiles, (now-90...now+5).contains(s.updated) {
         latest=s.limit(p,minutes)
       }
-      if p==1, let data=try? Data(contentsOf:ClaudeFeed.file),
-         let samples=try? JSONDecoder().decode([Sample].self,from:data),
-         let q=samples.first(where:{ $0.provider==p && $0.minutes==minutes }),
+      if let q=ClaudeFeed.readings(p).first(where:{ $0.minutes==minutes }),
          q.time > (latest?.time ?? 0) { latest=q }
       if let q=latest, q.valid(now), q.used<threshold {
         if values["--json"] != nil {
@@ -57,6 +162,7 @@ private enum QuotaWait {
     }
     if arg == "help" || args.contains("--help") || args.contains("-h") {
       let topic = arg == "help" ? args.dropFirst().first ?? "" : arg
+      if topic=="accounts" { print(AccountCommand.help); return }
       if topic=="wait" {
         if args.contains("--json") { Report.json(["wait":Report.waitGuide]) } else { print(Report.waitGuide) }
         return
@@ -80,6 +186,7 @@ private enum QuotaWait {
     }
     guard arg.isEmpty || Report.commands.contains(arg) else { Report.fail("Try agentmeter --help") }
     switch arg {
+    case "accounts": try AccountCommand.run(Array(args.dropFirst())); return
     case "wait": QuotaWait.run(Array(args.dropFirst())); return
     case "prices":
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else { Report.fail("Use agentmeter prices [--json]") }
@@ -95,7 +202,7 @@ private enum QuotaWait {
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
         Report.fail("Use agentmeter models [--json] or agentmeter query --help")
       }
-    case "query", "impact", "agents", "helpers": break
+    case "query", "impact", "agents", "helpers", "statusline": break
     case "fleet": FleetHub.run(Array(args.dropFirst())); return
     case "phone": PhoneFeed.run(Array(args.dropFirst())); return
     case "machines","report": MachineCommand.run(args); return
@@ -124,20 +231,32 @@ private enum QuotaWait {
       return
     }
     if arg == "statusline" {
+      let target:Int?
+      if args.count==3,args[1]=="--account" { target=AccountCommand.index(args[2]) }
+      else if args.count==1 {
+        if let path=ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"],!path.isEmpty {
+          let root=URL(fileURLWithPath:path).standardizedFileURL.resolvingSymlinksInPath().path
+          target=sources.indices.first { sources[$0].kind==1 && sources[$0].configRoot?.resolvingSymlinksInPath().path==root }
+        } else { target=1 }
+      } else { target=nil }
+      guard let index=target,sources[index].kind==1,sources[index].enabled else {
+        Report.fail("Unknown Claude profile. Use statusline --account KEY.")
+      }
       let data = FileHandle.standardInput.readDataToEndOfFile()
       let now = epoch()
       guard let out = ClaudeFeed.parse(data,now:now) else { return }
       try ensureSupport()
       if out.isEmpty {
         // At most one timestamp per five minutes, even during frequent refreshes.
+        guard index==1 else { return }
         let last = ClaudeFeed.lastEmpty() ?? 0
         if last > now || now - last >= 300 {
           try Data(String(now).utf8).write(to:ClaudeFeed.heartbeat,options:.atomic)
         }
       } else {
-        try ClaudeFeed.save(out,now:now)
+        try ClaudeFeed.save(out,now:now,index:index)
         print(
-          out.map { "CC \($0.minutes==300 ? "5h":"7d") \($0.remaining)% left" }.joined(
+          out.map { "\(keys[index]) \($0.minutes==300 ? "5h":"7d") \($0.remaining)% left" }.joined(
             separator: "  "))
       }
       return
@@ -149,7 +268,7 @@ private enum QuotaWait {
       exit(2)
     }
     guard
-      s.today.count == sources.count && s.week.count == sources.count
+      s.matchesProfiles && s.week.count == sources.count
         && s.recent.allSatisfy({ keys.indices.contains($0.provider) })
         && (s.quietReview ?? []).allSatisfy({ keys.indices.contains($0.provider) })
         && s.limits.allSatisfy({ keys.indices.contains($0.provider) && (0...100).contains($0.used) })
@@ -264,7 +383,7 @@ private enum QuotaWait {
           let state = stale ? "stale snapshot" : l?.state(now) ?? "not reported"
           var row:[String:Any] = ["account":keys[i],"provider":providers[i],"minutes":minutes,"state":state]
           let check = ["Codex","Claude","Antigravity","Antigravity"][sources[i].kind]
-          if i < 4 { row["checked"] = s.checks?[check] }
+          row["checked"] = s.checks?[i<4 ? check : keys[i]]
           if !stale && minutes == 300, let counts = s.fiveHourTokens, counts.indices.contains(i) {
             row["last300CompleteMinutesTokens"] = counts[i].total
           }
@@ -297,19 +416,20 @@ private enum QuotaWait {
     case "helpers":
       guard !stale else { Report.fail("Stale snapshot. Open AgentMeter.",2) }
       var it=args.dropFirst().makeIterator(), seen=Set<String>()
-      var session:String?, limit=20
-      let usage="agentmeter helpers --json [--session ID] [--limit 1-1000]"
+      var session:String?, account:Int?, limit=20
+      let usage="agentmeter helpers --json [--account KEY] [--session ID] [--limit 1-1000]"
       while let flag=it.next() {
         guard seen.insert(flag).inserted else { Report.fail(usage) }
         if flag=="--json" { continue }
         guard let value=it.next(), !value.isEmpty, !value.hasPrefix("--") else { Report.fail(usage) }
         if flag=="--session" { session=value }
+        else if flag=="--account",let i=AccountCommand.index(value),sources[i].kind==1 { account=i }
         else if flag=="--limit", let n=Int(value), (1...1000).contains(n) { limit=n }
         else { Report.fail(usage) }
       }
       guard seen.contains("--json") else { Report.fail(usage) }
       var grouped=[String:Report.Values](), models=[String:Set<String>]()
-      let allowed=Set(sources.indices.filter { sources[$0].enabled && sources[$0].kind==1 })
+      let allowed=Set(sources.indices.filter { sources[$0].enabled && sources[$0].kind==1 && (account==nil || account==$0) })
       do {
         try Archive().visit(midnight(s.updated),s.updated+1,only:allowed,helpers:true) { _,f in
           guard session==nil || session==f.session else { return }

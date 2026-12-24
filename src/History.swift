@@ -59,8 +59,8 @@ final class History {
     a.signal = running ? "Codex turn started" : "Codex turn ended"
     lastSeen[session] = a
   }
-  func claudeBusy(_ session:String, _ start:Int, pid:Int? = nil) {
-    var a = lastSeen[session] ?? Agent(id:session,provider:1,model:"Claude",last:start > 0 ? min(now,start) : now)
+  func claudeBusy(_ session:String, _ start:Int, pid:Int? = nil, provider:Int=1) {
+    var a = lastSeen[session] ?? Agent(id:session,provider:provider,model:"Claude",last:start > 0 ? min(now,start) : now)
     a.running = true
     a.busySince = start > 0 && start <= now ? start : nil
     a.processID = pid
@@ -162,7 +162,10 @@ final class History {
       lastSeen[s] = a
     }
   }
-  func observe(_ l: Sample) {
+  func observe(_ sample: Sample) {
+    var l=sample
+    guard keys.indices.contains(l.provider) else { return }
+    l.profileKey=keys[l.provider]
     guard l.reset > l.time, l.time >= since, l.time <= now + 90, (0...100).contains(l.used),
       [300, 10080].contains(l.minutes)
     else { return }
@@ -253,11 +256,12 @@ final class History {
       risks[k] = l.time + Int((100 - l.used) * Double(l.time - old.time) / (l.used - old.used))
     }
     let days = Dictionary(uniqueKeysWithValues: daily.map { (dayKey($0.id), $0.value) })
-    let meter = Meter(
+    var meter = Meter(
       updated: now, today: daily[6].rows, week: week,
       recent: agents.filter { $0.last >= now - 120 || $0.running }, perMinute: pace / 15,
       projectedHour: forecast, limits: limits, exhaust: risks, days: days, models: models,
       problems: issues.sorted(),quietReview:agents.filter { !$0.running && $0.last < now-120 && $0.review?.flagged == true },costs:costs,fiveHourTokens:fiveHours)
+    meter.profileKeys=keys
     if reuseTimeline, let time = cachedTimeline {
       return ViewData(localRates:localRates,activity:activity,meter:meter,time:time,hourly:hourly,daily:daily,agents:agents)
     }

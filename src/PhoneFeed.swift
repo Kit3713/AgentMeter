@@ -48,7 +48,7 @@ enum PhoneFeed {
     doc["limits"] = sources.indices.compactMap { i -> [String:Any]? in
       let windows = [300,10080].compactMap { meter.limit(i,$0) }.filter { $0.valid(now) }
       guard !windows.isEmpty else { return nil }
-      var row: [String:Any] = ["name":providers[i],
+      var row: [String:Any] = ["name":i<5 ? providers[i] : Report.family(i)+" · "+String(keys[i].prefix(8)),
         "windows":windows.map { ["label":$0.window,"left":$0.leftPct,"reset":$0.reset] as [String:Any] }]
       row["plan"] = meter.noFiveHourCap(i,at:now)
       if meter.today.indices.contains(i) { row["tokensToday"] = meter.today[i].total }
@@ -83,7 +83,7 @@ enum PhoneFeed {
   // Reads the snapshots the dashboard already saves, so a send adds no provider checks or process sampling.
   static func current(titles: Bool, now: Int = epoch()) throws -> Data {
     guard let data = try? Data(contentsOf:cache), let meter = try? JSONDecoder().decode(Meter.self,from:data),
-          meter.today.count == sources.count, (now-90...now+10).contains(meter.updated) else { throw Failure.stale }
+          meter.matchesProfiles, (now-90...now+10).contains(meter.updated) else { throw Failure.stale }
     let impact = (try? Data(contentsOf:Impact.file)).flatMap { try? JSONDecoder().decode(Impact.self,from:$0) }
     let db = try? Archive(resolveSessions:false)
     let doc = document(meter,impact:impact,savings:Savings.indices.isEmpty ? nil : db.flatMap { try? Savings.load($0,now) },

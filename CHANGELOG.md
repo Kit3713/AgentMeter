@@ -5,7 +5,8 @@
 - [Fleet diagnostics and management](FLEET-DIAGNOSTICS.md) flag changes in AI CPU, runtime CPU, memory and write rate. Inspect the two sample windows in Fleet or use `agentmeter fleet --by diagnostics --details --json`.
 - Pause and resume polling for a registered connection while preserving its history. Refresh the relevant route from a finding. Separate folder controls from SSH actions on narrow Qt windows.
 - Read timestamped LM Studio v1 summaries. Distinguish mean reported speed from timed decode and count only uncached input for newly imported Ollama prefill timings.
-
+- Track Claude and Codex profiles independently in the native and Qt dashboards and CLIs. Include optional model breakdowns and separate quota windows. Link the same plan across hosts for one balance in Fleet and the phone feed.
+- Inspect usage and estimated costs per Claude helper, distinguish Codex runs by their working folder and wait for fresh quota readings with `agentmeter wait`.
 - Show the iPhone app and what the phone companions do in the README.
 - Reopen the Mac desktop panel on the display where you left it. If that display is disconnected, show the panel on the main one and move it back when the display returns.
 

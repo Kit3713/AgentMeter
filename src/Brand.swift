@@ -47,10 +47,11 @@ func drawBadges(_ i: Int, _ x: CGFloat) {
 }
 
 // An explicit menu action only. Leave existing status lines and symlinks alone.
-func connectClaude() -> String {
-  let file = home.appendingPathComponent(".claude/settings.json")
+func connectClaude(_ index:Int=1) -> String {
+  guard sources.indices.contains(index),sources[index].kind==1,let root=sources[index].configRoot else { return "Choose a Claude projects directory." }
+  let file = root.appendingPathComponent("settings.json")
   let bin = home.appendingPathComponent(".local/bin/agentmeter")
-  let command = "\"$HOME/.local/bin/agentmeter\" statusline"
+  let command = "\"$HOME/.local/bin/agentmeter\" statusline" + (index==1 ? "" : " --account "+keys[index])
   do {
     guard fm.isExecutableFile(atPath: bin.path),
       bin.resolvingSymlinksInPath().path
