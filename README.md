@@ -18,21 +18,26 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. Windows and Linux packages include the Qt runtime and SQLite plugin. No developer tools are required.
 
-| Platform | Latest download | Launch |
+| Platform | v0.4.9 download | Launch |
 |---|---|---|
-| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/latest) | Install for your account and open AgentMeter from Start. The EXE is unsigned. |
-| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/latest) | Mark executable and launch on a recent X11 or XWayland desktop. See [Linux requirements](Desktop/README.md). |
-| Apple silicon | [Native installer](https://github.com/Kit3713/AgentMeter/releases/latest) | Open the signed and notarized PKG on macOS 14 or later. |
+| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-Windows-x64-Setup.exe) | Quit the previous dashboard, install for your account and open AgentMeter from Start. The EXE is unsigned. |
+| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-Linux-x86_64.AppImage) | Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
+| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
+| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/AgentMeter-0.4.9-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
 
-Compare downloads with [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/latest). The Qt packages are early builds. See [tested environments and limitations](Desktop/README.md#what-was-tested-for-v046). Report platform-specific issues with your OS version and sanitized steps.
+Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.4.9/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
+
+![Windows Agents dashboard showing provider limits, activity charts and sessions](Desktop/screenshots/windows-agents.png)
+
+*Windows dashboard with synthetic test data. Select a provider to inspect its models, sessions and daily usage.*
 
 ### Connect Claude Code on Windows and Linux
 
-Open **Quotas → Claude quotas… → Connect Claude quotas**, then use your signed-in Claude Code terminal normally. AgentMeter preserves existing status lines and shows whether Claude has sent fresh limits. A token count from Claude Desktop alone does not confirm a subscription report. [Setup details](Desktop/README.md)
+Open **Quotas → Connect usage… → Connect Claude quotas**, then use your signed-in Claude Code terminal normally. AgentMeter preserves existing status lines and shows whether Claude has sent fresh limits. A token count from Claude Desktop alone does not confirm a subscription report. [Setup details](Desktop/README.md)
 
 ## Explore a model
 
-In v0.4.4, select **Compare with** to see two models over the same interval. Check reporting counts for each measurement. [Compare models in the dashboard or CLI](METRICS.md#compare-two-models).
+Select **Compare with** to see two models over the same interval. Check reporting counts for each measurement. [Compare models in the dashboard or CLI](METRICS.md#compare-two-models).
 
 Open a provider in the sidebar and select **Models**. Choose a model to compare request sizes, cache reads, output and latency. Switch between record counts and token volume to spot costly long inputs. The [measurement guide](METRICS.md#model-profiles-in-042) explains how to interpret output per second, reporting coverage and local inference speed.
 
@@ -62,7 +67,7 @@ In v0.4.9, open **Settings → Appearance** on any desktop. Pick four Agents met
 
 On macOS, customize **Settings → Menu bar & widgets**. Select the providers, ring limit, two menu readings and four desktop readings. Right-click the menu bar for the full list. The collector keeps running when you hide a ring. Enable the desktop panel to see its widgets.
 
-**Settings → API prices** lists offline text token rates. Choose a model to edit its input, cached input, output, cache-write rates and long-input thresholds. Add a custom model ID or restore its default. Reopen AgentMeter and any long-running reporters to recalculate. New CLI queries read changes immediately. Run `agentmeter prices --json` to inspect the catalog. Qt uses **Customize → API prices** and `--prices`.
+**Settings → API prices** lists offline text token rates. Choose a model to edit its input, cached input, output, cache-write rates and long-input thresholds. Add a custom model ID or restore its default. Reopen AgentMeter and any long-running reporters to recalculate. New CLI queries read changes immediately. Run `agentmeter prices --json` to inspect the catalog. Qt uses **Settings → Sources and pricing → API prices…** and `--prices`.
 
 In **History**, choose the scope and model. Choose a measure in **Chart & rank**, hover for exact values and select a bar to inspect just that time interval. **Full range** returns to the original dates. Switch between Providers, Accounts, Models, Sessions and Days. Expand a row to see field coverage. **Pace** compares occupied clock minutes, busiest minutes and gaps. **Mix** compares input, output, reasoning and cache creation. The [measurement notes](METRICS.md) describe units and missing fields.
 
@@ -217,7 +222,7 @@ agentmeter.exe --report workstation --models --folder "Z:\AgentReports" --every 
 
 The reporter runs until stopped. On macOS, add `--announce` to the Swift command to advertise the alias on the LAN via Bonjour. No metrics are served on the network. The Fleet page discovers nearby advertising names while open. Use folder discovery across networks. Model names are opt-in with `--models`. Omit that flag for sensitive deployments.
 
-With v0.4.6, add `--history` to the reporting command for a resource chart per host. The sender retains the last sample per minute for the current run, up to an hour. It writes these measurements inside the existing report. History is off by default and restarts empty. The [format guide](METRICS.md#fleet-history) describes the fields and limits.
+Add `--history` to the reporting command for a resource chart per host. The sender retains the last sample per minute for the current run, up to an hour. It writes these measurements inside the existing report. History is off by default and restarts empty. The [format guide](METRICS.md#fleet-history) describes the fields and limits.
 
 Read **Fleet** or query `agentmeter machines --json` on your Mac. Filter with `--name studio`. Only fresh hosts contribute to the rollup. CPU is weighted by logical cores on reporting hosts. Each host counts tokens from its own midnight. Machines with copied logs can duplicate usage. One reporter per physical host with unique logs is recommended. Enable `--details` for tool-level impact, recent agent estimates and token costs. Swift uses a current dashboard snapshot when available. Headless Swift reads Codex, Claude, Grok and configured Local AI JSONL. Qt reads its own sources including Antigravity. Current snapshots do not transfer remote session contents, accounts, quota credentials or full history.
 

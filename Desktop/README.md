@@ -8,13 +8,20 @@ This source target uses Qt 6.8 or newer, CMake 3.21+, a C++17 compiler, and the 
 
 The provider page and History cards follow the loaded range and any selected bar. The Quotas cards show all-provider totals, the last hour as a forecast, the last 15 full minutes as a rate and the API estimate with record coverage. Scroll across the comparison table for fresh input, cache reads and writes, thinking and pricing coverage. Cache writes and thinking can be subsets of other counts. Hover for coverage.
 
-## Fleet and local models in v0.4.6
+<details>
+<summary>Preview the Appearance settings on Windows</summary>
+
+![Appearance controls with the compact widget and live tray preview using synthetic data](screenshots/windows-appearance.png)
+
+</details>
+
+## Fleet and local models
 
 Run `agentmeter.exe --report workstation --folder D:\Reports --every 30 --history` with an existing private folder. Select the same folder under **Fleet** on the receiving machine. Choose a host and measurement above the chart. Query `agentmeter.exe --machines --folder D:\Reports` for the full report. The AppImage accepts the same options with a Linux path.
 
 **Local AI** shows recent model activity when a dedicated usage folder supplies records. Prefill and decode rates each include the number of timed observations. A runtime process alone cannot establish that a model is generating tokens.
 
-## Investigate a session in v0.4.5
+## Investigate a session
 
 The dashboard opens on **Agents**. Select a provider in the sidebar to see its model, daily, session and live views. Select **History** to return to all providers. Ctrl+1 through Ctrl+8 switch monitor pages. **Settings** contains separate source and widget controls.
 
@@ -29,31 +36,33 @@ Download from [GitHub Releases](https://github.com/Kit3713/AgentMeter/releases/l
 **Linux x86-64** — Target Ubuntu 24.04 or compatible, with X11 or XWayland, standard desktop graphics libraries and libxcb-cursor0. In the download directory run
 
 ~~~sh
-chmod +x AgentMeter-0.4.6-Linux-x86_64.AppImage
-./AgentMeter-0.4.6-Linux-x86_64.AppImage
+chmod +x AgentMeter-0.4.9-Linux-x86_64.AppImage
+./AgentMeter-0.4.9-Linux-x86_64.AppImage
 ~~~
 
-If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.4.6-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
+If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.4.9-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
 
 The Qt application is written in [C++](main.cpp) and shares native code in [SharedCore](../SharedCore). See [packaging scripts](../Packaging/Qt) and the [CI workflow](../.github/workflows/check.yml). Packaged builds include shared Qt libraries, notices and licenses. The matching Qt Base source archive is a separate release download for developers.
 
-### What was tested for v0.4.6
+### Release checks
 
-[Release CI](https://github.com/Kit3713/AgentMeter/actions/runs/51503849059) installed the Windows x64 setup executable on Windows Server 2022 and ran the installed desktop and CLI checks. Ubuntu 24.04 ran the x86-64 AppImage under a virtual X display. The Qt tests on macOS compared the same synthetic model usage, model comparisons, fragmented tool calls and Fleet reports against the native CLI.
+[v0.4.9 CI](https://github.com/Kit3713/AgentMeter/actions/runs/51511720115) installed the Windows x64 setup executable on Windows Server 2022 and ran the installed desktop and CLI checks. Ubuntu 24.04 ran the x86-64 AppImage under a virtual X display. The Qt tests on macOS compared the same synthetic model usage, model comparisons, fragmented tool calls and Fleet reports against the native CLI.
 
 We verified the installed Windows Claude status line with synthetic percentages from PowerShell and Git Bash, and captured native Qt previews at 100%, 125% and 150% scaling. Earlier hardware checks included the v0.4.4 installer and the v0.4.5 dashboard on Windows 11. Hardware counters, desktop tray behavior and live provider accounts still need per-machine validation.
 
+See [Windows regression checks](windows-verification.md) for the original reports, test coverage and steps to verify the fixes on a desktop.
+
 ### Model profiles
 
-In v0.4.4, use **Compare with** on a model row or pass two exact model group keys to the CLI with `--json --by models --left KEY --right KEY`. See the [comparison guide](../METRICS.md#compare-two-models).
+Use **Compare with** on a model row or pass two exact model group keys to the CLI with `--json --by models --left KEY --right KEY`. See the [comparison guide](../METRICS.md#compare-two-models).
 
 Select a provider, switch to Models and select a row. Compare records and token volume, then hover over a range for its share. Latency ranges include only records with the corresponding field. The [measurement guide](../METRICS.md#model-profiles-in-042) explains how to interpret those samples. From the bundled CLI, use `--json --by models --filter NAME --minutes 15` with the dashboard open or add `--scan` to read local logs.
 
 To repeat a headless check in a disposable user profile, run this from the folder with the executable AppImage.
 
 ~~~sh
-QT_QPA_PLATFORM=offscreen ./AgentMeter-0.4.6-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
-./AgentMeter-0.4.6-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
+QT_QPA_PLATFORM=offscreen ./AgentMeter-0.4.9-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
+./AgentMeter-0.4.9-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
 ~~~
 
 Qt’s offscreen plugin can print `This plugin does not support propagateSizeHints()`. Check for the final PASS messages and a zero exit status. These tests cannot verify physical displays, window placement or desktop-specific tray integration.
@@ -79,7 +88,7 @@ The Qt runtime, platform plugins and SQLite plugin must be available. For single
 ## First run
 
 1. Start AgentMeter. It reads existing Codex, Claude Code, Grok and Antigravity activity from the standard user directories. Open Diagnostics to check file count, errors, driver availability and field coverage. First readings may be partial until indexing catches up.
-2. Open Settings. Set four dashboard/widget readings and four independent tray menu readings. Choose a tray badge, refresh interval, floating behavior and optional local AI log folder. Click Desktop widget to show the panel. The system tray or menu bar provides Open, Customize and Quit. If your Linux desktop has no [supported tray](https://doc.qt.io/qt-6/qsystemtrayicon.html), keep the window minimized. Closing quits when no tray host is available.
+2. Open Settings. Set four dashboard/widget readings and four independent tray menu readings. Choose a tray badge, refresh interval, floating behavior and optional local AI log folder. Click **Widget** to show the panel. The system tray or menu bar provides Open, Customize and Quit. If your Linux desktop has no [supported tray](https://doc.qt.io/qt-6/qsystemtrayicon.html), keep the window minimized. Closing quits when no tray host is available.
 3. Enable signed-in Codex and Antigravity checks if desired. The app launches independent codex app-server and agy usage processes about every three minutes. Requires actual CLI executables on PATH. It never types into an existing session. No API keys are requested.
 4. Open **Quotas → Connect usage… → Connect Claude quotas**. Approve adding the local helper to your personal Claude Code status line. If a custom command already exists, AgentMeter preserves it. Open a new Claude Code terminal signed into your subscription and use it normally. Check the receipt in Settings after the first response. Claude Desktop logs can show tokens without sending CLI quota windows. Each window updates independently. A missing report stays unknown.
 5. For agents, run `agentmeter.exe --claude-connection status` to see the configuration and fresh windows. Use `connect` or `disconnect` in place of `status` to change only AgentMeter’s status line. On Linux use your installed AppImage path instead of agentmeter.exe. Keep the app in a stable location. Windows paths use forward slashes for [Claude Code](https://code.claude.com/docs/en/statusline). No passwords or API keys are involved.
@@ -129,4 +138,4 @@ The same [fleet commands](../README.md#one-local-query-for-the-fleet) configure 
 
 For shared folders, open Fleet and select your shared directory. The CLI accepts `--report HOST --folder DIR --every 30` for detailed snapshots and `--machines --folder DIR` for the combined JSON. Add `--models` to share up to 24 model identifiers. Each runner needs a unique name. A private sync folder or mounted Tailscale share works with [the Swift reporter](../README.md#machine-reports). The Qt CLI uses its own local settings.
 
-Set per-model rates in **Customize → API prices**. Use **Restore Defaults** to remove the selected override. Restart the desktop app or reporter after making changes. The CLI displays the effective catalog with --prices. Select API cost in the chart picker or sort by API est. $. Hover for coverage. The JSON includes a component breakdown in USD. See [measurement notes](../METRICS.md). Agents shows estimates from activity and nested commands. Performance identifies the launching tool where supported. Mac Claude terminal job rows have additional hover details.
+Set per-model rates in **Settings → Sources and pricing → API prices…**. Use **Restore Defaults** to remove the selected override. Restart the desktop app or reporter after making changes. The CLI displays the effective catalog with --prices. Select API cost in the chart picker or sort by API est. $. Hover for coverage. The JSON includes a component breakdown in USD. See [measurement notes](../METRICS.md). Agents shows estimates from activity and nested commands. Performance identifies the launching tool where supported. Mac Claude terminal job rows have additional hover details.
