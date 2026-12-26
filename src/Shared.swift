@@ -52,6 +52,7 @@ struct Sample: Codable {
   var provider: Int, minutes: Int, used: Double, reset: Int, time: Int
   var feed: String? = nil
   var weeklyOnlyPlan: String? = nil
+  var profileKey:String? = nil
   var remaining: Int { Int(leftPct.rounded()) }
   var leftPct: Double { (max(0,100-used)*10000).rounded()/10000 }
   var window: String { minutes == 300 ? "5h" : "7d" }
@@ -170,12 +171,16 @@ struct Meter: Codable {
     launches = result
   }
   var jobCount: Int { recent.reduce(0) { $0 + ($1.jobs?.count ?? 0) } }
+  var profileKeys:[String]? = nil
+  var matchesProfiles:Bool {
+    today.count == sources.count && (profileKeys.map { $0 == keys } ?? (sources.count == Source.defaults.count))
+  }
   var checks: [String:Int]? = nil
   var fiveHourTokens: [Counts]? = nil
   func noFiveHourCap(_ i:Int, at now:Int) -> String? {
     guard limit(i,300)?.valid(now) != true, let weekly = limit(i,10080), weekly.valid(now),
       let plan = weekly.weeklyOnlyPlan else { return nil }
-    return am_weekly_plan(Int32(clamping:i), plan) ? plan : nil
+    return am_weekly_plan(Int32(clamping:sources[i].kind), plan) ? plan : nil
   }
   var busyCount: Int { recent.filter { $0.running }.count }
   var childCount: Int { recent.reduce(0) { $0 + ($1.children?.count ?? 0) } }
@@ -234,6 +239,17 @@ struct Timeline: Codable {
 
 struct Source: Codable, Equatable {
   var label: String, key: String, kind: Int, path: String, enabled: Bool
+  // Identity is deliberately independent of the label, list position and provider login.
+  var fleetID:String? = nil
+  static func validLink(_ id:String) -> Bool {
+    id.range(of:#"\A[0-9a-f]{16}\z"#,options:.regularExpression) != nil
+  }
+  static func newLink() -> String { String(UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased().prefix(16)) }
+  static func newKey() -> String { "P"+newLink().prefix(12).uppercased() }
+  var configRoot:URL? {
+    guard [0,1].contains(kind), url.lastPathComponent == (kind==1 ? "projects":"sessions") else { return nil }
+    return url.deletingLastPathComponent()
+  }
   var url: URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true) }
   /// Antigravity's desktop app keeps the same records as its CLI in a sibling folder.
   var folders: [URL] {
@@ -256,7 +272,9 @@ struct Source: Codable, Equatable {
     guard let data = try? Data(contentsOf: file),
       let list = try? JSONDecoder().decode([Source].self, from: data), list.count >= 5,
       list.count <= 32, Array(list.prefix(5).map { $0.kind }) == [0, 1, 2, 3, 4],
-      list.allSatisfy({ (0...6).contains($0.kind) })
+      list.prefix(5).map(\.key)==defaults.map(\.key),Set(list.map(\.key)).count==list.count,
+      list.dropFirst(5).allSatisfy({$0.key.range(of:#"\AP[A-F0-9]{1,16}\z"#,options:.regularExpression) != nil}),
+      list.allSatisfy({ (0...6).contains($0.kind) && ($0.fleetID.map(validLink) ?? true) })
     else { return defaults }
     return list
   }
@@ -310,6 +328,15 @@ extension Meter {
 // Only counters cross the status-line boundary. Never retain the incoming payload.
 enum ClaudeFeed {
   static let file = support.appendingPathComponent("claude-limits.json")
+  static func path(_ index:Int) -> URL {
+    index==1 ? file : support.appendingPathComponent("claude-limits-\(keys[index]).json")
+  }
+  static func readings(_ index:Int) -> [Sample] {
+    guard sources.indices.contains(index),sources[index].kind==1,sources[index].enabled,
+      let bytes=try? Data(contentsOf:path(index)), let rows=try? JSONDecoder().decode([Sample].self,from:bytes)
+    else { return [] }
+    return rows.filter { $0.provider==1 }.map { var row=$0; row.provider=index; return row }
+  }
   static let heartbeat = support.appendingPathComponent("claude-status-time")
   static func parse(_ data: Data, now: Int) -> [Sample]? {
     guard let root = try? JSONSerialization.jsonObject(with:data) as? [String:Any] else { return nil }
@@ -327,15 +354,17 @@ enum ClaudeFeed {
   // A partial status update must never refresh the other window's timestamp.
   static func merged(_ previous: [Sample], _ incoming: [Sample], now: Int) -> [Sample] {
     var windows = [Int: Sample]()
-    for value in previous + incoming where value.provider == 1 && value.valid(now) {
+    for value in previous + incoming where value.provider == 1 &&
+      am_quota_fresh(1,Int32(clamping:value.minutes),value.used,Int64(value.reset),Int64(value.time),Int64(now)) {
       if let old = windows[value.minutes], old.time > value.time { continue }
       windows[value.minutes] = value
     }
     return windows.values.sorted { $0.minutes < $1.minutes }
   }
-  static func save(_ incoming: [Sample], now: Int) throws {
+  static func save(_ incoming: [Sample], now: Int, index:Int=1) throws {
+    let file=path(index)
     // Separate lock inode because atomic replacement changes the data inode.
-    let lock = support.appendingPathComponent("claude-limits.lock")
+    let lock = file.deletingPathExtension().appendingPathExtension("lock")
     let fd = open(lock.path, O_CREAT | O_RDWR, 0o600)
     guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
     defer { _ = close(fd) }

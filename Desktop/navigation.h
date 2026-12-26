@@ -21,10 +21,10 @@ public:
             setText(name);
             const QStringList files{"codex","claude","antigravity","antigravity","grok"};
             const QStringList colors{"#67b7ff","#ffa677","#54d8bc","#bf9bff","#a1bce8"};
-            int j=name=="Grok" ? 4 : i;
+            int j=name=="Grok" ? 4 : (i>=0 ? Accounts::all().at(i).kind : -1);
             tint=QColor(colors.value(j,"#96c9ed"));
             logo=j>=0 ? QPixmap(":/icons/"+files[j]+".png") : QPixmap();
-            secondary=i>=2 ? QPixmap(i==2 ? ":/icons/gemini.png" : ":/icons/claude.png") : QPixmap();
+            secondary=(i==2 || i==3) ? QPixmap(i==2 ? ":/icons/gemini.png" : ":/icons/claude.png") : QPixmap();
         }
         total=tokens;
         remaining=-1;
@@ -67,7 +67,8 @@ public:
         else p.drawPixmap(QRect(7,18,22,22),logo);
         if (!secondary.isNull()) p.drawPixmap(QRect(20,28,14,14),secondary);
         p.setPen(QColor("#edf1f5"));
-        const auto display=width()<200 && text()=="Claude Code" ? QString("Claude") : QString(text()).remove("AG ").remove("API / ");
+        const auto display=Accounts::base(text())!=text() ? text().section(" / ",1) :
+            width()<200 && text()=="Claude Code" ? QString("Claude") : QString(text()).remove("AG ").remove("API / ");
         p.drawText(38,23,p.fontMetrics().elidedText(display,Qt::ElideRight,shortWindow.isEmpty() ? width()-44 : width()<200 ? width()-73 : width()-156));
         p.setPen(tint);
         font.setPixelSize(12);

@@ -52,9 +52,11 @@ final class TokenCounter {
           h.pending.removeAll()
           h.timings.removeAll()
           h.toolCalls.removeAll()
+          h.helperLinks.removeAll()
         } while reader.more.contains(url.path)
       }
     }
+    for (i,_) in profiles where sources[i].kind==1 { for q in ClaudeFeed.readings(i) { h.observe(q) } }
     var totals = [Int: Counts]()
     for (time, rows) in h.buckets where time >= h.today {
       for (index, counts) in rows { totals[sources[index].kind, default: Counts()] += counts }

@@ -10,10 +10,49 @@ inline bool valid(const QString &name) {
     return pattern.match(name).hasMatch();
 }
 inline QString family(QString name) {
+    name=Accounts::base(name);
     if (name=="Claude Code") return "Claude";
     if (name.startsWith("AG ")) return "Antigravity";
     if (name.startsWith("API / ")) return "Other";
     return name;
+}
+// Explicit links span hosts. Unlinked profile keys remain local to one reporter.
+inline QJsonArray accounts(const QJsonArray &machines) {
+    QMap<QString,QJsonObject> grouped;
+    for (QJsonValue host : machines) {
+        if (!host["fresh"].toBool()) continue;
+        const auto id=host["id"].toString();
+        for (QString group : {"usage","quotas"}) for (QJsonValue row : host["readings"][group].toArray()) {
+            const auto key=row["account"].toString(),tool=row["tool"].toString();
+            if (key.isEmpty()) continue;
+            const bool linked=Accounts::validLink(key);
+            const auto account=linked ? key : id+"/"+key;
+            auto &entry=grouped[tool+" "+account];
+            entry["account"]=account; entry["tool"]=tool; entry["linked"]=linked;
+            auto hosts=entry.value("hosts").toArray();
+            if (!hosts.contains(id)) hosts.append(id);
+            entry["hosts"]=hosts;
+            const auto values=row["values"].toObject();
+            if (group=="usage") {
+                for (QString k : {"total","input","cached","output","records","estimatedUSD","pricedRecords"})
+                    if (values.value(k).toDouble(-1)>=0) entry[k]=entry.value(k).toDouble()+values.value(k).toDouble();
+            } else {
+                const auto span=QString::number(values.value("minutes").toInt());
+                const auto old=entry.value(span).toObject();
+                const bool real=values.contains("usedPct"),prior=old.contains("usedPct");
+                if (old.isEmpty() || (real!=prior ? real : values.value("observed").toInteger()>old.value("observed").toInteger()))
+                    entry[span]=values;
+            }
+        }
+    }
+    QJsonArray result;
+    for (auto entry : std::as_const(grouped)) {
+        QJsonArray windows;
+        for (QString key : {"300","10080"}) if (entry.contains(key)) windows.append(entry.take(key));
+        entry["windows"]=windows;
+        result.append(entry);
+    }
+    return result;
 }
 inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,bool shareModels=false,bool snapshot=false) {
 #if defined(Q_OS_WIN)
@@ -105,17 +144,26 @@ inline QJsonObject report(const Snapshot &s,const QString &name,double elapsed,b
             for (auto it=fields.begin();it!=fields.end();++it)
                 if (it.value().isDouble() && std::isfinite(it.value().toDouble()) && qAbs(it.value().toDouble())<=1e16)
                     numbers.insert(it.key(),it.value());
+            // v1 strict readers reject unknown numeric fields. Keep direct
+            // request rates local until a capability exchange is available.
+            numbers.remove("reported-tps");
+            numbers.remove("reported-tpsKnown");
             QJsonObject entry{{"tool",family(tool)},{"values",numbers}};
+            const int i=Accounts::index(tool);
+            if (i>=0 && group!="processes" && Accounts::all().at(i).kind<=1) {
+                const auto &a=Accounts::all().at(i);
+                entry["account"]=a.link.isEmpty()?a.key:a.link;
+            }
             if (shareModels && modelName.match(model).hasMatch()) entry["model"]=model;
             rows.append(entry);
             readings[group]=rows;
         };
         const auto windows=Limits::fresh(s.quotas,s.now);
-        for (int p=0;p<4;++p) for (int minutes : {300,10080}) {
+        for (int p=0;p<Accounts::all().size();++p) for (int minutes : {300,10080}) {
             auto w=windows.value(Limits::key(p,minutes)).toObject();
             if (w.isEmpty()) continue;
             w["minutes"]=minutes;
-            w["sourceIndex"]=p;
+            w["sourceIndex"]=Accounts::all().at(p).kind;
             if (w["uncapped"].toBool()) {
                 w["uncapped"]=1;
                 const auto weekly=windows.value(Limits::key(p,10080)).toObject();
@@ -310,6 +358,13 @@ inline bool decode(QJsonObject &report,qint64 &total,qint64 &agents,bool direct=
             for (QJsonValue row : rows) {
                 if (!tool(row["tool"].toString())) return false;
                 QJsonObject entry{{"tool",row["tool"]}},fields;
+                if (!row["account"].isUndefined()) {
+                    const auto key=row["account"].toString(), name=row["tool"].toString();
+                    static const QRegularExpression profile("\\AP[A-F0-9]{1,16}\\z");
+                    if (group=="processes" || (name!="Claude" && name!="Codex") ||
+                        (!Accounts::validLink(key) && key!=(name=="Claude"?"CC":"CX") && !profile.match(key).hasMatch())) return false;
+                    entry["account"]=key;
+                }
                 if (modelName.match(row["model"].toString()).hasMatch()) entry["model"]=row["model"];
                 const auto numbers=row["values"].toObject();
                 for (auto i=numbers.begin();i!=numbers.end();++i)
@@ -439,5 +494,38 @@ inline QJsonObject read(const QString &path,const QString &directPath={},const Q
     const QJsonObject totals{{"localUsage",usage},{"savingsHosts",covered},{"leaders",leaders},{"reporting",reporting},{"machines",reports},{"hosts",live},{"tokens",tokens},{"partialHosts",partial},{"estimatedAgents",agents},{"ignored",skipped}};
     for (auto it=totals.begin();it!=totals.end();++it) result[it.key()]=it.value();
     return result;
+}
+}
+
+namespace Fleet {
+inline QJsonArray diagnostics(const QJsonObject &report,qint64 now,bool details) {
+    int64_t points[60*5];
+    int n=0;
+    for (QJsonValue value : report.value("history").toArray()) {
+        const auto p=value.toArray();
+        if (n>=60 || p.size()!=5) continue;
+        for (int i=0;i<5;i++) points[n*5+i]=p.at(i).toInteger(-1);
+        ++n;
+    }
+    bool partial=report.value("truncated").toBool() || report.value("tokensPartial").toBool() ||
+        (!report.value("tools").isArray() && !report.value("tokens").isArray());
+    QJsonArray rows;
+    for (int i=0;i<=4;i++) {
+        const auto h=am_health(now,report.value("timestamp").toInteger(),points,n,i,partial,
+                               report.value("platform")=="Windows");
+        if (h.rank<0) continue;
+        QJsonObject row{{"metric",QString::fromUtf8(h.metric)},{"unit",QString::fromUtf8(h.unit)},
+            {"state",QString::fromUtf8(h.state)},{"rank",h.rank}};
+        if (h.recent>=0) row["recentMedian"]=h.recent;
+        if (h.baseline>=0) row["baselineMedian"]=h.baseline;
+        if (details) {
+            row["recentSamples"]=h.recentCount; row["baselineSamples"]=h.baselineCount;
+            row["action"]=QString::fromUtf8(h.action);
+        }
+        int pos=0;
+        while (pos<rows.size() && rows.at(pos)["rank"].toInt()>=h.rank) ++pos;
+        rows.insert(pos,row);
+    }
+    return rows;
 }
 }

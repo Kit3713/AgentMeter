@@ -240,3 +240,50 @@ PY
 "$cli" fleet remove studio --json >/dev/null
 test ! -e "$dir/studio.agentmeter.json"
 echo "PASS • CLI setup, cache-only queries, rank, filter, stale exclusion and disconnect"
+
+export HOME="$area/helpers"
+export CFFIXED_USER_HOME="$HOME"
+mkdir -p "$HOME"/{.codex/sessions,.claude/projects,.gemini/antigravity-cli/conversations,.grok/sessions}
+"$area/check" "$HOME" helpers
+python3 - "$cli" "${2:-}" <<'HELPERS'
+import json, subprocess, sys, time
+def run(exe,*args):
+    return json.loads(subprocess.check_output([exe,*args,"--json"]))
+swift=sys.argv[1]
+helpers=run(swift,"query","--by","helper","--details")
+assert helpers["overall"]["total"]==57
+assert sorted(x["total"] for x in helpers["rows"])==[18,19,20]
+assert all(x["models"]==["claude-opus-5-6"] and x["pricedRecords"]==1 for x in helpers["rows"])
+assert run(swift,"query","--helper","CC-example/0123456789","--by","model")["rows"][0]["value"]==19
+assert run(swift,"agents","--filter","Orchard")["sessions"][0]["name"]=="Orchard"
+assert "private" not in json.dumps(run(swift,"query","--by","session"))
+if sys.argv[2]:
+    qt=sys.argv[2]
+    qtrows=run(qt,"--scan","--by","helpers")["helpers"]
+    assert sorted(x["total"] for x in qtrows.values())==[18,19,20]
+    assert all(x["pricedRecords"]==1 for x in qtrows.values())
+    assert run(qt,"--scan","--by","agents","--filter","Orchard")["matches"]==1
+    assert "private" not in json.dumps(run(qt,"--scan","--by","sessions"))
+for exe in filter(None,sys.argv[1:]):
+    scan=[] if exe==swift else ["--scan"]
+    short=run(exe,"helpers","--limit","2",*scan)
+    assert short["total"]==57 and short["matches"]==3 and [r["total"] for r in short["rows"]]==[20,19]
+    assert run(exe,"helpers","--session","missing",*scan)["total"]==0
+    def wait(below, status=3, window="7d"):
+        p=subprocess.run([exe,"wait","claude","--window",window,"--below",str(below),"--timeout","0","--json"],
+                         timeout=4,capture_output=True)
+        assert p.returncode==status,(p.stderr,p.stdout)
+        if status: assert p.stdout==b""
+        else: assert json.loads(p.stdout)["usedPct"]==12.5
+    wait(100)
+    feed="statusline" if exe==swift else "--statusline"
+    data={"rate_limits":{"seven_day":{"used_percentage":12.5,"resets_at":int(time.time())+600}}}
+    subprocess.run([exe,feed],input=json.dumps(data).encode(),check=True,stdout=subprocess.DEVNULL)
+    wait(13,0)
+    wait(12.5)
+    wait(20,3,"5h")
+    wait(0,1)
+    wait(101,1)
+    wait(100,1,"1h")
+print("PASS • helper reindex, parent reconciliation, duplicate blocks, Codex folder recovery and strict quota waits")
+HELPERS

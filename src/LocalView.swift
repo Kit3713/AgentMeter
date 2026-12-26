@@ -209,6 +209,9 @@ private struct LocalTokens: View {
         ForEach(models,id:\.self) { model in
           UsageRow(label:model,c:meter.models[model],color:.white)
           if let r=rates[model] {
+            if r.known("reported-tps")>0 {
+              Text("Mean reported speed · "+speed(r,"reported-tps")).font(.caption).monospacedDigit().foregroundStyle(accent)
+            }
             Text("15 min · "+String(r.requests)+" records   ·   Prefill "+speed(r,"prefill-tps")+"   ·   Decode "+speed(r,"decode-tps"))
               .font(.caption).monospacedDigit().foregroundStyle(soft)
           }
@@ -343,8 +346,11 @@ struct MachineList: View {
             Text(verbatim:peer.host).bold()
             if peer.hub==true { Text("Aggregator").foregroundStyle(accent) }
             if direct.busy.contains(peer.id) { ProgressView().controlSize(.small) }
-            Text(direct.messages[peer.id] ?? "Connecting…").font(.callout).foregroundStyle(soft)
+            let paused=direct.pausedIDs.contains(peer.id)
+            Text(paused ? "Polling paused" : direct.messages[peer.id] ?? "Connecting…").font(.callout).foregroundStyle(soft)
             Spacer()
+            Button(paused ? "Resume" : "Pause") { direct.togglePolling(peer) }
+              .help("Pause polling here. Running tasks on the other computer continue.")
             Button("Disconnect") { direct.remove(peer) }
               .help("Stop polling and remove this computer’s local report. SSH settings are unchanged.")
           }
@@ -368,6 +374,7 @@ struct MachineList: View {
         }
         if !state.result.items.isEmpty {
           FleetOverview(summary:FleetSummary(state.result.items,now:now))
+          SubscriptionList(rows:FleetAccount.rollup(state.result.items,now))
           let (estimate,count,live)=MachineReport.comparison(state.result.items,now)
           if count>0 {
             FleetSavings(value:estimate,label:"Fleet savings · API equivalent · \(count) of \(live) live hosts").modifier(Panel())
@@ -376,7 +383,14 @@ struct MachineList: View {
           }
         }
         ForEach(state.result.items) { item in
-          MachineCard(item:item,now:now,connection:connection(item.id))
+          let route=state.result.connections[item.id.lowercased()] ?? ""
+          let target=route.hasPrefix("hub:") ? String(route.dropFirst(4)) : route=="ssh" ? item.id : ""
+          let peer=direct.peers.first { $0.id==target }
+          MachineCard(item:item,now:now,connection:connection(item.id),
+                      refreshPeer:peer.map { p in
+                        Button("Refresh "+p.host) { direct.poll(p) }
+                          .disabled(direct.busy.contains(p.id) || direct.pausedIDs.contains(p.id))
+                      }.map { AnyView($0) })
         }
         Text("Each percentage uses that machine’s CPU capacity. Reports older than 150 seconds are stale. Reports are snapshots and never added to this Mac’s history.")
           .font(.caption).foregroundStyle(soft)
@@ -395,6 +409,35 @@ struct MachineList: View {
       guard !Task.isCancelled else { return }
       state.result = scanned
       state.refreshing = false
+    }
+  }
+}
+
+private struct SubscriptionList:View {
+  let rows:[FleetAccount]
+  var body:some View {
+    if !rows.isEmpty {
+      DisclosureGroup("Remote accounts · \(rows.count)") {
+        ForEach(rows) { row in
+          VStack(alignment:.leading,spacing:4) {
+            HStack {
+              Text(row.id).bold().textSelection(.enabled)
+              Spacer()
+              Text(row.totals["total"].map { $0.formatted()+" tokens" } ?? "Usage unknown")
+            }
+            HStack {
+              Text(row.hosts.joined(separator:" · "))
+              Spacer()
+              ForEach([300,10080],id:\.self) { minutes in
+                let win=row.windows[minutes]
+                let label=win?["remainingPct"].map { $0.formatted()+"% left" } ?? (win?["uncapped"]==1 ? "Unlimited":"—")
+                Text((minutes==300 ? "5h ":"7d ")+label)
+              }
+            }.foregroundStyle(soft)
+          }.padding(.vertical,4)
+        }
+        Text("Linked plans use one reading per window. Host totals include each machine’s local usage today.").font(.caption)
+      }.modifier(Panel())
     }
   }
 }
@@ -497,6 +540,7 @@ private struct HostHistory: View {
 private struct MachineCard: View {
   let item: MachineReport, now: Int
   var connection = "Local"
+  var refreshPeer: AnyView? = nil
   var body: some View {
     let fresh = item.fresh(now)
     let age = now - item.timestamp
@@ -530,6 +574,9 @@ private struct MachineCard: View {
       }
       Text(item.runtimes.isEmpty ? "No recognized local runtime" : item.runtimes.joined(separator:"  ·  "))
         .font(.callout).foregroundStyle(soft)
+      if connection != "Local" {
+        HostDiagnostics(findings:item.diagnostics(at:now),refresh:refreshPeer)
+      }
       if fresh, let value=item.savings { FleetSavings(value:value,label:"Local usage at Claude API prices") }
       if let history=item.history { HostHistory(points:history) }
       if let tools = item.tools { FleetDetails(item:item,tools:tools) }
@@ -595,6 +642,38 @@ private struct FleetSavings: View {
     return GridRow {
       Text(name)
       ForEach(amounts.indices,id:\.self) { i in Text(amounts[i].formatted()) }
+    }
+  }
+}
+
+private struct HostDiagnostics: View {
+  let findings:[MachineReport.Diagnostic]
+  let refresh:AnyView?
+  func value(_ v:Double?,_ unit:String) -> String {
+    guard let v else { return "—" }
+    return unit=="percent" ? pct(v) : bytes(Int(v))+(unit=="bytes/s" ? "/s" : "")
+  }
+  var body:some View {
+    DisclosureGroup {
+      VStack(alignment:.leading,spacing:8) {
+        Text("Median · previous 15 minutes → most recent 5 minutes").foregroundStyle(soft)
+        ForEach(findings,id:\.metric) { f in
+          HStack {
+            Text(f.label).bold()
+            Text(f.state).foregroundStyle(f.rank>=2 ? Color.orange : soft)
+            Spacer()
+            if f.metric != "coverage" {
+              Text(value(f.baseline,f.unit)+" → "+value(f.recent,f.unit)).monospacedDigit()
+              Text("\(f.baselineCount)/15 → \(f.recentCount)/5 min").foregroundStyle(soft)
+            }
+          }
+          if f.rank>0 { Text(f.action).font(.caption).foregroundStyle(soft) }
+        }
+        refresh
+      }.padding(.top,6)
+    } label: {
+      Label("Diagnostics",systemImage:"waveform.path.ecg").bold()
+      if let f=findings.first { Text(f.label+" · "+f.state).foregroundStyle(f.rank>=2 ? Color.orange : soft) }
     }
   }
 }

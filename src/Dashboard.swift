@@ -421,6 +421,61 @@ private struct TerminalJobsView: View {
   }
 }
 
+private struct HelperBreakdown: View {
+  let agent:Agent, now:Int
+  struct Row:Identifiable {
+    let id:String
+    var tokens=Counts(), cost=APICost(), models=Set<String>()
+  }
+  final class Table: ObservableObject {
+    @Published var rows=[Row]()
+    @Published var failed=false
+  }
+  @StateObject private var table=Table()
+  nonisolated private static func read(_ session:String,_ provider:Int,_ now:Int) -> [Row]? {
+    var summary=[String:Row]()
+    do {
+      try Archive().visit(midnight(now),now+1,only:[provider],helpers:true) { _,f in
+        guard f.session == session else { return }
+        let name=f.helper ?? "Parent / unattributed"
+        summary[name,default:Row(id:name)].tokens += f.counts
+        summary[name,default:Row(id:name)].cost += f.cost
+        summary[name]?.models.insert(f.model)
+      }
+      return summary.values.sorted { $0.tokens.total == $1.tokens.total ? $0.id<$1.id : $0.tokens.total>$1.tokens.total }
+    } catch { return nil }
+  }
+  var body: some View {
+    VStack(alignment:.leading,spacing:5) {
+      if table.failed { Text("Helper history unavailable").foregroundStyle(.secondary) }
+      if !table.rows.isEmpty {
+        Text("Today · included in session totals").bold()
+        Grid(alignment:.trailing,horizontalSpacing:14,verticalSpacing:5) {
+          GridRow {
+            Text("Helper · model").gridColumnAlignment(.leading)
+            Text("Total"); Text("Excl. reads"); Text("Cache reads"); Text("Output"); Text("API est.")
+          }.foregroundStyle(.secondary)
+          ForEach(table.rows) { row in
+            GridRow {
+              Text(row.id+" · "+row.models.sorted().joined(separator:", ")).lineLimit(2)
+              Text(row.tokens.total.formatted()); Text(row.tokens.uncached.formatted())
+              Text(row.tokens.cached.formatted()); Text(row.tokens.output.formatted())
+              Text(row.cost.label).help(row.cost.coverage)
+            }
+          }
+        }.font(.caption.monospacedDigit()).textSelection(.enabled)
+        Text("API estimates exclude subscription fees. * Partial pricing.").font(.caption).foregroundStyle(.secondary)
+      }
+    }.task(id:"\(agent.id):\(now/30)") {
+      let id=agent.id, index=agent.provider, t=now
+      let result=await Task.detached(priority:.utility) { Self.read(id,index,t) }.value
+      guard !Task.isCancelled else { return }
+      table.failed=result==nil
+      table.rows=result ?? []
+    }
+  }
+}
+
 struct LiveTable: View {
   @ObservedObject var store: Store
   let d: ViewData
@@ -512,6 +567,7 @@ struct LiveTable: View {
           if let jobs = a.jobs, !jobs.isEmpty {
             TerminalJobsView(jobs:jobs,now:now,partial:a.jobsPartial == true)
           }
+          if sources[a.provider].kind==1 { HelperBreakdown(agent:a,now:now) }
           if let children = a.children {
             Text("Recent subagents · included in parent totals").bold()
             ForEach(children,id:\.id) { c in

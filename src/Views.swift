@@ -1743,7 +1743,7 @@ struct SettingsView: View {
 }
 
 private let usageLabels = [
-  "decode-tps":"Decode tok/s","prefill-tps":"Prefill tok/s",
+  "reported-tps":"Mean reported tok/s","decode-tps":"Decode tok/s","prefill-tps":"Prefill tok/s",
   "audio-input":"Audio input","audio-output":"Audio output","tool-prompt":"Tool prompt tokens",
   "accepted-prediction":"Prediction accepted","rejected-prediction":"Prediction rejected","tool-calls":"Tool calls",
   "completed":"Normal stops","limited":"Limit stops","tool-stop":"Tool stops","blocked":"Safety stops",

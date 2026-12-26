@@ -52,9 +52,14 @@ jobs:
         env:
           AGENTMETER_TEST_VIEW: ${{ github.workspace }}/build-desktop/preview
       - if: runner.os == 'Windows'
-        run: python Tests/aggregator.py build-desktop/Release/agentmeter.exe
+        run: |
+          python Tests/aggregator.py build-desktop/Release/agentmeter.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python Tests/accounts.py build-desktop/Release/agentmeter.exe
       - if: runner.os == 'Linux'
-        run: python3 Tests/aggregator.py build-desktop/agentmeter
+        run: |
+          python3 Tests/accounts.py build-desktop/agentmeter
+          python3 Tests/aggregator.py build-desktop/agentmeter
       # The Windows offscreen plugin has no system fonts. Capture the native
       # window with synthetic records at laptop display scales as well.
       - if: runner.os == 'Windows'
@@ -85,6 +90,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           swift build -c release
+          python3 Tests/accounts.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/aggregator.py .build/release/agentmeter build-desktop/agentmeter
           bash Tests/fresh.sh .build/release/agentmeter build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
           python3 Desktop/check.py build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop

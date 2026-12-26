@@ -455,7 +455,7 @@ enum MachineCommand {
     func recentMeter() -> Meter? {
       guard detailed, let data = try? Data(contentsOf:cache), let m = try? JSONDecoder().decode(Meter.self,from:data),
         (epoch()-90...epoch()+5).contains(m.updated), midnight(m.updated)==midnight(epoch()),
-        m.today.count == sources.count else { return nil }
+        m.matchesProfiles else { return nil }
       return m
     }
     var counter = options["--tokens"] == nil && (!detailed || recentMeter() != nil) ? nil : TokenCounter()
@@ -505,5 +505,49 @@ enum MachineCommand {
       if interval > 0 { RunLoop.current.run(until:Date().addingTimeInterval(Double(interval))) }
     } while interval > 0
     #endif
+  }
+}
+
+extension MachineReport {
+  struct Diagnostic {
+    let metric:String, unit:String, state:String, action:String
+    let rank:Int, recentCount:Int, baselineCount:Int
+    let recent:Double?, baseline:Double?
+    init(_ h:AMHealth) {
+      metric=String(cString:h.metric); unit=String(cString:h.unit)
+      state=String(cString:h.state); action=String(cString:h.action)
+      rank=Int(h.rank); recentCount=Int(h.recentCount); baselineCount=Int(h.baselineCount)
+      recent=h.recent<0 ? nil : h.recent
+      baseline=h.baseline<0 ? nil : h.baseline
+    }
+    func fields(_ details:Bool) -> [String:Any] {
+      var row:[String:Any]=["metric":metric,"state":state,"unit":unit]
+      row["recentMedian"]=recent; row["baselineMedian"]=baseline
+      if details {
+        row["action"]=action
+        row["recentSamples"]=recentCount; row["baselineSamples"]=baselineCount
+      }
+      return row
+    }
+    var label:String {
+      switch metric {
+      case "cpuPct": return "AI CPU"
+      case "memoryBytes": return "AI memory"
+      case "runtimeCPUPercent": return "Runtime CPU"
+      case "writeBps": return "AI writes"
+      default: return "Report"
+      }
+    }
+  }
+  func diagnostics(at now:Int) -> [Diagnostic] {
+    let points=(history ?? []).filter{$0.count==5}.prefix(60).flatMap{$0.map{Int64($0)}}
+    let partial=truncated==true || tokensPartial==true || (tools==nil && tokens==nil)
+    return points.withUnsafeBufferPointer { buffer in
+      (0...4).compactMap { i -> Diagnostic? in
+        let h=am_health(Int64(now),Int64(timestamp),buffer.baseAddress,Int32(buffer.count/5),
+                        Int32(i),partial ? 1:0,platform=="Windows" ? 1:0)
+        return h.rank<0 ? nil : Diagnostic(h)
+      }.sorted{$0.rank>$1.rank}
+    }
   }
 }

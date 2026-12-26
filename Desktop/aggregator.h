@@ -119,7 +119,7 @@ inline QJsonArray reports(const QJsonObject &config,bool linked) {
     return result;
 }
 inline QJsonObject phone(const QJsonArray &reports,qint64 now) {
-    QJsonArray machines,limits,agents,usage;
+    QJsonArray machines,limits,agents,usage,profiles;
     qint64 total=0,active=0,seen=0;
     int fresh=0,partial=0;
     for (QJsonValue m:reports) {
@@ -130,6 +130,8 @@ inline QJsonObject phone(const QJsonArray &reports,qint64 now) {
         auto copy=m.toObject();
         qint64 n=0,a=0;
         if (!Fleet::decode(copy,n,a,true)) continue;
+        copy["fresh"]=true;
+        profiles.append(copy);
         total+=n; active+=a; ++fresh; seen=qMax(seen,t);
         if (m["tools"].isArray() || m["tokens"].isArray()) machine["tokensToday"]=n;
         if (m["tools"].isArray()) machine["activeAgents"]=a;
@@ -147,7 +149,7 @@ inline QJsonObject phone(const QJsonArray &reports,qint64 now) {
             QJsonArray windows;
             for (QJsonValue q:copy.value("readings").toObject().value("quotas").toArray()) {
                 const auto v=q["values"];
-                if (v["sourceIndex"].toInt()!=p) continue;
+                if (q["account"].isString() || v["sourceIndex"].toInt()!=p) continue;
                 if (v["uncapped"].toInt()==1) limit["plan"]="5h unlimited";
                 else windows.append(QJsonObject{{"label",v["minutes"].toInt()==300?"5h":"7d"},{"left",v["remainingPct"]},{"reset",v["reset"]}});
             }
@@ -157,6 +159,19 @@ inline QJsonObject phone(const QJsonArray &reports,qint64 now) {
                 limit["tokensToday"]=tool["input"].toInteger()+tool["cached"].toInteger()+tool["output"].toInteger();
             limits.append(limit);
         }
+    }
+    for (QJsonValue row : Fleet::accounts(profiles)) {
+        if (row["windows"].toArray().isEmpty()) continue;
+        const auto account=row["account"].toString();
+        QJsonObject limit{{"name",row["tool"].toString()+" · "+(row["linked"].toBool()?account.left(8):account)}};
+        if (row["total"].isDouble()) limit["tokensToday"]=row["total"];
+        QJsonArray windows;
+        for (QJsonValue w : row["windows"].toArray()) {
+            if (w["uncapped"].toInt()==1) limit["plan"]="5h unlimited";
+            else windows.append(QJsonObject{{"label",w["minutes"].toInt()==300?"5h":"7d"},{"left",w["remainingPct"]},{"reset",w["reset"]}});
+        }
+        limit["windows"]=windows;
+        limits.append(limit);
     }
     QJsonObject doc{{"v",1},{"now",now},{"machines",machines},{"limits",limits},
         {"fleet",QJsonObject{{"fresh",fresh},{"stale",reports.size()-fresh},{"partial",partial}}}};

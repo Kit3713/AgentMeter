@@ -4,8 +4,7 @@
 // Only touch the personal settings file. Never execute a pre-existing command.
 namespace ClaudeConnection {
 inline QString path() {
-    const auto root=qEnvironmentVariable("CLAUDE_CONFIG_DIR", QDir::homePath()+"/.claude");
-    return QDir::isAbsolutePath(root) ? QDir(root).filePath("settings.json") : QString();
+    return QFileInfo(Accounts::all().at(1).folder).absolutePath()+"/settings.json";
 }
 inline QString command() {
 #ifdef Q_OS_WIN
@@ -58,17 +57,20 @@ inline QString configure(const QString &file,const QString &cmd,QString action="
     if (!out.commit()) return "unwritable";
     return action=="connect" ? "configured" : "off";
 }
-inline QJsonObject status(QString action="status") {
-    const auto state=configure(path(),command(),action);
+inline QJsonObject status(QString action="status",int provider=1) {
+    const auto &profile=Accounts::all().at(provider);
+    auto cmd=command();
+    if (provider!=1) cmd.replace("--statusline","--statusline --account "+profile.key);
+    const auto state=configure(QFileInfo(profile.folder).absolutePath()+"/settings.json",cmd,action);
     QJsonObject result{{"configuration",state}};
     QJsonObject fresh;
     const auto now=QDateTime::currentSecsSinceEpoch();
     Limits::local(fresh,QDir::homePath(),now);
     for (int m : {300,10080}) {
-        const auto row=fresh.value(Limits::key(1,m));
+        const auto row=fresh.value(Limits::key(provider,m));
         if (!row.isUndefined()) result[m==300 ? "five_hour" : "seven_day"]=row;
     }
-    if (QFileInfo(Limits::statusPath()).exists()) result["lastReceipt"]=QFileInfo(Limits::statusPath()).lastModified().toSecsSinceEpoch();
+    if (QFileInfo(Limits::statusPath(provider)).exists()) result["lastReceipt"]=QFileInfo(Limits::statusPath(provider)).lastModified().toSecsSinceEpoch();
     return result;
 }
 inline bool test(QString folder) {

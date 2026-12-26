@@ -1,5 +1,7 @@
 # Fleet setup · AgentMeter 0.6
 
+See [0.6.1 diagnostics and polling controls](FLEET-DIAGNOSTICS.md) for features on the development branch.
+
 Choose one always-on machine as your aggregator. A Mac, Windows desktop or Linux server can collect its own readings plus reports from trusted SSH peers and a shared folder. The desktop and CLI share settings for the same user. The phone reads one private HTTPS feed. If a laptop sleeps, its row ages out and the server keeps collecting other machines.
 
 ## Set up from any desktop

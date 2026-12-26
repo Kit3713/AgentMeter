@@ -283,3 +283,32 @@ extension MetricsTests {
     XCTAssertNil(short.lastOutputTPS)
   }
 }
+
+extension MetricsTests {
+  func testLocalReportedSpeedAndCachedPrefill() {
+    let h=History(), reader=LogReader(h)
+    let stats:ObjectMap=["input_tokens":50,"total_output_tokens":20,"reasoning_output_tokens":7,
+      "tokens_per_second":23.75,"time_to_first_token_seconds":0.125,"model_load_time_seconds":1.5]
+    let row:ObjectMap=["model_instance_id":"sample","response_id":"lm1","created":h.now,"stats":stats]
+    reader.local(row,0)
+    reader.local(row,0)
+    reader.local(["created":h.now,"model_instance_id":"sample","stats":stats],0)
+    reader.local(["created":h.now,"response_id":"bad","model_instance_id":"sample",
+      "stats":["input_tokens":1,"total_output_tokens":1,"reasoning_output_tokens":2]],0)
+    XCTAssertEqual(h.pending.count,1)
+    var v=Report.Values()
+    for (_,f) in h.pending { v.add(f.counts) }
+    XCTAssertEqual(v.counts.total,70)
+    XCTAssertEqual(v.counts.reasoning,7)
+    XCTAssertEqual(v.value("reported-tps"),24)
+    XCTAssertEqual(v.value("ttft-ms"),125)
+    XCTAssertEqual(v.value("load-ms"),1500)
+    XCTAssertNil(v.value("decode-tps"))
+    reader.local(["id":"ollama1","created":h.now,"model":"sample","done":true,"prompt_eval_count":50,
+      "prompt_eval_cached_count":30,"eval_count":9,"prompt_eval_duration":100000000,"eval_duration":300000000],0)
+    if let last=h.pending.last { v.add(last.1.counts) }
+    XCTAssertEqual(v.value("decode-tps"),30)
+    XCTAssertEqual(v.value("prefill-tps"),200)
+    XCTAssertEqual(v.known("reported-tps"),1)
+  }
+}

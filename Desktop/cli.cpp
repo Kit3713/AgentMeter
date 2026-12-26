@@ -6,9 +6,207 @@
 #include "fleet.h"
 #include "limits.h"
 
+static int accountsCommand(QStringList args)
+{
+    auto print=[](QJsonObject obj){
+        QTextStream(stdout)<<QJsonDocument(obj).toJson(QJsonDocument::Compact)<<Qt::endl;
+        return obj.contains("error") ? 1 : 0;
+    };
+    const bool scan=args.removeAll("--scan");
+    const bool models=args.removeAll("--models");
+    args.removeAll("--json");
+    if (args.value(0)=="--help") {
+        QTextStream(stdout)<<"agentmeter accounts [--provider claude|codex | --account KEY] [--models] [--scan] [--json]\n"
+          <<"agentmeter accounts add claude|codex LABEL LOG_FOLDER\n"
+          <<"agentmeter accounts remove KEY | link KEY [16-hex-code] | unlink KEY\n"
+          <<"Use a separate projects or sessions directory for each login. Reopen after changes."<<Qt::endl;
+        return 0;
+    }
+    const QStringList families{"codex","claude"};
+    if (!args.isEmpty() && args[0]!="--provider" && args[0]!="--account") {
+        if (scan || models) return 1;
+        return print(Accounts::edit(args));
+    }
+    const bool byAccount=args.value(0)=="--account";
+    const int target=byAccount ? Accounts::find(Accounts::all(),args.value(1)) : -1;
+    if (!args.isEmpty() && (args.size()!=2 || (byAccount ?
+        target<0 || Accounts::all().at(target).kind>1 : !families.contains(args[1])))) return 1;
+    if (Accounts::load().isEmpty()) return print({{"error","Check your account settings."}});
+    QJsonObject data,modelData;
+    if (scan) {
+        const auto snap=Reader().scan(QDir::homePath(),QSettings().value("local").toString(),true);
+        data=snap.json("providers");
+        if (models) modelData=snap.json("models");
+    } else {
+        data=liveQuery("providers",{},0);
+        if (data.isEmpty()) data=readSummary("providers",{});
+        if (models) {
+            modelData=liveQuery("models",{},0);
+            if (modelData.isEmpty()) modelData=readSummary("models",{});
+        }
+    }
+    const auto now=QDateTime::currentSecsSinceEpoch();
+    const auto age=now-data["asOf"].toInteger();
+    if (!Accounts::matches(data) || age < -5 || age>90 || QDateTime::fromSecsSinceEpoch(now-age).date()!=QDate::currentDate()) data={};
+    auto limits=data["quotas"].toObject();
+    Limits::local(limits,QDir::homePath(),now);
+    const auto buckets=modelData["models"].toObject();
+    QJsonArray rows;
+    for (int i=0;i<Accounts::all().size();++i) {
+        const auto &p=Accounts::all().at(i);
+        if (p.kind>1 || (byAccount ? i!=target : !args.isEmpty() && args[1]!=families[p.kind])) continue;
+        const bool detected=QFileInfo(p.folder).isReadable() && QFileInfo(p.folder).isDir();
+        QJsonObject row{{"account",p.key},{"label",p.label},{"provider",families[p.kind]},
+            {"detected",detected},{"attribution","profile"},{"linked",!p.link.isEmpty()}};
+        const auto counts=data["providers"][p.name()].toObject();
+        if (detected && !data.isEmpty()) {
+            for (const auto key : {"total","input","output","cached","records","estimatedUSD","pricedRecords"})
+                if (counts.contains(key)) row[key]=counts.value(key);
+            if (models && Accounts::matches(modelData) && modelData["asOf"]==data["asOf"]) {
+                QJsonObject details;
+                const auto prefix=p.name()+" · ";
+                for (auto it=buckets.begin();it!=buckets.end();++it) if (it.key().startsWith(prefix)) {
+                    QJsonObject countsByModel;
+                    for (const auto key : {"total","input","cached","output"}) countsByModel[key]=it.value().toObject().value(key);
+                    details[it.key().mid(prefix.size())]=countsByModel;
+                }
+                row["models"]=details;
+            }
+            if (counts.isEmpty() && !data["partial"].toBool()) row["total"]=0;
+        }
+        QJsonArray windows;
+        for (int m : {300,10080}) {
+            auto w=limits.value(Limits::key(i,m)).toObject();
+            w["minutes"]=m;
+            w["state"]=w["uncapped"].toBool()?"uncapped":w["usedPct"].isDouble()?"fresh":"unknown";
+            windows.append(w);
+        }
+        row["windows"]=windows;
+        rows.append(row);
+    }
+    return print({{"accounts",rows},{"asOf",data.value("asOf")},{"partial",data.isEmpty() || data["partial"].toBool()}});
+}
+static int waitForQuota(const QStringList &args)
+{
+    auto help=[](int status) {
+        QTextStream(status ? stderr : stdout)
+            <<"agentmeter wait claude|codex|gemini|AGC|KEY --window 5h|7d --below USED_PERCENT [--timeout SECONDS] [--json]\n"
+            <<"Read local dashboard and Claude status data every 15s. Only fresh readings strictly below the threshold qualify.\n"
+            <<"Timeout exits 3 (default 86400, 0 checks once, max 604800)."<<Qt::endl;
+        return status;
+    };
+    if (args==QStringList{"--help"} || args==QStringList{"-h"}) return help(0);
+    const int provider=Accounts::find(Accounts::all(),args.value(args.value(0)=="--account"?1:0));
+    if (provider<0) return help(1);
+    QMap<QString,QString> options;
+    for (int i=args.value(0)=="--account"?2:1;i<args.size();++i) {
+        const auto flag=args.at(i);
+        if (options.contains(flag)) return help(1);
+        if (flag=="--json") { options.insert(flag,"yes"); continue; }
+        if (!QStringList{"--window","--below","--timeout"}.contains(flag) || ++i>=args.size()) return help(1);
+        options.insert(flag,args.at(i));
+    }
+    const auto window=options.value("--window");
+    auto threshold=options.value("--below").toDouble();
+    bool ok=false;
+    const int seconds=options.value("--timeout","86400").toInt(&ok);
+    if (!(threshold>0 && threshold<=100) || (window!="5h" && window!="7d") || !ok || seconds<0 || seconds>604800)
+        return help(1);
+    const auto minutes=window=="5h" ? 300 : 10080;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    for (;;) {
+        auto snapshot=liveQuery("providers",{},0);
+        if (snapshot.isEmpty()) snapshot=readSummary("providers",{});
+        auto now=QDateTime::currentSecsSinceEpoch();
+        const auto age=now-snapshot["asOf"].toInteger();
+        auto limits=age>=-5 && age<=90 ? snapshot["quotas"].toObject() : QJsonObject{};
+        Limits::local(limits,QDir::homePath(),now);
+        const auto row=limits.value(Limits::key(provider,minutes)).toObject();
+        if (row["usedPct"].isDouble() && row["usedPct"].toDouble()<threshold) {
+            const auto key=Accounts::all().at(provider).key;
+            auto result=row;
+            result["account"]=key;
+            if (options.contains("--json")) QTextStream(stdout)<<QJsonDocument(result).toJson(QJsonDocument::Compact)<<Qt::endl;
+            else QTextStream(stdout)<<key<<" "<<window<<" "<<row["usedPct"].toDouble()<<"% used · "
+                                    <<row["remainingPct"].toDouble()<<"% left"<<Qt::endl;
+            return 0;
+        }
+        auto left=seconds*1000LL-elapsed.elapsed();
+        if (left<=0) {
+            QTextStream(stderr)<<"Timeout waiting for a fresh reading below the threshold."<<Qt::endl;
+            return 3;
+        }
+        QThread::msleep(static_cast<unsigned long>(qMin<qint64>(15000,left)));
+    }
+}
+
 int runQuery(int argc, char **argv)
 {
     QCoreApplication app(argc,argv);
+    if (app.arguments().value(1)=="accounts") return accountsCommand(app.arguments().mid(2));
+    if (app.arguments().value(1)=="helpers") {
+        auto usage=[](int code) {
+            QTextStream(code ? stderr : stdout)<<"agentmeter helpers --json [--account KEY] [--session ID] [--limit 1-1000] [--scan]"<<Qt::endl;
+            return code;
+        };
+        const auto args=app.arguments().mid(2);
+        if (args==QStringList{"--help"}) return usage(0);
+        QString session, prefix;
+        int limit=20;
+        QSet<QString> seen;
+        for (int i=0;i<args.size();++i) {
+            const auto flag=args.at(i);
+            if (seen.contains(flag)) return usage(1);
+            seen.insert(flag);
+            if (flag=="--json" || flag=="--scan") continue;
+            if (++i>=args.size() || args[i].isEmpty() || args[i].startsWith("--")) return usage(1);
+            if (flag=="--session") session=args[i];
+            else if (flag=="--account") {
+                const int p=Accounts::find(Accounts::all(),args[i]);
+                if (p<0 || Accounts::all().at(p).kind!=1) return usage(1);
+                prefix=Accounts::all().at(p).name()+" · ";
+            }
+            else if (flag=="--limit") {
+                limit=args.at(i).toInt();
+                if (limit<1 || limit>1000) return usage(1);
+            } else return usage(1);
+        }
+        if (!seen.contains("--json")) return usage(1);
+        auto data=liveQuery("helpers",session,0);
+        if ((!data.contains("helpers") || !Accounts::matches(data)) && seen.contains("--scan"))
+            data=Reader().scan(QDir::homePath(),QSettings().value("local").toString(),true).json("helpers",session);
+        const auto age=QDateTime::currentSecsSinceEpoch()-data["asOf"].toInteger();
+        if (!data.contains("helpers") || !Accounts::matches(data) || age < -5 || age>90) {
+            QTextStream(stderr)<<"Open an updated dashboard or use --scan."<<Qt::endl;
+            return 2;
+        }
+        const auto groups=data["helpers"].toObject();
+        QStringList keys;
+        qint64 total=0;
+        for (auto i=groups.begin();i!=groups.end();++i) {
+            if (!session.isEmpty() && i.value().toObject()["session"].toString()!=session) continue;
+            if (!i.key().startsWith(prefix)) continue;
+            keys<<i.key();
+            total+=i.value().toObject()["total"].toInteger();
+        }
+        std::sort(keys.begin(),keys.end(),[&](const QString &a,const QString &b) {
+            auto x=groups.value(a)["total"].toInteger(), y=groups.value(b)["total"].toInteger();
+            return x==y ? a<b : x>y;
+        });
+        QJsonArray rows;
+        for (const auto &key : keys.mid(0,limit)) {
+            QJsonObject row{{"key",key}};
+            for (const auto *field : {"models","total","uncached","cached","output","records","pricedRecords","estimatedUSD"})
+                row[field]=groups.value(key)[field];
+            rows.append(row);
+        }
+        const QJsonObject out{{"asOf",data.value("asOf")},{"matches",qint64(keys.size())},{"total",total},
+                              {"partial",data.value("partial")},{"rows",rows}};
+        QTextStream(stdout)<<QJsonDocument(out).toJson(QJsonDocument::Compact)<<Qt::endl;
+        return data["partial"].toBool() ? 2 : 0;
+    }
+    if (app.arguments().value(1)=="wait") return waitForQuota(app.arguments().mid(2));
     if (app.arguments().value(1)=="local") {
         const auto args=app.arguments().mid(2);
         QSettings settings;
@@ -56,7 +254,7 @@ int runQuery(int argc, char **argv)
     if (QStringList{"impact","disk","diagnose"}.contains(app.arguments().value(1))) return resourceQuery(app.arguments());
     if (app.arguments().value(1)=="fleet") return Hub::cli(app.arguments().mid(2));
     QCommandLineParser parser;
-    parser.setApplicationDescription("AgentMeter local usage today. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
+    parser.setApplicationDescription("AgentMeter local usage today. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Use accounts --help for multiple profiles. Use helpers --json for a short Claude breakdown. See wait --help for quiet quota notifications. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
     parser.addOption({"snapshot","Include numeric agent, usage, process and quota details on stdout."});
     parser.addOption({"models","Include the top 24 model identifiers in a Fleet report."});
     parser.addOption({"report","Print one Fleet JSON report or write to --folder. Also accepts report --name HOST --details.","host"});
@@ -71,7 +269,7 @@ int runQuery(int argc, char **argv)
     parser.addOption({"compact","Return just the requested group, tree or fleet summary plus status."});
     const auto help = parser.addHelpOption();
     parser.addOption({"json","Print today's local counters as JSON."});
-    parser.addOption({"by","Group rows by providers, models, sessions or agents.","group","providers"});
+    parser.addOption({"by","Group rows by providers, models, sessions, agents or helpers (Claude parent split including unattributed).","group","providers"});
     parser.addOption({"left","Compare two exact group keys with --by models --right KEY --json.","key"});
     parser.addOption({"right","Baseline model group. Differences are left minus right.","key"});
     parser.addOption({"view","With --by agents, show recent, running, today or attention.","scope","recent"});
@@ -79,6 +277,7 @@ int runQuery(int argc, char **argv)
     parser.addOption({"minutes","Limit grouped values to N clock minutes today including the current minute.","N"});
     parser.addOption({"scan","Read eligible logs once if no running dashboard is available."});
     parser.addOption({"claude-connection","Inspect or change your personal Claude Code status line. Preserves custom commands.","status|connect|disconnect"});
+    parser.addOption({"account","Claude profile for --statusline or --claude-connection.","key"});
     parser.addOption({"statusline","Read Claude Code status line JSON on stdin. Store quota fields only."});
     parser.addOption({"from","Scan local logs starting on this date (YYYY-MM-DD). Requires --scan.","date"});
     parser.addOption({"through","Last calendar day to include (YYYY-MM-DD). Requires --from.","date"});
@@ -89,6 +288,7 @@ int runQuery(int argc, char **argv)
     };
     // Match the native Swift reporter over SSH and keep existing Qt flags working.
     auto arguments=app.arguments();
+    if (arguments.value(1)=="statusline") arguments[1]="--statusline";
     if (arguments.value(1)=="report") {
         if (arguments.size()<4 || arguments[2]!="--name" || !Fleet::valid(arguments[3])) return printHelp(1);
         arguments.removeAt(1);
@@ -100,11 +300,32 @@ int runQuery(int argc, char **argv)
         return printHelp(1);
     }
     if (parser.isSet(help)) return printHelp(0);
+    int profile=1;
+    if (parser.isSet("account") && !parser.isSet("claude-connection") && !parser.isSet("statusline")) return printHelp(1);
+    if (parser.isSet("claude-connection") || parser.isSet("statusline")) {
+        const auto list=Accounts::load();
+        if (list.isEmpty()) return 1;
+        if (parser.isSet("account")) profile=Accounts::find(list,parser.value("account"));
+        else if (qEnvironmentVariableIsSet("CLAUDE_CONFIG_DIR")) {
+            profile=-1;
+            const auto root=QDir::fromNativeSeparators(qEnvironmentVariable("CLAUDE_CONFIG_DIR"));
+            if (!QDir::isAbsolutePath(root)) return 1;
+            const QFileInfo path(QDir(root).filePath("projects"));
+            const auto canonical=path.canonicalFilePath();
+            for (int i=1;i<list.size();++i) {
+                if (list[i].kind!=1) continue;
+                const auto folder=QDir::cleanPath(list[i].folder);
+                if (folder==QDir::cleanPath(path.filePath()) ||
+                    (!canonical.isEmpty() && QFileInfo(folder).canonicalFilePath()==canonical)) profile=i;
+            }
+        }
+        if (profile<0 || list[profile].kind!=1) return 1;
+    }
     if (parser.isSet("claude-connection")) {
         const auto action=parser.value("claude-connection");
         if (!QStringList{"status","connect","disconnect"}.contains(action) ||
-            parser.optionNames().size()!=1 || !parser.positionalArguments().isEmpty()) return printHelp(1);
-        auto result=ClaudeConnection::status(action);
+            parser.optionNames().size()!=(parser.isSet("account")?2:1) || !parser.positionalArguments().isEmpty()) return printHelp(1);
+        auto result=ClaudeConnection::status(action,profile);
         QTextStream(stdout)<<QJsonDocument(result).toJson(QJsonDocument::Compact)<<Qt::endl;
         if (action=="status") return 0;
         return result["configuration"]==(action=="connect" ? "configured" : "off") ? 0 : 2;
@@ -196,7 +417,7 @@ int runQuery(int argc, char **argv)
         } while (interval);
         return 0;
     }
-    if (parser.isSet("statusline")) return Limits::statusLine();
+    if (parser.isSet("statusline")) return Limits::statusLine(profile);
     const auto from = QDate::fromString(parser.value("from"),Qt::ISODate);
     auto through = QDate::fromString(parser.value("through"),Qt::ISODate);
     if (!parser.isSet("through")) through = QDate::currentDate();

@@ -22,6 +22,7 @@ struct Setup: View {
               if let original { Brand(index: original) }
               VStack(alignment: .leading) {
                 Text(src.label).bold()
+                if src.kind<2 { Text(src.key).font(.caption.monospaced()).textSelection(.enabled) }
                 Text(src.path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                   .truncationMode(.middle)
               }
@@ -34,6 +35,14 @@ struct Setup: View {
                 Text(compact(data.meter.week[i].total) + " in 7d").foregroundStyle(.mint)
               } else {
                 Text("Folder found").foregroundStyle(.secondary)
+              }
+              if i>=5,src.kind==1,let original {
+                Button("Connect limits") { store.note=connectClaude(original) }
+              }
+              if src.kind<2 {
+                Button(src.fleetID==nil ? "Link account…" : "Linked · "+String((src.fleetID ?? "").prefix(6))) {
+                  link(i)
+                }.help("Use the same private link code on each machine sharing this subscription.")
               }
               if i >= 5 { Button("Remove") { store.draft.remove(at: i) } }
             }.modifier(Panel())
@@ -81,10 +90,27 @@ struct Setup: View {
       Color(red: 0.063, green: 0.076, blue: 0.105)
     ).preferredColorScheme(.dark)
   }
+  func link(_ i:Int) {
+    let alert=NSAlert()
+    alert.messageText="Link "+store.draft[i].label+" across machines"
+    alert.informativeText="Copy this code to the same subscription on other machines. Only the code is shared in detailed fleet reports. Leave blank to unlink. Save and reopen to apply."
+    let input=NSTextField(frame:NSRect(x:0,y:0,width:260,height:26))
+    input.stringValue=store.draft[i].fleetID ?? Source.newLink()
+    alert.accessoryView=input
+    alert.addButton(withTitle:"Apply")
+    alert.addButton(withTitle:"Cancel")
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    let value=input.stringValue.lowercased().trimmingCharacters(in:.whitespaces)
+    guard value.isEmpty || (Source.validLink(value) && !store.draft.indices.contains(where:{ $0 != i && store.draft[$0].fleetID==value })) else {
+      store.note="Use a unique 16-digit hexadecimal link code."; return
+    }
+    store.draft[i].fleetID=value.isEmpty ? nil : value
+  }
   func pick() {
     let name = store.label.trimmingCharacters(in: .whitespacesAndNewlines)
     guard name.range(of: "^[A-Za-z0-9 ._-]{1,32}$", options: .regularExpression) != nil,
-      !store.draft.contains(where: { $0.label.lowercased() == name.lowercased() }),
+      !store.draft.contains(where: { $0.label.lowercased()==name.lowercased() || $0.key==name.uppercased() }),
+      !["claude","gemini"].contains(name.lowercased()),
       store.draft.count < 32
     else {
       store.note =
@@ -97,6 +123,9 @@ struct Setup: View {
     panel.showsHiddenFiles = true
     panel.message = "Select only this account’s usage log folder."
     guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
+    if (store.sourceKind==1 && url.lastPathComponent != "projects") || (store.sourceKind==0 && url.lastPathComponent != "sessions") {
+      store.note="Choose the Claude projects folder or Codex sessions folder for this login."; return
+    }
     let path = url.path + "/"
     guard url.pathComponents.count >= 4,
       !store.draft.contains(where: { item in
@@ -107,9 +136,7 @@ struct Setup: View {
       store.note = "Use a dedicated folder that does not overlap another source."
       return
     }
-    let key =
-      "P"
-      + String((6...100).first { n in !store.draft.contains { $0.key == "P" + String(n) } } ?? 100)
+    let key = Source.newKey()
     store.draft.append(
       Source(label: name, key: key, kind: store.sourceKind, path: url.path, enabled: true))
     store.label = ""
@@ -118,6 +145,16 @@ struct Setup: View {
   func save() {
     do {
       try ensureSupport()
+      let fd=open(support.appendingPathComponent("sources.lock").path,O_CREAT|O_RDWR|O_NOFOLLOW,0o600)
+      guard fd>=0 else { throw CocoaError(.fileWriteUnknown) }
+      defer { _=close(fd) }
+      guard lockf(fd,F_TLOCK,0)==0 else { store.note="Account settings busy. Try again."; return }
+      if fm.fileExists(atPath:Source.file.path) {
+        guard (try? Source.file.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink)==false,
+          let original=try? JSONDecoder().decode([Source].self,from:Data(contentsOf:Source.file)),original==sources else {
+          store.note="Account list changed or unreadable. Reopen AgentMeter first."; return
+        }
+      }
       try JSONEncoder().encode(store.draft).write(to: Source.file, options: .atomic)
       store.settings.set(store.setupClaude, forKey:"checkClaude")
       store.settings.set(store.setupCodex, forKey:"checkCodex")
