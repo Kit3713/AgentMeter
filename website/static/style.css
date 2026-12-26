@@ -50,7 +50,7 @@ p{color:var(--muted)}
 .pitch p{font-size:clamp(17px,1.4vw,20px);line-height:1.62;letter-spacing:-.32px;max-width:438px;text-wrap:pretty}
 .actions{gap:12px;margin-top:32px;flex-wrap:wrap}
 .pitch .actions .primary{padding-inline:27px}
-.platforms{margin-top:23px;gap:22px;color:#9ca7b6;font-size:13px}
+.platforms{flex-wrap:wrap;margin-top:23px;gap:12px 18px;color:#9ca7b6;font-size:13px}
 .platforms a{gap:7px}
 .platforms .ico{width:16px;height:16px}
 .monitor,.terminal{overflow:hidden;border:1px solid #3a4151;border-radius:20px;background:#10141cf7;box-shadow:0 28px 80px #0007,0 0 0 5px #c4def006,inset 0 1px #ffffff09;font-variant-numeric:tabular-nums;min-width:0}
@@ -167,6 +167,14 @@ footer .brand{font-size:20px}
 .prose strong{color:white}
 details{padding:18px 0;border-bottom:1px solid var(--edge)}
 summary{cursor:pointer;font-weight:600}
+#mobile{text-align:center}
+#mobile h2+p{margin-top:18px;color:var(--muted)}
+.companions{grid-template-columns:repeat(2,minmax(0,1fr));max-width:880px;margin-inline:auto}
+.companions article:first-child>.ico{color:var(--mint)}
+.companions article:last-child>.ico{color:var(--blue)}
+.companions .more{flex-direction:row;gap:8px 22px}
+.companions .pending{display:flex;align-items:center;justify-content:center;min-height:46px;margin:24px auto 14px;color:var(--blue);font-weight:500;font-size:14px}
+.companions a .ico{width:16px}
 @media(min-width:901px) and (max-width:1120px){
  .wrap{width:92%}.intro{gap:3%;grid-template-columns:44fr 53fr}.pitch h1{font-size:5.7vw}.pitch p{font-size:16px;max-width:365px}
  .pitch .button,.pitch .actions .primary{padding-inline:15px;height:46px;font-size:14px}
@@ -211,6 +219,7 @@ summary{cursor:pointer;font-weight:600}
 }
 @media(max-width:380px){
  .pitch .button,.pitch .actions .primary{padding-inline:9px;font-size:13px}
+ .platforms{gap:12px}.platforms a{gap:3px}.platforms .ico{width:13px}
  .pitch .ico{width:15px}.agent img{width:13px}.stats .ico{display:none}.stats button{padding-inline:.5em}
  .compatible .wrap div{font-size:13px}.head .git .ico{display:none}.agent{font-size:.97em}.pane{padding-inline:1em}
 }

@@ -65,3 +65,15 @@ test('static origin handles missing content, redirects, methods and revalidation
   assert.match(head.headers.get('content-type'),/^text\/javascript/)
   assert.equal((await get('/site.js',{headers:{'If-None-Match':head.headers.get('etag')}})).status,304)
 })
+
+test('mobile links separate signed downloads from public beta invitations', async()=>{
+  const {mobile,betaLinks,testFlight,playTest}=await import('./release.mjs')
+  const page=await (await get('/')).text()
+  for(const link of [mobile.apk,mobile.apkChecksums,mobile.phoneSource,...[testFlight,playTest].filter(Boolean)])
+    assert.ok(page.includes('href="'+link+'"'),link)
+  assert.doesNotMatch(page,/appstoreconnect\.apple\.com|play\.google\.com\/console|\.aab"|\.ipa"/)
+  assert.match(betaLinks('','').iosAction,/Awaiting Apple review/)
+  assert.match(betaLinks('https://testflight.apple.com/join/ABcd1234','').iosAction,/Join TestFlight/)
+  assert.throws(()=>betaLinks('https://appstoreconnect.apple.com/apps',''))
+  assert.throws(()=>betaLinks('','https://play.google.com/console'))
+})

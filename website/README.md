@@ -10,6 +10,10 @@ The public product site is a static bundle. It includes an interactive demo with
 
 [The public website](https://kit3713.github.io/AgentMeter/) updates from main after the website workflow passes. The project build uses `SITE_BASE=/AgentMeter node website/build.mjs` and `node --test website/pages-test.mjs`. Only that build uses the repository path. The standalone artifact and container serve from the domain root. Pages does not apply the Cloudflare-specific `_headers` file.
 
+## Mobile testing
+
+The [mobile section](https://kit3713.github.io/AgentMeter/#mobile) tracks a separate Android prerelease with its signed APK and checksums. Update `androidTag`, `apkName` and the visible build numbers together. In `release.mjs`, set `testFlight` only after verifying a working public Apple invitation. Set `playTest` only when Google Play open testing is live. Private tester links, store administration URLs, upload bundles, keys and review contact details do not belong on the site.
+
 ## Self-host with Cloudflare Tunnel
 
 For a connector running directly on the same machine, use Docker Compose v2.
