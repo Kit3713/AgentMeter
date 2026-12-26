@@ -40,7 +40,31 @@ class IndexDatabase {
     guard sqlite3_open_v2(url.path, &db, flags, nil) == SQLITE_OK else { throw Failure.database }
     sqlite3_busy_timeout(db, 600)
     try run("PRAGMA trusted_schema=OFF")
+    #if os(macOS)
+    if !write, !fm.fileExists(atPath:url.path+"-wal") || !fm.fileExists(atPath:url.path+"-shm") {
+      try prepareReadOnlyWAL()
+    }
+    #endif
   }
+
+  #if os(macOS)
+  // The system SQLite can refuse a checkpointed WAL file copied without its
+  // sidecars. Ask SQLite to provision *only* its own companion files through
+  // a short-lived query-only handle. Never disable locking or ignore a WAL.
+  private func prepareReadOnlyWAL() throws {
+    sqlite3_busy_timeout(db,0)
+    defer { sqlite3_busy_timeout(db,600) }
+    do { _ = try scalar("PRAGMA schema_version") }
+    catch Failure.database where sqlite3_errcode(db) == SQLITE_CANTOPEN {
+      let companion = try IndexDatabase(url:url,write:true,create:false)
+      try companion.run("PRAGMA query_only=ON")
+      _ = try companion.scalar("PRAGMA schema_version")
+      try withExtendedLifetime(companion) {
+        _ = try scalar("PRAGMA schema_version")
+      }
+    }
+  }
+  #endif
 
   deinit { sqlite3_close(db) }
 

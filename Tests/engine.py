@@ -4,6 +4,7 @@ Never depend on the current login, private CLI logs, network or a running GUI.
 Each binary creates and replays an independent archive using the same records.
 """
 import csv
+from contextlib import closing
 import datetime as dt
 import io
 import json
@@ -132,7 +133,7 @@ def check(binary, root):
     # Old archives may have a prefill duration and cache reads but no eligible
     # token count. Such samples belong in latency only, including after restart.
     db = root / "data/activity.sqlite"
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         raw = conn.execute("SELECT data FROM telemetry WHERE eid='a'").fetchone()[0]
         fields = json.loads(raw)
         del fields["prefill-count"]
@@ -140,7 +141,7 @@ def check(binary, root):
         assert conn.execute("SELECT COUNT(*) FROM quota_samples").fetchone()[0] == 2
     legacy = query("--exact-model", "example")["overall"]
     assert legacy["prefill-tps"] is None and legacy["prefill-tpsKnown"] == 0 and legacy["prefill-ms"] == 100
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("UPDATE telemetry SET data=? WHERE eid='a'", (raw,))
     # Only the synthetic sources are removed. Each query is a new process.
     for path in root.rglob("*.jsonl"):
