@@ -15,7 +15,8 @@ export const download = key => {
 
 // Mobile testing runs independently of desktop releases. Use verified public
 // enrollment links only. An empty value keeps the corresponding store CTA off.
-export const testFlight = ''
+export const testFlight = 'https://testflight.apple.com/join/r7gJ2RHW'
+export const testFlightApproved = false
 export const playTest = ''
 export const androidTag = 'android-1.0-beta.4'
 export const apkName = 'AgentMeter-Android-1.0-beta.4.apk'
@@ -27,11 +28,14 @@ export const mobile = {
   phoneSource: repo + '/tree/' + androidTag + '/Phone'
 }
 
-export function betaLinks(ios,play) {
+export function betaLinks(ios,play,approved=false) {
   if (ios && !/^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9]+$/.test(ios)) throw Error('Expected a public TestFlight invitation')
   if (play && !/^https:\/\/play\.google\.com\/apps\/testing\/io\.github\.kit3713\.agentmeter\.mobile$/.test(play)) throw Error('Expected the AgentMeter open testing URL')
   return {
-    iosAction: ios ? '<a class="button primary" href="'+ios+'">Join TestFlight</a>' : '<p class="pending">TestFlight · Awaiting Apple review</p>',
-    playAction: play ? '<a href="'+play+'">Join Google Play beta</a>' : '<a href="'+mobile.androidNotes+'">Release notes</a>'
+    iosStatus: ios && approved ? 'Open to testers on TestFlight' : 'Enrollment opens after Apple review',
+    iosAction: ios ? '<a class="button'+(approved?' primary':'')+'" href="'+ios+'">'+(approved?'Join TestFlight':'View TestFlight invite')+'</a>' : '<p class="pending">TestFlight · Awaiting Apple review</p>',
+    playStatus: play ? 'Choose Google Play or the standalone APK' : 'Direct download · Google Play not open yet',
+    playAction: play ? '<a class="button primary" href="'+play+'">Join Google Play beta</a>' : '<a class="button primary" href="'+mobile.apk+'">Download beta APK</a>',
+    androidExtra: play ? '<a href="'+mobile.apk+'">Download APK</a>' : '<a href="'+mobile.androidNotes+'">Release notes</a>'
   }
 }

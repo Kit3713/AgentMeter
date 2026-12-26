@@ -1,6 +1,6 @@
 import {readFileSync, writeFileSync, mkdirSync, rmSync, copyFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
-import {version, repo, release, download, mobile, betaLinks, testFlight, playTest} from './release.mjs'
+import {version, repo, release, download, mobile, betaLinks, testFlight, testFlightApproved, playTest} from './release.mjs'
 import {headers} from './headers.mjs'
 
 process.chdir(fileURLToPath(new URL('.', import.meta.url)))
@@ -28,7 +28,7 @@ const pages = [
 ]
 for (const [page,title,description] of pages) {
   const body = page === '404' ? '<section class="wrap prose"><div class="kicker">404</div><h1>Page not found</h1><a href="/">Back to AgentMeter</a></section>' : read(page+'.html')
-  const params = {title, description, v:version, repo, release, ...mobile, ...betaLinks(testFlight,playTest)}
+  const params = {title, description, v:version, repo, release, ...mobile, ...betaLinks(testFlight,playTest,testFlightApproved)}
   const html = read('layout.html').replace('{{body}}',body).replace(/{{([^}]+)}}/g,(_,key)=>{
     if (key.startsWith('icon:')) return '<svg aria-hidden="true" class="ico"><use href="/icons.svg#'+key.slice(5)+'"/></svg>'
     if (key.startsWith('file:')) return download(key.slice(5))

@@ -12,7 +12,7 @@ The public product site is a static bundle. It includes an interactive demo with
 
 ## Mobile testing
 
-The [mobile section](https://kit3713.github.io/AgentMeter/#mobile) tracks a separate Android prerelease with its signed APK and checksums. Update `androidTag`, `apkName` and the visible build numbers together. In `release.mjs`, set `testFlight` only after verifying a working public Apple invitation. Set `playTest` only when Google Play open testing is live. Private tester links, store administration URLs, upload bundles, keys and review contact details do not belong on the site.
+The [mobile section](https://kit3713.github.io/AgentMeter/#mobile) tracks a separate Android prerelease with its signed APK and checksums. Update `androidTag`, `apkName` and the visible build numbers together. In `release.mjs`, set `testFlight` to the invitation from the external group. Keep `testFlightApproved` false until Apple approves the build and the public link accepts testers. Set `playTest` only when Google Play open testing is live. Private tester links, store administration URLs, upload bundles, keys and review contact details do not belong on the site.
 
 ## Self-host with Cloudflare Tunnel
 
