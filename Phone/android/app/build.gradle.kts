@@ -7,20 +7,30 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// A separate ID isolates local testing from the original companion and its signing key.
+val alternateId = providers.gradleProperty("agentMeterApplicationId").orNull
+val creds = if (alternateId == null) "ai-pocket-android.properties" else "agentmeter-$alternateId.properties"
+val demoAssets = tasks.register<Sync>("copyDemoFeed") {
+    from(rootProject.file("../sample.json"))
+    into(layout.buildDirectory.dir("generated/agentmeterDemo"))
+}
+tasks.named("preBuild").configure { dependsOn(demoAssets) }
+
 // The signing key stays outside the repository; without it, release builds are simply unsigned.
-val signing = File(System.getProperty("user.home"), ".config/ai-pocket-android.properties")
+val signing = File(System.getProperty("user.home"), ".config/$creds")
     .takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use(::load) } }
 
 android {
     namespace = "biz.collver.aipocket"
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/agentmeterDemo"))
     compileSdk = 37
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "biz.collver.aipocket"
+        applicationId = alternateId ?: "biz.collver.aipocket"
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
+        versionCode = providers.gradleProperty("agentMeterBuild").orNull?.toInt() ?: 1
         versionName = "1.0"
     }
 

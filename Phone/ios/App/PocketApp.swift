@@ -10,7 +10,7 @@ struct RootView: View {
   @State private var settings = false
   var body: some View {
     Group {
-      if monitor.address.isEmpty { ConnectView(monitor: monitor) }
+      if monitor.address.isEmpty && !monitor.demo { ConnectView(monitor: monitor) }
       else { MonitorView(monitor: monitor, settings: $settings) }
     }
     .background(Color.page.ignoresSafeArea())
@@ -43,6 +43,8 @@ struct ConnectView: View {
         Button(action: connect) {
           Group { if busy { ProgressView() } else { Text("Connect").bold() } }.frame(maxWidth: .infinity, minHeight: 32)
         }.buttonStyle(.borderedProminent).foregroundStyle(Color.page).disabled(busy || typed.isEmpty)
+        Button("Explore a sample fleet") { monitor.preview() }
+          .frame(maxWidth: .infinity, minHeight: 44).disabled(busy)
       }.padding(24).frame(maxWidth: 520).frame(maxWidth: .infinity)
     }
   }

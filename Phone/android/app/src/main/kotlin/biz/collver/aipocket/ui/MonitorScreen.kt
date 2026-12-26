@@ -84,6 +84,7 @@ fun MonitorScreen(
     onTickClock: () -> Unit,
     onManualRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
+    demo: Boolean = false,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner, uiState.savedAddress) {
@@ -155,6 +156,7 @@ fun MonitorScreen(
                         effectiveNow = effectiveNow,
                         isInitialFetching = uiState.isInitialFetching,
                         onOpenSettings = onOpenSettings,
+                        demo = demo,
                     )
                 }
 
@@ -271,10 +273,12 @@ private fun HeaderSection(
     effectiveNow: Long,
     isInitialFetching: Boolean,
     onOpenSettings: () -> Unit,
+    demo: Boolean = false,
 ) {
     val feedNow = feed?.now
     val isFeedStale = Format.isStale(feedNow, effectiveNow)
     val subtitleText = when {
+        demo -> "Sample data · Offline"
         feedNow != null -> "Updated ${Format.formatAge(feedNow, effectiveNow)}"
         isInitialFetching -> "Updating…"
         else -> "No data yet"
@@ -317,7 +321,9 @@ private fun HeaderSection(
             }
         }
 
-        IconButton(
+        if (demo) {
+            androidx.compose.material3.TextButton(onClick = onOpenSettings) { Text("Exit demo", color = AccentTeal) }
+        } else IconButton(
             onClick = onOpenSettings,
             modifier = Modifier.size(48.dp),
         ) {
