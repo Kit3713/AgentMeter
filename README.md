@@ -10,7 +10,7 @@ Find the coding session consuming tokens, the compiler driving up CPU use, or th
 
 Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://github.com/abc3-Mac). We welcome questions, measurements, patches and new integrations.
 
-[Join Discussions](https://github.com/Kit3713/AgentMeter/discussions) · [Report an issue](https://github.com/Kit3713/AgentMeter/issues/new/choose) · [Get help](SUPPORT.md) · [Community guidelines](CODE_OF_CONDUCT.md) · [Private reports](SECURITY.md)
+[Roadmap](ROADMAP.md) · [Join Discussions](https://github.com/Kit3713/AgentMeter/discussions) · [Report an issue](https://github.com/Kit3713/AgentMeter/issues/new/choose) · [Get help](SUPPORT.md) · [Community guidelines](CODE_OF_CONDUCT.md) · [Private reports](SECURITY.md)
 
 [Website](https://kit3713.github.io/AgentMeter/) · [Download the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE) · [Website and hosting](website/README.md)
 

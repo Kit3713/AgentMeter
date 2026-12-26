@@ -1,0 +1,92 @@
+# AgentMeter roadmap · One engine for v0.7.0
+
+AgentMeter should answer five questions on one computer or a private fleet. What is running? What resources is it using? What does it cost? What changed or went wrong? What can I safely do about it?
+
+**First priorities** are cross-platform parity, durable history and local inference performance. Begin all three in the engine. Deliver them in working increments throughout the 0.6 series. The work below is planned unless linked to a released build in the [changelog](CHANGELOG.md). See [platform coverage](Desktop/parity.md) for current differences, [measurements](METRICS.md) for definitions and [Fleet](FLEET.md) for today's connection options.
+
+## Architecture and migration
+
+Use a portable Swift library for provider parsing, normalization, session attribution, storage, pricing, quotas, forecasting, diagnostics, queries and fleet policy. Keep proven shared C routines where useful. Each rule has one implementation. Expose a small, versioned C interface for Qt. Keep SwiftUI on macOS and Qt on Windows and Linux. Both render the same query results and command capabilities. Keep native phone companions on a compatible, privacy-limited feed.
+
+OS adapters supply process and device counters, file notifications, trusted SSH execution, discovery, service startup, credentials and tray/widget integration. Describe every reading with units, source, interval, freshness and coverage. Make missing, unsupported, denied, expired, partial and zero distinct. Never add network transfers to physical disk writes, attribute a system GPU reading to a model, or infer a plan limit from a token count.
+
+Migrate one feature end to end at a time. Capture existing behavior in synthetic fixtures, specify the correct result where clients disagree, then switch both clients and remove the old rule. Keep existing settings, archives, scripts and older reporters usable through tested migrations and compatibility adapters. No simultaneous collectors writing competing copies of the same history.
+
+## Release sequence
+
+### v0.6.2 · Establish a reliable baseline
+
+- Verify [idle Codex helpers](https://github.com/Kit3713/AgentMeter/issues/7) and [tray relaunch](https://github.com/Kit3713/AgentMeter/issues/8) on a real Windows desktop. Check one GUI, one collector and a working CLI after relaunch. Verify a real job transitions from idle through busy to complete.
+- Capture synthetic account, quota, process, history and local runtime records. Benchmark idle overhead, cold and warm launches, memory, bytes read/written and query latency on each OS. Keep identifiers, private paths and conversations out of fixtures.
+- Introduce the portable Swift package and Qt bridge. Use local model timing distributions as the first feature across history, both dashboards and both CLIs.
+
+**Exit** — clean install and upgrade checks pass, shared fixtures agree and remaining hardware limitations are documented. Record real hardware checks separately from CI.
+
+### v0.6.3 · Parity and persistent history
+
+- Move provider ingestion, deduplication, accounting and independent account/plan checks into Swift. Align rolling 15-minute windows, complete clock minutes, time zones, midnight and DST boundaries. Add independent Claude checks where supported and service discovery on supported private networks.
+- Share one SQLite schema, incremental cursors and indexed query layer. Support cold starts, partial writes, rotation, offline restarts, retention and bounded backfill. Preview migrations, preserve originals and test recovery from an interrupted upgrade.
+- Standardize CLI verbs, filters, JSON schema, units, null handling and exit codes. Retain working aliases. Move queries off the UI thread. Preserve headless use without a display server.
+
+**Exit** — replay the same logs twice on all three desktops, restart, remove source logs in a fixture, then recover identical totals and time ranges from the archive without another full scan.
+
+### v0.6.4 · Execution trees
+
+- Correlate provider turns, sessions, helpers, terminal jobs and child processes with timestamps and process start identities. Preserve cross-provider ancestry and handle reused PIDs, idle helpers, interrupted turns and detached jobs.
+- Show direct and inclusive usage, cost, resource load, elapsed and idle time, tools, failures, evidence and confidence. Separate busy, recent, waiting, finished and unknown. Avoid counting child usage twice.
+
+**Exit** — a mixed-provider workload reconciles to its parent totals on every client. Ambiguous events remain visible and unassigned.
+
+### v0.6.5 · Historical analytics
+
+- Support custom time ranges, side-by-side comparisons, hourly and weekday heatmaps, project totals and agent lifetime statistics. Let a user drill from a spike to the machine, provider, account, model and session.
+- Show median and tail latency, throughput, sample counts, gaps and coverage. Save filters and dashboards. Provide retention settings and privacy-conscious CSV and JSON exports.
+
+**Exit** — charts, filtered exports and CLI queries agree on boundaries and totals. Explain incomplete periods and distinguish percentile buckets from exact values.
+
+### v0.6.6 · Evidence-based diagnostics
+
+- Extend [fleet diagnostics](FLEET-DIAGNOSTICS.md) with per-host historical baselines. Detect repeated failures, stalled subprocesses, anomalous token use and cache drops, model slowdowns, child-write spikes, memory pressure and unexpected costs.
+- Present severity, observations, comparison window, confidence, plausible causes and a specific follow-up. Support acknowledgement, cooldowns and recovery. Compute locally with no model call.
+
+**Exit** — replay known incidents and healthy workloads, measure false positives and suppress unsupported conclusions when evidence is insufficient.
+
+### v0.6.7 · Local AI performance laboratory
+
+- Expand Ollama, LM Studio, llama.cpp and vLLM support. Track runtime and model versions, quantization, context, concurrency, cold starts, queueing, prefill, time to first token, decode, failures, restarts and out-of-memory events where exposed.
+- Implement OS and vendor adapters for GPU utilization, VRAM, temperature and power. Separate device, process and confirmed inference measurements. Include energy and operating-cost inputs.
+- Compare performance around upgrades only for comparable models, settings and loads on the same host. Surface sample sizes and uncertainty. Require explicit approval for active benchmarks.
+
+**Exit** — an idle model server never implies inference. Validate cold/warm runs, missing counters and a known slowdown, including a machine with no supported GPU.
+
+### v0.6.8 · Financial intelligence
+
+- Version historical price catalogs and overrides. Separate observed billing, API-equivalent estimates, subscriptions, cache effects and projected spend. Support project and task allocation, plan utilization, budgets and alerts.
+- Compare providers and local alternatives using configurable electricity and hardware amortization. Disclose assumptions, unpriced records and differences in model capability.
+
+**Exit** — component costs reconcile across all views. Missing rates never become free usage. Shared plans and alternative savings scenarios are counted once.
+
+### v0.6.9 · Fleet reliability and permissions
+
+- Unify local, SSH and shared-folder observations with stable machine IDs, tags, groups, version inventory and per-host timelines. Reconnect with backoff, synchronize missing history and deduplicate across federated routes.
+- Support centralized configuration previews, individual device enrollment and revocation, scoped roles and an audit trail. Keep credentials local and separate read-only observers from operators.
+
+**Exit** — test laptop sleep, outages, duplicate paths, clock skew, older reporters, access revocation and recovery. An offline host never looks healthy or contributes stale readings to live totals.
+
+### v0.7.0 · Fully unified engine and controlled management
+
+- Ship one Swift engine used by SwiftUI, Qt and the headless CLI on macOS, Windows and Linux. Remove duplicate parsers, query engines, history, quota and diagnostic policies. Keep platform collectors behind explicit capabilities.
+- Deliver optional, narrowly scoped management for authorized machines. Preview configuration and update changes, show targets, require permission, record outcomes and support recovery. Runtime controls require explicit opt-in and supported operations. Observation stays the default.
+
+**Release gate** — run identical workload, migration, query and fleet suites against all three installed packages. Demonstrate matching GUI and CLI results for every supported measurement. Test headless use without Qt GUI dependencies, offline operation, permission denials and a failed management action. Publish remaining OS limitations and overhead measurements. Hold the milestone if a second engine is still required.
+
+## Engineering standards for every release
+
+- Remain free, open source and local-first. Require no AgentMeter account, cloud service, inference call or prompt collection. Preserve standalone and headless operation.
+- Split large views into testable features as they move. Version schemas and test backwards compatibility. Use isolated profiles, identical expected results, native screenshots at multiple scales and accessible keyboard controls.
+- Compare startup, steady-state CPU, memory, disk traffic and query latency with the baseline on equivalent workloads. Run long-duration tests with large histories and intermittent hosts. Surface AgentMeter's own overhead in Diagnostics.
+- Record platform, hardware, workload, sample count and missing measurements with results. Keep hardware-only verification distinct from fixtures. Document failures and regressions before promoting a release.
+
+## Beyond v0.7.0
+
+Use the same engine for larger deployments. Prioritize policy templates, staged updates, longer fleet incident timelines and additional provider adapters based on measured needs. Keep privileged control optional and maintain lightweight single-machine use.
