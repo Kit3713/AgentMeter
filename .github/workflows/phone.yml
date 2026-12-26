@@ -26,7 +26,11 @@ jobs:
       - run: gradle --console=plain :app:testDebugUnitTest :app:assembleDebug
         working-directory: Phone/android
       - name: Build isolated Android test packages without signing keys
-        run: gradle --console=plain -PagentMeterApplicationId=io.github.kit3713.agentmeter.testing -PagentMeterBuild=3 :app:assembleRelease :app:bundleRelease
+        run: |
+          gradle --console=plain -PagentMeterApplicationId=io.github.kit3713.agentmeter.testing -PagentMeterBuild=3 :app:assembleRelease
+          gradle --console=plain -PagentMeterApplicationId=io.github.kit3713.agentmeter.mobile -PagentMeterBuild=3 :app:bundleRelease
+          test -s app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s app/build/outputs/bundle/release/app-release.aab
         working-directory: Phone/android
       - uses: actions/upload-artifact@v4
         with:

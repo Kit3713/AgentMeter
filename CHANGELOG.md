@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 · In development
+
+- Explore a sample fleet offline on iOS and Android. No account or server is required for the preview.
+- Prepare independent test builds without changing the original mobile app identities. The CI build produces unsigned Android files only.
+- Release file handles after reading reports in the optional Python relay. Add a Windows process-tree regression check for idle Codex helpers.
+
 ## 0.6.1 · Multiple accounts and fleet diagnostics · December 26, 2026
 
 - [Fleet diagnostics and management](FLEET-DIAGNOSTICS.md) flag changes in AI CPU, runtime CPU, memory and write rate. Inspect the two sample windows in Fleet or use `agentmeter fleet --by diagnostics --details --json`.
