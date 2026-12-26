@@ -67,18 +67,31 @@ test('static origin handles missing content, redirects, methods and revalidation
 })
 
 test('mobile links separate signed downloads from public beta invitations', async()=>{
-  const {mobile,betaLinks,testFlight,playTest}=await import('./release.mjs')
+  const {mobile,betaLinks,testFlight,playTest,closedTest,testerGroup}=await import('./release.mjs')
   const page=await (await get('/')).text()
   for(const link of [mobile.apk,mobile.apkChecksums,mobile.phoneSource,...[testFlight,playTest].filter(Boolean)])
     assert.ok(page.includes('href="'+link+'"'),link)
   assert.doesNotMatch(page,/appstoreconnect\.apple\.com|play\.google\.com\/console|\.aab"|\.ipa"/)
   assert.match(betaLinks('','').iosAction,/Awaiting Apple review/)
   const invitation='https://testflight.apple.com/join/ABcd1234'
-  const pending=betaLinks(invitation,'')
+  const pending=betaLinks(invitation,'',false,'')
+  const optIn='https://play.google.com/apps/testing/io.github.kit3713.agentmeter.mobile'
+  assert.match(pending.playStep,/when the test opens/)
+  assert.ok(betaLinks(invitation,'',false,optIn).playStep.includes('href="'+optIn+'"'))
+  assert.throws(()=>betaLinks(invitation,'',false,'https://play.google.com/apps/testing/another.app'))
+  assert.equal(page.includes('href="'+optIn+'"'),Boolean(playTest || closedTest))
+  assert.equal(page.includes('id="play-test"'),!playTest)
+  if (!playTest) {
+    assert.equal(testerGroup,'https://groups.google.com/g/agentmeter-android-testers/about')
+    assert.ok(page.includes('href="'+testerGroup+'"'))
+    assert.match(page,/12 Android testers/)
+    assert.match(page,/14 consecutive days/)
+    assert.match(page,/Join group/)
+  }
   assert.match(pending.iosAction,/View TestFlight invite/)
   assert.match(pending.iosStatus,/after Apple review/)
   assert.ok(pending.playAction.includes(mobile.apk))
-  const open=betaLinks(invitation,'https://play.google.com/apps/testing/io.github.kit3713.agentmeter.mobile',true)
+  const open=betaLinks(invitation,optIn,true)
   assert.match(open.iosAction,/Join TestFlight/)
   assert.match(open.playAction,/Join Google Play beta/)
   assert.ok(open.androidExtra.includes(mobile.apk))
