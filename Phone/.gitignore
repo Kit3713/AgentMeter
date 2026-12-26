@@ -12,3 +12,10 @@ keystore.properties
 !feed.env.example
 !sample.json
 !Contents.json
+*.keystore
+*.p12
+*.p8
+*.mobileprovision
+*.ipa
+*.aab
+*.apk

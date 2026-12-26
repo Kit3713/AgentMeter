@@ -4,8 +4,11 @@ import feed
 
 class T(unittest.TestCase):
     def setUp(self):
-        self.d = tempfile.mkdtemp(); feed.HOME = self.d; feed.REPORTS = self.d; feed.MONITOR = "http://127.0.0.1:9/none"
-    def put(self, name, text): open(os.path.join(self.d, name), "w").write(text)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.d = temp.name; feed.HOME = self.d; feed.REPORTS = self.d; feed.MONITOR = "http://127.0.0.1:9/none"
+    def put(self, name, text):
+        with open(os.path.join(self.d, name), "w") as handle: handle.write(text)
     def test_nothing(self):
         d = feed.document(); self.assertEqual((d["v"], d["models"], d["machines"]), (1, None, None)); json.dumps(d, allow_nan=False)
     def test_damaged(self):
@@ -23,12 +26,14 @@ class T(unittest.TestCase):
         self.assertEqual([(r["name"], r["busy"], r["hot"], r["speed"]) for r in rows], [("a", True, True, 9.5), ("b", False, False, 5), ("", False, False, None)])
     def test_only_allowed_addresses(self):
         s = feed.ThreadingHTTPServer(("127.0.0.1", 0), feed.H); threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
         u = "http://127.0.0.1:%d" % s.server_port
-        self.assertEqual(json.load(urllib.request.urlopen(u + "/feed.json"))["v"], 1)
+        with urllib.request.urlopen(u + "/feed.json") as response:
+            self.assertEqual(json.load(response)["v"], 1)
         for allow, path, code in (({"10.0.0.1"}, "/feed.json", 403), ({"127.0.0.1"}, "/token", 404), ({"127.0.0.1"}, "/../feed.py", 404)):
             feed.ALLOW = allow
             with self.assertRaises(urllib.error.HTTPError) as e: urllib.request.urlopen(u + path)
-            self.assertEqual(e.exception.code, code)
-        s.shutdown()
+            with e.exception: self.assertEqual(e.exception.code, code)
 
 unittest.main()
