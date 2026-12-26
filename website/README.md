@@ -6,6 +6,10 @@ The public product site is a static bundle. It includes an interactive demo with
 
 [Desktop preview](preview.webp) · [Mobile preview](mobile.webp)
 
+## GitHub Pages
+
+[The public website](https://kit3713.github.io/AgentMeter/) updates from main after the website workflow passes. The project build uses `SITE_BASE=/AgentMeter node website/build.mjs` and `node --test website/pages-test.mjs`. Only that build uses the repository path. The standalone artifact and container serve from the domain root. Pages does not apply the Cloudflare-specific `_headers` file.
+
 ## Self-host with Cloudflare Tunnel
 
 For a connector running directly on the same machine, use Docker Compose v2.

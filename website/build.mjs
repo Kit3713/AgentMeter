@@ -4,6 +4,9 @@ import {version, repo, release, download} from './release.mjs'
 import {headers} from './headers.mjs'
 
 process.chdir(fileURLToPath(new URL('.', import.meta.url)))
+// Use an empty prefix for standalone hosting. GitHub project sites live below /repo/.
+const base = process.env.SITE_BASE || ''
+if (base && !/^\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(base)) throw Error('Expected SITE_BASE=/repository')
 const read = f => readFileSync(f, 'utf8')
 rmSync('dist', {force:true, recursive:true})
 mkdirSync('dist/fonts', {recursive:true})
@@ -32,9 +35,12 @@ for (const [page,title,description] of pages) {
     if (!Object.hasOwn(params,key)) throw Error('Unknown placeholder '+key)
     return params[key]
   })
+  .replace(/(href|src)="\/(?!\/)/g, '$1="'+base+'/')
   const path = page==='home' ? 'index' : page==='404' ? '404' : page+'/index'
   mkdirSync('dist/'+path.split('/').slice(0,-1).join('/'), {recursive:true})
   writeFileSync('dist/'+path+'.html',html)
 }
-writeFileSync('dist/_headers','/*\n'+Object.entries(headers).map(([k,v])=>'  '+k+': '+v).join('\n')+'\n')
+if (base) {
+  writeFileSync('dist/style.css',read('static/style.css').replace(/url\(\/(?!\/)/g,'url('+base+'/'))
+} else writeFileSync('dist/_headers','/*\n'+Object.entries(headers).map(([k,v])=>'  '+k+': '+v).join('\n')+'\n')
 console.log('Built AgentMeter site in website/dist for v'+version)

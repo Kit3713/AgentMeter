@@ -43,5 +43,31 @@ jobs:
         with:
           name: agentmeter-website
           path: website/dist/
+      - name: Build GitHub project site and verify its subdirectory
+        run: |
+          SITE_BASE=/AgentMeter node website/build.mjs
+          node --test website/pages-test.mjs
+      - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          path: website/dist
       - if: always()
         run: docker compose -f website/compose.yaml down
+
+  deploy:
+    needs: website
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - name: Deploy the verified site
+        id: publish
+        uses: actions/deploy-pages@v4

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.1 · In development
+## 0.6.1 · Multiple accounts and fleet diagnostics · December 26, 2026
 
 - [Fleet diagnostics and management](FLEET-DIAGNOSTICS.md) flag changes in AI CPU, runtime CPU, memory and write rate. Inspect the two sample windows in Fleet or use `agentmeter fleet --by diagnostics --details --json`.
 - Pause and resume polling for a registered connection while preserving its history. Refresh the relevant route from a finding. Separate folder controls from SSH actions on narrow Qt windows.
@@ -10,7 +10,7 @@
 - Show the iPhone app and what the phone companions do in the README.
 - Reopen the Mac desktop panel on the display where you left it. If that display is disconnected, show the panel on the main one and move it back when the display returns.
 
-## 0.6.0 · Private fleet aggregation
+## 0.6.0 · Private fleet aggregation (included in 0.6.1)
 
 - Configure a named desktop or headless aggregator from any desktop or CLI. Preview per-user setup over an existing trusted SSH connection.
 - Link read-only fleets without re-exporting another aggregator’s machines. Count identical labels once and drop expired readings from totals.
