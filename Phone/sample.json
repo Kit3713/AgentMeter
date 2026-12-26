@@ -1,4 +1,4 @@
-{"v":1,"now":1800000000,
+{"v":1,"now":1800000000,"fleet":{"fresh":1,"stale":1,"partial":0},
  "mac":{"seen":1799999960,"tokensToday":42500000,"activeAgents":2,"agents":[{"title":"Example session","busy":true},{"title":"Second session","busy":false}]},
  "limits":[
   {"name":"Claude Code","plan":"Ultra","tokensToday":30000000,"windows":[{"label":"7d","left":20,"reset":1800140000}]},

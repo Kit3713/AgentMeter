@@ -1,5 +1,6 @@
 name: Phone apps
 on:
+  workflow_dispatch:
   push:
     paths: [Phone/**, .github/workflows/phone.yml]
   pull_request:
@@ -24,6 +25,21 @@ jobs:
           gradle-version: 9.9.3
       - run: gradle --console=plain :app:testDebugUnitTest :app:assembleDebug
         working-directory: Phone/android
+      - name: Build isolated Android test packages without signing keys
+        run: |
+          gradle --console=plain -PagentMeterApplicationId=io.github.kit3713.agentmeter.testing -PagentMeterBuild=4 :app:assembleRelease
+          gradle --console=plain -PagentMeterApplicationId=io.github.kit3713.agentmeter.mobile -PagentMeterBuild=4 :app:bundleRelease
+          test -s app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s app/build/outputs/bundle/release/app-release.aab
+        working-directory: Phone/android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-unsigned-testing
+          path: |
+            Phone/android/app/build/outputs/apk/release/*-unsigned.apk
+            Phone/android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 5
   iphone:
     runs-on: macos-latest
     timeout-minutes: 15

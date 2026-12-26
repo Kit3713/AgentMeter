@@ -50,6 +50,7 @@ import biz.collver.aipocket.R
 
 @Composable
 fun ConnectScreen(
+    onPreview: () -> Unit,
     isConnecting: Boolean,
     errorMessage: String?,
     onInputChanged: () -> Unit,
@@ -181,6 +182,9 @@ fun ConnectScreen(
                             )
                         }
                     }
+                    androidx.compose.material3.TextButton(
+                        onClick = onPreview, enabled = !isConnecting, modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Explore a sample fleet", color = AccentTeal) }
                 }
             }
         }

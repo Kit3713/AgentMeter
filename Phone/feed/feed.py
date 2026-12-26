@@ -39,16 +39,19 @@ def machine(r):
 def document():
     now = time.time()
     doc = {"v": 1, "now": int(now)}
-    try: doc["models"] = models(json.load(urllib.request.urlopen(MONITOR, timeout=4)), now)
+    try:
+        with urllib.request.urlopen(MONITOR, timeout=4) as response:
+            doc["models"] = models(json.load(response), now)
     except Exception: doc["models"] = None
     machines = {}
     try:
-        mac = json.load(open(HOME + "/mac.json"))
+        with open(HOME + "/mac.json") as handle: mac = json.load(handle)
         for k in ("mac", "limits", "savings"): doc[k] = mac.get(k)
         for m in mac.get("machines") or []: machines[m["name"]] = m
     except (OSError, ValueError, KeyError, TypeError, AttributeError): pass
     for path in glob.glob(REPORTS + "/*.agentmeter.json"):
-        try: m = machine(json.load(open(path)))
+        try:
+            with open(path) as handle: m = machine(json.load(handle))
         except (OSError, ValueError, KeyError, TypeError): continue
         if m["seen"] >= (machines.get(m["name"], {}).get("seen") or 0): machines[m["name"]] = m
     doc["machines"] = list(machines.values()) or None

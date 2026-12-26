@@ -6,7 +6,7 @@ struct MonitorView: View {
   @AppStorage("titles", store: Store.defaults) private var titles = true
   var body: some View {
     TimelineView(.periodic(from: .now, by: 1)) { clock in
-      let now = clock.date.timeIntervalSince1970
+      let now = monitor.demo ? (monitor.feed?.now ?? 0) : clock.date.timeIntervalSince1970
       ScrollView {
         VStack(spacing: 12) {
           header(now)
@@ -21,13 +21,19 @@ struct MonitorView: View {
     HStack {
       VStack(alignment: .leading, spacing: 2) {
         Text("AI Pocket Monitor").font(.title2.bold())
-        if let f = monitor.feed {
+        if monitor.demo {
+          Text("Sample data · Offline").font(.footnote).foregroundStyle(Color.mint)
+        } else if let f = monitor.feed {
           Text("Updated " + Format.ago(f.now, now)).font(.footnote).monospacedDigit()
             .foregroundStyle(now - f.now > Feed.old ? Color.amber : .soft)
         }
       }
       Spacer()
-      Button { settings = true } label: { Image(systemName: "gearshape").font(.title3).frame(width: 44, height: 44) }.accessibilityLabel("Settings")
+      if monitor.demo {
+        Button("Exit demo") { monitor.closePreview() }.buttonStyle(.bordered)
+      } else {
+        Button { settings = true } label: { Image(systemName: "gearshape").font(.title3).frame(width: 44, height: 44) }.accessibilityLabel("Settings")
+      }
     }.padding(.top, 8)
   }
   private var offline: some View {

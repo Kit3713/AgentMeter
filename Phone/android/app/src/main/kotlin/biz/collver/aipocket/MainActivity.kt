@@ -11,6 +11,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -42,7 +48,20 @@ private fun AIPocketApp(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
+    var demo by rememberSaveable { mutableStateOf(false) }
     when {
+        demo && uiState.savedAddress == null -> {
+            val context = LocalContext.current
+            val sample = remember {
+                context.assets.open("sample.json").bufferedReader().use { checkNotNull(Feed.parse(it.readText())) }
+            }
+            BackHandler { demo = false }
+            MonitorScreen(
+                uiState = MonitorUiState(isLoaded = true, feed = sample, currentWallSec = checkNotNull(sample.now)),
+                onAutoRefreshSuspend = {}, onTickClock = {}, onManualRefresh = {},
+                onOpenSettings = { demo = false }, demo = true,
+            )
+        }
         !uiState.isLoaded -> {
             Box(
                 modifier = Modifier
@@ -52,6 +71,7 @@ private fun AIPocketApp(
         }
         uiState.savedAddress == null -> {
             ConnectScreen(
+                onPreview = { demo = true },
                 isConnecting = uiState.isTestingAddress,
                 errorMessage = uiState.addressTestError,
                 onInputChanged = viewModel::clearAddressError,

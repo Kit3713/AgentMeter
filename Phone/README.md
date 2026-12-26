@@ -59,6 +59,17 @@ For the updated per-machine views, build the Android app from this repository us
 on the phone and open it (Android 10 or later). Android asks you to allow installing from your browser, because it is not
 from the Play Store. There is no iPhone download: build that one yourself, below.
 
+## Private testing
+
+Choose **Explore a sample fleet** on the first screen to use the synthetic snapshot without a server. Exit the demo to enter a private HTTPS address. Do not send a real feed URL to a tester or reviewer. To verify the widget, connect to a test aggregator with sample data.
+
+- **iOS** · With Xcode and XcodeGen installed, run `bash ios/sign-testing.sh TEAM_ID BUNDLE_ID BUILD_NUMBER` from this folder. Use your own team and an app ID you control. Xcode can register the app and widget and update signing profiles. A separate project is created under `build/`. This exports an internal-only TestFlight IPA locally. It never uploads. For a physical device, open the generated project in Xcode and choose your connected phone as the run destination.
+- **Android** · The Phone apps workflow builds a separate unsigned APK ending in `.testing` for sideloading and an unsigned AAB ending in `.mobile` for Play. Use a local test key for the APK. For Play, confirm the application ID and sign the AAB with the authorized upload key. Do not reuse a temporary APK test key. Increase the build number for each new store upload.
+- **Google Play** · After signing, select the app in [Play Console](https://play.google.com/console/) and use Internal testing. Check the tester list and release details before rolling out. Use an existing upload key for an existing listing. No CI job publishes a phone app.
+- **App Store Connect** · Use the same bundle ID as the exported IPA. Upload through Transporter on your Mac only when ready to share an internal build. Choose internal testers under TestFlight after Apple processes the upload. Builds marked for internal testing cannot go to public review.
+
+[Support](https://kit3713.github.io/AgentMeter/support/) · [Privacy](https://kit3713.github.io/AgentMeter/privacy/)
+
 ## Build the apps
 
 - **iPhone:** Xcode 27 and [XcodeGen](https://github.com/yonaskolb/XcodeGen). In `ios/project.yml` set your own team and

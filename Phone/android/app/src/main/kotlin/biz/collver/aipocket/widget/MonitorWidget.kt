@@ -100,7 +100,7 @@ private fun UnconfiguredWidgetContent() {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "AI Pocket Monitor",
+            text = "AgentMeter",
             style = TextStyle(
                 color = fixedColor(PrimaryText),
                 fontSize = 14.sp,
@@ -141,7 +141,7 @@ private fun SmallWidgetContent(feed: Feed?) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "AI Pocket",
+                text = "AgentMeter",
                 style = TextStyle(
                     color = fixedColor(SoftText),
                     fontSize = 11.sp,
@@ -253,9 +253,9 @@ private fun MediumWidgetContent(feed: Feed?) {
     val totalModels = feed?.models?.size ?: 0
     val busyCount = feed?.models?.count { it.busy == true } ?: 0
     val headerSummary = if (totalModels > 0) {
-        "AI Pocket · $busyCount/$totalModels working"
+        "AgentMeter · $busyCount/$totalModels working"
     } else {
-        "AI Pocket Monitor"
+        "AgentMeter"
     }
 
     Column(

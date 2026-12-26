@@ -38,6 +38,15 @@ int main(int argc,char **argv)
     for (int i=2;i<=5;++i) desk[i].parent=i-1;
     auto opened=attributeProcesses(desk,99,true);
     CHECK(opened[3].launchedBy.isEmpty() && opened[5].launchedBy=="Claude");
+    // #7: two idle Windows desktop helpers still consume resources but must
+    // not inflate the active estimate. A shell-launched runner is independent.
+    Processes codexDesk{{11,{"ChatGPT.exe",10}},{12,{"codex.exe",11}},
+                        {13,{"codex.exe",12}},{14,{"powershell.exe",13}},{15,{"codex.exe",14}}};
+    codexDesk[12].parent=codexDesk[13].parent=codexDesk[14].parent=11;
+    codexDesk[15].parent=14;
+    const auto clients=attributeProcesses(codexDesk,99,true);
+    CHECK(clients.size()==5 && clients[12].launchedBy.isEmpty() && clients[13].launchedBy.isEmpty());
+    CHECK(clients[15].launchedBy=="ChatGPT");
     all[1].written+=10; all[2].written+=4; all[3].written+=8; all[4].written+=20;
     auto next=attributeProcesses(all,6,true);
     auto impact=rates(base,next,2,4);

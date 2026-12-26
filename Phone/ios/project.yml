@@ -14,7 +14,7 @@ targets:
   AIPocket:
     type: application
     platform: iOS
-    sources: [App, Shared]
+    sources: [App, Shared, {path: ../sample.json, buildPhase: resources}]
     dependencies: [{target: PocketWidget}]
     settings: {base: {PRODUCT_BUNDLE_IDENTIFIER: biz.collver.aipocket, ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon}}
     entitlements: {path: Generated/App.entitlements, properties: {keychain-access-groups: [$(AppIdentifierPrefix)biz.collver.aipocket.shared]}}
