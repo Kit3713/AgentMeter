@@ -27,8 +27,8 @@ jobs:
         working-directory: Phone/android
       - name: Build isolated Android test packages without signing keys
         run: |
-          gradle --console=plain -PagentMeterApplicationId=io.github.kit3713.agentmeter.testing -PagentMeterBuild=3 :app:assembleRelease
-          gradle --console=plain -PagentMeterApplicationId=io.github.kit3713.agentmeter.mobile -PagentMeterBuild=3 :app:bundleRelease
+          gradle --console=plain -PagentMeterApplicationId=io.github.kit3713.agentmeter.testing -PagentMeterBuild=4 :app:assembleRelease
+          gradle --console=plain -PagentMeterApplicationId=io.github.kit3713.agentmeter.mobile -PagentMeterBuild=4 :app:bundleRelease
           test -s app/build/outputs/apk/release/app-release-unsigned.apk
           test -s app/build/outputs/bundle/release/app-release.aab
         working-directory: Phone/android
