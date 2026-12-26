@@ -15,6 +15,11 @@ appFiles += ["AnalyticsView", "ExecutionView", "FinanceView", "IncidentsView", "
 var products: [Product] = [
   .library(name: "AgentMeterEngine", type: .dynamic, targets: ["AgentMeterEngine"]),
 ]
+#if os(Windows)
+let sqlitePackage: String? = nil
+#else
+let sqlitePackage: String? = "sqlite3"
+#endif
 var targets: [Target] = [
   .target(name: "AgentMeterCore", path: "SharedCore", publicHeadersPath: "include",
           linkerSettings: [
@@ -24,7 +29,7 @@ var targets: [Target] = [
             .linkedLibrary("ws2_32", .when(platforms: [.windows])),
           ]),
   .systemLibrary(name: "CSQLite", path: "Tests/CSQLite",
-                 pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
+                 pkgConfig: sqlitePackage, providers: [.apt(["libsqlite3-dev"])]),
 ]
 #if os(Windows)
 // The Windows console uses the same engine through the C interface and supplies

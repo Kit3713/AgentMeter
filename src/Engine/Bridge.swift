@@ -1,5 +1,4 @@
 import Foundation
-import CoreFoundation
 
 enum EngineBridge {
   static let inputLimit = 8 * 1024 * 1024
@@ -8,7 +7,7 @@ enum EngineBridge {
   static func reply(_ bytes: Data) throws -> [String:Any] {
     guard bytes.count <= inputLimit,
           let request = try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
-          let schema = request["schema"] as? NSNumber, CFGetTypeID(schema) != CFBooleanGetTypeID(),
+          let schema = request["schema"] as? NSNumber, !isBoolean(schema),
           schema == 1, let args = request["args"] as? [String], !args.isEmpty,
           let spec = request["context"] as? [String:Any],
           let payload = (request["payload"] ?? [String:Any]()) as? [String:Any] else {

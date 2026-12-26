@@ -1,10 +1,9 @@
 import Foundation
-import CoreFoundation
 import AgentMeterCore
 
 typealias ObjectMap = [String: Any]
 private func reportedCount(_ value: Any?) -> Int? {
-  guard let raw = value as? NSNumber, CFGetTypeID(raw) != CFBooleanGetTypeID(),
+  guard let raw = value as? NSNumber, !isBoolean(raw),
     let n = value as? Int, (0...1_000_000_000).contains(n) else { return nil }
   return n
 }
@@ -68,7 +67,7 @@ final class LogReader {
   private func fields(_ pairs: [(String,Any?)]) -> [String:Int]? {
     var result = [String:Int]()
     for (name,raw) in pairs {
-      if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+      if let n = raw as? NSNumber, !isBoolean(n),
          let v = raw as? Int, (0...1_000_000_000).contains(v) { result[name] = v }
     }
     return result.isEmpty ? nil : result
@@ -358,7 +357,7 @@ final class LogReader {
       {
         for k in ["primary", "secondary"] {
           guard let d = q[k] as? ObjectMap, let raw = d["used_percent"] as? NSNumber,
-            CFGetTypeID(raw) != CFBooleanGetTypeID(), (0...100).contains(raw.doubleValue) else {
+            !isBoolean(raw), (0...100).contains(raw.doubleValue) else {
             continue
           }
           h.observe(
@@ -462,7 +461,7 @@ extension LogReader {
       var extra = [String:Int]()
       for (name,key) in [("load-ms","load_duration"),("eval-ms","eval_duration"),("prefill-ms","prompt_eval_duration"),("total-ms","total_duration")] {
         if let ns = json[key] as? Int, (0...86_400_000_000_000).contains(ns),
-           let n = json[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
+           let n = json[key] as? NSNumber, !isBoolean(n) {
           extra[name] = Int(durationMilliseconds(Int64(ns)))
         }
       }
@@ -476,7 +475,7 @@ extension LogReader {
       var extra=[String:Int]()
       for (name,field) in [("reported-tps","tokens_per_second"),("ttft-ms","time_to_first_token_seconds"),
                            ("load-ms","model_load_time_seconds")] {
-        guard let n=stats[field] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+        guard let n=stats[field] as? NSNumber, !isBoolean(n),
               (0...86400).contains(n.doubleValue) else { continue }
         extra[name]=Int(milliUnits(n.doubleValue))
       }
@@ -529,7 +528,7 @@ extension LogReader {
     }
     if let t=json["timings"] as? ObjectMap, !ollama {
       func ms(_ key:String) -> Int? {
-        guard let n=t[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+        guard let n=t[key] as? NSNumber, !isBoolean(n),
           (0.5...86400000).contains(n.doubleValue) else { return nil }
         return Int(n.doubleValue.rounded())
       }

@@ -1,5 +1,4 @@
 import Foundation
-import CoreFoundation
 
 /// Individual observations in a dedicated local usage folder. A restart or failed
 /// request can be observed without a token total. It must never add a token event.
@@ -23,7 +22,7 @@ struct LabEvidence: Codable, Equatable {
   var firstMS: Int?, decodeMS: Int?, overallTPS: Double?
 
   private static func numeric(_ raw: Any?, upper: Double) -> Double? {
-    guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+    guard let n = raw as? NSNumber, !isBoolean(n),
           (0...upper).contains(n.doubleValue) else { return nil }
     return n.doubleValue
   }

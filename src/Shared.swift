@@ -1,6 +1,5 @@
 import Foundation
 import AgentMeterCore
-import CoreFoundation
 #if os(macOS)
 import Darwin
 #elseif os(Linux)
@@ -347,7 +346,7 @@ enum ClaudeFeed {
     for (name, minutes) in [("five_hour",300),("seven_day",10080)] {
       guard let window = rates[name] as? [String:Any],
         let n = window["used_percentage"] as? NSNumber,
-        CFGetTypeID(n) != CFBooleanGetTypeID(), (0...100).contains(n.doubleValue),
+        !isBoolean(n), (0...100).contains(n.doubleValue),
         let reset = window["resets_at"] as? Int, reset > now else { continue }
       out.append(Sample(provider:1,minutes:minutes,used:n.doubleValue,reset:reset,time:now))
     }
@@ -487,7 +486,7 @@ enum PlanParser {
     return ["primary","secondary"].compactMap { key in
       guard let obj = plan[key] as? Map, let m = obj["windowDurationMins"] as? Int,
         [300,10080].contains(m), let pct = obj["usedPercent"] as? NSNumber,
-        CFGetTypeID(pct) != CFBooleanGetTypeID(), (0...100).contains(pct.doubleValue),
+        !isBoolean(pct), (0...100).contains(pct.doubleValue),
         let reset = obj["resetsAt"] as? Int, reset > now else { return nil }
       let only = m == 10080 && key == "primary" && plan["secondary"] is NSNull
       return Sample(provider:0,minutes:m,used:pct.doubleValue,reset:reset,time:now,feed:"Codex account",
