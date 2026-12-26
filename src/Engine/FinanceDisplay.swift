@@ -1,0 +1,151 @@
+import Foundation
+
+/// Both desktop clients render the same disclosure rows and evidence. Keep the
+/// formatted view separate from the numeric JSON consumed by scripts.
+struct FinanceDisplay {
+  private let money: NumberFormatter = {
+    let f = NumberFormatter()
+    f.numberStyle = .currency
+    f.currencyCode = "USD"
+    f.minimumFractionDigits = 2
+    f.maximumFractionDigits = 6
+    return f
+  }()
+  private func dollars(_ value: Any?) -> String {
+    guard let x = value as? Double, x.isFinite else { return "—" }
+    if x != 0, abs(x) < 0.000001 { return x < 0 ? "−<$0.000001" : "<$0.000001" }
+    return money.string(from: NSNumber(value: x)) ?? "—"
+  }
+  private func count(_ row: ObjectMap, _ key: String) -> String {
+    (row[key] as? Int)?.formatted() ?? "—"
+  }
+  private func components(_ row: ObjectMap) -> String {
+    ["Input " + dollars(row["inputUSD"]), "Cache reads " + dollars(row["cachedUSD"]),
+     "Cache writes " + dollars(row["writeUSD"]), "Output " + dollars(row["outputUSD"])]
+      .joined(separator: "   ·   ")
+  }
+  private func item(_ title: String, _ value: String, _ note: String, _ detail: String = "",
+                    fraction: Double? = nil) -> ObjectMap {
+    var row: ObjectMap = ["title":title, "value":value, "note":note, "detail":detail]
+    if let fraction { row["fraction"] = min(1, max(0, fraction)) }
+    return row
+  }
+  private func section(_ title: String, _ note: String, _ rows: [ObjectMap]) -> ObjectMap {
+    ["title":title, "note":note, "rows":rows]
+  }
+
+  func panel(_ report: ObjectMap) -> ObjectMap {
+    func field(_ key: String) -> ObjectMap { report[key] as? ObjectMap ?? [:] }
+    let totals = field("overall"), local = field("local"), observed = field("observed")
+    let subscriptions = field("subscriptions"), forecast = field("forecast"), coverage = field("coverage")
+    let alerts = (report["alerts"] as? [ObjectMap] ?? []).count
+    let plans = subscriptions["plans"] as? [ObjectMap] ?? []
+    let planNote = plans.isEmpty ? "No plans configured" : "\(plans.count) configured"
+    let cards = [
+      item("API equivalent", dollars(totals["estimatedUSD"]), count(totals,"pricedRecords") + " priced"),
+      item("Bills entered", dollars(observed["billedUSD"]), count(observed,"entries") + " ledger entries"),
+      item("Monthly fees", dollars(subscriptions["monthlyUSD"]), planNote),
+      item("Local costs", dollars(local["operatingUSD"]), "Power + hardware")
+    ]
+    let archive = coverage["archive"] as? ObjectMap ?? [:]
+    var notes = [String]()
+    if archive["state"] as? String == "missing" { notes.append("No archive yet. Open a usage source to start indexing.") }
+    if archive["partial"] as? Bool == true { notes.append("Incomplete history import.") }
+    if let cutoff = archive["retentionCutoff"] as? Int, cutoff > (report["from"] as? Int ?? 0) {
+      notes.append("Retention excludes part of this month.")
+    }
+    if alerts > 0 { notes.append(alerts == 1 ? "1 budget alert." : "\(alerts) budget alerts.") }
+    if let value = forecast["projectedUSD"] as? Double {
+      notes.append("Month-end API estimate " + dollars(value) + " from " + count(forecast, "days") + " prior days with activity.")
+    } else if forecast["state"] as? String == "insufficient-history" {
+      notes.append("A projection needs three consecutive prior days with priced activity.")
+    }
+    let caption = count(totals,"records") + " records   ·   " + count(totals,"unpricedRecords") + " unpriced   ·   " +
+      count(totals,"localRecords") + " local   ·   " + count(coverage,"activeDays") + " active days"
+    let usage = usageRows(report, totals: totals)
+    let budgets = budgetRows(report)
+    let accounts = planRows(plans)
+    let alternatives = localRows(local)
+    let impact = "Cache effect " + dollars(totals["cacheEffectUSD"]) + " compared with all-fresh input. A negative value means extra cost."
+    let breakdown = section("Breakdown", components(totals) + "\n" + impact, usage)
+    let limits = section("Budgets", budgets.isEmpty ? "Set an API budget or import monthly limits in Settings." :
+      "Each budget covers a single cost basis. Unpriced records can make totals incomplete.", budgets)
+    let recurring = section("Plans", accounts.isEmpty ? "Import a plan to see its monthly fee and quota readings." :
+      "Each shared plan is counted once. Current quota readings come from the provider.", accounts)
+    let scenarios = section("Local AI", "Power " + dollars(local["electricityUSD"]) + "   ·   Hardware " +
+      dollars(local["amortizationUSD"]) + "   ·   " + count(local,"records") + " local records\n" +
+      (local["assumptions"] as? String ?? ""), alternatives)
+    return ["schema":1, "month": report["month"] ?? "", "by":report["by"] ?? "",
+            "cards":cards, "coverage":caption, "notice":notes.joined(separator:"  "),
+            "sections":[breakdown, limits, recurring, scenarios]]
+  }
+
+  private func usageRows(_ report: ObjectMap, totals: ObjectMap) -> [ObjectMap] {
+    var rows = report["rows"] as? [ObjectMap] ?? []
+    if var rest = report["other"] as? ObjectMap, (rest["records"] as? Int ?? 0) > 0 {
+      rest["key"] = "All omitted groups"
+      rows.append(rest)
+    }
+    return rows.map { row in
+      let detail = components(row) + "\nCache effect " + dollars(row["cacheEffectUSD"]) + "   ·   " +
+        count(row, "unpricedRecords") + " unpriced   ·   " + count(row, "localRecords") + " local"
+      let info = count(row, "total") + " tokens   ·   " + count(row,"pricedRecords") + " of " +
+        count(row,"records") + " priced"
+      var fraction: Double?
+      if let all = totals["estimatedUSD"] as? Double, all > 0, let value = row["estimatedUSD"] as? Double {
+        fraction = value / all
+      }
+      return item(row["key"] as? String ?? "Unassigned", dollars(row["estimatedUSD"]), info, detail, fraction: fraction)
+    }
+  }
+
+  private func budgetRows(_ report: ObjectMap) -> [ObjectMap] {
+    let labels = ["api":"API equivalent", "billing":"Bills entered", "subscriptions":"Monthly fees", "local":"Local costs"]
+    let states = ["reached":"Limit reached", "projected":"Projected over limit", "near":"Near limit",
+                  "below":"Below warning", "partial":"Incomplete pricing", "unknown":"No amount available"]
+    return (report["budgets"] as? [ObjectMap] ?? []).map { row in
+      let title = (labels[row["basis"] as? String ?? ""] ?? "") + ((row["project"] as? String).map { " · " + $0 } ?? "")
+      let total = dollars(row["usedUSD"]) + " / " + dollars(row["limitUSD"])
+      let pct = row["usedPct"] as? Double
+      let status = states[row["state"] as? String ?? ""] ?? "Unknown"
+      let detail = "Warning threshold " + ((row["warnPct"] as? Double)?.formatted() ?? "—") +
+        "%   ·   " + count(row, "unpricedRecords") + " unpriced"
+      return item(title, total, status + (pct.map { "   ·   " + $0.formatted(.number.precision(.fractionLength(0...1))) + "%" } ?? ""),
+                  detail, fraction: pct.map { $0 / 100 })
+    }
+  }
+
+  private func planRows(_ plans: [ObjectMap]) -> [ObjectMap] {
+    plans.map { row in
+      let readings = (row["windows"] as? [ObjectMap] ?? []).map { window -> String in
+        let label = window["minutes"] as? Int == 300 ? "5h" : "7d"
+        if let used = window["usedPct"] as? Double {
+          return label + " " + used.formatted(.number.precision(.fractionLength(0...2))) + "% used"
+        }
+        return label + " " + (window["state"] as? String ?? "unknown")
+      }
+      let info = count(row,"records") + " records   ·   " + readings.joined(separator: "   ·   ")
+      let detail = dollars(row["usdPerRecord"]) + " per record   ·   " + dollars(row["usdPerMillionTokens"]) +
+        " per million tokens\n" + count(row,"availableAccounts") + " of " + count(row,"accounts") +
+        " accounts enabled   ·   API equivalent " + dollars(row["estimatedUSD"])
+      return item(row["id"] as? String ?? "Plan", dollars(row["monthlyUSD"]), info, detail)
+    }
+  }
+
+  private func localRows(_ local: ObjectMap) -> [ObjectMap] {
+    var rows = [ObjectMap]()
+    let energy = (local["kWh"] as? Double)?.formatted(.number.precision(.fractionLength(0...6))) ?? "—"
+    let source = ["configured-month":"Monthly meter input", "recorded-requests":"Per-request measurements",
+                  "unknown":"Energy unavailable"][local["energySource"] as? String ?? "unknown"] ?? "Unknown"
+    let note = source + "   ·   " + count(local, "energyRecords") + " records with energy"
+    let detail = "Electricity " + dollars(local["usdPerKWh"]) + " per kWh. Configure energy and hardware to compare costs."
+    rows.append(item("Energy", energy + " kWh", note, detail))
+    for row in local["alternatives"] as? [ObjectMap] ?? [] {
+      let basis = row["basis"] as? String == "built-in-list" ? "Built-in list" : "Effective catalog"
+      let hint = "API minus local " + dollars(row["differenceUSD"]) + "   ·   " + basis
+      let details = components(row) + "\n" + count(row,"pricedRecords") + " of " + count(local,"records") + " priced"
+      rows.append(item(row["model"] as? String ?? "Alternative", dollars(row["estimatedUSD"]), hint, details))
+    }
+    return rows
+  }
+}

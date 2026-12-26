@@ -30,18 +30,25 @@ jobs:
           swift run agentmeter report --name linux-ci --folder "$directory"
           swift run agentmeter machines --folder "$directory" --json | python3 -c 'import json,sys; x=json.load(sys.stdin)["machines"][0]; assert x["platform"]=="Linux" and x["fresh"] and x["cores"]>0'
   desktop-qt:
+    env:
+      PYTHONUTF8: '1'
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022, ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Install the pinned Swift toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./Packaging/Qt/install-swift.ps1
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth desktop-file-utils
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev patchelf libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth desktop-file-utils
+      - run: swift --version
       - uses: jurplel/install-qt-action@v4
         with:
           # Older Qt Mac kits link the AGL framework removed from the current SDK.
@@ -56,10 +63,14 @@ jobs:
           python Tests/aggregator.py build-desktop/Release/agentmeter.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python Tests/accounts.py build-desktop/Release/agentmeter.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python Tests/engine.py build-desktop/Release/agentmeter.exe
       - if: runner.os == 'Linux'
         run: |
           python3 Tests/accounts.py build-desktop/agentmeter
           python3 Tests/aggregator.py build-desktop/agentmeter
+          swift build -c release --product agentmeter
+          python3 Tests/engine.py .build/release/agentmeter build-desktop/agentmeter
       # The Windows offscreen plugin has no system fonts. Capture the native
       # window with synthetic records at laptop display scales as well.
       - if: runner.os == 'Windows'
@@ -90,12 +101,27 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           swift build -c release
+          python3 Tests/engine.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/accounts.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/aggregator.py .build/release/agentmeter build-desktop/agentmeter
           bash Tests/fresh.sh .build/release/agentmeter build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
           python3 Desktop/check.py build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
       - if: runner.os == 'Linux'
         run: python3 Desktop/check.py build-desktop/AgentMeterDesktop
+      - name: Measure synthetic launch, indexing, cached queries and idle polls
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python Tests/benchmark.py --output benchmark.json build-desktop/Release/agentmeter.exe
+          else
+            python3 Tests/benchmark.py --output benchmark.json .build/release/agentmeter build-desktop/agentmeter
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Synthetic-overhead-${{ runner.os }}
+          path: benchmark.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Fetch matching Qt Base sources and notices
         if: runner.os != 'macOS'

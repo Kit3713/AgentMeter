@@ -7,6 +7,7 @@
 #include "PhoneServer.h"
 #include "FleetSetup.h"
 #include "FleetHealth.h"
+#include "LabGPU.h"
 #include "Pricing.h"
 #include "ModelProfile.h"
 #include "Comparison.h"
@@ -131,8 +132,10 @@ typedef struct {
     char key[32];
     int pid, tools;
     int64_t start;
+    uint64_t born;
 } AMJob;
 int am_claude_jobs(int root,const char *sid,AMJob *out,int cap,int *partial);
+int am_claude_jobs_snapshot(int root,const char *sid,AMJob *out,int cap,int *partial,uint64_t *ownerBorn);
 #endif
 
 #define AM_LONG_INPUT 100000

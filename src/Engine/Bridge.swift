@@ -1,0 +1,71 @@
+import Foundation
+import CoreFoundation
+
+enum EngineBridge {
+  static let inputLimit = 8 * 1024 * 1024
+  static let outputLimit = 32 * 1024 * 1024
+
+  static func reply(_ bytes: Data) throws -> [String:Any] {
+    guard bytes.count <= inputLimit,
+          let request = try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+          let schema = request["schema"] as? NSNumber, CFGetTypeID(schema) != CFBooleanGetTypeID(),
+          schema == 1, let args = request["args"] as? [String], !args.isEmpty,
+          let spec = request["context"] as? [String:Any],
+          let payload = (request["payload"] ?? [String:Any]()) as? [String:Any] else {
+      throw EngineFailure("Invalid request for AgentMeter engine v1.")
+    }
+    let context = try EngineContext.fixture() ?? EngineContext(desktop:spec)
+    return try EngineContext.$active.withValue(context) {
+      let command = request["cli"] as? Bool == true
+      if command && (!payload.isEmpty || !EngineRouter.handles(args)) {
+        throw EngineFailure("Invalid CLI request.")
+      }
+      let value = try EngineRouter.query(args, payload:payload)
+      if command { return ["text":try EngineRouter.output(args, result:value)] }
+      return value
+    }
+  }
+
+  static func response(_ bytes:Data) -> Data {
+    let envelope:[String:Any]
+    do {
+      let result = try reply(bytes)
+      envelope = ["schema":1, "status":0, "value":result]
+    } catch let failure as EngineFailure {
+      envelope = ["schema":1, "status":failure.code, "error":failure.message]
+    } catch {
+      envelope = ["schema":1, "status":2, "error":"Unable to read local engine data."]
+    }
+    if JSONSerialization.isValidJSONObject(envelope),
+       let result = try? JSONSerialization.data(withJSONObject:envelope, options:.withoutEscapingSlashes),
+       result.count <= outputLimit { return result }
+    return Data(#"{"schema":1,"status":2,"error":"Result unavailable. Narrow the selection or reduce the limit."}"#.utf8)
+  }
+}
+
+@_cdecl("am_engine_v1_handles")
+public func engineHandles(_ name:UnsafePointer<UInt8>?, _ length:Int64) -> Int32 {
+  guard let name, length > 0, length <= 64 else { return 0 }
+  let verb = String(decoding:UnsafeBufferPointer(start:name,count:Int(length)), as:UTF8.self)
+  return EngineRouter.help[verb] == nil ? 0 : 1
+}
+
+@_cdecl("am_engine_v1_request")
+public func engineRequest(_ input:UnsafePointer<UInt8>?, _ size:Int64,
+                          _ outputSize:UnsafeMutablePointer<Int64>?) -> UnsafeMutablePointer<UInt8>? {
+  guard let outputSize else { return nil }
+  outputSize.pointee = 0
+  guard let input, size > 0, size <= EngineBridge.inputLimit else { return nil }
+  return autoreleasepool {
+    let reply = EngineBridge.response(Data(bytes:input, count:Int(size)))
+    let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity:reply.count)
+    reply.copyBytes(to:buffer, count:reply.count)
+    outputSize.pointee = Int64(reply.count)
+    return buffer
+  }
+}
+
+@_cdecl("am_engine_v1_free")
+public func releaseEngineBuffer(_ buffer:UnsafeMutablePointer<UInt8>?) {
+  buffer?.deallocate()
+}

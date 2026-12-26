@@ -51,6 +51,8 @@ final class TokenCounter {
           h.names.removeAll()
           h.pending.removeAll()
           h.timings.removeAll()
+          h.labEvents.removeAll()
+          h.turns.removeAll()
           h.toolCalls.removeAll()
           h.helperLinks.removeAll()
         } while reader.more.contains(url.path)

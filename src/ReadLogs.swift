@@ -3,10 +3,26 @@ import CoreFoundation
 import AgentMeterCore
 
 typealias ObjectMap = [String: Any]
-func number(_ d: ObjectMap, _ k: String) -> Int {
-  guard let raw = d[k] as? NSNumber, CFGetTypeID(raw) != CFBooleanGetTypeID(),
-    let n = d[k] as? Int, (0...1_000_000_000).contains(n) else { return 0 }
+private func reportedCount(_ value: Any?) -> Int? {
+  guard let raw = value as? NSNumber, CFGetTypeID(raw) != CFBooleanGetTypeID(),
+    let n = value as? Int, (0...1_000_000_000).contains(n) else { return nil }
   return n
+}
+func number(_ d: ObjectMap, _ k: String) -> Int { reportedCount(d[k]) ?? 0 }
+
+extension Counts {
+  /// Individual records only. Historical nonzero reads are affirmative evidence.
+  /// Legacy zeros may be missing fields. Preserve that distinction for diagnostics.
+  var cacheObserved: Bool { telemetry?["cache-observed"].map { $0 == 1 } ?? (cached > 0) }
+
+  fileprivate func notingCache(_ raw: Any?, input: Any?) -> Counts {
+    let valid = reportedCount(raw) == cached && reportedCount(input) != nil
+    guard valid != cacheObserved else { return self }
+    var result = self, fields = telemetry ?? [:]
+    fields["cache-observed"] = valid ? 1 : 0
+    result.telemetry = fields
+    return result
+  }
 }
 func dateAt(_ t: Int) -> Date { Date(timeIntervalSince1970: Double(t)) }
 func stamp(_ d: Date) -> Int { Int(d.timeIntervalSince1970) }
@@ -88,9 +104,10 @@ final class LogReader {
     return Counts(fresh:number(usage,"input_tokens") + (data?["write"] ?? 0),
                   cached:number(usage,"cache_read_input_tokens"),output:number(usage,"output_tokens"),
                   write:data?["write"],reasoning:data?["think"],telemetry:extra)
+      .notingCache(usage["cache_read_input_tokens"], input: usage["input_tokens"])
   }
   // Stable local fingerprints for deduplication only. Do not persist tool arguments or raw IDs.
-  private func fingerprint<S: Sequence>(_ bytes:S) -> Int where S.Element == UInt8 {
+  static func fingerprint<S: Sequence>(_ bytes:S) -> Int where S.Element == UInt8 {
     Int(truncatingIfNeeded:bytes.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 })
   }
   private var checkedHeader = Set<String>()
@@ -112,22 +129,38 @@ final class LogReader {
       !part.unicodeScalars.contains(where:{ CharacterSet.controlCharacters.contains($0) }) else { return }
     h.name(session,String(part))
   }
+  // A split oversized record must be discarded through its newline. Without
+  // this marker a JSON-looking suffix could be counted as another event.
+  var discarding = Set<String>()
+  struct Progress {
+    let start: UInt64
+    let length: UInt64
+    var skipped = 0
+  }
+  func resumeResponse(_ file:URL, _ profile:Int, from archive:Archive) throws {
+    guard sources[profile].kind == 0, offsets[file.path,default:0] > 0, checkpoints[file.path] != nil else { return }
+    let id = sessionID(file,0), key = keys[profile] + "-" + id
+    if latestResponse[key] == nil { latestResponse[key] = try archive.openResponse(profile,id) }
+  }
   func read(_ url: URL, _ claude: Bool, profile: Int? = nil) {
+    _ = readProgress(url, claude, profile:profile)
+  }
+  func readProgress(_ url: URL, _ claude: Bool, profile: Int? = nil) -> Progress? {
     let index = profile ?? (claude ? 1 : 0)
     let kind = sources[index].kind
     let path = url.path
     let s = keys[index] + "-" + sessionID(url, kind)
     let titled = claude && !url.pathComponents.contains("subagents")
     let childID = claude && !titled ? String(url.deletingPathExtension().lastPathComponent.suffix(10)) : nil
-    guard let handle = try? FileHandle(forReadingFrom: url) else { return }
+    guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
     defer { try? handle.close() }
     var offset = offsets[path] ?? 0
-    guard let length = try? handle.seekToEnd() else { return }
+    guard let length = try? handle.seekToEnd() else { return nil }
     func checkpoint(_ cursor:UInt64) -> Int? {
       let count = min(cursor,512)
       guard count>0, (try? handle.seek(toOffset:cursor-count)) != nil,
         let bytes = try? handle.read(upToCount:Int(count)), bytes.count == Int(count) else { return nil }
-      return fingerprint(bytes)
+      return Self.fingerprint(bytes)
     }
     if offset > length || (checkpoints[path] != nil && checkpoint(offset) != checkpoints[path]) {
       offset = 0
@@ -135,6 +168,8 @@ final class LogReader {
       checkpoints[path] = nil
     }
     defer { checkpoints[path] = checkpoint(offsets[path] ?? 0) }
+    var progress = Progress(start:offset,length:length)
+    if offset == 0 { discarding.remove(path); latestResponse[s] = nil }
     if kind == 0, offset > 0, h.names[s] == nil, !checkedHeader.contains(path) {
       checkedHeader.insert(path)
       if (try? handle.seek(toOffset:0)) != nil, let head = try? handle.read(upToCount:262144),
@@ -143,14 +178,15 @@ final class LogReader {
         folderLabel(row,s)
       }
     }
-    guard length != offset else { return }
+    guard length != offset else { return progress }
     let stop = min(length, offset + 4 * 1024 * 1024)
-    try? handle.seek(toOffset: offset)
+    guard (try? handle.seek(toOffset:offset)) != nil else { return nil }
     var pending = Data()
     var searched = 0  // Leading bytes of pending known to hold no newline.
-    while offset < length,
-      let chunk = try? handle.read(upToCount: Int(min(length - offset, 524288))), !chunk.isEmpty
-    {
+    var skipping = discarding.contains(path)
+    while offset < length {
+      guard let chunk = try? handle.read(upToCount: Int(min(length - offset, 524288))), !chunk.isEmpty
+      else { return nil }
       pending.append(chunk)
       offset += UInt64(chunk.count)
       var consumed = 0
@@ -164,7 +200,9 @@ final class LogReader {
             start = end + 1
             from = start
           }
-          if end - start < 10 || end - start > 16 * 1024 * 1024 { continue }
+          if skipping { skipping = false; discarding.remove(path); continue }
+          if end - start > 16 * 1024 * 1024 { progress.skipped += 1; continue }
+          if end - start < 10 { continue }
           let line = Data(
             bytesNoCopy: UnsafeMutableRawPointer(mutating: base + start), count: end - start,
             deallocator: .none)
@@ -203,13 +241,18 @@ final class LogReader {
         pending = Data(pending.dropFirst(consumed))
         if offset >= stop { break }
       }
-      if pending.count > 16 * 1024 * 1024 {
+      if skipping || pending.count > 16 * 1024 * 1024 {
+        if !skipping { progress.skipped += 1 }
+        skipping = true
+        discarding.insert(path)
         pending.removeAll()
         offsets[path] = offset
+        if offset >= stop { break }
       }
       searched = pending.count
     }
     if offset < length { more.insert(path) }
+    return progress
   }
   // Recover a turn boundary independently from token cursors. Only inspect complete
   // event lines in a bounded tail. Never replay usage or infer a turn from a token.
@@ -274,7 +317,7 @@ final class LogReader {
       if let content = m["content"] as? [ObjectMap], !id.isEmpty, t <= h.now+120, t>0 {
         var calls = Set<Int>(), anonymous = 0
         for item in content where ["tool_use","server_tool_use","function_call"].contains(item["type"] as? String ?? "") {
-          if let key = item["id"] as? String, !key.isEmpty { calls.insert(fingerprint(key.utf8)) }
+          if let key = item["id"] as? String, !key.isEmpty { calls.insert(Self.fingerprint(key.utf8)) }
           else { anonymous += 1 }
         }
         counts.telemetry?["tool-calls"] = calls.count + anonymous
@@ -286,11 +329,13 @@ final class LogReader {
       }
       h.record(id,index,m["model"] as? String ?? "Claude",s,t,counts)
     } else if let p = obj["payload"] as? ObjectMap {
+      let turnKey = ExecutionTurn.key(p["turn_id"] as? String)
       if p["type"] as? String == "task_complete", let match = latestResponse[s],
-         match.turn == p["turn_id"] as? String,
-         let timing = fields([("turn-ms",p["duration_ms"]),("ttft-ms",p["time_to_first_token_ms"])]) {
+         match.turn == turnKey {
         latestResponse.removeValue(forKey:s)
-        h.timings.append((index,match.id,timing))
+        if let timing = fields([("turn-ms",p["duration_ms"]),("ttft-ms",p["time_to_first_token_ms"])]) {
+          h.timings.append((index,match.id,timing))
+        }
       }
       if p["type"] as? String == "token_count", let info = p["info"] as? ObjectMap,
          let size = info["model_context_window"] as? Int, size > 0, t >= (h.lastSeen[s]?.last ?? 0) {
@@ -300,13 +345,14 @@ final class LogReader {
         let input = number(u, "input_tokens")
         let cached = min(input, number(u, "cached_input_tokens"))
         let id = p["response_id"] as? String ?? s + ts
-        if let turn = p["turn_id"] as? String { latestResponse[s] = (turn,id) }
+        if let turnKey { latestResponse[s] = (turnKey,id) }
         h.record(
           id, index, p["model"] as? String ?? "Codex", s, t,
           Counts(
             fresh: input - cached, cached: cached, output: number(u, "output_tokens"),
             write: u["cache_write_input_tokens"] as? Int,
-            reasoning: u["reasoning_output_tokens"] as? Int))
+            reasoning: u["reasoning_output_tokens"] as? Int)
+            .notingCache(u["cached_input_tokens"], input: u["input_tokens"]), turnKey:turnKey)
       } else if p["type"] as? String == "token_count", let q = p["rate_limits"] as? ObjectMap,
         (q["limit_id"] as? String ?? "codex") == "codex"
       {
@@ -322,9 +368,15 @@ final class LogReader {
               weeklyOnlyPlan: sources[index].kind == 0 && k == "primary" && number(d,"window_minutes") == 10080
                 && q["secondary"] is NSNull ? PlanParser.codexTier(q["plan_type"]) : nil))
         }
-      } else if let k = p["type"] as? String,
-        ["task_started", "task_complete", "turn_aborted"].contains(k), t >= h.now - 21600
+      } else if obj["type"] as? String == "event_msg", let k = p["type"] as? String,
+        ["task_started", "task_complete", "turn_aborted"].contains(k), t > 0, t <= h.now + 120
       {
+        if let turnKey {
+          h.turns.append(ExecutionTurn(source:index, session:s, key:turnKey,
+            started:k == "task_started" ? t : nil, ended:k == "task_started" ? nil : t,
+            aborted:k == "turn_aborted"))
+        }
+        if k == "turn_aborted", latestResponse[s]?.turn == turnKey { latestResponse[s] = nil }
         h.turn(s,index,t,k == "task_started",id:p["turn_id"] as? String)
       }
     }
@@ -354,7 +406,8 @@ extension LogReader {
           s + id + model, index, model, s, at > 10_000_000_000 ? at / 1000 : at,
           Counts(
             fresh: input - cached, cached: cached, output: number(u, "outputTokens"),
-            write: u["cacheCreationTokens"] as? Int, reasoning: u["reasoningTokens"] as? Int))
+            write: u["cacheCreationTokens"] as? Int, reasoning: u["reasoningTokens"] as? Int)
+            .notingCache(u["cachedReadTokens"], input: u["inputTokens"]))
       }
     } else {
       guard let id = json["id"] as? String, !id.isEmpty, let t = json["timestamp"] as? String,
@@ -372,7 +425,7 @@ extension LogReader {
       guard max(input, cache, out) <= 1_000_000_000 else { return }
       h.record(
         id, index, model, keys[index] + "-" + (session ?? "local"), when,
-        Counts(fresh: input, cached: cache, output: out))
+        Counts(fresh: input, cached: cache, output: out).notingCache(json["cached"], input: json["input"]))
     }
   }
 }
@@ -380,19 +433,26 @@ extension LogReader {
 extension LogReader {
   // Dedicated local usage folders only. Never save response text or prompt fields.
   func local(_ json: ObjectMap, _ index: Int) {
-    guard let model = (json["model"] ?? json["modelVersion"] ?? json["model_instance_id"]) as? String,
-      model.range(of: #"\A[a-zA-Z0-9./ _:@+-]{1,120}\z"#, options:.regularExpression) != nil
-    else { return }
+    let lab = sources[index].kind == 6 ? LabEvidence.parse(json) : nil
+    let model = (json["model"] ?? json["modelVersion"] ?? json["model_instance_id"]) as? String ?? ""
+    guard (model.isEmpty && lab?.kind == .restart) ||
+      model.range(of: #"\A[a-zA-Z0-9./ _:@+-]{1,120}\z"#, options:.regularExpression) != nil else { return }
     let iso = (json["timestamp"] ?? json["created_at"] ?? json["createTime"]) as? String
     guard let when = iso.flatMap(parseTime) ?? (json["created"] as? Int) ?? (json["created_at"] as? Int) else { return }
     let ollama = json["done"] as? Bool == true && json["eval_count"] != nil
     let identifier = (json["id"] ?? json["responseId"] ?? json["response_id"]) as? String ?? (ollama ? model + "@" + (iso ?? "") : "")
-    guard !identifier.isEmpty, identifier.utf8.count <= 256 else { return }
-    func valid(_ raw:Any?) -> Int? {
-      guard let value = raw as? NSNumber, String(cString:value.objCType) != "c",
-        let n = raw as? Int, (0...1_000_000_000).contains(n) else { return nil }
-      return n
+    guard !identifier.isEmpty, identifier.utf8.count <= 256, !identifier.utf8.contains(0),
+          when > 0, when <= h.now + 120 else { return }
+    // An explicit restart or failed request remains useful even without a token
+    // record. Never synthesize a billable request or a zero-token completion.
+    var withUsage = false
+    defer {
+      if !withUsage, let lab, lab.kind != .request {
+        h.labEvents.append(LabEvent(source:index,id:identifier,time:when,model:model,evidence:lab))
+      }
     }
+    if lab?.kind == .restart { return }
+    let valid = reportedCount
     var counts = Counts()
     if ollama {
       guard let input = valid(json["prompt_eval_count"]), let out = valid(json["eval_count"]),
@@ -403,11 +463,12 @@ extension LogReader {
       for (name,key) in [("load-ms","load_duration"),("eval-ms","eval_duration"),("prefill-ms","prompt_eval_duration"),("total-ms","total_duration")] {
         if let ns = json[key] as? Int, (0...86_400_000_000_000).contains(ns),
            let n = json[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
-          extra[name] = Int((Double(ns)/1_000_000).rounded())
+          extra[name] = Int(durationMilliseconds(Int64(ns)))
         }
       }
       if extra["prefill-ms"] != nil { extra["prefill-count"]=input-cached }
       counts = Counts(fresh:input-cached,cached:cached,output:out,telemetry:extra.isEmpty ? nil : extra)
+        .notingCache(json["prompt_eval_cached_count"], input: input)
     } else if let stats=json["stats"] as? ObjectMap, json["model_instance_id"] is String {
       guard let input=valid(stats["input_tokens"]),let output=valid(stats["total_output_tokens"]) else { return }
       let thinking=valid(stats["reasoning_output_tokens"])
@@ -417,7 +478,7 @@ extension LogReader {
                            ("load-ms","model_load_time_seconds")] {
         guard let n=stats[field] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
               (0...86400).contains(n.doubleValue) else { continue }
-        extra[name]=Int((n.doubleValue*1000).rounded())
+        extra[name]=Int(milliUnits(n.doubleValue))
       }
       counts=Counts(fresh:input,output:output,reasoning:thinking,telemetry:extra)
     } else if let u = json["usageMetadata"] as? ObjectMap {
@@ -427,6 +488,7 @@ extension LogReader {
       guard reads <= input else { return }
       counts = Counts(fresh:input-reads,cached:reads,output:output+(thoughts ?? 0),reasoning:thoughts,
                       telemetry:fields([("tool-prompt",u["toolUsePromptTokenCount"])]))
+        .notingCache(u["cachedContentTokenCount"], input: input)
     } else if let u=json["usage"] as? ObjectMap, let tokens=u["tokens"] as? ObjectMap {
       // Cohere reports measured tokens separately from billed units.
       guard let input=valid(tokens["input_tokens"]), let output=valid(tokens["output_tokens"]) else { return }
@@ -440,6 +502,7 @@ extension LogReader {
         total==input+output+read+write || total==input+output,
         total>=output+read+write else { return }
       counts=Counts(fresh:total-output-read,cached:read,output:output,write:valid(u["cacheWriteInputTokens"]))
+        .notingCache(u["cacheReadInputTokens"], input: input)
     } else if let usage = json["usage"] as? ObjectMap {
       guard let input = valid(usage["prompt_tokens"] ?? usage["input_tokens"]),
         let out = valid(usage["completion_tokens"] ?? usage["output_tokens"]) else { return }
@@ -448,7 +511,8 @@ extension LogReader {
         counts = anthropic(usage)
       } else {
         let details = (usage["prompt_tokens_details"] ?? usage["input_tokens_details"]) as? ObjectMap
-        let cached = valid(details?["cached_tokens"] ?? usage["prompt_cache_hit_tokens"] ?? usage["cached_tokens"]) ?? 0
+        let rawCache = details?["cached_tokens"] ?? usage["prompt_cache_hit_tokens"] ?? usage["cached_tokens"]
+        let cached = valid(rawCache) ?? 0
         guard cached <= input else { return }
         let detailsOut = (usage["completion_tokens_details"] ?? usage["output_tokens_details"]) as? ObjectMap
         let extra = fields([("audio-input",details?["audio_tokens"]),("audio-output",detailsOut?["audio_tokens"]),
@@ -456,10 +520,12 @@ extension LogReader {
                             ("rejected-prediction",detailsOut?["rejected_prediction_tokens"])])
         counts = Counts(fresh:input-cached,cached:cached,output:out,write:valid(usage["cache_write_input_tokens"]),
                         reasoning:valid(detailsOut?["reasoning_tokens"]),telemetry:extra)
+          .notingCache(rawCache, input: input)
       }
     } else {
       guard let input = valid(json["input"]),let out = valid(json["output"]) else { return }
       counts = Counts(fresh:input,cached:valid(json["cached"]) ?? 0,output:out)
+        .notingCache(json["cached"], input: input)
     }
     if let t=json["timings"] as? ObjectMap, !ollama {
       func ms(_ key:String) -> Int? {
@@ -476,12 +542,16 @@ extension LogReader {
          counts.write==nil, let duration=ms("prompt_ms") {
         counts.cached=read
         counts.fresh=n
+        if t["cache_n"] != nil { extra["cache-observed"] = 1 }
         extra["prefill-count"]=n
         extra["prefill-ms"]=duration
       }
       if !extra.isEmpty { counts.telemetry=extra }
     }
     enrich(json,&counts)
+    counts.lab = lab
+    lab?.apply(to: &counts)
+    withUsage = counts.total > 0
     let session = (json["session"] as? String).flatMap {
       $0.range(of:#"\A[A-Za-z0-9_-]+\z"#,options:.regularExpression) == nil ? nil : String($0.suffix(10))
     }

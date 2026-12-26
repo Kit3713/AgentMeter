@@ -49,10 +49,11 @@ final class History {
     guard t >= now - 21600, t <= now + 5 else { return }
     var a = lastSeen[session] ?? Agent(id:session,provider:provider,model:"Codex",last:t)
     guard t >= a.last else { return }
-    let token = id.flatMap { $0.isEmpty || $0.utf8.count>256 ? nil : $0 }
+    let token = ExecutionTurn.key(id)
     if !running, let current=activeTurn[session], let token, current != token { return }
     if running, a.running, let token, activeTurn[session] == token { return }
     activeTurn[session] = running ? token : nil
+    a.turnKey = token
     a.last = t
     a.running = running
     a.busySince = running ? t : nil
@@ -75,12 +76,15 @@ final class History {
         restored.last15m=nil; restored.previous15m=nil; restored.records15m=nil; restored.models15m=nil
         restored.last = max(a.last,lastSeen[a.id]?.last ?? 0)
         restored.signal = "Resumed Codex turn"
+        activeTurn[a.id] = restored.turnKey
         lastSeen[a.id] = restored
       }
       for c in a.children ?? [] { child(a.id,c.id,c.time,c.model) }
     }
   }
   var helperLinks = [(Int,String,String,String)]()
+  var labEvents = [LabEvent]()
+  var turns = [ExecutionTurn]()
   var toolCalls = [(Int,String,Set<Int>)]()
   var timings = [(Int,String,[String:Int])]()
   var pending = [(String, Fact)]()
@@ -125,11 +129,12 @@ final class History {
       include(fact)
     }
   }
-  func record(_ id: String, _ p: Int, _ model: String, _ s: String, _ t: Int, _ c: Counts) {
+  func record(_ id: String, _ p: Int, _ model: String, _ s: String, _ t: Int, _ c: Counts,
+    turnKey: String? = nil) {
     guard t > 0, t <= now + 120, c.total > 0, !id.isEmpty else { return }
     let key = "\(p):\(id)"
     guard seen[key] == nil else { return }
-    let fact = Fact(time: t, source: p, model: model, session: s, counts: c)
+    let fact = Fact(time: t, source: p, model: model, session: s, counts: c, turnKey:turnKey)
     if !restoring { pending.append((id, fact)) }
     guard t >= since else { return }
     seen[key] = t
@@ -158,6 +163,8 @@ final class History {
         a.signal = prior?.signal
         a.busySince = prior?.busySince
         a.processID = prior?.processID
+        a.processBorn = prior?.processBorn
+        a.turnKey = prior?.turnKey
       }
       lastSeen[s] = a
     }

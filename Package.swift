@@ -1,24 +1,48 @@
 // swift-tools-version: 5.9
 import PackageDescription
+import Foundation
 
-let package = Package(
-  name: "AgentMeter",
-  platforms: [.macOS(.v14)],
-  products: [.executable(name: "agentmeter", targets: ["MeterCLI"])],
-  targets: [
-    .target(name:"AgentMeterCore", path:"SharedCore", publicHeadersPath:"include",
-            linkerSettings:[.linkedFramework("IOKit", .when(platforms:[.macOS])),
-                            .linkedFramework("CoreFoundation", .when(platforms:[.macOS]))]),
-    .systemLibrary(name: "CSQLite", path: "Tests/CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
-    .testTarget(name: "PortabilityTests", dependencies:["MeterCLI"], path:"Tests/Portable"),
-    .executableTarget(
-      name: "MeterCLI", dependencies: ["AgentMeterCore", .target(name:"CSQLite", condition:.when(platforms:[.linux]))], path: "src",
-      exclude: [
-        "Antigravity.swift", "App.swift", "Brand.swift", "Collector.swift", "Dashboard.swift",
-        "DesktopPanel.swift", "ProviderView.swift",
-        "Views.swift", "LocalView.swift", "DirectFleet.swift", "PhoneView.swift",
-        "Setup.swift",
-      ],
-      sources: ["Shared.swift", "Query.swift", "Archive.swift", "Impact.swift", "CLI.swift", "MacProbe.swift", "Drive.swift", "LinuxProbe.swift", "Machines.swift", "FleetPeer.swift", "Aggregator.swift", "PhoneFeed.swift", "History.swift", "ReadLogs.swift", "Tokens.swift"])
-  ]
-)
+// Keep the SwiftUI front end out of the library used by Qt and headless hosts.
+var appFiles = [
+  "App.swift", "Brand.swift", "Collector.swift", "Dashboard.swift", "DesktopPanel.swift",
+  "ProviderView.swift", "Views.swift", "LocalView.swift", "DirectFleet.swift",
+  "PhoneView.swift", "Setup.swift",
+]
+appFiles += ["AnalyticsView", "ExecutionView", "FinanceView", "IncidentsView", "LabView", "OperationsView"]
+  .map { $0 + ".swift" }.filter {
+    FileManager.default.fileExists(atPath: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("src/\($0)").path)
+  }
+var products: [Product] = [
+  .library(name: "AgentMeterEngine", type: .dynamic, targets: ["AgentMeterEngine"]),
+]
+var targets: [Target] = [
+  .target(name: "AgentMeterCore", path: "SharedCore", publicHeadersPath: "include",
+          linkerSettings: [
+            .linkedFramework("IOKit", .when(platforms: [.macOS])),
+            .linkedFramework("CoreFoundation", .when(platforms: [.macOS])),
+            .linkedLibrary("dl", .when(platforms: [.linux])),
+            .linkedLibrary("ws2_32", .when(platforms: [.windows])),
+          ]),
+  .systemLibrary(name: "CSQLite", path: "Tests/CSQLite",
+                 pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
+]
+#if os(Windows)
+// The Windows console uses the same engine through the C interface and supplies
+// its native process, service and transport adapters from the Qt Core host.
+appFiles += ["CLI.swift", "PhoneFeed.swift"]
+#else
+products.append(.executable(name: "agentmeter", targets: ["MeterCLI"]))
+targets.append(.executableTarget(name: "MeterCLI", dependencies: ["AgentMeterEngine"], path: "CommandLine"))
+#endif
+
+targets.append(.target(
+  name: "AgentMeterEngine",
+  dependencies: ["AgentMeterCore", .target(name: "CSQLite", condition: .when(platforms: [.linux, .windows]))],
+  path: "src", exclude: appFiles,
+  linkerSettings: [
+    .linkedLibrary("sqlite3", .when(platforms: [.linux])),
+    .linkedLibrary("winsqlite3", .when(platforms: [.windows])),
+  ]))
+targets.append(.testTarget(name: "PortabilityTests", dependencies: ["AgentMeterEngine"], path: "Tests/Portable"))
+
+let package = Package(name: "AgentMeter", platforms: [.macOS(.v14)], products: products, targets: targets)

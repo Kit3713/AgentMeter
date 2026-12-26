@@ -2,6 +2,10 @@
 set -eu
 cd "$(dirname "$0")"
 scratch=$(mktemp -d)
-trap 'rm -f "$scratch/check"; rmdir "$scratch"' EXIT
-swiftc -I SharedCore/include -D TESTING -swift-version 5 src/{Shared,Query,Impact,Archive,History,ReadLogs,Antigravity}.swift Tests/Tests.swift -o "$scratch/check"
+trap 'rm -rf "$scratch"' EXIT
+export MACOSX_DEPLOYMENT_TARGET=14.0
+source Packaging/engine.sh
+compile_engine_support "$scratch"
+swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -D TESTING -swift-version 5 \
+  "${engine_sources[@]}" Tests/Tests.swift -o "$scratch/check"
 "$scratch/check"

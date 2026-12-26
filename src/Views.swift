@@ -857,7 +857,7 @@ private struct ModelInspector: View {
             Text("Records").tag(false)
             Text("Tokens").tag(true)
           }.labelsHidden().pickerStyle(.segmented).frame(width:172)
-        } else { Text("Records by latency").bold() }
+        } else { Text(v.unit == "ms" ? "Records by latency" : "Records by speed").bold() }
         Spacer()
         Text(v.samples.formatted() + " / " + usage.requests.formatted() + " reporting · " + v.unit)
           .foregroundStyle(soft)
@@ -906,10 +906,10 @@ private struct ModelInspector: View {
         }.font(.caption.monospacedDigit()).foregroundStyle(soft)
       }
       Picker("Distribution",selection:$dimension) {
-        ForEach(0..<6,id:\.self) { d in
+        ForEach(ModelDistribution.titles.indices,id:\.self) { d in
           Text(ModelDistribution.titles[d]).tag(d)
         }
-      }.labelsHidden().pickerStyle(.segmented)
+      }.pickerStyle(.menu).fixedSize()
       if let v = usage.distribution(dimension) {
         chart(v)
       } else {
@@ -1756,7 +1756,7 @@ private let usageLabels = [
   "cache-reads":"Records with reads","longest-gap":"Longest gap (s)",
   "cache-5m":"5m cache writes","cache-1h":"1h cache writes","searches":"Web searches","fetches":"Web fetches",
   "turn-ms":"Mean turn (ms)","ttft-ms":"Mean first token (ms)","load-ms":"Mean load (ms)",
-  "eval-ms":"Mean decode (ms)","prefill-ms":"Mean prefill (ms)","total-ms":"Mean total (ms)"
+  "queue-ms":"Mean queue (ms)","eval-ms":"Mean decode (ms)","prefill-ms":"Mean prefill (ms)","total-ms":"Mean total (ms)"
 ]
 
 struct AgentDetail: View {

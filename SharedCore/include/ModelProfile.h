@@ -17,25 +17,40 @@ static inline int am_finish(const char *s) {
 
 // Fixed space per model, independent of how many usage events are indexed.
 // Percentiles identify the containing bucket. Never interpolate synthetic timings.
+#define AM_DIMENSIONS 13
+#define AM_RATE_DIMENSION 10
 typedef struct {
-    int64_t bins[6][11], volume[3][11], minimum[6], maximum[6], samples[6];
+    int64_t bins[AM_DIMENSIONS][11], volume[3][11];
+    int64_t minimum[AM_DIMENSIONS], maximum[AM_DIMENSIONS], samples[AM_DIMENSIONS];
 } AMModelProfile;
 
 static inline const char *am_dimension(int d) {
-    static const char *names[] = {"inputWithReads","output","uncached","ttft-ms","turn-ms","total-ms"};
-    return d >= 0 && d < 6 ? names[d] : "";
+    static const char *names[] = {"inputWithReads","output","uncached","ttft-ms","turn-ms","total-ms",
+        "load-ms","prefill-ms","eval-ms","queue-ms","prefill-tps","decode-tps","reported-tps"};
+    return d >= 0 && d < AM_DIMENSIONS ? names[d] : "";
+}
+static inline const char *am_dimension_title(int d) {
+    static const char *titles[] = {"Input incl. reads","Output","Excl. reads","First token","Turn time","Total time",
+        "Model load","Prefill time","Decode time","Queue time","Prefill speed","Decode speed","Reported speed"};
+    return d>=0 && d<AM_DIMENSIONS ? titles[d] : "";
+}
+static inline const char *am_dimension_unit(int d) {
+    return d<3 ? "tokens" : d<AM_RATE_DIMENSION ? "ms" : "tok/s";
 }
 static inline int am_bin_count(int d) { return d == 0 ? 11 : 6; }
 static inline int64_t am_bound(int d, int i) {
     static const int bounds[][10] = {
         {1000,8000,32000,64000,100000,128000,200000,256000,512000,1000000}, {64,256,1024,4096,8192},
         {256,1024,4096,16000,64000}, {250,500,1000,3000,10000},
-        {1000,5000,15000,30000,60000}, {1000,5000,15000,30000,60000}
+        {1000,5000,15000,30000,60000}, {1000,5000,15000,30000,60000},
+        {100,500,1000,5000,15000}, {50,100,250,1000,5000},
+        {250,1000,5000,15000,60000}, {10,50,250,1000,5000},
+        {50,100,500,1000,5000}, {5,10,25,50,100}, {5,10,25,50,100}
     };
-    return d >= 0 && d < 6 && i >= 0 && i+1 < am_bin_count(d) ? bounds[d][i] : -1;
+    return d >= 0 && d < AM_DIMENSIONS && i >= 0 && i+1 < am_bin_count(d) ? bounds[d][i] : -1;
 }
 static inline void am_observe(AMModelProfile *p,int d,int64_t n) {
-    if (n<0 || d<0 || d>=6) return;
+    if (n<0 || d<0 || d>=AM_DIMENSIONS) return;
     if (!p->samples[d] || n<p->minimum[d]) p->minimum[d]=n;
     if (!p->samples[d] || n>p->maximum[d]) p->maximum[d]=n;
     int i=0;
@@ -45,7 +60,7 @@ static inline void am_observe(AMModelProfile *p,int d,int64_t n) {
     ++p->samples[d];
 }
 static inline void am_merge_profile(AMModelProfile *a,const AMModelProfile *b) {
-    for (int d=0;d<6;d++) {
+    for (int d=0;d<AM_DIMENSIONS;d++) {
         if (!b->samples[d]) continue;
         if (!a->samples[d] || b->minimum[d]<a->minimum[d]) a->minimum[d]=b->minimum[d];
         if (!a->samples[d] || b->maximum[d]>a->maximum[d]) a->maximum[d]=b->maximum[d];
@@ -57,7 +72,7 @@ static inline void am_merge_profile(AMModelProfile *a,const AMModelProfile *b) {
     }
 }
 static inline int am_percentile_bin(const AMModelProfile *p,int d,int percent) {
-    if (d<0 || d>=6 || !p->samples[d] || percent<1 || percent>100) return -1;
+    if (d<0 || d>=AM_DIMENSIONS || !p->samples[d] || percent<1 || percent>100) return -1;
     int64_t rank=(p->samples[d]*percent+99)/100;
     for(int i=0;i<am_bin_count(d);i++) if ((rank-=p->bins[d][i])<=0) return i;
     return -1;
@@ -66,10 +81,10 @@ static inline int64_t am_volume(const AMModelProfile *p,int d,int bin) {
     return d>=0 && d<3 && bin>=0 && bin<am_bin_count(d) ? p->volume[d][bin] : 0;
 }
 static inline int64_t am_frequency(const AMModelProfile *p,int d,int bin) {
-    return d>=0 && d<6 && bin>=0 && bin<am_bin_count(d) ? p->bins[d][bin] : 0;
+    return d>=0 && d<AM_DIMENSIONS && bin>=0 && bin<am_bin_count(d) ? p->bins[d][bin] : 0;
 }
 static inline int64_t am_extreme(const AMModelProfile *p,int d,int maximum) {
-    if(d<0 || d>=6 || !p->samples[d]) return -1;
+    if(d<0 || d>=AM_DIMENSIONS || !p->samples[d]) return -1;
     return maximum ? p->maximum[d] : p->minimum[d];
 }
 

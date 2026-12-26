@@ -56,7 +56,7 @@ struct FleetSummary: Codable {
       measure("memoryBytes",r.id,r.aiMemoryBytes.map(Double.init))
       measure("writeBps",r.id,r.writeBytesPerSecond.map(Double.init))
       measure("runtimeCPUPercent",r.id,r.runtimeCPUPercent)
-      if r.tokensPartial == true || (r.tokens == nil && r.tools == nil) { partialHosts += 1 }
+      if r.partial { partialHosts += 1 }
       if let n = r.aiCPUPercent { cores += r.cores; cpu += n * Double(r.cores) }
       if let n = r.aiMemoryBytes { memoryBytes = (memoryBytes ?? 0) + n }
       if let n = r.writeBytesPerSecond { writeBps = (writeBps ?? 0) + n }
@@ -83,9 +83,19 @@ struct FleetSummary: Codable {
   }
 }
 
-/// A single host's aggregate readings. Intentionally no paths, process names, IDs or prompts.
+/// A single host's aggregate readings. No paths, process or session IDs, or prompts.
+/// An opaque, opt-in installation ID survives changes to the user's SSH alias.
 struct MachineReport: Identifiable, Codable {
   var version = 1
+  var machineID: String?
+  var agentMeterVersion: String?
+  var historyKey: String { machineID ?? "legacy:" + id.lowercased() }
+  var partial: Bool { truncated == true || tokensPartial == true || (tools == nil && tokens == nil) }
+  var point: [Int] {
+    func tenths(_ value: Double?) -> Int { value.flatMap { Int(exactly: ($0 * 10).rounded()) } ?? -1 }
+    return [timestamp, tenths(aiCPUPercent), aiMemoryBytes ?? -1,
+            writeBytesPerSecond ?? -1, tenths(runtimeCPUPercent)]
+  }
   var localUsage:[[String:Int]]?
   var savings:Savings? {
     guard let localUsage,localUsage.count==3 else { return nil }
@@ -127,8 +137,7 @@ struct MachineReport: Identifiable, Codable {
   var history:[[Int]]?
   mutating func includeHistory(_ prior:inout [[Int]]) {
     prior.removeAll { $0[0]/60 <= timestamp/60-60 || $0[0]/60 >= timestamp/60 }
-    func tenths(_ n:Double?) -> Int { n.map { Int(($0*10).rounded()) } ?? -1 }
-    prior.append([timestamp,tenths(aiCPUPercent),aiMemoryBytes ?? -1,writeBytesPerSecond ?? -1,tenths(runtimeCPUPercent)])
+    prior.append(point)
     history=prior
   }
   var readings:[String:[FleetReading]]?
@@ -190,41 +199,33 @@ struct MachineReport: Identifiable, Codable {
   let linked: Int, measured: Int, runtimes: [String]
   var tokens: [TokenTotal]?, tokensSince: Int?, tokensPartial: Bool?
   static let suffix = ".agentmeter.json"
-  static let direct = support.appendingPathComponent("DirectFleet",isDirectory:true)
-  static func combined(_ folder:URL?,linked:Bool=true) -> Inventory {
-    let ssh=fm.fileExists(atPath:direct.path) ? scan(direct) : Inventory()
-    let shared=folder.flatMap { $0.standardizedFileURL == direct.standardizedFileURL ? nil : scan($0) } ?? Inventory()
-    var inventory=merge(ssh,shared,now:epoch())
-    if linked { HubRole.appendLinks(&inventory,now:epoch()) }
-    return inventory
+  static var direct: URL { support.appendingPathComponent("DirectFleet",isDirectory:true) }
+  static func combined(_ folder: URL?, linked: Bool = true, now: Int = epoch()) -> Inventory {
+    let ssh = fm.fileExists(atPath: direct.path) ? scan(direct) : Inventory()
+    let shared = folder.flatMap { $0.standardizedFileURL == direct.standardizedFileURL ? nil : scan($0) } ?? Inventory()
+    do {
+      let policy = try FleetPolicy.load()
+      var inventory = merge(ssh, shared, now: now, policy: policy)
+      if linked { HubRole.appendLinks(&inventory, now: now, policy: policy) }
+      return inventory
+    } catch { return Inventory(unavailable: true) }
   }
-  static func merge(_ ssh:Inventory,_ shared:Inventory,now:Int) -> Inventory {
-    var result=Inventory()
-    result.unavailable=ssh.unavailable || shared.unavailable
-    result.ignored=ssh.ignored+shared.ignored
-    var indexes=[String:Int]()
-    for (source,inventory) in [("ssh",ssh),("folder",shared)] {
-      for item in inventory.items {
-        let id=item.id.lowercased()
-        if let i=indexes[id] {
-          result.ignored+=1
-          let previous=result.items[i]
-          // Prefer the richer SSH sample while fresh. Fall back if a host is offline.
-          guard !previous.fresh(now) && (item.fresh(now) || item.timestamp > previous.timestamp) else { continue }
-          result.items[i]=item
-        } else {
-          guard result.items.count<64 else { result.ignored+=1; continue }
-          indexes[id]=result.items.count
-          result.items.append(item)
-        }
-        result.connections[id]=source
-      }
+
+  static func merge(_ ssh: Inventory, _ shared: Inventory, now: Int, policy: FleetPolicy? = nil) -> Inventory {
+    var result = Inventory(ignored: ssh.ignored + shared.ignored,
+                           unavailable: ssh.unavailable || shared.unavailable)
+    for (source, inventory) in [("ssh", ssh), ("folder", shared)] {
+      for item in inventory.items { result.insert(item, via: source, now: now, policy: policy) }
     }
     return result
   }
-  static let preference = support.appendingPathComponent("reports-folder")
+
+  static var preference: URL { support.appendingPathComponent("reports-folder") }
   static var folder: URL? {
-    guard let s = try? String(contentsOf: preference, encoding: .utf8), s.hasPrefix("/") else { return nil }
+    if let context = EngineContext.active { return context.fleetFolder }
+    guard let data = HubRole.limited(preference, 32_768),
+          let s = String(data: data, encoding: .utf8), !s.utf8.contains(0),
+          (s as NSString).isAbsolutePath else { return nil }
     return URL(fileURLWithPath:s, isDirectory:true)
   }
   static func validName(_ name: String) -> Bool {
@@ -233,6 +234,8 @@ struct MachineReport: Identifiable, Codable {
   init(name: String, platform: String, sample: Impact) {
     let l = sample.load
     id = name
+    machineID = (try? FleetPolicy.load())?.machineID
+    agentMeterVersion = AM_VERSION
     self.platform = platform
     timestamp = l.t
     cores = l.cores
@@ -254,7 +257,8 @@ struct MachineReport: Identifiable, Codable {
   }
   func fresh(_ now: Int) -> Bool { (now - 150...now + 10).contains(timestamp) }
   var valid: Bool {
-    guard localUsage==nil || savings != nil, version == 1, Self.validName(id), ["macOS","Linux","Windows"].contains(platform),
+    guard machineID.map(FleetID.valid) ?? true, agentMeterVersion.map(FleetID.validVersion) ?? true,
+      localUsage==nil || savings != nil, version == 1, Self.validName(id), ["macOS","Linux","Windows"].contains(platform),
       (1...65536).contains(cores), (1...4102444800).contains(timestamp),
       sampleSeconds.isFinite, sampleSeconds > 0, sampleSeconds <= 95,
       (0...10000000).contains(linked), (0...linked).contains(measured),
@@ -308,6 +312,39 @@ struct MachineReport: Identifiable, Codable {
     var connections = [String:String]()
     var ignored = 0
     var unavailable = false
+
+    /// Both identity and label are unique in a visible fleet. An identity
+    /// collision never upgrades a folder or hub into an SSH target.
+    mutating func insert(_ item: MachineReport, via route: String, now: Int, policy: FleetPolicy? = nil) {
+      let alias = item.id.lowercased()
+      guard policy?.accepts(item) != false else { ignored += 1; return }
+      let matches = items.indices.filter { i in
+        items[i].id.lowercased() == alias || (item.machineID != nil && items[i].machineID == item.machineID)
+      }
+      if let i = matches.first {
+        ignored += 1
+        let old = items[i]
+        let oldAlias = old.id.lowercased()
+        // An ambiguous alias is never grounds for joining different machines.
+        if matches.count > 1 || (old.machineID != nil && item.machineID != nil && old.machineID != item.machineID) {
+          unavailable = true
+          return
+        }
+        let oldRoute = connections[oldAlias] ?? ""
+        func priority(_ name: String) -> Int { name == "ssh" ? 2 : name == "folder" ? 1 : 0 }
+        if old.fresh(now) {
+          guard item.fresh(now) else { return }
+          guard priority(route) > priority(oldRoute) ||
+            (priority(route) == priority(oldRoute) && item.timestamp > old.timestamp) else { return }
+        } else if !item.fresh(now) && item.timestamp <= old.timestamp { return }
+        items[i] = item
+        connections.removeValue(forKey: oldAlias)
+      } else {
+        guard items.count < 64 else { ignored += 1; return }
+        items.append(item)
+      }
+      connections[alias] = route
+    }
   }
   static func scan(_ folder: URL) -> Inventory {
     guard let list = try? fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil,options:.skipsHiddenFiles)
@@ -381,7 +418,11 @@ enum MachineCommand {
     if let name = options["--name"], !MachineReport.validName(name) { Report.fail(guide) }
     let folder = options["--folder"].map { URL(fileURLWithPath:$0,isDirectory:true) }
     if !send {
-      let inventory = folder.map(MachineReport.scan) ?? MachineReport.combined(MachineReport.folder)
+      let inventory: MachineReport.Inventory
+      if let folder {
+        do { inventory = MachineReport.merge(.init(), MachineReport.scan(folder), now: epoch(), policy: try FleetPolicy.load()) }
+        catch { Report.fail("Cannot read the fleet policy.", 2) }
+      } else { inventory = MachineReport.combined(MachineReport.folder) }
       guard !inventory.unavailable || !inventory.items.isEmpty else { Report.fail("Reports folder unavailable",2) }
       let now = epoch()
       let reports = inventory.items.filter { options["--name"] == nil || $0.id == options["--name"] }
@@ -541,7 +582,6 @@ extension MachineReport {
   }
   func diagnostics(at now:Int) -> [Diagnostic] {
     let points=(history ?? []).filter{$0.count==5}.prefix(60).flatMap{$0.map{Int64($0)}}
-    let partial=truncated==true || tokensPartial==true || (tools==nil && tokens==nil)
     return points.withUnsafeBufferPointer { buffer in
       (0...4).compactMap { i -> Diagnostic? in
         let h=am_health(Int64(now),Int64(timestamp),buffer.baseAddress,Int32(buffer.count/5),

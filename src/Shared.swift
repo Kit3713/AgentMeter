@@ -5,15 +5,13 @@ import CoreFoundation
 import Darwin
 #elseif os(Linux)
 import Glibc
+#elseif os(Windows)
+import WinSDK
 #endif
 
-let home = FileManager.default.homeDirectoryForCurrentUser
-#if os(macOS)
-  let support = home.appendingPathComponent("Library/Application Support/AgentMeter")
-#else
-  let support = home.appendingPathComponent(".local/share/AgentMeter")
-#endif
-let cache = support.appendingPathComponent("snapshot.json")
+var home: URL { EngineContext.active?.home ?? EngineContext.defaultHome }
+var support: URL { EngineContext.active?.support ?? EngineContext.location(EngineContext.defaultHome) }
+var cache: URL { support.appendingPathComponent("snapshot.json") }
 let fm = FileManager.default
 func epoch() -> Int { Int(Date().timeIntervalSince1970) }
 func compact(_ n: Int) -> String {
@@ -32,6 +30,7 @@ struct Counts: Codable, Equatable {
   var fresh = 0, cached = 0, output = 0, write: Int? = nil, reasoning: Int? = nil
   // Optional telemetry belongs to a single event. Counts totals never add it.
   var telemetry: [String:Int]? = nil
+  var lab: LabEvidence? = nil
   var uncached: Int { fresh + output }
   var cachePercent: Double? {
     let value = am_cache_percent(Int64(fresh),Int64(cached))
@@ -86,6 +85,7 @@ struct ChildActivity: Codable {
 }
 struct TerminalJob: Codable, Identifiable {
   let id: String, pid: Int, start: Int, tools: [String]
+  var processBorn: UInt64? = nil
   var label: String { tools.isEmpty ? "Shell" : tools.joined(separator:" + ") }
 }
 struct AgentReview: Codable {
@@ -123,6 +123,8 @@ struct Agent: Codable, Identifiable {
     }
   }
   var jobs: [TerminalJob]? = nil
+  var turnKey: String? = nil
+  var processBorn: UInt64? = nil
   var jobsPartial: Bool? = nil
   var children: [ChildActivity]? = nil
   var signal: String? = nil
@@ -138,6 +140,8 @@ struct Meter: Codable {
     problems: [String]
   // Quiet sessions with recent review signals stay outside all activity estimates.
   var quietReview: [Agent]? = nil
+  // A verified wait is distinct from running or recent usage.
+  var waiting: [Agent]? = nil
   var costs: [APICost]? = nil
   var apiCost: APICost { (costs ?? []).reduce(into:APICost()) { $0 += $1 } }
   var launches: [String:[String:Int]]? = nil
@@ -203,8 +207,11 @@ struct Meter: Codable {
   }
 }
 func ensureSupport() throws {
-  try fm.createDirectory(
-    at: support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+  #if os(Windows)
+  try fm.createDirectory(at:support, withIntermediateDirectories:true)
+  #else
+  try fm.createDirectory(at:support, withIntermediateDirectories:true, attributes:[.posixPermissions:0o700])
+  #endif
 }
 
 struct TimeRow: Identifiable {
@@ -213,7 +220,7 @@ struct TimeRow: Identifiable {
   var total: Int { counts.reduce(0, +) }
 }
 struct Timeline: Codable {
-  static let file = support.appendingPathComponent("time.json")
+  static var file: URL { support.appendingPathComponent("time.json") }
   static let labels = ["1m", "5m", "15m", "1h", "1d"]
   var minuteStart: Int
   var minutes: [[Int]]
@@ -237,7 +244,7 @@ struct Timeline: Codable {
   }
 }
 
-struct Source: Codable, Equatable {
+struct Source: Codable, Equatable, Sendable {
   var label: String, key: String, kind: Int, path: String, enabled: Bool
   // Identity is deliberately independent of the label, list position and provider login.
   var fleetID:String? = nil
@@ -250,13 +257,19 @@ struct Source: Codable, Equatable {
     guard [0,1].contains(kind), url.lastPathComponent == (kind==1 ? "projects":"sessions") else { return nil }
     return url.deletingLastPathComponent()
   }
-  var url: URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true) }
-  /// Antigravity's desktop app keeps the same records as its CLI in a sibling folder.
-  var folders: [URL] {
-    guard (kind == 2 || kind == 3), path == "~/.gemini/antigravity-cli/conversations" else { return [url] }
-    return [url, home.appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)]
+  private func url(in root: URL) -> URL {
+    if path.hasPrefix("~/") { return root.appendingPathComponent(String(path.dropFirst(2)), isDirectory:true) }
+    return URL(fileURLWithPath:path, isDirectory:true)
   }
-  static let file = support.appendingPathComponent("sources.json")
+  var url: URL { url(in:home) }
+  /// Antigravity's desktop app keeps the same records as its CLI in a sibling folder.
+  var folders: [URL] { folders(in:home) }
+  func folders(in root:URL) -> [URL] {
+    let url = url(in:root)
+    guard (kind == 2 || kind == 3), path == "~/.gemini/antigravity-cli/conversations" else { return [url] }
+    return [url, root.appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)]
+  }
+  static var file: URL { support.appendingPathComponent("sources.json") }
   static let defaults: [Source] = [
     Source(label: "Codex", key: "CX", kind: 0, path: "~/.codex/sessions", enabled: true),
     Source(label: "Claude Code", key: "CC", kind: 1, path: "~/.claude/projects", enabled: true),
@@ -279,21 +292,10 @@ struct Source: Codable, Equatable {
     return list
   }
 }
-#if TESTING
-  let sources =
-    Source.defaults + [
-      Source(label: "Development", key: "P6", kind: 0, path: "/fake/dev", enabled: true),
-      Source(label: "Other", key: "P7", kind: 5, path: "/fake/custom", enabled: true),
-      Source(label: "Local test", key: "P8", kind: 6, path: "/fake/runtime", enabled: true),
-    ]
-#else
-  let sources = Source.load()
-#endif
-let providers = sources.map { $0.label }
-let keys = sources.map { $0.key }
-let available = sources.indices.filter {
-  sources[$0].enabled && sources[$0].folders.contains { fm.isReadableFile(atPath: $0.path) }
-}
+var sources: [Source] { (EngineContext.active ?? EngineContext.native).sources }
+var providers: [String] { (EngineContext.active ?? EngineContext.native).labels }
+var keys: [String] { (EngineContext.active ?? EngineContext.native).keys }
+var available: [Int] { (EngineContext.active ?? EngineContext.native).readable }
 extension Meter {
   func windowDetail(_ i:Int, _ minutes:Int) -> String {
     let label = minutes == 300 ? "5h" : "7d"
@@ -327,7 +329,7 @@ extension Meter {
 
 // Only counters cross the status-line boundary. Never retain the incoming payload.
 enum ClaudeFeed {
-  static let file = support.appendingPathComponent("claude-limits.json")
+  static var file: URL { support.appendingPathComponent("claude-limits.json") }
   static func path(_ index:Int) -> URL {
     index==1 ? file : support.appendingPathComponent("claude-limits-\(keys[index]).json")
   }
@@ -337,7 +339,7 @@ enum ClaudeFeed {
     else { return [] }
     return rows.filter { $0.provider==1 }.map { var row=$0; row.provider=index; return row }
   }
-  static let heartbeat = support.appendingPathComponent("claude-status-time")
+  static var heartbeat: URL { support.appendingPathComponent("claude-status-time") }
   static func parse(_ data: Data, now: Int) -> [Sample]? {
     guard let root = try? JSONSerialization.jsonObject(with:data) as? [String:Any] else { return nil }
     let rates = root["rate_limits"] as? [String:Any] ?? [:]
@@ -365,10 +367,18 @@ enum ClaudeFeed {
     let file=path(index)
     // Separate lock inode because atomic replacement changes the data inode.
     let lock = file.deletingPathExtension().appendingPathExtension("lock")
+    #if os(Windows)
+    let handle = lock.path.withCString(encodedAs: UTF16.self) {
+      CreateFileW($0, DWORD(GENERIC_WRITE), 0, nil, DWORD(OPEN_ALWAYS), DWORD(FILE_ATTRIBUTE_NORMAL), nil)
+    }
+    guard let handle, handle != INVALID_HANDLE_VALUE else { throw CocoaError(.fileWriteUnknown) }
+    defer { CloseHandle(handle) }
+    #else
     let fd = open(lock.path, O_CREAT | O_RDWR, 0o600)
     guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
     defer { _ = close(fd) }
     guard lockf(fd, F_LOCK, 0) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    #endif
     let previous = (try? Data(contentsOf: file)).flatMap {
       try? JSONDecoder().decode([Sample].self, from: $0)
     } ?? []

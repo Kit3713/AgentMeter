@@ -1,0 +1,288 @@
+import Foundation
+import XCTest
+@testable import AgentMeterEngine
+
+final class AnalyticsTests: XCTestCase {
+  private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  private var archive: URL { directory.appendingPathComponent("archive.sqlite") }
+  private var views: URL { directory.appendingPathComponent("views", isDirectory: true) }
+  private let start = 1_798_761_600  // An exact UTC minute.
+  private var end: Int { start + 600 }
+
+  override func setUpWithError() throws {
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+  }
+  override func tearDownWithError() throws {
+    try fm.removeItem(at: directory)
+  }
+
+  private func record(_ t: Int, _ amount: Int, _ session: String,
+                      model: String = "gpt-4.1", timing: Int? = nil) -> Fact {
+    Fact(time: t, source: session.hasPrefix("CC-") ? 1 : 0, model: model, session: session,
+         counts: Counts(fresh: amount, cached: 2, output: 3, reasoning: 1, telemetry: timing.map { ["ttft-ms": $0] }))
+  }
+  private func populate() throws {
+    let db = try Archive(write: true, url: archive)
+    let batch: [(String, Fact)] = [
+      ("past", record(start - 600, 1, "CX-one", timing: 200)),
+      ("previous-only", record(start - 1, 2, "CX-other", model: "Secret Model", timing: 10)),
+      ("a", record(start, 10, "CX-one", timing: 0)),
+      ("b", record(start + 61, 20, "CX-one")),
+      ("c", record(end - 1, 30, "CC-abc", model: "=SUM(\"A\",B)", timing: 500)),
+      ("d", record(end, 900, "CC-abc"))
+    ]
+    for _ in 0..<2 {
+      try db.save(batch, changes: [:], samples: [], names: ["CX-one": "Confidential", "CC-abc": "Private"],
+                  helperLinks: [(1, "c", "CC-abc", "tiny")])
+    }
+  }
+  private var arguments: [String] { ["--since", String(start), "--until", String(end), "--timezone", "UTC"] }
+  private func run(_ args: [String], now: Int? = nil) throws -> [String: Any] {
+    let result = try AnalyticsCommand.run(args, now: now ?? end, archiveURL: archive, directory: views)
+    XCTAssertTrue(JSONSerialization.isValidJSONObject(result))
+    return result
+  }
+  private func rows(_ result: [String: Any], _ key: String = "rows") throws -> [[String: Any]] {
+    try XCTUnwrap(result[key] as? [[String: Any]])
+  }
+  private func overall(_ result: [String: Any]) throws -> [String: Any] {
+    try XCTUnwrap(result["overall"] as? [String: Any])
+  }
+
+  func testWindowComparisonAndCoverage() throws {
+    try populate()
+    let result = try run(arguments + ["--compare", "--by", "session", "--labels", "--details", "--heatmap"])
+    let sessions = try rows(result)
+    let sum = try overall(result)
+    XCTAssertEqual(sum["records"] as? Int, 3)
+    XCTAssertEqual(sum["total"] as? Int, 75)
+    XCTAssertEqual(sum["delta"] as? Int, 62)
+    XCTAssertEqual(sum["pricedRecords"] as? Int, 2)
+    XCTAssertEqual(sum["spanSeconds"] as? Int, 599)
+    XCTAssertEqual(sum["longestGapSeconds"] as? Int, 538)
+    XCTAssertEqual(sum["ttft-msKnown"] as? Int, 2)
+    XCTAssertEqual(sum["ttft-ms"] as? Int, 250)
+    let distributions = try XCTUnwrap(sum["distributions"] as? [String: [String: Any]])
+    let ttft = try XCTUnwrap(distributions["ttft-ms"])
+    XCTAssertEqual(ttft["min"] as? Int, 0)
+    XCTAssertEqual(ttft["max"] as? Int, 500)
+    XCTAssertEqual(ttft["p50Bin"] as? Int, 0)
+    XCTAssertEqual(ttft["p99Bin"] as? Int, 1)
+    XCTAssertEqual(sessions.compactMap { $0["key"] as? String }, ["CX-one", "CC-abc", "CX-other"])
+    XCTAssertEqual(sessions.first?["spanSeconds"] as? Int, 61)
+    XCTAssertEqual(sessions.first?["activeMinutes"] as? Int, 2)
+    XCTAssertTrue(sessions[2]["value"] is NSNull)
+    XCTAssertTrue(sessions[2]["delta"] is NSNull)
+    XCTAssertEqual(try rows(result, "heatmap").compactMap { $0["total"] as? Int }.reduce(0, +), 75)
+    let scope = try XCTUnwrap(sessions.first?["drill"] as? [String])
+    let selected = try run(arguments + scope + ["--metric", "ttft-ms", "--compare"])
+    let matched = try overall(selected)
+    XCTAssertEqual(matched["total"] as? Int, 40)
+    XCTAssertEqual(matched["value"] as? Int, 0)
+    XCTAssertEqual(matched["known"] as? Int, 1)
+    XCTAssertEqual(matched["state"] as? String, "partial")
+    XCTAssertTrue(matched["delta"] is NSNull)
+    let differing = try overall(run(arguments + ["--compare-since", String(start - 1), "--compare-until", String(start)]))
+    XCTAssertEqual(differing["delta"] as? Int, 68)
+  }
+
+  func testProjectAndHelperAllocationDoesNotReadTitles() throws {
+    try populate()
+    let facts = ["CC-abc": FinanceAllocation(project: "Beta", task: nil),
+                 "CC-abc/tiny": FinanceAllocation(project: "Atlas", task: "Review")]
+    let query = try AnalyticsQuery(arguments + ["--by", "project", "--labels"], now: end)
+    let report = AnalyticsReport(query)
+    try report.readLocal(archive, allocations: facts)
+    let breakdown = try rows(report.result())
+    XCTAssertEqual(breakdown.compactMap { $0["key"] as? String }, ["Unassigned", "Atlas"])
+    XCTAssertEqual(breakdown.compactMap { $0["total"] as? Int }, [40, 35])
+    let helpers = try rows(run(arguments + ["--labels", "--by", "helper"]))
+    XCTAssertEqual(helpers.compactMap { $0["key"] as? String }, ["Unassigned", "CC-abc/tiny"])
+    XCTAssertEqual(helpers.compactMap { $0["total"] as? Int }.reduce(0, +), 75)
+    let helper = try XCTUnwrap(helpers[1]["drill"] as? [String])
+    XCTAssertEqual(try overall(run(arguments + helper))["total"] as? Int, 35)
+    let missing = try overall(run(arguments + ["--session", "unknown"]))
+    XCTAssertEqual(missing["records"] as? Int, 0)
+    XCTAssertTrue(missing["value"] is NSNull)
+    XCTAssertTrue(missing["total"] is NSNull)
+  }
+
+  func testPrivateCSVJSONAndPagination() throws {
+    try populate()
+    for by in ["session", "account", "model", "helper"] {
+      let args = arguments + ["--by", by, "--compare", "--details"]
+      let json = try JSONSerialization.data(withJSONObject: run(args + ["--json"]))
+      let csv = try XCTUnwrap(run(args + ["--csv"])["csv"] as? String)
+      for secret in ["CC-abc", "CX-one", "tiny", "gpt-4.1", "Secret Model", "Confidential", "Private", "SUM("] {
+        XCTAssertFalse(String(decoding: json, as: UTF8.self).contains(secret))
+        XCTAssertFalse(csv.contains(secret))
+      }
+      XCTAssertTrue(csv.contains("previous.value"))
+    }
+    let unsafe = try XCTUnwrap(run(arguments + ["--by", "model", "--labels", "--csv"])["csv"] as? String)
+    XCTAssertTrue(unsafe.contains("\"'=SUM(\"\"A\"\",B)\""))
+    let page = try run(arguments + ["--by", "model", "--limit", "1", "--offset", "1"])
+    XCTAssertEqual(try rows(page).count, 1)
+    XCTAssertEqual(page["matches"] as? Int, 2)
+    XCTAssertEqual(page["truncated"] as? Bool, true)
+    XCTAssertEqual(try overall(page)["total"] as? Int, 75)
+    XCTAssertEqual(try rows(page)[0]["total"] as? Int, 35)
+  }
+
+  func testSavedDashboardReevaluatesTimeAndCannotPersistLabelOptIn() throws {
+    try populate()
+    let config = ["save", "morning", "--since", "10m", "--by", "session", "--labels", "--heatmap"]
+    _ = try run(config)
+    XCTAssertThrowsError(try run(config))
+    XCTAssertEqual(try run(["list"])["dashboards"] as? [String], ["morning"])
+    let report = try run(["open", "morning"], now: end - 1)
+    XCTAssertEqual(report["from"] as? Int, start)
+    XCTAssertEqual(try overall(report)["total"] as? Int, 75)
+    XCTAssertNil(try rows(report)[0]["drill"])
+    XCTAssertEqual(try run(["open", "morning"], now: end)["from"] as? Int, start + 1)
+    _ = try run(config + ["--replace", "--limit", "1"])
+    XCTAssertEqual(try rows(run(["open", "morning", "--labels"])).count, 1)
+    XCTAssertThrowsError(try run(["remove", "morning"]))
+    _ = try run(["remove", "morning", "--apply"])
+    XCTAssertThrowsError(try run(["open", "morning"]))
+    XCTAssertEqual(try run(["list"])["dashboards"] as? [String], [])
+    XCTAssertThrowsError(try run(["save", "../escape"]))
+    try Data(#"{"schema":1,"options":["--labels"]}"#.utf8).write(to: views.appendingPathComponent("view-bad.json"))
+    XCTAssertThrowsError(try run(["open", "bad"]))
+  }
+
+  func testLocalClockDrillIsExactAcrossBothAutumnHours() throws {
+    let first = try XCTUnwrap(parseTime("2026-11-01T05:30:00Z"))
+    let second = first + 3600
+    try Archive(write: true, url: archive).save(
+      [("one", record(first, 10, "CX-day")), ("two", record(second, 20, "CX-day"))], changes: [:], samples: [])
+    let range = ["--since", "2026-11-01", "--until", "2026-11-02", "--timezone", "America/New_York"]
+    let result = try run(range + ["--by", "hour", "--heatmap"])
+    XCTAssertEqual(try XCTUnwrap(result["until"] as? Int) - XCTUnwrap(result["from"] as? Int), 25 * 3600)
+    let hours = try rows(result)
+    XCTAssertEqual(hours.count, 2)
+    XCTAssertNotEqual(hours[0]["key"] as? String, hours[1]["key"] as? String)
+    for hour in hours {
+      let drilled = try overall(run(try XCTUnwrap(hour["drill"] as? [String])))
+      XCTAssertEqual(drilled["total"] as? Int, hour["total"] as? Int)
+    }
+    let cells = try rows(result, "heatmap")
+    XCTAssertEqual(cells.count, 1)
+    XCTAssertEqual(cells[0]["weekday"] as? Int, 7)
+    XCTAssertEqual(cells[0]["hour"] as? Int, 1)
+    XCTAssertEqual(cells[0]["total"] as? Int, 40)
+    let filtered = try overall(run(range + ["--weekday", "7", "--hour", "1"]))
+    XCTAssertEqual(filtered["total"] as? Int, 40)
+    let spring = try AnalyticsQuery(["--since", "2026-03-08", "--until", "2026-03-09",
+                                     "--timezone", "America/New_York"], now: end)
+    XCTAssertEqual(spring.period.count, 23 * 3600)
+  }
+
+  func testValidationAndUnavailableData() throws {
+    for flags in [["--since", "all", "--compare"], ["--until", String(end + 2)], ["--by", "unknown"],
+                  ["--compare-since", "today"], ["--since", "2026-02-30"], ["--json", "--csv"],
+                  ["--timezone", "Missing/Place"], ["--weekday", "0"], ["--hour", "24"],
+                  ["--limit", "1", "--limit", "2"], ["--metric", "bad"], ["--fleet", "--by", "session"],
+                  ["--fleet", "--metric", "cpu-pct", "--provider", "Claude"], ["--labels", "--labels"]] {
+      XCTAssertThrowsError(try AnalyticsQuery(flags, now: end), "\(flags)")
+    }
+    XCTAssertThrowsError(try run(arguments)) { error in
+      XCTAssertEqual((error as? EngineFailure)?.code, 2)
+    }
+  }
+}
+
+extension AnalyticsTests {
+  func testFleetSamplesSeparateMeasuredZeroMissingStaleAndRevoked() throws {
+    let report = AnalyticsReport(try AnalyticsQuery(arguments + ["--fleet", "--metric", "cpu-pct", "--labels"], now: end))
+    let hosts = [
+      FleetTimeline.Host(id: "one", machineID: nil, history: [[start, 0, 2, 4, 0], [start+60, 250, 4, 5, 0]], state: "stale"),
+      FleetTimeline.Host(id: "two", machineID: nil, history: [[start, -1, 4, 5, 0]], state: "fresh"),
+      FleetTimeline.Host(id: "three", machineID: nil, history: [[start, 800, 4, 5, 0]], state: "revoked")
+    ]
+    try report.readFleet(now: end, hosts: { _, _, _ in hosts }, usage: { _, _, _ in
+      XCTFail("Resource queries must not fetch usage.")
+      return []
+    })
+    let doc = report.result()
+    let hostsSeen = try rows(doc)
+    let metrics = try overall(doc)
+    XCTAssertEqual(metrics["value"] as? Double, 12.5)
+    XCTAssertEqual(metrics["known"] as? Int, 2)
+    XCTAssertEqual(metrics["records"] as? Int, 3)
+    XCTAssertEqual(metrics["state"] as? String, "partial")
+    XCTAssertNil(metrics["total"])
+    XCTAssertEqual(hostsSeen.first?["hostState"] as? String, "stale")
+    XCTAssertEqual(hostsSeen.first { $0["key"] as? String == "two" }?["state"] as? String, "unknown")
+    XCTAssertEqual(hostsSeen.first { $0["key"] as? String == "three" }?["state"] as? String, "empty")
+  }
+
+  func testSyncedUsageCountsCompleteMinutesAndStableHostsOnly() throws {
+    let id = String(repeating: "a", count: 32)
+    let current = FleetTimeline.Host(id: "studio", machineID: id, state: "fresh")
+    let copy = FleetTimeline.Host(id: "via-peer", machineID: id, state: "stale")
+    let minute = start / 60 * 60
+    let samples = [minute - 60, minute, end - 60, end].map { t in
+      FleetTimeline.Usage(minute: t, provider: "Claude", account: "CC", fresh: 4, cached: 3,
+                          output: 2, records: 2, partial: false)
+    }
+    let report = AnalyticsReport(try AnalyticsQuery(arguments + ["--fleet", "--by", "account", "--metric", "responses"], now: end))
+    var calls = 0
+    try report.readFleet(now: end, hosts: { _, _, _ in [current, copy] }, usage: { requested, lower, upper in
+      XCTAssertEqual(requested, id)
+      XCTAssertEqual(lower, self.start)
+      XCTAssertEqual(upper, self.end)
+      calls += 1
+      return samples
+    })
+    let result = report.result()
+    XCTAssertEqual(calls, 1)
+    let summary = try overall(result)
+    XCTAssertEqual(summary["value"] as? Int, 4)
+    XCTAssertEqual(summary["total"] as? Int, 18)
+    XCTAssertNil(summary["estimatedUSD"])
+    let redacted = String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self)
+    XCTAssertFalse(redacted.contains(id))
+    XCTAssertFalse(redacted.contains("studio"))
+    XCTAssertFalse(redacted.contains("CC"))
+  }
+}
+
+extension AnalyticsTests {
+  func testWorkspaceDrillAndExportsUseOneSnapshot() throws {
+    try populate()
+    let screen = try run(["workspace", "--labels"] + arguments + ["--by", "session", "--compare"])
+    let controls = try XCTUnwrap(screen["workspace"] as? [String: Any])
+    let timings = try XCTUnwrap(controls["timings"] as? [[String: String]])
+    XCTAssertEqual(timings.first?["p50"], "0–250")
+    XCTAssertEqual(timings.first?["p99"], "251–500")
+    let exports = try XCTUnwrap(controls["json"] as? String)
+    let csv = try XCTUnwrap(controls["csv"] as? String)
+    XCTAssertFalse(exports.contains("CX-one"))
+    XCTAssertFalse(csv.contains("CX-one"))
+    XCTAssertFalse(exports.contains("workspace"))
+    let exported = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(exports.utf8)) as? [String: Any])
+    XCTAssertEqual(try overall(exported)["total"] as? Int, 75)
+    for row in try rows(screen) + rows(screen, "heatmap") {
+      guard let destination = row["destination"] as? [String: String] else { continue }
+      let flags = destination.flatMap { key, value in value.isEmpty ? [key] : [key, value] }
+      let next = try overall(run(["workspace", "--labels"] + flags))
+      XCTAssertEqual(next["total"] as? Int, row["total"] as? Int)
+    }
+    XCTAssertThrowsError(try run(["workspace"]))
+    XCTAssertThrowsError(try run(["workspace", "remove", "example", "--labels", "--apply"]))
+  }
+
+  func testSplitHourSpringTransitionInLordHowe() throws {
+    let query = try AnalyticsQuery(["--since", "2026-10-04", "--until", "2026-10-05", "--timezone",
+                                     "Australia/Lord_Howe", "--by", "hour"], now: end)
+    var clock = AnalyticsClock(query, period: query.period)
+    let t = try XCTUnwrap(parseTime("2026-10-03T15:30:00Z"))
+    let first = clock.slot(t - 1)
+    let second = clock.slot(t)
+    XCTAssertEqual(first.interval.upperBound, t)
+    XCTAssertEqual(second.interval.lowerBound, t)
+    XCTAssertEqual(second.interval.count, 1800)
+    XCTAssertEqual(second.hour, 2)
+  }
+}

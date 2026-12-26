@@ -1,18 +1,69 @@
 cmake_minimum_required(VERSION 3.21)
+if(CMAKE_HOST_APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version for the Swift engine")
+endif()
 project(AgentMeterDesktop LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(AGENTMETER_CLI_ONLY "Build a headless reporter without Qt Widgets or a display server" OFF)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Sql Network Concurrent)
+qt_standard_project_setup(REQUIRES 6.8)
 if(NOT AGENTMETER_CLI_ONLY)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
 endif()
-qt_standard_project_setup(REQUIRES 6.8)
+
+# Use the same SwiftPM product as the native tests. SwiftPM tracks its own
+# inputs, including generated files and changes to the shared C headers.
+find_program(SWIFT_EXECUTABLE swift REQUIRED)
+set(swift_build
+    "${SWIFT_EXECUTABLE}" build -c release
+    --package-path "${CMAKE_CURRENT_SOURCE_DIR}/.."
+    --scratch-path "${CMAKE_CURRENT_BINARY_DIR}/swift")
+execute_process(
+    COMMAND ${swift_build} --show-bin-path
+    OUTPUT_VARIABLE engine_dir
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY)
+file(TO_CMAKE_PATH "${engine_dir}" engine_dir)
+set(engine_file "${engine_dir}/${CMAKE_SHARED_LIBRARY_PREFIX}AgentMeterEngine${CMAKE_SHARED_LIBRARY_SUFFIX}")
+add_library(AgentMeterEngine SHARED IMPORTED)
+set_target_properties(AgentMeterEngine PROPERTIES
+    IMPORTED_LOCATION "${engine_file}"
+    INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
+if(WIN32)
+    set(engine_import "${engine_dir}/AgentMeterEngine.lib")
+    set_target_properties(AgentMeterEngine PROPERTIES IMPORTED_IMPLIB "${engine_import}")
+    list(APPEND swift_build -Xlinker "/IMPLIB:${engine_import}")
+elseif(APPLE)
+    set_target_properties(AgentMeterEngine PROPERTIES IMPORTED_SONAME "@rpath/libAgentMeterEngine.dylib")
+elseif(UNIX)
+    # SwiftPM emits a library without a SONAME. Never embed a builder's
+    # absolute path in DT_NEEDED in the AppImage or standalone CLI.
+    set_target_properties(AgentMeterEngine PROPERTIES IMPORTED_NO_SONAME TRUE)
+    set(CMAKE_BUILD_RPATH_USE_ORIGIN TRUE)
+endif()
+add_custom_target(build_swift_engine
+    COMMAND ${swift_build} --product AgentMeterEngine
+    BYPRODUCTS "${engine_file}" ${engine_import}
+    VERBATIM)
+add_dependencies(AgentMeterEngine build_swift_engine)
+if(WIN32)
+    # All executables share a directory. Copy once per build, including
+    # Swift-only changes for which the import library may be unchanged.
+    add_custom_command(TARGET build_swift_engine POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:agentmeter>"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${engine_file}" "$<TARGET_FILE_DIR:agentmeter>"
+        VERBATIM)
+    install(FILES "${engine_file}" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+else()
+    install(FILES "${engine_file}" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+endif()
 
 # Both entry points link one reader, sampler, quota policy and query implementation.
 qt_add_library(MeterEngine STATIC ../SharedCore/FleetSetup.c ../SharedCore/PhoneServer.c cli.cpp live.h limits.h meter.h meter.cpp counters.cpp)
 target_include_directories(MeterEngine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
-target_link_libraries(MeterEngine PUBLIC Qt6::Core Qt6::Network PRIVATE Qt6::Sql Qt6::Concurrent)
+target_link_libraries(MeterEngine PUBLIC AgentMeterEngine Qt6::Core Qt6::Network PRIVATE Qt6::Sql Qt6::Concurrent)
 if(APPLE)
     target_sources(MeterEngine PRIVATE ../SharedCore/GPU.c ../SharedCore/Tasks.c)
     target_link_libraries(MeterEngine PRIVATE "-framework IOKit" "-framework CoreFoundation")
@@ -26,8 +77,14 @@ endif()
 enable_testing()
 qt_add_executable(agentmeter console.cpp)
 target_link_libraries(agentmeter PRIVATE MeterEngine)
-install(TARGETS agentmeter RUNTIME DESTINATION bin)
+if(APPLE)
+    set_property(TARGET agentmeter APPEND PROPERTY INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+endif()
+install(TARGETS agentmeter RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 add_test(NAME headless COMMAND agentmeter --version --json)
+qt_add_executable(engine_abi ../Tests/EngineABI.c)
+target_link_libraries(engine_abi PRIVATE AgentMeterEngine)
+add_test(NAME swift-engine-abi COMMAND engine_abi)
 if(AGENTMETER_CLI_ONLY)
     return()
 endif()

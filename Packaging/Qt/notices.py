@@ -3,6 +3,7 @@ import pathlib
 import shutil
 import sys
 import tarfile
+from swift_notices import swift_notices
 
 root = pathlib.Path(sys.argv[1])
 shutil.copy("LICENSE", root)
@@ -22,3 +23,4 @@ with tarfile.open("qtbase-6.8.3.tar.gz") as source:
             target.write_bytes(source.extractfile(item).read())
 for license_name in ("LGPL-3.0-only.txt","GPL-3.0-only.txt"):
     assert (folder / license_name).stat().st_size > 1000
+swift_notices(root)

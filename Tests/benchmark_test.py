@@ -1,0 +1,60 @@
+"""Regression harness tests use no installed AgentMeter or user data."""
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+import benchmark
+
+
+class OverheadTests(unittest.TestCase):
+    def test_duplicate_source_isolation_and_append(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            size = benchmark.fixture(home, 0, 101, 1700000000)
+            size += benchmark.fixture(home, 101, 2, 1700000000)
+            paths = list(home.rglob("*.jsonl"))
+            self.assertEqual(len(paths), 2)
+            self.assertEqual(sum(p.stat().st_size for p in paths), size)
+            self.assertEqual(sum(len(p.read_bytes().splitlines()) for p in paths), 114)
+            benchmark.legacy_archive(home, 103, 1700000000)
+            db = sqlite3.connect(next(home.rglob("activity.sqlite")))
+            try:
+                self.assertEqual(db.execute("SELECT count(*), sum(fresh+cached+output) FROM events").fetchone(),
+                                 (103, 103 * 29))
+            finally:
+                db.close()
+
+    def test_measurement_coverage_keeps_zero(self):
+        stats = benchmark.summarize([{"readBytes": 0}, {"readBytes": None}, {"readBytes": 1024}])
+        self.assertEqual(stats["samples"], 3)
+        self.assertEqual(stats["metrics"]["readBytes"], {"median": 512, "known": 2, "p95": 1024})
+        self.assertIsNone(benchmark.summarize([{"readBytes": None}])["metrics"]["readBytes"]["median"])
+
+    @staticmethod
+    def report(elapsed, written, method="index"):
+        metrics = {key: None for key in benchmark.FLOORS}
+        metrics.update(elapsedMs=elapsed, writtenBytes=written)
+        return dict(schema=1, machine={}, workload={}, clients=[
+            dict(client="qt", method=method, phases={"warmQuery": benchmark.summarize([metrics])})])
+
+    def test_regression_thresholds_and_mismatched_baselines(self):
+        baseline = self.report(20, 0)
+        current = self.report(26, 4096)
+        benchmark.compare(current, baseline, 25)
+        self.assertEqual(current["comparison"]["regressions"], 1)
+        self.assertIsNone(current["comparison"]["measurements"][-1]["changePct"])
+        benchmark.compare(current, baseline, 30)
+        self.assertEqual(current["comparison"]["regressions"], 0)
+        benchmark.compare(current, self.report(10, 0, "legacy-rescan"), 1)
+        self.assertTrue(all(not item["comparable"] for item in current["comparison"]["measurements"]))
+        for key in ("machine", "workload", "clients"):
+            invalid = json.loads(json.dumps(baseline))
+            invalid[key] = [] if key == "clients" else {"mismatch": True}
+            with self.assertRaises(RuntimeError):
+                benchmark.compare(current, invalid, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

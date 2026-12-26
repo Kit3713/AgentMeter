@@ -1,0 +1,146 @@
+import Foundation
+
+struct EngineFailure: LocalizedError {
+  let message: String
+  let code: Int32
+  init(_ message: String, _ code: Int32 = 1) {
+    self.message = message
+    self.code = code
+  }
+  var errorDescription: String? { message }
+}
+
+/// Shared query surface. It does not print, exit, read stdin or enter a UI loop.
+/// The command-line hosts are responsible for displaying the returned document.
+enum EngineRouter {
+  static let help = [
+    "index": IndexCommand.help,
+    "manage": FleetControlCommand.help,
+    "analytics": AnalyticsCommand.help,
+    "query": Report.queryGuide,
+    "models": "agentmeter models [--json]   Today's archived model profiles by account.",
+    "tps": "agentmeter tps [--json]   Last completed clock minute, with measured throughput where available.",
+    "tree": ExecutionCommand.help,
+    "incidents": DiagnosticsCommand.help,
+    "lab": LabCommand.help,
+    "finance": FinanceCommand.help,
+  ]
+
+  static func handles(_ args:[String]) -> Bool {
+    guard let name = args.first else { return false }
+    return help[name == "help" ? (args.dropFirst().first ?? "") : name] != nil
+  }
+
+  static func query(_ args:[String], now:Int = epoch(), payload:[String:Any] = [:]) throws -> [String:Any] {
+    guard let name = args.first, args.count <= 128,
+          args.allSatisfy({ !$0.utf8.contains(0) && $0.utf8.count <= 32768 }) else {
+      throw EngineFailure("Invalid engine arguments.")
+    }
+    let flags = Array(args.dropFirst())
+    if name == "help" || flags.contains("--help") || flags.contains("-h") {
+      let verb = name == "help" ? (flags.first ?? "") : name
+      guard let usage = help[verb] else { throw EngineFailure("Unknown command. See agentmeter --help.") }
+      return ["schema":1, "command":verb, "help":usage]
+    }
+    switch name {
+    case "index":
+      var result = try IndexCommand.run(flags, now:now)
+      if ProcessInfo.processInfo.environment["AGENTMETER_TEST_HOME"] != nil, EngineContext.active != nil {
+        result["testProfile"] = true
+      }
+      return result
+    case "manage": return try FleetControlCommand.run(flags, now:now, payload:payload)
+    case "analytics": return try AnalyticsCommand.run(flags, now:now)
+    case "tree": return try ExecutionCommand.run(flags, now:now)
+    case "incidents": return try DiagnosticsCommand.run(flags, now:now)
+    case "finance": return try FinanceCommand.run(flags, now:now)
+    case "lab": return try LabCommand.run(flags, now:now)
+    case "query", "models", "tps":
+      if name != "query" && !flags.isEmpty && flags != ["--json"] {
+        throw EngineFailure(help[name] ?? "Invalid options.")
+      }
+      let db: Archive
+      do { db = try Archive(resolveSessions:flags.contains("helper") || flags.contains("--helper") || flags.contains("session") || flags.contains("--session")) }
+      catch { throw EngineFailure("History unavailable. Run agentmeter index update or open AgentMeter.", 2) }
+      return try db.withSnapshot {
+        let coverage = try db.coverage()
+        var warnings = [String]()
+        if coverage["partial"] as? Bool == true { warnings.append("History import incomplete") }
+        if let bytes = try? Data(contentsOf:cache), bytes.count <= 32*1024*1024,
+           let prior = try? JSONDecoder().decode(Meter.self, from:bytes), prior.matchesProfiles {
+          if prior.updated < now - 90 || prior.updated > now + 5 {
+            warnings.append("Dashboard snapshot is stale. Showing archived measurements.")
+          } else {
+            warnings += prior.problems
+          }
+        }
+        var result: [String:Any]
+        if name == "tps" {
+          result = try throughput(db, now:now, warnings:warnings)
+        } else {
+          let options = name == "models" ? ["--by","account-model","--details","--limit","1000","--json"] : flags
+          result = try Report.result(options, now:now, warnings:warnings, archive:db)
+        }
+        result["schema"] = 1
+        result["coverage"] = coverage
+        return result
+      }
+    default: throw EngineFailure("Unknown command. See agentmeter --help.")
+    }
+  }
+
+  static func throughput(_ db:Archive, now:Int, warnings:[String]) throws -> [String:Any] {
+    let end = now - now % 60
+    var groups = [String:Report.Values]()
+    try db.visit(end-60,end) { _,fact in
+      groups[keys[fact.source] + " · " + fact.model, default:Report.Values()].add(fact.counts, profile:true)
+    }
+    let output = groups.values.reduce(0) { $0 + $1.counts.output }
+    let rows = groups.keys.sorted().compactMap { key -> [String:Any]? in
+      guard let v = groups[key] else { return nil }
+      return ["key":key,"records":v.requests,"output":v.counts.output,"observedTPS":Double(v.counts.output)/60,
+              "meanReportedTPS":v.value("reported-tps") as Any? ?? NSNull(), "reportedSamples":v.known("reported-tps"),
+              "decodeTPS":v.value("decode-tps") as Any? ?? NSNull(), "decodeSamples":v.known("decode-tps"),
+              "prefillTPS":v.value("prefill-tps") as Any? ?? NSNull(), "prefillSamples":v.known("prefill-tps")]
+    }
+    return ["from":end-60,"until":end,"observedTPS":Double(output)/60,"rows":rows,"warnings":warnings]
+  }
+
+  /// Formatting is identical whether the host is Swift, Qt Core or a GUI helper.
+  static func output(_ args:[String], result:[String:Any]) throws -> String {
+    let name = args.first
+    if !args.contains("--json") {
+      if let guide = result["help"] as? String { return guide }
+      if args.contains("--csv"), let csv = result["csv"] as? String { return csv }
+      if name == "tree" { return ExecutionCommand.table(result) }
+      if name == "incidents" { return DiagnosticsCommand.text(result) }
+      if name == "query" { return Report.table(result, compare:args.contains("--compare")) }
+      if name == "models" {
+        let rows = result["rows"] as? [[String:Any]] ?? []
+        return rows.map { row in
+          let fields = ["input","cached","output","total","uncached","write","thinking"]
+          return ([row["key"] as? String ?? ""] + fields.map { key in
+            let value = row[key].map { $0 is NSNull ? "?" : String(describing:$0) } ?? "?"
+            return key + ":" + value
+          }).joined(separator:" ")
+        }.joined(separator:"\n")
+      }
+      if name == "tps" {
+        let measured = (result["observedTPS"] as? Double).map { String(format:"%.2f",$0) } ?? "?"
+        var lines = ["Last complete minute · observed output " + measured + " tok/s"]
+        for row in result["rows"] as? [[String:Any]] ?? [] {
+          var line = [row["key"] as? String ?? ""]
+          if let value = row["observedTPS"] as? Double { line.append(String(format:"%.2f observed tok/s",value)) }
+          for (key, label) in [("meanReportedTPS","mean reported"),("prefillTPS","prefill"),("decodeTPS","decode")] {
+            if let value = row[key] as? Int { line.append("\(value) \(label) tok/s") }
+          }
+          lines.append(line.joined(separator:" · "))
+        }
+        return lines.joined(separator:"\n")
+      }
+    }
+    guard JSONSerialization.isValidJSONObject(result) else { throw EngineFailure("Cannot encode engine result.",2) }
+    let data = try JSONSerialization.data(withJSONObject:result, options:[.sortedKeys,.withoutEscapingSlashes])
+    return String(decoding:data, as:UTF8.self)
+  }
+}

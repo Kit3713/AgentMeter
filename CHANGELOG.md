@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased · Shared engine branch
+
+- Build a portable Swift engine and call it from both desktop CLIs through a [versioned C interface](SharedCore/include/AgentMeterEngine.h). The [development guide](docs/engine.md) lists the shared commands and limitations.
+- Import local usage into a versioned SQLite archive with incremental cursors, backups, retention previews and restart recovery. Query archived records without a running dashboard.
+- Inspect latency and speed distributions, including the sample count for each measurement. A legacy prefill duration with cache reads and no explicit count no longer yields a rate.
+- Explore historical comparisons, execution trees, evidence-based incidents, local inference and monthly costs through shared commands. These changes have not been released.
+
 ## 0.6.2 · In development
 
 - Explore a sample fleet offline on iOS and Android. No account or server is required for the preview.

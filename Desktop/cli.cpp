@@ -1,4 +1,5 @@
 #include "hub.h"
+#include "engine.h"
 #include "claudeconnection.h"
 #include "prices.h"
 #include "live.h"
@@ -144,6 +145,8 @@ static int waitForQuota(const QStringList &args)
 int runQuery(int argc, char **argv)
 {
     QCoreApplication app(argc,argv);
+    const auto requested = app.arguments().mid(1);
+    if (Engine::handles(requested)) return Engine::command(requested);
     if (app.arguments().value(1)=="accounts") return accountsCommand(app.arguments().mid(2));
     if (app.arguments().value(1)=="helpers") {
         auto usage=[](int code) {
@@ -254,7 +257,7 @@ int runQuery(int argc, char **argv)
     if (QStringList{"impact","disk","diagnose"}.contains(app.arguments().value(1))) return resourceQuery(app.arguments());
     if (app.arguments().value(1)=="fleet") return Hub::cli(app.arguments().mid(2));
     QCommandLineParser parser;
-    parser.setApplicationDescription("AgentMeter local usage today. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Use accounts --help for multiple profiles. Use helpers --json for a short Claude breakdown. See wait --help for quiet quota notifications. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
+    parser.setApplicationDescription("AgentMeter local usage today. Shared commands include index, query, models, tps, analytics, tree, incidents, lab, and finance. Try agentmeter query --help. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Use accounts --help for multiple profiles. Use helpers --json for a short Claude breakdown. See wait --help for quiet quota notifications. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
     parser.addOption({"snapshot","Include numeric agent, usage, process and quota details on stdout."});
     parser.addOption({"models","Include the top 24 model identifiers in a Fleet report."});
     parser.addOption({"report","Print one Fleet JSON report or write to --folder. Also accepts report --name HOST --details.","host"});

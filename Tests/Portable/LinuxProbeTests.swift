@@ -1,6 +1,6 @@
 #if os(Linux)
 import XCTest
-@testable import MeterCLI
+@testable import AgentMeterEngine
 
 final class LinuxProbeTests: XCTestCase {
   func testProcCounters() throws {

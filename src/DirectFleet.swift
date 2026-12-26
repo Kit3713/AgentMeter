@@ -41,7 +41,13 @@ final class DirectFleet: ObservableObject {
     publish()
     let current=FleetHub.list()
     if peers != current { peers=current; revision+=1 }
-    for peer in peers { poll(peer) }
+    for peer in peers { poll(peer, automatic: true) }
+    if let folder = MachineReport.folder, Aggregator.claim() {
+      DispatchQueue.global(qos: .utility).async {
+        do { try FleetTimeline.recordFolder(folder, now: epoch()) }
+        catch { DispatchQueue.main.async { self.error = "Unable to update shared history." } }
+      }
+    }
   }
   @Published var pausedIDs=Set<String>()
   func togglePolling(_ peer:FleetPeer) {
@@ -53,7 +59,7 @@ final class DirectFleet: ObservableObject {
       else { pausedIDs.remove(peer.id); poll(peer) }
     } catch { self.error="Could not change polling for this connection." }
   }
-  func poll(_ peer:FleetPeer) {
+  func poll(_ peer:FleetPeer, automatic: Bool = false) {
     guard peers.contains(peer), !busy.contains(peer.id) else { return }
     if FleetHub.paused(peer) { pausedIDs.insert(peer.id); return }
     pausedIDs.remove(peer.id)
@@ -62,7 +68,7 @@ final class DirectFleet: ObservableObject {
     pending[peer.id]=token
     busy.insert(peer.id)
     DispatchQueue.global(qos:.utility).async {
-      let response=FleetHub.pull(peer)
+      let response=FleetHub.pull(peer, automatic: automatic)
       DispatchQueue.main.async {
         guard self.pending[peer.id]==token else { return }
         self.pending[peer.id]=nil

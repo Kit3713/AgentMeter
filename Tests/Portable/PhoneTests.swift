@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import MeterCLI
+@testable import AgentMeterEngine
 
 final class PhoneTests: XCTestCase {
   private let now = 1_800_000_000

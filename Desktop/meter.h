@@ -96,6 +96,8 @@ struct Snapshot {
     int files = 0, unreadable = 0;
     bool partial = false;
     QJsonObject impact, quotas;
+    // In-process only. Never include profile paths in remote or IPC replies.
+    QJsonObject engineContext, engineMeter, engineImpact;
     QJsonArray localUsage, calendarUsage;
     qint64 firstLocal=0;
     double sampleSeconds = 0;

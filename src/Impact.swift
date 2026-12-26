@@ -34,6 +34,8 @@ struct Load: Codable {
   var runtimeObservedSeconds: Double?
   var runtimeCPU: Double?, runtimeMemory: Int?, runtimeRead: Int?, runtimeWritten: Int?
   var monitorCPU: Double?, monitorMemory: Int?, monitorWrites: Int?
+  // Host-reported available bytes. The sum of process footprints cannot supply this.
+  var availableMemory: Int? = nil
 }
 struct ClientLoad: Codable, Identifiable {
   var gpuMsPerSecond: Double?
@@ -78,7 +80,7 @@ struct Impact: Codable {
     }
   }
   var load: Load, rows: [ImpactRow], notes: [String]
-  static let file = support.appendingPathComponent("impact.json")
+  static var file: URL { support.appendingPathComponent("impact.json") }
 }
 func cpuSum(_ rows: [ImpactRow]) -> Double? {
   let values = rows.compactMap { $0.cpu }

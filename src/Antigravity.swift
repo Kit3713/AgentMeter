@@ -1,6 +1,10 @@
 import Foundation
 import AgentMeterCore
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 
 // Read only the numeric fields used by agy 1.6.3. Skip unknown fields and malformed rows.
 struct Wire {
@@ -82,16 +86,23 @@ final class AGReader {
   static func cursorID(_ file: URL, _ profile: Int) -> String {
     cursor(profile) + file.deletingPathExtension().lastPathComponent
   }
-  func read(_ f: URL, profile: Int = 2) {
+  @discardableResult
+  func read(_ f: URL, profile: Int = 2, rowLimit: Int? = nil) -> Bool {
     let uid = f.deletingPathExtension().lastPathComponent
     let id = Self.cursorID(f, profile)
-    guard UUID(uuidString: uid) != nil else { return }
+    guard UUID(uuidString: uid) != nil else { return false }
     let start = offsets[id] ?? -1
     var times = [Int: Int]()
     var readFailed = false
-    let ok = query(f, "SELECT idx,data FROM gen_metadata WHERE idx > \(start) ORDER BY idx") { st in
+    var fetched = 0
+    let limit = rowLimit.map { " LIMIT " + String(max(1,$0)) } ?? ""
+    let ok = query(f, "SELECT idx,data FROM gen_metadata WHERE idx > \(start) ORDER BY idx" + limit) { st in
       guard !readFailed else { return }
       let n = Int(sqlite3_column_int64(st, 0))
+      fetched += 1
+      // Skip unsupported rows once when backfilling. A transient SQLite error
+      // must leave this row eligible to retry on the next pass.
+      defer { if rowLimit != nil && !readFailed { offsets[id] = n } }
       let row = Wire(blob(st))
       let meta = Wire(row.blobs[1])
       let usage = Wire(meta.blobs[4]).nums
@@ -126,6 +137,7 @@ final class AGReader {
     if !ok || readFailed { failures.insert(id) } else { failures.remove(id) }
     let notice = "AG • some local readings unavailable"
     if !failures.isEmpty { h.issues.insert(notice) } else { h.issues.remove(notice) }
+    return ok && !readFailed && rowLimit.map { fetched == $0 } == true
   }
   func limits(_ text: String) {
     var count = 0

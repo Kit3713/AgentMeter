@@ -25,16 +25,21 @@ final class Collector {
   func commit() {
     guard let archive else {
       h.helperLinks.removeAll()
+      h.labEvents.removeAll()
       h.pending.removeAll()
       h.timings.removeAll()
+      h.turns.removeAll()
       h.toolCalls.removeAll()
       samples.removeAll()
       return
     }
     do {
-      try archive.save(h.pending, changes: changes, samples: samples, names: h.renamed, timings: h.timings, toolCalls: h.toolCalls, helperLinks:h.helperLinks)
+      try archive.save(h.pending, changes: changes, samples: samples, names: h.renamed, timings: h.timings, toolCalls: h.toolCalls, helperLinks:h.helperLinks, labEvents:h.labEvents, turns:h.turns,
+        quotas:h.needsSave ? h.quotas.values.compactMap(\.last) : [])
       h.helperLinks.removeAll()
+      h.labEvents.removeAll()
       h.timings.removeAll()
+      h.turns.removeAll()
       h.toolCalls.removeAll()
       h.renamed.removeAll()
       changes.removeAll()
@@ -58,6 +63,7 @@ final class Collector {
   }
   lazy var ag = AGReader(h)
   lazy var logs = LogReader(h)
+  private var recoveredResponses = Set<String>()
   let roots = Array(Set(available.flatMap { sources[$0].folders })).filter { fm.isReadableFile(atPath: $0.path) }
   func profile(_ file: URL) -> Int? {
     let path = file.path
@@ -271,7 +277,8 @@ final class Collector {
       dirty = true
       return
     }
-    if h.pending.count >= 2500 || h.helperLinks.count >= 2500 || changes.count >= 500 { commit() }
+    if h.pending.count >= 2500 || h.helperLinks.count >= 2500 || h.turns.count >= 2500 ||
+       h.labEvents.count >= 2500 || changes.count >= 500 { commit() }
     queue.asyncAfter(deadline: .now() + 0.10) { self.batch() }
   }
   func read(_ f: URL) {
@@ -303,7 +310,16 @@ final class Collector {
       let inode = Int(truncatingIfNeeded:metadata.st_ino)
       if let old = positions["inode:" + f.path], old != inode { logs.offsets[f.path] = 0 }
       logs.checkpoints[f.path] = positions["check:" + f.path]
+      if kind == 0, let archive, recoveredResponses.insert(f.path).inserted {
+        try? logs.resumeResponse(f, i, from:archive)
+      }
+      let discardKey = "discard:" + f.path
+      if positions[discardKey] == 1 && (logs.offsets[f.path] ?? 0) > 0 { logs.discarding.insert(f.path) }
+      else { logs.discarding.remove(f.path) }
       logs.read(f, kind == 1, profile: i)
+      if logs.discarding.contains(f.path) || positions[discardKey] == 1 {
+        position(discardKey, logs.discarding.contains(f.path) ? 1 : 0)
+      }
       if let checkpoint = logs.checkpoints[f.path] { position("check:" + f.path,checkpoint) }
       position("inode:" + f.path,inode)
       position("mtime:" + f.path,metadata.st_mtimespec.tv_sec * 1_000_000_000 + metadata.st_mtimespec.tv_nsec)
@@ -316,21 +332,24 @@ final class Collector {
       }
     }
   }
-  static func terminalJobs(pid:Int32, session:String) -> ([TerminalJob],Bool)? {
+  static func terminalJobs(pid:Int32, session:String) -> ([TerminalJob],Bool,UInt64)? {
     guard !session.utf8.contains(0) else { return nil }
     var rows = [AMJob](repeating:AMJob(), count:256)
     var partial:Int32 = 0
-    let n = am_claude_jobs(pid,session,&rows,256,&partial)
+    var ownerBorn:UInt64 = 0
+    let n = am_claude_jobs_snapshot(pid,session,&rows,256,&partial,&ownerBorn)
     guard n >= 0 else { return nil }
     let jobs = rows.prefix(Int(n)).map { row -> TerminalJob in
       let id = withUnsafeBytes(of: row.key) { String(decoding:$0.prefix { $0 != 0 },as:UTF8.self) }
       let labels = ["Codex","Antigravity","Claude","Other AI"]
       let tools = labels.indices.filter { row.tools & (1 << $0) != 0 }.map { labels[$0] }
-      return TerminalJob(id:id,pid:Int(row.pid),start:Int(row.start),tools:tools)
+      return TerminalJob(id:id,pid:Int(row.pid),start:Int(row.start),tools:tools,processBorn:row.born)
     }
-    return (jobs.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start },partial != 0)
+    return (jobs.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start },partial != 0,ownerBorn)
   }
+  private var waiting = [Agent]()
   func busy() {
+    waiting.removeAll(keepingCapacity:true)
     for (k, a) in h.lastSeen
     where a.running && (sources[a.provider].kind != 0 || h.now - a.last > 900) {
       h.lastSeen[k]?.jobs = nil
@@ -338,6 +357,7 @@ final class Collector {
       h.lastSeen[k]?.running = false
       h.lastSeen[k]?.busySince = nil
       h.lastSeen[k]?.processID = nil
+      h.lastSeen[k]?.processBorn = nil
       h.lastSeen[k]?.signal = nil
     }
     for index in available where sources[index].kind==1 {
@@ -348,12 +368,26 @@ final class Collector {
           let obj = try? JSONSerialization.jsonObject(with: d) as? ObjectMap,
           let sid = obj["sessionId"] as? String, !sid.isEmpty,
           let pid = obj["pid"] as? Int32, pid > 0,
-          let (jobs,partial) = Self.terminalJobs(pid:pid,session:sid),
-          obj["status"] as? String == "busy" || !jobs.isEmpty
+          let (jobs,partial,born) = Self.terminalJobs(pid:pid,session:sid)
         else { continue }
         let k = keys[index]+"-" + sid.suffix(10)
-        let started = obj["statusUpdatedAt"] as? Int ?? 0
-        h.claudeBusy(String(k), started > 10_000_000_000 ? started / 1000 : started, pid:Int(pid),provider:index)
+        let stamp = obj["statusUpdatedAt"] as? Int ?? 0
+        let started = stamp > 10_000_000_000 ? stamp / 1000 : stamp
+        let status = obj["status"] as? String ?? ""
+        if let signal = ExecutionSnapshot.waitSignal(status), started >= Int(born / 1_000_000),
+           started <= h.now, started >= (h.lastSeen[k]?.last ?? 0) {
+          waiting.append(Agent(jobs:jobs, processBorn:born, jobsPartial:partial, signal:signal,
+            processID:Int(pid), id:k, provider:index, model:h.lastSeen[k]?.model ?? "Claude", last:started))
+          continue
+        }
+        guard status == "busy" || !jobs.isEmpty else { continue }
+        // A recycled PID may still have a stale session file. A verified output
+        // descriptor for this session can independently establish a live job.
+        if jobs.isEmpty && started > 0 && started < Int(born / 1_000_000) { continue }
+        h.claudeBusy(String(k), started, pid:Int(pid),provider:index)
+        if !jobs.isEmpty || (started > 0 && started <= h.now + 5) {
+          h.lastSeen[k]?.processBorn = born
+        }
         h.lastSeen[k]?.jobs = jobs
         h.lastSeen[k]?.jobsPartial = partial
         if obj["status"] as? String != "busy" {
@@ -467,6 +501,11 @@ final class Collector {
       busy()
       if wasBusy != Set(h.lastSeen.values.filter { $0.running }.map { $0.id }) { dirty = true }
       var data = h.snapshot(reuseTimeline: h.now / 60 == lastMinute)
+      if !waiting.isEmpty {
+        data.meter.waiting = waiting
+        let ids = Set(waiting.map(\.id))
+        data.meter.recent.removeAll { ids.contains($0.id) }
+      }
       data.meter.checks = checked
       data.indexing = queueFiles.count
       data.scanned = scanned

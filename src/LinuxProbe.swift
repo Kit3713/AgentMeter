@@ -137,7 +137,7 @@ final class LinuxProbe {
     let load = Load(t: now, seconds: continuous ? dt : 0, cores: cores, physical: physical,
       systemCPU: systemCPU(), swap: diffCounter(bytes("SwapTotal"), bytes("SwapFree")),
       thermal: "Unknown", diskRead: disk.read, diskWrite: disk.write, direct: nil, children: nil, other: nil,
-      visible: records.count, sampled: 0)
+      visible: records.count, sampled: 0, availableMemory: bytes("MemAvailable"))
     var impact = tracker.update(records, load: load, monitor: Int(getpid()), children: children, extra: extra)
     impact.notes.append("Linux host capacity. Summed RSS may include shared pages more than once. Process I/O can include completed children.")
     if records.isEmpty { impact.notes.append("No readable user counters. Check /proc visibility.") }

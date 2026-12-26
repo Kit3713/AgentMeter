@@ -17,6 +17,11 @@ $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
 $crt = Get-Item "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" | Sort-Object FullName -Descending | Select-Object -First 1
 if (!$crt) { throw "MSVC redist not found" }
 Copy-Item "$($crt.FullName)/*.dll" $stage
+$dumpbin = Get-Item "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+if (!$dumpbin) { throw "MSVC dependency inspector not found" }
+$engineFiles = @(python Packaging/Qt/windows-runtime.py qt-stage $dumpbin.FullName)
+if ($LASTEXITCODE -or !$engineFiles) { throw "Could not stage the Swift runtime" }
+$python = (Get-Command python.exe).Source
 python Packaging/Qt/notices.py qt-stage
 if ($LASTEXITCODE) { throw "Notices missing" }
 & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DVersion=$version" Packaging/Qt/setup.iss
@@ -30,6 +35,8 @@ $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 $env:QT_PLUGIN_PATH = $null
 $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
 $env:QT_QPA_PLATFORM = 'windows'
+& $python Packaging/Qt/check-engine.py $dest
+if ($LASTEXITCODE) { throw "Installed engine failed" }
 foreach ($test in '--self-test','--ipc-test') {
     $p = Start-Process "$dest/AgentMeterDesktop.exe" -ArgumentList $test -Wait -PassThru
     if ($p.ExitCode) { throw "$test failed $($p.ExitCode)" }
@@ -60,7 +67,15 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
     $state = & $cli --claude-connection status | ConvertFrom-Json
     if ($state.five_hour.remainingPct -ne 77 -or $state.seven_day.remainingPct -ne 77) { throw 'Independent windows failed' }
     $state = & $cli --claude-connection disconnect | ConvertFrom-Json
-    if ($state.configuration -ne 'off') { throw 'Could not disconnect test profile' }
+    if ($LASTEXITCODE -or $state.configuration -ne 'off') { throw 'Could not disconnect test profile' }
+    # Repeat setup over the existing installation. A private marker proves
+    # setup leaves unrelated files alone during an in-place repair.
+    $marker = Join-Path $dest 'synthetic-settings.txt'
+    Set-Content -LiteralPath $marker -Value 'preserve'
+    $process = Start-Process $installer.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -PassThru -Wait
+    if ($process.ExitCode -or (Get-Content -LiteralPath $marker) -ne 'preserve') { throw 'In-place setup failed' }
+    $installed = & $cli --version --json | ConvertFrom-Json
+    if ($LASTEXITCODE -or $installed.version -ne $version) { throw 'In-place CLI version mismatch' }
 }
 
 # Also deliver the headless runner without the GUI, windows plugins or installer.
@@ -68,6 +83,9 @@ $headless = New-Item -ItemType Directory 'AgentMeter-CLI'
 Copy-Item "$stage/agentmeter.exe","$stage/Qt6Core.dll","$stage/Qt6Concurrent.dll","$stage/Qt6Network.dll","$stage/Qt6Sql.dll","$stage/LICENSE","$stage/NOTICE.txt" $headless
 Copy-Item "$stage/licenses","$stage/sqldrivers" $headless -Recurse
 Copy-Item "$($crt.FullName)/*.dll" $headless
+foreach ($name in $engineFiles) { Copy-Item -LiteralPath (Join-Path $stage $name) $headless }
+& $python Packaging/Qt/check-engine.py $headless.FullName
+if ($LASTEXITCODE) { throw "Standalone engine failed" }
 $report = & "$headless/agentmeter.exe" report --name lab --details | ConvertFrom-Json
 if ($LASTEXITCODE -or $report.id -ne 'lab' -or $report.platform -ne 'Windows') { throw 'CLI-only report failed' }
 Compress-Archive -Path $headless.FullName -DestinationPath "dist/AgentMeter-$version-Windows-x64-CLI.zip"

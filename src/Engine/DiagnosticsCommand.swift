@@ -1,0 +1,146 @@
+import Foundation
+
+enum DiagnosticsCommand {
+  static let help = IncidentOptions.help
+
+  static func run(_ args: [String], now: Int) throws -> [String: Any] {
+    let options = try IncidentOptions(args, now: now)
+    let period = IncidentPeriod(at: options.at ?? now)
+    let scan: IncidentScan
+    do {
+      if options.fleet {
+        let hosts = try FleetTimeline.hosts(now: period.at, since: period.baselineFrom, until: period.until)
+        scan = try fleet(hosts, period: period, options: options)
+      } else {
+        let live = options.at == nil ? ExecutionSnapshot.load(now: now) : nil
+        let db = fm.fileExists(atPath: Archive.file.path) ? try Archive(resolveSessions: false) : nil
+        scan = try local(db, live: live, period: period, details: options.details)
+      }
+      var result = try IncidentState.apply(options, to: scan, file: support.appendingPathComponent("incident-state.json"))
+      if options.display {
+        result["display"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(IncidentDisplay(result)))
+      }
+      return result
+    } catch let failure as EngineFailure { throw failure }
+    catch { throw EngineFailure("Cannot read incident evidence. Check the selected archive and permissions.", 2) }
+  }
+
+  static func local(_ db: Archive?, live: ExecutionSnapshot?, period: IncidentPeriod,
+                    details: Bool) throws -> IncidentScan {
+    var scan = IncidentScan(period: period)
+    var resources = IncidentResources(period)
+    if let db {
+      try db.withSnapshot {
+        let coverage = try db.coverage()
+        let partial = coverage["partial"] as? Bool == true ||
+          live?.meter?.problems.contains("Indexing local history") == true
+        scan.coverage["archive"] = partial ? "partial" : "available"
+        if details { scan.coverage["index"] = coverage }
+        var usage = IncidentUsage(period)
+        try usage.load(db, into: &scan, partial: partial)
+        for load in try db.loads(period.baselineFrom, period.until) { resources.local(load) }
+      }
+    } else {
+      scan.coverage["archive"] = "missing"
+      scan.gaps.insert("No local archive. Index usage and enable resource history to establish baselines.")
+    }
+    if let live {
+      scan.coverage["agents"] = live.meterState
+      scan.coverage["processes"] = live.impactState
+      checkLive(live, scan: &scan)
+      if let load = live.impact?.load { resources.local(load) }
+    }
+    let signals = resources.evaluate(&scan)
+    if details { scan.coverage["resources"] = signals }
+    scan.overhead = resources.overhead()
+    if scan.checks.isEmpty { scan.gaps.insert("Insufficient measurements for an assessment.") }
+    return scan
+  }
+
+  static func fleet(_ hosts: [FleetTimeline.Host], period: IncidentPeriod,
+                    options: IncidentOptions) throws -> IncidentScan {
+    var scan = IncidentScan(period: period), summaries = [[String: Any]]()
+    var fresh = 0
+    for host in hosts where options.host == nil || options.host == host.id {
+      var summary: [String: Any] = ["host": host.id, "state": host.state,
+        "lastAt": host.timestamp as Any? ?? NSNull(), "samples": host.history.count]
+      // Never compare measurements from two identities or use a revoked, silent
+      // or future-dated host as evidence of either a workload or a recovery.
+      if host.state == "revoked" {
+        summaries.append(summary)
+        continue
+      }
+      let reachable = host.state == "fresh" || host.state == "partial"
+      let age = host.timestamp.flatMap { (0...period.at).contains($0) ? period.at - $0 : nil }
+      scan.add(IncidentObservation(.coverage, host: host.id, identity: host.key, scope: "report",
+        title: "Fleet report · " + host.state, triggered: host.state != "fresh",
+        severity: reachable ? "review" : "warning", confidence: "high", observed: age.map(Double.init),
+        unit: "seconds since report", samples: age == nil ? 0 : 1,
+        cause: reachable ? "Token coverage may be incomplete or the report truncated."
+          : "The host may be asleep, the route paused or its clock out of sync.",
+        action: reachable ? "Review reporter permissions and import progress."
+          : "Verify the reporter clock, last successful sample and polling route.",
+        evidence: ["state": host.state, "freshForSeconds": 150]))
+      if reachable, let age, age <= 150 {
+        fresh += 1
+        var resources = IncidentResources(period, host: host.id, identity: host.key,
+                                          windows: host.platform?.lowercased() == "windows")
+        for point in host.history { resources.remote(point) }
+        let signals = resources.evaluate(&scan)
+        if options.details { summary["resources"] = signals }
+      }
+      summaries.append(summary)
+    }
+    guard options.host == nil || !summaries.isEmpty else { throw EngineFailure("Unknown fleet host.", 2) }
+    scan.coverage["hosts"] = summaries.count
+    scan.coverage["freshResources"] = fresh
+    if options.details { scan.coverage["machines"] = summaries }
+    if summaries.isEmpty { scan.gaps.insert("No registered or cached hosts in this scope.") }
+    return scan
+  }
+
+  private static func checkLive(_ live: ExecutionSnapshot, scan: inout IncidentScan) {
+    guard let meter = live.meter else { return }
+    let parents = Set(live.processes.values.map(\.parent))
+    for agent in meter.recent.prefix(1024) {
+      guard sources.indices.contains(agent.provider), sources[agent.provider].enabled,
+            !live.duplicatedSessions.contains(agent.id), agent.id.utf8.count <= 128,
+            agent.id.hasPrefix(keys[agent.provider] + "-"), agent.last > 0,
+            agent.last <= meter.updated else { continue }
+      let quiet = meter.updated - agent.last
+      let scope = String(agent.id.prefix(32))
+      let jobs = agent.jobs ?? []
+      if !agent.running || (jobs.isEmpty && agent.jobsPartial != true) {
+        guard !agent.running || (agent.busySince ?? 0) > 0 else { continue }
+        let since = max(agent.last, agent.busySince ?? 0)
+        guard since <= meter.updated else { continue }
+        scan.add(IncidentObservation(.agent, scope: scope, key: agent.id,
+          title: "Busy signal without recent activity", triggered: agent.running && meter.updated - since >= 600,
+          confidence: "low", observed: Double(meter.updated - since), unit: "seconds", samples: 1,
+          cause: "A long operation, pending approval or missing event may explain the quiet interval.",
+          action: "Check the session for a prompt or new activity. A busy signal cannot prove a stall.",
+          evidence: ["lastActivity": agent.last, "busy": agent.running, "minimumSeconds": 600]))
+        continue
+      }
+      guard let load = live.impact?.load, load.seconds > 0, load.seconds <= 95 else { continue }
+      for job in jobs.prefix(256) {
+        guard job.start > 0, let row = live.process(for: job, owner: agent),
+              let born = row.born, !parents.contains(row.id), let cpu = row.cpu, cpu.isFinite, cpu >= 0,
+              let read = row.read, let written = row.written, read >= 0, written >= 0 else { continue }
+        let age = meter.updated - job.start
+        let idle = cpu < 0.5 && read == 0 && written == 0
+        let evidence: [String: Any] = ["lastActivity": agent.last, "pid": row.id,
+          "cpuCores": cpu / 100, "sampleSeconds": load.seconds, "readBytes": read, "writtenBytes": written,
+          "minimumJobSeconds": 900, "minimumQuietSeconds": 600]
+        scan.add(IncidentObservation(.subprocess, scope: scope + " · PID \(row.id)",
+          key: "\(agent.id)|\(row.id)|\(born)", title: "Long-running job was quiet in the latest sample",
+          triggered: age >= 900 && quiet >= 600 && idle, confidence: "low",
+          observed: Double(age), unit: "seconds running", samples: 1,
+          cause: "A subprocess may be waiting on input, a lock or the network. Quiet counters cannot prove a stall.",
+          action: "Check the job's terminal and process tree. Confirm progress with another observation.",
+          evidence: evidence))
+      }
+    }
+    if meter.recent.count > 1024 { scan.gaps.insert("Only the first 1,024 recent sessions were checked.") }
+  }
+}

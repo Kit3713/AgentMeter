@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import MeterCLI
+@testable import AgentMeterEngine
 
 final class MetricsTests: XCTestCase {
   func testCacheReviewRequiresVolumeAndFreshGrowth() throws {

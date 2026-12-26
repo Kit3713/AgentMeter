@@ -1,0 +1,331 @@
+import Foundation
+
+struct AnalyticsKey {
+  let id: String
+  let label: String
+  var drill: [String] = []
+  var masked = false
+  var order: Int?
+  var interval: Range<Int>?
+
+  static func named(_ field: String, _ value: String?, display: String? = nil, masked: Bool = true) -> Self {
+    guard let value, !value.isEmpty else {
+      return Self(id: "", label: "Unassigned", drill: ["--unassigned-" + field])
+    }
+    let selector = field == "model" ? "exact-model" : field
+    let safe = !value.hasPrefix("--") && value != "-h" && value.utf8.count <= 512 &&
+      !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    let title = (display ?? value).components(separatedBy: .controlCharacters).joined(separator: " ")
+    return Self(id: value, label: String(title.prefix(512)), drill: safe ? ["--" + selector, value] : [], masked: masked)
+  }
+}
+
+struct AnalyticsPoint {
+  var at: Int
+  var counts: Counts?
+  var cost: APICost?
+  var records = 1
+  var resource: Double?
+  var partial = false
+}
+
+private struct AnalyticsBucket {
+  var values = Report.Values()
+  var records = 0
+  var partial = false
+  var measured = 0
+  var sum = 0.0
+
+  mutating func add(_ p: AnalyticsPoint, query: AnalyticsQuery, range: Range<Int>?, profile: Bool) {
+    records += p.records
+    partial = partial || p.partial
+    if let counts = p.counts {
+      // A synced aggregate can cover many requests. Keep the reporter's record
+      // count and avoid deriving request-level metrics from its minute total.
+      if query.fleet { values.counts += counts }
+      else { values.add(counts, at: p.at, price: p.cost, profile: profile, window: range) }
+    } else if let n = p.resource { sum += n; measured += 1 }
+  }
+
+  private var span: Int? {
+    guard let first = values.firstEvent, let last = values.lastEvent else { return nil }
+    return last - first
+  }
+
+  func value(_ q: AnalyticsQuery) -> NSNumber? {
+    guard records > 0 else { return nil }
+    if q.hostMetric { return measured > 0 ? NSNumber(value: sum / Double(measured)) : nil }
+    if q.metric == "responses" { return NSNumber(value: records) }
+    let n = q.metric == "span-seconds" ? span : values.value(q.metric)
+    return n.map { NSNumber(value: $0) }
+  }
+
+  func fields(_ q: AnalyticsQuery, compact: Bool, details: Bool = false) -> [String: Any] {
+    let result = value(q)
+    let samples = q.hostMetric ? measured : (q.fleet ? records : values.known(q.metric))
+    let known = result == nil ? 0 : samples
+    let state = records == 0 ? "empty" : result == nil ? "unknown" :
+      (partial || known < records ? "partial" : "observed")
+    var row: [String: Any] = ["value": result as Any? ?? NSNull(), "records": records, "known": known, "state": state]
+    if q.hostMetric { return row }
+    row["total"] = records > 0 ? values.counts.total as Any : NSNull()
+    if compact || records == 0 { return row }
+    row["input"] = values.counts.fresh
+    row["cached"] = values.counts.cached
+    row["output"] = values.counts.output
+    guard !q.fleet else { return row }
+    row["firstAt"] = values.firstEvent
+    row["lastAt"] = values.lastEvent
+    row["spanSeconds"] = span
+    row["activeMinutes"] = values.activeMinutes
+    row["longestGapSeconds"] = values.longestGap as Any? ?? NSNull()
+    row["peakMinute"] = values.peakMinute
+    row["peakMinuteAt"] = values.peakMinuteAt
+    row["estimatedUSD"] = values.cost.details["estimatedUSD"]
+    row["pricedRecords"] = values.cost.priced
+    if details {
+      row["distributions"] = values.distributions
+      if !values.paceDetails.isEmpty { row["observedOutput"] = values.paceDetails }
+      for metric in ["ttft-ms", "total-ms", "turn-ms", "load-ms", "queue-ms", "prefill-ms", "eval-ms", "reported-tps",
+                     "decode-tps", "prefill-tps", "failed", "blocked", "tool-calls", "write", "thinking"] {
+        row[metric] = values.value(metric) as Any? ?? NSNull()
+        row[metric + "Known"] = values.known(metric)
+      }
+    }
+    return row
+  }
+}
+
+/// A streaming aggregate. Never retain requests, titles or transcript text.
+/// High-cardinality dimensions fail visibly instead of dropping the overflow.
+final class AnalyticsPeriod {
+  let query: AnalyticsQuery
+  let interval: Range<Int>
+  private var clock: AnalyticsClock
+  private let useClock: Bool
+  private let paceWindow: Range<Int>?
+  fileprivate var total = AnalyticsBucket()
+  fileprivate var buckets = [String: AnalyticsBucket]()
+  fileprivate var keys = [String: AnalyticsKey]()
+  fileprivate var cells = [Int: AnalyticsBucket]()
+  var coverage = [String: Any]()
+  var warnings = [String]()
+  var hostStates = [String: String]()
+  func include(_ key: AnalyticsKey) { keys[key.id] = key }
+  var records: Int { total.records }
+  var tokenTotal: Int { total.values.counts.total }
+  var overflow = false
+
+  init(_ query: AnalyticsQuery, _ interval: Range<Int>) {
+    self.query = query
+    self.interval = interval
+    clock = AnalyticsClock(query, period: interval)
+    useClock = query.hour != nil || query.weekday != nil || query.heatmap ||
+      ["day", "hour", "weekday", "heatmap"].contains(query.group)
+    paceWindow = query.hour == nil && query.weekday == nil ? interval : nil
+  }
+
+  func add(_ point: AnalyticsPoint, key: @autoclosure () -> AnalyticsKey) {
+    guard !overflow && interval.contains(point.at) else { return }
+    var dimension: AnalyticsKey
+    var range = paceWindow
+    if useClock {
+      let slot = clock.slot(point.at)
+      if let day = query.weekday, slot.weekday != day { return }
+      if let hour = query.hour, slot.hour != hour { return }
+      if query.heatmap {
+        cells[slot.cell, default: AnalyticsBucket()].add(point, query: query, range: nil, profile: false)
+      }
+      switch query.group {
+      case "weekday", "heatmap":
+        dimension = clock.key(slot, group: query.group)
+        range = nil
+      case "day", "hour":
+        dimension = clock.key(slot, group: query.group)
+        if range != nil { range = dimension.interval }
+      default: dimension = key()
+      }
+    } else { dimension = key() }
+    if keys[dimension.id] == nil {
+      guard keys.count < (query.details ? 4_096 : 16_384), dimension.id.utf8.count <= 4096 else {
+        overflow = true
+        return
+      }
+      keys[dimension.id] = dimension
+    }
+    total.add(point, query: query, range: paceWindow, profile: query.details || query.interactive)
+    buckets[dimension.id, default: AnalyticsBucket()].add(point, query: query, range: range, profile: query.details)
+  }
+
+  func checkLimit() throws {
+    if overflow {
+      throw EngineFailure("Too many groups or an oversized group in this selection. Narrow the time or account filter.", 2)
+    }
+  }
+}
+
+final class AnalyticsReport {
+  let query: AnalyticsQuery
+  let current: AnalyticsPeriod
+  let previous: AnalyticsPeriod?
+  var periods: [AnalyticsPeriod] { [current, previous].compactMap { $0 } }
+
+  init(_ query: AnalyticsQuery) {
+    self.query = query
+    current = AnalyticsPeriod(query, query.period)
+    previous = query.comparison.map { AnalyticsPeriod(query, $0) }
+  }
+
+  private static func family(_ i: Int) -> String {
+    sources[i].kind == 5 ? "Other" : Report.family(i)
+  }
+
+  func readLocal(_ url: URL, allocations: [String: FinanceAllocation]? = nil) throws {
+    let aliases = ["codex", "claude", "antigravity", "antigravity", "grok", "other", "local"]
+    let filters = query.filters
+    var allowed = Set(sources.indices.filter { sources[$0].enabled })
+    if let provider = filters["--provider"]?.lowercased() {
+      allowed = allowed.filter { aliases[sources[$0].kind] == provider || Self.family($0).lowercased() == provider }
+    }
+    if let account = filters["--account"]?.lowercased() {
+      allowed = allowed.filter { keys[$0].lowercased() == account || providers[$0].lowercased() == account }
+    }
+    guard !allowed.isEmpty else { throw EngineFailure("No matching enabled source.") }
+    let map = try query.projectNeeded ? (allocations ?? FinanceAllocation.load()) : [:]
+    let resolve = query.helperNeeded || query.group == "session" || filters["--session"] != nil
+    do {
+      let db = try Archive(url: url, resolveSessions: resolve)
+      try db.withSnapshot {
+        let coverage = try db.coverage()
+        for period in periods {
+          period.coverage = coverage
+          if coverage["partial"] as? Bool == true { period.warnings.append("The latest import is incomplete.") }
+          if let cutoff = coverage["retentionCutoff"] as? Int, cutoff > period.interval.lowerBound {
+            period.warnings.append("Part of this period precedes the retention cutoff.")
+          }
+          if let first = coverage["firstEvent"] as? Int, first > period.interval.lowerBound {
+            period.warnings.append("The selection begins before the earliest indexed event.")
+          }
+          try db.visit(period.interval.lowerBound, period.interval.upperBound, only: allowed, helpers: query.helperNeeded) { _, fact in
+            guard !period.overflow else { return }
+            if let model = filters["--exact-model"], fact.model != model { return }
+            if let match = filters["--model"], !fact.model.localizedCaseInsensitiveContains(match) { return }
+            if let session = filters["--session"], fact.session != session { return }
+            if let helper = filters["--helper"], fact.helper == nil || fact.helperKey != helper { return }
+            if filters["--unassigned-helper"] != nil && fact.helper != nil { return }
+            let allocation = self.query.projectNeeded ? FinanceAllocation.resolve(fact, in: map) : nil
+            if let project = filters["--project"], allocation?.project != project { return }
+            if let task = filters["--task"], allocation?.task != task { return }
+            if filters["--unassigned-project"] != nil && allocation?.project != nil { return }
+            if filters["--unassigned-task"] != nil && allocation?.task != nil { return }
+            period.add(AnalyticsPoint(at: fact.time, counts: fact.counts, cost: fact.cost),
+                       key: self.localKey(fact, allocation))
+          }
+          try period.checkLimit()
+        }
+      }
+    } catch let error as EngineFailure { throw error }
+    catch { throw EngineFailure("The usage archive could not be read. Check agentmeter index status.", 2) }
+  }
+
+  private func localKey(_ fact: Fact, _ allocation: FinanceAllocation?) -> AnalyticsKey {
+    switch query.group {
+    case "machine": return .named("machine", "local", display: "This machine", masked: false)
+    case "provider": return .named("provider", Self.family(fact.source), masked: false)
+    case "account": return .named("account", keys[fact.source], display: providers[fact.source] + " · " + keys[fact.source])
+    case "model": return .named("model", fact.model)
+    case "session": return .named("session", fact.session)
+    case "helper": return .named("helper", fact.helper == nil ? nil : fact.helperKey)
+    case "project": return .named("project", allocation?.project)
+    case "task": return .named("task", allocation?.task)
+    default: return AnalyticsKey(id: "all", label: "All")
+    }
+  }
+
+  private func joined(_ current: AnalyticsBucket?, _ previous: AnalyticsBucket?, compact: Bool, overall: Bool = false) -> [String: Any] {
+    let empty = AnalyticsBucket()
+    let expanded = (query.details && !compact) || (overall && query.interactive)
+    var row = (current ?? empty).fields(query, compact: compact, details: expanded)
+    if query.comparison != nil {
+      let prior = (previous ?? empty).fields(query, compact: compact, details: expanded)
+      row["previous"] = prior
+      if row["state"] as? String == "observed", prior["state"] as? String == "observed",
+         let now = row["value"] as? NSNumber, let then = prior["value"] as? NSNumber {
+        row["delta"] = query.hostMetric ? NSNumber(value: now.doubleValue - then.doubleValue) :
+          NSNumber(value: now.int64Value - then.int64Value)
+      } else { row["delta"] = NSNull() }
+    }
+    return row
+  }
+
+  private var unit: String {
+    switch query.metric {
+    case "memory-bytes": return "bytes"
+    case "write-bps": return "bytes/s"
+    case "cpu-pct", "runtime-cpu-pct", "cache-rate", "output-share", "thinking-share", "write-share": return "%"
+    case "api-microusd": return "microUSD"
+    case "span-seconds", "longest-gap": return "seconds"
+    case "active-minutes": return "minutes"
+    case "responses", "peak-records-minute", "cache-reads", "long-prompts": return "records"
+    case "searches", "fetches", "tool-calls": return "calls"
+    default:
+      if query.metric.hasSuffix("-ms") { return "ms" }
+      if query.metric.hasSuffix("-tps") { return "tokens/s" }
+      return Report.outcomes.contains(query.metric) ? "records" : "tokens"
+    }
+  }
+
+  func result(labels: Bool? = nil) -> [String: Any] {
+    let reportingLabels = labels ?? query.labels
+    var keys = current.keys
+    if let previous { keys.merge(previous.keys) { selected, _ in selected } }
+    let q = query
+    let dimensions = keys.values.sorted { a, b in
+      if let lhs = a.order, let rhs = b.order { return lhs < rhs }
+      let lhs = current.buckets[a.id]?.value(q)?.doubleValue ?? -1
+      let rhs = current.buckets[b.id]?.value(q)?.doubleValue ?? -1
+      return lhs == rhs ? a.id < b.id : lhs > rhs
+    }
+    var rows = [[String: Any]]()
+    for (index, key) in dimensions.enumerated().dropFirst(q.offset).prefix(q.limit) {
+      var item = joined(current.buckets[key.id], previous?.buckets[key.id], compact: false)
+      let privateLabel = key.masked && !reportingLabels
+      item["key"] = privateLabel ? q.group.capitalized + " " + String(index + 1) : key.label
+      if !privateLabel, !key.drill.isEmpty, current.keys[key.id] != nil { item["drill"] = key.drill }
+      if let status = current.hostStates[key.id] { item["hostState"] = status }
+      if let prior = previous?.keys[key.id]?.interval {
+        item["previousFrom"] = prior.lowerBound
+        item["previousUntil"] = prior.upperBound
+      }
+      if let range = current.keys[key.id]?.interval {
+        item["from"] = range.lowerBound
+        item["until"] = range.upperBound
+      }
+      rows.append(item)
+    }
+    let source = q.fleet ? (q.hostMetric ? "fleet-history" : "fleet-usage") : "archive"
+    var result: [String: Any] = [
+      "schema": 1, "source": source, "from": q.period.lowerBound, "until": q.period.upperBound,
+      "timezone": q.zone.identifier, "by": q.group, "metric": q.metric, "unit": unit, "labels": reportingLabels,
+      "matches": dimensions.count, "offset": q.offset, "truncated": q.offset > 0 || rows.count < dimensions.count,
+      "overall": joined(current.total, previous?.total, compact: false, overall: true), "rows": rows,
+      "coverage": current.coverage, "warnings": current.warnings
+    ]
+    if let previous {
+      result["comparison"] = ["from": previous.interval.lowerBound, "until": previous.interval.upperBound,
+                              "coverage": previous.coverage, "warnings": previous.warnings] as [String: Any]
+    }
+    if (q.details || q.interactive) && !q.fleet { result["percentiles"] = "zero-based containing bins, upper bounds inclusive" }
+    if q.heatmap {
+      var ids = Set(current.cells.keys)
+      if let previous { ids.formUnion(previous.cells.keys) }
+      result["heatmap"] = ids.sorted().map { cell -> [String: Any] in
+        var fields = joined(current.cells[cell], previous?.cells[cell], compact: true)
+        fields["weekday"] = cell / 24 + 1
+        fields["hour"] = cell % 24
+        return fields
+      }
+    }
+    return result
+  }
+}

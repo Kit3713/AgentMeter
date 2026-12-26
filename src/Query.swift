@@ -1,48 +1,6 @@
 import Foundation
 import AgentMeterCore
 
-// Both desktop variants and command-line tools read the same user-owned override file.
-enum PriceBook {
-  static let file = home.appendingPathComponent(".agentmeter/prices.json")
-  static let fields = ["Input","Cache read","Output","Short write","Long write","Tier above","Input ×","Output ×"]
-  static let defaults:[String:[Double]] = {
-    var rates = [String:[Double]]()
-    for index in 0..<am_rate_count() {
-      let r = am_rate_at(index)
-      rates[String(cString:r.model)] = [r.input,r.read,r.output,r.write,r.extended,Double(r.threshold),r.longInput,r.longOutput]
-    }
-    return rates
-  }()
-  static func valid(_ key:String,_ values:[Double]) -> Bool {
-    guard key.range(of:#"\A[a-z0-9][a-z0-9._:/+@ -]{0,94}\z"#,options:.regularExpression) != nil,
-      values.count == 8, values[5].rounded() == values[5], (-1...1e9).contains(values[5]) else { return false }
-    return values.prefix(5).allSatisfy { (0...100000).contains($0) }
-      && values.suffix(2).allSatisfy { (0...100).contains($0) && $0>0 }
-  }
-  static func load() throws -> [String:[Double]] {
-    guard fm.fileExists(atPath:file.path) else { return [:] }
-    let data = try Data(contentsOf:file)
-    let prices = try JSONDecoder().decode([String:[Double]].self,from:data)
-    guard prices.count <= 512, prices.allSatisfy({ valid($0.key,$0.value) }) else { throw CocoaError(.fileReadCorruptFile) }
-    return prices
-  }
-  static let overrides = (try? load()) ?? [:]
-  static func quote(_ model:String, at:Int, counts c:Counts) -> AMCost {
-    let f = Int64(c.fresh), read = Int64(c.cached), out = Int64(c.output)
-    let w = Int64(c.write ?? 0), s = Int64(c.telemetry?["cache-5m"] ?? 0), h = Int64(c.telemetry?["cache-1h"] ?? 0)
-    if !overrides.isEmpty {
-      let key = model.lowercased()
-      let base = am_find_rate(key)
-      if let a = overrides[key] ?? base.model.flatMap({ overrides[String(cString:$0)] }) {
-        let r = AMRate(model:nil,input:a[0],read:a[1],output:a[2],write:a[3],extended:a[4],
-          threshold:Int32(a[5]),longInput:a[6],longOutput:a[7])
-        return am_quote(r,Int64(at),f,read,out,w,s,h)
-      }
-    }
-    return am_estimate(model,Int64(at),f,read,out,w,s,h)
-  }
-}
-
 struct APICost: Codable {
   var input = 0.0, cached = 0.0, output = 0.0, writes = 0.0
   var priced = 0, records = 0, assumed = 0
@@ -78,17 +36,19 @@ struct Fact: Codable {
   }
   var time: Int, source: Int, model: String, session: String, counts: Counts
   var helper: String? = nil
+  var helperAmbiguous: Bool? = nil
+  var turnKey: String? = nil
   var helperKey: String { session + "/" + (helper ?? "unattributed") }
 
 }
 struct ModelDistribution {
-  static let titles = ["Input incl. reads","Output","Excl. reads","First token","Turn time","Total time"]
+  static let titles = (0..<AM_DIMENSIONS).map { String(cString:am_dimension_title($0)) }
   let dimension: Int
   let bins: [Int], bounds: [Int], volume: [Int]
   let minimum: Int, maximum: Int, p50: Int, p90: Int, p95: Int, p99: Int
   var samples: Int { bins.reduce(0,+) }
   var key: String { String(cString:am_dimension(Int32(dimension))) }
-  var unit: String { dimension < 3 ? "tokens" : "ms" }
+  var unit: String { String(cString: am_dimension_unit(Int32(dimension))) }
   init(_ profile: inout AMModelProfile, _ dimension:Int) {
     self.dimension = dimension
     let d = Int32(dimension)
@@ -139,7 +99,7 @@ struct ModelContrast {
 struct Report {
   static let outcomes = ["completed","limited","tool-stop","blocked","failed","other-stop"]
   static let extras = ["cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms",
-    "decode-tps","prefill-tps","reported-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"] + outcomes
+    "decode-tps","prefill-tps","reported-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"] + outcomes + ["queue-ms"]
   static let metrics = [
     "total", "uncached", "input", "cached", "output", "write", "thinking", "responses",
     "cache-rate", "average-uncached", "peak-uncached", "peak-input", "peak-output", "cache-reads", "long-prompts",
@@ -177,6 +137,12 @@ struct Report {
       agentmeter prices [--json]        effective USD rates per million text tokens
       agentmeter sources               source keys, configured accounts and coverage
       agentmeter query --help          filters, grouping and examples
+      agentmeter index update           import new records, resume interrupted indexing
+      agentmeter analytics --help      custom ranges, heatmaps, saved views and exports
+      agentmeter tree --json           direct and inclusive execution costs and resources
+      agentmeter incidents --details   historical findings, evidence and actions
+      agentmeter lab --json            local model performance and matched comparisons
+      agentmeter finance --json        monthly estimates, bills, subscriptions and budgets
       agentmeter tokens | models       today's token counts
       agentmeter models --json         today's model profiles by account, up to 1,000 groups
       agentmeter agents [--json]       busy sessions, recent traffic and subagents
@@ -252,7 +218,8 @@ struct Report {
   static func help(_ args: [String]) {
     if args.contains("--json") {
       json([
-        "commands": commands, "version": AM_VERSION, "schema": 1,
+        "commands": Array(Set(commands).union(EngineRouter.help.keys)).sorted(), "version": AM_VERSION, "schema": 1,
+        "engine": EngineRouter.help,
         "tps":"--json for the last full clock minute, observed output vs timed decode and prefill tok/s",
         "models":"--json for account-model totals, size and timing distributions, API cost, coverage and outcomes",
         "accounts":"[--provider claude|codex | --account KEY] [--models] [--scan] [--json] or add, remove, link, unlink",
@@ -295,8 +262,9 @@ struct Report {
     FileHandle.standardError.write(Data((text + "\n").utf8))
     exit(code)
   }
-  static func moment(_ s: String, _ now: Int) -> Int? {
-    let cal = Calendar.current
+  static func moment(_ s: String, _ now: Int, timeZone: TimeZone = .current) -> Int? {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = timeZone
     let day = cal.startOfDay(for: Date(timeIntervalSince1970: Double(now)))
     if s == "all" { return 0 }
     if s == "month" {
@@ -318,6 +286,7 @@ struct Report {
     if let date = iso.date(from: s) { return Int(date.timeIntervalSince1970) }
     let f = DateFormatter()
     f.locale = Locale(identifier: "en_US_POSIX")
+    f.timeZone = timeZone
     f.dateFormat = "yyyy-MM-dd"
     f.isLenient = false
     if let d = f.date(from: s), f.string(from: d) == s { return Int(d.timeIntervalSince1970) }
@@ -350,13 +319,13 @@ struct Report {
       return fields
     }
     func distribution(_ dimension:Int) -> ModelDistribution? {
-      guard var profile = shape.first else { return nil }
+      guard ModelDistribution.titles.indices.contains(dimension), var profile = shape.first else { return nil }
       let value = ModelDistribution(&profile,dimension)
       return value.samples > 0 ? value : nil
     }
     var distributions: [String:Any] {
       var result = [String:Any]()
-      for d in 0..<6 {
+      for d in ModelDistribution.titles.indices {
         if let v = distribution(d) { result[v.key] = v.json }
       }
       return result
@@ -452,7 +421,7 @@ struct Report {
         am_observe(&shape[0],1,Int64(c.output))
         am_observe(&shape[0],2,Int64(c.uncached))
         if let fields = c.telemetry {
-          for d in 3...5 {
+          for d in 3..<Int(AM_RATE_DIMENSION) {
             if let n = fields[String(cString:am_dimension(Int32(d)))] { am_observe(&shape[0],Int32(d),Int64(n)) }
           }
         }
@@ -481,12 +450,20 @@ struct Report {
       if input > Int(AM_LONG_INPUT) { longPrompts += 1; longInput += input }
       if c.cached > 0 { cacheReads += 1 }
       if let fields = c.telemetry {
+        for prefill in [true, false] {
+          guard let timed = TimedTokens(prefill: prefill, counts: c) else { continue }
+          let key = prefill ? "prefill-tps" : "decode-tps"
+          sums[key,default:0] += timed.count
+          sums[key+"-duration",default:0] += timed.milliseconds
+          samples[key,default:0] += 1
+          if profile { am_observe(&shape[0], prefill ? 10 : 11, Int64(timed.rate)) }
+        }
+        if profile, let raw = fields["reported-tps"] {
+          am_observe(&shape[0], 12, reportedRate(Int64(raw), 1))
+        }
         for (key,n) in fields {
-          if n>0 && (key=="eval-ms" || key=="prefill-ms") {
-            let rate = key=="eval-ms" ? "decode-tps" : "prefill-tps"
-            sums[rate,default:0] += key=="eval-ms" ? c.output : (fields["prefill-count"] ?? (c.cached+c.fresh))
-            samples[rate,default:0] += 1
-          }
+          guard n >= 0, Report.extras.contains(key) || key == "finish-code",
+                key != "decode-tps", key != "prefill-tps" else { continue }
           if key == "finish-code" {
             for (i, name) in Report.outcomes.enumerated() {
               sums[name,default:0] += n == i+1 ? 1 : 0
@@ -546,11 +523,12 @@ struct Report {
         if Report.extras.contains(metric) {
           guard let n = sums[metric] else { return nil }
           if metric=="reported-tps" {
-            return Int((Double(n)/Double(max(1,known(metric)))/1000).rounded())
+            let rate = reportedRate(Int64(n), Int64(known(metric)))
+            return rate >= 0 ? Int(rate) : nil
           }
           if metric=="decode-tps" || metric=="prefill-tps" {
-            let ms = sums[metric=="decode-tps" ? "eval-ms" : "prefill-ms"] ?? 0
-            return ms>0 ? Int((1000*Double(n)/Double(ms)).rounded()) : nil
+            let rate = timedRate(Int64(n), Int64(sums[metric+"-duration"] ?? 0))
+            return rate >= 0 ? Int(rate) : nil
           }
           return metric.hasSuffix("-ms") ? average(n, known(metric)) : n
         }
@@ -558,20 +536,19 @@ struct Report {
       }
     }
   }
-  static func run(_ args: [String], _ meter: Meter) {
+  static func result(_ args: [String], now: Int, warnings: [String], archive db: Archive) throws -> [String:Any] {
     var opts = [String: String]()
     var seen = Set<String>()
     var it = args.makeIterator()
     while let arg = it.next() {
-      guard seen.insert(arg).inserted else { fail("Duplicate option \(arg). Try agentmeter query --help") }
+      guard seen.insert(arg).inserted else { throw EngineFailure("Duplicate option \(arg). Try agentmeter query --help") }
       if ["--json", "--compare", "--details"].contains(arg) { continue }
       guard flags.contains(arg), let val = it.next(), !val.hasPrefix("--"),
             !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        fail("Invalid option \(arg). Try agentmeter query --help")
+        throw EngineFailure("Invalid option \(arg). Try agentmeter query --help")
       }
       opts[arg] = val
     }
-    let now = meter.updated
     let since = opts["--since"] ?? "today"
     let group = opts["--by"] ?? "all"
     let metric = opts["--metric"] ?? "total"
@@ -580,22 +557,22 @@ struct Report {
       let end = opts["--until"].map({ moment($0, now) })
         ?? (since == "yesterday" ? moment("today", now) : now + 1), end > start, end <= now + 1,
       let limit = Int(opts["--limit"] ?? "20"), (1...1000).contains(limit)
-    else { fail("Invalid time, group, metric or limit. Try agentmeter query --help") }
+    else { throw EngineFailure("Invalid time, group, metric or limit. Try agentmeter query --help") }
     let compare = args.contains("--compare")
     let details = seen.contains("--details")
-    if details && compare { fail("Use --details or --compare separately.") }
+    if details && compare { throw EngineFailure("Use --details or --compare separately.") }
     let byModel = ["model","provider-model","account-model"].contains(group)
     let pair = opts["--left"] != nil || opts["--right"] != nil
     if pair {
       guard byModel, let left=opts["--left"], let right=opts["--right"], left != right,
             seen.contains("--json"), !compare, !details, opts["--metric"] == nil, opts["--limit"] == nil else {
-        fail("Use query --by model --left KEY --right KEY --json with two different model keys.")
+        throw EngineFailure("Use query --by model --left KEY --right KEY --json with two different model keys.")
       }
     }
     let profile = details && byModel
     var overall = Values()
     let prior = start - (end - start)
-    if compare && prior < 0 { fail("Select a bounded period to compare.") }
+    if compare && prior < 0 { throw EngineFailure("Select a bounded period to compare.") }
     var allowed = Set(sources.indices.filter { sources[$0].enabled })
     for flag in ["--provider", "--account"] {
       if let f = opts[flag]?.lowercased() {
@@ -605,13 +582,10 @@ struct Report {
           return (flag == "--provider" && (alias == f || family(i).lowercased() == f)) || keys[i].lowercased() == f
             || providers[i].lowercased() == f
         }
-        if allowed.isEmpty { fail("No matching source. Run agentmeter sources.") }
+        if allowed.isEmpty { throw EngineFailure("No matching source. Run agentmeter sources.") }
       }
     }
     let splitHelpers = group == "helper" || opts["--helper"] != nil
-    guard let db = try? Archive(resolveSessions:splitHelpers || group == "session" || opts["--session"] != nil) else {
-      fail("Usage index unavailable. Open AgentMeter.", 2)
-    }
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     // The two local 01:00 hours at the end of DST are different buckets.
@@ -663,15 +637,14 @@ struct Report {
           if details { overall.add(f.counts, at:f.time, price:price) }
         }
       }
-    } catch { fail("Unable to read local history.", 2) }
+    } catch { throw EngineFailure("Unable to read local history.", 2) }
     if let left=opts["--left"], let right=opts["--right"] {
       guard let a=current[left], let b=current[right] else {
-        fail("One or both model keys have no records in this selection.",2)
+        throw EngineFailure("One or both model keys have no records in this selection.",2)
       }
       let fields = Dictionary(uniqueKeysWithValues:a.comparison(with:b).map { ($0.key,$0.json) })
-      json(["from":start,"until":end,"left":left,"right":right,"metrics":fields,
-            "warnings":meter.problems,"by":group])
-      return
+      return ["from":start,"until":end,"left":left,"right":right,"metrics":fields,
+              "warnings":warnings,"by":group]
     }
     let timed = groups.suffix(5).contains(group)
     let labels = Set(current.keys).union(past.keys).sorted { a, b in
@@ -697,18 +670,8 @@ struct Report {
         if let title = names[key] { row["name"] = title }
         return row
       }
-      if seen.contains("--json") {
-        json(["from":start, "until":end, "by":group, "rankMetric":metric,
-              "matches":labels.count, "overall":total, "rows":entries, "warnings":meter.problems])
-      } else {
-        if !meter.problems.isEmpty { print("PARTIAL",meter.problems.joined(separator:", ")) }
-        let fields = Values.columns + (names.isEmpty ? [] : ["name"])
-        print(fields.joined(separator:"\t"))
-        for row in (group == "all" ? [total] : entries + [total]) {
-          print(fields.map { k in row[k].map { $0 is NSNull ? "?" : String(describing:$0) } ?? "?" }.joined(separator:"\t"))
-        }
-      }
-      return
+      return ["from":start, "until":end, "by":group, "rankMetric":metric,
+              "matches":labels.count, "overall":total, "rows":entries, "warnings":warnings]
     }
     let showCoverage = Report.extras.contains(metric) || ["api-microusd","write","thinking","write-share","thinking-share"].contains(metric)
     var rows = [[String: Any]]()
@@ -734,32 +697,40 @@ struct Report {
       }
       rows.append(row)
     }
-    if args.contains("--json") {
-      json([
-        "from": start, "until": end, "metric": metric, "by": group, "matches": labels.count,
-        "rows": rows, "warnings": meter.problems,
-      ])
+    return ["from":start, "until":end, "metric":metric, "by":group, "matches":labels.count,
+            "rows":rows, "warnings":warnings]
+  }
+
+  static func table(_ result:[String:Any], compare:Bool) -> String {
+    let rows = result["rows"] as? [[String:Any]] ?? []
+    let group = result["by"] as? String ?? "all"
+    let warnings = result["warnings"] as? [String] ?? []
+    var lines = warnings.isEmpty ? [] : ["PARTIAL " + warnings.joined(separator:", ")]
+    var fields = [String](), entries = rows
+    let names = rows.contains { $0["name"] != nil }
+    if let total = result["overall"] as? [String:Any] {
+      fields = Values.columns + (names ? ["name"] : [])
+      entries = group == "all" ? [total] : rows + [total]
+      lines.append(fields.joined(separator:"\t"))
     } else {
-      if !meter.problems.isEmpty { print("PARTIAL", meter.problems.joined(separator: ", ")) }
-      if rows.isEmpty {
-        print("No matching recorded activity")
-        return
-      }
-      var columns = ["key", "value"]
-      if showCoverage { columns += ["known", "requests"] }
+      if rows.isEmpty { return (lines + ["No matching recorded activity"]).joined(separator:"\n") }
+      let coverage = rows[0]["known"] != nil
+      fields = ["key","value"]
+      if coverage { fields += ["known","requests"] }
       if compare {
-        columns.append("previous")
-        if showCoverage { columns += ["previousKnown", "previousRequests"] }
-        columns.append("delta")
+        fields.append("previous")
+        if coverage { fields += ["previousKnown","previousRequests"] }
+        fields.append("delta")
       }
-      if !names.isEmpty { columns.append("name") }
-      print(([group, metric] + columns.dropFirst(2)).joined(separator: "\t"))
-      for row in rows {
-        print(
-          columns.map { key in row[key].map { $0 is NSNull ? "?" : String(describing: $0) } ?? "?" }
-            .joined(separator: "\t"))
-      }
+      if names { fields.append("name") }
+      lines.append(([group, result["metric"] as? String ?? "total"] + fields.dropFirst(2)).joined(separator:"\t"))
     }
+    for row in entries {
+      lines.append(fields.map { key in
+        row[key].map { $0 is NSNull ? "?" : String(describing:$0) } ?? "?"
+      }.joined(separator:"\t"))
+    }
+    return lines.joined(separator:"\n")
   }
 }
 

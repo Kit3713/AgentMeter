@@ -6,91 +6,23 @@ import CSQLite
 #endif
 
 // One background writer and independent read-only clients. Log positions and usage commit together.
-final class Archive {
-  enum Failure: Error { case database }
-  static let file = support.appendingPathComponent("activity.sqlite")
-  private var db: OpaquePointer?
+final class Archive: IndexDatabase {
+  static var file:URL { support.appendingPathComponent("activity.sqlite") }
+  private(set) var version = 0
   private var hasHelpers = false
   private var hasTelemetry = false
   private var ids = [Int: Int]()
   private var lookup = [Int: Int]()
   private var parents = [Int:[String:String]]()
   private var visible: String { ids.values.map(String.init).joined(separator: ",") }
-  private let copyText = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-  private func run(_ sql: String) throws {
-    guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw Failure.database }
-  }
-  private func prepare(_ sql: String) throws -> OpaquePointer {
-    var stmt: OpaquePointer?
-    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-      throw Failure.database
-    }
-    return stmt
-  }
-  private func bind(_ stmt: OpaquePointer, _ i: Int32, _ value: String) {
-    _ = sqlite3_bind_text(stmt, i, value, -1, copyText)
-  }
-  private func bind(_ stmt: OpaquePointer, _ i: Int32, _ value: Int?) {
-    if let value { sqlite3_bind_int64(stmt, i, Int64(value)) } else { sqlite3_bind_null(stmt, i) }
-  }
-  private func int(_ s: OpaquePointer, _ i: Int32) -> Int { Int(sqlite3_column_int64(s, i)) }
-  private func string(_ s: OpaquePointer, _ i: Int32) -> String {
-    guard let p = sqlite3_column_text(s, i) else { return "" }
-    return String(cString: p)
-  }
-  private func step(_ stmt: OpaquePointer) throws {
-    guard sqlite3_step(stmt) == SQLITE_DONE else { throw Failure.database }
-    sqlite3_reset(stmt)
-  }
-  private func rows(_ sql: String, _ visit: (OpaquePointer) -> Void) throws {
-    let stmt = try prepare(sql)
-    defer { sqlite3_finalize(stmt) }
-    var rc = sqlite3_step(stmt)
-    while rc == SQLITE_ROW {
-      visit(stmt)
-      rc = sqlite3_step(stmt)
-    }
-    if rc != SQLITE_DONE { throw Failure.database }
-  }
+  private(set) var inserted = 0
+
   init(write: Bool = false, url: URL = Archive.file, resolveSessions: Bool = true) throws {
-    let flags = write ? SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY
-    guard sqlite3_open_v2(url.path, &db, flags, nil) == SQLITE_OK else { throw Failure.database }
-    sqlite3_busy_timeout(db, 600)
-    if write {
-      try run(
-        """
-        PRAGMA journal_mode=WAL;
-        PRAGMA synchronous=NORMAL;
-        CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY, identity TEXT UNIQUE);
-        CREATE TABLE IF NOT EXISTS events(src INTEGER, eid TEXT, t INTEGER, model TEXT, session TEXT, fresh INTEGER, cached INTEGER, output INTEGER, w INTEGER, r INTEGER, UNIQUE(src,eid));
-        CREATE TABLE IF NOT EXISTS helper_links(src INTEGER,eid TEXT,parent TEXT,helper TEXT,PRIMARY KEY(src,eid)) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS telemetry(src INTEGER, eid TEXT, data TEXT, PRIMARY KEY(src,eid)) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS tool_calls(src INTEGER,eid TEXT,call INTEGER,PRIMARY KEY(src,eid,call)) WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS eventTime ON events(t);
-        CREATE TABLE IF NOT EXISTS cursors(key TEXT PRIMARY KEY,pos INTEGER);
-        CREATE TABLE IF NOT EXISTS names(src INTEGER, session TEXT, title TEXT, UNIQUE(src,session));
-        CREATE TABLE IF NOT EXISTS machine(t INTEGER PRIMARY KEY,data BLOB);
-        """)
-    }
+    try super.init(url:url, write:write, create:write)
+    version = try IndexSchema.prepare(self, write:write)
     try rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='telemetry'") { _ in hasTelemetry = true }
     try rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='helper_links'") { _ in hasHelpers = true }
-    for i in sources.indices where sources[i].enabled {
-      let identity = "\(sources[i].kind)|\(sources[i].path)"
-      if write {
-        let insert = try prepare("INSERT OR IGNORE INTO profiles(identity) VALUES(?)")
-        defer { sqlite3_finalize(insert) }
-        bind(insert, 1, identity)
-        try step(insert)
-      }
-      let st = try prepare("SELECT id FROM profiles WHERE identity=?")
-      defer { sqlite3_finalize(st) }
-      bind(st, 1, identity)
-      if sqlite3_step(st) == SQLITE_ROW {
-        let key = int(st, 0)
-        ids[i] = key
-        lookup[key] = i
-      }
-    }
+    try registerProfiles(write:write)
     // Earlier versions indexed subagents by filename. Resolve them from existing
     // cursor metadata without discarding history or rereading transcripts.
     let claude = ids.keys.filter { sources[$0].kind == 1 }
@@ -107,7 +39,42 @@ final class Archive {
       }
     }
   }
-  deinit { sqlite3_close(db) }
+  // Native versions wrote "~" while a Qt profile points to an absolute
+  // directory. Use both spellings for lookup and retain the existing row ID.
+  private func registerProfiles(write:Bool) throws {
+    let lookupProfile = try prepare("SELECT id FROM profiles WHERE identity=?")
+    defer { sqlite3_finalize(lookupProfile) }
+    let prefix = home.path + "/"
+    for i in sources.indices where sources[i].enabled {
+      let source = sources[i]
+      let folder = source.url.standardizedFileURL.path
+      var aliases = [source.path]
+      if folder != source.path { aliases.append(folder) }
+      if folder.hasPrefix(prefix) { aliases.append("~/"+folder.dropFirst(prefix.count)) }
+      var matched = false
+      func find(_ path:String) throws {
+        try check(bind(lookupProfile, 1, "\(source.kind)|\(path)"))
+        try rows(lookupProfile) { s in
+          matched = true
+          let key = int(s,0)
+          guard lookup[key] == nil else { return }
+          ids[i] = key
+          lookup[key] = i
+        }
+      }
+      for path in aliases where !matched { try find(path) }
+      if write && !matched {
+        let insert = try prepare("INSERT OR IGNORE INTO profiles(identity) VALUES(?)")
+        defer { sqlite3_finalize(insert) }
+        try check(bind(insert, 1, "\(source.kind)|\(source.path)"))
+        try step(insert)
+        try find(source.path)
+      }
+    }
+  }
+
+  func profileID(_ source:Int) -> Int? { ids[source] }
+
   func positions() throws -> [String: Int] {
     var result = [String: Int]()
     try rows("SELECT key,pos FROM cursors") { result[string($0, 0)] = int($0, 1) }
@@ -115,109 +82,229 @@ final class Archive {
   }
   func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load],
     names: [String: String] = [:], timings: [(Int,String,[String:Int])] = [], toolCalls: [(Int,String,Set<Int>)] = [],
-    helperLinks: [(Int,String,String,String)] = []
+    helperLinks: [(Int,String,String,String)] = [], labEvents: [LabEvent] = [], turns: [ExecutionTurn] = [],
+    quotas: [Sample] = [], index: IndexResult? = nil
   ) throws {
-    if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty && timings.isEmpty && toolCalls.isEmpty && helperLinks.isEmpty { return }
-    try run("BEGIN IMMEDIATE")
-    do {
+    inserted = 0
+    if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty && timings.isEmpty &&
+      toolCalls.isEmpty && helperLinks.isEmpty && labEvents.isEmpty && turns.isEmpty && quotas.isEmpty && index == nil { return }
+    try withTransaction {
+      let before = sqlite3_total_changes(db)
+      let floor = try advanceRetention(at:index?.now ?? epoch())
+      let encoder = JSONEncoder()
       let event = try prepare("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?)")
       defer { sqlite3_finalize(event) }
-      let extra = try prepare("INSERT OR IGNORE INTO telemetry(src,eid,data) VALUES(?,?,?)")
+      let extra = try prepare("""
+        INSERT OR IGNORE INTO telemetry(src,eid,data)
+        SELECT ?1,?2,?3 WHERE EXISTS (SELECT 1 FROM events WHERE src=?1 AND eid=?2)
+        """)
       defer { sqlite3_finalize(extra) }
-      let encoder = JSONEncoder()
       func persist(_ profile: Int, _ id: String, _ fields: [String:Int]) throws {
-        bind(extra, 1, profile)
-        bind(extra, 2, id)
-        bind(extra, 3, String(decoding:try encoder.encode(fields), as:UTF8.self))
+        try check(bind(extra, 1, profile))
+        try check(bind(extra, 2, id))
+        try check(bind(extra, 3, String(decoding:try encoder.encode(fields), as:UTF8.self)))
         try step(extra)
       }
       for (id, f) in batch {
-        guard let profile = ids[f.source] else { continue }
-        bind(event, 1, profile)
-        bind(event, 2, id)
-        bind(event, 3, f.time)
-        bind(event, 4, f.model)
-        bind(event, 5, String(f.session.drop(while: { $0 != "-" }).dropFirst()))
-        bind(event, 6, f.counts.fresh)
-        bind(event, 7, f.counts.cached)
-        bind(event, 8, f.counts.output)
-        bind(event, 9, f.counts.write)
-        bind(event, 10, f.counts.reasoning)
+        guard let profile = ids[f.source], f.time >= floor else { continue }
+        try check(bind(event, 1, profile))
+        try check(bind(event, 2, id))
+        try check(bind(event, 3, f.time))
+        try check(bind(event, 4, f.model))
+        try check(bind(event, 5, String(f.session.drop(while: { $0 != "-" }).dropFirst())))
+        try check(bind(event, 6, f.counts.fresh))
+        try check(bind(event, 7, f.counts.cached))
+        try check(bind(event, 8, f.counts.output))
+        try check(bind(event, 9, f.counts.write))
+        try check(bind(event, 10, f.counts.reasoning))
         try step(event)
+        // The first response owns the usage and measurements. Later fragments
+        // can contribute distinct tools, confirmed helper links and end times.
+        guard sqlite3_changes(db) != 0 else { continue }
+        inserted += 1
         if let fields = f.counts.telemetry, !fields.isEmpty { try persist(profile,id,fields) }
-      }
-      for (source,id,fields) in timings {
-        if let profile = ids[source] { try persist(profile,id,fields) }
-      }
-      // Merge split assistant blocks in the same transaction as their file cursor.
-      if !toolCalls.isEmpty {
-        let call = try prepare("INSERT OR IGNORE INTO tool_calls VALUES(?,?,?)")
-        defer { sqlite3_finalize(call) }
-        let update = try prepare("""
-          INSERT INTO telemetry(src,eid,data)
-          VALUES(?1,?2,json_object('tool-calls',(SELECT count(*) FROM tool_calls WHERE src=?1 AND eid=?2)))
-          ON CONFLICT(src,eid) DO UPDATE SET data=json_set(telemetry.data,'$.tool-calls',
-            max(coalesce(json_extract(telemetry.data,'$.tool-calls'),0),json_extract(excluded.data,'$.tool-calls')))
-          """)
-        defer { sqlite3_finalize(update) }
-        for (source,id,calls) in toolCalls {
-          guard let profile = ids[source] else { continue }
-          var changed = false
-          for token in calls {
-            bind(call,1,profile); bind(call,2,id); bind(call,3,token)
-            try step(call)
-            if sqlite3_changes(db)>0 { changed = true }
-          }
-          if changed {
-            bind(update,1,profile); bind(update,2,id)
-            try step(update)
-          }
-        }
-      }
-      if !helperLinks.isEmpty {
-        // One owner per deduplicated response. Conflicting helper IDs are ambiguous.
-        let link = try prepare("""
-          INSERT INTO helper_links(src,eid,parent,helper)
-          SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM events WHERE src=?1 AND eid=?2 AND session=?3)
-          ON CONFLICT(src,eid) DO UPDATE SET helper=NULL WHERE helper<>excluded.helper
-          """)
-        defer { sqlite3_finalize(link) }
-        for (source,id,parent,helper) in helperLinks {
-          guard let profile = ids[source] else { continue }
-          bind(link,1,profile); bind(link,2,id)
-          bind(link,3,String(parent.dropFirst(keys[source].count+1))); bind(link,4,helper)
+        if let key = f.turnKey, Self.validTurn(key) {
+          let link = try prepare("INSERT OR IGNORE INTO response_turns VALUES(?,?,?)")
+          defer { sqlite3_finalize(link) }
+          try check(bind(link,1,profile)); try check(bind(link,2,id)); try check(bind(link,3,key))
           try step(link)
         }
       }
-      let cursor = try prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
-      defer { sqlite3_finalize(cursor) }
-      for (k, n) in changes {
-        bind(cursor, 1, k)
-        bind(cursor, 2, n)
-        try step(cursor)
+      if !timings.isEmpty {
+        let lookup = try prepare("SELECT data FROM telemetry WHERE src=? AND eid=?")
+        defer { sqlite3_finalize(lookup) }
+        let merge = try prepare("UPDATE telemetry SET data=? WHERE src=? AND eid=?")
+        defer { sqlite3_finalize(merge) }
+        let decoder = JSONDecoder()
+        for (source,id,fields) in timings {
+          guard let profile = ids[source] else { continue }
+          try check(bind(lookup,1,profile)); try check(bind(lookup,2,id))
+          var previous:[String:Int]?
+          try rows(lookup) { previous = try decoder.decode([String:Int].self,from:Data(string($0,0).utf8)) }
+          if var values = previous {
+            values.merge(fields) { old,_ in old }
+            guard values != previous else { continue }
+            try check(bind(merge,1,String(decoding:try encoder.encode(values),as:UTF8.self)))
+            try check(bind(merge,2,profile)); try check(bind(merge,3,id))
+            try step(merge)
+          } else { try persist(profile,id,fields) }
+        }
       }
-      let title = try prepare("INSERT OR REPLACE INTO names VALUES(?,?,?)")
-      defer { sqlite3_finalize(title) }
-      for (session, text) in names {
-        let parts = session.split(separator: "-", maxSplits: 1)
-        guard parts.count == 2, let i = keys.firstIndex(of: String(parts[0])), let profile = ids[i]
-        else { continue }
-        bind(title, 1, profile)
-        bind(title, 2, String(parts[1]))
-        bind(title, 3, text)
-        try step(title)
+      if !toolCalls.isEmpty { try storeCalls(toolCalls) }
+      if !helperLinks.isEmpty {
+        // One owner per deduplicated response. Conflicting helper IDs are ambiguous.
+        let link = try prepare("""
+          INSERT OR IGNORE INTO helper_links(src,eid,parent,helper)
+          SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM events WHERE src=?1 AND eid=?2 AND session=?3)
+          """)
+        defer { sqlite3_finalize(link) }
+        let conflict = try prepare("UPDATE helper_links SET helper=NULL WHERE src=?1 AND eid=?2 AND (parent<>?3 OR helper<>?4)")
+        defer { sqlite3_finalize(conflict) }
+        for (source,id,parent,helper) in helperLinks {
+          guard let profile = ids[source] else { continue }
+          for statement in [link,conflict] {
+            try check(bind(statement,1,profile)); try check(bind(statement,2,id))
+            try check(bind(statement,3,String(parent.dropFirst(keys[source].count+1)))); try check(bind(statement,4,helper))
+            try step(statement)
+          }
+        }
       }
-      let load = try prepare("INSERT OR REPLACE INTO machine VALUES(?,?)")
-      defer { sqlite3_finalize(load) }
-      for l in samples {
-        bind(load, 1, l.t)
-        bind(load, 2, String(decoding: try JSONEncoder().encode(l), as: UTF8.self))
-        try step(load)
+      if !turns.isEmpty { try storeTurns(turns, floor:floor) }
+      if !labEvents.isEmpty || batch.contains(where:{ $0.1.counts.lab != nil }) {
+        try storeLab(batch, labEvents, floor:floor)
       }
-      try run("COMMIT")
-    } catch {
-      try? run("ROLLBACK")
-      throw error
+      if !quotas.isEmpty { try storeQuotas(quotas, floor:floor) }
+      if !changes.isEmpty {
+        let cursor = try prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
+        defer { sqlite3_finalize(cursor) }
+        for (k, n) in changes {
+          try check(bind(cursor, 1, k))
+          try check(bind(cursor, 2, n))
+          try step(cursor)
+        }
+      }
+      if !names.isEmpty {
+        let title = try prepare("INSERT OR REPLACE INTO names VALUES(?,?,?)")
+        defer { sqlite3_finalize(title) }
+        for (session, text) in names {
+          let parts = session.split(separator: "-", maxSplits: 1)
+          guard parts.count == 2, let i = keys.firstIndex(of: String(parts[0])), let profile = ids[i]
+          else { continue }
+          try check(bind(title, 1, profile))
+          try check(bind(title, 2, String(parts[1])))
+          try check(bind(title, 3, text))
+          try step(title)
+        }
+      }
+      if !samples.isEmpty {
+        let load = try prepare("INSERT OR REPLACE INTO machine VALUES(?,?)")
+        defer { sqlite3_finalize(load) }
+        for l in samples where l.t >= floor {
+          try check(bind(load, 1, l.t))
+          try check(bind(load, 2, String(decoding: try encoder.encode(l), as: UTF8.self)))
+          try step(load)
+        }
+      }
+      if let index { try saveCoverage(index, changed:!changes.isEmpty || inserted > 0) }
+      if sqlite3_total_changes(db) != before { try markChanged() }
+    }
+  }
+
+  // Merge split assistant blocks without assuming a SQLite JSON extension.
+  private func storeCalls(_ updates:[(Int,String,Set<Int>)]) throws {
+    let call = try prepare("""
+      INSERT OR IGNORE INTO tool_calls VALUES(?1,?2,?3)
+      """)
+    defer { sqlite3_finalize(call) }
+    let previous = try prepare("""
+      SELECT data FROM events LEFT JOIN telemetry USING(src,eid) WHERE src=? AND eid=?
+      """)
+    defer { sqlite3_finalize(previous) }
+    let total = try prepare("SELECT COUNT(*) FROM tool_calls WHERE src=? AND eid=?")
+    defer { sqlite3_finalize(total) }
+    let update = try prepare("INSERT OR REPLACE INTO telemetry VALUES(?,?,?)")
+    defer { sqlite3_finalize(update) }
+    let encoder = JSONEncoder(), decoder = JSONDecoder()
+    for (source,id,calls) in updates {
+      guard let profile = ids[source], !calls.isEmpty else { continue }
+      for stmt in [previous,call,total,update] {
+        try check(bind(stmt,1,profile)); try check(bind(stmt,2,id))
+      }
+      var fields: [String:Int]?
+      try rows(previous) { s in
+        let raw = string(s,0)
+        fields = raw.isEmpty ? [:] : try decoder.decode([String:Int].self, from:Data(raw.utf8))
+      }
+      guard var fields else { continue }
+      var changed = false
+      for token in calls {
+        try check(bind(call,3,token)); try step(call)
+        if sqlite3_changes(db) > 0 { changed = true }
+      }
+      if changed {
+        var count = 0
+        try rows(total) { count = int($0,0) }
+        if count <= (fields["tool-calls"] ?? 0) { continue }
+        fields["tool-calls"] = count
+        try check(bind(update,3,String(decoding:try encoder.encode(fields),as:UTF8.self)))
+        try step(update)
+      }
+    }
+  }
+
+  private static func validTurn(_ key:String) -> Bool {
+    key.utf8.count == 16 && key.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+
+  private func storeTurns(_ turns:[ExecutionTurn], floor:Int) throws {
+    let insert = try prepare("INSERT OR IGNORE INTO turns VALUES(?,?,?,?,?,?)")
+    defer { sqlite3_finalize(insert) }
+    let update = try prepare("""
+      UPDATE turns SET started=CASE WHEN started IS NULL OR ?4<started THEN ?4 ELSE started END,
+        ended=CASE WHEN ended IS NULL OR ?5>ended THEN ?5 ELSE ended END,
+        aborted=max(aborted,?6) WHERE src=?1 AND session=?2 AND turn=?3
+      """)
+    defer { sqlite3_finalize(update) }
+    for t in turns {
+      guard let profile = ids[t.source], Self.validTurn(t.key),
+            t.session.hasPrefix(keys[t.source]+"-") else { continue }
+      let start = t.started.flatMap { $0 >= floor ? $0 : nil }, end = t.ended.flatMap { $0 >= floor ? $0 : nil }
+      if start == nil && end == nil { continue }
+      for stmt in [insert,update] {
+        try check(bind(stmt,1,profile)); try check(bind(stmt,2,String(t.session.dropFirst(keys[t.source].count+1))))
+        try check(bind(stmt,3,t.key)); try check(bind(stmt,4,start)); try check(bind(stmt,5,end))
+        try check(bind(stmt,6,t.aborted ? 1 : 0))
+        try step(stmt)
+        if sqlite3_changes(db) > 0 { break }
+      }
+    }
+  }
+
+  private func storeLab(_ batch:[(String,Fact)], _ events:[LabEvent], floor:Int) throws {
+    let insert = try prepare("INSERT OR IGNORE INTO lab_events VALUES(?,?,?,?,?)")
+    defer { sqlite3_finalize(insert) }
+    let encoder = JSONEncoder()
+    func add(_ source:Int, _ id:String, _ time:Int, _ model:String, _ data:LabEvidence) throws {
+      guard let profile = ids[source], time >= floor else { return }
+      try check(bind(insert,1,profile)); try check(bind(insert,2,id)); try check(bind(insert,3,time))
+      try check(bind(insert,4,model)); try check(bind(insert,5,String(decoding:try encoder.encode(data),as:UTF8.self)))
+      try step(insert)
+    }
+    for (id,f) in batch {
+      if let lab = f.counts.lab { try add(f.source,id,f.time,f.model,lab) }
+    }
+    for e in events { try add(e.source,e.id,e.time,e.model,e.evidence) }
+  }
+
+  private func storeQuotas(_ quotas:[Sample], floor:Int) throws {
+    let insert = try prepare("INSERT OR REPLACE INTO quota_samples VALUES(?,?,?,?)")
+    defer { sqlite3_finalize(insert) }
+    let encoder = JSONEncoder()
+    for q in quotas {
+      guard let profile = ids[q.provider], q.time >= floor, [300,10080].contains(q.minutes) else { continue }
+      try check(bind(insert,1,profile)); try check(bind(insert,2,q.minutes)); try check(bind(insert,3,q.time))
+      try check(bind(insert,4,String(decoding:try encoder.encode(q),as:UTF8.self)))
+      try step(insert)
     }
   }
   // Titles are optional. An index written by an earlier version has no names table.
@@ -228,37 +315,136 @@ final class Archive {
     }
     return result
   }
-  func visit(_ start: Int, _ end: Int, only: Set<Int>? = nil, helpers: Bool = false, _ block: (String, Fact) -> Void) throws {
-    // Resolve indices through this archive's profile map before decoding any telemetry.
+  func visit(_ start: Int, _ end: Int, only: Set<Int>? = nil, helpers: Bool = false, lab: Bool = false,
+             _ block: (String, Fact) -> Void) throws {
     let selected = only.map { $0.compactMap { ids[$0] }.map(String.init).joined(separator:",") } ?? visible
     if selected.isEmpty { return }
     var join = hasTelemetry ? " LEFT JOIN telemetry USING(src,eid)" : ""
     var field = hasTelemetry ? "telemetry.data" : "NULL"
     if helpers && hasHelpers {
       join += " LEFT JOIN helper_links USING(src,eid)"
-      field += ",helper_links.helper"
-    }
+      field += ",helper_links.helper,helper_links.eid IS NOT NULL AND helper_links.helper IS NULL"
+    } else { field += ",NULL,0" }
+    if helpers && version > 0 {
+      join += " LEFT JOIN response_turns USING(src,eid)"
+      field += ",response_turns.turn"
+    } else { field += ",NULL" }
+    if lab && version > 0 {
+      join += " LEFT JOIN lab_events USING(src,eid,t,model)"
+      field += ",lab_events.data"
+    } else { field += ",NULL" }
     let decoder = JSONDecoder()
     try rows(
       "SELECT src,eid,t,model,session,fresh,cached,output,w,r,\(field) FROM events\(join) WHERE t>=\(start) AND t<\(end) AND src IN (\(selected)) ORDER BY t"
     ) { s in
       guard let i = lookup[int(s, 0)] else { return }
-      var c = Counts(
-        fresh: int(s, 5), cached: int(s, 6), output: int(s, 7),
-        write: sqlite3_column_type(s, 8) == SQLITE_NULL ? nil : int(s, 8),
-        reasoning: sqlite3_column_type(s, 9) == SQLITE_NULL ? nil : int(s, 9))
+      var c = Counts(fresh:int(s,5),cached:int(s,6),output:int(s,7),write:optionalInt(s,8),reasoning:optionalInt(s,9))
       if sqlite3_column_type(s,10) != SQLITE_NULL {
         c.telemetry = try? decoder.decode([String:Int].self,from:Data(string(s,10).utf8))
       }
+      if lab && sqlite3_column_type(s,14) != SQLITE_NULL {
+        c.lab = try? decoder.decode(LabEvidence.self,from:Data(string(s,14).utf8))
+      }
       let session = string(s,4)
       let parent = parents[i]?[session] ?? session
-      let child = helpers && hasHelpers ? string(s,11) : ""
-      block(
-        string(s, 1),
-        Fact(
-          time: int(s, 2), source: i, model: string(s, 3), session: keys[i] + "-" + parent,
-          counts: c, helper: child.isEmpty ? (parent != session ? session : nil) : child))
+      let child = string(s,11), conflicting = int(s,12) != 0, turn = string(s,13)
+      let helper = child.isEmpty ? (parent != session ? session : nil) : child
+      block(string(s,1), Fact(time:int(s,2), source:i, model:string(s,3), session:keys[i]+"-"+parent, counts:c,
+        helper:conflicting ? nil : helper, helperAmbiguous:conflicting ? true : nil, turnKey:turn.isEmpty ? nil : turn))
     }
+  }
+
+  func eventCount(_ start:Int, _ end:Int, limit:Int) throws -> Int {
+    guard !ids.isEmpty, limit > 0 else { return 0 }
+    return try scalar("""
+      SELECT COUNT(*) FROM (SELECT 1 FROM events WHERE t>=\(start) AND t<\(end)
+      AND src IN (\(visible)) LIMIT \(limit))
+      """) ?? 0
+  }
+
+  /// Resume only the last response of this source and short session when
+  /// the corresponding turn has no closing boundary. The parser must still
+  /// match the exact local turn fingerprint before attaching any timing.
+  func openResponse(_ source:Int, _ session:String) throws -> (turn:String,id:String)? {
+    guard version > 0, let profile = ids[source] else { return nil }
+    let stmt = try prepare("""
+      SELECT response_turns.turn, events.eid, turns.ended FROM events
+      LEFT JOIN response_turns USING(src,eid) LEFT JOIN turns USING(src,session,turn)
+      WHERE events.src=? AND events.session=? ORDER BY events.t DESC, events.rowid DESC LIMIT 1
+      """)
+    defer { sqlite3_finalize(stmt) }
+    try check(bind(stmt,1,profile)); try check(bind(stmt,2,session))
+    var pair:(turn:String,id:String)?
+    try rows(stmt) { row in
+      let key = string(row,0)
+      if Self.validTurn(key), optionalInt(row,2) == nil { pair = (key,string(row,1)) }
+    }
+    return pair
+  }
+
+  func visitTurns(_ start:Int, _ end:Int, _ block:(ExecutionTurn) -> Void) throws {
+    guard version > 0 && !ids.isEmpty else { return }
+    try rows("""
+      SELECT src,session,turn,started,ended,aborted FROM turns WHERE src IN (\(visible)) AND
+        ((started>=\(start) AND started<\(end)) OR (ended>=\(start) AND ended<\(end))
+          OR (started<\(start) AND ended>=\(end)))
+      ORDER BY coalesce(started,ended),src,session,turn
+      """) { s in
+      guard let source = lookup[int(s,0)] else { return }
+      let ended = optionalInt(s,4).flatMap { $0 < end ? $0 : nil }
+      block(ExecutionTurn(source:source, session:keys[source]+"-"+string(s,1), key:string(s,2),
+                          started:optionalInt(s,3), ended:ended, aborted:ended != nil && int(s,5) != 0))
+    }
+  }
+
+  func visitLab(_ start:Int, _ end:Int, lifecycleOnly:Bool = false, _ block:(LabEvent) -> Void) throws {
+    guard version > 0 && !ids.isEmpty else { return }
+    let decoder = JSONDecoder()
+    try rows("""
+      SELECT src,eid,t,model,lab_events.data,fresh,cached,output,w,r,telemetry.data FROM lab_events
+      LEFT JOIN events USING(src,eid,t,model) LEFT JOIN telemetry USING(src,eid)
+      WHERE t>=\(start) AND t<\(end) AND src IN (\(visible)) \(lifecycleOnly ? "AND events.eid IS NULL" : "") ORDER BY t,src,eid
+      """) { s in
+      guard let source = lookup[int(s,0)],
+        let evidence = try? decoder.decode(LabEvidence.self,from:Data(string(s,4).utf8)) else { return }
+      var counts:Counts?
+      if let fresh = optionalInt(s,5) {
+        counts = Counts(fresh:fresh,cached:int(s,6),output:int(s,7),write:optionalInt(s,8),reasoning:optionalInt(s,9))
+        if sqlite3_column_type(s,10) != SQLITE_NULL {
+          counts?.telemetry = try? decoder.decode([String:Int].self,from:Data(string(s,10).utf8))
+        }
+        counts?.lab = evidence
+      }
+      block(LabEvent(source:source,id:string(s,1),time:int(s,2),model:string(s,3),evidence:evidence,counts:counts))
+    }
+  }
+
+  func quotaSamples(_ start:Int, _ end:Int) throws -> [Sample] {
+    guard version > 0 && !ids.isEmpty else { return [] }
+    var result = [Sample]()
+    let decoder = JSONDecoder()
+    try rows("SELECT src,data FROM quota_samples WHERE t>=\(start) AND t<\(end) AND src IN (\(visible)) ORDER BY t") { s in
+      guard let provider = lookup[int(s,0)],
+            var sample = try? decoder.decode(Sample.self,from:Data(string(s,1).utf8)),
+            sample.profileKey == nil || sample.profileKey == keys[provider] else { return }
+      sample.provider = provider
+      result.append(sample)
+    }
+    return result
+  }
+
+  func coverage() throws -> [String:Any] {
+    var result = [String:Any]()
+    for (key,fn) in [("firstEvent","MIN"),("lastEvent","MAX")] {
+      let value = try scalar("SELECT \(fn)(t) FROM events WHERE src IN (\(visible))")
+      result[key] = value as Any? ?? NSNull()
+    }
+    let meta = try settings()
+    for key in ["retentionDays","retentionCutoff","lastIndexed","unreadable","unfinished","oversized"] {
+      result[key] = meta[key] as Any? ?? NSNull()
+    }
+    result["partial"] = meta["partial"].map { $0 != 0 } as Any? ?? NSNull()
+    return result
   }
   func loads(_ start: Int, _ end: Int) throws -> [Load] {
     var result = [Load]()

@@ -95,6 +95,8 @@ struct FleetPeer: Codable, Identifiable, Equatable {
     case platform="Target OS or architecture does not match."
     case configuration="Check the installed version, names and remote fleet settings."
     case storage="Unable to save the local report."
+    case deferred="Waiting for the next automatic poll."
+    case revoked="Device enrollment revoked."
     case unavailable="Check the computer name, SSH access and trusted host key."
     case missing="AgentMeter CLI missing. Check the selected system and installation."
     case rejected="No valid recent report. Check the clock and AgentMeter version."
@@ -116,7 +118,14 @@ struct FleetPeer: Codable, Identifiable, Equatable {
     guard var args=arguments else { return .failure(.unavailable) }
     if let setup { args[args.count-1]=setup }
     let process=Process(), pipe=Pipe()
+    #if os(Windows)
+    guard let root = ProcessInfo.processInfo.environment["SystemRoot"], (root as NSString).isAbsolutePath else {
+      return .failure(.unavailable)
+    }
+    process.executableURL=URL(fileURLWithPath:root).appendingPathComponent("System32/OpenSSH/ssh.exe")
+    #else
     process.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
+    #endif
     process.arguments=args
     process.standardInput=FileHandle.nullDevice
     process.standardOutput=pipe
@@ -298,7 +307,7 @@ extension MachineReport {
 }
 
 enum FleetHub {
-  static let root=support.appendingPathComponent("FleetConnections",isDirectory:true)
+  static var root: URL { support.appendingPathComponent("FleetConnections",isDirectory:true) }
   static func config(_ peer:FleetPeer) -> URL { root.appendingPathComponent(peer.id+".json") }
   static func file(_ peer:FleetPeer) -> URL { MachineReport.direct.appendingPathComponent(peer.id+MachineReport.suffix) }
   static func list() -> [FleetPeer] {
@@ -326,12 +335,14 @@ enum FleetHub {
   static func pause(_ peer:FleetPeer,_ value:Bool) throws {
     guard list().contains(peer) else { throw FleetPeer.Failure.rejected }
     guard value != paused(peer) else { return }
+    FleetRetry.clear(peer)
     if value { try Data().write(to:marker(peer),options:.withoutOverwriting) }
     else { try fm.removeItem(at:marker(peer)) }
   }
   static func remove(_ peer:FleetPeer) throws {
     guard list().contains(peer) else { throw FleetPeer.Failure.rejected }
     try fm.removeItem(at:config(peer))
+    FleetRetry.clear(peer)
     if paused(peer) { try fm.removeItem(at:marker(peer)) }
     if peer.hub==true && fm.fileExists(atPath:HubRole.bundle(peer).path) { try fm.removeItem(at:HubRole.bundle(peer)) }
     if MachineReport.read(file(peer))?.id==peer.id { try fm.removeItem(at:file(peer)) }
@@ -342,15 +353,32 @@ enum FleetHub {
     let dest=file(peer)
     let last=MachineReport.read(dest)
     if let last, last.timestamp>received.timestamp && last.fresh(epoch()) { return }
-    var history=last?.history ?? [], report=received
+    guard try FleetPolicy.load()?.accepts(received) != false else { throw FleetPeer.Failure.rejected }
+    var history = last?.machineID == received.machineID ? last?.history ?? [] : []
+    var report = received
     report.includeHistory(&history)
     let data=try JSONEncoder().encode(report)
     guard data.count<=524288, report.valid else { throw FleetPeer.Failure.rejected }
-    try data.write(to:dest,options:.atomic)
-    if !list().contains(peer) { try? fm.removeItem(at:dest) }
+    try HubRole.write(data,dest)
+    if !list().contains(peer) { try? fm.removeItem(at:dest); return }
+    try FleetTimeline.record(.init(items:[report], connections:[peer.id:"ssh"]), now: epoch())
   }
-  static func pull(_ peer:FleetPeer) -> Result<Void,FleetPeer.Failure> {
+  static func pull(_ peer: FleetPeer, automatic: Bool = false) -> Result<Void, FleetPeer.Failure> {
     guard !paused(peer), list().contains(peer) else { return .failure(.rejected) }
+    let policy: FleetPolicy?
+    do { policy = try FleetPolicy.load() } catch { return .failure(.configuration) }
+    if policy?.devices[peer.id]?.revoked == true { return .failure(.revoked) }
+    if automatic && (policy?.suspended == true || FleetRetry.load(peer)?.delayed(at: epoch()) == true) {
+      return .failure(.deferred)
+    }
+    let result = retrieve(peer)
+    let success: Bool
+    switch result { case .success: success = true; case .failure: success = false }
+    do { try FleetRetry.record(peer, success: success, now: epoch(), cadence: policy?.pollSeconds ?? 60) }
+    catch { return .failure(.storage) }
+    return result
+  }
+  private static func retrieve(_ peer: FleetPeer) -> Result<Void, FleetPeer.Failure> {
     if peer.hub==true {
       return peer.request().flatMap { data in
         do { try HubRole.save(data,peer:peer); return .success(()) }
@@ -381,101 +409,133 @@ enum FleetHub {
   Run the dashboard or fleet watch. Use a private HTTPS proxy to 127.0.0.1:8098.
   Hub links import direct hosts only. Never publish the private phone path.
   agentmeter fleet list | pause HOST | resume HOST | remove HOST | refresh [HOST] | watch
-  Add a trusted SSH alias or hostname. Mac dashboard auto-pulls every minute.
+  Add a trusted SSH alias or hostname. Automatic polling defaults to 60 seconds and backs off on failure.
   For a headless hub run watch in the foreground. Refresh polls once.
   Diagnostics include stale machines. Other detail queries require fresh samples. Use machines --json for full cached reports.
   """
   static func run(_ args:[String]) {
-    let json=args.contains("--json")
-    let a=args.filter{$0 != "--json"}
-    if a.first=="setup" { RemoteSetup.run(a); return }
-    if a.first=="hub" || a.first=="export" { HubRole.run(a); return }
-    let peers=list()
-    func emit(_ result:Any) {
-      if json { Report.json(result) }
-      else if let data=try? JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]) {
-        print(String(decoding:data,as:UTF8.self))
-      }
-    }
-    func match(_ value:String) -> FleetPeer? { peers.first { $0.host.lowercased()==value.lowercased() || $0.id==value.lowercased() } }
-    switch a.first {
-    case "address":
-      guard a.count==2 || (a.count==3 && a[2]=="--windows") else { Report.fail(guide) }
-      let p=FleetPeer(host:a[1],windows:a.count==3,models:false)
-      guard let path=p.phonePath() else { Report.fail("Check SSH access and the remote phone setting.",2) }
-      emit(["path":path])
-    case "add":
-      var options=Array(a.dropFirst(2)),exclude:String?
-      if let index=options.firstIndex(of:"--exclude") {
-        guard index+1<options.count,options.contains("--hub") else { Report.fail(guide) }
-        exclude=options[index+1]; options.removeSubrange(index...index+1)
-      }
-      guard a.count>=2,options.allSatisfy({["--windows","--no-models","--models","--hub"].contains($0)}),
-        !(options.contains("--models") && options.contains("--no-models")) else { Report.fail(guide) }
-      let p=FleetPeer(host:a[1],windows:options.contains("--windows"),models:!options.contains("--no-models") && !options.contains("--hub"),
-                      hub:options.contains("--hub") ? true:nil,exclude:exclude)
-      if !peers.contains(p) {
-        do { try add(p) } catch { Report.fail("Invalid or conflicting alias, connection limit or storage error.",2) }
-      }
-      emit(["registered":p.id,"models":p.models,"automatic":"Mac dashboard or fleet watch"])
-    case "list":
-      guard a.count==1 else { Report.fail(guide) }
-      emit(["connections":peers.map { ["host":$0.host,"id":$0.id,"paused":paused($0),"windows":$0.windows,"models":$0.models,"hub":$0.hub==true,"exclude":$0.exclude ?? ""] as [String:Any] }])
-    case "pause","resume":
-      guard a.count==2,let p=match(a[1]) else { Report.fail(guide) }
-      do { try pause(p,a.first=="pause") } catch { Report.fail("Could not update polling.",2) }
-      emit(["id":p.id,"paused":paused(p)])
-    case "remove":
-      guard a.count==2,let p=match(a[1]) else { Report.fail(guide) }
-      do { try remove(p) } catch { Report.fail("Could not remove the connection or cached report.",2) }
-      emit(["removed":p.id])
-    case "refresh","watch":
-      let watch=a.first=="watch"
-      if watch && !Aggregator.claim() { Report.fail("Another watcher owns this profile or storage is unavailable.",2) }
-      guard a.count==1 || (!watch && a.count==2 && match(a[1]) != nil) else { Report.fail(guide) }
+    let json = args.contains("--json")
+    let arguments = args.filter { $0 != "--json" }
+    do {
+      let watch = arguments.first == "watch"
+      if watch && arguments.count != 1 { throw EngineFailure(guide) }
+      if watch && !Aggregator.claim() { throw EngineFailure("Another watcher owns this profile or storage is unavailable.",2) }
       repeat {
-        let start=Date()
-        let targets=a.count==2 ? [match(a[1])!] : list()
-        let lock=NSLock()
-        var results=[String:String]()
-        DispatchQueue.concurrentPerform(iterations:targets.count) { i in
-          let target=targets[i]
-          if paused(target) {
-            lock.lock(); results[target.id]="paused"; lock.unlock(); return
-          }
-          let status=pull(target)
-          lock.lock(); defer { lock.unlock() }
-          switch status {
-          case .success: results[target.id]="ok"
-          case .failure(let reason): results[target.id]=reason.rawValue
-          }
-        }
+        let start = Date()
+        let output = try response(arguments, now:epoch())
+        #if os(macOS) || os(Linux)
         if watch && HubRole.load() != nil {
-          let done=DispatchSemaphore(value:0)
+          let done = DispatchSemaphore(value:0)
           Aggregator.shared.tick(gui:false) { state in
             FileHandle.standardError.write(Data((state+"\n").utf8)); done.signal()
           }
           done.wait()
         }
-        emit(["results":results])
-        if !watch && results.values.contains(where:{$0 != "ok" && ($0 != "paused" || a.count==2)}) { exit(2) }
+        #endif
+        if json || ["export", "hub", "setup"].contains(arguments.first ?? "") { Report.json(output) }
+        else {
+          let data = try JSONSerialization.data(withJSONObject:output,options:[.prettyPrinted,.sortedKeys])
+          print(String(decoding:data,as:UTF8.self))
+        }
+        if refreshFailed(arguments, output) { exit(2) }
         if watch { Thread.sleep(until:start.addingTimeInterval(60)) }
       } while watch
+    } catch let failure as EngineFailure { Report.fail(failure.message, failure.code) }
+    catch { Report.fail("The fleet operation could not be completed.",2) }
+  }
+
+  static func refreshFailed(_ args: [String], _ output: [String:Any]) -> Bool {
+    guard args.first == "refresh", let results = output["results"] as? [String:String] else { return false }
+    return results.values.contains { $0 != "ok" && ($0 != "paused" || args.count == 2) }
+  }
+
+  /// Shared operation for Qt, SwiftUI and headless CLI. A watch dispatch is
+  /// one tick. Only the platform host owns its process sampler and event loop.
+  static func response(_ a:[String], now:Int, folder:URL? = MachineReport.folder) throws -> [String:Any] {
+    if a.first=="setup" { return try RemoteSetup.response(a) }
+    if a.first=="hub" || a.first=="export" { return try HubRole.response(a, folder:folder) }
+    let peers = list()
+    func match(_ value:String) -> FleetPeer? { peers.first { $0.host.lowercased()==value.lowercased() || $0.id==value.lowercased() } }
+    switch a.first {
+    case "refresh","watch":
+      let watch = a.first == "watch"
+      guard a.count == 1 || (!watch && a.count == 2 && match(a[1]) != nil) else { throw EngineFailure(guide) }
+      let targets = a.count == 2 ? [match(a[1])!] : peers
+      let lock = NSLock()
+      let context = EngineContext.active
+      var results = [String:String]()
+      DispatchQueue.concurrentPerform(iterations:targets.count) { i in
+        EngineContext.$active.withValue(context) {
+          let target = targets[i]
+          let state: String
+          if paused(target) { state = "paused" }
+          else {
+            switch pull(target, automatic: watch) {
+            case .success: state = "ok"
+            case .failure(let reason): state = reason.rawValue
+            }
+          }
+          lock.lock(); results[target.id] = state; lock.unlock()
+        }
+      }
+      if let folder, watch || a.count == 1 {
+        do { try FleetTimeline.recordFolder(folder, now: now) }
+        catch { results["(folder)"] = "Unable to update shared history." }
+      }
+      return ["results":results]
+    case "address":
+      guard a.count==2 || (a.count==3 && a[2]=="--windows") else { throw EngineFailure(guide) }
+      let p=FleetPeer(host:a[1],windows:a.count==3,models:false)
+      guard let path=p.phonePath() else { throw EngineFailure("Check SSH access and the remote phone setting.",2) }
+      return ["path":path]
+    case "add":
+      var options=Array(a.dropFirst(2)),exclude:String?
+      if let index=options.firstIndex(of:"--exclude") {
+        guard index+1<options.count,options.contains("--hub") else { throw EngineFailure(guide) }
+        exclude=options[index+1]; options.removeSubrange(index...index+1)
+      }
+      guard a.count>=2,Set(options).count == options.count,options.allSatisfy({["--windows","--no-models","--models","--hub"].contains($0)}),
+        !(options.contains("--models") && options.contains("--no-models")) else { throw EngineFailure(guide) }
+      let p=FleetPeer(host:a[1],windows:options.contains("--windows"),models:!options.contains("--no-models") && !options.contains("--hub"),
+                      hub:options.contains("--hub") ? true:nil,exclude:exclude)
+      if !peers.contains(where: { $0.host == p.host && $0.windows == p.windows && $0.models == p.models && ($0.hub == true) == (p.hub == true) && ($0.exclude ?? "") == (p.exclude ?? "") }) {
+        do { try add(p) } catch { throw EngineFailure("Invalid or conflicting alias, connection limit or storage error.",2) }
+      }
+      return ["registered":p.id,"models":p.models,"automatic":"Dashboard or fleet watch"]
+    case "list":
+      guard a.count==1 else { throw EngineFailure(guide) }
+      return ["connections":peers.map { peer -> [String:Any] in
+        var entry:[String:Any] = ["host":peer.host,"id":peer.id,"paused":paused(peer),"windows":peer.windows,
+                                  "models":peer.models,"hub":peer.hub==true,"exclude":peer.exclude ?? ""]
+        if let retry = FleetRetry.load(peer) {
+          entry["failures"] = retry.failures
+          entry["retryAt"] = retry.next
+        }
+        return entry
+      }]
+    case "pause","resume":
+      guard a.count==2,let p=match(a[1]) else { throw EngineFailure(guide) }
+      do { try pause(p,a.first=="pause") } catch { throw EngineFailure("Could not update polling.",2) }
+      return ["id":p.id,"paused":paused(p)]
+    case "remove":
+      guard a.count==2,let p=match(a[1]) else { throw EngineFailure(guide) }
+      do { try remove(p) } catch { throw EngineFailure("Could not remove the connection or cached report.",2) }
+      return ["removed":p.id]
     default:
       var opts=[String:String]()
       var it=a.makeIterator()
       while let key=it.next() {
-        guard opts[key]==nil else { Report.fail(guide) }
+        guard opts[key]==nil else { throw EngineFailure(guide) }
         if key=="--details" { opts[key]="yes"; continue }
-        guard ["--by","--filter","--limit","--host"].contains(key),let v=it.next(),!v.hasPrefix("--") else { Report.fail(guide) }
+        guard ["--by","--filter","--limit","--host"].contains(key),let v=it.next(),!v.hasPrefix("--") else { throw EngineFailure(guide) }
         opts[key]=v
       }
       let group=opts["--by"] ?? "hosts", filter=opts["--filter"] ?? ""
       let host=opts["--host"].map{match($0)?.id ?? $0}
-      guard groups.contains(group),let limit=Int(opts["--limit"] ?? "10"),(1...100).contains(limit) else { Report.fail(guide) }
-      let inventory=MachineReport.combined(MachineReport.folder)
+      guard groups.contains(group),let limit=Int(opts["--limit"] ?? "10"),(1...100).contains(limit) else { throw EngineFailure(guide) }
+      let inventory=MachineReport.combined(folder, now:now)
       let reports=inventory.items.filter{host==nil || $0.id==host}
-      let now=epoch(), total=FleetSummary(reports,now:now)
+      let total=FleetSummary(reports,now:now)
       var out:[String:Any]=["fresh":total.hosts,"stale":total.stale,"partial":total.partialHosts,
         "missing":peers.filter{p in (host==nil || host==p.id) && (p.hub==true ? !fm.fileExists(atPath:HubRole.bundle(p).path) : !reports.contains{$0.id==p.id})}.map(\.id)]
       if inventory.unavailable || inventory.ignored>0 { out["incomplete"]=true }
@@ -496,9 +556,13 @@ enum FleetHub {
         switch group {
         case "hosts":
           var fields:[String:Any]=["fresh":r.fresh(now),"platform":r.platform,"details":r.readings != nil]
+          fields["machineID"] = r.machineID
+          fields["agentMeterVersion"] = r.agentMeterVersion
           fields["aiCPUPercent"]=r.aiCPUPercent; fields["memoryBytes"]=r.aiMemoryBytes
           fields["agents"]=r.tools?.reduce(0){$0+$1.agents}
-          fields["tokens"]=r.tools?.reduce(0){$0+$1.total}
+          if r.tools != nil || r.tokens != nil {
+            fields["tokens"] = FleetSummary([r], now:r.timestamp).tokens
+          }
           fields["truncated"]=r.truncated
           if detailed && r.fresh(now) { fields["savings"]=r.savings?.comparison }
           fields["readBps"]=r.readBytesPerSecond; fields["writeBps"]=r.writeBytesPerSecond
@@ -573,8 +637,8 @@ enum FleetHub {
         }
       }
       out["matches"]=rows.count
-      out["rows"]=rows.sorted{$0.0>$1.0}.prefix(limit).map{$0.1}
-      emit(out)
+      out["rows"] = rows.sorted { $0.0 > $1.0 }.prefix(limit).map { $0.1 }
+      return out
     }
   }
 }

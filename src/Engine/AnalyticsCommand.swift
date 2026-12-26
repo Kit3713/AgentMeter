@@ -1,0 +1,295 @@
+import Foundation
+
+/// A dashboard saves a query, never a copy of the events it matched. Relative ranges
+/// resolve when opened. Revealing identifiers always requires a fresh opt-in.
+enum AnalyticsCommand {
+  static let help = """
+    agentmeter analytics [--since TIME] [--until TIME] [--timezone IANA]
+      [--compare | --compare-since TIME --compare-until TIME]
+      [--by all|machine|provider|account|model|project|task|session|helper|day|hour|weekday|heatmap]
+      [--metric METRIC] [--limit 1..1000] [--offset N] [--heatmap] [--details]
+      [--provider FAMILY] [--account KEY] [--model TEXT | --exact-model ID]
+      [--project NAME] [--task NAME] [--session ID] [--helper SESSION/ID]
+      [--hour 0..23] [--weekday 1..7] [--fleet] [--machine ID] [--labels] [--json | --csv]
+    agentmeter analytics save NAME [--replace] [query options]
+    agentmeter analytics list | open NAME [--labels] [--csv | --json] | remove NAME --apply
+    TIME accepts Unix seconds, ISO 8601, YYYY-MM-DD or a query shortcut like today or 7d.
+    Intervals include the start and exclude the end. Monday is 1. Compare uses the
+    preceding equal number of seconds. Defaults are 7d, provider, total and 50 rows.
+    Use query metrics or span-seconds. --details includes timing percentile buckets.
+    Use --since all --by session to inspect recorded session lifetimes.
+    Fleet supports total, input, cached, output, uncached and responses from synced usage,
+    or cpu-pct, memory-bytes, write-bps and runtime-cpu-pct from sampled reports.
+    Names and IDs are masked unless --labels is specified. Exports go to stdout.
+    """
+
+  static func run(_ args: [String], now: Int) throws -> [String: Any] {
+    try run(args, now: now, archiveURL: Archive.file,
+            directory: support.appendingPathComponent("Analytics", isDirectory: true))
+  }
+
+  static func run(_ args: [String], now: Int, archiveURL: URL, directory: URL) throws -> [String: Any] {
+    var options = args
+    let interactive = options.first == "workspace"
+    if interactive {
+      options.removeFirst()
+      guard options.contains("--labels"), !options.contains("--csv"),
+            options.first == "open" || options.first?.hasPrefix("--") == true else {
+        throw EngineFailure("The local analytics workspace requires --labels and accepts read-only options.")
+      }
+    }
+    let views = AnalyticsViews(directory: directory)
+    var opened: String?
+    if let action = options.first, !action.hasPrefix("--") {
+      options.removeFirst()
+      if action == "list" {
+        guard options.isEmpty || options == ["--json"] else { throw EngineFailure("Use analytics list [--json].") }
+        return ["schema": 1, "dashboards": try views.names()]
+      }
+      guard ["save", "open", "remove"].contains(action), let name = options.first, AnalyticsViews.valid(name)
+      else { throw EngineFailure("Use analytics save, open or remove with a short dashboard name.") }
+      options.removeFirst()
+      switch action {
+      case "save":
+        let replace = options.contains("--replace")
+        if let i = options.firstIndex(of: "--replace") { options.remove(at: i) }
+        let query = try AnalyticsQuery(options, now: now)
+        guard !query.csv else { throw EngineFailure("Use --csv when opening a dashboard.") }
+        let stored = options.filter { !["--json", "--labels"].contains($0) }
+        try views.save(name, args: stored, replace: replace)
+        return ["schema": 1, "saved": name]
+      case "remove":
+        guard options.filter({ $0 != "--json" }) == ["--apply"], options.count <= 2 else {
+          throw EngineFailure("Remove one dashboard with analytics remove NAME --apply.")
+        }
+        try views.remove(name)
+        return ["schema": 1, "removed": name]
+      default:
+        guard options.allSatisfy({ ["--json", "--csv", "--labels"].contains($0) }) else {
+          throw EngineFailure("Use analytics open NAME [--labels] [--csv | --json].")
+        }
+        options = try views.read(name) + options
+        opened = name
+      }
+    }
+    let query = try AnalyticsQuery(options, now: now, interactive: interactive)
+    let report = AnalyticsReport(query)
+    if query.fleet {
+      try report.readFleet(now: now)
+    } else if interactive && !fm.fileExists(atPath: archiveURL.path) {
+      report.current.coverage = ["state": "missing"]
+      report.current.warnings.append("No local index yet. Check sources or open a cached Fleet view.")
+    } else {
+      try report.readLocal(archiveURL)
+    }
+    var result = report.result()
+    if interactive {
+      try AnalyticsWorkspace.attach(to: &result, report: report, saved: views.names())
+    }
+    if let opened {
+      result["dashboard"] = opened
+      if query.labels { result["options"] = options.filter { !["--json", "--csv", "--labels"].contains($0) } }
+    }
+    if query.csv { return ["csv": AnalyticsExport.csv(result)] }
+    return result
+  }
+}
+
+struct AnalyticsQuery {
+  static let groups = ["all", "machine", "provider", "account", "model", "project", "task",
+                       "session", "helper", "day", "hour", "weekday", "heatmap"]
+  static let hostMetrics = ["cpu-pct", "memory-bytes", "write-bps", "runtime-cpu-pct"]
+  static let syncedMetrics = ["total", "input", "cached", "output", "uncached", "responses"]
+  private static let values: Set<String> = [
+    "--since", "--until", "--compare-since", "--compare-until", "--timezone", "--by", "--metric",
+    "--limit", "--offset", "--machine", "--provider", "--account", "--model", "--exact-model",
+    "--session", "--helper", "--project", "--task", "--hour", "--weekday"
+  ]
+  private static let switches: Set<String> = [
+    "--json", "--csv", "--details", "--compare", "--heatmap", "--labels", "--fleet",
+    "--unassigned-project", "--unassigned-task", "--unassigned-helper", "--unassigned-account"
+  ]
+
+  let period: Range<Int>
+  let comparison: Range<Int>?
+  let zone: TimeZone
+  let group: String
+  let metric: String
+  let limit: Int
+  let offset: Int
+  let filters: [String: String]
+  let weekday: Int?
+  let hour: Int?
+  let fleet: Bool
+  let hostMetric: Bool
+  let interactive: Bool
+  var heatmap: Bool { interactive || filters["--heatmap"] != nil }
+  var labels: Bool { filters["--labels"] != nil }
+  var details: Bool { filters["--details"] != nil }
+  var csv: Bool { filters["--csv"] != nil }
+  var projectNeeded: Bool {
+    group == "project" || group == "task" || ["--project", "--task", "--unassigned-project", "--unassigned-task"]
+      .contains { filters[$0] != nil }
+  }
+  var helperNeeded: Bool {
+    projectNeeded || group == "helper" || filters["--helper"] != nil || filters["--unassigned-helper"] != nil
+  }
+
+  init(_ args: [String], now: Int, interactive: Bool = false) throws {
+    self.interactive = interactive
+    var options = [String: String]()
+    var it = args.makeIterator()
+    while let key = it.next() {
+      guard options[key] == nil else { throw EngineFailure("Duplicate analytics option.") }
+      if Self.switches.contains(key) { options[key] = ""; continue }
+      guard Self.values.contains(key), let raw = it.next(), !raw.hasPrefix("--"), raw.utf8.count <= 512,
+            !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            !raw.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+      else { throw EngineFailure("Invalid analytics option. Try agentmeter analytics --help.") }
+      options[key] = raw
+    }
+    guard options["--model"] == nil || options["--exact-model"] == nil,
+          options["--json"] == nil || options["--csv"] == nil,
+          ["project", "task", "helper", "account"].allSatisfy({
+            options["--" + $0] == nil || options["--unassigned-" + $0] == nil
+          }) else { throw EngineFailure("Conflicting analytics options.") }
+    let selectedZone: TimeZone
+    if let id = options["--timezone"] {
+      guard let tz = TimeZone(identifier: id) else { throw EngineFailure("Unknown time zone. Try UTC.") }
+      selectedZone = tz
+    } else { selectedZone = .current }
+    func time(_ value: String) throws -> Int {
+      if value.allSatisfy({ $0.isASCII && $0.isNumber }), let stamp = Int(value) { return stamp }
+      guard let stamp = Report.moment(value, now, timeZone: selectedZone) else {
+        throw EngineFailure("Invalid time. Use a query shortcut, Unix seconds or an ISO 8601 date.")
+      }
+      return stamp
+    }
+    func range(_ lower: Int, _ upper: Int) throws -> Range<Int> {
+      guard lower >= 0, upper > lower, upper <= now + 1 else {
+        throw EngineFailure("Supply a nonempty period ending no later than the current second.")
+      }
+      return lower..<upper
+    }
+    let since = options["--since"] ?? "7d"
+    let end = try options["--until"].map(time) ?? (since == "yesterday" ? time("today") : now + 1)
+    let window = try range(time(since), end)
+    if options["--compare-since"] != nil || options["--compare-until"] != nil {
+      guard let first = options["--compare-since"], let last = options["--compare-until"], options["--compare"] == nil else {
+        throw EngineFailure("Supply both comparison times or use --compare alone.")
+      }
+      comparison = try range(time(first), time(last))
+    } else if options["--compare"] != nil {
+      comparison = try range(window.lowerBound - window.count, window.lowerBound)
+    } else { comparison = nil }
+    let selectedGroup = options["--by"] ?? (options["--fleet"] != nil ? "machine" : "provider")
+    let selectedMetric = options["--metric"] ?? "total"
+    guard Self.groups.contains(selectedGroup) else { throw EngineFailure("Unknown analytics grouping.") }
+    let resource = Self.hostMetrics.contains(selectedMetric)
+    if options["--fleet"] != nil {
+      let supported = ["machine", "all", "hour", "day", "weekday", "heatmap"] + (resource ? [] : ["provider", "account"])
+      var unsupported = ["--model", "--exact-model", "--session", "--helper", "--unassigned-helper",
+                         "--task", "--project", "--unassigned-project", "--unassigned-task"]
+      if resource { unsupported += ["--account", "--unassigned-account", "--provider"] }
+      guard supported.contains(selectedGroup), resource || Self.syncedMetrics.contains(selectedMetric),
+            !unsupported.contains(where: { options[$0] != nil }) else {
+        throw EngineFailure("The selected Fleet reports do not expose this filter, grouping or metric.")
+      }
+    } else {
+      guard options["--machine"] == nil || options["--machine"] == "local",
+            options["--unassigned-account"] == nil, Report.metrics.contains(selectedMetric) || selectedMetric == "span-seconds"
+      else { throw EngineFailure("Use local query metrics or select a remote machine with --fleet.") }
+    }
+    func number(_ key: String, _ allowed: ClosedRange<Int>) throws -> Int? {
+      guard let raw = options[key] else { return nil }
+      guard let n = Int(raw), allowed.contains(n) else { throw EngineFailure("Out of range analytics option \(key).") }
+      return n
+    }
+    weekday = try number("--weekday", 1...7)
+    hour = try number("--hour", 0...23)
+    offset = try number("--offset", 0...1_000_000) ?? 0
+    limit = try number("--limit", 1...1000) ?? (selectedGroup == "heatmap" ? 168 : 50)
+    if options["--details"] != nil, limit > 250 {
+      throw EngineFailure("Use up to 250 detailed rows at once. Continue with --offset.")
+    }
+    period = window
+    group = selectedGroup
+    metric = selectedMetric
+    zone = selectedZone
+    filters = options
+    fleet = options["--fleet"] != nil
+    hostMetric = resource
+  }
+}
+
+private struct AnalyticsViews {
+  struct Document: Codable {
+    let schema: Int
+    let options: [String]
+  }
+  let directory: URL
+
+  static func valid(_ name: String) -> Bool {
+    name.range(of: #"\A[a-z0-9][a-z0-9_-]{0,47}\z"#, options: .regularExpression) != nil
+  }
+  private func file(_ name: String) -> URL {
+    directory.appendingPathComponent("view-" + name + ".json")
+  }
+  private func validDirectory(create: Bool = false) throws -> Bool {
+    if create && !fm.fileExists(atPath: directory.path) {
+      #if os(Windows)
+      try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+      #else
+      try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      #endif
+    }
+    guard fm.fileExists(atPath: directory.path) else { return false }
+    let info = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+    guard info.isDirectory == true, info.isSymbolicLink != true else {
+      throw EngineFailure("The dashboard directory is unavailable.", 2)
+    }
+    return true
+  }
+  func names() throws -> [String] {
+    guard try validDirectory() else { return [] }
+    let names = try fm.contentsOfDirectory(atPath: directory.path).compactMap { path -> String? in
+      guard path.hasPrefix("view-"), path.hasSuffix(".json") else { return nil }
+      let name = String(path.dropFirst(5).dropLast(5))
+      return Self.valid(name) ? name : nil
+    }
+    return names.sorted()
+  }
+  func read(_ name: String) throws -> [String] {
+    let url = file(name)
+    guard try validDirectory(),
+          let fields = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+          fields.isRegularFile == true, fields.isSymbolicLink != true, (fields.fileSize ?? Int.max) <= 32_768,
+          let data = try? Data(contentsOf: url), data.count <= 32_768,
+          let document = try? JSONDecoder().decode(Document.self, from: data), document.schema == 1,
+          !document.options.contains(where: { ["--labels", "--csv", "--json"].contains($0) }) else {
+      throw EngineFailure("This dashboard is missing or incompatible.", 2)
+    }
+    return document.options
+  }
+  func save(_ name: String, args: [String], replace: Bool) throws {
+    guard try validDirectory(create: true) else { throw EngineFailure("Cannot create the dashboard directory.", 2) }
+    let url = file(name)
+    if fm.fileExists(atPath: url.path) {
+      guard replace else { throw EngineFailure("Dashboard exists. Use --replace to update it.") }
+      _ = try read(name)
+    }
+    let data = try JSONEncoder().encode(Document(schema: 1, options: args))
+    guard data.count <= 32_768 else { throw EngineFailure("This dashboard has too many options.") }
+    do {
+      try data.write(to: url, options: replace ? .atomic : .withoutOverwriting)
+      #if !os(Windows)
+      try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+      #endif
+    } catch { throw EngineFailure("Could not save the dashboard.", 2) }
+  }
+  func remove(_ name: String) throws {
+    _ = try read(name)
+    do { try fm.removeItem(at: file(name)) }
+    catch { throw EngineFailure("Could not remove the dashboard.", 2) }
+  }
+}

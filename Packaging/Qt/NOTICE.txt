@@ -15,3 +15,12 @@ replace DLLs beside the executable. On Linux, run the AppImage with
 in squashfs-root/usr/plugins, then launch squashfs-root/AppRun.
 The Linux AppImage runtime is from https://github.com/AppImage/type2-runtime.
 Microsoft Visual C++ runtime files on Windows are provided by Microsoft.
+
+The Swift runtime, Foundation and Dispatch are distributed with the engine.
+Copyright Apple Inc. and the Swift project authors. See licenses/Swift.txt,
+licenses/Foundation-and-FoundationICU.txt and
+licenses/Corelibs-Foundation-and-Dispatch.txt for the Apache 2.0 license
+and Runtime Library Exception. See licenses/Unicode-ICU.txt for ICU and
+licenses/LLVM-runtime.txt for the LLVM runtime. licenses/Swift-runtime.txt
+lists the compiler release, upstream license links and binary digests.
+The engine uses the operating system's SQLite library.

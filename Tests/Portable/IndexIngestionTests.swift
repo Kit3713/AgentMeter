@@ -1,0 +1,218 @@
+import Foundation
+import XCTest
+@testable import AgentMeterEngine
+
+final class IndexIngestionTests: IndexFixture {
+  private func record(_ id:String, at:Int? = nil) throws -> Data {
+    let usage:[String:Any] = ["input_tokens":15, "cached_input_tokens":4, "output_tokens":6]
+    let payload:[String:Any] = ["response_id":id, "turn_id":"turn-"+id, "model":"demo", "usage":usage]
+    return try codex("token_usage_record",payload,at:at)
+  }
+  private func codex(_ type:String, _ payload:[String:Any], at:Int? = nil) throws -> Data {
+    let time = ISO8601DateFormatter().string(from:dateAt(at ?? now-10))
+    return try line(["type":type,"timestamp":time,"payload":payload])
+  }
+  private func line(_ row:[String:Any]) throws -> Data {
+    try JSONSerialization.data(withJSONObject:row) + Data([10])
+  }
+  private func log(_ profile:Int, _ path:String) throws -> URL {
+    let url = sources[profile].url.appendingPathComponent(path)
+    try fm.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+    return url
+  }
+  private func append(_ bytes:Data, to url:URL) throws {
+    let file = try FileHandle(forWritingTo:url)
+    defer { try? file.close() }
+    _ = try file.seekToEnd()
+    try file.write(contentsOf:bytes)
+  }
+  private func reindex(_ budget:Int = 0) throws -> IndexResult {
+    try UsageIndex.update(now:now,budgetMS:budget)
+  }
+
+  func testReplayRestartAndOfflineTotalsAcrossProviders() throws {
+    try isolated { root in
+      let codexFile = try log(0,"2026/12/session.jsonl")
+      let claudeFile = try log(1,"room/subagents/agent-0000000009.jsonl")
+      let localFile = try log(5,"runtime.jsonl")
+      let grokFile = try log(4,"sample/updates.jsonl")
+      let quota = try codex("event_msg",["type":"token_count",
+        "rate_limits":["primary":["window_minutes":300,"used_percent":10,"resets_at":now+1800]]])
+      let claude = try line(["timestamp":ISO8601DateFormatter().string(from:dateAt(now-9)),
+        "type":"assistant","message":["id":"same","model":"demo","usage":["input_tokens":3,"output_tokens":9],
+        "content":[["type":"tool_use","id":"tool-one","input":"not stored"]]]])
+      let local = try line(["id":"same","model":"sample","created":now-8,"input":12,"cached":1,"output":3,
+                            "agentmeter":["runtime":"ollama"]])
+      let grok = try line(["timestamp":now-7,"params":["update":["sessionUpdate":"turn_completed",
+        "usage":["inputTokens":7,"cachedReadTokens":3,"outputTokens":2]]]])
+      let cx = try record("same") + quota
+      for (path,data) in [(codexFile,cx),(claudeFile,claude),(localFile,local),(grokFile,grok)] {
+        try (data+data).write(to:path)
+      }
+      let first = try reindex()
+      XCTAssertEqual(first.events,4)
+      XCTAssertFalse(first.partial)
+      XCTAssertEqual(first.bytes,2*(cx.count+claude.count+local.count+grok.count))
+      let replay = try reindex()
+      XCTAssertEqual(replay.events,0)
+      XCTAssertEqual(replay.bytes,0)
+      XCTAssertEqual(replay.generation,first.generation)
+      XCTAssertEqual(try invoke("watch","--count","1","--interval","1","--json")["bytes"] as? Int,0)
+      for source in [0,1,4,5] { try fm.removeItem(at:sources[source].url) }
+      let missing = try reindex()
+      XCTAssertEqual(missing.events,0)
+      XCTAssertEqual(missing.bytes,0)
+      let db = try Archive()
+      let rows = try facts(db)
+      XCTAssertEqual(rows.map(\.counts.total),[21,12,16,9])
+      XCTAssertEqual(rows.map(\.time),[now-10,now-9,now-8,now-7])
+      XCTAssertEqual(rows.first?.counts.fresh,11)
+      XCTAssertEqual(rows[1].helper,"0000000009")
+      XCTAssertEqual(rows[1].counts.telemetry?["tool-calls"],1)
+      XCTAssertEqual(rows[2].counts.lab?.runtime,"ollama")
+      XCTAssertEqual(try db.quotaSamples(now-60,now).map(\.used),[10])
+      let json = try JSONSerialization.data(withJSONObject:first.json)
+      XCTAssertFalse(String(decoding:json,as:UTF8.self).contains(root.path))
+      XCTAssertFalse(String(decoding:json,as:UTF8.self).contains("room"))
+    }
+  }
+
+  func testPartialWriteTruncationAndSameSizeRotation() throws {
+    try isolated { _ in
+      let f = try log(0,"sample.jsonl")
+      let a = try record("aaa"), b = try record("bbb"), c = try record("ccc")
+      try (a + b.dropLast()).write(to:f)
+      let first = try reindex()
+      XCTAssertEqual(first.unfinished,1)
+      XCTAssertTrue(first.partial)
+      XCTAssertEqual(first.events,1)
+      XCTAssertEqual(first.bytes,a.count)
+      let idle = try reindex()
+      XCTAssertEqual(idle.unfinished,1)
+      XCTAssertEqual(idle.bytes,0)
+      XCTAssertEqual(idle.generation,first.generation)
+      try append(Data([10]),to:f)
+      let finish = try reindex()
+      XCTAssertFalse(finish.partial)
+      XCTAssertEqual(finish.events,1)
+      XCTAssertEqual(finish.bytes,b.count)
+      try c.write(to:f)
+      XCTAssertEqual(try reindex().events,1)
+      try record("ddd").write(to:f,options:.atomic)
+      XCTAssertEqual(try reindex().events,1)
+      let file = try FileHandle(forWritingTo:f)
+      try file.write(contentsOf:record("eee"))
+      try file.close()
+      try fm.setAttributes([.modificationDate:dateAt(now-600)],ofItemAtPath:f.path)
+      XCTAssertEqual(try reindex().events,1)
+      XCTAssertEqual(try facts(Archive()).count,5)
+    }
+  }
+
+  func testOversizedTailNeverBecomesARecord() throws {
+    try isolated { _ in
+      let f = try log(0,"large.jsonl")
+      let start = Data(repeating:32,count:17*1024*1024)
+      try start.write(to:f)
+      let partial = try reindex()
+      XCTAssertEqual(partial.oversized,1)
+      XCTAssertEqual(partial.unfinished,1)
+      XCTAssertEqual(partial.events,0)
+      try append(record("suffix")+record("actual"),to:f)
+      let finish = try reindex()
+      XCTAssertEqual(finish.events,1)
+      XCTAssertEqual(finish.oversized,1)
+      XCTAssertEqual(finish.unfinished,0)
+      let reader = try Archive()
+      var ids = [String]()
+      try reader.visit(0,now) { id,_ in ids.append(id) }
+      XCTAssertEqual(ids,["actual"])
+      try record("new").write(to:f,options:.atomic)
+      let rotated = try reindex()
+      XCTAssertEqual(rotated.events,1)
+      XCTAssertEqual(rotated.oversized,0)
+    }
+  }
+
+  func testTurnTimingSurvivesRestartAndRejectsRotatedSuffix() throws {
+    try isolated { _ in
+      let f = try log(0,"room.jsonl")
+      let start = try codex("event_msg",["type":"task_started","turn_id":"turn-one"],at:now-14)
+      try (start + record("one")).write(to:f)
+      XCTAssertEqual(try reindex().events,1)
+      let stop = try codex("event_msg",["type":"task_complete","turn_id":"turn-one","duration_ms":900,
+                                         "time_to_first_token_ms":19],at:now-9)
+      try append(stop,to:f)
+      XCTAssertEqual(try reindex().events,0)
+      XCTAssertEqual(try facts(Archive()).first?.counts.telemetry?["ttft-ms"],19)
+      try append(record("two",at:now-8),to:f)
+      _ = try reindex()
+      try codex("event_msg",["type":"task_complete","turn_id":"turn-two","duration_ms":1],at:now-1)
+        .write(to:f,options:.atomic)
+      _ = try reindex()
+      let rows = try facts(Archive())
+      XCTAssertEqual(rows.count,2)
+      XCTAssertNil(rows.last?.counts.telemetry?["turn-ms"])
+    }
+  }
+
+  func testScopedUpdateAndBoundedBackfillAcrossRestarts() throws {
+    try isolated { _ in
+      let f = try log(5,"local.jsonl")
+      try line(["id":"local","model":"demo","created":now,"input":5,"output":6]).write(to:f)
+      let count = 80
+      for n in 0..<count {
+        let bytes = try record("f\(n)")
+        try bytes.write(to:log(0,"group\(n%4)/\(n).jsonl"))
+      }
+      let local = try UsageIndex.update(now:now,localOnly:true)
+      XCTAssertEqual(local.events,1)
+      XCTAssertTrue(try Archive().coverage()["partial"] is NSNull)
+      var advanced = 0, updates = 0, full = false
+      repeat {
+        let batch = try reindex(1)
+        updates += 1
+        advanced += batch.events
+        full = !batch.exhausted
+      } while !full && updates <= count + 2
+      XCTAssertTrue(full)
+      XCTAssertEqual(advanced,count)
+      XCTAssertEqual(try facts(Archive()).count,count+1)
+      XCTAssertEqual(try reindex().bytes,0)
+      XCTAssertEqual(try Archive().coverage()["partial"] as? Bool,false)
+    }
+  }
+
+  func testInvalidWatchOptionsDoNotStartACollector() throws {
+    try isolated { _ in
+      for options in [["watch"], ["watch","--count","2"],["watch","--interval","1","--interval","1"],
+                     ["watch","--count","0","--interval","1"], ["watch","--count","2","--interval","0"],
+                     ["watch","--count","2","--interval","1801"], ["watch","--count","2","--interval","bad"]] {
+        XCTAssertThrowsError(try IndexCommand.run(options,now:now))
+      }
+      XCTAssertFalse(fm.fileExists(atPath:Archive.file.path))
+    }
+  }
+
+  func testAntigravityDatabaseCursorAndMalformedRows() throws {
+    try isolated { _ in
+      let file = try log(2,UUID().uuidString+".db")
+      do {
+        let conn = try IndexDatabase(url:file,write:true,create:true)
+        try conn.run("""
+          CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);
+          CREATE TABLE steps(idx INTEGER,metadata BLOB);
+          INSERT INTO steps VALUES(1,X'0A060880C3BBC206');
+          WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<260)
+            INSERT INTO gen_metadata SELECT i,X'00' FROM n;
+          INSERT INTO gen_metadata VALUES(261,X'0A0F2204100A18059A0106436C61756465120101');
+          """)
+      }
+      let initial = try reindex()
+      XCTAssertFalse(initial.partial)
+      XCTAssertEqual(initial.events,1)
+      XCTAssertEqual(try facts(Archive()).first?.counts.total,15)
+      XCTAssertEqual(try reindex().events,0)
+    }
+  }
+}

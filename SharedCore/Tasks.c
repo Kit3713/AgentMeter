@@ -35,9 +35,13 @@ static int children(int pid,int *ids,int limit,int *partial) {
     if (n>=limit) { *partial=1; return limit; }
     return n<0 ? 0 : n;
 }
-int am_claude_jobs(int root,const char *sid,AMJob *out,int cap,int *partial) {
+static uint64_t birth(const struct proc_bsdinfo *b) {
+    return b->pbi_start_tvsec * 1000000ULL + b->pbi_start_tvusec;
+}
+int am_claude_jobs_snapshot(int root,const char *sid,AMJob *out,int cap,int *partial,uint64_t *ownerBorn) {
     struct proc_bsdinfo b;
     if (!sid || !*sid || strlen(sid)>128 || !metadata(root,0,&b)) return -1;
+    const uint64_t ownerStart=birth(&b);
     AMClient owner=am_client(b.pbi_name[0]?b.pbi_name:b.pbi_comm);
     if (!owner.provider || strcmp(owner.provider,"Claude")) return -1;
     int ids[256],count=0, budget=1024;
@@ -45,7 +49,11 @@ int am_claude_jobs(int root,const char *sid,AMJob *out,int cap,int *partial) {
     for (int i=0;i<n;i++) {
         AMJob job={0};
         if (!metadata(ids[i],root,&b) || !task_id(ids[i],sid,job.key)) continue;
-        job.pid=ids[i]; job.start=b.pbi_start_tvsec;
+        job.pid=ids[i]; job.start=b.pbi_start_tvsec; job.born=birth(&b);
+        if (job.born<ownerStart || !metadata(ids[i],root,&b) || birth(&b)!=job.born) {
+            *partial=1;
+            continue;
+        }
         int queue[128]={ids[i]},parents[128]={root},end=1;
         for (int j=0;j<end;j++) {
             if (--budget<0) { *partial=1; break; }
@@ -67,6 +75,12 @@ int am_claude_jobs(int root,const char *sid,AMJob *out,int cap,int *partial) {
         else if (count<cap) out[count++]=job;
         else *partial=1;
     }
+    // An owner that exited or was replaced during inspection cannot bind the jobs.
+    if (!metadata(root,0,&b) || birth(&b)!=ownerStart) return -1;
+    if (ownerBorn) *ownerBorn=ownerStart;
     return count;
+}
+int am_claude_jobs(int root,const char *sid,AMJob *out,int cap,int *partial) {
+    return am_claude_jobs_snapshot(root,sid,out,cap,partial,NULL);
 }
 #endif

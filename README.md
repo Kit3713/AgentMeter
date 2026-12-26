@@ -18,6 +18,8 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 **Private fleet aggregation** · [Set up a private aggregator, link another fleet or connect your phone](FLEET.md). Use a desktop or the headless CLI on macOS, Windows or Linux.
 
+**Building the development branch?** See the [shared engine guide](docs/engine.md) for the new CLIs, archive compatibility and validation. Public downloads below describe the released software.
+
 ## Windows, Linux and macOS downloads
 
 See the [platform checklist and savings examples](Desktop/parity.md). The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. Windows and Linux packages include the Qt runtime and SQLite plugin. No developer tools are required.

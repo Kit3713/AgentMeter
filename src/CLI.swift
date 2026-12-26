@@ -155,13 +155,26 @@ private enum QuotaWait {
   }
 }
 
-@main struct Command {
-  static func main() throws {
+#if !SWIFT_PACKAGE
+@main
+#endif
+public struct Command {
+  public static func main() throws {
     let arg = CommandLine.arguments.dropFirst().first ?? ""
     let args = Array(CommandLine.arguments.dropFirst())
     if arg == "--version" {
       if args.contains("--json") { Report.json(["version":AM_VERSION,"client":"native","schema":1]) }
       else { print("AgentMeter",AM_VERSION) }
+      return
+    }
+    if EngineRouter.handles(args) {
+      do {
+        let output = try EngineContext.$active.withValue(EngineContext.fixture()) {
+          try EngineRouter.output(args, result:EngineRouter.query(args))
+        }
+        if !output.isEmpty { print(output, terminator:output.utf8.last == 10 ? "" : "\n") }
+      } catch let failure as EngineFailure { Report.fail(failure.message, failure.code) }
+      catch { Report.fail("Unable to read local engine data.", 2) }
       return
     }
     if arg == "help" || args.contains("--help") || args.contains("-h") {
@@ -202,18 +215,14 @@ private enum QuotaWait {
         for key in catalog.keys.sorted() { print(([key]+catalog[key]!.map { String($0) }).joined(separator:"\t")) }
       }
       return
-    case "models":
-      guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
-        Report.fail("Use agentmeter models [--json] or agentmeter query --help")
-      }
-    case "query", "impact", "agents", "helpers", "statusline": break
+    case "impact", "agents", "helpers", "statusline": break
     case "fleet": FleetHub.run(Array(args.dropFirst())); return
     case "phone": PhoneFeed.run(Array(args.dropFirst())); return
     case "machines","report": MachineCommand.run(args); return
     case "savings":
       if args.contains("--fleet") { MachineReport.fleetSavings(args) } else { Savings.run(args) }
       return
-    case "brief","disk", "diagnose","claude","quotas","tps":
+    case "brief","disk", "diagnose","claude","quotas":
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
         Report.fail("Expected agentmeter \(arg) [--json]. Try agentmeter --help.")
       }
@@ -315,41 +324,7 @@ private enum QuotaWait {
         print(state)
       }
       if stale { exit(2) }
-    case "tps":
-      if stale { Report.fail("Stale snapshot. Open AgentMeter.",2) }
-      let end = s.updated - s.updated % 60
-      var groups = [String:Report.Values]()
-      do {
-        try Archive(resolveSessions:false).visit(end-60,end) { _,f in
-          groups[keys[f.source] + " · " + f.model, default:Report.Values()].add(f.counts)
-        }
-      } catch { Report.fail("Unable to read local history.",2) }
-      let output = groups.values.reduce(0) { $0 + $1.counts.output }
-      var rows = [[String:Any]]()
-      for key in groups.keys.sorted() {
-        guard let v=groups[key] else { continue }
-        rows.append(["key":key,"records":v.requests,"output":v.counts.output,
-          "observedTPS":Double(v.counts.output)/60,
-          "meanReportedTPS":v.value("reported-tps") as Any? ?? NSNull(),
-          "reportedSamples":v.known("reported-tps"),
-          "decodeTPS":v.value("decode-tps") as Any? ?? NSNull(),
-          "prefillTPS":v.value("prefill-tps") as Any? ?? NSNull()])
-      }
-      if args.contains("--json") {
-        Report.json(["from":end-60,"until":end,"observedTPS":Double(output)/60,"rows":rows,"warnings":s.problems])
-      } else {
-        print(flags + "Last complete minute · observed output",String(format:"%.2f",Double(output)/60),"tok/s")
-        for key in groups.keys.sorted() {
-          guard let v=groups[key] else { continue }
-          print(key, String(format:"%.2f",Double(v.counts.output)/60),"observed tok/s",
-            v.value("reported-tps").map { "· "+String($0)+" mean reported tok/s" } ?? "",
-            v.value("decode-tps").map { "· "+String($0)+" decode tok/s" } ?? "")
-        }
-      }
     case "brief": Brief.run(args,s)
-    case "query":
-      if stale { Report.fail("Stale snapshot. Open AgentMeter.", 2) }
-      Report.run(Array(args.dropFirst()), s)
     case "disk", "impact", "diagnose":
       if stale { Report.fail("Stale snapshot. Open AgentMeter.", 2) }
       ProcessReport.run(args, s)
@@ -496,15 +471,6 @@ private enum QuotaWait {
         }
         if a.jobsPartial == true { print("  Job inspection partial") }
         for c in a.children ?? [] { print("  ↳",c.id,c.model,duration(now-c.time),"ago") }
-      }
-    case "models":
-      if args.contains("--json") {
-        if stale { Report.fail("Stale snapshot. Open AgentMeter.", 2) }
-        Report.run(["--by","account-model","--details","--json","--limit","1000"],s)
-        return
-      }
-      for (k, v) in s.models.sorted(by: { $0.value.total > $1.value.total }) {
-        print(k, details(v))
       }
     case "history":
       let interval = CommandLine.arguments.dropFirst(2).first ?? "1d"

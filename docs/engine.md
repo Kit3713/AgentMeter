@@ -1,0 +1,46 @@
+# Shared engine development
+
+The [roadmap](../ROADMAP.md) describes the release gates. This branch is under development. It has no effect on public v0.6.1 downloads.
+
+## Build and inspect
+
+Build the Swift CLI with `swift build -c release`. For the Qt dashboard and console use the [open-source Qt kit instructions](../Desktop/README.md). Both builds need a Swift toolchain. Qt loads the SwiftPM library through [AgentMeterEngine.h](../SharedCore/include/AgentMeterEngine.h). The SwiftUI app and native helper compile the same engine sources through [Packaging/engine.sh](../Packaging/engine.sh).
+
+The first import reads the configured local sources and writes an index in the per-user AgentMeter data directory. An existing v0.6.1 archive is backed up before a schema change. Use an isolated profile for tests. Preview the archive first. Stop a writer before applying retention or restoring a backup.
+
+```sh
+agentmeter index preview --json
+agentmeter index update --budget-ms 1000 --json
+agentmeter index verify --json
+agentmeter query --since 7d --by account-model --details --limit 10 --json
+agentmeter analytics --by day --since 7d --compare --heatmap --json
+agentmeter tree --since 1h --limit 20 --json
+agentmeter incidents --details --json
+agentmeter lab --since 7d --details --json
+agentmeter finance --by provider --json
+agentmeter manage list --json
+```
+
+Repeat an update if `budgetExhausted` is true. An incomplete final line can remain pending until its producer writes a newline. Queries read the archive. Removing the original logs does not discard indexed events. Inspect `coverage`, the selected time range and the latest recorded timestamp before interpreting quiet periods. A stale collector cannot establish current activity. The list command reads the local fleet cache.
+
+Use `agentmeter COMMAND --help` for the options supported by this build. Successful queries exit 0. Invalid input exits 1 and missing or unavailable data exits 2. A quota wait can time out with exit 3. For a concise machine-readable answer prefer a narrow time interval, filter, and limit. Use `--details` for distributions and sample counts.
+
+## Measurement contract
+
+- Time ranges include the start and exclude the end. The complete-minute rate divides output by 60 even if several requests ran concurrently.
+- Timed rates divide the sum of eligible token counts by the sum of **their** positive durations. Cached tokens are excluded from prefill. Older cached events without a trustworthy count still report their durations. A missing rate is unknown.
+- The reported speed is the arithmetic mean of per-request speeds. Histograms rank the individually rounded measurements. Min and max describe observed values in the displayed unit. P50, P90, P95 and P99 indicate containing bins with inclusive upper bounds.
+- Local inference measurements require a dedicated usage feed. Inspect a model with no timing reports to see missing values. An idle runtime is insufficient evidence of activity. API equivalents, subscription fees, observed charges and hypothetical alternatives have separate scopes.
+
+## Validation
+
+Run `swift test`, `bash test.sh`, `TZ=UTC bash test.sh`, `bash Tests/dashboard.sh`, `bash build.sh` and the [Qt tests](../Desktop/README.md). On a Mac with both clients built, exercise the same synthetic records in both.
+
+```sh
+python3 Tests/engine.py .build/release/agentmeter build-desktop/agentmeter
+python3 Tests/accounts.py .build/release/agentmeter build-desktop/agentmeter
+python3 Tests/aggregator.py .build/release/agentmeter build-desktop/agentmeter
+bash Tests/fresh.sh .build/release/agentmeter build-desktop/agentmeter
+```
+
+The engine fixture creates a private temporary profile, refuses to use it without its marker, and removes only synthetic logs. It checks duplicate responses, independent accounts, quota samples, pending lines, unknown vs zero, replay after source deletion, and parity between fresh processes. The legacy Qt flags remain available during migration. A passing engine fixture alone does not validate an installed package, a real provider session, or a physical Windows tray.

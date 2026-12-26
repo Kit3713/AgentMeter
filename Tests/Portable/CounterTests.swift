@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import MeterCLI
+@testable import AgentMeterEngine
 
 final class CounterTests: XCTestCase {
   func testCounterContract() throws {

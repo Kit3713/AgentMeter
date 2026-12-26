@@ -34,8 +34,8 @@ struct HubRole: Codable, Equatable {
   let name:String
   let share:Bool
   let key:String
-  static let file=support.appendingPathComponent("aggregator.json")
-  static let local=support.appendingPathComponent("HubLocal.json")
+  static var file: URL { support.appendingPathComponent("aggregator.json") }
+  static var local: URL { support.appendingPathComponent("HubLocal.json") }
   static let port:UInt16=8098
   var phone:Bool { !key.isEmpty }
   var valid:Bool {
@@ -55,13 +55,21 @@ struct HubRole: Codable, Equatable {
     return data
   }
   static func write(_ data:Data,_ url:URL) throws {
-    try ensureSupport()
-    let temp=support.appendingPathComponent(UUID().uuidString)
+    let parent = url.deletingLastPathComponent()
+    try fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    if let info = try? fm.attributesOfItem(atPath: url.path), info[.type] as? FileAttributeType != .typeRegular {
+      throw FleetPeer.Failure.storage
+    }
+    #if os(Windows)
+    try data.write(to: url, options: .atomic)
+    #else
+    let temp=parent.appendingPathComponent(UUID().uuidString)
     guard fm.createFile(atPath:temp.path,contents:nil,attributes:[.posixPermissions:0o600]) else { throw FleetPeer.Failure.storage }
     defer { try? fm.removeItem(at:temp) }
     let f=try FileHandle(forWritingTo:temp)
     do { try f.write(contentsOf:data); try f.close() } catch { try? f.close(); throw error }
     guard rename(temp.path,url.path)==0 else { throw FleetPeer.Failure.storage }
+    #endif
   }
   static func set(_ name:String,phone:Bool,share:Bool) throws {
     let role=Self(name:name.lowercased(),share:share,key:phone ? UUID().uuidString.lowercased().replacingOccurrences(of:"-",with:"") : "")
@@ -82,9 +90,16 @@ struct HubRole: Codable, Equatable {
     let clean=try JSONEncoder().encode(b)
     guard clean.count<=FleetBundle.limit else { throw FleetPeer.Failure.rejected }
     try write(clean,path)
-    if !FleetHub.list().contains(peer) { try? fm.removeItem(at:path) }
+    if !FleetHub.list().contains(peer) { try? fm.removeItem(at:path); return }
+    var inventory = MachineReport.Inventory()
+    let policy = try FleetPolicy.load()
+    let own = load()?.name
+    for item in b.machines where item.id.lowercased() != own && item.id.lowercased() != peer.exclude?.lowercased() {
+      inventory.insert(item, via: "hub:" + peer.id, now: epoch(), policy: policy)
+    }
+    try FleetTimeline.record(inventory, now: epoch())
   }
-  static func appendLinks(_ result:inout MachineReport.Inventory,now:Int) {
+  static func appendLinks(_ result:inout MachineReport.Inventory,now:Int,policy: FleetPolicy? = nil) {
     let own=load()?.name
     for peer in FleetHub.list() where peer.hub==true {
       guard let bytes=limited(bundle(peer),FleetBundle.limit),
@@ -92,46 +107,45 @@ struct HubRole: Codable, Equatable {
       for item in b.machines {
         let id=item.id.lowercased()
         guard id != own, id != peer.exclude?.lowercased() else { continue }
-        if let index=result.items.firstIndex(where:{$0.id.lowercased()==id}) {
-          let old=result.items[index]
-          result.ignored+=1
-          guard item.timestamp>old.timestamp, !old.fresh(now) || result.connections[id]?.hasPrefix("hub:")==true else { continue }
-          result.items[index]=item
-        } else {
-          guard result.items.count<64 else { result.ignored+=1; continue }
-          result.items.append(item)
-        }
-        result.connections[id]="hub:"+peer.id
+        result.insert(item, via: "hub:" + peer.id, now: now, policy: policy)
       }
     }
   }
-  func inventory(linked:Bool) -> [MachineReport] {
-    var rows=MachineReport.combined(MachineReport.folder,linked:linked).items.filter{$0.id.lowercased() != name}
+  func inventory(linked:Bool, folder: URL? = MachineReport.folder) -> [MachineReport] {
+    var rows=MachineReport.combined(folder,linked:linked).items.filter{$0.id.lowercased() != name}
     if let bytes=Self.limited(Self.local,524288),let m=try? JSONDecoder().decode(MachineReport.self,from:bytes),
        m.valid,m.id==name,m.timestamp<=epoch()+10 { rows.insert(m,at:0) }
     return Array(rows.prefix(64))
   }
-  static func run(_ args:[String]) {
+  static func response(_ args:[String], folder: URL?) throws -> [String:Any] {
     if args==["export"] {
-      guard let role=load(),role.share else { Report.fail("Fleet sharing is off.",2) }
-      let rows=role.inventory(linked:false).map { item in var row=item; row.hideModels(); return row }
+      guard let role=load(),role.share else { throw EngineFailure("Fleet sharing is off.",2) }
+      let rows=role.inventory(linked:false, folder:folder).map { item in var row=item; row.hideModels(); return row }
       let bundle=FleetBundle(generated:epoch(),machines:rows)
-      guard let bytes=try? JSONEncoder().encode(bundle),bytes.count<FleetBundle.limit,load()==role else { Report.fail("Fleet export unavailable.",2) }
-      print(String(decoding:bytes,as:UTF8.self)); return
+      guard let bytes=try? JSONEncoder().encode(bundle),bytes.count<FleetBundle.limit,load()==role else { throw EngineFailure("Fleet export unavailable.",2) }
+      guard let object = try JSONSerialization.jsonObject(with: bytes) as? [String:Any] else {
+        throw EngineFailure("Fleet export unavailable.",2)
+      }
+      return object
     }
+    guard args.first == "hub" else { throw EngineFailure(FleetHub.guide) }
     do {
       if args==["hub","off"] { try off() }
       else if args==["hub","address"] {
-        guard let role=load(),role.phone else { Report.fail("Phone sharing is off.",2) }
-        Report.json(["path":"/"+role.key+"/feed.json","upstream":"http://127.0.0.1:8098"]); return
+        guard let role=load(),role.phone else { throw EngineFailure("Phone sharing is off.",2) }
+        return ["path":"/"+role.key+"/feed.json","upstream":"http://127.0.0.1:8098"]
       } else if args.count>1 {
-        guard args.dropFirst(2).allSatisfy({["--share","--phone"].contains($0)}) else { Report.fail(FleetHub.guide) }
+        guard !["off", "address"].contains(args[1]), Set(args.dropFirst(2)).count == args.count - 2 else {
+          throw EngineFailure(FleetHub.guide)
+        }
+        guard args.dropFirst(2).allSatisfy({["--share","--phone"].contains($0)}) else { throw EngineFailure(FleetHub.guide) }
         try set(args[1],phone:args.contains("--phone"),share:args.contains("--share"))
       }
-    } catch { Report.fail("Choose a unique hub name and enable --phone and/or --share.",2) }
+    } catch let failure as EngineFailure { throw failure }
+    catch { throw EngineFailure("Choose a unique hub name and enable --phone and/or --share.",2) }
     let role=load()
-    Report.json(["enabled":role != nil,"name":role?.name ?? "","phone":role?.phone ?? false,
-      "share":role?.share ?? false,"run":"Open the dashboard or run agentmeter fleet watch"])
+    return ["enabled":role != nil,"name":role?.name ?? "","phone":role?.phone ?? false,
+      "share":role?.share ?? false,"run":"Open the dashboard or run agentmeter fleet watch"]
   }
 }
 
@@ -145,6 +159,7 @@ final class Aggregator {
     }
     return owner
   }
+  #if os(macOS) || os(Linux)
   private let worker=DispatchQueue(label:"AgentMeter.aggregator",qos:.utility)
   private var serving=false
   private var counter:TokenCounter?
@@ -213,6 +228,7 @@ final class Aggregator {
       completion(bound ? "Aggregator running" : "Loopback port 8098 unavailable")
     }
   }
+  #endif
 }
 
 extension Aggregator {
@@ -314,12 +330,12 @@ struct RemoteSetup {
     }
   }
   static let help="agentmeter fleet setup HOST --os linux|macos|windows [--install] [--hub NAME --phone|--share] [--add HOST | --link HUB] [--windows] [--start] [--apply]"
-  static func run(_ args:[String]) {
-    guard args.count>=4,args[2]=="--os" else { Report.fail(help) }
+  static func response(_ args:[String]) throws -> [String:Any] {
+    guard args.count>=4,args[2]=="--os" else { throw EngineFailure(help) }
     var plan=Self(host:args[1],os:args[3]),apply=false
     var it=args.dropFirst(4).makeIterator(),seen=Set<String>()
     while let option=it.next() {
-      guard seen.insert(option).inserted else { Report.fail(help) }
+      guard seen.insert(option).inserted else { throw EngineFailure(help) }
       switch option {
       case "--install": plan.install=true
       case "--phone": plan.phone=true
@@ -328,16 +344,16 @@ struct RemoteSetup {
       case "--apply": apply=true
       case "--windows": plan.windows=true
       case "--hub":
-        guard let name=it.next(),!name.isEmpty else { Report.fail(help) }
+        guard let name=it.next(),!name.isEmpty else { throw EngineFailure(help) }
         plan.hub=name
       case "--add","--link":
-        guard plan.peer.isEmpty,let name=it.next(),!name.isEmpty else { Report.fail(help) }
+        guard plan.peer.isEmpty,let name=it.next(),!name.isEmpty else { throw EngineFailure(help) }
         plan.peer=name; plan.link=option=="--link"
-      default: Report.fail(help)
+      default: throw EngineFailure(help)
       }
     }
-    guard plan.command != nil else { Report.fail(help) }
-    if apply,let error=plan.apply() { Report.fail(error+" Check the target before retrying. Earlier steps may have completed.",2) }
-    Report.json(["target":plan.host,"plan":plan.preview,"applied":apply])
+    guard plan.command != nil else { throw EngineFailure(help) }
+    if apply,let error=plan.apply() { throw EngineFailure(error+" Check the target before retrying. Earlier steps may have completed.",2) }
+    return ["target":plan.host,"plan":plan.preview,"applied":apply]
   }
 }

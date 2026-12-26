@@ -1,0 +1,16 @@
+# Sourced by the native app and standalone Swift test builds from the repo root.
+# Keep these direct swiftc builds on the same engine sources as Package.swift.
+engine_sources=(src/{Shared,Query,Impact,Archive,Drive,MacProbe,LinuxProbe,Machines,FleetPeer,Aggregator,PhoneFeed,Tokens,History,ReadLogs,Antigravity}.swift src/Engine/*.swift)
+dashboard_sources=(src/{PhoneView,Views,LocalView,DirectFleet,Collector,Setup,Brand,Dashboard,ProviderView,DesktopPanel}.swift)
+for panel in Analytics Execution Finance Incidents Lab Operations; do
+  if test -f "src/${panel}View.swift"; then dashboard_sources+=("src/${panel}View.swift"); fi
+done
+engine_objects=()
+compile_engine_support() {
+  local scratch=$1 file object
+  for file in SharedCore/*.c; do
+    object="$scratch/$(basename "$file" .c).o"
+    clang -O2 -I SharedCore/include -c "$file" -o "$object"
+    engine_objects+=("$object")
+  done
+}
