@@ -76,8 +76,12 @@ test('mobile links separate signed downloads from public beta invitations', asyn
   const invitation='https://testflight.apple.com/join/ABcd1234'
   const pending=betaLinks(invitation,'',false,'')
   const optIn='https://play.google.com/apps/testing/io.github.kit3713.agentmeter.mobile'
-  assert.match(pending.playStep,/when the test opens/)
-  assert.ok(betaLinks(invitation,'',false,optIn).playStep.includes('href="'+optIn+'"'))
+  assert.match(pending.playEnrollment,/awaits Google approval/)
+  assert.doesNotMatch(pending.playEnrollment,/href=/)
+  const enrolled=betaLinks(invitation,'',false,optIn)
+  assert.ok(enrolled.playEnrollment.includes('href="'+optIn+'"'))
+  assert.match(enrolled.playEnrollment,/Opt in on Google Play/)
+  assert.doesNotMatch(enrolled.playEnrollment,/awaits Google approval/)
   assert.throws(()=>betaLinks(invitation,'',false,'https://play.google.com/apps/testing/another.app'))
   assert.equal(page.includes('href="'+optIn+'"'),Boolean(playTest || closedTest))
   assert.equal(page.includes('id="play-test"'),!playTest)
@@ -87,6 +91,8 @@ test('mobile links separate signed downloads from public beta invitations', asyn
     assert.match(page,/12 Android testers/)
     assert.match(page,/14 consecutive days/)
     assert.match(page,/Join group/)
+    assert.equal(page.includes('awaits Google approval'),!closedTest)
+    assert.equal(page.includes('2. Opt in on Google Play'),Boolean(closedTest))
   }
   assert.match(pending.iosAction,/View TestFlight invite/)
   assert.match(pending.iosStatus,/after Apple review/)

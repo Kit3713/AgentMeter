@@ -173,6 +173,8 @@ summary{cursor:pointer;font-weight:600}
 #play-test:target{border-color:var(--mint)}
 #play-test h3{font-size:24px;line-height:1.18}
 #play-test .button{margin:18px auto 8px;max-width:250px;height:46px;padding-inline:10px}
+#play-test .button+.button{margin-top:10px}
+#play-test p.review{border:0;padding:0;margin:12px 0 5px;color:var(--blue);font-size:14px}
 #play-test a:not(.button){text-decoration:underline;text-underline-offset:3px;color:var(--mint);font-size:14px}
 #play-test div+div{text-align:left}
 #play-test ol{padding-left:1.3em;margin:0}

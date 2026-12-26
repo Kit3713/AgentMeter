@@ -36,7 +36,11 @@ export function betaLinks(ios,play,approved=false,closed=closedTest) {
   if ((play && play !== optIn) || (closed && closed !== optIn)) throw Error('Expected the AgentMeter Play testing URL')
   return {
     testerGroup,
-    playStep: closed ? '<a href="'+closed+'">Opt in on Google Play</a> with the same account and install the app.' : 'Return here for the Google Play opt-in link when the test opens.',
+    groupButton: closed ? 'button' : 'button primary',
+    playEnrollment: closed
+      ? '<a class="button primary" href="'+closed+'">2. Opt in on Google Play</a>'
+      : '<p class="review">Play opt-in awaits Google approval</p>',
+    playStep: closed ? 'Use the same account to opt in on Google Play and install AgentMeter.' : 'Return here after Google approves the test to opt in on Play with the same account.',
     iosStatus: ios && approved ? 'Open to testers on TestFlight' : 'Enrollment opens after Apple review',
     iosAction: ios ? '<a class="button'+(approved?' primary':'')+'" href="'+ios+'">'+(approved?'Join TestFlight':'View TestFlight invite')+'</a>' : '<p class="pending">TestFlight · Awaiting Apple review</p>',
     playStatus: play ? 'Choose Google Play or the standalone APK' : 'Standalone APK · Separate from Google Play',
