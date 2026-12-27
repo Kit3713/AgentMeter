@@ -42,6 +42,7 @@ def verify(stage, installed):
         raise ValueError("Windows QA stage is missing required application files")
     if expected.keys() != actual.keys():
         raise ValueError("Windows QA and installed file lists differ")
+    filecmp.clear_cache()
     for name, source in expected.items():
         if not filecmp.cmp(source, actual[name], shallow=False):
             raise ValueError(f"Windows QA differs from Setup at {name}")

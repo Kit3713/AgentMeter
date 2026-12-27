@@ -45,8 +45,11 @@ bool privateDirectory(const QString &path)
         if (ace->Header.AceType == ACCESS_DENIED_ACE_TYPE) continue;
         if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) { ok = false; break; }
         auto *sid = &ace->SidStart;
+        // Python's mkdir(0700) grants OW (Owner Rights), distinct from CO
+        // (Creator Owner). The directory owner was independently checked above.
         ok = IsValidSid(sid) && (EqualSid(user, sid) || IsWellKnownSid(sid, WinLocalSystemSid)
-            || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) || IsWellKnownSid(sid, WinCreatorOwnerSid));
+            || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) || IsWellKnownSid(sid, WinCreatorOwnerSid)
+            || IsWellKnownSid(sid, WinCreatorOwnerRightsSid));
     }
     LocalFree(descriptor);
     return ok;

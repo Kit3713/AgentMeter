@@ -78,9 +78,9 @@ jobs:
       - run: cmake -S Desktop -B build-desktop -DCMAKE_BUILD_TYPE=Release
       - id: build_desktop
         run: cmake --build build-desktop --config Release --parallel 2
-      # Check the Windows console transport separately before publishing the
-      # package artifact so both installer and console failures are reported.
-      - run: ctest --test-dir build-desktop -C Release --output-on-failure -E '^quota-terminal$'
+      # Check the two isolated fixtures separately before publishing release
+      # artifacts. A profile failure must not hide installer diagnostics.
+      - run: ctest --test-dir build-desktop -C Release --output-on-failure -E '^(quota-terminal|isolated-desktop)$'
         env:
           AGENTMETER_TEST_VIEW: ${{ github.workspace }}/build-desktop/preview
       - if: runner.os == 'Windows'
@@ -214,6 +214,9 @@ jobs:
           python3 Tests/engine.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/packaged_sqlite.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_management.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+      - name: Verify isolated desktop profiles and second-launch IPC
+        if: steps.build_desktop.outcome == 'success' && !cancelled()
+        run: ctest --test-dir build-desktop -C Release --output-on-failure --no-tests=error -R '^isolated-desktop$'
       - name: Verify the isolated Windows quota terminal
         if: runner.os == 'Windows' && !cancelled() && steps.build_desktop.outcome == 'success'
         run: ctest --test-dir build-desktop -C Release --output-on-failure --no-tests=error -R '^quota-terminal$'
