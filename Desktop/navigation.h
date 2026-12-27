@@ -129,6 +129,11 @@ inline QIcon sectionIcon(int i) {
     case 4: p.drawPolyline(QPolygon{{2,12},{6,12},{9,4},{14,20},{17,12},{22,12}}); break;
     case 5: p.drawEllipse(3,3,18,18);p.drawPolyline(QPolygon{{12,6},{12,12},{16,14}});break;
     case 6: p.drawArc(3,3,18,18,-40*16,260*16);p.drawLine(12,13,16,8);p.drawLine(6,19,18,19);break;
+    case 8:
+        p.drawRoundedRect(2,3,20,18,2,2);
+        p.drawLine(9,3,9,21);
+        p.drawLine(9,11,22,11);
+        break;
     case 7:
         p.drawRoundedRect(8,2,8,6,1,1);
         for (int x : {2,14}) {p.drawRoundedRect(x,15,8,6,1,1);p.drawLine(x+4,15,x+4,11);}

@@ -26,6 +26,21 @@ python Packaging/Qt/notices.py qt-stage
 if ($LASTEXITCODE) { throw "Notices missing" }
 & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DVersion=$version" Packaging/Qt/setup.iss
 if ($LASTEXITCODE) { throw "ISCC failed" }
+
+# Also deliver the headless runner without the GUI, windows plugins or installer.
+$headless = New-Item -ItemType Directory 'AgentMeter-CLI'
+Copy-Item "$stage/agentmeter.exe","$stage/Qt6Core.dll","$stage/Qt6Concurrent.dll","$stage/Qt6Network.dll","$stage/Qt6Sql.dll","$stage/LICENSE","$stage/NOTICE.txt" $headless
+Copy-Item "$stage/licenses","$stage/sqldrivers" $headless -Recurse
+Copy-Item "$($crt.FullName)/*.dll" $headless
+foreach ($name in $engineFiles) { Copy-Item -LiteralPath (Join-Path $stage $name) $headless }
+Compress-Archive -Path $headless.FullName -DestinationPath "dist/AgentMeter-$version-Windows-x64-CLI.zip"
+
+# Installation and profile writes belong only on the disposable test runner.
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') {
+    Write-Host 'Packages built. Installed-app checks run on GitHub-hosted Windows only.'
+    return
+}
+
 # Install the actual EXE in an empty path and run it without the developer kit.
 $dest = Join-Path $env:RUNNER_TEMP 'AgentMeter install'
 $installer = Get-Item "dist/*Setup.exe"
@@ -78,14 +93,7 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
     if ($LASTEXITCODE -or $installed.version -ne $version) { throw 'In-place CLI version mismatch' }
 }
 
-# Also deliver the headless runner without the GUI, windows plugins or installer.
-$headless = New-Item -ItemType Directory 'AgentMeter-CLI'
-Copy-Item "$stage/agentmeter.exe","$stage/Qt6Core.dll","$stage/Qt6Concurrent.dll","$stage/Qt6Network.dll","$stage/Qt6Sql.dll","$stage/LICENSE","$stage/NOTICE.txt" $headless
-Copy-Item "$stage/licenses","$stage/sqldrivers" $headless -Recurse
-Copy-Item "$($crt.FullName)/*.dll" $headless
-foreach ($name in $engineFiles) { Copy-Item -LiteralPath (Join-Path $stage $name) $headless }
 & $python Packaging/Qt/check-engine.py $headless.FullName
 if ($LASTEXITCODE) { throw "Standalone engine failed" }
 $report = & "$headless/agentmeter.exe" report --name lab --details | ConvertFrom-Json
 if ($LASTEXITCODE -or $report.id -ne 'lab' -or $report.platform -ne 'Windows') { throw 'CLI-only report failed' }
-Compress-Archive -Path $headless.FullName -DestinationPath "dist/AgentMeter-$version-Windows-x64-CLI.zip"

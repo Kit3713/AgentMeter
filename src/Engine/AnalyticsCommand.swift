@@ -7,7 +7,7 @@ enum AnalyticsCommand {
     agentmeter analytics [--since TIME] [--until TIME] [--timezone IANA]
       [--compare | --compare-since TIME --compare-until TIME]
       [--by all|machine|provider|account|model|project|task|session|helper|day|hour|weekday|heatmap]
-      [--metric METRIC] [--limit 1..1000] [--offset N] [--heatmap] [--details]
+      [--metric METRIC] [--limit 1..1000] [--offset N] [--heatmap] [--details | --compact]
       [--provider FAMILY] [--account KEY] [--model TEXT | --exact-model ID]
       [--project NAME] [--task NAME] [--session ID] [--helper SESSION/ID]
       [--hour 0..23] [--weekday 1..7] [--fleet] [--machine ID] [--labels] [--json | --csv]
@@ -17,6 +17,11 @@ enum AnalyticsCommand {
     Intervals include the start and exclude the end. Monday is 1. Compare uses the
     preceding equal number of seconds. Defaults are 7d, provider, total and 50 rows.
     Use query metrics or span-seconds. --details includes timing percentile buckets.
+    --compact limits each row to the selected value, token total and reporting coverage.
+    Use --unassigned-project, --unassigned-task or --unassigned-helper for missing allocations.
+    --unassigned-account selects unlinked synchronized Fleet usage.
+    Dashboard names accept 1–48 lowercase letters, digits, hyphens and underscores.
+    Labels are local identifiers. A saved view cannot enable --labels automatically.
     Use --since all --by session to inspect recorded session lifetimes.
     Fleet supports total, input, cached, output, uncached and responses from synced usage,
     or cpu-pct, memory-bytes, write-bps and runtime-cpu-pct from sampled reports.
@@ -106,7 +111,7 @@ struct AnalyticsQuery {
     "--session", "--helper", "--project", "--task", "--hour", "--weekday"
   ]
   private static let switches: Set<String> = [
-    "--json", "--csv", "--details", "--compare", "--heatmap", "--labels", "--fleet",
+    "--json", "--csv", "--details", "--compact", "--compare", "--heatmap", "--labels", "--fleet",
     "--unassigned-project", "--unassigned-task", "--unassigned-helper", "--unassigned-account"
   ]
 
@@ -123,17 +128,13 @@ struct AnalyticsQuery {
   let fleet: Bool
   let hostMetric: Bool
   let interactive: Bool
-  var heatmap: Bool { interactive || filters["--heatmap"] != nil }
-  var labels: Bool { filters["--labels"] != nil }
-  var details: Bool { filters["--details"] != nil }
-  var csv: Bool { filters["--csv"] != nil }
-  var projectNeeded: Bool {
-    group == "project" || group == "task" || ["--project", "--task", "--unassigned-project", "--unassigned-task"]
-      .contains { filters[$0] != nil }
-  }
-  var helperNeeded: Bool {
-    projectNeeded || group == "helper" || filters["--helper"] != nil || filters["--unassigned-helper"] != nil
-  }
+  let heatmap: Bool
+  let labels: Bool
+  let details: Bool
+  let compact: Bool
+  let csv: Bool
+  let projectNeeded: Bool
+  let helperNeeded: Bool
 
   init(_ args: [String], now: Int, interactive: Bool = false) throws {
     self.interactive = interactive
@@ -149,6 +150,7 @@ struct AnalyticsQuery {
       options[key] = raw
     }
     guard options["--model"] == nil || options["--exact-model"] == nil,
+          options["--compact"] == nil || options["--details"] == nil,
           options["--json"] == nil || options["--csv"] == nil,
           ["project", "task", "helper", "account"].allSatisfy({
             options["--" + $0] == nil || options["--unassigned-" + $0] == nil
@@ -219,6 +221,15 @@ struct AnalyticsQuery {
     filters = options
     fleet = options["--fleet"] != nil
     hostMetric = resource
+    heatmap = interactive || options["--heatmap"] != nil
+    labels = options["--labels"] != nil
+    details = options["--details"] != nil
+    compact = !interactive && options["--compact"] != nil
+    csv = options["--csv"] != nil
+    projectNeeded = selectedGroup == "project" || selectedGroup == "task" ||
+      ["--project", "--task", "--unassigned-project", "--unassigned-task"].contains { options[$0] != nil }
+    helperNeeded = projectNeeded || selectedGroup == "helper" || options["--helper"] != nil ||
+      options["--unassigned-helper"] != nil
   }
 }
 

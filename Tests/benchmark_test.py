@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import benchmark
 
@@ -31,6 +33,14 @@ class OverheadTests(unittest.TestCase):
         self.assertEqual(stats["samples"], 3)
         self.assertEqual(stats["metrics"]["readBytes"], {"median": 512, "known": 2, "p95": 1024})
         self.assertIsNone(benchmark.summarize([{"readBytes": None}])["metrics"]["readBytes"]["median"])
+
+    def test_linux_storage_units_and_missing_accounting(self):
+        self.assertEqual(benchmark.linux_io(SimpleNamespace(ru_inblock=3, ru_oublock=19)), (1536, 9728))
+        none = SimpleNamespace(ru_inblock=0, ru_oublock=0)
+        with patch.object(Path, "read_text", return_value="read_bytes: 0\nwrite_bytes: 0\n"):
+            self.assertEqual(benchmark.linux_io(none), (0, 0))
+        with patch.object(Path, "read_text", side_effect=PermissionError):
+            self.assertEqual(benchmark.linux_io(none), (None, None))
 
     @staticmethod
     def report(elapsed, written, method="index"):

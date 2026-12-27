@@ -114,6 +114,7 @@ Processes processes(Sample *self,bool children)
             if (GetProcessTimes(handle,&start,&exit,&kernel,&user)) {
                 auto ticks = [](FILETIME t){ return (quint64(t.dwHighDateTime)<<32) | t.dwLowDateTime; };
                 Sample p{name,ticks(start),(ticks(kernel)+ticks(user))/1e7};
+                p.started=qint64(p.born/10000000)-11644473600LL;
                 PROCESS_MEMORY_COUNTERS memory{};
                 if (GetProcessMemoryInfo(handle,&memory,sizeof(memory)))
                     p.memory = qint64(memory.WorkingSetSize);
@@ -131,6 +132,12 @@ Processes processes(Sample *self,bool children)
 #elif defined(Q_OS_LINUX)
     const auto ticks = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
     if (ticks <= 0 || page <= 0) return found;
+    qint64 boot=0;
+    QFile kernel("/proc/stat");
+    if (kernel.open(QIODevice::ReadOnly)) {
+        const auto entries=kernel.read(4*1024*1024).split('\n');
+        for (const auto &line : entries) if (line.startsWith("btime ")) boot=line.mid(6).toLongLong();
+    }
     for (const QString &id : QDir("/proc").entryList(QDir::Dirs | QDir::NoDotAndDotDot,QDir::Unsorted)) {
         if (id.toInt() <= 0) continue;
         const auto base = "/proc/" + id;
@@ -150,6 +157,7 @@ Processes processes(Sample *self,bool children)
     for (auto it=found.begin();it!=found.end();++it) {
         if (!candidate(it.key())) continue;
         auto &p=it.value();
+        if (boot>0) p.started=boot+qint64(p.born/quint64(ticks));
         const auto base="/proc/"+QString::number(it.key());
         QFile io(base + "/io");
         if (io.open(QIODevice::ReadOnly)) {
@@ -184,9 +192,13 @@ Processes processes(Sample *self,bool children)
         if (!candidate(pid)) continue;
         rusage_info_v2 usage{};
         if (proc_pid_rusage(pid,RUSAGE_INFO_V2,reinterpret_cast<rusage_info_t*>(&usage))) continue;
-        found.insert(pid,{name,usage.ri_proc_start_abstime,
+        proc_bsdinfo identity{};
+        if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&identity,sizeof(identity)) != sizeof(identity) ||
+            identity.pbi_uid != geteuid()) continue;
+        found.insert(pid,{name,identity.pbi_start_tvsec*1000000+identity.pbi_start_tvusec,
             (usage.ri_user_time + usage.ri_system_time)*double(scale.numer)/scale.denom/1e9,
             qint64(usage.ri_phys_footprint),qint64(usage.ri_diskio_bytesread),qint64(usage.ri_diskio_byteswritten)});
+        found[pid].started=qint64(identity.pbi_start_tvsec);
     }
 #endif
     for (auto it=found.begin();it!=found.end();++it) it->parent=parents.value(it.key());

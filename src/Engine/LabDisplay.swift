@@ -1,0 +1,86 @@
+import Foundation
+
+extension LabCommand {
+  /// Keep human output compact, stable and identical in the Swift and Qt hosts.
+  /// The JSON API keeps numeric nulls, full precision, tails and the timeline.
+  static func table(_ result: [String:Any]) -> String {
+    typealias Row = [String:Any]
+    func number(_ n: Any?, _ unit: String = "") -> String {
+      guard let x = n as? NSNumber else { return "—" }
+      return String(format: "%.6g", locale: Locale(identifier:"en_US_POSIX"), x.doubleValue) + unit
+    }
+    func text(_ value: Any?) -> String {
+      guard let s = value as? String else { return "—" }
+      return s.components(separatedBy:.controlCharacters).joined(separator:" ")
+    }
+    var lines = [String]()
+    if result["scope"] as? String == "device" {
+      for device in result["devices"] as? [Row] ?? [] {
+        var fields = [text(device["id"]), text(device["source"]), text(device["state"]),
+                      "busy " + number(device["busyPct"],"%"), "VRAM " + number(device["vramUsedBytes"]," B"),
+                      number(device["temperatureC"]," °C"), number(device["powerW"]," W")]
+        if let memory = device["workerMemory"] as? Row {
+          fields.append("worker VRAM " + number(memory["bytes"]," B") + " (" + text(memory["state"]) + ")")
+        }
+        lines.append(fields.joined(separator:" · "))
+      }
+      if lines.isEmpty { lines.append("No supported device readings.") }
+      if let counters = result["processes"] as? Row {
+        var fields = ["Runtime processes", text(counters["state"])]
+        if counters["state"] as? String == "fresh" {
+          fields += [number(counters["runtimeCPUPct"],"% CPU"), number(counters["runtimeCPUCores"]," cores"),
+                     number(counters["runtimeMemoryBytes"]," B RAM"), number(counters["workerGPUMsPerSecond"]," worker GPU ms/s")]
+        }
+        lines.append(fields.joined(separator:" · "))
+      }
+      if result["truncated"] as? Bool == true { lines.append("Incomplete device coverage.") }
+    } else {
+      let rows = result["rows"] as? [Row] ?? []
+      let compare = result["vary"] as? String
+      if result["partial"] as? Bool == true { lines.append("Incomplete history. Findings suppressed.") }
+      if let compare {
+        lines.append(compare + " " + text(result["before"]) + " → " + text(result["after"]) +
+                     " · " + number(result["matches"]) + " matched groups · " + number(result["unmatchedRequests"]) + " unmatched")
+      } else if result["state"] as? String != "no-source" {
+        lines.append(number(result["observations"]) + " observations · " + number(result["matches"]) + " builds")
+      }
+      for row in rows {
+        var fields = [text(row["source"]), text(row["runtime"]), text(row["model"])]
+        if let version = row["runtimeVersion"] as? String { fields.append(text(version)) }
+        if let revision = row["modelRevision"] as? String { fields.append(text(revision)) }
+        if let quantization = row["quantization"] as? String { fields.append(text(quantization)) }
+        let metrics = row["metrics"] as? [String:Row] ?? [:]
+        if compare != nil {
+          fields.append(number(row["beforeRequests"]) + " → " + number(row["afterRequests"]) + " requests")
+          fields.append(text(row["assessment"]))
+          let slower = row["slower"] as? [String] ?? []
+          for key in slower { fields.append(key + " " + number(metrics[key]?["medianChangePct"],"%")) }
+        } else {
+          fields += [number(row["requests"]," requests"), number(row["failures"]," failed"),
+                     number(row["restarts"]," restarts")]
+          for (key, label) in [("weightedDecodeTPS", "decode"), ("weightedPrefillTPS", "prefill"), ("meanReportedTPS","mean reported")] {
+            if row[key] is NSNumber { fields.append(label + " " + number(row[key]," tok/s")) }
+          }
+          if let timing = metrics["ttft-ms"] { fields.append("first token P95 " + number(timing["p95"]," ms")) }
+        }
+        lines.append(fields.joined(separator:" · "))
+        if result["guide"] != nil {
+          for key in metrics.keys.sorted() {
+            guard let data = metrics[key] else { continue }
+            func ranks(_ values: Row) -> String {
+              let fields = ["p50","p90","p95","p99"].map { number(values[$0]) }
+              return fields.joined(separator:"/") + " (n " + number(values["samples"]) + ")"
+            }
+            let values = compare != nil
+              ? ranks(data["before"] as? Row ?? [:]) + " → " + ranks(data["after"] as? Row ?? [:])
+              : ranks(data)
+            lines.append("  " + key + " P50/90/95/99 " + values)
+          }
+        }
+      }
+      if let matches = result["matches"] as? Int, matches > rows.count { lines.append("Showing \(rows.count) of \(matches).") }
+    }
+    if let note = result["note"] as? String { lines.append(note) }
+    return lines.joined(separator:"\n")
+  }
+}

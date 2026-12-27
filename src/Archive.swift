@@ -91,6 +91,7 @@ final class Archive: IndexDatabase {
     try withTransaction {
       let before = sqlite3_total_changes(db)
       let floor = try advanceRetention(at:index?.now ?? epoch())
+      var dirty:Int? = sqlite3_total_changes(db) == before ? nil : 0
       let encoder = JSONEncoder()
       let event = try prepare("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?)")
       defer { sqlite3_finalize(event) }
@@ -122,6 +123,7 @@ final class Archive: IndexDatabase {
         // can contribute distinct tools, confirmed helper links and end times.
         guard sqlite3_changes(db) != 0 else { continue }
         inserted += 1
+        dirty = min(dirty ?? f.time,f.time)
         if let fields = f.counts.telemetry, !fields.isEmpty { try persist(profile,id,fields) }
         if let key = f.turnKey, Self.validTurn(key) {
           let link = try prepare("INSERT OR IGNORE INTO response_turns VALUES(?,?,?)")
@@ -130,6 +132,7 @@ final class Archive: IndexDatabase {
           try step(link)
         }
       }
+      let beforeDetails = sqlite3_total_changes(db)
       if !timings.isEmpty {
         let lookup = try prepare("SELECT data FROM telemetry WHERE src=? AND eid=?")
         defer { sqlite3_finalize(lookup) }
@@ -169,7 +172,21 @@ final class Archive: IndexDatabase {
           }
         }
       }
+      if sqlite3_total_changes(db) != beforeDetails {
+        let changed = try prepare("SELECT t FROM events WHERE src=? AND eid=?")
+        defer { sqlite3_finalize(changed) }
+        func include(_ source:Int, _ id:String) throws {
+          guard let profile = ids[source] else { return }
+          try check(bind(changed,1,profile)); try check(bind(changed,2,id))
+          try rows(changed) { dirty = min(dirty ?? Int.max,int($0,0)) }
+        }
+        for (source,id,_) in timings { try include(source,id) }
+        for (source,id,_) in toolCalls { try include(source,id) }
+        for (source,id,_,_) in helperLinks { try include(source,id) }
+      }
+      let beforeTurns = sqlite3_total_changes(db)
       if !turns.isEmpty { try storeTurns(turns, floor:floor) }
+      if sqlite3_total_changes(db) != beforeTurns { dirty = 0 }
       if !labEvents.isEmpty || batch.contains(where:{ $0.1.counts.lab != nil }) {
         try storeLab(batch, labEvents, floor:floor)
       }
@@ -184,7 +201,12 @@ final class Archive: IndexDatabase {
         }
       }
       if !names.isEmpty {
-        let title = try prepare("INSERT OR REPLACE INTO names VALUES(?,?,?)")
+        let beforeNames = sqlite3_total_changes(db)
+        let title = try prepare("""
+          INSERT OR REPLACE INTO names SELECT ?1,?2,?3
+          WHERE (\(floor)=0 OR EXISTS(SELECT 1 FROM events WHERE src=?1 AND session=?2))
+          AND NOT EXISTS(SELECT 1 FROM names WHERE src=?1 AND session=?2 AND title=?3)
+          """)
         defer { sqlite3_finalize(title) }
         for (session, text) in names {
           let parts = session.split(separator: "-", maxSplits: 1)
@@ -195,6 +217,7 @@ final class Archive: IndexDatabase {
           try check(bind(title, 3, text))
           try step(title)
         }
+        if sqlite3_total_changes(db) != beforeNames { dirty = 0 }
       }
       if !samples.isEmpty {
         let load = try prepare("INSERT OR REPLACE INTO machine VALUES(?,?)")
@@ -206,7 +229,14 @@ final class Archive: IndexDatabase {
         }
       }
       if let index { try saveCoverage(index, changed:!changes.isEmpty || inserted > 0) }
-      if sqlite3_total_changes(db) != before { try markChanged() }
+      if sqlite3_total_changes(db) != before {
+        var auxiliary:Int?
+        for l in samples { auxiliary = min(auxiliary ?? Int.max,l.t) }
+        for q in quotas { auxiliary = min(auxiliary ?? Int.max,q.time) }
+        for e in labEvents { auxiliary = min(auxiliary ?? Int.max,e.time) }
+        for (_,f) in batch where f.counts.lab != nil { auxiliary = min(auxiliary ?? Int.max,f.time) }
+        try IndexSchema.markChanged(self,dirty:dirty,auxiliary:auxiliary)
+      }
     }
   }
 
@@ -263,6 +293,8 @@ final class Archive: IndexDatabase {
       UPDATE turns SET started=CASE WHEN started IS NULL OR ?4<started THEN ?4 ELSE started END,
         ended=CASE WHEN ended IS NULL OR ?5>ended THEN ?5 ELSE ended END,
         aborted=max(aborted,?6) WHERE src=?1 AND session=?2 AND turn=?3
+        AND ((?4 IS NOT NULL AND (started IS NULL OR ?4<started))
+          OR (?5 IS NOT NULL AND (ended IS NULL OR ?5>ended)) OR ?6>aborted)
       """)
     defer { sqlite3_finalize(update) }
     for t in turns {
@@ -316,9 +348,12 @@ final class Archive: IndexDatabase {
     return result
   }
   func visit(_ start: Int, _ end: Int, only: Set<Int>? = nil, helpers: Bool = false, lab: Bool = false,
-             _ block: (String, Fact) -> Void) throws {
+             _ block: (String, Fact) throws -> Void) throws {
     let selected = only.map { $0.compactMap { ids[$0] }.map(String.init).joined(separator:",") } ?? visible
     if selected.isEmpty { return }
+    // A profile-first scan across several profiles must sort all selected
+    // rows by time. Stream the time index instead to avoid temp-file writes.
+    let order = version > 0 && selected.contains(",") ? " INDEXED BY eventTime" : ""
     var join = hasTelemetry ? " LEFT JOIN telemetry USING(src,eid)" : ""
     var field = hasTelemetry ? "telemetry.data" : "NULL"
     if helpers && hasHelpers {
@@ -335,7 +370,7 @@ final class Archive: IndexDatabase {
     } else { field += ",NULL" }
     let decoder = JSONDecoder()
     try rows(
-      "SELECT src,eid,t,model,session,fresh,cached,output,w,r,\(field) FROM events\(join) WHERE t>=\(start) AND t<\(end) AND src IN (\(selected)) ORDER BY t"
+      "SELECT src,eid,t,model,session,fresh,cached,output,w,r,\(field) FROM events\(order)\(join) WHERE t>=\(start) AND t<\(end) AND src IN (\(selected)) ORDER BY t"
     ) { s in
       guard let i = lookup[int(s, 0)] else { return }
       var c = Counts(fresh:int(s,5),cached:int(s,6),output:int(s,7),write:optionalInt(s,8),reasoning:optionalInt(s,9))
@@ -349,7 +384,7 @@ final class Archive: IndexDatabase {
       let parent = parents[i]?[session] ?? session
       let child = string(s,11), conflicting = int(s,12) != 0, turn = string(s,13)
       let helper = child.isEmpty ? (parent != session ? session : nil) : child
-      block(string(s,1), Fact(time:int(s,2), source:i, model:string(s,3), session:keys[i]+"-"+parent, counts:c,
+      try block(string(s,1), Fact(time:int(s,2), source:i, model:string(s,3), session:keys[i]+"-"+parent, counts:c,
         helper:conflicting ? nil : helper, helperAmbiguous:conflicting ? true : nil, turnKey:turn.isEmpty ? nil : turn))
     }
   }
@@ -397,11 +432,11 @@ final class Archive: IndexDatabase {
     }
   }
 
-  func visitLab(_ start:Int, _ end:Int, lifecycleOnly:Bool = false, _ block:(LabEvent) -> Void) throws {
+  func visitLab(_ start:Int, _ end:Int, lifecycleOnly:Bool = false, _ block:(LabEvent) throws -> Void) throws {
     guard version > 0 && !ids.isEmpty else { return }
     let decoder = JSONDecoder()
     try rows("""
-      SELECT src,eid,t,model,lab_events.data,fresh,cached,output,w,r,telemetry.data FROM lab_events
+      SELECT src,eid,t,model,lab_events.data,fresh,cached,output,w,r,telemetry.data FROM lab_events INDEXED BY labTime
       LEFT JOIN events USING(src,eid,t,model) LEFT JOIN telemetry USING(src,eid)
       WHERE t>=\(start) AND t<\(end) AND src IN (\(visible)) \(lifecycleOnly ? "AND events.eid IS NULL" : "") ORDER BY t,src,eid
       """) { s in
@@ -415,7 +450,7 @@ final class Archive: IndexDatabase {
         }
         counts?.lab = evidence
       }
-      block(LabEvent(source:source,id:string(s,1),time:int(s,2),model:string(s,3),evidence:evidence,counts:counts))
+      try block(LabEvent(source:source,id:string(s,1),time:int(s,2),model:string(s,3),evidence:evidence,counts:counts))
     }
   }
 
@@ -423,7 +458,7 @@ final class Archive: IndexDatabase {
     guard version > 0 && !ids.isEmpty else { return [] }
     var result = [Sample]()
     let decoder = JSONDecoder()
-    try rows("SELECT src,data FROM quota_samples WHERE t>=\(start) AND t<\(end) AND src IN (\(visible)) ORDER BY t") { s in
+    try rows("SELECT src,data FROM quota_samples INDEXED BY quotaTime WHERE t>=\(start) AND t<\(end) AND src IN (\(visible)) ORDER BY t") { s in
       guard let provider = lookup[int(s,0)],
             var sample = try? decoder.decode(Sample.self,from:Data(string(s,1).utf8)),
             sample.profileKey == nil || sample.profileKey == keys[provider] else { return }

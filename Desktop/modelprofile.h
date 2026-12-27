@@ -55,7 +55,9 @@ class ModelProfilePanel final : public QFrame {
     }
     void render() {
         const int d=dimension->currentIndex();
+        if (d < 0 || d >= AM_DIMENSIONS) return;
         const auto n=shape.samples[d];
+        const auto unit=QString::fromLatin1(am_dimension_unit(d));
         measure->setVisible(d<3);
         const bool volume=d<3 && measure->currentIndex()==1;
         qint64 total=0;
@@ -63,7 +65,7 @@ class ModelProfilePanel final : public QFrame {
         const auto p50=am_percentile_bin(&shape,d,50), p95=am_percentile_bin(&shape,d,95);
         coverage->setText(n ? QString("%1/%2 reporting   ·   Median %3   ·   P95 %4   ·   Min %5   ·   Max %6   %7")
             .arg(n).arg(records).arg(range(d,p50),range(d,p95)).arg(shape.minimum[d]).arg(shape.maximum[d])
-            .arg(d<3 ? "tokens" : "ms") + QString("   ·   P90 %1   ·   P99 %2")
+            .arg(unit) + QString("   ·   P90 %1   ·   P99 %2")
                 .arg(range(d,am_percentile_bin(&shape,d,90)),range(d,am_percentile_bin(&shape,d,99)))
             : "No samples reported for this measure");
         for (int i=0;i<am_bin_count(0);i++) {
@@ -74,11 +76,14 @@ class ModelProfilePanel final : public QFrame {
             const qint64 count=volume ? shape.volume[d][i] : shape.bins[d][i];
             bar->setValue(total ? qRound(1000.*count/total) : 0);
             bar->setFormat(n ? QLocale().toString(count) : "—");
-            bar->setToolTip(total ? QString("%1% of %2 · %3 records").arg(100.*count/total,0,'f',1)
-                .arg(volume ? "tokens" : "reporting records").arg(shape.bins[d][i]) : "No volume");
+            const auto interval=range(d,i)+" "+unit;
+            const auto detail=total ? QString("%1% of %2 · %3 records").arg(100.*count/total,0,'f',1)
+                .arg(volume ? "tokens" : "reporting records").arg(shape.bins[d][i]) : "No volume";
+            bar->setToolTip(interval+" · "+detail);
+            bar->setAccessibleName(dimension->currentText()+" · "+bar->toolTip());
             const QString style=QString("QProgressBar{background:#253344;border:0;border-radius:4px;color:white;text-align:center;font-weight:600;} QProgressBar::chunk{background:%1;border-radius:4px;}").arg(i==p95 ? "#a95332" : "#167364");
             if (bar->styleSheet()!=style) bar->setStyleSheet(style);
-            labels[i]->setToolTip(range(d,i));
+            labels[i]->setToolTip(interval);
             labels[i]->setText(d ? range(d,i) : (i==am_bin_count(d)-1 ? QString(">1M") :
                 QString("≤%1k").arg(am_bound(d,i)/1000)));
         }
@@ -128,7 +133,9 @@ public:
         plots->setContentsMargins(0,0,0,0);
         body->addWidget(histogram);
         auto header=new QHBoxLayout;
-        dimension->addItems({"Input incl. reads","Output","Excl. reads","First token","Turn time","Total time"});
+        for (int d=0; d<AM_DIMENSIONS; ++d)
+            dimension->addItem(QString::fromLatin1(am_dimension_title(d)),QString::fromLatin1(am_dimension(d)));
+        dimension->setObjectName("modelDistribution");
         dimension->setAccessibleName("Model record distribution");
         header->addWidget(dimension);
         measure->addItems({"Records","Tokens"});
@@ -136,7 +143,9 @@ public:
         header->addWidget(measure);
         connect(measure,&QComboBox::currentIndexChanged,this,[this]{ render(); });
         header->addWidget(coverage,1);
-        coverage->setToolTip("Median and P95 are ranges containing the 50th and 95th percentile records.");
+        coverage->setObjectName("modelCoverage");
+        coverage->setToolTip("Percentiles are ranges containing the ranked records. Speed bins use individual requests. "
+                             "Weighted rates use total timed tokens divided by their measured durations.");
         coverage->setWordWrap(true);
         coverage->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         plots->addLayout(header);
@@ -207,6 +216,8 @@ public:
         if (!speed.isEmpty()) text << QString("Observed output tok/s   ·   Last full minute %1   ·   Peak %2   ·   Average %3")
             .arg(speed["lastMinuteTPS"].toDouble(),0,'f',2).arg(speed["peakMinuteTPS"].toDouble(),0,'f',2)
             .arg(speed["averageTPS"].toDouble(),0,'f',2);
+        if (b.samples.value("prefill-tps")) text << QString("Prefill %1 tok/s (%2 timed)")
+            .arg(b.metric(12+detailNames().indexOf("prefill-tps"))).arg(b.samples.value("prefill-tps"));
         if (b.samples.value("decode-tps")) text << QString("Decode %1 tok/s (%2 timed)")
             .arg(b.metric(12+detailNames().indexOf("decode-tps"))).arg(b.samples.value("decode-tps"));
         if (b.samples.value("reported-tps")) text << QString("Mean reported %1 tok/s (%2 requests)")

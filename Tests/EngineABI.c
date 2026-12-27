@@ -2,6 +2,10 @@
 #include <stdint.h>
 #include <stdio.h>
 
+static void count_bucket(void *context, const AMBucketV1 *bucket) {
+    if (context && bucket) ++*(int *)context;
+}
+
 /* Use a C compiler and the public header on every host. Return a failure even
  * in optimized builds if the loaded binary has the wrong ABI or scalar widths. */
 int main(void) {
@@ -33,5 +37,22 @@ int main(void) {
     am_engine_v1_free(error);
     am_engine_v1_free(NULL);
     if (!valid) return 1;
+
+    void *reader = am_engine_v1_reader();
+    if (!reader) return 1;
+    int visits = 0;
+    length = -1;
+    uint8_t *missing = am_engine_v1_project(reader, query, sizeof query - 1,
+                                           &length, &visits, NULL);
+    const int rejected = !missing && length == 0;
+    am_engine_v1_free(missing);
+    /* A malformed rendering request must never publish partial buckets. */
+    error = am_engine_v1_project(reader, query, sizeof query - 1,
+                                 &length, &visits, count_bucket);
+    const int no_buckets = error && length > 1 && !visits;
+    am_engine_v1_free(error);
+    am_engine_v1_close(reader);
+    am_engine_v1_close(NULL);
+    if (!rejected || !no_buckets) return 1;
     return 0;
 }

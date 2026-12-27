@@ -89,31 +89,36 @@ struct FinanceAmounts {
 /// Local alternatives remain independent scenarios even when all are priced.
 private struct FinanceLocal {
   var usage = Savings.Period(id: "Month")
-  var measuredWh = 0.0, measured = 0
+  var measuredWh = 0.0, measured = 0, energyObservations = 0
   var alternatives = [String: APICost]()
 
   mutating func add(_ fact: Fact, settings: FinanceSettings.Local?, catalog: PriceBook.Catalog) {
     let c = fact.counts
-    usage.counts += c
+    // Standard text tokens only, using the same write assumption as savings.
+    let text = Counts(fresh: c.fresh, cached: c.cached, output: c.output)
+    usage.counts += text
     usage.records += 1
     if c.fresh + c.cached > ClaudePrice.threshold {
-      usage.longCounts += c
+      usage.longCounts += text
       usage.longRecords += 1
     }
-    if let energy = c.lab?.energyWh, (0...1e6).contains(energy) {
-      measuredWh += energy
-      measured += 1
-    }
+    observeEnergy(c.lab?.energyWh)
     for model in settings?.alternatives ?? [] {
-      // Standard text tokens only, using the same write assumption as savings.
-      let text = Counts(fresh: c.fresh, cached: c.cached, output: c.output)
       alternatives[model, default: APICost()] += priced(catalog.quote(model, at: fact.time, counts: text).cost)
+    }
+  }
+
+  mutating func observeEnergy(_ wh: Double?) {
+    energyObservations += 1
+    if let wh, (0...1e6).contains(wh) {
+      measuredWh += wh
+      measured += 1
     }
   }
 
   func report(_ period: FinancePeriod, settings: FinanceSettings.Local?) -> (json: ObjectMap, usd: Double?) {
     let meter = settings?.kWhByMonth?[period.month]
-    let recorded = measured > 0 && measured == usage.records ? measuredWh / 1000 : nil
+    let recorded = measured > 0 && measured == energyObservations ? measuredWh / 1000 : nil
     let kWh = meter ?? recorded
     let energyCost = settings?.usdPerKWh.flatMap { unit in kWh.map { $0 * unit } }
     var amortization: Double?
@@ -149,7 +154,7 @@ private struct FinanceLocal {
     }
     let source = meter != nil ? "configured-month" : (recorded != nil ? "recorded-requests" : "unknown")
     let json: ObjectMap = [
-      "records": usage.records, "tokens": usage.counts.total, "energyRecords": measured,
+      "records": usage.records, "tokens": usage.counts.total, "energyRecords": measured, "energyObservations": energyObservations,
       "recordedWh": amount(measured > 0 ? measuredWh : nil), "energySource": source,
       "kWh": amount(kWh), "usdPerKWh": amount(settings?.usdPerKWh),
       "electricityUSD": amount(energyCost), "amortizationUSD": amount(amortization),
@@ -253,6 +258,16 @@ struct FinanceReport {
     }
   }
 
+  /// Include explicitly attributed energy on failed requests without usage.
+  /// A restart is an observation about the runtime, not an inference request.
+  mutating func addLifecycle(_ event: LabEvent) {
+    guard event.counts == nil, event.evidence.kind != .restart,
+          event.time >= period.from, event.time < period.until,
+          profiles.indices.contains(event.source), profiles[event.source].enabled, profiles[event.source].kind == 6
+    else { return }
+    local.observeEnergy(event.evidence.energyWh)
+  }
+
   /// Archive.visit is chronological. Keep a bounded number of groups in memory.
   mutating func add(_ fact: Fact) {
     guard !invalid, fact.time >= period.from, fact.time < period.until,
@@ -298,24 +313,39 @@ struct FinanceReport {
 
 extension FinanceReport {
   private func windows(_ plan: FinanceSettings.Plan, meter: Meter?, readings: [Sample]) -> [ObjectMap] {
-    let indexes = profiles.indices.filter { profiles[$0].enabled && plan.accounts.contains(profiles[$0].key) }
-    return [300, 10080].map { minutes -> ObjectMap in
+    let indexes = Set(profiles.indices.filter { profiles[$0].enabled && plan.accounts.contains(profiles[$0].key) })
+    let values = (readings + (meter?.limits ?? [])).filter { indexes.contains($0.provider) && QuotaPolicy.valid($0) }
+    let current = QuotaPolicy.latest(values, now: period.now, allowStale: true)
+    func selected(_ minutes: Int) -> Sample? {
+      let options = current.values.filter { $0.minutes == minutes }
+      return options.filter { $0.valid(period.now) }.max { $0.time < $1.time }
+        ?? options.max { $0.time < $1.time }
+    }
+    func conflict(_ q: Sample) -> Bool {
+      values.contains { other in
+        other.minutes == q.minutes && other.time == q.time && other.valid(period.now) &&
+          (other.used != q.used || other.reset != q.reset || other.weeklyOnlyPlan != q.weeklyOnlyPlan)
+      }
+    }
+    let weekly = selected(10080)
+    return QuotaPolicy.windows.map { minutes -> ObjectMap in
       var row: ObjectMap = ["minutes": minutes, "usedPct": NSNull(), "state": "unknown"]
       guard period.current else { row["state"] = "historical"; return row }
-      let observations = (readings + (meter?.limits ?? [])).filter {
-        $0.minutes == minutes && indexes.contains($0.provider) && $0.valid(period.now)
-      }
-      if let q = observations.max(by: { $0.time < $1.time }) {
-        if observations.contains(where: { $0.time == q.time && ($0.used != q.used || $0.reset != q.reset) }) {
+      let sample = selected(minutes)
+      if minutes == 300, let weekly, !conflict(weekly),
+         let tier = QuotaPolicy.noFiveHourCap(weekly.provider, five: sample, week: weekly, now: period.now) {
+        row["state"] = "uncapped"
+        row["plan"] = tier
+        row["observed"] = weekly.time
+      } else if let q = sample {
+        row["observed"] = q.time
+        if q.valid(period.now) && conflict(q) {
           row["state"] = "conflict"
         } else {
-          row["usedPct"] = q.used
-          row["state"] = "fresh"
-          row["observed"] = q.time
+          row["state"] = q.state(period.now)
           row["reset"] = q.reset
+          if q.valid(period.now) { row["usedPct"] = q.used }
         }
-      } else if minutes == 300, indexes.contains(where: { meter?.noFiveHourCap($0, at: period.now) != nil }) {
-        row["state"] = "uncapped"
       }
       return row
     }
@@ -336,7 +366,7 @@ extension FinanceReport {
     return (["monthlyUSD": amount(monthly), "basis": "configured monthly fees", "plans": rows], monthly)
   }
 
-  private func checks(billed: Double?, recurring: Double?, operating: Double?, projected: Double?) -> [ObjectMap] {
+  private func checks(billed: Double?, recurring: Double?, operating: Double?, projected: Double?, incomplete: Bool) -> [ObjectMap] {
     (settings.budgets ?? []).map { budget -> ObjectMap in
       let limit = Double(budget.limitCents) / 100, warn = budget.warnPct ?? 80
       let usd: Double?, unpriced: Int
@@ -351,11 +381,12 @@ extension FinanceReport {
       }
       let prediction = budget.basis == "api" && budget.project == nil ? projected : nil
       let state: String
-      if let value = usd {
+      if let raw = usd {
+        let value = (raw * 1e9).rounded() / 1e9
         if value >= limit { state = "reached" }
         else if let prediction, prediction >= limit { state = "projected" }
         else if value >= limit * warn / 100 { state = "near" }
-        else { state = unpriced > 0 ? "partial" : "below" }
+        else { state = unpriced > 0 || (incomplete && budget.basis == "api") ? "partial" : "below" }
       } else { state = "unknown" }
       var row: ObjectMap = ["basis": budget.basis, "limitUSD": limit, "warnPct": warn, "state": state,
                             "usedUSD": amount(usd), "usedPct": amount(usd.map { 100 * $0 / limit }),
@@ -386,7 +417,7 @@ extension FinanceReport {
     let incomplete = (archive["partial"] as? Bool == true) || (archive["retentionCutoff"] as? Int ?? 0) > period.from || archive["state"] as? String == "missing"
     let estimate = forecast.report(period, totals: overall, incomplete: incomplete)
     let model = local.report(period, settings: settings.local)
-    let budgets = checks(billed: billed, recurring: fees.usd, operating: model.usd, projected: estimate.usd)
+    let budgets = checks(billed: billed, recurring: fees.usd, operating: model.usd, projected: estimate.usd, incomplete: incomplete)
     let alerts = budgets.filter { ["near", "projected", "reached"].contains($0["state"] as? String ?? "") }
     let coverage: ObjectMap = [
       "firstAt": first as Any? ?? NSNull(), "lastAt": last as Any? ?? NSNull(), "activeDays": days.count,

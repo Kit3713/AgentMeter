@@ -352,21 +352,8 @@ final class LogReader {
             write: u["cache_write_input_tokens"] as? Int,
             reasoning: u["reasoning_output_tokens"] as? Int)
             .notingCache(u["cached_input_tokens"], input: u["input_tokens"]), turnKey:turnKey)
-      } else if p["type"] as? String == "token_count", let q = p["rate_limits"] as? ObjectMap,
-        (q["limit_id"] as? String ?? "codex") == "codex"
-      {
-        for k in ["primary", "secondary"] {
-          guard let d = q[k] as? ObjectMap, let raw = d["used_percent"] as? NSNumber,
-            !isBoolean(raw), (0...100).contains(raw.doubleValue) else {
-            continue
-          }
-          h.observe(
-            Sample(
-              provider: index, minutes: number(d, "window_minutes"), used: raw.doubleValue,
-              reset: d["resets_at"] as? Int ?? 0, time: t,
-              weeklyOnlyPlan: sources[index].kind == 0 && k == "primary" && number(d,"window_minutes") == 10080
-                && q["secondary"] is NSNull ? PlanParser.codexTier(q["plan_type"]) : nil))
-        }
+      } else if p["type"] as? String == "token_count", let q = p["rate_limits"] as? ObjectMap {
+        for reading in PlanParser.codexWindows(q, account:false, index:index, at:t) { h.observe(reading) }
       } else if obj["type"] as? String == "event_msg", let k = p["type"] as? String,
         ["task_started", "task_complete", "turn_aborted"].contains(k), t > 0, t <= h.now + 120
       {
@@ -385,7 +372,7 @@ final class LogReader {
 extension LogReader {
   func other(_ line: Data, _ s: String, _ index: Int) {
     guard let json = try? JSONSerialization.jsonObject(with: line) as? ObjectMap else { return }
-    if sources[index].kind == 6 || (sources[index].kind == 5 && (json["usage"] != nil || json["usageMetadata"] != nil)) {
+    if sources[index].kind == 6 || (sources[index].kind == 5 && (json["usage"] != nil || json["usageMetadata"] != nil || json["stats"] != nil || json["eval_count"] != nil || json["timings"] != nil || json["agentmeter"] != nil)) {
       local(json, index)
       return
     }
@@ -432,14 +419,23 @@ extension LogReader {
 extension LogReader {
   // Dedicated local usage folders only. Never save response text or prompt fields.
   func local(_ json: ObjectMap, _ index: Int) {
-    let lab = sources[index].kind == 6 ? LabEvidence.parse(json) : nil
+    var lab = sources[index].kind == 6 ? LabEvidence.parse(json) : nil
     let model = (json["model"] ?? json["modelVersion"] ?? json["model_instance_id"]) as? String ?? ""
     guard (model.isEmpty && lab?.kind == .restart) ||
       model.range(of: #"\A[a-zA-Z0-9./ _:@+-]{1,120}\z"#, options:.regularExpression) != nil else { return }
     let iso = (json["timestamp"] ?? json["created_at"] ?? json["createTime"]) as? String
-    guard let when = iso.flatMap(parseTime) ?? (json["created"] as? Int) ?? (json["created_at"] as? Int) else { return }
-    let ollama = json["done"] as? Bool == true && json["eval_count"] != nil
-    let identifier = (json["id"] ?? json["responseId"] ?? json["response_id"]) as? String ?? (ollama ? model + "@" + (iso ?? "") : "")
+    let isoTime = iso.flatMap(parseTime)
+    func unixTime(_ raw: Any?) -> Int? {
+      guard let value = raw as? NSNumber, !isBoolean(value) else { return nil }
+      return raw as? Int
+    }
+    guard let when = isoTime ?? unixTime(json["created"]) ?? unixTime(json["created_at"]) else { return }
+    let ollama = json["eval_count"] != nil
+    let rawID = json["id"] ?? json["responseId"] ?? json["response_id"]
+    // A generated key needs a real timestamp. Never collapse every invalid
+    // response from the same model onto a single model-name placeholder.
+    let fallback = ollama && isoTime != nil ? model + "@" + (iso ?? "") : ""
+    let identifier = rawID as? String ?? fallback
     guard !identifier.isEmpty, identifier.utf8.count <= 256, !identifier.utf8.contains(0),
           when > 0, when <= h.now + 120 else { return }
     // An explicit restart or failed request remains useful even without a token
@@ -454,10 +450,9 @@ extension LogReader {
     let valid = reportedCount
     var counts = Counts()
     if ollama {
-      guard let input = valid(json["prompt_eval_count"]), let out = valid(json["eval_count"]),
-        json["id"] != nil || iso != nil else { return }
-      let cached = valid(json["prompt_eval_cached_count"]) ?? 0
-      guard cached <= input else { return }
+      guard let done = json["done"] as? NSNumber, isBoolean(done), done.boolValue,
+            let input = valid(json["prompt_eval_count"]), let out = valid(json["eval_count"]),
+            let cached = valid(json["prompt_eval_cached_count"] ?? 0), cached <= input else { return }
       var extra = [String:Int]()
       for (name,key) in [("load-ms","load_duration"),("eval-ms","eval_duration"),("prefill-ms","prompt_eval_duration"),("total-ms","total_duration")] {
         if let ns = json[key] as? Int, (0...86_400_000_000_000).contains(ns),
@@ -537,7 +532,7 @@ extension LogReader {
         extra["eval-ms"]=duration
       }
       if let n=valid(t["prompt_n"]), let read=valid(t["cache_n"] ?? 0),
-         n+read==counts.fresh+counts.cached, (counts.cached==read || counts.cached==0),
+         n+read==counts.fresh+counts.cached, (counts.cached==read || !counts.cacheObserved),
          counts.write==nil, let duration=ms("prompt_ms") {
         counts.cached=read
         counts.fresh=n
@@ -548,6 +543,7 @@ extension LogReader {
       if !extra.isEmpty { counts.telemetry=extra }
     }
     enrich(json,&counts)
+    if lab?.kind == .request && counts.telemetry?["finish-code"] == 5 { lab?.kind = .failed }
     counts.lab = lab
     lab?.apply(to: &counts)
     withUsage = counts.total > 0

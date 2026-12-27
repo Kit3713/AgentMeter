@@ -1,6 +1,7 @@
 #pragma once
 #include <QtCore>
 #include <AgentMeterCore.h>
+#include <AgentMeterEngine.h>
 #include <memory>
 
 int runQuery(int argc, char **argv);
@@ -14,18 +15,9 @@ inline const QStringList &outcomes()
 inline const QStringList &detailNames()
 {
     static const QStringList names = QStringList{"cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms",
-        "decode-tps","prefill-tps","reported-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"} + outcomes();
+        "decode-tps","prefill-tps","reported-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"} + outcomes() + QStringList{"queue-ms"};
     return names;
 }
-
-struct Event {
-    qint64 at = 0;
-    QString provider, model, session;
-    qint64 fresh = 0, cached = 0, output = 0, write = -1, thinking = -1;
-    QMap<QString,qint64> details;
-    AMCost cost{};
-    qint64 total() const { return fresh + cached + output; }
-};
 
 struct Bucket {
     double inputUSD=0, cachedUSD=0, outputUSD=0, writeUSD=0;
@@ -41,16 +33,13 @@ struct Bucket {
     QMap<QString,qint64> sums, samples;
     // One implicitly shared profile on model groups only. Copies detach when updated.
     QList<AMModelProfile> shape;
-    void detail(const QString &key, qint64 n);
     QJsonObject distributions() const;
     qint64 total() const { return fresh + cached + output; }
-    void add(const Event &e, bool profile = false);
     void combine(const Bucket &b);
     qint64 metric(int index) const;
 };
 struct Metrics : Bucket {
     QMap<qint64, Bucket> minutes;
-    void add(const Event &e, bool profile = false);
     QJsonObject observedOutput(qint64 from, qint64 until) const;
     qint64 peakMinute() const {
         qint64 peakTokens=0;
@@ -70,6 +59,7 @@ struct Sample {
     qint64 parentAI = 0;
     QString inherited;
     qint64 parent = 0;
+    qint64 started = 0;
 };
 using Processes = QHash<qint64, Sample>;
 QJsonArray processTree(const QJsonArray &rows, const QString &rank = "cpuPct", qint64 root = 0);
@@ -95,9 +85,11 @@ struct Snapshot {
     qint64 now = 0, periodStart = 0, periodEnd = 0;
     int files = 0, unreadable = 0;
     bool partial = false;
-    QJsonObject impact, quotas;
+    QJsonObject impact, quotas, localRates;
     // In-process only. Never include profile paths in remote or IPC replies.
-    QJsonObject engineContext, engineMeter, engineImpact;
+    QJsonObject engineContext, engineMeter, engineImpact, estimated;
+    QMap<QString,QJsonObject> activity;
+    QString collectionError;
     QJsonArray localUsage, calendarUsage;
     qint64 firstLocal=0;
     double sampleSeconds = 0;
@@ -121,25 +113,8 @@ struct Snapshot {
 };
 
 class Reader {
-    QDate day, since, until;
-    QString localRoot;
-    qint64 windowEnd = 0, sevenStart = 0, monday = 0, monthStart = 0;
-    QMap<QString, qint64> offsets;
-    QSet<QString> oversized;
-    QSet<QByteArray> seen;
-    struct Fragment {
-        QString model, session;
-        qint64 minute;
-        bool reported;
-        QSet<QByteArray> calls;
-        QString helper;
-    };
-    QHash<QByteArray,Fragment> fragments;
-    QMap<QString,QByteArray> checkpoints;
-    QMap<QString,qint64> modified;
-    struct Turn { QString id, model; qint64 minute; };
-    QMap<QString,Turn> turns;
-    QMap<QString,QString> activeTurns;
+    QDate since, until;
+    std::unique_ptr<void,decltype(&am_engine_v1_close)> session{am_engine_v1_reader(),am_engine_v1_close};
     Snapshot result;
     Processes previous;
     Sample previousSelf;
@@ -148,11 +123,9 @@ class Reader {
     std::unique_ptr<AMGPUState,decltype(&am_gpu_free)> gpu{am_gpu_create(),am_gpu_free};
 #endif
     QElapsedTimer clock;
-    bool add(QString id, Event e, const QString &split = {});
-    void parse(const QByteArray &line, const QString &source, const QString &session, const QString &helper);
-    void antigravity(const QString &path, int &rows);
 public:
     explicit Reader(QDate from = {}, QDate through = {}) : since(from), until(through) {}
     void warmUp();
-    Snapshot scan(const QString &home, const QString &local = {}, bool unlimited = false,bool resourcesOnly=false,bool localOnly=false);
+    void setQuotaObservations(const QJsonObject &windows) { result.quotas=windows; }
+    Snapshot scan(const QString &home, const QString &local = {}, bool unlimited = false,bool resourcesOnly=false,bool localOnly=false,bool collect=false);
 };

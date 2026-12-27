@@ -17,16 +17,19 @@ struct IncidentObservation {
   let triggered: Bool, severity: String, confidence: String
   let observed: Double?, baseline: Double?, unit: String, samples: Int, baselineSamples: Int
   let cause: String, action: String, evidence: [String: Any]
+  let window: IncidentPeriod?
 
   init(_ rule: Rule, host: String = "local", identity: String = "local", scope: String,
        key: String = "", title: String, triggered: Bool, severity: String = "review",
        confidence: String = "medium", observed: Double?, baseline: Double? = nil, unit: String,
-       samples: Int, baselineSamples: Int = 0, cause: String, action: String, evidence: [String: Any] = [:]) {
+       samples: Int, baselineSamples: Int = 0, cause: String, action: String, evidence: [String: Any] = [:],
+       window: IncidentPeriod? = nil) {
     // Stable across relaunches and alias changes. This local grouping key is never
     // an authorization token. Do not store hostnames, session IDs or models in state.
     let bytes = [identity, rule.rawValue, key].map { "\($0.utf8.count):\($0)" }.joined().utf8
     let hash = UInt64(truncatingIfNeeded: LogReader.fingerprint(bytes))
-    id = String(format: "%016llx", hash)
+    let hex = String(hash, radix: 16)
+    id = String(repeating: "0", count: 16 - hex.count) + hex
     self.rule = rule
     self.host = host
     self.scope = scope
@@ -42,9 +45,11 @@ struct IncidentObservation {
     self.cause = cause
     self.action = action
     self.evidence = evidence
+    self.window = window
   }
 
-  func json(in period: IncidentPeriod, state: String, details: Bool) -> [String: Any] {
+  func json(in selection: IncidentPeriod, state: String, details: Bool) -> [String: Any] {
+    let period = window ?? selection
     var row: [String: Any] = [
       "id": id, "rule": rule.rawValue, "state": state, "title": title, "host": host, "scope": scope,
       "severity": severity, "confidence": confidence, "unit": unit, "samples": samples,

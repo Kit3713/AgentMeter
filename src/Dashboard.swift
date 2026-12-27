@@ -11,6 +11,7 @@ func left(_ m: Meter, _ p: Int) -> Int? {
   m.tightest(p)?.remaining
 }
 final class Store: ObservableObject {
+  weak var retentionCollector: Collector?
   let inventory = MachineState()
   lazy var prices = PriceEditor()
   @Published var inspector: Store?
@@ -117,6 +118,7 @@ final class Store: ObservableObject {
       if tab == 3 { comparison?.data = data }
     }
   }
+  @Published var workspaceTool = WorkspaceTool.analytics
   @Published var tab = 2 {
     didSet {
       if !isResourcePage {
@@ -257,6 +259,10 @@ final class Store: ObservableObject {
         self.loading = false
       }
     }
+  }
+  func explore(_ tool:WorkspaceTool) {
+    workspaceTool = tool
+    show(9)
   }
   func show(_ n: Int) {
     inspector = nil
@@ -622,10 +628,10 @@ struct Period {
 let ink = Color(red: 0.055, green: 0.067, blue: 0.09)
 var accent: Color { Glance.tint(UserDefaults.standard.integer(forKey:"accentIndex")) }
 let soft = Color.white.opacity(0.55)
-let pages = ["History", "Performance", "Agents", "Quotas", "Diagnostics", "Disk I/O", "Settings", "Local AI", "Fleet"]
+let pages = ["History", "Performance", "Agents", "Quotas", "Diagnostics", "Disk I/O", "Settings", "Local AI", "Fleet", "Workspace"]
 let symbols = [
   "chart.bar.xaxis", "cpu", "square.stack.3d.up", "gauge.with.dots.needle.50percent",
-  "waveform.path.ecg", "internaldrive", "gearshape", "server.rack", "network",
+  "waveform.path.ecg", "internaldrive", "gearshape", "server.rack", "network", "rectangle.3.group",
 ]
 private struct ReadingStatus: View {
   @ObservedObject var store: Store
@@ -678,7 +684,7 @@ struct Dashboard: View {
         }.padding(.bottom, 22).padding(.leading, 7)
         Text("MONITOR").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
           .leading, 10)
-        ForEach([2, 1, 5, 7, 8, 4, 0, 3], id: \.self) { nav($0) }
+        ForEach([2, 1, 5, 7, 8, 4, 0, 3, 9], id: \.self) { nav($0) }
         Divider().padding(.vertical, 12)
         HStack {
           Text("TOKENS TODAY  ·  QUOTA LEFT").font(.caption2.bold()).tracking(1).foregroundStyle(soft)
@@ -762,6 +768,14 @@ struct Dashboard: View {
               if store.loading { ProgressView().controlSize(.small) }
               PeriodPicker(store:store)
             }
+            if store.tab != 9 {
+              Menu {
+                ForEach(WorkspaceTool.allCases,id:\.self) { tool in
+                  Button { store.explore(tool) } label: { Label(tool.title,systemImage:tool.symbol) }
+                }
+              } label: { Label("Explore",systemImage:"rectangle.3.group") }
+              .fixedSize().help("Explore indexed history and diagnostics")
+            }
             ReadingStatus(store: store)
           }
           if [0, 1, 5].contains(store.tab) { PeriodDates(store:store) }
@@ -772,6 +786,8 @@ struct Dashboard: View {
               SystemView(store: store, d: store.frozen ?? d, disk: store.tab == 5)
             } else if store.tab == 0 {
               HistoryView(store: store)
+            } else if store.tab == 9 {
+              OperationsView(selection:$store.workspaceTool, collector:store.retentionCollector)
             } else if store.tab == 8 {
               MachineList(now:d.meter.updated,state:store.inventory,local:d)
             } else if store.tab == 7 {

@@ -1,0 +1,292 @@
+import Foundation
+import AgentMeterCore
+#if os(macOS)
+import Darwin
+#elseif os(Linux)
+import Glibc
+#elseif os(Windows)
+import WinSDK
+#endif
+
+// Only counters cross the status-line boundary. Never retain the incoming payload.
+enum ClaudeFeed {
+  static var file: URL { support.appendingPathComponent("claude-limits.json") }
+  static func path(_ index:Int) -> URL {
+    index==1 ? file : support.appendingPathComponent("claude-limits-\(keys[index]).json")
+  }
+  static func readings(_ index:Int) -> [Sample] {
+    guard sources.indices.contains(index),sources[index].kind==1,sources[index].enabled,
+      let info = try? path(index).resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey]),
+      info.isRegularFile == true, info.isSymbolicLink == false, (info.fileSize ?? Int.max) <= 8192,
+      let bytes=try? Data(contentsOf:path(index)), bytes.count <= 8192,
+      let rows=try? JSONDecoder().decode([Sample].self,from:bytes)
+    else { return [] }
+    return rows.compactMap { row in
+      guard row.provider == 1, row.profileKey == nil || row.profileKey == keys[index] else { return nil }
+      // Callbacks never establish a plan tier, regardless of extra fields in a file.
+      return Sample(provider:index, minutes:row.minutes, used:row.used, reset:row.reset,
+                    time:row.time, profileKey:keys[index])
+    }
+  }
+  static var heartbeat: URL { support.appendingPathComponent("claude-status-time") }
+  static func readInput(_ input: FileHandle) throws -> Data? {
+    let maximum = 1_048_576
+    var bytes = Data()
+    while let chunk = try input.read(upToCount:min(65536,maximum + 1 - bytes.count)), !chunk.isEmpty {
+      bytes.append(chunk)
+      if bytes.count > maximum { return nil }
+    }
+    return bytes
+  }
+  static func parse(_ data: Data, now: Int) -> [Sample]? {
+    guard data.count <= 1_048_576, let root = try? JSONSerialization.jsonObject(with:data) as? ObjectMap else { return nil }
+    return parseRates(root["rate_limits"] as? ObjectMap ?? [:], now: now)
+  }
+  static func parseRates(_ rates: ObjectMap, now: Int) -> [Sample] {
+    var out = [Sample]()
+    for (name, minutes) in [("five_hour",300),("seven_day",10080)] {
+      guard let window = rates[name] as? [String:Any],
+        let n = QuotaPolicy.number(window["used_percentage"]), (0...100).contains(n.doubleValue),
+        let reset = QuotaPolicy.number(window["resets_at"]) as? Int, reset > now else { continue }
+      out.append(Sample(provider:1,minutes:minutes,used:n.doubleValue,reset:reset,time:now))
+    }
+    return out
+  }
+  // A partial status update must never refresh the other window's timestamp.
+  static func merged(_ previous: [Sample], _ incoming: [Sample], now: Int) -> [Sample] {
+    var windows = [Int: Sample]()
+    for value in previous + incoming where value.provider == 1 &&
+      am_quota_fresh(1,Int32(clamping:value.minutes),value.used,Int64(value.reset),Int64(value.time),Int64(now)) {
+      if let old = windows[value.minutes], old.time > value.time { continue }
+      windows[value.minutes] = value
+    }
+    return windows.values.sorted { $0.minutes < $1.minutes }
+  }
+  static func save(_ incoming: [Sample], now: Int, index:Int=1) throws {
+    let file=path(index)
+    // Separate lock inode because atomic replacement changes the data inode.
+    let lock = file.deletingPathExtension().appendingPathExtension("lock")
+    #if os(Windows)
+    let handle = lock.path.withCString(encodedAs: UTF16.self) {
+      CreateFileW($0, DWORD(GENERIC_WRITE), 0, nil, DWORD(OPEN_ALWAYS), DWORD(FILE_ATTRIBUTE_NORMAL), nil)
+    }
+    guard let handle, handle != INVALID_HANDLE_VALUE else { throw CocoaError(.fileWriteUnknown) }
+    defer { CloseHandle(handle) }
+    #else
+    let fd = open(lock.path, O_CREAT | O_RDWR, 0o600)
+    guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+    defer { _ = close(fd) }
+    guard lockf(fd, F_LOCK, 0) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    #endif
+    let previous = (try? Data(contentsOf: file)).flatMap {
+      try? JSONDecoder().decode([Sample].self, from: $0)
+    } ?? []
+    let next = merged(previous, incoming, now: now)
+    let unchanged = previous.count == next.count && zip(previous, next).allSatisfy { a, b in
+      a.provider == b.provider && a.minutes == b.minutes && a.reset == b.reset &&
+      a.used == b.used && b.time >= a.time && b.time - a.time < 60
+    }
+    if !unchanged { try JSONEncoder().encode(next).write(to: file, options: .atomic) }
+  }
+  static func lastEmpty() -> Int? {
+    (try? String(contentsOf:heartbeat, encoding:.utf8)).flatMap(Int.init)
+  }
+  static func status(_ m: Meter, now: Int) -> String {
+    guard sources[1].enabled else { return "Claude Code is disabled in Sources." }
+    let windows = m.limits.filter { $0.provider == 1 && $0.valid(now) }
+    if m.noFiveHourCap(1,at:now) == "Ultra" { return "Claude Ultra · No 5-hour cap. The weekly limit still applies." }
+    if windows.count >= 2 { return "Both Claude Code quota windows are fresh." }
+    if let w = windows.first {
+      return "Claude Code reports the \(w.minutes == 300 ? "5-hour" : "7-day") window only. The other window has no fresh data."
+    }
+    if let warning = m.problems.first(where: { $0.hasPrefix("Claude quota") }) { return warning }
+    if let t = lastEmpty(), t <= now && now - t < 1800 {
+      return "Claude Code ran the status line \(duration(now-t)) ago without a current 5-hour or 7-day quota. Token tracking is independent."
+    }
+    if m.limits.contains(where: { $0.provider == 1 }) {
+      return "The last Claude Code quota expired. Waiting for a fresh status update."
+    }
+    let settings = home.appendingPathComponent(".claude/settings.json")
+    guard let bytes = try? Data(contentsOf:settings),
+          let obj = try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+          let line = obj["statusLine"] as? [String:Any], let cmd = line["command"] as? String,
+          cmd.contains("agentmeter"), cmd.contains("statusline") else {
+      return "No AgentMeter status line detected in personal Claude Code settings. See Settings → Connect subscription limits."
+    }
+    guard fm.isExecutableFile(atPath:home.appendingPathComponent(".local/bin/agentmeter").path) else {
+      return "The AgentMeter CLI link is missing. Check Diagnostics."
+    }
+    return "No Claude quota received. Desktop can log tokens without running a terminal status line. Check Claude usage or let an eligible interactive Claude Code terminal session respond normally."
+  }
+}
+
+// The CLI paints a terminal using cursor movement, including incremental updates.
+// Keep a bounded character grid in memory. Never log or persist terminal output.
+struct PlanScreen {
+  var rows = Array(repeating:Array(repeating:Character(" "),count:140),count:48)
+  var x = 0, y = 0
+  // Everything printed so far. A long startup message pushes the plan name off the screen.
+  var printed = ""
+  mutating func render(_ data:Data) -> String {
+    var state = 0, seq = ""
+    for c in String(decoding:data,as:UTF8.self).unicodeScalars {
+      if state == 3 {
+        if c.value == 7 { state = 0 } else if c.value == 27 { state = 1 }
+        continue
+      }
+      if c.value == 27 { state = 1; continue }
+      if state == 1 {
+        state = c == "[" ? 2 : c == "]" ? 3 : 0
+        seq = ""
+        continue
+      }
+      if state == 2 {
+        if c.value < 64 { if seq.count < 32 { seq.unicodeScalars.append(c) }; continue }
+        state = 0
+        if c != "m" { printed += " " }
+        let args = seq.split(separator:";").compactMap { Int($0) }
+        let n = min(1000,max(1,args.first ?? 1))
+        switch c {
+        case "A": y -= n
+        case "B": y += n
+        case "C": x += n
+        case "D": x -= n
+        case "G": x = n-1
+        case "H","f": y = n-1; x = args.count > 1 ? min(140,max(1,args[1]))-1 : 0
+        case "J": if seq == "2" { rows = PlanScreen().rows }
+        case "K": for i in (seq == "2" ? 0 : min(x,140))..<140 { rows[y][i] = " " }
+        default: break
+        }
+        x = min(140,max(0,x)); y = min(47,max(0,y))
+        continue
+      }
+      if c.value == 10 || c.value >= 32 { printed.unicodeScalars.append(c) }
+      if c.value == 13 { x = 0 }
+      else if c.value == 10 { y = min(47,y+1) }
+      else if c.value >= 32 && x < 140 { rows[y][x] = Character(c); x += 1 }
+    }
+    return rows.map { String($0).trimmingCharacters(in:.whitespaces) }.joined(separator:"\n")
+  }
+}
+enum PlanParser {
+  static func codexTier(_ value:Any?) -> String? {
+    switch (value as? String)?.lowercased() {
+    case "promax": return "Pro Max"
+    case "pro": return "Pro"
+    case "prolite": return "Pro Lite"
+    default: return nil
+    }
+  }
+  static func codex(_ data:Data,now:Int) -> [Sample] {
+    guard data.count <= 1_048_576, let root = try? JSONSerialization.jsonObject(with:data) as? ObjectMap,
+          QuotaPolicy.number(root["id"]) as? Int == 2, let result = root["result"] as? ObjectMap else { return [] }
+    let keyed = (result["rateLimitsByLimitId"] as? ObjectMap)?["codex"] as? ObjectMap
+    guard let windows = keyed ?? result["rateLimits"] as? ObjectMap else { return [] }
+    return codexWindows(windows, account:true, index:0, at:now)
+  }
+
+  /// Session logs use snake_case and the signed-in CLI uses camelCase. Both
+  /// describe the same provider limits. Neither exposes them in token counts.
+  static func codexWindows(_ plan:ObjectMap, account:Bool, index:Int, at:Int) -> [Sample] {
+    guard QuotaPolicy.supported(index), sources[index].kind == 0,
+          ["limit_id","limitId"].allSatisfy({ plan[$0] == nil || plan[$0] as? String == "codex" }) else {
+      return []
+    }
+    return ["primary","secondary"].compactMap { key in
+      guard let obj = plan[key] as? ObjectMap,
+            let m = QuotaPolicy.number(obj[account ? "windowDurationMins" : "window_minutes"]) as? Int,
+            QuotaPolicy.windows.contains(m),
+            let pct = QuotaPolicy.number(obj[account ? "usedPercent" : "used_percent"]),
+            (0...100).contains(pct.doubleValue),
+            let reset = QuotaPolicy.number(obj[account ? "resetsAt" : "resets_at"]) as? Int,
+            reset > at else { return nil }
+      let only = m == 10080 && key == "primary" && plan["secondary"] is NSNull
+      return Sample(provider:index, minutes:m, used:pct.doubleValue, reset:reset, time:at,
+                    feed:account ? "Codex account" : nil,
+                    weeklyOnlyPlan:only ? codexTier(plan[account ? "planType" : "plan_type"]) : nil,
+                    profileKey:keys[index])
+    }
+  }
+
+  static func antigravity(_ text: String, now: Int) -> [Sample] {
+    guard text.utf8.count <= 1_048_576 else { return [] }
+    return text.split(whereSeparator: \.isNewline).compactMap { line in
+      let parts = line.components(separatedBy:"\t")
+      guard parts.count >= 4 else { return nil }
+      let name = parts[0].lowercased(), label = parts[1].lowercased()
+      let gemini = name.contains("gemini"), other = name.contains("claude") || name.contains("gpt")
+      let week = label.contains("week")
+      let session = label.contains("five hour") || label.contains("5 hour") || label.contains("5h")
+      let i = gemini ? 2 : 3
+      guard gemini != other, week != session, QuotaPolicy.supported(i),
+            label.contains("remaining") != label.contains("used"), !parts[2].utf8.contains(0),
+            let reset = parseTime(parts[3].trimmingCharacters(in:.whitespacesAndNewlines)), reset > now else {
+        return nil
+      }
+      let pct = am_usage_percentage(parts[2])
+      guard pct >= 0 else { return nil }
+      return Sample(provider:i, minutes:week ? 10080 : 300, used:label.contains("remaining") ? 100-pct : pct,
+                    reset:reset, time:now, profileKey:keys[i])
+    }
+  }
+  static func match(_ pattern:String,_ input:String) -> [String]? {
+    guard let re = try? NSRegularExpression(pattern:pattern,options:.caseInsensitive),
+          let m = re.firstMatch(in:input,range:NSRange(input.startIndex...,in:input)) else { return nil }
+    return (1..<m.numberOfRanges).map { i in Range(m.range(at:i),in:input).map { String(input[$0]) } ?? "" }
+  }
+  static func reset(_ raw:String, minutes:Int, now:Int) -> Int? {
+    var cal = Calendar(identifier:.gregorian)
+    if let tz = match(#"\(([A-Za-z_]+/[A-Za-z_/+0-9-]+|UTC|GMT)\)"#,raw)?.first {
+      guard let zone = TimeZone(identifier:tz) else { return nil }
+      cal.timeZone = zone
+    }
+    let date = Date(timeIntervalSince1970:Double(now))
+    guard let parts = match(#"resets?\s+(?:on\s+)?(?:(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+|([a-z]{3})[a-z]*\s+(\d{1,2}),?\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b"#,raw),
+      let hour = Int(parts[3]), (1...12).contains(hour), let minute = Int(parts[4].isEmpty ? "0" : parts[4]), minute < 60 else { return nil }
+    var c = DateComponents()
+    c.hour = hour % 12 + (parts[5].lowercased() == "pm" ? 12 : 0)
+    c.minute = minute
+    c.second = 0
+    if !parts[0].isEmpty { c.weekday = ["sun","mon","tue","wed","thu","fri","sat"].firstIndex(of:parts[0].lowercased()).map { $0+1 } }
+    if !parts[1].isEmpty {
+      guard let month = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"].firstIndex(of:parts[1].lowercased()) else { return nil }
+      c.month = month+1; c.day = Int(parts[2])
+    }
+    if minutes == 10080 && c.weekday == nil && c.month == nil { return nil }
+    guard let next = cal.nextDate(after:date,matching:c,matchingPolicy:.strict),
+      next.timeIntervalSince(date) <= Double(minutes*60+3600) else { return nil }
+    return Int(next.timeIntervalSince1970)
+  }
+  static func claude(_ screen:String, printed:String = "", now:Int) -> [Sample] {
+    var result = [Sample](), section = "", minutes = 0
+    func finish() {
+      guard minutes > 0, let parts = match(#"(?<![\d.\-])(\d{1,3}(?:\.\d+)?)\s*%\s*(used|left|remaining|consumed)\b"#,section),
+        let pct = Double(parts[0]), pct <= 100, let reset = reset(section,minutes:minutes,now:now) else { return }
+      let used = ["left","remaining"].contains(parts[1].lowercased()) ? 100-pct : pct
+      result.append(Sample(provider:1,minutes:minutes,used:used,reset:reset,time:now,feed:"Claude /usage"))
+    }
+    for line in screen.split(separator:"\n") {
+      let original = line.trimmingCharacters(in:.whitespaces)
+      let s = original.lowercased()
+      if s.hasPrefix("current ") || s.hasPrefix("weekly") || s.hasPrefix("extra usage") || s.hasPrefix("usage credits") {
+        finish()
+        minutes = s.hasPrefix("current session") ? 300 :
+          (s.hasPrefix("current week") || s.hasPrefix("weekly")) && s.contains("all models") ? 10080 : 0
+        section = ""
+      }
+      if minutes > 0 { section += " " + original }
+    }
+    finish()
+    // Never infer an unlimited plan from a missing percentage alone. Ultra
+    // accounts with temporary caps still have a Current session section.
+    let text = screen.lowercased()
+    if result.count == 1, result[0].minutes == 10080,
+       text.range(of:#"(?m)(?:^|·)[ \t]*claude[ \t]+ultra\b"#,options:.regularExpression) != nil
+         || printed.range(of:#"·[ \t]*claude[ \t]+ultra\b"#,options:[.regularExpression,.caseInsensitive]) != nil,
+       !text.contains("current session"),
+       !text.contains("5-hour"), !text.contains("five-hour") {
+      result[0].weeklyOnlyPlan = "Ultra"
+    }
+    return result
+  }
+}

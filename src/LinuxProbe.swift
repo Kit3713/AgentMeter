@@ -54,14 +54,19 @@ final class LinuxProbe {
     return nil
   }
 
+  // Check both lifetime and the executable again around a driver observation.
+  // A cached process ID alone must never identify current GPU usage.
+  func current(_ pid: Int) -> Counter? {
+    guard pid > 0, let raw = text("/proc/\(pid)/stat", own: true) else { return nil }
+    return Self.process(raw, pid: pid, ticks: ticks, page: page)
+  }
+
   private func counters() -> [Int: Counter] {
     var result = [Int: Counter]()
     for item in (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? [] {
       guard let pid = Int(item), pid > 0 else { continue }
       let dir = "/proc/\(pid)"
-      guard let raw = text(dir + "/stat", own: true),
-        var counter = Self.process(raw, pid: pid, ticks: ticks, page: page)
-      else { continue }
+      guard var counter = current(pid) else { continue }
       if let io = text(dir + "/io", own: true) {
         counter.read = Self.field("read_bytes", in: io)
         counter.written = Self.field("write_bytes", in: io)

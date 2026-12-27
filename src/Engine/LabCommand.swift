@@ -85,8 +85,15 @@ enum LabCommand {
     }
     do {
       let archive = try Archive(resolveSessions: false)
-      let rate = try FinanceSettings.load().local?.usdPerKWh
-      return try report(query, archive: archive, selected: selected, usdPerKWh: rate)
+      if query.comparing { return try report(query, archive: archive, selected: selected, usdPerKWh: nil) }
+      // A bad price file must not obscure otherwise valid performance data.
+      let settings = try? FinanceSettings.load()
+      var value = try report(query, archive: archive, selected: selected, usdPerKWh: settings?.local?.usdPerKWh)
+      if settings == nil {
+        value["costState"] = "configuration-error"
+        value["note"] = "The electricity estimate is unavailable. Check Finance settings."
+      }
+      return value
     } catch let error as EngineFailure { throw error }
     catch { throw EngineFailure("Local history is unavailable. Check agentmeter index status.", 2) }
   }
@@ -96,17 +103,17 @@ enum LabCommand {
     let settings = try archive.withSnapshot {
       let settings = try archive.settings()
       try archive.visit(query.start, query.end, only: selected, lab: true) { _, fact in
-        scan.add(time: fact.time, source: fact.source, model: fact.model, evidence: fact.counts.lab, counts: fact.counts)
+        try scan.add(time: fact.time, source: fact.source, model: fact.model, evidence: fact.counts.lab, counts: fact.counts)
       }
       if !query.comparing {
         try archive.visitLab(query.start, query.end, lifecycleOnly: true) { event in
           guard selected.contains(event.source), event.counts == nil, event.evidence.kind != .request else { return }
-          scan.add(time: event.time, source: event.source, model: event.model, evidence: event.evidence, counts: nil)
+          try scan.add(time: event.time, source: event.source, model: event.model, evidence: event.evidence, counts: nil)
         }
       }
       return settings
     }
-    return try scan.result(settings: settings, usdPerKWh: usdPerKWh)
+    return scan.result(settings: settings, usdPerKWh: usdPerKWh)
   }
 }
 
@@ -114,12 +121,12 @@ private final class LabScan {
   let query: LabQuery
   private var groups = [LabGroup: LabStatistics]()
   private var pairs = [LabCohort: LabPair]()
-  private var overflow = false
+  private static let limit = EngineFailure("Narrow the lab filters. Exact ranks cover up to 100,000 events, 256 builds or 1,024 matched groups.", 2)
   private var observed = 0, invalid = 0, metadataMissing = 0, unmatched = 0
   init(query: LabQuery) { self.query = query }
 
-  func add(time: Int, source: Int, model: String, evidence: LabEvidence?, counts: Counts?) {
-    guard !overflow, query.model == nil || model == query.model,
+  func add(time: Int, source: Int, model: String, evidence: LabEvidence?, counts: Counts?) throws {
+    guard query.model == nil || model == query.model,
           query.runtime == nil || evidence?.runtime == query.runtime,
           query.state == nil || evidence?.state?.rawValue == query.state else { return }
     guard keys.indices.contains(source), model.utf8.count <= 160,
@@ -133,7 +140,7 @@ private final class LabScan {
       }
     }
     observed += 1
-    guard observed <= 100_000 else { overflow = true; return }
+    guard observed <= 100_000 else { throw Self.limit }
     if evidence == nil { metadataMissing += 1 }
     if query.comparing {
       guard let counts, let evidence, evidence.kind == .request, counts.telemetry?["finish-code"] != 5,
@@ -142,7 +149,7 @@ private final class LabScan {
             let cohort = LabCohort.match(Fact(time: time, source: source, model: model, session: "", counts: counts),
                                          varying: query.varying) else { unmatched += 1; return }
       if pairs[cohort] == nil {
-        guard pairs.count < 1_024 else { overflow = true; return }
+        guard pairs.count < 1_024 else { throw Self.limit }
         pairs[cohort] = LabPair()
       }
       let side = version == query.before ? pairs[cohort]!.before : pairs[cohort]!.after
@@ -150,17 +157,14 @@ private final class LabScan {
     } else {
       let group = LabGroup(source: source, model: model, evidence: evidence)
       if groups[group] == nil {
-        guard groups.count < 256 else { overflow = true; return }
+        guard groups.count < 256 else { throw Self.limit }
         groups[group] = LabStatistics()
       }
       groups[group]!.add(time: time, evidence: evidence, counts: counts, bin: query.bin(time))
     }
   }
 
-  func result(settings: [String: Int], usdPerKWh: Double?) throws -> [String: Any] {
-    guard !overflow else {
-      throw EngineFailure("Narrow the lab filters. Exact ranks cover up to 100,000 events, 256 builds or 1,024 matched groups.", 2)
-    }
+  func result(settings: [String: Int], usdPerKWh: Double?) -> [String: Any] {
     let partial = invalid > 0 || settings["partial"] == 1 || (settings["retentionCutoff"] ?? 0) > query.start
     var result: [String: Any] = [
       "schema": 1, "from": query.start, "until": query.end, "observations": observed,

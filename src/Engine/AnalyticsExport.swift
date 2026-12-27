@@ -23,7 +23,11 @@ enum AnalyticsExport {
     var fields = ["value", "state", "known", "records", "total", "input", "cached", "output",
                   "estimatedUSD", "pricedRecords", "firstAt", "lastAt", "spanSeconds",
                   "activeMinutes", "longestGapSeconds", "peakMinute", "peakMinuteAt"]
-    if report["percentiles"] != nil { fields += ["distributions", "observedOutput"] }
+    if report["compact"] as? Bool == true { fields = ["value", "state", "known", "records", "total"] }
+    if report["source"] as? String == "fleet-history" { fields = ["value", "state", "known", "records"] }
+    if rows.contains(where: { $0["distributions"] != nil || ($0["previous"] as? [String: Any])?["distributions"] != nil }) {
+      fields += ["distributions", "observedOutput"]
+    }
     let comparison = report["comparison"] as? [String: Any]
     var headings = metadata + ["key", "bucketFrom", "bucketUntil"] + fields
     if comparison != nil {

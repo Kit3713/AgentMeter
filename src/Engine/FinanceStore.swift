@@ -146,11 +146,11 @@ struct FinanceStore {
       guard isDirectory(archive) else { throw EngineFailure("The finance backup directory is unavailable.", 2) }
       let name = destination.deletingPathExtension().lastPathComponent + "-" + String(now) + "-" + UUID().uuidString + ".json"
       let backup = archive.appendingPathComponent(name)
-      try original.write(to: backup, options: .withoutOverwriting)
+      try FinanceFile.write(original, to: backup, backup: true)
       guard try FinanceFile.data(backup) == original, try FinanceFile.data(destination) == current else {
         throw EngineFailure("Unable to verify the backup or settings changed. Preview again.", 2)
       }
-      try candidate.write(to: destination, options: .atomic)
+      try FinanceFile.write(candidate, to: destination)
       guard try FinanceFile.data(destination) == candidate else {
         throw EngineFailure("Unable to verify saved settings. Check finance backups.", 2)
       }

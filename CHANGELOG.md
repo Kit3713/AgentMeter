@@ -6,6 +6,8 @@
 - Import local usage into a versioned SQLite archive with incremental cursors, backups, retention previews and restart recovery. Query archived records without a running dashboard.
 - Inspect latency and speed distributions, including the sample count for each measurement. A legacy prefill duration with cache reads and no explicit count no longer yields a rate.
 - Explore historical comparisons, execution trees, evidence-based incidents, local inference and monthly costs through shared commands. These changes have not been released.
+- Open Workspace on either desktop for historical analytics, the execution tree, incidents, the model lab, financial comparisons and fleet administration. The Qt collector now streams Swift archive results through the bridge.
+- Inspect one source at a time, including plan windows and versioned prices. Browse nearby reporter names only on request. Keep enrollment separate from discovery.
 
 ## 0.6.2 · In development
 

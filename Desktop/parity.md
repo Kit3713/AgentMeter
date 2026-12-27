@@ -1,6 +1,6 @@
 # AgentMeter platform coverage
 
-This checklist describes the v0.6.1 source. Check the installed version with `agentmeter --version`. Older reporters can send fewer fields. A dash means the measurement is missing.
+This checklist describes the v0.6.1 release. The [development branch](../docs/engine.md) is moving both desktops to the Swift engine and a common SQLite archive. The release table below remains a reference for older installations. Check the installed version with `agentmeter --version`. Older reporters can send fewer fields. A dash means the measurement is missing.
 
 | Task | macOS native | Windows x64 | Linux x86-64 |
 |---|---|---|---|

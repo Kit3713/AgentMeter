@@ -22,6 +22,7 @@ struct RootView: View {
     withExtendedLifetime(delegate) { app.run() }
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
+    store.retentionCollector = collector
     UserDefaults.standard.register(defaults: [
       "dashboardSlot0":14,"dashboardSlot1":1,"dashboardSlot2":4,"dashboardSlot3":5,
       "widgetSlot0":1,"widgetSlot1":14,"widgetSlot2":4,"widgetSlot3":5,"panelOpacity":94,
@@ -96,7 +97,7 @@ struct RootView: View {
       guard let self else { return }
       self.collector.start()
       let page = self.store.settings.integer(forKey:"startPage")
-      self.store.show(((0...5).contains(page) || page == 7 || page == 8) ? page : 2)
+      self.store.show(((0...5).contains(page) || page == 7 || page == 8 || page == 9) ? page : 2)
     }
     if !store.setup { store.begin?() }
     let tool = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter")

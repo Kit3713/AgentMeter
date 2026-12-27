@@ -3,6 +3,7 @@
 import argparse
 import ctypes
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -22,7 +23,7 @@ import time
 FLOORS = dict(elapsedMs=2, cpuMs=2, peakMemoryBytes=1024**2, readBytes=65536, writtenBytes=65536)
 IO_BASIS = {
     "darwin": "proc_pid_rusage v2 disk I/O bytes charged to the process",
-    "linux": "/proc/pid/io read_bytes and write_bytes, without subtracting cancelled writes",
+    "linux": "wait4 storage I/O in 512-byte units, without subtracting cancelled writes",
     "win32": "GetProcessIoCounters transfer bytes, including pipes and non-storage I/O",
 }
 MODELS = ("gpt-6.3-astra", "claude-opus-5-6")
@@ -48,27 +49,34 @@ def machine():
                 cpu=cpu, logicalCPUs=os.cpu_count())
 
 
-def posix_io(pid):
+def mac_io(pid):
     # Query the exited child while it is still waitable. After wait4() the
     # counters disappear and a reused PID could refer to a different task.
-    if sys.platform == "darwin":
-        from ctypes import c_uint64, c_uint8
+    from ctypes import c_uint64, c_uint8
 
-        class UsageV2(ctypes.Structure):
-            # <sys/resource.h>, rusage_info_v2
-            _fields_ = [("uuid", c_uint8 * 16), ("prior", c_uint64 * 16),
-                        ("read", c_uint64), ("written", c_uint64)]
+    class UsageV2(ctypes.Structure):
+        # <sys/resource.h>, rusage_info_v2
+        _fields_ = [("uuid", c_uint8 * 16), ("prior", c_uint64 * 16),
+                    ("read", c_uint64), ("written", c_uint64)]
 
-        usage = UsageV2()
-        if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(pid, 2, ctypes.byref(usage)) == 0:
-            return usage.read, usage.written
-    if sys.platform == "linux":
-        try:
-            fields = dict(line.split(": ") for line in Path(f"/proc/{pid}/io").read_text().splitlines())
-            return int(fields["read_bytes"]), int(fields["write_bytes"])
-        except (OSError, KeyError, ValueError):
-            pass
+    usage = UsageV2()
+    if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(pid, 2, ctypes.byref(usage)) == 0:
+        return usage.read, usage.written
     return None, None
+
+
+def linux_io(info):
+    # Linux task_io_get_{in,ou}block shift read_bytes and write_bytes right
+    # by 9. /proc/PID/io can be inaccessible when the child has just exited.
+    # Check local support before interpreting two zeros as measured zero.
+    if not info.ru_inblock and not info.ru_oublock:
+        try:
+            counters = Path("/proc/self/io").read_text()
+            if "read_bytes:" not in counters or "write_bytes:" not in counters:
+                return None, None
+        except OSError:
+            return None, None
+    return info.ru_inblock * 512, info.ru_oublock * 512
 
 
 def windows_usage(process):
@@ -120,10 +128,10 @@ def measure(binary, args, home, timeout):
             timer.start()
             try:
                 data = process.stdout.read()
-                if hasattr(os, "waitid") and hasattr(os, "WNOWAIT"):
+                if sys.platform == "darwin" and hasattr(os, "waitid") and hasattr(os, "WNOWAIT"):
                     os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
                     elapsed = time.perf_counter() - start
-                    read, written = posix_io(process.pid)
+                    read, written = mac_io(process.pid)
                 else:
                     read = written = None
                     elapsed = None
@@ -131,6 +139,8 @@ def measure(binary, args, home, timeout):
                 process.returncode = os.waitstatus_to_exitcode(status)
                 if elapsed is None:
                     elapsed = time.perf_counter() - start
+                if sys.platform == "linux":
+                    read, written = linux_io(info)
                 cpu = (info.ru_utime + info.ru_stime) * 1000
                 memory = info.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
             finally:
@@ -152,7 +162,7 @@ def measure(binary, args, home, timeout):
     return result, sample
 
 
-def fixture(home, start, count, now):
+def fixture(home, start, count, now, hours=1):
     # One duplicate every ten records. Each unique record has 16 fresh, 8
     # cached and 5 output tokens. Both providers reuse the same response IDs.
     size = 0
@@ -161,7 +171,7 @@ def fixture(home, start, count, now):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("ab") as handle:
             for n in range(start + (i - start) % 2, start + count, 2):
-                when = datetime.datetime.fromtimestamp(now - 1 - n % 3600, datetime.timezone.utc)
+                when = datetime.datetime.fromtimestamp(now - 1 - n % (3600 * hours), datetime.timezone.utc)
                 event = {"timestamp": when.isoformat(), "type": "assistant" if i else "token_usage_record"}
                 if i:
                     event["message"] = {"model": MODELS[i], "id": str(n // 2),
@@ -176,7 +186,7 @@ def fixture(home, start, count, now):
     return size
 
 
-def legacy_archive(home, records, now):
+def legacy_archive(home, records, now, hours=1):
     # Pre-bridge native helpers require both a v0.6.1 snapshot and SQLite
     # archive. Seed the same normalized rows outside of all timed processes.
     folder = home / ("Library/Application Support" if sys.platform == "darwin" else ".local/share") / "AgentMeter"
@@ -192,7 +202,8 @@ def legacy_archive(home, records, now):
         """)
         db.executemany("INSERT INTO profiles VALUES(?,?)", ((i + 1, f"{i}|~/{p}") for i, p in enumerate(ROOTS)))
         db.executemany("INSERT INTO events VALUES(?,?,?,?,'synthetic',16,8,5,NULL,NULL)",
-                       ((n % 2 + 1, str(n // 2), now - 1 - n % 3600, MODELS[n % 2]) for n in range(records)))
+                       ((n % 2 + 1, str(n // 2), now - 1 - n % (3600 * hours), MODELS[n % 2])
+                        for n in range(records)))
         db.commit()
     finally:
         db.close()
@@ -230,7 +241,7 @@ def benchmark(binary, options):
         for _ in range(options.repeat):
             run("warmLaunch", "--version", "--json")
         now = int(time.time())
-        size = fixture(home, 0, options.records, now)
+        size = fixture(home, 0, options.records, now, options.hours)
 
         def update(phase, expected, byte_count):
             result = run(phase, "index", "update", "--budget-ms", "600000", "--json")
@@ -253,7 +264,7 @@ def benchmark(binary, options):
             if sys.platform == "win32":
                 raise RuntimeError("The legacy Windows build cannot isolate its settings")
             if client == "native":
-                legacy_archive(home, options.records, now)
+                legacy_archive(home, options.records, now, options.hours)
         else:
             status, _ = measure(binary, ("index", "status", "--json"), home, 30)
             if status.get("testProfile") is not True or status.get("exists") is not False:
@@ -264,8 +275,14 @@ def benchmark(binary, options):
             query("warmQuery", options.records)
         if not options.legacy:
             for _ in range(options.repeat):
+                review = run("incidents", "incidents", "--json")
+                if (review.get("active") != 0 or review.get("matches") != 0
+                        or review.get("coverage", {}).get("archive") != "available"):
+                    raise RuntimeError("Unexpected alert or missing archive on the uniform workload")
+                phases["incidents"][-1].update(assessed=review.get("assessed"))
+            for _ in range(options.repeat):
                 update("warmIndex", 0, 0)
-            increment = fixture(home, options.records, 2, now)
+            increment = fixture(home, options.records, 2, now, options.hours)
             update("append", 2, increment)
             query("afterAppend", options.records + 2)
             if options.idle_count:
@@ -281,6 +298,7 @@ def benchmark(binary, options):
         if options.legacy:
             method = "legacy-rescan" if client == "qt" else "legacy-seeded-index"
         return dict(client=client, version=version["version"], method=method, sourceBytes=size,
+                    executableSHA256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                     phases={key: summarize(samples) for key, samples in phases.items()})
 
 
@@ -316,6 +334,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executables", nargs="+", type=Path)
     parser.add_argument("--records", type=int, default=2000, help="2..1000000 unique events")
+    parser.add_argument("--hours", type=int, default=1, help="wrap timestamps every 1..24 hours (default 1)")
     parser.add_argument("--repeat", type=int, default=5, help="1..100 warm launches per phase")
     parser.add_argument("--idle-count", type=int, default=5, help="number of no-change index polls, 0 disables")
     parser.add_argument("--interval", type=int, default=1, help="seconds between no-change polls")
@@ -324,16 +343,19 @@ def main():
     parser.add_argument("--max-regression-pct", type=float, default=25.0, help="allowed median increase above noise floors")
     parser.add_argument("--output", type=Path, help="new report file instead of stdout")
     args = parser.parse_args()
-    if not (2 <= args.records <= 1000000 and 1 <= args.repeat <= 100
+    if not (2 <= args.records <= 1000000 and 1 <= args.hours <= 24 and 1 <= args.repeat <= 100
             and (args.idle_count == 0 or 2 <= args.idle_count <= 3600) and 1 <= args.interval <= 3600
             and args.idle_count * args.interval <= 3600
             and math.isfinite(args.max_regression_pct) and args.max_regression_pct >= 0):
-        parser.error("Invalid record count, sample count, interval or threshold")
+        parser.error("Invalid record count, time span, sample count, interval or threshold")
     if args.output and args.output.exists():
         parser.error("Choose a new output path to preserve previous results")
     baseline = json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline else None
-    report = dict(schema=1, machine=machine(),
-                  workload=dict(records=args.records, warmRepeats=args.repeat,
+    if baseline and isinstance(baseline.get("workload"), dict):
+        # The first schema-1 reports always wrapped timestamps after one hour.
+        baseline["workload"].setdefault("hours", 1)
+    report = dict(schema=1, at=datetime.datetime.now(datetime.timezone.utc).isoformat(), machine=machine(),
+                  workload=dict(records=args.records, hours=args.hours, warmRepeats=args.repeat,
                                 idleCount=args.idle_count, intervalSeconds=args.interval),
                   methods=dict(launch="New CLI process, no OS cache flush",
                                idle="No-change index watcher including one process launch and exit",

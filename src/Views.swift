@@ -1449,28 +1449,18 @@ final class PriceEditor: ObservableObject {
   init() { select(selected) }
   func select(_ key:String) {
     selected = key
-    values = (saved[key] ?? PriceBook.defaults[key] ?? [0,0,0,0,0,0,1,1]).map { String($0) }
+    values = (saved[key] ?? PriceBook.defaults[key] ?? PriceBook.newRate).map { String($0) }
     note = ""
   }
   func update(remove:Bool) {
     let key = selected.lowercased().trimmingCharacters(in:.whitespaces)
     let numbers = values.compactMap { Double($0) }
     do {
-      var all = try PriceBook.load()
-      guard all == saved else { note = "Prices changed elsewhere. Reopen AgentMeter before editing."; return }
-      if remove { all.removeValue(forKey:key) }
-      else {
-        guard PriceBook.valid(key,numbers), all[key] != nil || all.count < 512 else {
-          note = "Enter a model ID, nonnegative rates and positive multipliers. Use a decimal point."; return
-        }
-        all[key] = numbers
-      }
-      try fm.createDirectory(at:PriceBook.file.deletingLastPathComponent(),withIntermediateDirectories:true)
-      try JSONEncoder().encode(all).write(to:PriceBook.file,options:.atomic)
-      saved = all
+      saved = try PriceBook.save(key, values: remove ? nil : numbers, expected: saved)
       select(key)
-      note = "Saved. Reopen AgentMeter to recalculate all ranges. New CLI queries use these rates immediately."
-    } catch { note = "Could not safely update ~/.agentmeter/prices.json. Check file format and permissions." }
+      note = "Saved. Reopen AgentMeter to recalculate all ranges. Dated revisions take precedence."
+    } catch let error as EngineFailure { note = error.message }
+    catch { note = "Could not update ~/.agentmeter/prices.json. Check file format and permissions." }
   }
 }
 private struct PricingSettings:View {
@@ -1499,7 +1489,7 @@ private struct PricingSettings:View {
           }
         }
       }
-      Text("Use 0 for writes billed as ordinary input. Tier above is the input threshold in tokens. Use 0 for a flat rate or −1 for the DeepSeek schedule. Rates apply to all history on this machine.")
+      Text("Use 0 for writes billed as ordinary input. Tier above is the input threshold in tokens. Use 0 for a flat rate or −1 for the DeepSeek schedule. These rates apply wherever a dated price revision is absent.")
         .font(.caption).foregroundStyle(soft)
       HStack {
         Button("Save price") { editor.update(remove:false) }
@@ -1608,7 +1598,7 @@ struct SettingsView: View {
             Text("Open on")
             Spacer()
             Picker("Start page", selection:integer("startPage")) {
-              ForEach([2,1,5,7,8,4,0,3],id: \.self) { Text(pages[$0]).tag($0) }
+              ForEach([2,1,5,7,8,4,0,3,9],id: \.self) { Text(pages[$0]).tag($0) }
             }.labelsHidden().frame(width:185)
           }
           HStack {

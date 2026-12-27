@@ -20,13 +20,17 @@ enum UsageIndex {
     do {
       return try IndexLease.withWriter(url) {
         let db = try Archive(write:true,url:url,resolveSessions:false)
-        let scan = try IndexScan(db, now:now, budgetMS:budgetMS, localOnly:localOnly, roots:roots)
-        return try scan.run(samples:samples)
+        return try update(db,now:now,budgetMS:budgetMS,localOnly:localOnly,samples:samples,roots:roots)
       }
     } catch IndexDatabase.Failure.busy {
       let reader = try Archive(url:url,resolveSessions:false)
       return IndexResult(now:now,generation:try reader.generation(),localOnly:localOnly,busy:true)
     }
+  }
+  static func update(_ db:Archive, now:Int, budgetMS:Int = 1000, localOnly:Bool = false,
+                     samples:[Load] = [], roots:[Int:[URL]]? = nil) throws -> IndexResult {
+    let scan = try IndexScan(db,now:now,budgetMS:budgetMS,localOnly:localOnly,roots:roots)
+    return try scan.run(samples:samples)
   }
 }
 
@@ -110,6 +114,7 @@ private final class IndexScan {
   }
 
   private func flush(samples:[Load] = [], final:Bool = false) throws {
+    try db.run("COMMIT")
     var state = result
     if !final { state.exhausted = true }
     try db.save(h.pending,changes:changes,samples:samples,names:h.renamed,timings:h.timings,
@@ -121,9 +126,14 @@ private final class IndexScan {
     h.tick(result.now)
     bytesSinceCommit = 0
     writePending = false
+    if !final { try db.run("BEGIN") }
   }
 
   func run(samples:[Load]) throws -> IndexResult {
+    // One cursor snapshot per batch avoids acquiring and releasing SQLite's
+    // read lock for every metadata comparison on a large unchanged tree.
+    try db.run("BEGIN")
+    defer { if sqlite3_get_autocommit(db.db) == 0 { try? db.run("ROLLBACK") } }
     try db.rows("SELECT bookmark FROM index_scan WHERE scope=\(result.localOnly ? 1 : 0)") { row in
       if let saved = try? JSONDecoder().decode(IndexBookmark.self,from:Data(db.string(row,0).utf8)),
          saved.roots == signature, folders.indices.contains(saved.root) {
@@ -162,8 +172,8 @@ private final class IndexScan {
     let profile = folders[root].profile
     let kind = sources[profile].kind
     let database = [2,3].contains(kind)
-    for file in entries.sorted(by:{ $0.lastPathComponent < $1.lastPathComponent }) {
-      let item = path + [file.lastPathComponent]
+    for (name,file) in entries.map({ ($0.lastPathComponent,$0) }).sorted(by:{ $0.0 < $1.0 }) {
+      let item = path + [name]
       if let saved = bookmark, saved.root == root, item.lexicographicallyPrecedes(saved.path),
          !saved.path.starts(with:item) { continue }
       guard let info = try? file.resourceValues(forKeys:[.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey]) else {

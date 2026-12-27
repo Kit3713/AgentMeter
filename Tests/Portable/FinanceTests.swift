@@ -155,7 +155,7 @@ final class FinanceTests: XCTestCase {
     let windows = try list(plans[0], "windows")
     XCTAssertEqual(windows[0]["state"] as? String, "fresh")
     XCTAssertEqual(try number(windows[0], "usedPct"), 0)
-    XCTAssertEqual(windows[1]["state"] as? String, "unknown")
+    XCTAssertEqual(windows[1]["state"] as? String, "stale")
     XCTAssertTrue(windows[1]["usedPct"] is NSNull)
     XCTAssertEqual(try list(result, "budgets").compactMap { $0["state"] as? String }, ["near", "reached", "below", "unknown"])
     XCTAssertEqual(try list(result, "alerts").count, 2)
@@ -283,6 +283,13 @@ extension FinanceTests {
       XCTAssertEqual(applied["applied"] as? Bool, true)
       let backup = try XCTUnwrap(applied["backup"] as? String)
       XCTAssertEqual(try invoke(["backups"])["backups"] as? [String], [backup])
+      #if os(macOS) || os(Linux)
+      let copy = store.directory.appendingPathComponent("finance-backups").appendingPathComponent(backup)
+      for file in [store.preferences, copy] {
+        let permissions = try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(permissions?.intValue, 0o600)
+      }
+      #endif
       XCTAssertEqual(try invoke(["validate"])["bills"] as? Int, 1)
       XCTAssertEqual(try number(dictionary(invoke(["--json"]), "observed"), "billedUSD"), 12.5)
       try EngineContext.$active.withValue(EngineContext(home: second, support: second, sources: Source.defaults)) {
@@ -385,6 +392,129 @@ extension FinanceTests {
       XCTAssertThrowsError(try route(["set", "--kwh-usd", "-1"]))
       _ = try route(["set", "--api-budget", "off", "--apply"])
       XCTAssertTrue(try FinanceSettings.load().budgets?.isEmpty == true)
+    }
+  }
+}
+
+extension FinanceTests {
+  func testEffectiveCatalogUsesSameRevisionsAsEventPrices() throws {
+    let model = "claude-opus-5-6"
+    let catalog = try PriceBook.Catalog(history: .init(schema: 1, revisions: [
+      .init(id: "special-price", effective: 100, rates: [model:rates]),
+      .init(id: "unavailable", effective: 300, unpriced: [model]),
+      .init(id: "normal", effective: 400, reset: [model])
+    ]))
+    for t in [99,100,299,300,399,400,1798761599,1798761600] {
+      let prices = catalog.rates(at: t)
+      let available = try XCTUnwrap(prices["rates"] as? [String:[Double]])
+      let absent = try XCTUnwrap(prices["unpriced"] as? [String])
+      for key in [model,"gemini-3.8-flash"] {
+        let charge = catalog.quote(key, at: t, counts: Counts(fresh: 1000))
+        if let standard = available[key]?.first {
+          XCTAssertEqual(charge.cost.priced, 1)
+          XCTAssertEqual(charge.cost.input, standard / 1000, accuracy: 1e-10)
+        } else {
+          XCTAssertTrue(absent.contains(key))
+          XCTAssertEqual(charge.cost.priced, 0)
+        }
+      }
+      XCTAssertTrue(JSONSerialization.isValidJSONObject(prices))
+    }
+  }
+
+  func testNativeAndBridgePriceEditorsHonorSameRevisionAndValidation() throws {
+    let root = try scratch()
+    try EngineContext.$active.withValue(EngineContext(home: root, support: root, sources: Source.defaults)) {
+      let id = "sample"
+      func read() throws -> String {
+        let data = try PriceBook.editor(["action":"read"], at: now)
+        return try XCTUnwrap(data["revision"] as? String)
+      }
+      let start = try read()
+      let bad: [Any] = [0, true, 5, 1.25, 2, 100000, 2, 3]
+      XCTAssertThrowsError(try PriceBook.editor(["action":"save","model":id,"revision":start,"values":bad], at: now))
+      let new = try PriceBook.editor(["action":"save","model":id,"revision":start,"values":rates], at: now)
+      let saved = try PriceBook.load()
+      XCTAssertEqual(saved[id], rates)
+      XCTAssertEqual(new["saved"] as? Bool, true)
+      XCTAssertThrowsError(try PriceBook.save(id, values: nil, expected: [:]))
+      XCTAssertThrowsError(try PriceBook.editor(["action":"reset","model":id,"revision":start], at: now))
+      XCTAssertThrowsError(try PriceBook.save("a/b#bad", values: rates, expected: saved))
+      XCTAssertEqual(try PriceBook.load(), saved)
+      _ = try PriceBook.save(id, values: nil, expected: saved)
+      XCTAssertTrue(try PriceBook.load().isEmpty)
+    }
+  }
+}
+
+extension FinanceTests {
+  func testArchiveIncludesEnergyOnlyFailuresOnceAndExcludesRestarts() throws {
+    let root = try scratch()
+    let local = Source(label: "Local", key: "P6", kind: 6, path: root.appendingPathComponent("local").path, enabled: true)
+    let context = EngineContext(home: root, support: root, sources: Source.defaults + [local])
+    try EngineContext.$active.withValue(context) {
+      let period = try month(), start = period.from + 60
+      let url = root.appendingPathComponent("energy.sqlite")
+      let db = try Archive(write: true, url: url)
+      let settings = FinanceSettings(local: .init(usdPerKWh: 0.2,
+                                                 hardware: .init(purchaseCents: 0, months: 1, from: period.month)))
+      func sample(_ event: String, _ kind: LabEvidence.Kind, energy: Double?) -> LabEvent {
+        LabEvent(source: 5, id: event, time: start, model: "demo",
+                 evidence: .init(runtime: "ollama", kind: kind, energyWh: energy))
+      }
+      let observation = sample("record", .request, energy: 100)
+      let record = Fact(time: start, source: 5, model: "demo", session: "P6-one", counts: Counts(fresh: 5, lab: observation.evidence))
+      let failed = sample("failed", .failed, energy: 400)
+      let restart = sample("restart", .restart, energy: nil)
+      try db.save([("record",record)], changes: [:], samples: [], labEvents: [observation, failed, restart, failed])
+      func run() throws -> ObjectMap {
+        let report = try FinanceCommand.report(period: period, by: "provider", limit: 10,
+                                               catalog: PriceBook.Catalog(), settings: settings, archive: db)
+        return try dictionary(report, "local")
+      }
+      var energy = try run()
+      XCTAssertEqual(energy["records"] as? Int, 1)
+      XCTAssertEqual(energy["energyObservations"] as? Int, 2)
+      XCTAssertEqual(energy["energyRecords"] as? Int, 2)
+      XCTAssertEqual(try number(energy, "recordedWh"), 500)
+      XCTAssertEqual(try number(energy, "operatingUSD"), 0.1, accuracy: 1e-10)
+      try db.save([], changes: [:], samples: [], labEvents: [sample("oom", .oom, energy: nil)])
+      energy = try run()
+      XCTAssertEqual(energy["energyObservations"] as? Int, 3)
+      XCTAssertTrue(energy["operatingUSD"] is NSNull)
+      XCTAssertEqual(try number(energy, "recordedWh"), 500)
+    }
+  }
+}
+
+extension FinanceTests {
+  func testPlanUsesBoundQtReceiptsAndExplicitWeeklyEvidence() throws {
+    let root = try scratch(), qt = root.appendingPathComponent("receipts")
+    try fm.createDirectory(at: qt, withIntermediateDirectories: false)
+    let context = EngineContext(home: root, support: root, sources: Source.defaults, quotaStorage: qt)
+    try EngineContext.$active.withValue(context) {
+      let config = FinanceSettings(plans: [.init(id: "Team", accounts: ["CC"], monthlyCents: 800)])
+      let store = FinanceStore()
+      try fm.createDirectory(at: store.directory, withIntermediateDirectories: true)
+      try JSONEncoder().encode(config).write(to: store.preferences)
+      let receipt = QuotaBridge.receiptFile(1, directory: qt)
+      var sample: ObjectMap = ["1/300":["usedPct":0, "reset":now+200, "observed":now-10], "binding":"other"]
+      func windows(_ report: ObjectMap) throws -> [ObjectMap] {
+        let subscriptions = try dictionary(report, "subscriptions")
+        return try list(list(subscriptions, "plans")[0], "windows")
+      }
+      func read() throws -> ObjectMap {
+        try JSONSerialization.data(withJSONObject: sample).write(to: receipt, options: .atomic)
+        return try windows(FinanceCommand.run([], now: now))[0]
+      }
+      XCTAssertTrue(try read()["usedPct"] is NSNull)
+      sample["binding"] = QuotaBridge.binding(1)
+      XCTAssertEqual(try read()["usedPct"] as? Double, 0)
+      let report = try FinanceReport(period: month(), by: "provider", catalog: PriceBook.Catalog(), settings: config)
+      var weekly = Sample(provider: 1, minutes: 10080, used: 17, reset: now + 120, time: now - 5, weeklyOnlyPlan: "Ultra")
+      XCTAssertEqual(try windows(report.result(limit: 1, readings: [weekly]))[0]["state"] as? String, "uncapped")
+      weekly.profileKey = "CX"
+      XCTAssertEqual(try windows(report.result(limit: 1, readings: [weekly]))[0]["state"] as? String, "unknown")
     }
   }
 }

@@ -57,6 +57,9 @@ struct FleetDevice: Codable, Equatable {
   var group: String?
   var tags: [String]
   var revoked: Bool
+  enum Sync: String, Codable { case off, history, usage }
+  var sync: Sync? = nil
+  var synchronization: Sync { sync ?? .off }
 
   var valid: Bool {
     FleetID.valid(machineID) && FleetID.valid(revision) &&
@@ -95,7 +98,7 @@ struct FleetPolicy: Codable, Equatable {
       } &&
       Set(devices.values.map(\.machineID)).count == devices.count &&
       grants.count <= 64 && grants.allSatisfy { FleetID.valid($0.key) && $0.value.valid } &&
-      approvedSlots.count <= 8 && approvedSlots.allSatisfy { FleetID.validVersion($0.key) && !$0.value.isEmpty && $0.value.utf8.count <= 128 }
+      approvedSlots.count <= 8 && approvedSlots.allSatisfy { FleetID.validVersion($0.key) && $0.value.utf8.count == 64 && $0.value.allSatisfy(\.isHexDigit) }
   }
 
   static func load(_ file: URL = file) throws -> Self? {

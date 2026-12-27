@@ -89,9 +89,32 @@ enum AnalyticsWorkspace {
     row["hint"] = tooltip.joined(separator: "\n")
   }
 
+  private static func cards(_ total: [String: Any], unit: String, query: AnalyticsQuery,
+                            coverage: [String: Any]) -> [[String: String]] {
+    func card(_ title: String, _ reading: String?, _ detail: String) -> [String: String] {
+      ["title": title, "value": reading ?? "—", "detail": detail]
+    }
+    var entries = [card(title(query.metric), total["reading"] as? String,
+                        unit == "microUSD" ? "API equivalent · USD" : unit)]
+    if query.comparison != nil {
+      entries.append(card("Earlier", total["earlier"] as? String, "Comparison period"))
+      entries.append(card("Change", total["change"] as? String, "Selected minus earlier"))
+    } else if query.fleet {
+      let reporting = coverage["reporting"] as? Int ?? 0
+      let hosts = coverage["hosts"] as? Int ?? 0
+      entries.append(card("Machines", "\(reporting) / \(hosts)", "With matching data"))
+    } else if query.metric == "output" {
+      entries.append(card("All tokens", (total["total"] as? Int)?.formatted(), "Includes cache reads"))
+    } else {
+      entries.append(card("Recorded output", (total["output"] as? Int)?.formatted(), "Tokens"))
+    }
+    entries.append(card("Coverage", total["reporting"] as? String, query.hostMetric ? "Measured / samples" : "Reporting / records"))
+    return entries
+  }
+
   static func attach(to result: inout [String: Any], report: AnalyticsReport, saved: [String]) throws {
     let query = report.query
-    var selection = query.filters.filter { !["--labels", "--json", "--details", "--heatmap"].contains($0.key) }
+    var selection = query.filters.filter { !["--labels", "--json", "--details", "--heatmap", "--compact"].contains($0.key) }
     selection["--by"] = query.group
     selection["--metric"] = query.metric
     selection["--since"] = selection["--since"] ?? "7d"
@@ -127,6 +150,12 @@ enum AnalyticsWorkspace {
       "mode": dimension, "modes": modes, "saved": saved,
       "range": dateRange(query.period, query.zone), "timings": timings(result["overall"] as? [String: Any] ?? [:])
     ]
+    let coverage = report.current.coverage
+    if !query.fleet && coverage["retentionDays"] != nil {
+      let days = coverage["retentionDays"] as? Int
+      let label = days.map { $0 == 1 ? "1 calendar day" : "\($0) calendar days" } ?? "All recorded history"
+      workspace["retention"] = ["days": days.map(String.init) ?? "all", "summary": label]
+    }
     if let prior = query.comparison { workspace["baseline"] = dateRange(prior, query.zone) }
     if query.offset > 0 {
       var page = selection
@@ -142,6 +171,7 @@ enum AnalyticsWorkspace {
     if var total = result["overall"] as? [String: Any] {
       present(&total, unit: unit, query: query)
       result["overall"] = total
+      workspace["cards"] = cards(total, unit: unit, query: query, coverage: report.current.coverage)
     }
     if var rows = result["rows"] as? [[String: Any]] {
       for i in rows.indices {

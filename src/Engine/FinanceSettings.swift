@@ -1,4 +1,9 @@
 import Foundation
+#if os(macOS)
+import Darwin
+#elseif os(Linux)
+import Glibc
+#endif
 
 /// Only small, user-owned JSON files. A typo in a fee, budget or effective date
 /// must not silently remove it from a report.
@@ -7,14 +12,33 @@ enum FinanceFile {
 
   static func data(_ url: URL) throws -> Data? {
     guard fm.fileExists(atPath: url.path) else { return nil }
-    let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-    guard info.isRegularFile == true, info.isSymbolicLink != true,
-          let size = info.fileSize, size <= maxBytes else { throw CocoaError(.fileReadCorruptFile) }
+    // URL resource values can outlive an atomic replacement. Request current
+    // attributes on every preview, compare-and-set and post-write verification.
+    let info = try fm.attributesOfItem(atPath: url.path)
+    guard info[.type] as? FileAttributeType == .typeRegular,
+          let size = (info[.size] as? NSNumber)?.intValue, size <= maxBytes else { throw CocoaError(.fileReadCorruptFile) }
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }
     let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
-    guard data.count <= maxBytes else { throw CocoaError(.fileReadCorruptFile) }
+    guard data.count == size, data.count <= maxBytes else { throw CocoaError(.fileReadCorruptFile) }
     return data
+  }
+
+  /// A pre-existing ~/.agentmeter may allow directory listings. Stage writes
+  /// privately on the destination volume before publishing a replacement.
+  static func write(_ data: Data, to destination: URL, backup: Bool = false) throws {
+    #if os(macOS) || os(Linux)
+    let staging = destination.deletingLastPathComponent().appendingPathComponent(".finance-" + UUID().uuidString)
+    try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? fm.removeItem(at: staging) }
+    let file = staging.appendingPathComponent("settings")
+    try data.write(to: file, options: .withoutOverwriting)
+    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    if backup { try fm.moveItem(at: file, to: destination) }
+    else if rename(file.path, destination.path) != 0 { throw CocoaError(.fileWriteUnknown) }
+    #else
+    try data.write(to: destination, options: backup ? .withoutOverwriting : .atomic)
+    #endif
   }
 
   /// Codable skips unknown keys. Check the supplied shape against the schema's

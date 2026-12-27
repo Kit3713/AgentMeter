@@ -183,7 +183,7 @@ private struct LocalTokens: View {
   let rates:[String:Report.Values]
   func speed(_ r:Report.Values, _ key:String) -> String {
     guard let value=r.value(key) else { return "—" }
-    return value.formatted()+" tok/s · "+String(r.known(key))+" timed"
+    return value.formatted()+" tok/s · "+String(r.known(key))+(key=="reported-tps" ? " reported" : " timed")
   }
   var body: some View {
     let indices = sources.indices.filter { sources[$0].enabled && sources[$0].kind == 6 }
@@ -208,16 +208,26 @@ private struct LocalTokens: View {
         UsageRow(label:"Source · model",c:nil,color:soft)
         ForEach(models,id:\.self) { model in
           UsageRow(label:model,c:meter.models[model],color:.white)
-          if let r=rates[model] {
-            if r.known("reported-tps")>0 {
-              Text("Mean reported speed · "+speed(r,"reported-tps")).font(.caption).monospacedDigit().foregroundStyle(accent)
-            }
-            Text("15 min · "+String(r.requests)+" records   ·   Prefill "+speed(r,"prefill-tps")+"   ·   Decode "+speed(r,"decode-tps"))
-              .font(.caption).monospacedDigit().foregroundStyle(soft)
-          }
         }
         Divider()
         UsageRow(label:"Total",c:totals,color:accent)
+      }
+      if !rates.isEmpty {
+        Divider()
+        Text("Local inference · last 15 minutes").font(.headline)
+        ForEach(rates.keys.sorted(),id:\.self) { model in
+          if let r = rates[model] {
+            VStack(alignment:.leading,spacing:4) {
+              Text(model + "   ·   " + r.requests.formatted() + " records   ·   " +
+                r.counts.output.formatted() + " output tokens").fontWeight(.medium)
+              Text("Prefill " + speed(r,"prefill-tps") + "   ·   Decode " + speed(r,"decode-tps"))
+                .font(.caption).monospacedDigit().foregroundStyle(soft)
+              if r.known("reported-tps") > 0 {
+                Text("Mean reported speed · " + speed(r,"reported-tps")).font(.caption).monospacedDigit().foregroundStyle(accent)
+              }
+            }.help("This rolling interval can cross midnight. The totals above include only today's records.")
+          }
+        }
       }
       Text("These counts also appear in History. Use a single source for each request to avoid duplicates across providers.")
         .font(.caption).foregroundStyle(soft)
@@ -229,26 +239,29 @@ final class MachineState: NSObject, ObservableObject, NetServiceBrowserDelegate 
   @Published var localSavings:Savings?
   let direct=DirectFleet()
   let phone=PhoneSender()
-  @Published var nearby = Set<String>()
+  @Published private(set) var discovery = DiscoveryCatalog()
   private var browser:NetServiceBrowser?
   func discover(_ enabled:Bool) {
     browser?.stop()
     browser = nil
-    nearby.removeAll()
-    guard enabled else { return }
+    discovery = DiscoveryCatalog()
+    guard enabled, ProcessInfo.processInfo.environment["AGENTMETER_TEST_HOME"] == nil else { return }
     let b = NetServiceBrowser()
     b.delegate = self
     browser = b
-    b.searchForServices(ofType:"_agentmeter._tcp.",inDomain:"local.")
+    b.searchForServices(ofType:DiscoveryCatalog.service,inDomain:DiscoveryCatalog.domain)
   }
   func netServiceBrowser(_ browser: NetServiceBrowser, didFind service:NetService, moreComing:Bool) {
-    if browser === self.browser && nearby.count < 64 && MachineReport.validName(service.name) { nearby.insert(service.name) }
+    guard browser === self.browser else { return }
+    discovery.observe(service.name,added:true,type:service.type,scope:service.domain)
   }
   func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service:NetService, moreComing:Bool) {
-    if browser === self.browser { nearby.remove(service.name) }
+    guard browser === self.browser else { return }
+    discovery.observe(service.name,added:false,type:service.type,scope:service.domain)
   }
   func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict:[String:NSNumber]) {
-    error = "Local discovery unavailable. Check Local Network permission. Folder discovery still works."
+    guard browser === self.browser else { return }
+    discovery.state = DiscoveryCatalog.errorState(errorDict.values.map(\.intValue))
   }
   @Published var path = MachineReport.folder
   @Published var result = MachineReport.Inventory()
@@ -290,7 +303,7 @@ struct MachineList: View {
     self.state=state
     self.direct=state.direct
   }
-  @AppStorage("fleetDiscovery") var discover = true
+  @AppStorage("fleetDiscovery") var discover = false
   let now: Int
   private func connection(_ id:String) -> String {
     let via=state.result.connections[id.lowercased()] ?? ""
@@ -357,8 +370,17 @@ struct MachineList: View {
         }
         Toggle("Find nearby reporters with Bonjour",isOn:$discover)
           .onChange(of:discover) { _,v in state.discover(v) }
-        if !state.nearby.isEmpty {
-          Text("Nearby · " + state.nearby.sorted().joined(separator:" · ")).foregroundStyle(accent)
+        if discover {
+          if !state.discovery.names.isEmpty {
+            Text("Nearby · unverified names · " + state.discovery.names.joined(separator:" · "))
+              .foregroundStyle(accent).textSelection(.enabled)
+          }
+          if state.discovery.state == .partial {
+            Text("Some nearby names could not be shown.").foregroundStyle(.orange)
+          } else if state.discovery.state != .available {
+            Text("Local discovery unavailable. Check Local Network permission. Folder discovery still works.")
+              .foregroundStyle(.orange)
+          }
         }
         if !state.error.isEmpty { Text(state.error).foregroundStyle(.orange) }
         if state.result.unavailable { Text("Folder unavailable. Check the mount or choose a different folder.").foregroundStyle(.orange) }

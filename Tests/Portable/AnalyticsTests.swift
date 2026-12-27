@@ -5,6 +5,9 @@ import XCTest
 final class AnalyticsTests: XCTestCase {
   private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   private var archive: URL { directory.appendingPathComponent("archive.sqlite") }
+  private var context: EngineContext {
+    EngineContext(home: directory, support: directory, sources: Source.defaults)
+  }
   private var views: URL { directory.appendingPathComponent("views", isDirectory: true) }
   private let start = 1_798_761_600  // An exact UTC minute.
   private var end: Int { start + 600 }
@@ -22,6 +25,9 @@ final class AnalyticsTests: XCTestCase {
          counts: Counts(fresh: amount, cached: 2, output: 3, reasoning: 1, telemetry: timing.map { ["ttft-ms": $0] }))
   }
   private func populate() throws {
+    try EngineContext.$active.withValue(context) { try seed() }
+  }
+  private func seed() throws {
     let db = try Archive(write: true, url: archive)
     let batch: [(String, Fact)] = [
       ("past", record(start - 600, 1, "CX-one", timing: 200)),
@@ -38,7 +44,9 @@ final class AnalyticsTests: XCTestCase {
   }
   private var arguments: [String] { ["--since", String(start), "--until", String(end), "--timezone", "UTC"] }
   private func run(_ args: [String], now: Int? = nil) throws -> [String: Any] {
-    let result = try AnalyticsCommand.run(args, now: now ?? end, archiveURL: archive, directory: views)
+    let result = try EngineContext.$active.withValue(context) {
+      try AnalyticsCommand.run(args, now: now ?? end, archiveURL: archive, directory: views)
+    }
     XCTAssertTrue(JSONSerialization.isValidJSONObject(result))
     return result
   }
@@ -92,7 +100,7 @@ final class AnalyticsTests: XCTestCase {
                  "CC-abc/tiny": FinanceAllocation(project: "Atlas", task: "Review")]
     let query = try AnalyticsQuery(arguments + ["--by", "project", "--labels"], now: end)
     let report = AnalyticsReport(query)
-    try report.readLocal(archive, allocations: facts)
+    try EngineContext.$active.withValue(context) { try report.readLocal(archive, allocations: facts) }
     let breakdown = try rows(report.result())
     XCTAssertEqual(breakdown.compactMap { $0["key"] as? String }, ["Unassigned", "Atlas"])
     XCTAssertEqual(breakdown.compactMap { $0["total"] as? Int }, [40, 35])
@@ -154,8 +162,10 @@ final class AnalyticsTests: XCTestCase {
   func testLocalClockDrillIsExactAcrossBothAutumnHours() throws {
     let first = try XCTUnwrap(parseTime("2026-11-01T05:30:00Z"))
     let second = first + 3600
-    try Archive(write: true, url: archive).save(
-      [("one", record(first, 10, "CX-day")), ("two", record(second, 20, "CX-day"))], changes: [:], samples: [])
+    try EngineContext.$active.withValue(context) {
+      try Archive(write: true, url: archive).save(
+        [("one", record(first, 10, "CX-day")), ("two", record(second, 20, "CX-day"))], changes: [:], samples: [])
+    }
     let range = ["--since", "2026-11-01", "--until", "2026-11-02", "--timezone", "America/New_York"]
     let result = try run(range + ["--by", "hour", "--heatmap"])
     XCTAssertEqual(try XCTUnwrap(result["until"] as? Int) - XCTUnwrap(result["from"] as? Int), 25 * 3600)
@@ -284,5 +294,87 @@ extension AnalyticsTests {
     XCTAssertEqual(second.interval.lowerBound, t)
     XCTAssertEqual(second.interval.count, 1800)
     XCTAssertEqual(second.hour, 2)
+  }
+}
+
+extension AnalyticsTests {
+  func testCompactRowsPreserveMissingTimingAndImporterCoverage() throws {
+    try populate()
+    let brief = try run(arguments + ["--by", "provider", "--metric", "ttft-ms", "--compact"])
+    let summary = try overall(brief)
+    XCTAssertEqual(summary["value"] as? Int, 250)
+    XCTAssertEqual(summary["known"] as? Int, 2)
+    XCTAssertEqual(summary["records"] as? Int, 3)
+    XCTAssertNil(summary["estimatedUSD"])
+    XCTAssertNil(summary["activeMinutes"])
+    XCTAssertEqual(try rows(brief).compactMap { $0["total"] as? Int }.reduce(0, +), 75)
+    XCTAssertThrowsError(try run(["--details", "--compact"]))
+    try EngineContext.$active.withValue(context) {
+      try Archive(write: true, url: archive).save([], changes: [:], samples: [],
+        index: IndexResult(now: end, files: 4, unreadable: 1))
+    }
+    let partial = try run(arguments + ["--compare", "--compact"])
+    let selected = try overall(partial)
+    XCTAssertEqual(selected["state"] as? String, "partial")
+    XCTAssertTrue(selected["delta"] is NSNull)
+    XCTAssertTrue((partial["warnings"] as? [String])?.isEmpty == false)
+  }
+
+  func testEveryLocalDrillPreservesCurrentScopeAndDashboardOptions() throws {
+    try populate()
+    for group in AnalyticsQuery.groups {
+      let args = ["workspace", "--by", group, "--labels"] + arguments
+      let panel = try run(args)
+      let table = try rows(panel)
+      let sum = table.compactMap { $0["total"] as? Int }.reduce(0, +)
+      XCTAssertEqual(sum, 75, group)
+      for row in table {
+        if group == "all" { continue }
+        let destination = try XCTUnwrap(row["destination"] as? [String: String], group)
+        let flags = destination.flatMap { key, value in value.isEmpty ? [key] : [key, value] }
+        let drill = try overall(run(flags))
+        XCTAssertEqual(drill["total"] as? Int, row["total"] as? Int, group)
+      }
+    }
+    let saved = ["--by", "model", "--limit", "1", "--metric", "ttft-ms"]
+    _ = try run(["save", "daily"] + arguments + saved)
+    let opened = try run(["workspace", "open", "daily", "--labels"])
+    let state = try XCTUnwrap(opened["workspace"] as? [String: Any])
+    let next = try XCTUnwrap(state["nextPage"] as? [String: String])
+    XCTAssertEqual(next["--metric"], "ttft-ms")
+    XCTAssertEqual(next["--offset"], "1")
+    XCTAssertEqual(try rows(opened).count, 1)
+  }
+}
+
+extension AnalyticsTests {
+  func testDenseFleetUsesOnePassPerSliceAcrossAllMachines() throws {
+    let days = 5
+    let last = start + days * 86_400
+    let args = ["--fleet", "--since", String(start), "--until", String(last), "--metric", "runtime-cpu-pct"]
+    let report = AnalyticsReport(try AnalyticsQuery(args, now: last))
+    var reads = 0
+    try report.readFleet(now: last, hosts: { _, lower, upper in
+      reads += 1
+      let dense = upper - lower > 2 * 86_400
+      return ["alpha", "beta", "gamma"].map { name in
+        FleetTimeline.Host(id: name, machineID: nil, history: [[lower, 0, 0, 0, 123], [upper, 0, 0, 0, 950]],
+                           state: "stale", truncated: dense)
+      }
+    })
+    XCTAssertEqual(reads, 4)
+    let totals = try overall(report.result())
+    XCTAssertEqual(totals["records"] as? Int, 9)
+    XCTAssertEqual(try XCTUnwrap(totals["value"] as? Double), 12.3, accuracy: 1e-9)
+  }
+
+  func testStableFleetIDWinsBeforeConflictingAlias() throws {
+    let id = String(repeating: "b", count: 32)
+    let selected = FleetTimeline.Host(id: "desk", machineID: id, history: [[start, 0, 27, 0, 0]], state: "fresh")
+    let alias = FleetTimeline.Host(id: id, machineID: nil, history: [[start, 0, 999, 0, 0]], state: "fresh")
+    let args = arguments + ["--fleet", "--machine", id, "--metric", "memory-bytes"]
+    let report = AnalyticsReport(try AnalyticsQuery(args, now: end))
+    try report.readFleet(now: end, hosts: { _, _, _ in [alias, selected] })
+    XCTAssertEqual(try overall(report.result())["value"] as? Double, 27)
   }
 }

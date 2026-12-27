@@ -85,6 +85,15 @@ add_test(NAME headless COMMAND agentmeter --version --json)
 qt_add_executable(engine_abi ../Tests/EngineABI.c)
 target_link_libraries(engine_abi PRIVATE AgentMeterEngine)
 add_test(NAME swift-engine-abi COMMAND engine_abi)
+if(WIN32)
+    # The child process is a fixture in the same executable. No provider is started.
+    qt_add_executable(quota_terminal_test
+        ../Tests/QuotaTerminal.c
+        ../SharedCore/QuotaTerminal.c)
+    target_include_directories(quota_terminal_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
+    add_test(NAME quota-terminal COMMAND quota_terminal_test)
+    set_tests_properties(quota-terminal PROPERTIES TIMEOUT 15)
+endif()
 if(AGENTMETER_CLI_ONLY)
     return()
 endif()
@@ -98,6 +107,16 @@ endif()
 add_test(NAME desktop COMMAND AgentMeterDesktop --self-test)
 set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME ipc COMMAND AgentMeterDesktop --ipc-test)
+
+# Exercise the actual panel widgets against a temporary Swift history.
+qt_add_executable(panel_tests ../Tests/PanelTests.cpp)
+target_link_libraries(panel_tests
+    PRIVATE
+        MeterEngine
+        Qt6::Widgets
+        Qt6::Concurrent)
+add_test(NAME panels COMMAND panel_tests)
+set_tests_properties(panels PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # Raster resources keep SVG plugins out of the runtime packages.
 qt_add_resources(AgentMeterDesktop "providers" PREFIX "/" FILES

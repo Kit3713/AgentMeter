@@ -7,9 +7,11 @@
 #include "PhoneServer.h"
 #include "FleetSetup.h"
 #include "FleetHealth.h"
+#include "Discovery.h"
 #include "LabGPU.h"
 #include "Pricing.h"
 #include "ModelProfile.h"
+#include "EngineTypes.h"
 #include "Comparison.h"
 #include <string.h>
 #ifdef __cplusplus
@@ -143,6 +145,14 @@ static inline double am_cache_percent(int64_t fresh, int64_t cached) {
     double total = (double)fresh + (double)cached;
     return total>0 ? 100.0 * (double)cached / total : -1;
 }
+#if defined(__linux__) || defined(__APPLE__)
+int am_quota_terminal(int *master, int *slave);
+#elif defined(_WIN32)
+typedef int (*AMQuotaReady)(const uint8_t *, int);
+int am_quota_claude_windows(const uint16_t *path, const uint16_t *directory,
+                            uint16_t *environment, uint8_t *out, int capacity,
+                            int milliseconds, AMQuotaReady ready);
+#endif
 static inline bool am_quota_fresh(int kind, int minutes, double used,
                                   int64_t reset, int64_t at, int64_t now) {
     return (minutes==300 || minutes==10080) && used>=0 && used<=100 &&

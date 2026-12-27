@@ -77,14 +77,15 @@ enum FinanceCommand {
     let catalog = try PriceBook.installed.get()
     var meter: Meter?, readings = [Sample]()
     if period.current, !(settings.plans ?? []).isEmpty {
-      if let data = try? FinanceFile.data(cache), let saved = try? JSONDecoder().decode(Meter.self, from: data),
-         saved.matchesProfiles, (now-90...now+5).contains(saved.updated) { meter = saved }
+      if let saved = ExecutionSnapshot.read(Meter.self, cache), saved.matchesProfiles,
+         ExecutionSnapshot.state(saved.updated, now: now) == "fresh" { meter = saved }
       for i in sources.indices where sources[i].enabled && sources[i].kind == 1 {
-        readings.append(contentsOf: ClaudeFeed.readings(i))
+        readings.append(contentsOf: QuotaBridge.receipts(i, now: now))
       }
     }
     do {
-      let archive = fm.fileExists(atPath: Archive.file.path) ? try Archive() : nil
+      let resolve = by == "session" || needsLinks(by: by, settings: settings)
+      let archive = fm.fileExists(atPath: Archive.file.path) ? try Archive(resolveSessions: resolve) : nil
       let result = try report(period: period, by: by, limit: limit, catalog: catalog, settings: settings,
                               archive: archive, meter: meter, readings: readings)
       if presentation.first == "--panel" { return FinanceDisplay().panel(result) }
@@ -103,6 +104,10 @@ enum FinanceCommand {
     catch { throw EngineFailure("Could not read the local usage history. Check index status.", 2) }
   }
 
+  private static func needsLinks(by: String, settings: FinanceSettings) -> Bool {
+    ["agent", "project", "task"].contains(by) || settings.budgets?.contains { $0.project != nil } == true
+  }
+
   static func report(period: FinancePeriod, by: String, limit: Int, catalog: PriceBook.Catalog,
                      settings: FinanceSettings, archive: Archive?, meter: Meter? = nil,
                      readings: [Sample] = []) throws -> ObjectMap {
@@ -116,9 +121,12 @@ enum FinanceCommand {
         if period.current, !(settings.plans ?? []).isEmpty {
           windows += try archive.quotaSamples(period.now - 1800, period.now + 6)
         }
-        let links = by == "agent" || by == "project" || by == "task" || settings.budgets?.contains { $0.project != nil } == true
-        try archive.visit(period.from, period.until, helpers: links, lab: !Savings.indices.isEmpty) { _, fact in
+        let local = !Savings.indices.isEmpty
+        try archive.visit(period.from, period.until, helpers: needsLinks(by: by, settings: settings), lab: local) { _, fact in
           report.add(fact)
+        }
+        if local {
+          try archive.visitLab(period.from, period.until, lifecycleOnly: true) { event in report.addLifecycle(event) }
         }
       }
     }

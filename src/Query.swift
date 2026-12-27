@@ -304,7 +304,7 @@ struct Report {
   }
   struct Values {
     // Allocate only for model groups. One fixed-size profile per group.
-    private var shape: [AMModelProfile] = []
+    private(set) var shape: [AMModelProfile] = []
     private var outputPace = AMOutputPace()
     var lastOutputTPS: Double? { outputPace.end>outputPace.start ? Double(outputPace.last)/60 : nil }
     var peakOutputTPS: Double? { outputPace.end>outputPace.start ? Double(outputPace.peak)/60 : nil }

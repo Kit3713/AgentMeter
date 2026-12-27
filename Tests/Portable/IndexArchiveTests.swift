@@ -174,3 +174,54 @@ final class IndexArchiveTests: IndexFixture {
     }
   }
 }
+
+extension IndexArchiveTests {
+  func testIncrementalDirtyRangeAndJournalBound() throws {
+    try isolated { _ in
+      let db = try Archive(write:true)
+      try db.save([("recent",event(now-1))],changes:[:],samples:[])
+      let first = try db.generation()
+      XCTAssertNil(try db.dirtyStart(since:first))
+      try db.save([("delayed",event(now-500)),("middle",event(now-90))],changes:[:],samples:[])
+      XCTAssertEqual(try db.dirtyStart(since:first),now-500)
+      let afterEvents = try db.generation()
+      try db.save([],changes:["cursor":120],samples:[])
+      XCTAssertNil(try db.dirtyStart(since:afterEvents))
+      try db.save([],changes:[:],samples:[],timings:[(0,"middle",["turn-ms":12])])
+      XCTAssertEqual(try db.dirtyStart(since:afterEvents),now-90)
+      XCTAssertEqual(try db.dirtyStart(since:first),now-500)
+      let beforeName = try db.generation()
+      try db.save([],changes:[:],samples:[],names:["CX-sample":"Label"])
+      XCTAssertEqual(try db.dirtyStart(since:beforeName),0)
+      let old = try db.generation()
+      for i in 1...70 { try db.save([("id\(i)",event(now))],changes:[:],samples:[]) }
+      XCTAssertEqual(try db.scalar("SELECT count(*) FROM index_changes"),64)
+      XCTAssertEqual(try db.dirtyStart(since:old),0)
+      XCTAssertEqual(try db.dirtyStart(since:Int.max),0)
+      XCTAssertNil(try db.dirtyStart(since:db.generation()))
+    }
+  }
+
+  func testRestoreInvalidatesIncrementalReadersWithDesktopCatalog() throws {
+    try isolated { root in
+      var generation = 0
+      var backup = ""
+      do {
+        let db = try Archive(write:true)
+        try db.save([("first",event(now-3))],changes:[:],samples:[])
+        backup = try XCTUnwrap(try invoke("backup")["backup"] as? String)
+        try db.save([("second",event(now-2))],changes:[:],samples:[])
+        generation = try db.generation()
+      }
+      let ctx = try EngineContext(desktop:["home":root.path, "storage":support.path,
+                                           "accounts":[[String:Any]]()])
+      try EngineContext.$active.withValue(ctx) {
+        _ = try invoke("restore","--backup",backup,"--apply")
+        let reader = try Archive()
+        XCTAssertGreaterThan(try reader.generation(),generation)
+        XCTAssertEqual(try reader.dirtyStart(since:generation),0)
+        XCTAssertEqual(try facts(reader).count,1)
+      }
+    }
+  }
+}

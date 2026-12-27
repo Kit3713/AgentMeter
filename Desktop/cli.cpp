@@ -1,7 +1,6 @@
 #include "hub.h"
 #include "engine.h"
 #include "claudeconnection.h"
-#include "prices.h"
 #include "live.h"
 #include "resourcequery.h"
 #include "fleet.h"
@@ -360,13 +359,7 @@ int runQuery(int argc, char **argv)
     if (parser.isSet("pid") && (!parser.isSet("tree") || parser.value("pid").toLongLong()<=0)) return printHelp(1);
     if (parser.isSet("tree") && (parser.isSet("by") || parser.isSet("minutes") || parser.isSet("from")
         || parser.isSet("filter") || !parser.isSet("json") || parser.isSet("machines"))) return printHelp(1);
-    if (parser.isSet("prices")) {
-        const auto custom=Prices::read();
-        QJsonObject d{{"fields",QJsonArray::fromStringList(Prices::fields)},{"rates",Prices::catalog(custom)},
-          {"overrides",QJsonArray::fromStringList(custom.keys())},{"currency","USD"},{"perTokens",1000000}};
-        QTextStream(stdout)<<QJsonDocument(d).toJson(QJsonDocument::Compact)<<Qt::endl;
-        return 0;
-    }
+    if (parser.isSet("prices")) return Engine::command({"prices","--json"});
     if (parser.isSet("machines")) {
         auto r=parser.isSet("folder") ? Fleet::read(parser.value("folder")) : Hub::inventory();
         if (parser.isSet("compact")) r.remove("machines");
@@ -381,6 +374,7 @@ int runQuery(int argc, char **argv)
             (path.isEmpty() && parser.isSet("every")) ||
             (parser.isSet("every") && (interval<15 || interval>60))) return printHelp(1);
         auto deliver=[&](const QJsonObject &payload) {
+            if (payload.isEmpty()) return false;
             if (!path.isEmpty()) return Fleet::write(path,payload);
             const auto bytes=QJsonDocument(payload).toJson(QJsonDocument::Compact);
             if (bytes.size()>(snapshot ? 524288 : 16384)) return false;
@@ -391,14 +385,10 @@ int runQuery(int argc, char **argv)
         if (!interval && !parser.isSet("history")) {
             auto group=QString(snapshot?"fleetSnapshot":"fleet")+(parser.isSet("models")?"Models":"");
             auto result=liveQuery(group,name,0);
-            const auto readings=result.value("readings"), truncated=result.value("truncated");
+            const auto readings=result.value("readings");
             const auto age=QDateTime::currentSecsSinceEpoch()-result.value("timestamp").toInteger();
             qint64 tokens=0,agents=0;
-            if (result.value("id")==name && age>=-5 && age<90 && (!snapshot || readings.isObject()) && Fleet::decode(result,tokens,agents)) {
-                if (snapshot) {
-                    result["readings"]=readings;
-                    if (truncated.toBool()) result["truncated"]=true;
-                }
+            if (result.value("id")==name && age>=-5 && age<90 && (!snapshot || readings.isObject()) && Fleet::decode(result,tokens,agents,snapshot)) {
                 return deliver(result) ? 0 : 2;
             }
         }

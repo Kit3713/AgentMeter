@@ -158,14 +158,20 @@ static inline AMCost am_quote(AMRate rate, int64_t at, int64_t fresh, int64_t ca
     };
     return cost;
 }
-static inline AMCost am_estimate(const char *model, int64_t at, int64_t fresh, int64_t cached,
-                                 int64_t output, int64_t writes, int64_t shortWrites, int64_t hourWrites) {
+// The catalog and event calculator use the same dated base rate. A row
+// with no model has no rate. Tier multipliers still apply per request.
+static inline AMRate am_rate_for_time(const char *model, int64_t at) {
     AMRate rate=am_find_rate(model);
-    AMCost missing={0,0,0,0,0,0};
-    if (!rate.model) return missing;
-    if (at>=1798761600 && (!strcmp(rate.model,"gemini-3.8-flash") || !strcmp(rate.model,"gemini-3.6-flash"))) {
+    if (rate.model && at>=1798761600 && (!strcmp(rate.model,"gemini-3.8-flash") || !strcmp(rate.model,"gemini-3.6-flash"))) {
         rate.input*=2; rate.read*=2; rate.output*=2;
     }
+    return rate;
+}
+static inline AMCost am_estimate(const char *model, int64_t at, int64_t fresh, int64_t cached,
+                                 int64_t output, int64_t writes, int64_t shortWrites, int64_t hourWrites) {
+    AMRate rate=am_rate_for_time(model,at);
+    AMCost missing={0,0,0,0,0,0};
+    if (!rate.model) return missing;
     return am_quote(rate,at,fresh,cached,output,writes,shortWrites,hourWrites);
 }
 #endif

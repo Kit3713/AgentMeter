@@ -2,6 +2,22 @@
 
 The [roadmap](../ROADMAP.md) describes the release gates. This branch is under development. It has no effect on public v0.6.1 downloads.
 
+## What is implemented on the branch
+
+Open **Workspace** in the desktop sidebar (Ctrl+9 in Qt). Use the section picker to switch views. On small windows the picker collapses to a menu.
+
+| Question | Shared implementation | Verification |
+|---|---|---|
+| What did we use? | [History and recovery](history.md) and [analytics](analytics.md) | Replay, restart, delayed write, rotation, DST, backup and export fixtures |
+| What is running? | [Execution trees](execution.md) | Mixed providers and helper, process birth, reused PID and uncertain ownership fixtures |
+| What changed? | [Incidents](diagnostics.md) and [model lab](laboratory.md) | Healthy and degraded replays, coverage gaps and matched workloads |
+| What did it cost? | [Financial comparison](finance.md) | Priced and unpriced records, bills, subscriptions and power inputs |
+| Which machines can I monitor? | [Private discovery](discovery.md) and [Fleet](../FLEET.md) | Offline name validation, cache replay and duplicate routes |
+
+### Release evidence
+
+A desktop build must pass the actual packaged install and upgrade checks. The [Windows desktop tests](../Desktop/windows-verification.md) require interactive confirmation. Use the [overhead protocol](../Tests/benchmark.md) for launch and steady-state measurements. Hardware observations, simulated incidents, package verification and release approval are separate outcomes.
+
 ## Build and inspect
 
 Build the Swift CLI with `swift build -c release`. For the Qt dashboard and console use the [open-source Qt kit instructions](../Desktop/README.md). Both builds need a Swift toolchain. Qt loads the SwiftPM library through [AgentMeterEngine.h](../SharedCore/include/AgentMeterEngine.h). The SwiftUI app and native helper compile the same engine sources through [Packaging/engine.sh](../Packaging/engine.sh).

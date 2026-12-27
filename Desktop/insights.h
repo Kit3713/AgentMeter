@@ -152,19 +152,27 @@ class Insights : public QWidget {
     QTableWidget *inference=new QTableWidget;
     void fillInference() {
         inference->setRowCount(0);
-        const auto end=last.now/60+1;
-        for (auto [name,model] : std::as_const(last.models).asKeyValueRange()) {
-            if (!name.startsWith("Local AI · ")) continue;
-            auto m=model.slice(end-15,end);
-            if (!m.records) continue;
-            auto rate=[&](const QString &key) {
-                const auto v=m.metric(12+int(detailNames().indexOf(key)));
-                return v<0 ? QString("—") : QString("%1 tok/s · %2 timed").arg(v).arg(m.samples.value(key));
+        // Clock-minute slices of today's model table drop part of the rolling
+        // interval at every refresh and lose all prior-day data at midnight.
+        for (auto it=last.localRates.constBegin(); it!=last.localRates.constEnd(); ++it) {
+            const auto name=it.key();
+            const auto m=it.value().toObject();
+            const auto records=m.value("records").toInteger();
+            if (records<=0) continue;
+            const auto rate=[&m, records](const QString &key) {
+                const auto v=m.value(key).toInteger(-1);
+                const auto known=m.value(key+"Known").toInteger();
+                if (v<0 || known<=0 || known>records) return QStringLiteral("—");
+                const auto sample=key=="reported-tps" ? QStringLiteral("reported") : QStringLiteral("timed");
+                return QString("%1 tok/s · %2 %3").arg(QLocale().toString(v),QLocale().toString(known),sample);
             };
             const int row=inference->rowCount();
             inference->insertRow(row);
             int j=0;
-            const QStringList cells{name.section(" · ",1),QString::number(m.records),QLocale().toString(m.output),
+            const auto output=m.value("output");
+            const auto model=name.startsWith("Local AI · ") ? name.section(" · ",1) : name;
+            const QStringList cells{model,QLocale().toString(records),
+                output.isDouble() ? QLocale().toString(output.toInteger()) : QStringLiteral("—"),
                 rate("prefill-tps"),rate("decode-tps"),rate("reported-tps")};
             for (const auto &text : cells) {
                 auto item=new QTableWidgetItem(text);
@@ -504,6 +512,10 @@ public:
         layout->addWidget(shares,1);
         layout->addWidget(graph);
         inference->setColumnCount(6);
+        inference->setObjectName("localInference");
+        inference->setAccessibleName("Local inference over the last 15 minutes");
+        inference->setToolTip("The last 900 seconds can cross midnight. Prefill and decode use measured durations. "
+                              "Reported speeds are averaged across requests.");
         inference->setHorizontalHeaderLabels({"Model · 15 min","Records","Output","Prefill","Decode","Mean reported"});
         inference->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
         inference->horizontalHeader()->setStretchLastSection(true);

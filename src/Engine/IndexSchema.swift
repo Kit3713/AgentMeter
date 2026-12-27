@@ -8,7 +8,7 @@ import CSQLite
 /// v0.6.1 archives have user_version=0. Keep their event layout and profile IDs
 /// intact so an older app can still read acquired history after an upgrade.
 enum IndexSchema {
-  static let version = 1
+  static let version = 2
   static let tables = """
     CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY, identity TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS events(src INTEGER, eid TEXT, t INTEGER, model TEXT, session TEXT, fresh INTEGER, cached INTEGER, output INTEGER, w INTEGER, r INTEGER, UNIQUE(src,eid));
@@ -22,6 +22,7 @@ enum IndexSchema {
     CREATE TABLE IF NOT EXISTS names(src INTEGER, session TEXT, title TEXT, UNIQUE(src,session));
     CREATE TABLE IF NOT EXISTS machine(t INTEGER PRIMARY KEY,data BLOB);
     CREATE TABLE IF NOT EXISTS index_scan(scope INTEGER PRIMARY KEY, bookmark TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS index_changes(generation INTEGER PRIMARY KEY, dirty INTEGER, affected INTEGER);
     CREATE TABLE IF NOT EXISTS index_state(key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS lab_events(src INTEGER,eid TEXT,t INTEGER,model TEXT,data TEXT,PRIMARY KEY(src,eid)) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS labTime ON lab_events(t);
@@ -46,20 +47,23 @@ enum IndexSchema {
                     "SELECT key,pos FROM cursors LIMIT 0"] {
         try conn.rows(query) { _ in }
       }
-      if v == version {
+      if v >= 1 {
         try conn.rows("SELECT key,value FROM index_state LIMIT 0") { _ in }
+      }
+      if v >= 2 {
+        try conn.rows("SELECT generation,dirty,affected FROM index_changes LIMIT 0") { _ in }
       }
     } catch IndexDatabase.Failure.database { throw IndexDatabase.Failure.incompatible }
     return v
   }
 
-  static func prepare(_ conn: IndexDatabase, write:Bool) throws -> Int {
+  static func prepare(_ conn: IndexDatabase, write:Bool, preserve:Bool = true) throws -> Int {
     let current = try inspect(conn)
     if !write {
       guard let current else { throw IndexDatabase.Failure.incompatible }
       return current
     }
-    if let current, current < version {
+    if preserve, let current, current < version {
       _ = try IndexBackup.capture(conn, kind:"migration")
     }
     try conn.run("PRAGMA journal_mode=WAL")
@@ -67,10 +71,34 @@ enum IndexSchema {
       try conn.withTransaction {
         try conn.run(tables)
         try conn.run("PRAGMA user_version=\(version)")
+        if current != nil { try markChanged(conn,dirty:0) }
       }
     }
     try conn.run("PRAGMA synchronous=NORMAL")
     return version
+  }
+
+  static func generation(_ db:IndexDatabase) throws -> Int {
+    guard (try db.scalar("PRAGMA user_version") ?? 0) >= 1 else { return 0 }
+    return try db.scalar("SELECT value FROM index_state WHERE key='generation'") ?? 0
+  }
+
+  /// A wall-clock seed distinguishes a recreated database. The previous
+  /// generation is a strict lower bound even with a clock correction.
+  static func markChanged(_ db:IndexDatabase, dirty:Int?, auxiliary:Int? = nil, after:Int = 0) throws {
+    let previous = max(try generation(db),after)
+    guard previous >= 0 && previous < 9_007_199_254_740_991 else { throw IndexDatabase.Failure.incompatible }
+    let next = max(previous+1, Int(Date().timeIntervalSince1970 * 1000))
+    let affected = [dirty,auxiliary].compactMap { $0 }.min()
+    let stmt = try db.prepare("INSERT INTO index_changes(generation,dirty,affected) VALUES(?,?,?)")
+    defer { sqlite3_finalize(stmt) }
+    try db.check(db.bind(stmt,1,next)); try db.check(db.bind(stmt,2,dirty))
+    try db.check(db.bind(stmt,3,affected)); try db.step(stmt)
+    try db.run("""
+      DELETE FROM index_changes WHERE generation <=
+        (SELECT generation FROM index_changes ORDER BY generation DESC LIMIT 1 OFFSET 64);
+      INSERT OR REPLACE INTO index_state VALUES('generation',\(next));
+      """)
   }
 
   static func verify(_ conn: IndexDatabase) throws {
@@ -90,7 +118,7 @@ enum IndexBackup {
     guard (try? fm.attributesOfItem(atPath:dir.path)[.type] as? FileAttributeType) == .typeDirectory,
           let entries = try? fm.contentsOfDirectory(atPath:dir.path) else { return [] }
     return entries.filter {
-      $0.range(of:#"\A(migration|manual|recovery)-[0-9]+-[A-F0-9-]{36}\.sqlite\z"#, options:.regularExpression) != nil
+      $0.range(of:#"\A(migration|manual|recovery|retention)-[0-9]+-[A-F0-9-]{36}\.sqlite\z"#, options:.regularExpression) != nil
     }.sorted()
   }
   private static func copy(_ source:IndexDatabase, to destination:IndexDatabase) throws {
@@ -130,7 +158,22 @@ enum IndexBackup {
         let existing = fm.fileExists(atPath:url.path)
         let target = try IndexDatabase(url:url, write:true, create:!existing)
         if existing { result["recoveryBackup"] = try capture(target, kind:"recovery") }
-        try copy(source, to:target)
+        // Mark the staged snapshot with a fresh generation *before* publishing
+        // the copy. An interrupted restore never exposes an old journal behind
+        // an apparently unchanged generation to an incremental dashboard.
+        let prior = try IndexSchema.generation(target)
+        let stagedURL = directory(url).appendingPathComponent(".\(UUID().uuidString).partial")
+        defer {
+          for suffix in ["","-shm","-wal","-journal"] { try? fm.removeItem(atPath:stagedURL.path+suffix) }
+        }
+        let stage = try IndexDatabase(url:stagedURL,write:true,create:true)
+        try copy(source,to:stage)
+        _ = try IndexSchema.prepare(stage,write:true,preserve:false)
+        try stage.withTransaction {
+          try stage.run("DELETE FROM index_changes")
+          try IndexSchema.markChanged(stage,dirty:0,after:prior)
+        }
+        try copy(stage,to:target)
       }
     }
     return result
@@ -151,11 +194,16 @@ extension Archive {
     return try scalar("SELECT value FROM index_state WHERE key='generation'") ?? 0
   }
 
-  func markChanged() throws {
-    try run("""
-      INSERT OR REPLACE INTO index_state VALUES('generation',
-        coalesce((SELECT value FROM index_state WHERE key='generation'),0)+1)
-      """)
+  /// A nil result means token rows did not change. Zero requests a complete
+  /// refresh when the selected generation has aged out, or metadata changed.
+  func dirtyStart(since generation:Int) throws -> Int? {
+    try withSnapshot {
+      let current = try self.generation()
+      if current == generation { return nil }
+      guard version >= 2, generation > 0, generation < current,
+        try scalar("SELECT 1 FROM index_changes WHERE generation=\(generation)") != nil else { return 0 }
+      return try scalar("SELECT MIN(dirty) FROM index_changes WHERE generation>\(generation)")
+    }
   }
 
   private func set(_ key: String, _ value: Int) throws {
@@ -189,25 +237,66 @@ extension Archive {
     if updated && previous["lastIndexed"] != index.now { try set("lastIndexed",index.now) }
   }
 
-  func retention(_ days:Int?, at now:Int, apply:Bool) throws -> [String:Any] {
-    if let days, !(1...36500).contains(days) { throw EngineFailure("Expected days between 1 and 36500 or all.") }
+  /// A revision is a change detector, never authorization. Encode exact
+  /// measurements instead of relying on a hash or a rounded JSON number.
+  private func retentionPreview(_ days:Int?, at now:Int) throws -> [String:Any] {
     let cutoff = days.map { midnight(now, 1-$0) }
-    var result:[String:Any] = ["applied":apply, "days":days as Any? ?? NSNull(), "cutoff":cutoff as Any? ?? NSNull()]
+    var eventCount = 0, sampleCount = 0
     if let cutoff {
-      result["eventsToExpire"] = try scalar("SELECT COUNT(*) FROM events WHERE t<\(cutoff)") ?? 0
-      result["samplesToExpire"] = try scalar("SELECT COUNT(*) FROM machine WHERE t<\(cutoff)") ?? 0
-    } else { result["eventsToExpire"] = 0; result["samplesToExpire"] = 0 }
-    if apply {
-      try withTransaction {
-        try run("DELETE FROM index_state WHERE key IN ('retentionDays','retentionCutoff')")
-        if let days {
-          try set("retentionDays",days)
-          _ = try advanceRetention(at:now)
-        }
-        try markChanged()
-      }
+      eventCount = try scalar("SELECT COUNT(*) FROM events WHERE t<\(cutoff)") ?? 0
+      sampleCount = try scalar("SELECT COUNT(*) FROM machine WHERE t<\(cutoff)") ?? 0
     }
-    return result
+    let current = try settings()
+    let state = [version, current["generation"] ?? 0, current["retentionDays"] ?? 0,
+                 current["retentionCutoff"] ?? 0, days ?? 0, cutoff ?? 0, eventCount, sampleCount]
+    let revision = state.map { String($0,radix:36) }.joined(separator:".")
+    return ["applied":false, "days":days as Any? ?? NSNull(), "cutoff":cutoff as Any? ?? NSNull(),
+            "eventsToExpire":eventCount, "samplesToExpire":sampleCount, "revision":revision]
+  }
+
+  private func matchesPreview(_ revision:String, _ current:[String:Any]) throws -> Bool {
+    guard let fresh = current["revision"] as? String else { return false }
+    if fresh == revision { return true }
+    // Ordinary appends after the selected cutoff don't change the rows
+    // about to expire. Require the full intervening journal and compare
+    // every field except the generation, including the existing policy.
+    let prior = revision.split(separator:".",omittingEmptySubsequences:false)
+    let expected = fresh.split(separator:".",omittingEmptySubsequences:false)
+    guard let cutoff = current["cutoff"] as? Int, cutoff > 0,
+          expected.count == prior.count, prior.first == expected.first,
+          prior.dropFirst(2) == expected.dropFirst(2),
+          let then = Int(prior[1],radix:36), then > 0, then < (try generation()),
+          try scalar("SELECT 1 FROM index_changes WHERE generation=\(then)") != nil else { return false }
+    let first = try scalar("SELECT MIN(affected) FROM index_changes WHERE generation>\(then)")
+    return first.map { $0 >= cutoff } ?? true
+  }
+
+  func retention(_ days:Int?, at now:Int, apply:Bool, revision:String? = nil) throws -> [String:Any] {
+    if let days, !(1...36500).contains(days) { throw EngineFailure("Expected days between 1 and 36500 or all.") }
+    if !apply { return try withSnapshot { try retentionPreview(days,at:now) } }
+    guard version == IndexSchema.version else { throw EngineFailure("Update the index before changing retention.",2) }
+    return try withTransaction {
+      var result = try retentionPreview(days,at:now)
+      if let revision {
+        guard try matchesPreview(revision,result) else {
+          let selection = days.map(String.init) ?? "all"
+          throw EngineFailure("History or retention selection changed. Preview again with agentmeter index retention --days \(selection) --json.",2)
+        }
+        // BEGIN IMMEDIATE excludes other writers. This separate reader sees
+        // exactly the checked state because this transaction has not written
+        // anything yet. A failed backup aborts the entire operation.
+        let original = try IndexDatabase(url:url)
+        result["backup"] = try IndexBackup.capture(original,kind:"retention")
+      }
+      try run("DELETE FROM index_state WHERE key IN ('retentionDays','retentionCutoff')")
+      if let days {
+        try set("retentionDays",days)
+        _ = try advanceRetention(at:now)
+      }
+      try IndexSchema.markChanged(self,dirty:0)
+      result["applied"] = true
+      return result
+    }
   }
 
   @discardableResult

@@ -4,6 +4,8 @@ AgentMeter should answer five questions on one computer or a private fleet. What
 
 **First priorities** are cross-platform parity, durable history and local inference performance. Begin all three in the engine. Deliver them in working increments throughout the 0.6 series. The work below is planned unless linked to a released build in the [changelog](CHANGELOG.md). See [platform coverage](Desktop/parity.md) for current differences, [measurements](METRICS.md) for definitions and [Fleet](FLEET.md) for today's connection options.
 
+Read the [implementation and validation notes](docs/engine.md) for progress on this branch. Each milestone below keeps its own exit criteria.
+
 ## Architecture and migration
 
 Use a portable Swift library for provider parsing, normalization, session attribution, storage, pricing, quotas, forecasting, diagnostics, queries and fleet policy. Keep proven shared C routines where useful. Each rule has one implementation. Expose a small, versioned C interface for Qt. Keep SwiftUI on macOS and Qt on Windows and Linux. Both render the same query results and command capabilities. Keep native phone companions on a compatible, privacy-limited feed.

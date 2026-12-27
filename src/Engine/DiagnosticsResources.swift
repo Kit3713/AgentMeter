@@ -4,7 +4,7 @@ import Foundation
 /// polling interval must not turn one reading into a sustained incident.
 struct IncidentResources {
   enum Signal {
-    case cpu, runtimeCPU, memory, available, swap, writes, children
+    case cpu, cpuCores, runtimeCPU, runtimeCores, memory, available, swap, writes, children
     case monitorCPU, monitorCores, monitorMemory, monitorWrites
   }
 
@@ -43,6 +43,8 @@ struct IncidentResources {
     values[.cpu] = cpu(load.cpu)
     values[.memory] = bytes(load.memory)
     values[.runtimeCPU] = cpu(load.runtimeCPU)
+    if values[.cpu] != nil { values[.cpuCores] = load.cpu.map { $0 / 100 } }
+    if values[.runtimeCPU] != nil { values[.runtimeCores] = load.runtimeCPU.map { $0 / 100 } }
     values[.swap] = bytes(load.swap)
     if let available = bytes(load.availableMemory), load.physical > 0, available <= Double(load.physical) {
       values[.available] = available * 100 / Double(load.physical)
@@ -76,7 +78,7 @@ struct IncidentResources {
 
   /// The recent window needs 10 independent minutes and a fresh final sample.
   /// Compare with the median of earlier 15-minute medians, never fill gaps with zeros.
-  private func series(_ signal: Signal) -> (values: [Double], latest: Int?, baseline: IncidentBaseline?) {
+  private func series(_ signal: Signal) -> (values: [Double], latest: Int?, baseline: IncidentBaseline?, windows: Int) {
     var windows = [Int: [Double]]()
     var latest: Int?
     for row in minutes.values {
@@ -88,7 +90,7 @@ struct IncidentResources {
     let medians: [Double] = windows.values.compactMap {
       $0.count >= 10 ? IncidentBaseline.median($0) : nil
     }
-    return (recent, latest, IncidentBaseline(medians, minimum: 2))
+    return (recent, latest, IncidentBaseline(medians, minimum: 2), medians.count)
   }
 
   func overhead() -> [String: Any] {
@@ -112,17 +114,22 @@ struct IncidentResources {
     func measure(_ signal: Signal, _ rule: IncidentObservation.Rule, _ title: String, _ unit: String,
                  delta: Double? = nil, factor: Double = 1, threshold: Double? = nil, lower: Bool = false,
                  warning: Bool = false, cause: String, action: String) {
-      let (recent, latest, baseline) = series(signal)
+      let (recent, latest, baseline, windows) = series(signal)
       let fresh = latest.map { $0 >= period.at - 150 } == true
       let eligible = fresh && recent.count >= 10 && (threshold != nil || baseline != nil)
       coverage[rule.rawValue] = [
         "samples": recent.count, "lastAt": latest as Any? ?? NSNull(),
-        "baselineWindows": baseline?.count ?? 0, "eligible": eligible,
+        "baselineWindows": windows, "eligible": eligible,
       ] as [String: Any]
       guard eligible, let value = IncidentBaseline.median(recent) else { return }
       let triggered: Bool
       var evidence: [String: Any] = ["basis": "median per 15 min", "baselineBasis": "earlier window medians",
                                      "lastAt": latest as Any? ?? NSNull()]
+      if identity == "local" && (signal == .cpu || signal == .runtimeCPU) {
+        let cores = series(signal == .cpu ? .cpuCores : .runtimeCores)
+        evidence["cpuCores"] = IncidentBaseline.median(cores.values)
+        evidence["baselineCores"] = cores.baseline?.median
+      }
       if let threshold {
         triggered = lower ? value <= threshold : value >= threshold
         evidence[lower ? "atMost" : "atLeast"] = threshold

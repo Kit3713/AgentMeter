@@ -49,10 +49,17 @@ enum DiagnosticsCommand {
       scan.coverage["processes"] = live.impactState
       checkLive(live, scan: &scan)
       if let load = live.impact?.load { resources.local(load) }
+      if live.meterState != "fresh" {
+        scan.gaps.insert("Live session checks unavailable (\(live.meterState)).")
+      }
     }
+    let beforeResources = scan.checks.count
     let signals = resources.evaluate(&scan)
     if details { scan.coverage["resources"] = signals }
     scan.overhead = resources.overhead()
+    if scan.checks.count == beforeResources {
+      scan.gaps.insert("Resource review needs 10 measured minutes and a recent sample.")
+    }
     if scan.checks.isEmpty { scan.gaps.insert("Insufficient measurements for an assessment.") }
     return scan
   }
@@ -60,14 +67,20 @@ enum DiagnosticsCommand {
   static func fleet(_ hosts: [FleetTimeline.Host], period: IncidentPeriod,
                     options: IncidentOptions) throws -> IncidentScan {
     var scan = IncidentScan(period: period), summaries = [[String: Any]]()
-    var fresh = 0
-    for host in hosts where options.host == nil || options.host == host.id {
+    var fresh = 0, insufficient = 0
+    for host in hosts where options.matches(host: host.id) {
       var summary: [String: Any] = ["host": host.id, "state": host.state,
         "lastAt": host.timestamp as Any? ?? NSNull(), "samples": host.history.count]
       // Never compare measurements from two identities or use a revoked, silent
       // or future-dated host as evidence of either a workload or a recovery.
       if host.state == "revoked" {
         summaries.append(summary)
+        continue
+      }
+      if options.at != nil, host.timestamp == nil, (host.latestObserved ?? 0) > period.at {
+        summary["state"] = "no-observation"
+        summaries.append(summary)
+        scan.gaps.insert("Some machines lack observations as of the replay time.")
         continue
       }
       let reachable = host.state == "fresh" || host.state == "partial"
@@ -86,14 +99,20 @@ enum DiagnosticsCommand {
         var resources = IncidentResources(period, host: host.id, identity: host.key,
                                           windows: host.platform?.lowercased() == "windows")
         for point in host.history { resources.remote(point) }
+        let before = scan.checks.count
         let signals = resources.evaluate(&scan)
+        if scan.checks.count == before { insufficient += 1 }
         if options.details { summary["resources"] = signals }
+        if options.host != nil { try IncidentFleetUsage.load(host, into: &scan) }
       }
       summaries.append(summary)
     }
     guard options.host == nil || !summaries.isEmpty else { throw EngineFailure("Unknown fleet host.", 2) }
     scan.coverage["hosts"] = summaries.count
     scan.coverage["freshResources"] = fresh
+    if insufficient > 0 {
+      scan.gaps.insert("Insufficient resource history on \(insufficient) reporting machine(s).")
+    }
     if options.details { scan.coverage["machines"] = summaries }
     if summaries.isEmpty { scan.gaps.insert("No registered or cached hosts in this scope.") }
     return scan

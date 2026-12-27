@@ -344,3 +344,81 @@ extension DiagnosticsTests {
     XCTAssertNil(period.index(period.baselineFrom - 1))
   }
 }
+
+extension DiagnosticsTests {
+  func testSynchronizedVolumeRequiresCompleteUnambiguousProviderMinutes() throws {
+    let host = FleetTimeline.Host(id: "demo", machineID: String(repeating: "2", count: 32),
+                                  timestamp: at, state: "fresh")
+    let end = at / 60 * 60
+    let complete = IncidentPeriod(at: end - 1)
+    let rows = (1...75).map { minute in
+      FleetTimeline.Usage(minute: end - minute * 60, provider: "Codex", account: "CX",
+                          fresh: minute <= 15 ? 20_000 : 500, cached: 30_000, output: 100,
+                          records: 3, partial: false)
+    }
+    func check(_ records: [FleetTimeline.Usage]) -> IncidentScan {
+      var scan = IncidentScan(period: period)
+      IncidentFleetUsage.evaluate(records, host: host, period: complete, into: &scan)
+      return scan
+    }
+    let scan = check(rows)
+    let signal = try XCTUnwrap(scan.checks.first)
+    XCTAssertEqual(signal.host, "demo")
+    XCTAssertEqual(signal.scope, "Codex")
+    XCTAssertEqual(signal.rule, .tokens)
+    XCTAssertEqual(signal.observed, 301_500)
+    XCTAssertEqual(signal.baseline, 9_000)
+    XCTAssertEqual(signal.samples, 45)
+    XCTAssertEqual(signal.baselineSamples, 4)
+    XCTAssertEqual(signal.window?.until, end)
+    XCTAssertTrue(signal.triggered)
+    XCTAssertTrue(check(Array(rows.dropFirst())).checks.isEmpty)
+    XCTAssertTrue(check(rows + [rows[5]]).checks.isEmpty)
+    var incomplete = rows
+    incomplete[32].partial = true
+    XCTAssertTrue(check(incomplete).checks.isEmpty)
+    let aggregate = FleetTimeline.Usage(minute: rows[5].minute, provider: "Codex", account: nil,
+                                        fresh: 20_000, cached: 30_000, output: 100, records: 3, partial: false)
+    XCTAssertTrue(check(rows + [aggregate]).checks.isEmpty)
+    let separate = FleetTimeline.Usage(minute: rows[6].minute, provider: "Codex", account: "P0",
+                                       fresh: 20_000, cached: 30_000, output: 100, records: 3, partial: false)
+    let split = try XCTUnwrap(check(rows + [separate]).checks.first)
+    XCTAssertEqual(split.observed, 321_600)
+  }
+
+  func testReadOnlyPresentationRecoveryAndClear() throws {
+    try inProfile { dir in
+      let file = dir.appendingPathComponent("notifications.json")
+      let active = resourceScan(true)
+      let id = try XCTUnwrap(active.checks.first { $0.rule == .children }?.id)
+      func command(_ args: [String], _ scan: IncidentScan) throws -> [String: Any] {
+        try IncidentState.apply(IncidentOptions(args, now: scan.period.at), to: scan, file: file)
+      }
+      _ = try command(["ack", id], active)
+      let unchanged = try Data(contentsOf: file)
+      XCTAssertThrowsError(try command(["clear", id], active))
+      let report = try command(["--details", "--rule", "child-writes"], active)
+      XCTAssertTrue(DiagnosticsCommand.text(report).contains("Muted"))
+      XCTAssertEqual(IncidentDisplay(report).rows.first?.operation, "unack")
+      XCTAssertEqual(try Data(contentsOf: file), unchanged)
+      let recovery = resourceScan(false, clock: at + 2_400)
+      let result = try command([], recovery)
+      XCTAssertEqual(IncidentDisplay(result).rows.first?.operation, "clear")
+      _ = try command(["clear", id], recovery)
+      XCTAssertEqual(try command([], recovery)["matches"] as? Int, 0)
+      let date = String(at - 1200)
+      let replay = try DiagnosticsCommand.run(["--at", date, "--display"], now: at)
+      XCTAssertTrue(JSONSerialization.isValidJSONObject(replay))
+      XCTAssertTrue((replay["display"] as? [String: Any])?["period"] as? String != nil)
+      XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("incident-state.json").path))
+    }
+  }
+
+  func testFutureFleetObservationNotAnIncidentDuringReplay() throws {
+    let future = FleetTimeline.Host(id: "after", machineID: nil, latestObserved: at + 300, state: "clock-skew")
+    let request = try IncidentOptions(["--host", "AFTER", "--at", String(at), "--details"], now: at + 600)
+    let snapshot = try DiagnosticsCommand.fleet([future], period: period, options: request)
+    XCTAssertTrue(snapshot.checks.isEmpty)
+    XCTAssertFalse(snapshot.gaps.isEmpty)
+  }
+}

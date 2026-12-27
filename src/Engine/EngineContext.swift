@@ -5,24 +5,47 @@ import Foundation
 struct EngineContext: Sendable {
   @TaskLocal static var active: EngineContext?
 
+  // Keep SQLite's WAL index mapped between the profile lookup and this
+  // operation's archive access. No prepared statement or read transaction is
+  // held. The actor owns the connection without exposing it to other tasks.
+  private actor FeedCatalog {
+    private let connection: IndexDatabase
+    nonisolated let names: [String]
+    init(database:URL, feeds:URL) throws {
+      let db = try IndexDatabase(url:database)
+      let prefix = "5|" + feeds.path + "/"
+      var found = [String]()
+      try db.rows("SELECT identity FROM profiles WHERE identity LIKE '5|%' LIMIT 512") { stmt in
+        let id = db.string(stmt,0)
+        if id.hasPrefix(prefix) { found.append(String(id.dropFirst(prefix.count))) }
+      }
+      names = found
+      connection = db
+    }
+  }
+  private var catalog: FeedCatalog?
   let fleetFolder: URL?
+  let quotaStorage: URL?
   let home: URL
   let support: URL
   let sources: [Source]
-  let pricing: PriceBook.Snapshot
+  private let prices: PriceBook.Snapshot?
+  var pricing: PriceBook.Snapshot { prices ?? PriceBook.Snapshot(home: home) }
   let labels: [String]
   let keys: [String]
   let readable: [Int]
 
-  init(home: URL, support: URL, sources: [Source], fleetFolder: URL? = nil) {
+  init(home: URL, support: URL, sources: [Source], fleetFolder: URL? = nil, quotaStorage: URL? = nil,
+       quotasOnly: Bool = false) {
     self.fleetFolder = fleetFolder
-    pricing = PriceBook.Snapshot(home: home)
+    self.quotaStorage = quotaStorage
+    prices = quotasOnly ? nil : PriceBook.Snapshot(home: home)
     self.home = home
     self.support = support
     self.sources = sources
     labels = sources.map(\.label)
     keys = sources.map(\.key)
-    readable = sources.indices.filter { index in
+    readable = quotasOnly ? [] : sources.indices.filter { index in
       let s = sources[index]
       return s.enabled && s.folders(in: home).contains { fm.isReadableFile(atPath: $0.path) }
     }
@@ -41,7 +64,7 @@ struct EngineContext: Sendable {
 
   /// Qt keeps its existing settings file. Map profile labels and immutable keys
   /// here before the same LogReader and Archive used on the Mac touch a file.
-  init(desktop spec: [String: Any]) throws {
+  init(desktop spec: [String: Any], quotasOnly: Bool = false) throws {
     func directory(_ raw: Any?) throws -> URL {
       guard let path = raw as? String, path.utf8.count <= 32768, !path.utf8.contains(0),
             (path as NSString).isAbsolutePath else { throw EngineFailure("Invalid profile directory.") }
@@ -76,6 +99,12 @@ struct EngineContext: Sendable {
       let folder = try directory(spec["local"])
       list.append(Source(label:"Local AI", key:"LOCAL", kind:6, path:folder.path, enabled:true))
     }
+    // Rendering a plan window must not enumerate usage folders or open SQLite.
+    if quotasOnly {
+      self.init(home:root, support:location, sources:list, quotaStorage:try spec["quotaStorage"].map(directory),
+                quotasOnly:true)
+      return
+    }
     // Keep an archived feed available after its folder has gone offline.
     let feeds = root.appendingPathComponent(".agentmeter/feeds")
     var names = Set<String>()
@@ -88,13 +117,8 @@ struct EngineContext: Sendable {
       }
     }
     let dbPath = location.appendingPathComponent("activity.sqlite")
-    if fm.fileExists(atPath:dbPath.path), let db = try? IndexDatabase(url:dbPath) {
-      let prefix = "5|" + feeds.path + "/"
-      try? db.rows("SELECT identity FROM profiles WHERE identity LIKE '5|%' LIMIT 512") { stmt in
-        let id = db.string(stmt,0)
-        if id.hasPrefix(prefix) { names.insert(String(id.dropFirst(prefix.count))) }
-      }
-    }
+    let retained = fm.fileExists(atPath:dbPath.path) ? try? FeedCatalog(database:dbPath,feeds:feeds) : nil
+    names.formUnion(retained?.names ?? [])
     for name in names.sorted().prefix(256) {
       guard !name.isEmpty, name.count <= 48, name != ".", name != "..", !name.contains(" · "),
             name.rangeOfCharacter(from: .controlCharacters) == nil,
@@ -106,7 +130,9 @@ struct EngineContext: Sendable {
                          path:path.path, enabled:true))
     }
     guard Set(list.map(\.key)).count == list.count else { throw EngineFailure("Duplicate source keys.") }
-    self.init(home:root, support:location, sources:list, fleetFolder:try spec["fleetFolder"].map(directory))
+    self.init(home:root, support:location, sources:list, fleetFolder:try spec["fleetFolder"].map(directory),
+              quotaStorage:try spec["quotaStorage"].map(directory))
+    catalog = retained
   }
 
   static let native: EngineContext = {
@@ -145,6 +171,7 @@ extension EngineContext {
       }
     }
     return try EngineContext(desktop:["home":root.path,"accounts":accounts,
+      "quotaStorage":root.appendingPathComponent("data/qt").path,
       "storage":root.appendingPathComponent("data").path,"local":root.appendingPathComponent("local").path])
   }
 }

@@ -140,22 +140,9 @@ final class AGReader {
     return ok && !readFailed && rowLimit.map { fetched == $0 } == true
   }
   func limits(_ text: String) {
-    var count = 0
-    for line in text.split(separator: "\n") {
-      let parts = line.components(separatedBy: "\t")
-      guard parts.count >= 4 else { continue }
-      let name = parts[0].lowercased(), label = parts[1].lowercased()
-      let p = name.contains("gemini") ? 2 : (name.contains("claude") || name.contains("gpt") ? 3 : -1)
-      let m = label.contains("week") ? 10080 : (label.contains("five hour") || label.contains("5 hour") || label.contains("5h") ? 300 : 0)
-      let now = epoch()
-      let pct = am_usage_percentage(parts[2])
-      guard p >= 0, sources[p].enabled, m > 0, label.contains("remaining") != label.contains("used"),
-        !parts[2].utf8.contains(0), pct >= 0,
-        let reset = parseTime(parts[3].trimmingCharacters(in:.whitespacesAndNewlines)), reset > now else { continue }
-      h.observe(Sample(provider:p,minutes:m,used:label.contains("remaining") ? 100-pct : pct,reset:reset,time:now))
-      count += 1
-    }
-    if count > 0 {
+    let limits = PlanParser.antigravity(text, now:epoch())
+    for reading in limits { h.observe(reading) }
+    if !limits.isEmpty {
       h.issues.remove("AG quota unavailable")
     } else {
       h.issues.insert("AG quota unavailable")

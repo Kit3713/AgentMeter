@@ -1,36 +1,14 @@
-#include "prices.h"
-#include "savings.h"
+#include "engine.h"
 #include "meter.h"
 #include "limits.h"
-#include <QSqlDatabase>
-#include <QSqlError>
-#include <QSqlQuery>
-
-void Bucket::detail(const QString &key, qint64 n)
-{
-    if (n<0) return;
-    if (key=="finish-code") {
-        for (int i=0; i<outcomes().size(); ++i) {
-            sums[outcomes()[i]] += n==i+1;
-            ++samples[outcomes()[i]];
-        }
-        return;
-    }
-    sums[key] += n;
-    ++samples[key];
-    if (!shape.isEmpty()) {
-        if (key=="ttft-ms") am_observe(&shape[0],3,n);
-        if (key=="turn-ms") am_observe(&shape[0],4,n);
-        if (key=="total-ms") am_observe(&shape[0],5,n);
-    }
-}
+#include <algorithm>
 
 QJsonObject Bucket::distributions() const
 {
     QJsonObject result;
     if (shape.isEmpty()) return result;
     const auto &p=shape.front();
-    for (int d=0;d<6;++d) {
+    for (int d=0;d<AM_DIMENSIONS;++d) {
         if (!p.samples[d]) continue;
         QJsonArray counts, bounds, volume;
         for (int i=0;i<am_bin_count(d);++i) {
@@ -39,7 +17,7 @@ QJsonObject Bucket::distributions() const
             if (i+1<am_bin_count(d)) bounds.append(qint64(am_bound(d,i)));
         }
         QJsonObject values{
-            {"unit",d<3 ? "tokens" : "ms"},{"samples",qint64(p.samples[d])},
+            {"unit",QString::fromLatin1(am_dimension_unit(d))},{"samples",qint64(p.samples[d])},
             {"min",qint64(p.minimum[d])},{"max",qint64(p.maximum[d])},
             {"upperInclusive",bounds},{"counts",counts},{"p50Bin",am_percentile_bin(&p,d,50)},
             {"p90Bin",am_percentile_bin(&p,d,90)},{"p95Bin",am_percentile_bin(&p,d,95)},
@@ -48,32 +26,6 @@ QJsonObject Bucket::distributions() const
         result[QString::fromLatin1(am_dimension(d))]=values;
     }
     return result;
-}
-
-void Bucket::add(const Event &e, bool profile)
-{
-    if (profile) {
-        if (shape.isEmpty()) shape.append(AMModelProfile{});
-        am_observe(&shape[0],0,e.fresh+e.cached);
-        am_observe(&shape[0],1,e.output);
-        am_observe(&shape[0],2,e.fresh+e.output);
-    }
-    for (auto [key,n] : e.details.asKeyValueRange()) {
-        if (key=="eval-ms" && n>0) detail("decode-tps",e.output);
-        if (key=="prefill-ms" && n>0) detail("prefill-tps",e.details.value("prefill-count",e.cached+e.fresh));
-        detail(key,n);
-    }
-    last = qMax(last,e.at);
-    ++records;
-    priced+=e.cost.priced; assumed+=e.cost.assumed;
-    inputUSD+=e.cost.input; cachedUSD+=e.cost.read; outputUSD+=e.cost.output; writeUSD+=e.cost.write;
-    fresh += e.fresh;
-    cached += e.cached;
-    output += e.output;
-    if (e.write >= 0) { ++writesKnown; write += e.write; }
-    if (e.thinking >= 0) { ++thinkingKnown; thinking += e.thinking; }
-    if (e.fresh + e.cached > AM_LONG_INPUT) longInput += e.fresh + e.cached;
-    peak = qMax(peak, e.fresh + e.output);
 }
 
 void Bucket::combine(const Bucket &b)
@@ -100,10 +52,9 @@ qint64 Bucket::metric(int index) const
     if (index>=12 && index-12<detailNames().size()) {
         const auto key = detailNames()[index-12];
         if (!samples.value(key)) return -1;
-        if (key=="reported-tps") return qRound64(double(sums.value(key))/samples.value(key)/1000.);
+        if (key=="reported-tps") return am_engine_v1_reported_rate(sums.value(key),samples.value(key));
         if (key=="decode-tps" || key=="prefill-tps") {
-            const auto ms=sums.value(key=="decode-tps" ? "eval-ms" : "prefill-ms");
-            return ms>0 ? qRound64(1000.*sums.value(key)/ms) : -1;
+            return am_engine_v1_timed_rate(sums.value(key),sums.value(key+"-duration"));
         }
         return key.endsWith("-ms") ? qRound64(double(sums.value(key))/samples.value(key)) : sums.value(key);
     }
@@ -121,12 +72,6 @@ qint64 Bucket::metric(int index) const
     case 11: return records ? qRound64(double(output)/records) : -1;
     default: return total();
     }
-}
-
-void Metrics::add(const Event &e, bool profile)
-{
-    Bucket::add(e,profile);
-    minutes[e.at/60].add(e,profile);
 }
 
 Metrics Metrics::slice(qint64 first, qint64 end) const
@@ -187,29 +132,7 @@ QJsonObject Metrics::json() const
 
 QJsonObject Snapshot::agentReview(const QString &key) const
 {
-    qint64 failed=0, blocked=0, limited=0, reported=0;
-    qint64 f0=0,c0=0,f1=0,c1=0;
-    const auto session=sessions.constFind(key);
-    if (session!=sessions.cend()) {
-        const auto &buckets=session->minutes;
-        for (auto b=buckets.lowerBound(now/60-29); b!=buckets.cend() && b.key()<=now/60; ++b) {
-            if (b.key()<now/60-14) { f0+=b->fresh; c0+=b->cached; continue; }
-            f1+=b->fresh; c1+=b->cached;
-            failed+=b->sums.value("failed");
-            blocked+=b->sums.value("blocked");
-            limited+=b->sums.value("limited");
-            reported+=b->samples.value("failed");
-        }
-    }
-    const bool longRun=am_long_run(busy.contains(key),busy.value(key),now);
-    QJsonObject review{{"failed",failed},{"blocked",blocked},{"limited",limited},{"reported",reported},
-            {"longRun",longRun},{"flagged",am_needs_review(failed,blocked,limited,longRun)}};
-    if (am_cache_drop(f0,c0,f1,c1)) {
-        review["cacheBeforePct"]=qRound(100.0*c0/(double(f0)+c0));
-        review["cacheAfterPct"]=qRound(100.0*c1/(double(f1)+c1));
-        review["flagged"]=true;
-    }
-    return review;
+    return activity.value(key).value("review").toObject();
 }
 
 QJsonObject Snapshot::agentInfo(const QString &key) const
@@ -255,32 +178,7 @@ QMap<QString,Metrics> Snapshot::agents(const QString &view) const
 
 QJsonObject Snapshot::estimates() const
 {
-    QMap<QString,int> sessions, subs, nested;
-    QSet<QString> providersSeen;
-    for (const auto &id : agents().keys()) {
-        auto name=Accounts::base(id.section(" · ",0,0));
-        if (name=="Claude Code") name="Claude";
-        if (name.startsWith("AG ")) name="Antigravity";
-        providersSeen.insert(name);
-        if (name=="Local AI" || name.startsWith("API / ")) continue;
-        auto cutoff=qMax(now-60,ended.value(id));
-        for (auto t : subagents.value(id)) if (t>now-60) {
-            subs[name]++;
-            cutoff=qMax(cutoff,t);
-        }
-        if (busy.contains(id) || lastSeen.value(id)>cutoff) sessions[name]++;
-    }
-    for (QJsonValue row : impact["processes"].toArray()) if (row["launchedBy"].isString()) {
-        auto name=row["provider"].toString();
-        providersSeen.insert(name);
-        nested[name]++;
-    }
-    QJsonObject result;
-    for (const auto &name : providersSeen) {
-        int n=am_active_estimate(sessions.value(name),subs.value(name),nested.value(name));
-        if (n) result[name]=n;
-    }
-    return result;
+    return estimated;
 }
 
 QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
@@ -308,13 +206,9 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
         if (group=="agents" || group=="sessions" || group=="attention") {
             const auto info=agentInfo(key);
             for (auto i=info.begin();i!=info.end();++i) row[i.key()]=i.value();
-            const auto end = now/60+1;
-            const auto recent = m.slice(end-15,end);
-            const auto prior = m.slice(end-30,end-15);
-            row["last15mUncached"] = recent.fresh+recent.output;
-            row["last15mOutput"] = recent.output;
-            row["last15mRecords"] = recent.records;
-            row["delta15mUncached"] = recent.fresh+recent.output-prior.fresh-prior.output;
+            const auto detail = activity.value(key);
+            for (const auto *name : {"last15mUncached","last15mOutput","last15mRecords","delta15mUncached"})
+                row[name] = detail.value(name).toInteger();
         }
         groups[key] = row;
     }
@@ -325,407 +219,181 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
             {"localUsage",localUsage},{"firstLocal",firstLocal},{"diagnostics",diagnostics()},{"groupWindowMinutes",minutes},{"files",files},{"partial",partial || unreadable > 0},{"readErrors",unreadable}};
 }
 
-static QByteArray digest(const QString &value)
-{
-    return QCryptographicHash::hash(value.toUtf8(), QCryptographicHash::Sha256).left(16);
-}
-
-bool Reader::add(QString id, Event e, const QString &split)
-{
-    const bool comparison=e.provider=="Local AI" && !since.isValid();
-    if (e.at<=0 || (!comparison && e.at < result.periodStart) || e.at > windowEnd || id.isEmpty()
-        || e.total() <= 0 || e.fresh < 0 || e.cached < 0 || e.output < 0) return false;
-    const auto key = digest(e.provider + "|" + id);
-    if (seen.contains(key)) return false;
-    seen.insert(key);
-    if (comparison) {
-        if (!result.firstLocal || result.firstLocal>e.at) result.firstLocal=e.at;
-        // Classify by each request's input before merging. The calendar widget
-        // uses Monday and month boundaries, which can occur in either order.
-        auto addBucket=[&](QJsonArray &periods,int i,bool include) {
-            if (i>=periods.size()) {
-                QJsonObject zero;
-                for (const auto &key:Savings::fields) zero[key]=0;
-                periods.append(zero);
-            }
-            if (!include) return;
-            const qint64 amounts[]={e.fresh,e.cached,e.output,1};
-            auto bucket=periods[i].toObject();
-            for (int j=0;j<(e.fresh+e.cached>100000 ? 8 : 4);++j) {
-                const auto &k=Savings::fields[j];
-                bucket[k]=bucket.value(k).toInteger()+amounts[j%4];
-            }
-            periods[i]=bucket;
-        };
-        addBucket(result.localUsage,0,e.at>=result.periodStart);
-        addBucket(result.localUsage,1,e.at>=sevenStart);
-        addBucket(result.localUsage,2,true);
-        addBucket(result.calendarUsage,0,e.at>=monday);
-        addBucket(result.calendarUsage,1,e.at>=monthStart);
-        if (e.at<result.periodStart) return true;
-    }
-    if (e.model.isEmpty()) e.model = "Unknown";
-    e.model = e.model.left(96).simplified();
-    if (e.provider!="Local AI" && !e.model.contains(QChar::Null))
-        e.cost=Prices::estimate(e.model.toUtf8().constData(),e.at,e.fresh,e.cached,e.output,qMax<qint64>(0,e.write),
-            qMax<qint64>(0,e.details.value("cache-5m")),qMax<qint64>(0,e.details.value("cache-1h")));
-    result.all.add(e);
-    result.providers[e.provider].add(e);
-    result.models[e.provider + " · " + e.model].add(e,true);
-    const auto session = e.provider + " · " + e.session;
-    result.sessions[session].add(e);
-    if (!split.isEmpty()) {
-        result.helpers[split].add(e);
-        result.helperModels[split].insert(e.model);
-    }
-    if (e.at >= result.lastSeen.value(session)) {
-        result.lastSeen[session] = e.at;
-        result.sessionModels[session] = e.model;
-    }
-    return true;
-}
-
-static qint64 number(QJsonValue v, qint64 missing = 0)
-{
-    const auto n = v.toInteger(-1);
-    return n >= 0 && n <= 1000000000 ? n : missing;
-}
-
-static void enrich(Event &e,const QJsonObject &row)
-{
-    const auto choice=row["choices"].toArray().at(0).toObject();
-    const auto candidate=row["candidates"].toArray().at(0).toObject();
-    for (const QJsonValue &v : QList<QJsonValue>{row["stop_reason"],row["finish_reason"],choice["finish_reason"],
-         candidate["finishReason"],row["done_reason"],row["incomplete_details"]["reason"],row["status"]}) {
-        if (v.toString().isEmpty()) continue;
-        e.details["finish-code"]=am_finish(v.toString().toLower().toUtf8().constData());
-        break;
-    }
-    const auto tools=choice["message"]["tool_calls"];
-    const auto content=row.contains("content") ? row["content"] : row["output"];
-    if (tools.isArray()) e.details["tool-calls"]=tools.toArray().size();
-    else if (content.isArray()) {
-        qint64 n=0;
-        for (QJsonValue item : content.toArray()) {
-            const QString type=item["type"].toString();
-            if (type=="tool_use" || type=="server_tool_use" || type=="function_call") ++n;
-        }
-        e.details["tool-calls"]=n;
-    }
-    if (!e.details.contains("total-ms")) e.details["total-ms"]=number(row["duration_ms"],-1);
-    if (!e.details.contains("ttft-ms")) e.details["ttft-ms"]=number(row["time_to_first_token_ms"],-1);
-}
-
-static void anthropic(Event &e,const QJsonObject &usage)
-{
-    e.write = number(usage["cache_creation_input_tokens"], -1);
-    e.fresh = number(usage["input_tokens"]) + qMax<qint64>(0, e.write);
-    e.cached = number(usage["cache_read_input_tokens"]);
-    e.output = number(usage["output_tokens"]);
-    e.thinking = number(usage["output_tokens_details"]["thinking_tokens"], -1);
-    e.details = {{"cache-5m",number(usage["cache_creation"]["ephemeral_5m_input_tokens"],-1)},
-                 {"cache-1h",number(usage["cache_creation"]["ephemeral_1h_input_tokens"],-1)},
-                 {"searches",number(usage["server_tool_use"]["web_search_requests"],-1)},
-                 {"fetches",number(usage["server_tool_use"]["web_fetch_requests"],-1)}};
-}
-
-void Reader::parse(const QByteArray &line, const QString &source, const QString &session, const QString &helper)
-{
-    if ((Accounts::base(source)=="Claude Code" && !line.contains("\"assistant\""))
-        || (Accounts::base(source)=="Codex" && !line.contains("\"session_meta\"") && !line.contains("\"turn_context\"") && !line.contains("\"token_usage_record\"") && !line.contains("\"token_count\"") && !line.contains("\"task_") && !line.contains("\"turn_aborted\""))
-        || (source == "Grok" && !line.contains("turn_completed"))) return;
-    const auto row = QJsonDocument::fromJson(line).object();
-    if (Accounts::base(source)=="Codex" && (row["type"]=="session_meta" || row["type"]=="turn_context")) {
-        auto path=row["payload"]["cwd"].toString();
-        if (path.size()>4096 || path.contains("://")) return;
-        const auto parts=path.replace('\\','/').split('/',Qt::SkipEmptyParts);
-        const auto label=parts.value(parts.size()-1);
-        if (label.isEmpty() || label=="." || label==".." || label.endsWith(':')) return;
-        for (QChar c : std::as_const(label))
-            if (c.category()==QChar::Other_Control || c.category()==QChar::Other_Format) return;
-        result.sessionNames[source+" · "+session]=label.left(80).trimmed();
-        return;
-    }
-    const auto timestamp = row["timestamp"].toString(row["created_at"].toString(row["createTime"].toString()));
-    Event e{QDateTime::fromString(timestamp, Qt::ISODateWithMs).toSecsSinceEpoch(), source, {}, session};
-    if (Accounts::base(source)=="Codex" && row["type"] == "event_msg" && e.at <= windowEnd && e.at >= day.startOfDay().toSecsSinceEpoch()) {
-        const auto type = row["payload"]["type"].toString();
-        const auto key = source + " · " + session;
-        if (type=="token_count") Limits::codex(result.quotas,row["payload"]["rate_limits"].toObject(),e.at,false,Accounts::index(source));
-        const auto id=row["payload"]["turn_id"].toString();
-        if (type=="task_started" && e.at>=result.ended.value(key) && e.at>=result.busy.value(key)) {
-            if (!id.isEmpty() && result.busy.contains(key) && activeTurns.value(key)==id) return;
-            activeTurns[key]=id.left(256);
-            result.busy[key]=e.at;
-        }
-        if (type=="task_complete" && turns.contains(key)) {
-            const auto turn = turns.value(key);
-            if (!turn.id.isEmpty() && turn.id == id) {
-                turns.remove(key);
-                for (auto *m : {&result.all,&result.providers[source],&result.models[turn.model],&result.sessions[key]}) {
-                    for (auto *b : {static_cast<Bucket*>(m),&m->minutes[turn.minute]}) {
-                        b->detail("turn-ms",number(row["payload"]["duration_ms"],-1));
-                        b->detail("ttft-ms",number(row["payload"]["time_to_first_token_ms"],-1));
-                    }
-                }
-            }
-        }
-        if (type=="turn_aborted" || type=="task_complete") {
-            if (e.at<result.busy.value(key) || e.at<result.ended.value(key)) return;
-            if (!id.isEmpty() && !activeTurns.value(key).isEmpty() && activeTurns.value(key)!=id) return;
-            activeTurns.remove(key);
-            result.busy.remove(key);
-            result.ended[key]=e.at;
-        }
-        return;
-    }
-    if (Accounts::base(source)=="Claude Code" && row["type"] == "assistant") {
-        const auto message = row["message"].toObject(), usage = message["usage"].toObject();
-        e.model = message["model"].toString();
-        anthropic(e,usage);
-        enrich(e,message);
-        const auto id=message["id"].toString();
-        if (id.isEmpty()) return;
-        const auto key=digest(source+"|"+id);
-        QSet<QByteArray> calls;
-        int anonymous=0;
-        for (QJsonValue block : message["content"].toArray()) {
-            const auto type=block["type"].toString();
-            if (type!="tool_use" && type!="server_tool_use" && type!="function_call") continue;
-            const auto call=block["id"].toString();
-            if (!call.isEmpty()) calls.insert(digest(call));
-            else ++anonymous;
-        }
-        const bool reported=e.details.contains("tool-calls");
-        if (reported) e.details["tool-calls"]=calls.size()+anonymous;
-        const auto split=source+" · "+session+"/"+(helper.isEmpty() ? QString("unattributed") : helper);
-        if (add(id,e,split)) {
-            const auto model=e.model.isEmpty() ? QString("Unknown") : e.model.left(96).simplified();
-            fragments.insert(key,Fragment{source+" · "+model,source+" · "+session,e.at/60,reported,calls,split});
-        } else if (!calls.isEmpty() && fragments.contains(key)) {
-            auto &first=fragments[key];
-            const auto prior=first.calls.size();
-            first.calls.unite(calls);
-            if (first.calls.size()==prior) return;
-            // Late calls belong to the original response minute. Never charge the response twice.
-            for (auto *m : {&result.all,&result.providers[source],&result.models[first.model],&result.sessions[first.session],&result.helpers[first.helper]}) {
-                for (auto *b : {static_cast<Bucket*>(m),&m->minutes[first.minute]}) {
-                    b->sums["tool-calls"]+=first.calls.size()-prior;
-                    if (!first.reported) ++b->samples["tool-calls"];
-                }
-            }
-            first.reported=true;
-        }
-    } else if (Accounts::base(source)=="Codex" && row["type"] == "token_usage_record") {
-        const auto p = row["payload"].toObject(), u = p["usage"].toObject();
-        e.model = p["model"].toString();
-        const auto input = number(u["input_tokens"]);
-        e.cached = qMin(input, number(u["cached_input_tokens"]));
-        e.fresh = input - e.cached;
-        e.output = number(u["output_tokens"]);
-        e.write = number(u["cache_write_input_tokens"], -1);
-        e.thinking = number(u["reasoning_output_tokens"], -1);
-        if (add(p["response_id"].toString(session + timestamp),e)) {
-            const auto model = e.model.isEmpty() ? QString("Unknown") : e.model.left(96).simplified();
-            turns[source+" · "+session] = {p["turn_id"].toString(),source+" · "+model,e.at/60};
-        }
-    } else if (source == "Grok") {
-        const auto params = row["params"].toObject(), update = params["update"].toObject();
-        if (update["sessionUpdate"] != "turn_completed") return;
-        e.at = row["timestamp"].toInteger();
-        if (e.at > 10000000000LL) e.at /= 1000;
-        const auto usage = update["usage"].toObject();
-        auto models = usage["modelUsage"].toObject();
-        if (models.isEmpty()) models["Grok"] = usage;
-        for (const auto &name : models.keys()) {
-            const auto u = models[name].toObject();
-            e.model = name;
-            const auto input = number(u["inputTokens"]);
-            e.cached = qMin(input, number(u["cachedReadTokens"]));
-            e.fresh = input - e.cached;
-            e.output = number(u["outputTokens"]);
-            e.write = number(u["cacheCreationTokens"], -1);
-            e.thinking = number(u["reasoningTokens"], -1);
-            auto id = params["_meta"]["eventId"].toVariant().toString();
-            add(session + (id.isEmpty() ? row["timestamp"].toVariant().toString() : id) + name, e);
-        }
-    } else if (source == "Local AI" || source.startsWith("API / ")) {
-        const auto explicitSession=row["session"].toString();
-        if (!explicitSession.isEmpty()) e.session=QString::fromLatin1(digest(explicitSession).toHex().left(10));
-        auto id = row["id"].toString(row["responseId"].toString(row["response_id"].toString()));
-        e.model = row["model"].toString(row["modelVersion"].toString(row["model_instance_id"].toString()));
-        if (e.model.isEmpty()) return;
-        if (timestamp.isEmpty()) e.at = row["created"].toInteger(row["created_at"].toInteger());
-        if (row["done"].toBool() && row.contains("eval_count")) {
-            e.cached = number(row["prompt_eval_cached_count"]);
-            e.fresh = number(row["prompt_eval_count"], -1) - e.cached;
-            e.output = number(row["eval_count"], -1);
-            const QMap<QString,QString> timings{{"load-ms","load_duration"},{"eval-ms","eval_duration"},
-                {"prefill-ms","prompt_eval_duration"},{"total-ms","total_duration"}};
-            for (auto [key,field] : timings.asKeyValueRange()) {
-                const auto ns = row[field].toInteger(-1);
-                if (ns>=0 && ns<=86400000000000LL) e.details[key] = qRound64(ns/1e6);
-            }
-            if (e.details.contains("prefill-ms")) e.details["prefill-count"]=e.fresh;
-            if (id.isEmpty() && !timestamp.isEmpty()) id = e.model + timestamp;
-        } else if (row["stats"].isObject() && row["model_instance_id"].isString()) {
-            const auto stats=row["stats"].toObject();
-            e.fresh=number(stats["input_tokens"],-1);
-            e.output=number(stats["total_output_tokens"],-1);
-            e.thinking=number(stats["reasoning_output_tokens"],-1);
-            if (id.isEmpty() || e.thinking>e.output) return;
-            const QMap<QString,QString> fields{{"reported-tps","tokens_per_second"},
-                {"ttft-ms","time_to_first_token_seconds"},{"load-ms","model_load_time_seconds"}};
-            for (auto [name,key] : fields.asKeyValueRange()) {
-                const auto n=stats.value(key).toDouble(-1);
-                if (n>=0 && n<=86400) e.details[name]=qRound64(n*1000);
-            }
-        } else if (row["usageMetadata"].isObject()) {
-            const auto u = row["usageMetadata"].toObject();
-            e.cached = number(u["cachedContentTokenCount"]);
-            e.fresh = number(u["promptTokenCount"],-1)-e.cached;
-            e.thinking = number(u["thoughtsTokenCount"],-1);
-            const auto out = number(u["candidatesTokenCount"],-1);
-            if (out<0) return;
-            e.output = out+qMax<qint64>(0,e.thinking);
-            e.details["tool-prompt"]=number(u["toolUsePromptTokenCount"],-1);
-        } else if (row["usage"]["tokens"].isObject()) {
-            const auto u=row["usage"]["tokens"].toObject();
-            e.fresh=number(u["input_tokens"],-1);
-            e.output=number(u["output_tokens"],-1);
-        } else if (row["usage"].toObject().contains("inputTokens")) {
-            const auto u=row["usage"].toObject();
-            const auto input=number(u["inputTokens"],-1), total=number(u["totalTokens"],-1);
-            e.output=number(u["outputTokens"],-1);
-            e.cached=u.contains("cacheReadInputTokens")?number(u["cacheReadInputTokens"],-1):0;
-            e.write=number(u["cacheWriteInputTokens"],-1);
-            const auto write=qMax<qint64>(0,e.write);
-            if (input<0 || e.output<0 || e.cached<0 || (u.contains("cacheWriteInputTokens") && e.write<0) ||
-                (total!=input+e.output+e.cached+write && total!=input+e.output) || total<e.output+e.cached+write) return;
-            e.fresh=total-e.output-e.cached;
-        } else if (row["usage"].isObject()) {
-            const auto u = row["usage"].toObject();
-            if (u.contains("input_tokens") && (u.contains("cache_creation_input_tokens") || u.contains("cache_read_input_tokens") || u.contains("server_tool_use"))) {
-                if (number(u["input_tokens"],-1)<0 || number(u["output_tokens"],-1)<0) return;
-                anthropic(e,u);
-            } else {
-                const auto in=u.contains("prompt_tokens_details") ? u["prompt_tokens_details"] : u["input_tokens_details"];
-                const auto out=u.contains("completion_tokens_details") ? u["completion_tokens_details"] : u["output_tokens_details"];
-                e.cached=number(in["cached_tokens"],number(u["prompt_cache_hit_tokens"],number(u["cached_tokens"])));
-                e.fresh=number(u["prompt_tokens"],number(u["input_tokens"],-1))-e.cached;
-                e.output=number(u["completion_tokens"],number(u["output_tokens"],-1));
-                e.thinking=number(out["reasoning_tokens"],-1);
-                e.write=number(u["cache_write_input_tokens"],-1);
-                e.details["audio-input"]=number(in["audio_tokens"],-1);
-                e.details["audio-output"]=number(out["audio_tokens"],-1);
-                e.details["accepted-prediction"]=number(out["accepted_prediction_tokens"],-1);
-                e.details["rejected-prediction"]=number(out["rejected_prediction_tokens"],-1);
-            }
-        } else {
-            e.fresh = number(row["input"],-1);
-            e.cached = number(row["cached"]);
-            e.output = number(row["output"],-1);
-        }
-        if (row["timings"].isObject() && !row.contains("eval_count")) {
-            const auto timing=row["timings"].toObject();
-            const auto out=number(timing["predicted_n"],-1), in=number(timing["prompt_n"],-1);
-            const auto cached=timing.contains("cache_n")?number(timing["cache_n"],-1):0;
-            const auto decode=timing["predicted_ms"].toDouble(-1), prompt=timing["prompt_ms"].toDouble(-1);
-            if (out>=0 && out==e.output && decode>=0.5 && decode<=86400000)
-                e.details["eval-ms"]=qRound64(decode);
-            if (in>=0 && cached>=0 && e.fresh>=0 && in+cached==e.fresh+e.cached &&
-                (e.cached==cached || !e.cached) && e.write<0 && prompt>=0.5 && prompt<=86400000) {
-                e.fresh=in;
-                e.cached=cached;
-                e.details["prefill-count"]=in;
-                e.details["prefill-ms"]=qRound64(prompt);
-            }
-        }
-        enrich(e,row);
-        add(id, e);
-    }
-}
-
-// Same numeric metadata fields as src/Antigravity.swift. Ignore unknown layouts.
 namespace {
-struct Wire {
-    QHash<int,qint64> nums;
-    QHash<int,QByteArray> blobs;
-    static qint64 next(const QByteArray &bytes, qsizetype &pos)
-    {
-        quint64 n = 0;
-        for (int shift = 0; shift <= 56 && pos < bytes.size(); shift += 7) {
-            auto byte = quint8(bytes.at(pos++));
-            n |= quint64(byte & 127) << shift;
-            if (!(byte & 128)) return qint64(n);
-        }
-        return -1;
-    }
-    explicit Wire(const QByteArray &bytes)
-    {
-        qsizetype pos = 0;
-        while (pos < bytes.size()) {
-            auto tag = next(bytes,pos);
-            if (tag <= 0 || tag > INT_MAX) break;
-            int field = int(tag >> 3);
-            switch (tag & 7) {
-            case 0: nums[field] = next(bytes,pos); break;
-            case 1: pos += 8; break;
-            case 2: {
-                const auto size = next(bytes,pos);
-                if (size < 0 || size > bytes.size() - pos) return;
-                blobs[field] = bytes.mid(pos,size);
-                pos += size;
-                break;
-            }
-            case 5: pos += 4; break;
-            default: return;
-            }
-        }
-    }
-};
+// Preserve the short opaque session labels used by the Qt compatibility
+// commands. The workspace and portable commands use the engine's source keys.
+QString opaqueLabel(const QString &name)
+{
+    const auto hash = QCryptographicHash::hash(name.toUtf8(),QCryptographicHash::Sha256);
+    return QString::fromLatin1(hash.toHex().left(10));
 }
 
-void Reader::antigravity(const QString &path, int &rows)
+void combineMinute(Metrics &m, qint64 minute, const Bucket &bucket)
 {
-    const auto uid = QFileInfo(path).completeBaseName();
-    if (QUuid(uid).isNull()) return;
-    const auto connection = QUuid::createUuid().toString();
-    auto cleanup = qScopeGuard([&]{ QSqlDatabase::removeDatabase(connection); });
-    auto db = QSqlDatabase::addDatabase("QSQLITE",connection);
-    db.setDatabaseName(path);
-    db.setConnectOptions("QSQLITE_OPEN_READONLY;QSQLITE_BUSY_TIMEOUT=50");
-    if (!db.open()) { ++result.unreadable; return; }
-    QSqlQuery q(db), step(db);
-    q.setForwardOnly(true);
-    q.prepare("SELECT idx,data FROM gen_metadata WHERE idx > ? ORDER BY idx LIMIT ?");
-    q.addBindValue(offsets.value(path,-1));
-    q.addBindValue(rows);
-    if (!q.exec() || !step.prepare("SELECT metadata FROM steps WHERE idx = ?")) {
-        ++result.unreadable;
+    m.combine(bucket);
+    m.minutes[minute].combine(bucket);
+}
+
+void receiveBucket(void *state, const AMBucketV1 *input)
+{
+    auto &pending = *static_cast<Snapshot *>(state);
+    const auto provider = QString::fromUtf8(input->provider);
+    const auto model = QString::fromUtf8(input->model);
+    const auto session = provider + " · " + opaqueLabel(QString::fromUtf8(input->session));
+    const auto helper = QString::fromUtf8(input->helper);
+    Bucket b;
+    b.fresh=input->fresh; b.cached=input->cached; b.output=input->output; b.records=input->records;
+    b.write=input->write; b.thinking=input->thinking;
+    b.writesKnown=input->writesKnown; b.thinkingKnown=input->thinkingKnown;
+    b.peak=input->peak; b.longInput=input->longInput; b.last=input->last;
+    b.priced=input->priced; b.assumed=input->assumed;
+    b.inputUSD=input->inputUSD; b.cachedUSD=input->cachedUSD;
+    b.outputUSD=input->outputUSD; b.writeUSD=input->writeUSD;
+    for (int32_t i=0; i<input->detailCount; ++i) {
+        const auto &field=input->details[i];
+        const auto name=QString::fromUtf8(field.key);
+        b.sums.insert(name,field.sum);
+        if (field.samples) b.samples.insert(name,field.samples);
+    }
+    combineMinute(pending.all,input->minute,b);
+    combineMinute(pending.providers[provider],input->minute,b);
+    combineMinute(pending.sessions[session],input->minute,b);
+    if (b.last>=pending.lastSeen.value(session)) {
+        pending.lastSeen.insert(session,b.last);
+        pending.sessionModels.insert(session,model);
+    }
+    if (!helper.isEmpty()) {
+        const auto child = session + "/" + (helper=="unattributed" ? helper : opaqueLabel(helper));
+        combineMinute(pending.helpers[child],input->minute,b);
+        pending.helperModels[child].insert(model);
+    }
+    if (input->shape) b.shape.append(*input->shape);
+    combineMinute(pending.models[provider+" · "+model],input->minute,b);
+}
+
+void replaceSeries(Metrics &existing, const Metrics &next, qint64 from)
+{
+    if (existing.minutes.isEmpty() || from<=existing.minutes.firstKey()) {
+        existing=next;
         return;
     }
-    while (q.next()) {
-        --rows;
-        const auto idx = q.value(0).toLongLong();
-        const Wire row(q.value(1).toByteArray()), meta(row.blobs.value(1)), u(meta.blobs.value(4));
-        qsizetype pos = 0;
-        const auto first = Wire::next(row.blobs.value(2),pos);
-        if (u.nums.contains(2) && u.nums.contains(3) && first >= 0) {
-            step.bindValue(0,first);
-            if (!step.exec() || !step.next()) { ++result.unreadable; return; }
-            auto at = Wire(Wire(step.value(0).toByteArray()).blobs.value(1)).nums.value(1);
-            step.finish();
-            auto model = QString::fromUtf8(meta.blobs.value(19,meta.blobs.value(21)));
-            const auto provider = model.contains("gemini",Qt::CaseInsensitive) ? "AG Gemini" : "AG Claude/GPT";
-            Event e{at,provider,model,uid.right(10),u.nums.value(2),u.nums.value(5),u.nums.value(3),
-                    u.nums.value(4,-1),u.nums.value(9,-1)};
-            if (std::max({e.fresh,e.cached,e.output,e.write,e.thinking}) <= 100000000)
-                add(uid + "/" + QString::number(idx),e);
-        }
-        offsets[path] = idx;
+    if (from<=existing.minutes.lastKey()) existing=existing.slice(existing.minutes.firstKey(),from);
+    existing.combine(next);
+    for (auto [minute,b] : next.minutes.asKeyValueRange()) existing.minutes.insert(minute,b);
+}
+
+void replaceGroups(QMap<QString,Metrics> &existing, const QMap<QString,Metrics> &next, qint64 from)
+{
+    for (auto it=existing.begin();it!=existing.end();) {
+        const auto fresh=next.constFind(it.key());
+        if (fresh!=next.cend()) replaceSeries(it.value(),fresh.value(),from);
+        else if (!it->minutes.isEmpty() && it->minutes.lastKey()>=from) replaceSeries(it.value(),{},from);
+        if (it->minutes.isEmpty()) it=existing.erase(it);
+        else ++it;
     }
-    if (q.lastError().isValid()) ++result.unreadable;
+    for (auto [key,m] : next.asKeyValueRange()) if (!existing.contains(key)) existing.insert(key,m);
+}
+
+void mergeBuckets(Snapshot &target, Snapshot &&pending, qint64 from)
+{
+    if (from<=target.periodStart/60) {
+        target.all=std::move(pending.all);
+        target.providers=std::move(pending.providers);
+        target.models=std::move(pending.models);
+        target.sessions=std::move(pending.sessions);
+        target.helpers=std::move(pending.helpers);
+        target.helperModels=std::move(pending.helperModels);
+        target.sessionModels=std::move(pending.sessionModels);
+    } else {
+        replaceSeries(target.all,pending.all,from);
+        replaceGroups(target.providers,pending.providers,from);
+        replaceGroups(target.models,pending.models,from);
+        replaceGroups(target.sessions,pending.sessions,from);
+        replaceGroups(target.helpers,pending.helpers,from);
+        for (auto [key,models] : std::as_const(pending.helperModels).asKeyValueRange())
+            target.helperModels[key].unite(models);
+        for (auto [key,model] : std::as_const(pending.sessionModels).asKeyValueRange())
+            target.sessionModels.insert(key,model);
+    }
+}
+
+void refreshActivity(Snapshot &target, const QJsonArray &rows)
+{
+    target.busy.clear();
+    target.ended.clear();
+    target.activity.clear();
+    target.jobs.clear();
+    target.agentPIDs.clear();
+    target.subagents.clear();
+    target.sessionNames.clear();
+    target.lastSeen.clear();
+    for (auto [key,m] : std::as_const(target.sessions).asKeyValueRange()) target.lastSeen[key]=m.last;
+    for (const auto &item : rows) {
+        const auto row=item.toObject();
+        const auto key=row.value("provider").toString()+" · "+opaqueLabel(row.value("id").toString());
+        target.activity.insert(key,row);
+        target.lastSeen[key]=row.value("last").toInteger();
+        target.sessionModels[key]=row.value("model").toString();
+        if (row.contains("name")) target.sessionNames[key]=row.value("name").toString();
+        if (row.value("busy").toBool()) target.busy[key]=row.value("since").toInteger(target.now);
+        if (row.value("ended").toBool()) target.ended[key]=target.lastSeen.value(key);
+        if (row.contains("pid")) target.agentPIDs[key]=row.value("pid").toInteger();
+        if (row.contains("jobs")) target.jobs[key]=row.value("jobs").toArray();
+        for (const QJsonValue child : row.value("children").toArray())
+            target.subagents[key][opaqueLabel(child["id"].toString())]=child["time"].toInteger();
+    }
+}
+
+// The sampler supplies a platform start identity. Wall time is used only to
+// reject a stale status file predating the observed process.
+QJsonArray claudeSignals(const QString &home, const Processes &current, qint64 now)
+{
+    QJsonArray result;
+    const bool personal = home==QDir::homePath();
+    const auto &profiles = Accounts::all();
+    for (const auto &profile : profiles) {
+        if (profile.kind!=1 || (!personal && profile.key!="CC")) continue;
+        const QDir dir((personal ? QFileInfo(profile.folder).absolutePath() : home+"/.claude")+"/sessions");
+        const auto names = dir.entryList({"*.json"},QDir::Files|QDir::NoSymLinks);
+        for (const auto &name : names) {
+            QFile file(dir.filePath(name));
+            if (file.size()>131072 || !file.open(QIODevice::ReadOnly)) continue;
+            const auto document = QJsonDocument::fromJson(file.read(131073));
+            if (!document.isObject()) continue;
+            const auto status = document.object();
+            const auto id = status.value("sessionId").toString();
+            const auto pid = status.value("pid").toInteger();
+            const auto process = current.constFind(pid);
+            if (id.isEmpty() || id.size()>256 || id.contains(QChar::Null) || process==current.cend() ||
+                !process->inherited.isEmpty() || !process->name.startsWith("claude",Qt::CaseInsensitive)) continue;
+            auto at = status.value("statusUpdatedAt").toInteger();
+            if (at>10000000000LL) at/=1000;
+            if (at>now+5) continue;
+            QJsonArray jobs;
+#ifdef Q_OS_MACOS
+            AMJob list[256];
+            int partial=0;
+            uint64_t owner=0;
+            const int n=am_claude_jobs_snapshot(qint32(pid),id.toUtf8().constData(),list,256,&partial,&owner);
+            if (n<0 || owner!=process->born) continue;
+            const QStringList labels{"Codex","Antigravity","Claude","Other AI"};
+            for (int i=0;i<n;i++) {
+                QJsonArray tools;
+                for (int j=0;j<4;j++) if (list[i].tools&(1<<j)) tools.append(labels[j]);
+                jobs.append(QJsonObject{{"id",QString::fromLatin1(list[i].key)},{"pid",list[i].pid},
+                    {"start",qint64(list[i].start)},{"born",QString::number(qulonglong(list[i].born))},{"tools",tools}});
+            }
+#endif
+            if (jobs.isEmpty() && at>0 && process->started>at) continue;
+            const auto state=status.value("status").toString();
+            if (state.size()>64) continue;
+            const bool verified=!jobs.isEmpty() || (process->started>0 && at>=process->started);
+            result.append(QJsonObject{{"key",profile.key},{"session",id.right(10)},{"pid",pid},
+                {"verified",verified},{"at",at},{"status",state},{"jobs",jobs}});
+        }
+    }
+    return result;
+}
 }
 
 void Reader::warmUp()
@@ -735,30 +403,17 @@ void Reader::warmUp()
     clock.start();
 }
 
-Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,bool resourcesOnly,bool localOnly)
+Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
+                      bool resourcesOnly, bool localOnly, bool collect)
 {
-    const auto first = since.isValid() ? since : QDate::currentDate();
-    if (day != first || localRoot != local) {
-        localRoot=local;
-        day = first;
-        sevenStart=day.addDays(-6).startOfDay().toSecsSinceEpoch();
-        monday=day.addDays(1-day.dayOfWeek()).startOfDay().toSecsSinceEpoch();
-        monthStart=QDate(day.year(),day.month(),1).startOfDay().toSecsSinceEpoch();
-        result = {};
-        offsets.clear();
-        oversized.clear();
-        seen.clear();
-        fragments.clear();
-        checkpoints.clear();
-        modified.clear();
-        turns.clear();
-        activeTurns.clear();
-    }
+    const auto day = since.isValid() ? since : QDate::currentDate();
     result.now = QDateTime::currentSecsSinceEpoch();
-    windowEnd = until.isValid() ? qMin(result.now,until.addDays(1).startOfDay().toSecsSinceEpoch()-1) : result.now;
-    result.periodStart=day.startOfDay().toSecsSinceEpoch();
-    result.periodEnd=windowEnd+1;
+    result.periodStart = (std::max)(qint64(0),day.startOfDay().toSecsSinceEpoch());
+    result.periodEnd = until.isValid()
+        ? (std::min)(result.now+1,until.addDays(1).startOfDay().toSecsSinceEpoch())
+        : result.now+1;
     result.partial = false;
+    result.collectionError.clear();
     result.unreadable = result.files = 0;
     Sample self;
     QSettings prefs;
@@ -797,6 +452,8 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
         if (p.parentAI>0) row["parentAI"]=p.parentAI;
         if (!p.launchedBy.isEmpty()) row["launchedBy"]=p.launchedBy;
         row["pid"] = pid;
+        row["parent"] = p.parent;
+        if (p.born) row["born"] = QString::number(p.born);
         row["name"] = p.name;
         const auto provider=p.inherited.isEmpty() ? QString::fromUtf8(client.provider) : p.inherited;
         row["provider"]=provider;
@@ -817,158 +474,74 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
     result.impact["workerProcesses"] = stats.workerCount;
     result.impact["processes"] = clients;
     previous = current;
+    result.engineContext=Engine::context(home,local);
+    const auto coreCount=(std::max)(1,QThread::idealThreadCount());
+    QJsonObject payload = {{"now",result.now},{"from",result.periodStart},{"until",result.periodEnd},
+        {"live",!since.isValid()},{"cores",coreCount},{"impact",result.impact},{"localOnly",localOnly},
+        {"resourcesOnly",resourcesOnly},{"collect",collect},{"unlimited",unlimited}};
+    if (!resourcesOnly && !localOnly && !since.isValid()) {
+        payload["signals"]=claudeSignals(home,current,result.now);
+        payload["quotas"]=result.quotas;
+    }
+    Snapshot changed;
+    int status=0;
+    const auto answer=Engine::request({"project"},payload,result.engineContext,false,&status,
+                                      session.get(),&changed,receiveBucket);
+    if (status) {
+        // Never leave a previous account's measurements on a failed refresh.
+        result.partial=true;
+        result.collectionError=answer.value("error").toString();
+        result.engineMeter={};
+        result.engineImpact={};
+        result.quotas={};
+        result.estimated={};
+        result.localUsage={};
+        result.calendarUsage={};
+        result.localRates={};
+        mergeBuckets(result,Snapshot{},0);
+        refreshActivity(result,{});
+        session.reset(am_engine_v1_reader());
+        return result;
+    }
+    result.engineImpact=answer.value("impact").toObject();
     if (resourcesOnly) return result;
-    const bool personal=home==QDir::homePath();
-    const auto &profiles=Accounts::all();
-    const auto claudeRoot=personal ? QFileInfo(profiles[1].folder).absolutePath() : home+"/.claude";
-    const auto codexRoot=personal ? QFileInfo(profiles[0].folder).absolutePath() : home+"/.codex";
-    QList<QPair<QString,QString>> roots{
-        {"Claude Code",claudeRoot+"/projects"}, {"Codex",codexRoot+"/sessions"},
-        {"Grok",home + "/.grok/sessions"}, {"AG",home + "/.gemini/antigravity-cli/conversations"},
-        {"AG",home + "/.gemini/antigravity/conversations"}};
-    if (!local.isEmpty()) roots.append({"Local AI",local});
-    const QDir feeds(home + "/.agentmeter/feeds");
-    for (const QString &name : feeds.entryList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks)) {
-        if (name.size() <= 48 && !name.contains(" · ")) roots.append({"API / "+name,feeds.filePath(name)});
-    }
-    qint64 budget = unlimited ? LLONG_MAX : 16*1024*1024;
-    int rows = unlimited ? INT_MAX : 512;
-    result.detected.clear();
-    if (personal) for (int i=4;i<profiles.size();++i) {
-        const auto &a=profiles[i];
-        result.detected.append(a.name());
-        if (!QFileInfo(a.folder).isReadable()) { ++result.unreadable; continue; }
-        roots.append({a.name(),a.folder});
-    }
-    QSet<QString> visited;
-    for (QJsonValue proc : clients) {
+    const auto update=answer.value("index").toObject();
+    result.files=update.value("files").toInt();
+    result.unreadable=update.value("unreadable").toInt();
+    result.partial=update.value("partial").toBool() || answer.value("truncated").toBool() ||
+                   answer.value("cacheError").toBool();
+    result.localUsage=answer.value("localUsage").toArray();
+    result.firstLocal=answer.value("firstLocal").toInteger();
+    result.calendarUsage=answer.value("calendarUsage").toArray();
+    if (localOnly) return result;
+    if (answer.contains("replaceFrom")) mergeBuckets(result,std::move(changed),answer.value("replaceFrom").toInteger());
+    result.engineMeter=answer.value("meter").toObject();
+    result.quotas=answer.value("quotas").toObject();
+    result.estimated=answer.value("estimates").toObject();
+    result.localRates=answer.value("localRates").toObject();
+    refreshActivity(result,answer.value("active").toArray());
+    result.detected=result.providers.keys();
+    for (const QJsonValue proc : std::as_const(clients)) {
         const auto name=proc["provider"].toString();
         if (name=="Codex" || name=="Claude" || name=="Grok")
             result.detected.append(name=="Claude" ? QString("Claude Code") : name);
     }
-    if (QFileInfo(codexRoot).isDir()) result.detected.append("Codex");
-    if (QFileInfo(claudeRoot).isDir()) result.detected.append("Claude Code");
-    for (auto [source, root] : roots) {
-        if (localOnly && source!="Local AI") continue;
-        if (!QFileInfo::exists(root)) continue;
-        if (source=="AG") result.detected << "AG Gemini" << "AG Claude/GPT";
-        else result.detected.append(source);
-        if (!QFileInfo(root).isReadable()) { ++result.unreadable; continue; }
-        const auto filter = source == "AG" ? "*.db" : source == "Grok" ? "updates.jsonl" : "*.jsonl";
-        QDirListing files(root,{QString::fromLatin1(filter)},QDirListing::IteratorFlag::FilesOnly |
-                          QDirListing::IteratorFlag::Recursive);
-        for (const auto &file : files) {
-            const auto path = file.filePath();
-            if (file.isSymLink() || visited.contains(path)) continue;
-            visited.insert(path);
-            if (source!="Local AI" && file.fileInfo().lastModified().date() < day && (source != "AG" ||
-                 QFileInfo(path+"-wal").lastModified().date() != day)) continue;
-            ++result.files;
-            if (source == "AG") {
-                if (rows <= 0) { result.partial = true; continue; }
-                antigravity(path,rows);
-                if (!rows) result.partial = true;
-                continue;
-            }
-            auto &pos = offsets[path];
-            if (file.size() < pos) { pos = 0; oversized.remove(path); }
-            const auto stamp=file.fileInfo().lastModified().toMSecsSinceEpoch();
-            if (file.size()==pos && modified.value(path,-1)==stamp) continue;
-            if (budget <= 0) { result.partial = true; continue; }
-            QFile stream(path);
-            if (!stream.open(QIODevice::ReadOnly)) { ++result.unreadable; continue; }
-            auto checkpoint=[&] {
-                const auto bytes=qMin<qint64>(pos,512);
-                if (!stream.seek(pos-bytes)) return QByteArray{};
-                return QCryptographicHash::hash(stream.read(bytes),QCryptographicHash::Sha256);
-            };
-            if (pos && checkpoints.contains(path) && checkpoint()!=checkpoints[path]) {
-                pos=0;
-                oversized.remove(path);
-            }
-            if (!stream.seek(pos)) { ++result.unreadable; continue; }
-            const auto folder = QFileInfo(path).dir();
-            QString session = file.completeBaseName();
-            QString helper;
-            if (Accounts::base(source)=="Claude Code" && path.contains("/subagents/")) {
-                helper=QString::fromLatin1(digest(session).toHex().left(10));
-                session = path.section("/subagents/",0,0).section('/',-1);
-            }
-            if (source == "Grok") session = folder.dirName();
-            session = QString::fromLatin1(digest(session).toHex().left(10));
-            while (!stream.atEnd() && budget > 0) {
-                constexpr int maxLine = 16 * 1024 * 1024;
-                const auto line = stream.readLine(maxLine+1);
-                if (line.isEmpty()) break;
-                budget -= line.size();
-                if (!line.endsWith('\n')) {
-                    if (line.size() < maxLine) break; // retry a pending append
-                    oversized.insert(path);
-                } else if (!oversized.remove(path)) {
-                    if (Accounts::base(source)=="Claude Code" && path.contains("/subagents/") && line.contains("\"assistant\"")) {
-                        const auto row=QJsonDocument::fromJson(line).object();
-                        const auto when=QDateTime::fromString(row["timestamp"].toString(),Qt::ISODateWithMs).toSecsSinceEpoch();
-                        if (row["type"]=="assistant" && when>result.now-120 && when<=result.now)
-                            result.subagents[source+" · "+session][QString::fromLatin1(digest(file.completeBaseName()).toHex().left(10))]=when;
-                    }
-                    parse(line,source,session,helper);
-                }
-                pos = stream.pos();
-            }
-            if (budget <= 0 && !stream.atEnd()) result.partial = true;
-            checkpoints[path]=checkpoint();
-            if (stream.error()!=QFileDevice::NoError) ++result.unreadable;
-            else modified[path]=stamp;
-        }
+    const auto &profiles=Accounts::all();
+    for (const auto &profile : profiles) {
+        if (profile.kind>1) continue;
+        const auto path=home==QDir::homePath() ? QFileInfo(profile.folder).absolutePath()
+            : home+(profile.kind==0 ? "/.codex" : "/.claude");
+        if (profile.key.startsWith("P") || QFileInfo(path).isDir()) result.detected.append(profile.name());
     }
-    if (localOnly) return result;
-    for (auto it=result.busy.begin(); it!=result.busy.end();) {
-        if (qMax(it.value(),result.lastSeen.value(it.key())) < result.now-900) it=result.busy.erase(it);
-        else ++it;
-    }
+    if (QFileInfo(home+"/.grok/sessions").isDir()) result.detected.append("Grok");
+    if (QFileInfo(home+"/.gemini/antigravity-cli/conversations").isDir() ||
+        QFileInfo(home+"/.gemini/antigravity/conversations").isDir()) result.detected << "AG Gemini" << "AG Claude/GPT";
+    if (!local.isEmpty() && QFileInfo(local).isDir()) result.detected.append("Local AI");
+    const QDir feeds(home+"/.agentmeter/feeds");
+    const auto names=feeds.entryList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks);
+    for (const auto &name : names)
+        if (name.size()<=48 && !name.contains(" · ")) result.detected.append("API / "+name);
     result.detected.removeDuplicates();
-    if (home == QDir::homePath()) Limits::local(result.quotas,home,result.now);
-    // A busy Claude status must be backed by a live matching process.
-    for (auto &rows : result.subagents) rows.removeIf([&](auto it){return it.value()<=result.now-120;});
-    result.jobs.clear();
-    result.agentPIDs.clear();
-
-    for (auto it=result.busy.begin();it!=result.busy.end();) {
-        if (Accounts::base(it.key().section(" · ",0,0))=="Claude Code") it=result.busy.erase(it);
-        else ++it;
-    }
-    for (int i=1;i<profiles.size();++i) {
-    if (profiles[i].kind!=1 || (!personal && i!=1)) continue;
-    const QDir claude((i==1 ? claudeRoot : QFileInfo(profiles[i].folder).absolutePath())+"/sessions");
-    for (const auto &name : claude.entryList({"*.json"},QDir::Files|QDir::NoSymLinks)) {
-        QFile file(claude.filePath(name));
-        if (!file.open(QIODevice::ReadOnly) || file.size()>131072) continue;
-        const auto status = QJsonDocument::fromJson(file.readAll()).object();
-        const auto id = status["sessionId"].toString();
-        const auto process = current.value(status["pid"].toInteger()).name.toLower();
-        if (id.isEmpty() || !process.startsWith("claude")) continue;
-        const auto key = profiles[i].name()+" · "+QString::fromLatin1(digest(id).toHex().left(10));
-#ifdef Q_OS_MACOS
-        AMJob list[256];
-        int partial=0;
-        const int n=am_claude_jobs(status["pid"].toInt(),id.toUtf8().constData(),list,256,&partial);
-        if (n<0) continue;
-        if (partial) result.impact["jobsPartial"]=true;
-        const QStringList labels{"Codex","Antigravity","Claude","Other AI"};
-        for (int i=0;i<n;i++) {
-            QJsonArray tools;
-            for (int j=0;j<4;j++) if (list[i].tools&(1<<j)) tools.append(labels[j]);
-            result.jobs[key].append(QJsonObject{{"id",QString::fromLatin1(list[i].key)},{"pid",list[i].pid},
-                {"start",qint64(list[i].start)},{"tools",tools}});
-        }
-#endif
-        if (status["status"]!="busy" && !result.jobs.contains(key)) continue;
-        auto at = status["statusUpdatedAt"].toInteger();
-        if (at>10000000000LL) at/=1000;
-        result.agentPIDs[key] = status["pid"].toInteger();
-        result.busy[key] = at>0 && at<=result.now ? at : result.now;
-    }
-    }
     return result;
 }
 

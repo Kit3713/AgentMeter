@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "EngineTypes.h"
 
 // The in-process v1 bridge takes a bounded UTF-8 JSON document and returns
 // one UTF-8 reply. Input memory is borrowed only for the duration of the call.
@@ -12,6 +13,14 @@ uint32_t am_engine_v1_version(void);
 int32_t am_engine_v1_handles(const uint8_t *name, int64_t length);
 uint8_t *am_engine_v1_request(const uint8_t *input, int64_t size, int64_t *output_size);
 void am_engine_v1_free(uint8_t *buffer);
+
+// Each dashboard owns one reader. Calls on a reader are serialized. Never
+// close it during a call. Buckets are emitted synchronously on the caller's
+// thread. Discard pending buckets when the reply indicates an error.
+void *am_engine_v1_reader(void);
+void am_engine_v1_close(void *reader);
+uint8_t *am_engine_v1_project(void *reader, const uint8_t *input, int64_t size,
+    int64_t *output_size, void *owner, AMVisitBucketV1 visit);
 
 // Scalar functions use -1 for unavailable values and allocate no buffers.
 int64_t am_engine_v1_timed_rate(int64_t tokens, int64_t milliseconds);

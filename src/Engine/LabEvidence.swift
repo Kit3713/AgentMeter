@@ -82,7 +82,7 @@ struct LabEvidence: Codable, Equatable {
       evidence.energyWh = numeric(metadata["request_energy_wh"], upper: 1_000_000)
     }
     if runtime == "vllm", let metrics, ((row["choices"] as? [Any])?.count ?? 1) <= 1,
-       (row["n"] as? Int ?? 1) == 1 {
+       numeric(row["n"] ?? 1, upper: 1) == 1 {
       func milliseconds(_ key: String) -> Int? {
         numeric(metrics[key], upper: 86_400_000).map { Int($0.rounded()) }
       }

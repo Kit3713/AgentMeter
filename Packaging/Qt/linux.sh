@@ -109,6 +109,11 @@ exec "$base/lib/agentmeter" "$@"
 SH
 chmod +x "$server/agentmeter"
 unset DISPLAY WAYLAND_DISPLAY
+# Identify a compatible staged package. This receipt grants no permission
+# to activate it and does not replace verification of a downloaded archive.
+"$server/agentmeter" --version --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"] == sys.argv[1]' "$version"
+"$server/agentmeter" manage --help > /dev/null
+printf '{"schema":1,"product":"AgentMeter","version":"%s","platform":"linux-x86_64","control":1}\n' "$version" > "$server/release.json"
 "$server/agentmeter" report --name lab --details | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["platform"]=="Linux" and d["id"]=="lab" and "models" not in d'
 python3 Desktop/check.py "$server/agentmeter"
 tar -czf "dist/AgentMeter-$version-Linux-x86_64-CLI.tar.gz" AgentMeter-CLI

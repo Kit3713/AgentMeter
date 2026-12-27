@@ -1,0 +1,17 @@
+#!/bin/bash
+# Optional offscreen SwiftUI review on a logged-in Mac with Xcode.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+output=${1:-work/native-previews}
+mkdir -p "$output"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+export MACOSX_DEPLOYMENT_TARGET=14.0
+source Packaging/engine.sh
+compile_engine_support "$scratch"
+swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -swift-version 5 \
+  "${engine_sources[@]}" "${dashboard_sources[@]}" Tests/PanelPreviews.swift -o "$scratch/previews"
+id=$(uuidgen)
+mkdir "$scratch/$id"
+unset CODEX_HOME CLAUDE_CONFIG_DIR AGENTMETER_TEST_HOME
+HOME="$scratch/$id" CFFIXED_USER_HOME="$scratch/$id" TZ=UTC "$scratch/previews" "$id" "$output"

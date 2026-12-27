@@ -18,9 +18,9 @@ AgentMeter sums recorded usage events. A record may represent multiple calls. Co
 | Searches and fetches | Server-side requests recorded by Claude, excluding unrelated local tools |
 | Prefill, decode, load and total ms | Ollama timing fields converted from nanoseconds. Durations can overlap |
 | Busy and recent | Busy needs a start signal or confirmed Claude status. Recent means activity within two minutes. No CPU-based inference |
-| Agents on Qt | Direct Codex turns and matching Claude processes. Recent usage from other tools can appear without a busy signal. The 15-minute comparison includes the current clock minute and previous 14. Mac uses rolling 900-second windows |
+| Agent activity | Direct Codex turns and matching Claude processes. Recent usage from other tools can appear without a busy signal. The 15-minute comparison uses adjacent rolling 900-second windows |
 
-Swift keeps optional numeric event fields in a separate table so existing indexes stay readable. Older records do not retroactively acquire information that was never indexed. Restarting mid-turn can leave a timing unpaired. No session timestamps are used to guess time to first token. The Qt history reader reparses local files, so deleted logs cannot be reconstructed.
+The shared Swift engine keeps optional numeric event fields in a separate table so existing indexes stay readable. Both desktop clients can query retained usage when source logs are offline. Older records do not retroactively acquire information that was never indexed. Restarting mid-turn can leave a timing unpaired. No session timestamps are used to guess time to first token.
 
 ## Compare two models
 
@@ -33,7 +33,7 @@ agentmeter query --by model --left "model-a" --right "model-b" --since 1h --json
 agentmeter.exe --json --by models --left "Claude Code · model-a" --right "Codex · model-b" --minutes 60 --scan
 ~~~
 
-Each CLI returns `metrics` with `left`, `right`, `delta`, `leftSamples` and `rightSamples` per measure. The difference is left minus right in the displayed unit, or percentage points for percentages. Missing measurements have null values and no delta. A missing model returns exit code 2. The native duration rolls by the second. Qt uses clock minutes including the current one, bounded by today. To compare both clients over identical boundaries, select a completed local calendar day.
+Each CLI returns `metrics` with `left`, `right`, `delta`, `leftSamples` and `rightSamples` per measure. The difference is left minus right in the displayed unit, or percentage points for percentages. Missing measurements have null values and no delta. A missing model returns exit code 2. Use `query --since 1h` on either client for a rolling hour. The older Qt `--minutes` option selects clock minutes including the current one, bounded by the selected period.
 
 | Measure | How to read it |
 |---|---|
@@ -46,19 +46,21 @@ Each CLI returns `metrics` with `left`, `right`, `delta`, `leftSamples` and `rig
 
 The sample count is the number of contributing records. Each row scales its two bars independently of other rows. The models may have received very different tasks. Compare similar workloads before drawing conclusions about performance or cost.
 
-## Model profiles in 0.4.2
+## Model profiles
 
-In a provider’s **Models** view, expand a row on macOS or select a row in Qt. History and Quotas also expose model comparisons. Pick input including cache reads, output, tokens excluding reads, time to first token, turn duration or total duration. Select a time interval to narrow the records. Hover over a bin to see its share.
+In a provider’s **Models** view, expand a row on macOS or select a row in Qt. History and Quotas also expose model comparisons. Pick input including cache reads, output, tokens excluding reads, time to first token, turn, total, model load, prefill, decode or queue duration, or prefill, decode or reported speed. Select a time interval to narrow the records. Hover over a bin to see its share.
 
 **Records** shows how often a size occurs. **Tokens** shows how much volume those records contributed to that measure. For instance, nineteen 1,000-token inputs and one 100,501-token input put just 5% of records above 100,000, yet that one record accounts for over 84% of input tokens. Median and P95 always describe the record distribution. They identify a range, while the minimum and maximum are exact.
 
 ### Tokens per second
 
 - **Observed output** counts recorded output, including reported reasoning already in output, in complete clock minutes. The last minute, busiest minute and average include quiet time. All-time averages begin at each group’s first recorded minute. Gaps in logging can lower the average. Parallel work and responses recorded on completion can cause spikes. A zero means no recorded output during that interval. No complete minute means no rate.
-- **Decode tok/s** divides total output tokens by total reported evaluation time across matching events with a positive duration. **Prefill tok/s** uses prompt tokens and positive prompt evaluation durations. These are time-weighted, rounded to whole tok/s and available for timed Ollama records. Durations are rounded to milliseconds. A missing or zero duration contributes neither tokens nor time.
+- **Decode tok/s** divides timed output tokens by measured evaluation seconds. [vLLM](https://docs.vllm.ai/en/latest/features/per_request_metrics/) reports the span from the first to the last output token. Its numerator is the number of intervals, one fewer than the number of generated tokens. A single token cannot supply that rate. The separate vLLM overall speed includes prompt processing.
+- **Prefill tok/s** uses only the prompt tokens processed during the measured prefill interval. [Ollama](https://docs.ollama.com/api/generate) reports cache reads inside the prompt total. Subtract them once. An older record with cached input and no explicit processed count retains its latency but contributes neither tokens nor time to prefill speed.
+- Both timed speeds are weighted by duration. AgentMeter rounds durations to milliseconds, skips missing and nonpositive durations for throughput, and rounds the final rate to whole tok/s. Each model histogram ranks individual rounded per-request rates. **Mean reported speed** is the arithmetic mean of [LM Studio](https://lmstudio.ai/docs/developer/rest/chat) generation speeds. A runtime may report this rate without an evaluation duration.
 - **First token**, **turn** and **total** timings can include network waits, tool calls and other delays. AgentMeter does not derive decode speed from them.
 
-Use these from the native CLI. The first command reads just one minute of the local index.
+Use these from either CLI. The first command reads just one minute of the local index.
 
 ~~~sh
 agentmeter tps --json
@@ -153,7 +155,7 @@ The Agents page defaults to busy or recently observed sessions (two minutes). Ru
 - An ongoing busy signal for at least 15 minutes qualifies. A healthy build or a pending prompt can do this.
 - Compare cache reads as a fraction of all input in adjacent 15-minute windows within a session. Require at least 10,000 input tokens in each, a decrease of at least 40 percentage points, and at least 10,000 more fresh input tokens. Model and workload changes can explain this. No cause is inferred.
 
-Native uses rolling seconds. Qt uses the current clock minute and 14 prior minutes, limited to available logs for today. Filtering rows leaves machine estimates unchanged. Qt's minutes option restricts grouped token totals independently of review windows.
+Both desktops compare the last 900 seconds with the preceding 900 seconds, including observations from the previous day when the window crosses midnight. Filtering rows leaves machine estimates unchanged. Qt's older `--minutes` option restricts grouped token totals independently of review windows.
 
 ~~~sh
 # Native
@@ -184,4 +186,10 @@ Use one dedicated JSONL feed per source. Each completed record needs a stable un
 {"id":"c","model":"local","created":1798000000,"usage":{"prompt_tokens":50,"completion_tokens":10},"timings":{"prompt_n":20,"cache_n":30,"prompt_ms":100,"predicted_n":10,"predicted_ms":200}}
 ~~~
 
-The last example reports 60 total tokens, 200 processed prompt tokens per second and 50 generated tokens per second. The 30 cached tokens contribute zero to the prompt processing speed. The local model view uses recent observations from today, up to 15 minutes.
+The last example reports 60 total tokens, 200 processed prompt tokens per second and 50 generated tokens per second. The 30 cached tokens contribute zero to the prompt processing speed. If an explicit cache count disagrees with `timings.cache_n`, the conflicting timing cannot supply a prefill rate.
+
+## Local AI laboratory
+
+The **Local AI** speed table uses records newer than 900 seconds ago through the current sample. This rolling interval can cross midnight. Calendar-day totals still start at local midnight. `agentmeter tps` uses the last complete clock minute. For the same rolling selection as the table, use `agentmeter query --provider local --since 15m --by account-model --details --json` at the same time.
+
+The [laboratory](docs/laboratory.md) supports exact per-request ranks, version comparisons and device sensors. `agentmeter lab --details --json` shows sample counts, sparse timeline bins and measured P50, P90, P95 and P99 values. A request with no measurement contributes no sample. An explicit zero contributes one. The lab separates failures, out-of-memory events and restarts from completed request timings. A device utilization reading, worker memory allocation or running process alone cannot establish inference.

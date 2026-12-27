@@ -23,4 +23,6 @@ licenses/Corelibs-Foundation-and-Dispatch.txt for the Apache 2.0 license
 and Runtime Library Exception. See licenses/Unicode-ICU.txt for ICU and
 licenses/LLVM-runtime.txt for the LLVM runtime. licenses/Swift-runtime.txt
 lists the compiler release, upstream license links and binary digests.
+Additional Swift dependency notices accompany Windows packages containing
+FoundationNetworking (curl, zlib and Brotli) or FoundationXML (libxml2).
 The engine uses the operating system's SQLite library.

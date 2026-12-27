@@ -78,7 +78,11 @@ struct IncidentOptions {
 
   func matches(_ check: IncidentObservation) -> Bool {
     (rule == nil || rule == check.rule) && (severity == nil || severity == check.severity)
-      && (host == nil || host == check.host) && (id == nil || id == check.id)
+      && matches(host: check.host) && (id == nil || id == check.id)
+  }
+
+  func matches(host alias: String) -> Bool {
+    host.map { $0.caseInsensitiveCompare(alias) == .orderedSame } ?? true
   }
 }
 

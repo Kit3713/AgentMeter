@@ -1,12 +1,24 @@
 #include "LabGPU.h"
 
 #if defined(_WIN32) || defined(__linux__)
+#include <stdlib.h>
 // Load only the system driver's public NVML interface. No SDK, executable
 // subprocess, bundled driver or network service is needed by AgentMeter.
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 typedef HMODULE Driver;
+uint64_t am_lab_process_start(uint32_t pid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return 0;
+    FILETIME start, ended, kernel, user;
+    DWORD exitCode = 0;
+    const BOOL valid = GetProcessTimes(process, &start, &ended, &kernel, &user)
+                    && GetExitCodeProcess(process, &exitCode) && exitCode == STILL_ACTIVE;
+    CloseHandle(process);
+    if (!valid) return 0;
+    return ((uint64_t)start.dwHighDateTime << 32) | start.dwLowDateTime;
+}
 static Driver open_driver(void) {
     return LoadLibraryExW(L"nvml.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 }
@@ -38,6 +50,11 @@ static Driver open_driver(void) {
 // nvmlDeviceGetUtilizationRates output records. Do not pass them to _v2.
 typedef struct { unsigned long long total, available, used; } DriverMemory;
 typedef struct { unsigned int busy, memory; } DriverUtilization;
+typedef struct {
+    unsigned int pid;
+    unsigned long long bytes;
+    unsigned int gpuInstance, computeInstance;
+} DriverProcess;
 typedef void *Device;
 typedef int (*NoArgs)(void);
 typedef int (*Count)(unsigned int *);
@@ -46,10 +63,44 @@ typedef int (*Utilization)(Device, DriverUtilization *);
 typedef int (*Memory)(Device, DriverMemory *);
 typedef int (*Temperature)(Device, int, unsigned int *);
 typedef int (*Power)(Device, unsigned int *);
+typedef int (*ComputeProcesses)(Device, unsigned int *, DriverProcess *);
 enum { permissionDenied = 4, gpuSensor = 0 };
 
-int32_t am_lab_nvidia(AMLabDevice *rows, int32_t capacity, int32_t *reported) {
-    if (!rows || !reported || capacity <= 0) return -3;
+// NVML's v3 query uses nvmlProcessInfo_t. A driver may return an unavailable
+// value on WDDM or repeat a PID for multiple instances. Neither is a known sum.
+static void process_memory(ComputeProcesses query, Device device, AMLabDevice *row,
+                           AMLabWorker *workers, int32_t workerCount) {
+    enum { limit = 4096 };
+    DriverProcess *buffer = calloc(limit, sizeof *buffer);
+    if (!buffer) return;
+    unsigned int count = limit;
+    const int status = query(device, &count, buffer);
+    if (status == permissionDenied) row->denied |= 16;
+    if (status == 0 && count <= limit) {
+        for (int32_t i = 0; i < workerCount; ++i) {
+            int64_t memory = -1;
+            int seen = 0;
+            for (unsigned int j = 0; j < count; ++j) {
+                if (!workers[i].pid || workers[i].pid != buffer[j].pid) continue;
+                if (seen || buffer[j].bytes > INT64_MAX) {
+                    memory = -1;
+                    break;
+                }
+                seen = 1;
+                memory = (int64_t)buffer[j].bytes;
+            }
+            workers[i].bytes[row->index] = memory;
+        }
+    }
+    free(buffer);
+}
+
+int32_t am_lab_nvidia(AMLabDevice *rows, int32_t capacity, int32_t *reported,
+                      AMLabWorker *workers, int32_t workerCount) {
+    if (!rows || !reported || capacity <= 0 || capacity > AM_LAB_GPU_LIMIT ||
+        workerCount < 0 || workerCount > AM_LAB_WORKER_LIMIT || (!workers && workerCount)) return -3;
+    for (int32_t i = 0; i < workerCount; ++i)
+        for (int32_t j = 0; j < capacity; ++j) workers[i].bytes[j] = -1;
     *reported = 0;
     Driver library = open_driver();
     if (!library) return -1;
@@ -61,6 +112,7 @@ int32_t am_lab_nvidia(AMLabDevice *rows, int32_t capacity, int32_t *reported) {
     Memory memory = SYMBOL(Memory, "nvmlDeviceGetMemoryInfo");
     Temperature temperature = SYMBOL(Temperature, "nvmlDeviceGetTemperature");
     Power power = SYMBOL(Power, "nvmlDeviceGetPowerUsage");
+    ComputeProcesses compute = SYMBOL(ComputeProcesses, "nvmlDeviceGetComputeRunningProcesses_v3");
     if (!initialize || !shutdown || !count || !byIndex) {
         RELEASE();
         return -3;
@@ -88,7 +140,7 @@ int32_t am_lab_nvidia(AMLabDevice *rows, int32_t capacity, int32_t *reported) {
         Device device = NULL;
         status = byIndex((unsigned int)stored, &device);
         if (status || !device) {
-            if (status == permissionDenied) row->denied = 15;
+            if (status == permissionDenied) row->denied = 31;
             continue;
         }
         DriverUtilization u;
@@ -117,15 +169,19 @@ int32_t am_lab_nvidia(AMLabDevice *rows, int32_t capacity, int32_t *reported) {
             if (!status && v <= INT32_MAX) row->powerMilliwatts = (int32_t)v;
             if (status == permissionDenied) row->denied |= 8;
         }
+        if (compute && workerCount) process_memory(compute, device, row, workers, workerCount);
     }
     shutdown();
     RELEASE();
     return stored;
 }
 #else
-int32_t am_lab_nvidia(AMLabDevice *rows, int32_t capacity, int32_t *reported) {
+int32_t am_lab_nvidia(AMLabDevice *rows, int32_t capacity, int32_t *reported,
+                      AMLabWorker *workers, int32_t workerCount) {
     (void)rows;
     (void)capacity;
+    (void)workers;
+    (void)workerCount;
     if (reported) *reported = 0;
     return -1;
 }

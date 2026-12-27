@@ -59,11 +59,11 @@ Download from [GitHub Releases](https://github.com/Kit3713/AgentMeter/releases/l
 **Linux x86-64** — Target Ubuntu 24.04 or compatible, with X11 or XWayland, standard desktop graphics libraries and libxcb-cursor0. In the download directory run
 
 ~~~sh
-chmod +x AgentMeter-0.5.0-Linux-x86_64.AppImage
-./AgentMeter-0.5.0-Linux-x86_64.AppImage
+chmod +x AgentMeter-0.6.1-Linux-x86_64.AppImage
+./AgentMeter-0.6.1-Linux-x86_64.AppImage
 ~~~
 
-If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.5.0-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
+If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.6.1-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
 
 The Qt application is written in [C++](main.cpp) and shares native code in [SharedCore](../SharedCore). See [packaging scripts](../Packaging/Qt) and the [CI workflow](../.github/workflows/check.yml). Packaged builds include shared Qt libraries, notices and licenses. The matching Qt Base source archive is a separate release download for developers.
 
@@ -84,8 +84,8 @@ Select a provider, switch to Models and select a row. Compare records and token 
 To repeat a headless check in a disposable user profile, run this from the folder with the executable AppImage.
 
 ~~~sh
-QT_QPA_PLATFORM=offscreen ./AgentMeter-0.5.0-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
-./AgentMeter-0.5.0-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
+QT_QPA_PLATFORM=offscreen ./AgentMeter-0.6.1-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
+./AgentMeter-0.6.1-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
 ~~~
 
 Qt’s offscreen plugin can print `This plugin does not support propagateSizeHints()`. Check for the final PASS messages and a zero exit status. These tests cannot verify physical displays, window placement or desktop-specific tray integration.
@@ -116,7 +116,9 @@ The Qt runtime, platform plugins and SQLite plugin must be available. For single
 
 For a headless build add `-DAGENTMETER_CLI_ONLY=ON` to the configure command and use a fresh build directory. This builds the console client and C ABI probe with no Qt GUI or Widgets dependency. SwiftPM tracks the engine sources in the build directory’s `swift` subdirectory. The `swift-engine-abi` test calls the actual library through its C header and checks the version, 64-bit scalar handling and missing measurements.
 
-The [distribution scripts](../Packaging/Qt) stage the Swift engine and its runtime dependencies in both desktop and standalone CLI packages. Keep the standalone archive together when deploying it. The build directory and `cmake --install` alone assume the external SDK runtimes are available. The scripts also check the staged library, include license texts and record the compiler release and SHA-256 digests in `licenses/Swift-runtime.txt`. The Windows hosted check installs into an empty path, exercises the client with the SDKs removed from PATH and repeats setup in place. Reinstalling one build exercises repair. Upgrading from an earlier release, live tray behavior and hardware counters require separate verification.
+The [distribution scripts](../Packaging/Qt) stage the Swift engine and its runtime dependencies in both desktop and standalone CLI packages. Keep the standalone archive together when deploying it. The build directory and `cmake --install` alone assume the external SDK runtimes are available. The scripts also check the staged library, include license texts and record the compiler release and SHA-256 digests in `licenses/Swift-runtime.txt`.
+
+The hosted Windows check installs into an empty path, exercises the client with the SDKs removed from PATH and repeats setup in place. The separate [upgrade test](../Tests/package_upgrade.py) checks the [v0.6.1](https://github.com/Kit3713/AgentMeter/releases/tag/v0.6.1) download against a pinned checksum before testing its settings with the new build. It exercises the Windows installers, extracted Linux CLI and Mac app helper with a synthetic account, linked plan, quota windows and offline replay. Live tray behavior and hardware counters require separate verification. See [how to measure overhead](../Tests/benchmark.md) for isolated indexing, launch and query comparisons.
 
 ## First run
 
@@ -126,11 +128,11 @@ The [distribution scripts](../Packaging/Qt) stage the Swift engine and its runti
 4. Open **Quotas → Connect usage… → Connect Claude quotas**. Approve adding the local helper to your personal Claude Code status line. If a custom command already exists, AgentMeter preserves it. Open a new Claude Code terminal signed into your subscription and use it normally. Check the receipt in Settings after the first response. Claude Desktop logs can show tokens without sending CLI quota windows. Each window updates independently. A missing report stays unknown.
 5. For agents, run `agentmeter.exe --claude-connection status` to see the configuration and fresh windows. Use `connect` or `disconnect` in place of `status` to change only AgentMeter’s status line. On Linux use your installed AppImage path instead of agentmeter.exe. Keep the app in a stable location. Windows paths use forward slashes for [Claude Code](https://code.claude.com/docs/en/statusline). No passwords or API keys are involved.
 
-The Qt app can read fresh limits from the native Mac collector when it is running. Independent interactive Claude /usage checks remain native to the Mac app.
+Use `agentmeter quotas --latest --json` to inspect cached quota windows and independent status-line receipts. This command never starts a provider process. Check the source, observation time and reset before relying on a reading.
 
 6. For multiple Claude or Codex profiles, choose **Manage Claude and Codex accounts**. Select a separate log directory for each login. Reopen after changes and connect the status line for each Claude profile. See [CLI setup and Fleet linking](../README.md#multiple-accounts).
 7. To import additional services, choose **Settings → Sources and pricing → Add provider** to create a new feed directory, or open the existing API usage folders. Put JSONL files under ~/.agentmeter/feeds/ProviderName/ using one directory per provider or account. Choose a dedicated, non-overlapping folder for Ollama or other local inference logs. See [formats and field meanings](../METRICS.md).
-7. Hover over a provider in the strip for its token mix and quota, then click it to open Models, Sessions, Daily or Live agents in the main window. Grok and custom feeds can appear before their first record. Use **Quotas** for today's totals and select a reference provider to compare shares and differences. **Explore all usage** opens the all-source charts. Use History for providers, models and sessions. Choose a measure, click a row to chart it, or click a bar to narrow the table. Historical periods require Load range. This can read a large amount of data for All time. The tray, resource views and widget stay live when viewing history.
+8. Hover over a provider in the strip for its token mix and quota, then click it to open Models, Sessions, Daily or Live agents in the main window. Grok and custom feeds can appear before their first record. Use **Quotas** for today's totals and select a reference provider to compare shares and differences. **Explore all usage** opens the all-source charts. Use History for providers, models and sessions. Choose a measure, click a row to chart it, or click a bar to narrow the table. Historical periods require Load range. This can read a large amount of data for All time. The tray, resource views and widget stay live when viewing history.
 
 ## Inspect a resource spike
 
@@ -138,7 +140,22 @@ Open Performance or Disk I/O. Select a sample to hold its process table while co
 
 ## Agent queries
 
-Use the CLI in the table above. Examples use the Linux name.
+The [shared engine](../docs/engine.md) supports the same archive queries on all three platforms. An open dashboard handles normal imports. With no dashboard running, inspect the index first and update it to import new records. Ordinary queries read the existing index.
+
+~~~sh
+agentmeter index preview --json
+agentmeter index update --budget-ms 5000 --json
+agentmeter query --since 7d --by account-model --details --limit 10 --json
+agentmeter analytics --since 7d --by day --compare --heatmap --json
+agentmeter tree --since 1h --limit 20 --json
+agentmeter incidents --severity warning --details --json
+agentmeter lab --since 24h --json
+agentmeter finance --by provider --json
+~~~
+
+Check `partial` and `budgetExhausted` after a bounded import. See [history and recovery](../docs/history.md), [analytics and exports](../docs/analytics.md), [execution trees](../docs/execution.md), [diagnostics](../docs/diagnostics.md), [local performance](../docs/laboratory.md) and [finance](../docs/finance.md) for the exact filters, privacy settings and coverage.
+
+The older Qt flags remain available. These examples use the desktop executable on Linux.
 
 ~~~sh
 ./AgentMeterDesktop --help
@@ -154,15 +171,15 @@ Use the CLI in the table above. Examples use the Linux name.
 
 Use `--compact` to keep the requested group and freshness fields while omitting unrelated process and quota data. With `--machines --folder DIR --compact`, the CLI returns the fleet summary, including the highest positive CPU, memory and write readings and their reporting counts. Stale hosts do not contribute to those rankings.
 
-Default queries use a same-user local socket. No TCP server or model call is required. If the OS blocks local sockets, the app writes an atomic local summary at most every 30 seconds. This fallback supports unwindowed groups and text filters. A minutes query needs the live connection or explicit --scan. The latter allows reading the logs in a separate process. A single scan cannot calculate CPU or I/O deltas. Dates are local, inclusive and require --scan. Group filters leave the overall total unchanged. A stale or incomplete result exits with status 2. The summary can contain model labels, shortened session identifiers, process names and PIDs. Treat it as private.
+The legacy live dashboard queries use a same-user local socket. No TCP server or model call is required. If the OS blocks local sockets, the app writes an atomic local summary at most every 30 seconds. This fallback supports unwindowed groups and text filters. A minutes query needs the live connection or explicit --scan. The latter allows reading the logs in a separate process. A single scan cannot calculate CPU or I/O deltas. Dates are local, inclusive and require --scan. Group filters leave the overall total unchanged. A stale or incomplete result exits with status 2. The summary can contain model labels, shortened session identifiers, process names and PIDs. Treat it as private.
 
 ## Platform differences
 
-The eight Qt views cover Agents, Performance, Disk I/O, Local AI, Diagnostics, History, Quotas and Fleet. The Qt reader uses in-memory offsets for today and reads historical logs on demand. The local inference folder also supplies earlier records for savings estimates. The native Mac app maintains a persistent SQLite index. Qt can include descendants of recognized agents. Use Settings to switch to direct processes only. CPU is normalized by logical processors. RAM is working set on Windows, RSS on Linux and footprint on macOS. Windows process transfers can include non-disk I/O. No I/O rate is a physical SSD wear estimate.
+Both Qt and SwiftUI read usage from the Swift engine’s indexed SQLite archive. An initial import or a large historical range can take time. The index preserves previously imported events when the original source is temporarily unavailable. The local inference folder also supplies earlier records for savings estimates. Qt can include descendants of recognized agents. Use Settings to switch to direct processes only. CPU is normalized by logical processors. RAM is working set on Windows, RSS on Linux and footprint on macOS. Windows process transfers can include non-disk I/O. No I/O rate is a physical SSD wear estimate.
 
 The Swift and Qt apps use the same executable roles, quota validation, cache percentage formula, long-input threshold and Apple GPU sampler in SharedCore. On macOS, choose Linked GPU in Performance for application graphics or Worker GPU in Local AI for detected model workers.
 
-See [platform coverage](parity.md) for the remaining differences in GPU, Bonjour, Claude checks, history and CLI syntax. Qt uses its own settings and has no automatic migration. Missing data is not evidence of unlimited usage. Hardware-specific behavior and system tray integration should be checked on each OS. Please report issues with the platform, Qt version and a synthetic sample. Keep private logs and account information out of bug reports.
+See [platform coverage](parity.md) and [private reporter discovery](../docs/discovery.md) for operating system support. Qt retains its existing display and account settings. The shared engine recognizes older Mac history and backs it up before a schema change. Missing data is not evidence of unlimited usage. Hardware-specific behavior and system tray integration should be checked on each OS. Please report issues with the platform, Qt version and a synthetic sample. Keep private logs and account information out of bug reports.
 
 ## Fleet and costs
 

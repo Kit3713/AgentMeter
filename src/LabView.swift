@@ -1,0 +1,447 @@
+import SwiftUI
+
+private typealias LabRow = [String: Any]
+
+private enum LabScreen: String, CaseIterable {
+  case requests = "Requests"
+  case comparison = "Compare builds"
+  case devices = "Devices"
+}
+
+private enum LabFormat {
+  static func number(_ raw: Any?, suffix: String = "", digits: Int = 2) -> String {
+    guard let value = (raw as? NSNumber)?.doubleValue else { return "—" }
+    let unit = pow(10.0, -Double(digits))
+    if value > 0 && value < unit {
+      return "<" + unit.formatted(.number.precision(.fractionLength(digits))) + suffix
+    }
+    return value.formatted(.number.precision(.fractionLength(0...digits)).rounded(rule: .toNearestOrAwayFromZero)) + suffix
+  }
+  static func name(_ row: LabRow) -> String {
+    let model = row["model"] as? String ?? "Runtime events"
+    let parts = [row["source"] as? String, model, row["runtime"] as? String,
+                 row["runtimeVersion"] as? String, row["modelRevision"] as? String, row["quantization"] as? String]
+    return parts.compactMap { $0 }.joined(separator: "  ·  ")
+  }
+  static func time(_ raw: Any?) -> String {
+    guard let stamp = raw as? Int else { return "—" }
+    return dateAt(stamp).formatted(date: .abbreviated, time: .standard)
+  }
+  static func metric(_ definition: [String:String]) -> String {
+    let unit = definition["unit"] ?? ""
+    return (definition["label"] ?? "") + (unit.isEmpty ? "" : " · " + unit)
+  }
+}
+
+struct LabView: View {
+  @State private var screen = LabScreen.requests
+  @State private var since = "7d"
+  @State private var runtime = ""
+  @State private var state = ""
+  @State private var varying = "runtime"
+  @State private var before = ""
+  @State private var after = ""
+  @State private var reply = LabRow()
+  @State private var versions = [String:[String]]()
+  @State private var selected = 0
+  @State private var ticket = UUID()
+  @State private var busy = false
+  @State private var problem = ""
+
+  private var rows: [LabRow] { reply["rows"] as? [LabRow] ?? [] }
+  private var filtered: [String] {
+    var args = ["--since", since, "--details", "--limit", "100"]
+    if !runtime.isEmpty { args += ["--runtime", runtime] }
+    if !state.isEmpty { args += ["--state", state] }
+    return args
+  }
+  private var canCompare: Bool { !before.isEmpty && !after.isEmpty && before != after }
+  private var arguments: [String] {
+    switch screen {
+    case .requests: return ["lab"] + filtered
+    case .devices: return ["lab", "devices"]
+    case .comparison:
+      guard canCompare else { return [] }
+      return ["lab", "compare", "--vary", varying, "--before", before, "--after", after] + filtered
+    }
+  }
+
+  private func clear() {
+    ticket = UUID()
+    busy = false
+    problem = ""
+    reply = [:]
+    selected = 0
+  }
+  private func refresh() {
+    let args = arguments
+    clear()
+    guard !args.isEmpty else { return }
+    let token = ticket
+    let current = EngineContext.active
+    busy = true
+    DispatchQueue.global(qos: .userInitiated).async {
+      let result = Result {
+        let context = try current ?? EngineContext.fixture()
+        return try EngineContext.$active.withValue(context) { try EngineRouter.query(args) }
+      }
+      DispatchQueue.main.async {
+        guard token == ticket else { return }
+        busy = false
+        switch result {
+        case .failure(let error): problem = error.localizedDescription
+        case .success(let value):
+          reply = value
+          if screen == .requests {
+            let builds = value["rows"] as? [LabRow] ?? []
+            for (key, field) in [("runtime","runtimeVersion"), ("model","modelRevision")] {
+              versions[key] = Set(builds.compactMap { $0[field] as? String }).sorted()
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private func version(_ label: String, _ text: Binding<String>) -> some View {
+    HStack(spacing: 4) {
+      TextField(label, text: text).textFieldStyle(.roundedBorder)
+        .accessibilityLabel(label + " version")
+        .onSubmit { if canCompare { refresh() } }
+      if let choices = versions[varying], !choices.isEmpty {
+        Menu {
+          ForEach(choices, id: \.self) { choice in
+            Button(choice) { text.wrappedValue = choice }
+          }
+        } label: { Image(systemName: "clock.arrow.circlepath") }
+          .menuStyle(.borderlessButton).fixedSize()
+          .accessibilityLabel("Choose " + label.lowercased() + " from recently observed versions")
+      }
+    }
+  }
+
+  private var controls: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Picker("View", selection: $screen) {
+          ForEach(LabScreen.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
+        }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 380)
+        Spacer()
+        if busy { ProgressView().controlSize(.small).accessibilityLabel("Reading measurements") }
+        Button { refresh() } label: {
+          Label(screen == .comparison ? "Compare" : "Refresh", systemImage: screen == .comparison ? "arrow.left.arrow.right" : "arrow.clockwise")
+        }.disabled(busy || (screen == .comparison && !canCompare))
+      }
+      if screen != .devices {
+        HStack {
+          Picker("Period", selection: $since) {
+            Text("15 minutes").tag("15m")
+            Text("1 hour").tag("1h")
+            Text("24 hours").tag("24h")
+            Text("7 days").tag("7d")
+            Text("30 days").tag("30d")
+          }
+          Picker("Runtime", selection: $runtime) {
+            Text("All runtimes").tag("")
+            ForEach(LabEvidence.runtimes, id: \.self) { name in Text(name).tag(name) }
+          }
+          Picker("Start", selection: $state) {
+            Text("All starts").tag("")
+            Text("Cold").tag("cold")
+            Text("Warm").tag("warm")
+          }
+        }
+      }
+      if screen == .comparison {
+        HStack {
+          Picker("Change", selection: $varying) {
+            Text("Runtime version").tag("runtime")
+            Text("Model revision").tag("model")
+          }.frame(maxWidth: 220)
+          version("Before", $before)
+          Image(systemName: "arrow.right").foregroundStyle(soft)
+          version("After", $after)
+        }
+        Text("Match the same host, model, precision, context, load, start state and token size bands. Change one build at a time.")
+          .font(.callout).foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      controls
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          if !problem.isEmpty {
+            Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+          } else if !busy {
+            if screen == .devices {
+              LabHardware(reply: reply)
+            } else if rows.indices.contains(selected) {
+              build
+            } else if screen == .comparison && reply.isEmpty {
+              Label("Choose two versions, then select Compare.", systemImage: "arrow.left.arrow.right")
+                .foregroundStyle(.secondary)
+            } else {
+              let hint = screen == .comparison || reply["state"] as? String == "no-source"
+                ? reply["note"] as? String : nil
+              Label(hint ?? "No local usage in this selection. Check the period, filters and source indexing.", systemImage: "clock.badge.questionmark")
+                .foregroundStyle(.secondary)
+            }
+          }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 12)
+      }
+    }
+    .onAppear { refresh() }
+    .onDisappear { clear() }
+    .onChange(of: screen) { _, _ in refresh() }
+    .onChange(of: filtered) { _, _ in refresh() }
+    .onChange(of: varying) { _, _ in before = ""; after = ""; clear() }
+    .onChange(of: [before, after]) { _, _ in clear() }
+  }
+
+  @ViewBuilder private var build: some View {
+    let row = rows[selected]
+    let comparison = screen == .comparison
+    let guide = reply["guide"] as? [[String: String]] ?? []
+    HStack {
+      Picker(comparison ? "Matched workload" : "Build", selection: $selected) {
+        ForEach(rows.indices, id: \.self) { i in
+          Text("\(i+1)   " + LabFormat.name(rows[i])).tag(i)
+        }
+      }.lineLimit(1)
+      Text("\(selected+1) / \(rows.count)").monospacedDigit().foregroundStyle(soft)
+    }
+    if reply["partial"] as? Bool == true {
+      Label("History is incomplete. Performance findings are suppressed.", systemImage: "exclamationmark.triangle")
+        .foregroundStyle(.orange)
+    }
+    if (reply["matches"] as? Int ?? 0) > rows.count {
+      Text("Showing the first \(rows.count) groups. Narrow the period or runtime to inspect more.").foregroundStyle(.secondary)
+    }
+    if row["hostID"] != nil || row["contextTokens"] != nil {
+      HStack {
+        if let host = row["hostID"] as? String {
+          Text((row["platform"] as? String ?? "Unknown OS") + "  ·  " + host)
+            .font(.caption.monospaced()).textSelection(.enabled)
+        }
+        if let context = row["contextTokens"] as? Int { Text("·  \(context.formatted()) context") }
+        Spacer()
+        if let at = row["lastAt"] as? Int { Text("Last observed  " + LabFormat.time(at)) }
+      }.foregroundStyle(.secondary).font(.caption.monospacedDigit())
+    }
+    if comparison {
+      LabComparison(row: row, guide: guide, before: before, after: after)
+    } else {
+      LabRequests(row: row, reply: reply, guide: guide).id(selected)
+    }
+    if let note = reply["note"] as? String { Text(note).font(.callout).foregroundStyle(.secondary) }
+  }
+}
+
+private struct LabRequests: View {
+  let row: LabRow, reply: LabRow, guide: [[String:String]]
+  @State private var metric = "completed"
+  @State private var binIndex = 0
+  private var measures: [String:LabRow] { row["metrics"] as? [String:LabRow] ?? [:] }
+  private var reported: [[String:String]] { guide.filter { measures[$0["key"] ?? ""] != nil } }
+  private func n(_ key: String) -> String { LabFormat.number(row[key]) }
+  private var header: some View {
+    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9), count: 4), spacing: 9) {
+      Stat("Requests", n("requests"), n("cold") + " cold · " + n("warm") + " warm")
+      Stat("Decode · tok/s", n("weightedDecodeTPS"), "Weighted · timed output")
+      Stat("Prefill · tok/s", n("weightedPrefillTPS"), "Weighted · processed input")
+      Stat("Failures", n("failures"), n("outOfMemory") + " OOM · " + n("restarts") + " restarts",
+           (row["failures"] as? Int ?? 0) > 0 ? .orange : .primary)
+    }
+  }
+
+  private var timeline: some View {
+    let series = row["timeline"] as? [LabRow] ?? []
+    let start = reply["from"] as? Int ?? 0
+    let end = reply["until"] as? Int ?? 0
+    let seconds = max(1, reply["binSeconds"] as? Int ?? 1)
+    let indexed = Dictionary(grouping: series) { $0["from"] as? Int ?? 0 }
+    let points: [(Int,Double)] = (0..<48).compactMap { i in
+      let t = start + i * seconds
+      guard t < end else { return nil }
+      return (t, (indexed[t]?.first?[metric] as? NSNumber)?.doubleValue ?? -1)
+    }
+    let supported = ["decode-tps","prefill-tps","reported-tps","ttft-ms","queue-ms","load-ms"]
+    let chartable = reported.filter { supported.contains($0["key"] ?? "") }
+    let title = chartable.first { $0["key"] == metric }.map(LabFormat.metric) ?? "Completions"
+    return VStack(alignment: .leading, spacing: 7) {
+      HStack {
+        Picker("Timeline", selection: $metric) {
+          Text("Completions").tag("completed")
+          ForEach(chartable.indices, id: \.self) { i in
+            Text(LabFormat.metric(chartable[i])).tag(chartable[i]["key"] ?? "")
+          }
+        }.frame(maxWidth: 280)
+        Spacer()
+        Text("Orange dashes indicate gaps").font(.caption).foregroundStyle(.secondary)
+      }
+      if points.indices.contains(binIndex) {
+        Plot(title, accent, points, "number", bars: true, selected: points[binIndex].0) { time in
+          binIndex = (time - start) / seconds
+        }.frame(height: 155)
+        let (time, value) = points[binIndex]
+        let evidence = indexed[time]?.first ?? [:]
+        let text = value < 0 ? "No sample" : LabFormat.number(value)
+        HStack {
+          Stepper("Interval", value: $binIndex, in: 0...(points.count-1)).labelsHidden()
+            .accessibilityLabel("Inspect adjacent time intervals")
+          Text(LabFormat.time(time) + "  ·  " + text + (metric == "completed" && value >= 0 ? " completed" : "")).foregroundStyle(accent)
+          if let measured = evidence[metric + "Known"] as? Int { Text("\(measured) reporting") }
+          if let failed = evidence["failures"] as? Int, failed > 0 { Text("\(failed) failed").foregroundStyle(.orange) }
+        }.font(.callout.monospacedDigit())
+      }
+    }
+    .onAppear { binIndex = max(0, points.lastIndex(where: { $0.1 >= 0 }) ?? 0) }
+    .onChange(of: metric) { _, _ in binIndex = points.lastIndex(where: { $0.1 >= 0 }) ?? 0 }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 11) {
+      header
+      if row["energyWh"] is NSNumber {
+        let energy = LabFormat.number(row["energyWh"], suffix: " Wh", digits: 5)
+        let cost = LabFormat.number(row["electricityUSD"], digits: 7)
+        Text("Attributed energy  " + energy + "    ·    Estimated electricity  USD " + cost)
+          .monospacedDigit().help("Includes only requests with measured energy. Set a kWh price in Finance for estimates.")
+      }
+      timeline
+      if !reported.isEmpty {
+        VStack(alignment: .leading, spacing: 9) {
+          Text("Request percentiles").font(.headline)
+          Grid(alignment: .trailing, horizontalSpacing: 22, verticalSpacing: 9) {
+            GridRow {
+              Text("Measurement").frame(maxWidth: .infinity, alignment: .leading).gridColumnAlignment(.leading)
+              ForEach(["Samples","P50","P90","P95","P99"], id: \.self) { Text($0) }
+            }.foregroundStyle(.secondary)
+            ForEach(reported.indices, id: \.self) { i in
+              let info = reported[i]
+              let values = measures[info["key"] ?? ""] ?? [:]
+              GridRow {
+                Text(LabFormat.metric(info)).help(info["reason"] ?? "")
+                ForEach(["samples","p50","p90","p95","p99"], id: \.self) { key in
+                  Text(LabFormat.number(values[key])).foregroundStyle(key == "p95" ? accent : .primary)
+                }
+              }
+            }
+          }.font(.callout.monospacedDigit()).textSelection(.enabled)
+          Text("Nearest ranks among reporting requests. Individual rates can differ from the weighted rates above.")
+            .foregroundStyle(.secondary).font(.caption)
+        }.modifier(Panel())
+      } else {
+        Text("No request timings or energy were reported for this selection.").foregroundStyle(.secondary)
+      }
+    }
+  }
+}
+
+private struct LabComparison: View {
+  let row: LabRow, guide: [[String:String]], before: String, after: String
+  private var metrics: [String:LabRow] { row["metrics"] as? [String:LabRow] ?? [:] }
+  private func group(_ key: String) -> String {
+    guard let min = row[key] as? Int else { return "—" }
+    return min == 0 ? "0" : min.formatted() + "–" + (min*2-1).formatted()
+  }
+  private func bar(_ values: LabRow, _ version: String, _ maximum: Double, _ color: Color) -> some View {
+    HStack(spacing: 12) {
+      Text(version).frame(width: 95, alignment: .leading).lineLimit(1).truncationMode(.middle).help(version)
+      ProgressView(value: values["p50"] as? Double ?? 0, total: maximum).tint(color)
+      Text("P50 " + LabFormat.number(values["p50"]) + "   P95 " + LabFormat.number(values["p95"]) +
+           "   n " + LabFormat.number(values["samples"])).monospacedDigit()
+    }.font(.callout)
+  }
+  var body: some View {
+    let verdict = row["assessment"] as? String ?? "insufficient"
+    let rows = guide.filter { metrics[$0["key"] ?? ""] != nil }
+    VStack(alignment: .leading, spacing: 10) {
+      Label(verdict == "slower" ? "Slowdown detected in matched observations" : verdict.replacingOccurrences(of: "-", with: " ").capitalized,
+            systemImage: verdict == "slower" ? "exclamationmark.triangle" : "info.circle")
+        .font(.headline).foregroundStyle(verdict == "slower" ? .orange : accent)
+      if let action = row["action"] as? String { Text(action).font(.callout) }
+      if let confidence = row["confidence"] as? String {
+        Text("Confidence  " + confidence + "   ·   " + LabFormat.number(row["assessed"]) + " metrics assessed")
+          .foregroundStyle(.secondary)
+      }
+      Text("Input " + group("inputBand") + "   ·   Cached " + group("cachedBand") + "   ·   Output " + group("outputBand"))
+      Text((row["state"] as? String ?? "").capitalized + "   ·   Concurrent " + LabFormat.number(row["concurrency"]) +
+           "   ·   Waiting " + LabFormat.number(row["queueDepth"])).foregroundStyle(.secondary)
+      ForEach(rows.indices, id: \.self) { i in
+        let definition = rows[i]
+        let values = metrics[definition["key"] ?? ""] ?? [:]
+        let old = values["before"] as? LabRow ?? [:]
+        let new = values["after"] as? LabRow ?? [:]
+        let maximum = max(1, old["p50"] as? Double ?? 0, new["p50"] as? Double ?? 0)
+        VStack(spacing: 8) {
+          HStack {
+            Text(LabFormat.metric(definition)).bold().help(definition["reason"] ?? "")
+            Spacer()
+            Text((values["state"] as? String ?? "").replacingOccurrences(of:"-",with:" "))
+              .foregroundStyle(values["state"] as? String == "slower" ? Color.orange : .secondary)
+            Text(LabFormat.number(values["medianChangePct"], suffix:"%")).monospacedDigit()
+          }
+          bar(old, before, maximum, .secondary)
+          bar(new, after, maximum, accent)
+        }.modifier(Panel())
+      }
+    }
+  }
+}
+
+private struct LabHardware: View {
+  let reply: LabRow
+  var body: some View {
+    let devices = reply["devices"] as? [LabRow] ?? []
+    let process = reply["processes"] as? LabRow ?? [:]
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Device sensors  ·  " + LabFormat.time(reply["sampledAt"])).font(.headline)
+      if devices.isEmpty {
+        Label("No supported device counters are available.",systemImage:"questionmark.circle").foregroundStyle(.secondary)
+      }
+      ForEach(devices.indices, id: \.self) { i in
+        let d = devices[i]
+        VStack(alignment: .leading, spacing: 8) {
+          Text([d["id"], d["source"], d["state"]].compactMap { $0 as? String }.joined(separator: "   ·   ")).bold()
+          LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
+            Stat("Device busy", LabFormat.number(d["busyPct"], suffix: "%"), "Whole device")
+            Stat("VRAM used", bytes(d["vramUsedBytes"] as? Int), "Total " + bytes(d["vramTotalBytes"] as? Int))
+            Stat("Temperature", LabFormat.number(d["temperatureC"], suffix: " °C"), "GPU sensor")
+            Stat("Power", LabFormat.number(d["powerW"], suffix: " W"), "Sensor reading")
+          }
+          if let scope = d["powerScope"] as? String { Text(scope).foregroundStyle(.secondary) }
+          if let memory = d["workerMemory"] as? LabRow {
+            let coverage = LabFormat.number(memory["measured"]) + " / " + LabFormat.number(memory["eligible"])
+            let amount = (memory["bytes"] as? NSNumber)?.intValue
+            Text("Worker VRAM  " + bytes(amount) + "   ·   " + coverage + " measured   ·   " +
+                 (memory["state"] as? String ?? "unavailable"))
+              .monospacedDigit()
+              .help("Only verified local model workers with measured compute contexts. This does not identify a request.")
+          }
+          if let denied = d["denied"] as? [String], !denied.isEmpty {
+            Text("Access denied for " + denied.joined(separator: ", ")).foregroundStyle(.orange)
+          }
+        }
+      }
+      if reply["truncated"] as? Bool == true {
+        Label("The device or process sample limit was reached.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+      }
+      Divider()
+      Text("Runtime processes  ·  " + (process["state"] as? String ?? "missing")).font(.headline)
+      if process["state"] as? String == "fresh" {
+        HStack {
+          Stat("CPU", LabFormat.number(process["runtimeCPUPct"],suffix:"%"), LabFormat.number(process["runtimeCPUCores"]) + " cores")
+          Stat("Memory", bytes(process["runtimeMemoryBytes"] as? Int), "Runtime processes")
+          Stat("Worker GPU", LabFormat.number(process["workerGPUMsPerSecond"],suffix:" ms/s"),
+               LabFormat.number(process["workersWithGPUCounters"]) + " / " + LabFormat.number(process["workers"]) + " measured")
+        }
+        Text("Process sample  " + LabFormat.time(process["sampledAt"])).foregroundStyle(.secondary)
+      }
+      Text(reply["note"] as? String ?? "").font(.callout).foregroundStyle(.secondary)
+    }
+  }
+}

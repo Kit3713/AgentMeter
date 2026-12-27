@@ -45,11 +45,11 @@ final class History {
     children[session,default:[:]][id] = ChildActivity(id:id,time:t,model:model)
   }
   private var activeTurn = [String:String]()
-  func turn(_ session:String, _ provider:Int, _ t:Int, _ running:Bool, id:String? = nil) {
+  func turn(_ session:String, _ provider:Int, _ t:Int, _ running:Bool, id:String? = nil, archivedKey:String? = nil) {
     guard t >= now - 21600, t <= now + 5 else { return }
     var a = lastSeen[session] ?? Agent(id:session,provider:provider,model:"Codex",last:t)
     guard t >= a.last else { return }
-    let token = ExecutionTurn.key(id)
+    let token = archivedKey ?? ExecutionTurn.key(id)
     if !running, let current=activeTurn[session], let token, current != token { return }
     if running, a.running, let token, activeTurn[session] == token { return }
     activeTurn[session] = running ? token : nil
@@ -108,19 +108,34 @@ final class History {
   var costs = Array(repeating:APICost(),count:providers.count)
   var today = midnight(epoch())
   var needsSave = false
+  private var retentionDays: Int?
+  private var retentionStart = 0
+  // A quota read just before midnight may still be fresh after midnight.
+  var quotaStart: Int { min(since, now - 1800) }
+
+  /// Only the native writer keeps in-memory history while it applies a
+  /// retention change. Other clients rebuild from the archive generation.
+  func setRetention(_ days: Int?, cutoff: Int = 0) {
+    retentionDays = days
+    retentionStart = days.map { max(cutoff, midnight(now, 1 - $0)) } ?? 0
+    since = max(midnight(now, -6), retentionStart)
+    buckets = buckets.filter { $0.key >= since }
+    seen = seen.filter { $0.value >= since }
+    recentFacts.removeAll { $0.time < retentionStart }
+    cachedTimeline = nil
+  }
+
   func tick(_ t: Int) {
     now = t
     let day = midnight(t)
     if today != day {
       today = day
-      since = midnight(t, -6)
-      buckets = buckets.filter { $0.key >= since }
+      setRetention(retentionDays, cutoff: retentionStart)
       costs = Array(repeating:APICost(),count:providers.count)
       models.removeAll()
       sessions.removeAll()
       lastSeen = lastSeen.filter { $0.value.last >= day - 3600 }
       activeTurn = activeTurn.filter { lastSeen[$0.key]?.running == true }
-      seen = seen.filter { $0.value >= since }
     }
     // Index slightly future-dated records with their file cursor, but do not
     // put them in the live day or session until the clock catches up.
@@ -131,7 +146,7 @@ final class History {
   }
   func record(_ id: String, _ p: Int, _ model: String, _ s: String, _ t: Int, _ c: Counts,
     turnKey: String? = nil) {
-    guard t > 0, t <= now + 120, c.total > 0, !id.isEmpty else { return }
+    guard t > 0, t >= retentionStart, t <= now + 120, c.total > 0, !id.isEmpty else { return }
     let key = "\(p):\(id)"
     guard seen[key] == nil else { return }
     let fact = Fact(time: t, source: p, model: model, session: s, counts: c, turnKey:turnKey)
@@ -173,7 +188,7 @@ final class History {
     var l=sample
     guard keys.indices.contains(l.provider) else { return }
     l.profileKey=keys[l.provider]
-    guard l.reset > l.time, l.time >= since, l.time <= now + 90, (0...100).contains(l.used),
+    guard l.reset > l.time, l.time >= quotaStart, l.time <= now + 90, (0...100).contains(l.used),
       [300, 10080].contains(l.minutes)
     else { return }
     let k = "\(l.provider)-\(l.minutes)"
@@ -219,7 +234,7 @@ final class History {
     var localRates=[String:Report.Values]()
     for f in recentFacts {
       activity[f.session, default: Activity()].add(f, now: now)
-      if f.time>now-900 && f.time>=today && sources[f.source].kind==6 {
+      if f.time > now-900 && f.time <= now && sources[f.source].kind == 6 {
         localRates[keys[f.source]+" "+f.model,default:Report.Values()].add(f.counts)
       }
     }

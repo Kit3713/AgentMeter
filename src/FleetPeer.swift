@@ -97,6 +97,7 @@ struct FleetPeer: Codable, Identifiable, Equatable {
     case storage="Unable to save the local report."
     case deferred="Waiting for the next automatic poll."
     case revoked="Device enrollment revoked."
+    case sync="Live sample saved. History synchronization unavailable."
     case unavailable="Check the computer name, SSH access and trusted host key."
     case missing="AgentMeter CLI missing. Check the selected system and installation."
     case rejected="No valid recent report. Check the clock and AgentMeter version."
@@ -113,10 +114,14 @@ struct FleetPeer: Codable, Identifiable, Equatable {
       let path=doc["path"],path.range(of:#"\A/[a-f0-9]{32}/feed\.json\z"#,options:.regularExpression) != nil else { return nil }
     return path
   }
-  func request(setup:String?=nil) -> Result<Data, Failure> {
-    let maximum = hub==true ? FleetBundle.limit : 524288
+  func request(setup:String?=nil, control:FleetRequest?=nil) -> Result<Data, Failure> {
+    let maximum = hub == true || control != nil ? FleetBundle.limit : 524288
     guard var args=arguments else { return .failure(.unavailable) }
     if let setup { args[args.count-1]=setup }
+    if let control {
+      guard setup == nil, hub != true, let command = try? control.command() else { return .failure(.rejected) }
+      args[args.count - 1] = command
+    }
     let process=Process(), pipe=Pipe()
     #if os(Windows)
     guard let root = ProcessInfo.processInfo.environment["SystemRoot"], (root as NSString).isAbsolutePath else {
@@ -132,7 +137,8 @@ struct FleetPeer: Codable, Identifiable, Equatable {
     process.standardError=FileHandle.nullDevice
     do { try process.run() } catch { return .failure(.unavailable) }
     let timeout=DispatchWorkItem { if process.isRunning { process.terminate() } }
-    DispatchQueue.global().asyncAfter(deadline:.now()+(setup==nil ? 22:210),execute:timeout)
+    let seconds = control != nil ? 55 : setup == nil ? 22 : 210
+    DispatchQueue.global().asyncAfter(deadline:.now() + .seconds(seconds),execute:timeout)
     defer { timeout.cancel(); try? pipe.fileHandleForReading.close() }
     var data=Data()
     while let chunk=try? pipe.fileHandleForReading.read(upToCount:maximum+1-data.count), !chunk.isEmpty {
@@ -371,7 +377,14 @@ enum FleetHub {
     if automatic && (policy?.suspended == true || FleetRetry.load(peer)?.delayed(at: epoch()) == true) {
       return .failure(.deferred)
     }
-    let result = retrieve(peer)
+    var result = retrieve(peer)
+    if case .success = result, automatic, peer.hub != true,
+       let device = policy?.devices[peer.id], device.synchronization != .off {
+      do {
+        let options = try FleetControlCommand.Options(["sync", peer.id, "--sync", device.synchronization.rawValue])
+        _ = try FleetSync.run(options, now:epoch(), automatic:true)
+      } catch { result = .failure(.sync) }
+    }
     let success: Bool
     switch result { case .success: success = true; case .failure: success = false }
     do { try FleetRetry.record(peer, success: success, now: epoch(), cadence: policy?.pollSeconds ?? 60) }

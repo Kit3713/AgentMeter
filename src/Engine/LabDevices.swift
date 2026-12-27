@@ -7,6 +7,7 @@ struct LabDevice {
   let id: String, source: String
   var busy: Double?, usedBytes: Int?, totalBytes: Int?, temperature: Double?, power: Double?
   var powerScope: String?
+  var workerMemory: [String:Any]?
   var denied = [String]()
   var json: [String: Any] {
     let known = [busy != nil, usedBytes != nil, totalBytes != nil, temperature != nil, power != nil]
@@ -17,13 +18,14 @@ struct LabDevice {
       "denied": denied, "busyPct": busy as Any? ?? NSNull(),
       "vramUsedBytes": usedBytes as Any? ?? NSNull(), "vramTotalBytes": totalBytes as Any? ?? NSNull(),
       "temperatureC": temperature as Any? ?? NSNull(), "powerW": power as Any? ?? NSNull(),
-      "powerScope": powerScope as Any? ?? NSNull()
+      "powerScope": powerScope as Any? ?? NSNull(),
+      "workerMemory": workerMemory as Any? ?? NSNull()
     ]
   }
 }
 
 enum LabDevices {
-  static let limit = 32
+  static let limit = Int(AM_LAB_GPU_LIMIT)
   static func nvidia(_ row: AMLabDevice) -> LabDevice {
     var item = LabDevice(id: "nvidia-\(row.index)", source: "NVML")
     if (0...100).contains(row.busyPercent) { item.busy = Double(row.busyPercent) }
@@ -40,6 +42,74 @@ enum LabDevices {
       if row.denied & Int32(bit) != 0 { item.denied.append(field) }
     }
     return item
+  }
+
+  /// A PID is only a join hint. Require one current, direct worker with a
+  /// known birth time and verify it on both sides of the driver's observation.
+  struct Workers {
+    let eligible: Int
+    let rows: [ImpactRow]
+    let state: String
+
+    init(_ impact: Impact?, now: Int, verify: (ImpactRow) -> Bool) {
+      state = ExecutionSnapshot.state(impact?.load.t, now: now)
+      guard state == "fresh", let impact else { eligible = 0; rows = []; return }
+      var seen = Set<Int>(), duplicates = Set<Int>()
+      for row in impact.rows where !seen.insert(row.id).inserted { duplicates.insert(row.id) }
+      let candidates = impact.rows.filter { $0.isLocal && $0.gpuScope == "worker" }
+      eligible = candidates.count
+      rows = candidates.prefix(Int(AM_LAB_WORKER_LIMIT)).filter {
+        $0.id > 0 && UInt32(exactly: $0.id) != nil && ($0.born ?? 0) > 0 &&
+          !duplicates.contains($0.id) && verify($0)
+      }
+    }
+
+    func memory(denied: Bool, samples: [Int64?]) -> [String: Any] {
+      var bytes: Int64 = 0, measured = 0
+      if !denied && samples.count == rows.count {
+        for sample in samples {
+          guard let n = sample, n >= 0, n <= Int64.max - bytes else { continue }
+          bytes += n
+          measured += 1
+        }
+      }
+      let status: String
+      if state != "fresh" { status = state }
+      else if eligible == 0 { status = "no-workers" }
+      else if denied { status = "denied" }
+      else if measured == 0 { status = "unavailable" }
+      else { status = measured < eligible ? "partial" : "reported" }
+      return ["state": status, "scope": "worker processes", "source": "NVML compute contexts",
+              "eligible": eligible, "measured": measured, "bytes": measured > 0 ? bytes as Any : NSNull()]
+    }
+  }
+
+  static func readNVIDIA(impact: Impact?, now: Int, verify: (ImpactRow) -> Bool)
+    -> (devices: [LabDevice], status: String, truncated: Bool) {
+    let workers = Workers(impact, now: now, verify: verify)
+    var ids: [AMLabWorker] = workers.rows.map {
+      var w = AMLabWorker()
+      w.pid = UInt32($0.id)
+      return w
+    }
+    var devices = Array(repeating: AMLabDevice(), count: limit)
+    var reported: Int32 = 0
+    let workerCount = Int32(ids.count)
+    let result = am_lab_nvidia(&devices, Int32(limit), &reported, &ids, workerCount)
+    guard result > 0 else {
+      let status = result == -2 ? "denied" : result == -3 ? "driver-error" : "unavailable"
+      return ([], status, false)
+    }
+    let current = workers.rows.map(verify)
+    let output = devices.prefix(Int(result)).map { raw -> LabDevice in
+      var device = nvidia(raw)
+      let samples: [Int64?] = ids.indices.map { i in
+        current[i] ? am_lab_worker_bytes(&ids[i], raw.index) : nil
+      }
+      device.workerMemory = workers.memory(denied: raw.denied & 16 != 0, samples: samples)
+      return device
+    }
+    return (output, "reported", reported > result || workers.eligible > Int(AM_LAB_WORKER_LIMIT))
   }
 
   // Read-only Linux amdgpu sysfs. The root argument lets tests provide synthetic
@@ -120,6 +190,7 @@ enum LabDevices {
     var devices = [LabDevice]()
     var adapters = [String: String]()
     var truncated = false
+    let impact = ExecutionSnapshot.read(Impact.self, Impact.file)
     #if os(macOS)
     if let state = am_gpu_create() {
       defer { am_gpu_free(state) }
@@ -130,26 +201,26 @@ enum LabDevices {
     }
     adapters["IOKit"] = devices.isEmpty ? "unavailable" : "reported"
     #elseif os(Linux) || os(Windows)
-    var nvidiaRows = Array(repeating: AMLabDevice(), count: limit)
-    var reported: Int32 = 0
-    let result = am_lab_nvidia(&nvidiaRows, Int32(limit), &reported)
-    if result > 0 {
-      devices += nvidiaRows.prefix(Int(result)).map(nvidia)
-      truncated = reported > result
+    #if os(Linux)
+    let probe = LinuxProbe()
+    #endif
+    let result = readNVIDIA(impact: impact, now: now) { row in
+      #if os(Linux)
+      guard let counter = probe.current(row.id) else { return false }
+      return counter.born == row.born && counter.name == row.name
+      #else
+      return am_lab_process_start(UInt32(row.id)) == row.born
+      #endif
     }
-    switch result {
-    case -2: adapters["NVML"] = "denied"
-    case -3: adapters["NVML"] = "driver-error"
-    case 1...: adapters["NVML"] = "reported"
-    default: adapters["NVML"] = "unavailable"
-    }
+    devices += result.devices
+    adapters["NVML"] = result.status
+    truncated = result.truncated
     #if os(Linux)
     let amdRows = amd(root: URL(fileURLWithPath: "/sys/class/drm", isDirectory: true))
     devices += amdRows
     adapters["amdgpu"] = amdRows.isEmpty ? "unavailable" : "reported"
     #endif
     #endif
-    let impact = ExecutionSnapshot.read(Impact.self, Impact.file)
     return [
       "schema": 1, "sampledAt": now, "scope": "device", "adapters": adapters,
       "devices": devices.map(\.json), "truncated": truncated,

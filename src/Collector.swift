@@ -50,6 +50,11 @@ final class Collector {
   }
   func restore() throws {
     let db = try Archive(write: true)
+    let policy = try db.settings()
+    if let days = policy["retentionDays"] {
+      guard (1...36500).contains(days) else { throw Archive.Failure.incompatible }
+      h.setRetention(days, cutoff: policy["retentionCutoff"] ?? 0)
+    }
     archive = db
     positions = try db.positions()
     h.names = db.names()
@@ -60,6 +65,39 @@ final class Collector {
     }
     if let data = try? Data(contentsOf:cache), let previous = try? JSONDecoder().decode(Meter.self,from:data),
        previous.matchesProfiles { h.resume(previous) }
+  }
+
+  /// The running collector owns the writer lock. Never contend with our own
+  /// lock or mutate a second connection behind the collector's live caches.
+  func applyRetention(_ days: Int?, revision: String) throws -> [String: Any] {
+    dispatchPrecondition(condition: .onQueue(queue))
+    guard lockFD >= 0, let archive else {
+      throw EngineFailure("This window does not own the index. Quit the other collector and reopen AgentMeter.", 2)
+    }
+    guard queueFiles.isEmpty, !batchRunning else {
+      throw EngineFailure("Indexing is in progress. Wait for it to finish, then preview retention again.", 2)
+    }
+    if !h.pending.isEmpty || !changes.isEmpty || !samples.isEmpty || !h.renamed.isEmpty ||
+       !h.toolCalls.isEmpty || !h.turns.isEmpty || !h.helperLinks.isEmpty || !h.timings.isEmpty || !h.labEvents.isEmpty {
+      commit()
+    }
+    guard !h.issues.contains("Could not save history") else {
+      throw EngineFailure("Pending history could not be saved. Check storage and preview the change again.", 2)
+    }
+    let now = epoch()
+    let result = try IndexCommand.applyRetention(days, revision: revision, to: archive, now: now)
+    h.tick(now)
+    let cutoff = result["cutoff"] as? Int ?? 0
+    h.setRetention(days, cutoff: cutoff)
+    h.names = archive.names()
+    trend.removeAll { $0.t < cutoff }
+    window.removeAll { $0.t < cutoff }
+    // Republish through the ordinary sampling loop, including its live status
+    // and hardware readings. Do not create another collector or timer.
+    lastMinute = 0
+    lastWrite = 0
+    dirty = true
+    return result
   }
   lazy var ag = AGReader(h)
   lazy var logs = LogReader(h)
@@ -127,20 +165,28 @@ final class Collector {
   func start() {
     queue.async { self.acquire(12) }
   }
+  func claimWriter() throws -> Bool {
+    dispatchPrecondition(condition: .onQueue(queue))
+    guard lockFD == -1 else { return false }
+    try ensureSupport()
+    let fd = open(support.appendingPathComponent("collector.lock").path,
+                  O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { throw Archive.Failure.database }
+    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+      close(fd)
+      return false
+    }
+    lockFD = fd
+    return true
+  }
   private func acquire(_ attempts:Int) {
     guard lockFD == -1 else { return }
     do {
-      try ensureSupport()
-      let fd = open(support.appendingPathComponent("collector.lock").path,
-                    O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
-      guard fd >= 0 else { throw Archive.Failure.database }
-      if flock(fd,LOCK_EX | LOCK_NB) == 0 {
-        lockFD = fd
+      if try claimWriter() {
         DispatchQueue.main.async { self.onAcquired?() }
         begin()
         return
       }
-      close(fd)
       // Save and reopen briefly overlaps the outgoing app.
       if attempts > 0 {
         queue.asyncAfter(deadline:.now()+0.25) { self.acquire(attempts-1) }
@@ -170,7 +216,7 @@ final class Collector {
     {
       // Numeric source positions may have changed since the previous run.
       for series in samples.values {
-        for var reading in series where reading.time>=h.since {
+        for var reading in series where reading.time>=h.quotaStart {
           if let id=reading.profileKey {
             guard let i=keys.firstIndex(of:id) else { continue }
             reading.provider=i
@@ -449,25 +495,14 @@ final class Collector {
     guard !refreshing else { return }
     refreshing = true
     DispatchQueue.global(qos: .background).async {
-      let p = Process()
-      let out = Pipe()
-      p.executableURL = PlanProbe.executable("agy").map { URL(fileURLWithPath:$0) }
-      p.arguments = ["usage"]
-      p.standardOutput = out
-      p.standardInput = FileHandle.nullDevice
-      p.standardError = FileHandle.nullDevice
-      var raw = ""
-      if p.executableURL != nil, (try? p.run()) != nil {
-        DispatchQueue.global().asyncAfter(deadline: .now() + 20) {
-          if p.isRunning { p.terminate() }
-        }
-        raw = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
-      }
-      let value = raw
+      let (readings,problem) = PlanProbe.read(.agy)
       self.queue.async {
         self.h.now = epoch()
-        if self.defaults.bool(forKey:"poll") { self.ag.limits(value) }
+        if self.defaults.bool(forKey:"poll") {
+          for reading in readings { self.h.observe(reading) }
+          if problem != nil { self.h.issues.insert("AG quota unavailable") }
+          else { self.h.issues.remove("AG quota unavailable") }
+        }
         self.checked["Antigravity"] = epoch()
         self.refreshing = false
         self.dirty = true
@@ -616,112 +651,5 @@ final class Collector {
     result.monitorCPU = mean(\.monitorCPU)
     result.monitorWrites = total(\.monitorWrites)
     return result
-  }
-}
-
-// One dedicated child per check. Never attach to an existing terminal or agent.
-enum PlanProbe {
-  static let paths = [home.path+"/.local/bin/", "/opt/homebrew/bin/", "/usr/local/bin/",
-                      home.path+"/.npm-global/bin/", "/Applications/Codex.app/Contents/Resources/"]
-  static func executable(_ name:String) -> String? {
-    paths.map { $0+name }.first(where:fm.isExecutableFile(atPath:))
-  }
-  static func run(_ claude:Bool,root:URL?=nil) -> ([Sample],String?) {
-    guard let path = executable(claude ? "claude" : "codex") else {
-      return ([],claude ? "Claude quota · CLI not installed" : "Codex quota check failed")
-    }
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath:path)
-    // Run outside the project with customizations and tools disabled.
-    // Never respond to workspace trust or sign-in prompts.
-    let documents = home.appendingPathComponent("Documents")
-    p.currentDirectoryURL = claude && fm.isExecutableFile(atPath:documents.path) ? documents : support
-    var env = ProcessInfo.processInfo.environment
-    // Each optional check runs in its own provider home. Never switch a live session.
-    if let root { env[claude ? "CLAUDE_CONFIG_DIR":"CODEX_HOME"]=root.path }
-    else { env.removeValue(forKey:claude ? "CLAUDE_CONFIG_DIR":"CODEX_HOME") }
-    env["TERM"] = "xterm-256color"
-    env["PATH"] = paths.joined(separator:":") + ":/usr/bin:/bin:/usr/sbin:/sbin"
-    env["DISABLE_AUTOUPDATER"] = "1"
-    env["DISABLE_TELEMETRY"] = "1"
-    p.environment = env
-    let input = Pipe(), output = Pipe()
-    var fd:Int32 = -1, slave:Int32 = -1
-    let failure = claude ? "Claude quota · /usage returned no readable plan windows" : "Codex quota check failed"
-    var terminal:FileHandle?
-    if claude {
-      var size = winsize(ws_row:48,ws_col:140,ws_xpixel:0,ws_ypixel:0)
-      guard openpty(&fd,&slave,nil,nil,&size) == 0 else { return ([],failure) }
-      terminal = FileHandle(fileDescriptor:slave,closeOnDealloc:true)
-      p.standardInput = terminal
-      p.standardOutput = terminal
-      p.standardError = terminal
-      p.arguments = ["--safe-mode","--strict-mcp-config","--no-chrome","--tools","","--","/usage"]
-    } else {
-      fd = output.fileHandleForReading.fileDescriptor
-      p.standardInput = input
-      p.standardOutput = output
-      p.standardError = FileHandle.nullDevice
-      p.arguments = ["app-server"]
-    }
-    defer { if claude { close(fd) } }
-    do { try p.run() } catch { return ([],failure) }
-    defer {
-      if p.isRunning {
-        p.terminate()
-        DispatchQueue.global().asyncAfter(deadline:.now()+2) {
-          if p.isRunning { kill(p.processIdentifier,SIGKILL) }
-        }
-      }
-    }
-    if !claude {
-      let message = """
-      {"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentmeter","title":"AgentMeter","version":"0.6.2"}}}
-      {"method":"initialized","params":{}}
-      {"id":2,"method":"account/rateLimits/read","params":{}}
-
-      """
-      try? input.fileHandleForWriting.write(contentsOf:Data(message.utf8))
-    }
-    var buffer = Data(), bytes = [UInt8](repeating:0,count:8192)
-    // Claude can need more than ten seconds to show its limits on a busy Mac.
-    let deadline = ProcessInfo.processInfo.systemUptime + (claude ? 30 : 12)
-    var last = 0.0
-    var check = pollfd(fd:fd,events:Int16(POLLIN),revents:0)
-    var parsedSize = 0
-    while ProcessInfo.processInfo.systemUptime < deadline && buffer.count < 262144 {
-      let rc = Darwin.poll(&check,1,250)
-      if rc > 0 {
-        let n = read(fd,&bytes,bytes.count)
-        if n <= 0 { break }
-        buffer.append(contentsOf:bytes.prefix(n))
-        last = ProcessInfo.processInfo.systemUptime
-        if !claude {
-          while let end = buffer.firstIndex(of:10) {
-            let line = Data(buffer[..<end])
-            buffer.removeSubrange(...end)
-            let limits = PlanParser.codex(line,now:epoch())
-            if !limits.isEmpty { return (limits,nil) }
-            if let obj = try? JSONSerialization.jsonObject(with:line) as? [String:Any],
-              obj["id"] as? Int == 2 { return ([],failure) }
-          }
-        }
-      } else if rc < 0 || !p.isRunning { break }
-      else if claude && buffer.count > parsedSize && ProcessInfo.processInfo.systemUptime-last > 0.6 {
-        parsedSize = buffer.count
-        var screen = PlanScreen()
-        let value = screen.render(buffer)
-        let limits = PlanParser.claude(value,printed:screen.printed,now:epoch())
-        if !limits.isEmpty { return (limits,nil) }
-        let lower = value.lowercased()
-        if lower.contains("not logged in") || lower.contains("api usage billing") || lower.contains("login method") {
-          return ([],"Claude quota · Run claude auth login --claudeai once in Terminal with your subscription, then refresh limits.")
-        }
-        if lower.contains("trust this folder") || lower.contains("trust the files") {
-          return ([],"Claude quota · Claude Code requires a workspace confirmation")
-        }
-      }
-    }
-    return ([],failure)
   }
 }

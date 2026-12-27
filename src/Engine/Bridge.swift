@@ -1,10 +1,12 @@
 import Foundation
+import AgentMeterCore
 
 enum EngineBridge {
   static let inputLimit = 8 * 1024 * 1024
   static let outputLimit = 32 * 1024 * 1024
 
-  static func reply(_ bytes: Data) throws -> [String:Any] {
+  typealias Projection = ([String:Any]) throws -> [String:Any]
+  static func reply(_ bytes: Data, projection:Projection? = nil) throws -> [String:Any] {
     guard bytes.count <= inputLimit,
           let request = try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
           let schema = request["schema"] as? NSNumber, !isBoolean(schema),
@@ -13,11 +15,15 @@ enum EngineBridge {
           let payload = (request["payload"] ?? [String:Any]()) as? [String:Any] else {
       throw EngineFailure("Invalid request for AgentMeter engine v1.")
     }
-    let context = try EngineContext.fixture() ?? EngineContext(desktop:spec)
+    let context = try EngineContext.fixture() ?? EngineContext(desktop:spec, quotasOnly:args.first == "quota-bridge")
     return try EngineContext.$active.withValue(context) {
       let command = request["cli"] as? Bool == true
       if command && (!payload.isEmpty || !EngineRouter.handles(args)) {
         throw EngineFailure("Invalid CLI request.")
+      }
+      if let projection {
+        guard args == ["project"], !command else { throw EngineFailure("Invalid rendering request.") }
+        return try projection(payload)
       }
       let value = try EngineRouter.query(args, payload:payload)
       if command { return ["text":try EngineRouter.output(args, result:value)] }
@@ -25,10 +31,10 @@ enum EngineBridge {
     }
   }
 
-  static func response(_ bytes:Data) -> Data {
+  static func response(_ bytes:Data, projection:Projection? = nil) -> Data {
     let envelope:[String:Any]
     do {
-      let result = try reply(bytes)
+      let result = try reply(bytes, projection:projection)
       envelope = ["schema":1, "status":0, "value":result]
     } catch let failure as EngineFailure {
       envelope = ["schema":1, "status":failure.code, "error":failure.message]
@@ -52,11 +58,17 @@ public func engineHandles(_ name:UnsafePointer<UInt8>?, _ length:Int64) -> Int32
 @_cdecl("am_engine_v1_request")
 public func engineRequest(_ input:UnsafePointer<UInt8>?, _ size:Int64,
                           _ outputSize:UnsafeMutablePointer<Int64>?) -> UnsafeMutablePointer<UInt8>? {
+  engineReply(input, size, outputSize, projection:nil)
+}
+
+private func engineReply(_ input:UnsafePointer<UInt8>?, _ size:Int64,
+                         _ outputSize:UnsafeMutablePointer<Int64>?,
+                         projection:EngineBridge.Projection?) -> UnsafeMutablePointer<UInt8>? {
   guard let outputSize else { return nil }
   outputSize.pointee = 0
   guard let input, size > 0, size <= EngineBridge.inputLimit else { return nil }
   return autoreleasepool {
-    let reply = EngineBridge.response(Data(bytes:input, count:Int(size)))
+    let reply = EngineBridge.response(Data(bytes:input, count:Int(size)), projection:projection)
     let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity:reply.count)
     reply.copyBytes(to:buffer, count:reply.count)
     outputSize.pointee = Int64(reply.count)
@@ -67,4 +79,26 @@ public func engineRequest(_ input:UnsafePointer<UInt8>?, _ size:Int64,
 @_cdecl("am_engine_v1_free")
 public func releaseEngineBuffer(_ buffer:UnsafeMutablePointer<UInt8>?) {
   buffer?.deallocate()
+}
+
+@_cdecl("am_engine_v1_reader")
+public func createEngineReader() -> UnsafeMutableRawPointer {
+  Unmanaged.passRetained(DesktopSession()).toOpaque()
+}
+
+@_cdecl("am_engine_v1_close")
+public func closeEngineReader(_ session:UnsafeMutableRawPointer?) {
+  if let session { Unmanaged<DesktopSession>.fromOpaque(session).release() }
+}
+
+@_cdecl("am_engine_v1_project")
+public func engineProject(_ session:UnsafeMutableRawPointer?, _ input:UnsafePointer<UInt8>?, _ size:Int64,
+                          _ outputSize:UnsafeMutablePointer<Int64>?, _ owner:UnsafeMutableRawPointer?,
+                          _ visit:AMVisitBucketV1?) -> UnsafeMutablePointer<UInt8>? {
+  outputSize?.pointee = 0
+  guard let session, let visit else { return nil }
+  let reader = Unmanaged<DesktopSession>.fromOpaque(session).takeUnretainedValue()
+  return engineReply(input, size, outputSize) { payload in
+    try reader.project(payload, owner:owner, visitor:visit)
+  }
 }

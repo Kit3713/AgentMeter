@@ -8,8 +8,31 @@ enum FleetControlCommand {
     agentmeter manage [list] [--host HOST] [--group NAME] [--tag TAG] [--limit 1..64] [--json]
     agentmeter manage identity [--apply]
     agentmeter manage history HOST [--since TIME] [--until TIME] [--limit 1..43200]
-    Read the local cache without contacting peers. Use identity --apply to create an
-    opaque installation ID for new reports. This grants no management rights.
+    agentmeter manage panel | grants | audit [--request ID] [--limit 1..4096]
+    agentmeter manage enroll HOST --id MACHINE --channel SSH_ALIAS [--role ROLE]
+      [--group GROUP] [--tags first,second] [--sync off|history|usage] [--apply]
+    agentmeter manage label HOST [--group NAME|-] [--tags first,second|-] [--apply]
+    agentmeter manage revoke HOST [--apply]
+    agentmeter manage grant self|CONTROLLER --role ROLE --allow OP[,OP] [--hours 1..720] [--apply]
+    agentmeter manage deny self|CONTROLLER [--apply]
+    agentmeter manage sync HOST [--since TIME] [--until TIME] [--sync history|usage]
+    agentmeter manage approve-update VERSION [--apply]   Review a staged Linux CLI slot
+    agentmeter manage preview HOST interval 60..900 | suspend | resume | activate VERSION
+    agentmeter manage preview HOST load MODEL | unload INSTANCE    LM Studio maintenance only
+    agentmeter manage apply HOST REQUEST --apply
+    agentmeter manage status HOST REQUEST
+    agentmeter manage recover HOST REQUEST   Preview an inverse operation
+    Use @local in place of HOST for changes on this computer, after grant self.
+    Identity --apply creates an opaque installation ID for new reports. It grants no rights.
+    Enroll only a live, direct SSH registration. The channel requires a separately
+    provisioned restricted SSH key bound to the controller ID on the target.
+    Observer permits history and usage. Operator adds configuration, maintenance and
+    runtime. Administrator adds update. Grant only explicit operations. Sync usage
+    requires both history and usage. Grant duration defaults to 24 hours.
+    List, identity, grants, history and audit are local. Sync, preview, apply, status
+    and recover contact the selected target. Preview expires in two minutes or less.
+    No runtime changes without a local request-admission interlock.
+    See docs/fleet-management.md before configuring any restricted channel.
     """
 
   struct Options {
@@ -57,6 +80,9 @@ enum FleetControlCommand {
     let options = try Options(args)
     let result: [String: Any]
     switch options.action {
+    case "panel":
+      try options.check(0)
+      result = try FleetDisplay.panel(now:now)
     case "list":
       result = try list(options, now: now)
     case "identity":
@@ -64,7 +90,12 @@ enum FleetControlCommand {
       if options.apply {
         try ensureSupport()
         try IndexLease.withLock(FleetPolicy.file) {
-          if try FleetPolicy.load() == nil { try FleetPolicy().save() }
+          if try FleetPolicy.load() == nil {
+            let journal = try FleetJournal(), policy = FleetPolicy(), id = FleetID.make()
+            try journal.audit("identity","started",actor:policy.machineID,target:policy.machineID,request:id,now:now)
+            try policy.save()
+            try journal.audit("identity","verified",actor:policy.machineID,target:policy.machineID,request:id,now:now)
+          }
         }
       }
       let policy = try FleetPolicy.load()
@@ -73,6 +104,31 @@ enum FleetControlCommand {
                 "intervalSeconds": policy?.pollSeconds ?? 60, "suspended": policy?.suspended ?? false]
     case "history":
       result = try history(options, now: now)
+    case "audit":
+      try options.check(0, ["--limit", "--request"])
+      let request = options.values["--request"]
+      guard request.map(FleetID.valid) != false else { throw EngineFailure(help) }
+      let limit = try options.limit(4096,default:40)
+      let rows = fm.fileExists(atPath:FleetJournal.file.path)
+        ? try FleetJournal(write:false).entries(limit:limit, request:request) : []
+      result = ["rows":rows]
+    case "grants":
+      try options.check(0)
+      let policy = try FleetPolicy.load()
+      let grants = policy?.grants ?? [:]
+      let rows = grants.keys.sorted().compactMap { id -> [String:Any]? in
+        guard let grant = grants[id] else { return nil }
+        return ["controller":id, "local":id == policy?.machineID, "role":grant.role.rawValue,
+                "allow":grant.allow.map(\.rawValue).sorted(), "active":grant.expires > now, "expires":grant.expires]
+      }
+      result = ["rows":rows,"approvedVersions":(policy?.approvedSlots ?? [:]).keys.sorted()]
+    case "grant","deny","enroll","revoke","label","approve-update":
+      result = try administer(options,now:now)
+    case "serve": return try FleetExchange.serve(options,now:now)
+    case "preview","apply","status","recover":
+      result = try FleetExchange.execute(options,now:now)
+      if options.action == "apply", result["applied"] as? Bool != true { throw FleetOperator.uncertain }
+    case "sync": result = try FleetSync.run(options,now:now)
     default: throw EngineFailure(help)
     }
     return result.merging(["schema": 1, "command": "manage", "action": options.action]) { old, _ in old }
@@ -98,6 +154,7 @@ enum FleetControlCommand {
         "platform": host.platform as Any? ?? NSNull(), "connection": host.route as Any? ?? NSNull(),
         "timestamp": host.timestamp as Any? ?? NSNull(), "group": device?.group as Any? ?? NSNull(),
         "role": device?.role.rawValue ?? "observer", "enrolled": device?.revoked == false,
+        "sync": device?.synchronization.rawValue ?? "off",
         "controlRoute": direct && device?.machineID == host.machineID && device?.revoked == false &&
           host.state == "fresh" && peer.map(FleetHub.paused) != true
       ]

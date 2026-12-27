@@ -5,7 +5,7 @@ permissions:
 jobs:
   test:
     runs-on: macos-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -13,6 +13,10 @@ jobs:
       - run: bash Packaging/release.sh
       - run: bash Tests/dashboard.sh
       - run: AgentMeter.app/Contents/Helpers/agentmeter --help
+      - run: python3 Tests/engine.py AgentMeter.app/Contents/Helpers/agentmeter
+      - name: Upgrade from the published Mac helper with a disposable profile
+        if: runner.arch == 'ARM64'
+        run: python3 Tests/package_upgrade.py AgentMeter.app/Contents/Helpers/agentmeter
       - run: swift test
   linux-core:
     runs-on: ubuntu-latest
@@ -22,6 +26,7 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - run: python3 -B Tests/benchmark_test.py
       - run: swift test
       - run: swift run agentmeter help --json
       - name: Verify a headless server round trip
@@ -84,12 +89,21 @@ jobs:
             $env:AGENTMETER_TEST_VIEW = Join-Path $env:GITHUB_WORKSPACE "build-desktop/$prefix"
             $p = Start-Process ./build-desktop/Release/AgentMeterDesktop.exe -ArgumentList '--self-test' -Wait -PassThru
             if ($p.ExitCode -or !(Test-Path "$env:AGENTMETER_TEST_VIEW-narrow.png")) { throw "Native preview failed at $scale" }
+            & ./build-desktop/Release/panel_tests.exe
+            if ($LASTEXITCODE) { throw "Panel test failed at $scale" }
+            foreach ($view in 'analytics', 'execution', 'incidents', 'finance', 'laboratory', 'management') {
+              foreach ($size in 'narrow', 'wide') {
+                if (!(Test-Path "$env:AGENTMETER_TEST_VIEW-$view-$size.png")) {
+                  throw "Missing $size $view preview at $scale"
+                }
+              }
+            }
           }
       - if: failure() && runner.os == 'Windows'
         shell: pwsh
         run: Get-ChildItem build-desktop/preview-*.txt | Get-Content
       - uses: actions/upload-artifact@v4
-        if: success() || failure()
+        if: success() || (failure() && hashFiles('build-desktop/preview-*.png') != '')
         with:
           name: Synthetic-UI-${{ runner.os }}
           path: build-desktop/preview-*.png
@@ -131,9 +145,33 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./Packaging/Qt/windows.ps1
+      - name: Upgrade the previous Windows installation and recheck the packaged CLI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-Item 'dist/*Setup.exe'
+          python Tests/package_upgrade.py $setup.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archive = Get-Item 'dist/*-CLI.zip'
+          $target = Join-Path $env:RUNNER_TEMP 'Standalone CLI'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $target
+          $python = (Get-Command python.exe).Source
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:QT_PLUGIN_PATH = $null
+          $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
+          & $python Tests/engine.py "$target/AgentMeter-CLI/agentmeter.exe"
       - name: Build and test the Linux AppImage
         if: runner.os == 'Linux'
         run: bash Packaging/Qt/linux.sh
+      - name: Upgrade a Linux CLI profile and recheck the standalone archive
+        if: runner.os == 'Linux'
+        run: |
+          workspace=$(mktemp -d)
+          tar -xzf dist/*-CLI.tar.gz -C "$workspace"
+          export PATH=/usr/bin:/bin
+          unset LD_LIBRARY_PATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH DISPLAY WAYLAND_DISPLAY
+          python3 Tests/package_upgrade.py "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/engine.py "$workspace/AgentMeter-CLI/agentmeter"
       - uses: actions/upload-artifact@v4
         if: runner.os != 'macOS'
         with:

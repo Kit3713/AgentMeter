@@ -152,3 +152,155 @@ final class IndexRecoveryTests: IndexFixture {
     }
   }
 }
+
+extension IndexRecoveryTests {
+  func testVersionOneUpgradePreservesCursorAndInvalidatesPriorReaders() throws {
+    try isolated { _ in
+      do {
+        let db = try Archive(write:true)
+        try db.save([("r",event(now-1))],changes:["position":2048],samples:[])
+        try db.run("""
+          DROP TABLE index_changes;
+          UPDATE index_state SET value=11 WHERE key='generation';
+          PRAGMA user_version=1;
+          """)
+      }
+      let preview = try invoke("preview")
+      XCTAssertEqual(preview["currentVersion"] as? Int,1)
+      XCTAssertEqual(preview["generation"] as? Int,11)
+      XCTAssertEqual(preview["migrationRequired"] as? Bool,true)
+      XCTAssertEqual(try facts(Archive()).count,1)
+      let upgraded = try Archive(write:true)
+      XCTAssertEqual(upgraded.version,IndexSchema.version)
+      XCTAssertEqual(try upgraded.positions()["position"],2048)
+      XCTAssertGreaterThan(try upgraded.generation(),11)
+      XCTAssertEqual(try upgraded.dirtyStart(since:11),0)
+      XCTAssertEqual(IndexBackup.list(Archive.file).count,1)
+    }
+  }
+}
+
+extension IndexRecoveryTests {
+  func testCopiedCheckpointedWALOpensWithoutSidecarsAndStaysReadOnly() throws {
+    try isolated { dir in
+      let original = dir.appendingPathComponent("upgraded.sqlite")
+      do {
+        let db = try Archive(write:true,url:original)
+        try db.save([("original",event(now))],changes:["saved":10],samples:[])
+        try db.run("PRAGMA wal_checkpoint(TRUNCATE)")
+      }
+      let url = Archive.file
+      try fm.copyItem(at:original,to:url)
+      let bytes = try Data(contentsOf:url)
+      XCTAssertFalse(fm.fileExists(atPath:url.path + "-wal"))
+      XCTAssertFalse(fm.fileExists(atPath:url.path + "-shm"))
+      let reader = try Archive()
+      XCTAssertEqual(try facts(reader).first?.counts.fresh,10)
+      XCTAssertThrowsError(try reader.run("DELETE FROM events"))
+      XCTAssertEqual(try Data(contentsOf:url),bytes)
+      XCTAssertEqual(try invoke("status")["exists"] as? Bool,true)
+    }
+  }
+}
+
+extension IndexRecoveryTests {
+  private func guarded(_ days:String, revision:String) throws -> [String:Any] {
+    try invoke("retention","--days",days,"--backup-first","--revision",revision,"--apply")
+  }
+
+  func testGuardedRetentionRejectsChangedSelectionClockAndArchive() throws {
+    try isolated { _ in
+      let db = try Archive(write:true)
+      try db.save([("old",event(midnight(now,-4)))],changes:[:],samples:[])
+      let revision = try XCTUnwrap(try invoke("retention","--days","2")["revision"] as? String)
+      XCTAssertThrowsError(try guarded("3",revision:revision))
+      XCTAssertThrowsError(try IndexCommand.applyRetention(2,revision:revision,to:db,now:midnight(now,1)))
+      try db.save([("anotherOld",event(midnight(now,-8))),("new",event(now))],changes:["file":500],samples:[])
+      XCTAssertThrowsError(try guarded("2",revision:revision)) { error in
+        XCTAssertEqual((error as? EngineFailure)?.code,2)
+        XCTAssertTrue((error as? EngineFailure)?.message.contains("index retention --days 2 --json") == true)
+      }
+      XCTAssertTrue(IndexBackup.list(Archive.file).isEmpty)
+      XCTAssertEqual(try facts(db).count,3)
+      let fresh = try XCTUnwrap(try invoke("retention","--days","2")["revision"] as? String)
+      XCTAssertNotEqual(fresh,revision)
+      let result = try guarded("2",revision:fresh)
+      XCTAssertEqual(result["applied"] as? Bool,true)
+      XCTAssertEqual(result["eventsToExpire"] as? Int,2)
+      XCTAssertEqual(result["samplesToExpire"] as? Int,0)
+      XCTAssertEqual(try facts(db).map(\.time),[now])
+      let name = try XCTUnwrap(result["backup"] as? String)
+      XCTAssertEqual(IndexBackup.list(Archive.file),[name])
+      XCTAssertEqual(try invoke("restore","--backup",name)["events"] as? Int,3)
+      XCTAssertThrowsError(try guarded("2",revision:fresh))
+      XCTAssertEqual(IndexBackup.list(Archive.file),[name])
+    }
+  }
+
+  func testGuardedRetentionBackupFailureDoesNotExpireAnything() throws {
+    try isolated { _ in
+      let db = try Archive(write:true)
+      try db.save([("historic",event(midnight(now,-30)))],changes:[:],samples:[])
+      let revision = try XCTUnwrap(try db.retention(5,at:now,apply:false)["revision"] as? String)
+      let before = try db.generation()
+      let blocker = Archive.file.appendingPathExtension("snapshots")
+      try Data("existing unrelated file".utf8).write(to:blocker)
+      XCTAssertThrowsError(try IndexCommand.applyRetention(5,revision:revision,to:db,now:now))
+      XCTAssertEqual(try db.generation(),before)
+      XCTAssertEqual(try facts(db).count,1)
+      XCTAssertTrue(try db.coverage()["retentionDays"] is NSNull)
+      XCTAssertEqual(try Data(contentsOf:blocker),Data("existing unrelated file".utf8))
+      try fm.removeItem(at:blocker)
+      try IndexLease.withWriter(Archive.file) {
+        let applied = try IndexCommand.applyRetention(5,revision:revision,to:db,now:now)
+        XCTAssertEqual(applied["applied"] as? Bool,true)
+        XCTAssertNotNil(applied["backup"])
+      }
+      XCTAssertTrue(try facts(db).isEmpty)
+    }
+  }
+
+  func testGuardedRetentionRequiresExplicitConfirmationAndBothFlags() throws {
+    try isolated { _ in
+      let db = try Archive(write:true)
+      try db.save([("old",event(midnight(now,-14)))],changes:[:],samples:[])
+      let preview = try invoke("retention","--days","2")
+      let revision = try XCTUnwrap(preview["revision"] as? String)
+      for flags in [["--revision",revision,"--apply"], ["--backup-first","--apply"],
+                    ["--backup-first","--revision",revision], ["--backup-first","--revision","","--apply"]] {
+        XCTAssertThrowsError(try IndexCommand.run(["retention","--days","2"]+flags,now:now))
+      }
+      XCTAssertTrue(IndexBackup.list(Archive.file).isEmpty)
+      XCTAssertEqual(try facts(db).count,1)
+    }
+  }
+}
+
+extension IndexRecoveryTests {
+  func testGuardedRetentionAcceptsOnlyProvenUnrelatedAppends() throws {
+    try isolated { _ in
+      let db = try Archive(write:true)
+      let old = midnight(now,-7)
+      try db.save([("old",event(old))],changes:[:],samples:[])
+      let initial = try XCTUnwrap(try invoke("retention","--days","3")["revision"] as? String)
+      // A late measurement can change what would be deleted without changing
+      // the number of rows. A fresh preview is required for such an update.
+      try db.save([],changes:[:],samples:[],timings:[(0,"old",["ttft-ms":3])])
+      XCTAssertThrowsError(try guarded("3",revision:initial))
+      let beforeQuota = try XCTUnwrap(try invoke("retention","--days","3")["revision"] as? String)
+      let historical = Sample(provider:0,minutes:300,used:10,reset:old+300,time:old)
+      try db.save([],changes:[:],samples:[],quotas:[historical])
+      XCTAssertThrowsError(try guarded("3",revision:beforeQuota))
+      let prior = try XCTUnwrap(try invoke("retention","--days","3")["revision"] as? String)
+      for i in 1...65 { try db.save([],changes:["cursor":i],samples:[]) }
+      XCTAssertThrowsError(try guarded("3",revision:prior))
+      let approved = try XCTUnwrap(try invoke("retention","--days","3")["revision"] as? String)
+      try db.save([("just-now",event(now))],changes:["cursor":80],samples:[])
+      let result = try guarded("3",revision:approved)
+      XCTAssertEqual(result["applied"] as? Bool,true)
+      XCTAssertEqual(try facts(db).map(\.time),[now])
+      let name = try XCTUnwrap(result["backup"] as? String)
+      XCTAssertEqual(try invoke("restore","--backup",name)["events"] as? Int,2)
+    }
+  }
+}

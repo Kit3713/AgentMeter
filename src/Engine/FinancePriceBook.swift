@@ -6,11 +6,14 @@ enum PriceBook {
   static var file: URL { home.appendingPathComponent(".agentmeter/prices.json") }
   static var historyFile: URL { home.appendingPathComponent(".agentmeter/price-history.json") }
   static let fields = ["Input","Cache read","Output","Short write","Long write","Tier above","Input ×","Output ×"]
+  private static func values(_ r: AMRate) -> [Double] {
+    [r.input,r.read,r.output,r.write,r.extended,Double(r.threshold),r.longInput,r.longOutput]
+  }
   static let defaults:[String:[Double]] = {
     var rates = [String:[Double]]()
     for index in 0..<am_rate_count() {
       let r = am_rate_at(index)
-      rates[String(cString:r.model)] = [r.input,r.read,r.output,r.write,r.extended,Double(r.threshold),r.longInput,r.longOutput]
+      rates[String(cString:r.model)] = values(r)
     }
     return rates
   }()
@@ -108,35 +111,59 @@ enum PriceBook {
       return low > 0 ? rows[low - 1] : nil
     }
 
-    /// Quote each record before aggregation. A cache-free counterfactual uses the
-    /// same timestamp and tier, replacing reads and writes with standard input.
-    func quote(_ model: String, at t: Int, counts c: Counts) -> (cost: AMCost, version: String) {
-      guard !model.utf8.contains(0), model.utf8.count <= 95 else { return (AMCost(), "built-in") }
-      let fresh = Int64(c.fresh), read = Int64(c.cached), output = Int64(c.output)
-      let writes = Int64(c.write ?? 0), short = Int64(c.telemetry?["cache-5m"] ?? 0)
-      let long = Int64(c.telemetry?["cache-1h"] ?? 0)
-      func priced(_ rate: AMRate) -> AMCost {
-        am_quote(rate, Int64(t), fresh, read, output, writes, short, long)
-      }
+    private func resolved(_ model: String, at t: Int) -> (rate: AMRate?, version: String) {
+      guard model.utf8.count <= 95, !model.utf8.contains(0) else { return (nil, "built-in") }
+      let standard = am_rate_for_time(model, Int64(t))
       if !overrides.isEmpty || !timeline.isEmpty {
         let key = model.lowercased()
-        let base = am_find_rate(key).model.map { String(cString: $0) }
+        let base = standard.model.map { String(cString: $0) }
         // An explicit versioned snapshot takes priority over its family. Reset
         // erases just that override, exposing a family rate again if supplied.
-        for match in [key, base].compactMap({ $0 }) {
-          guard let entry = change(for: match, at: t) else { continue }
-          switch entry.change {
-          case .rate(let rate): return (priced(rate), entry.id)
-          case .unpriced: return (AMCost(), entry.id)
-          case .reset: continue
+        if !timeline.isEmpty {
+          for match in [key, base].compactMap({ $0 }) {
+            guard let entry = change(for: match, at: t) else { continue }
+            switch entry.change {
+            case .rate(let rate): return (rate, entry.id)
+            case .unpriced: return (nil, entry.id)
+            case .reset: continue
+            }
           }
         }
         if let rate = overrides[key] ?? base.flatMap({ overrides[$0] }) {
-          return (priced(rate), "legacy")
+          return (rate, "legacy")
         }
       }
-      return (am_estimate(model, Int64(t), fresh, read, output, writes, short, long), "built-in")
+      return (standard.model == nil ? nil : standard, "built-in")
     }
+
+    func rates(at t: Int) -> ObjectMap {
+      var rows = [String:[Double]](), unpriced = [String](), versionsByModel = [String:String]()
+      let models = Set(PriceBook.defaults.keys).union(overrides.keys).union(timeline.keys)
+      for model in models {
+        let result = resolved(model, at: t)
+        if let rate = result.rate { rows[model] = PriceBook.values(rate) }
+        else if result.version != "built-in" { unpriced.append(model) }
+        if result.version != "built-in" { versionsByModel[model] = result.version }
+      }
+      return ["schema":1, "currency":"USD", "perTokens":1000000, "fields":PriceBook.fields,
+              "rates":rows, "overrides":overrides.keys.sorted(), "unpriced":unpriced.sorted(),
+              "catalogAt":t, "revisions":versions, "versionByModel":versionsByModel]
+    }
+
+    /// Quote each record before aggregation. A cache-free counterfactual uses the
+    /// same timestamp and tier, replacing reads and writes with standard input.
+    func quote(_ model: String, at t: Int, counts c: Counts) -> (cost: AMCost, version: String) {
+      let result = resolved(model, at: t)
+      guard let rate = result.rate else { return (AMCost(), result.version) }
+      let cost = am_quote(rate, Int64(t), Int64(c.fresh), Int64(c.cached), Int64(c.output),
+                          Int64(c.write ?? 0), Int64(c.telemetry?["cache-5m"] ?? 0),
+                          Int64(c.telemetry?["cache-1h"] ?? 0))
+      return (cost, result.version)
+    }
+  }
+
+  static func pricesJSON(at t: Int) throws -> ObjectMap {
+    try installed.get().rates(at: t)
   }
 
   /// All fields are immutable. AMRate is imported from C and only stores numbers

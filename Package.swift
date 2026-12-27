@@ -1,17 +1,13 @@
 // swift-tools-version: 5.9
 import PackageDescription
-import Foundation
 
 // Keep the SwiftUI front end out of the library used by Qt and headless hosts.
 var appFiles = [
   "App.swift", "Brand.swift", "Collector.swift", "Dashboard.swift", "DesktopPanel.swift",
   "ProviderView.swift", "Views.swift", "LocalView.swift", "DirectFleet.swift",
-  "PhoneView.swift", "Setup.swift",
+  "PhoneView.swift", "Setup.swift", "AnalyticsView.swift", "ExecutionView.swift",
+  "FinanceView.swift", "FleetControlView.swift", "IncidentsView.swift", "LabView.swift", "OperationsView.swift",
 ]
-appFiles += ["AnalyticsView", "ExecutionView", "FinanceView", "IncidentsView", "LabView", "OperationsView"]
-  .map { $0 + ".swift" }.filter {
-    FileManager.default.fileExists(atPath: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("src/\($0)").path)
-  }
 var products: [Product] = [
   .library(name: "AgentMeterEngine", type: .dynamic, targets: ["AgentMeterEngine"]),
 ]
@@ -25,7 +21,9 @@ var targets: [Target] = [
           linkerSettings: [
             .linkedFramework("IOKit", .when(platforms: [.macOS])),
             .linkedFramework("CoreFoundation", .when(platforms: [.macOS])),
+            .linkedLibrary("util", .when(platforms: [.linux])),
             .linkedLibrary("dl", .when(platforms: [.linux])),
+            .linkedLibrary("dnsapi", .when(platforms: [.windows])),
             .linkedLibrary("ws2_32", .when(platforms: [.windows])),
           ]),
   .systemLibrary(name: "CSQLite", path: "Tests/CSQLite",

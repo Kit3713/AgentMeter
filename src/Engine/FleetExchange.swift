@@ -1,0 +1,242 @@
+import Foundation
+
+/// No listener. A dedicated SSH key's forced command supplies the actor on the
+/// target. A normal shell receiving "manage exchange" has no such command.
+struct FleetRequest: Codable, Equatable {
+  enum Kind: String, Codable { case preview, apply, status, sync }
+
+  var schema = 1
+  let kind: Kind, id: String, actor: String, target: String, at: Int
+  var change: FleetChange?
+  var recover: String?
+  var since: Int?
+  var until: Int?
+  var usage = false
+
+  var valid: Bool {
+    guard schema == 1, (1...4_102_444_800).contains(at),
+          [id, actor, target].allSatisfy(FleetID.valid) else { return false }
+    if kind == .sync {
+      guard let since, let until, since >= 0, until > since,
+            until <= at, until - since <= 86_400, since % 60 == 0, until % 60 == 0 else { return false }
+      return change == nil && recover == nil && since >= at - FleetTimeline.retention - 60
+    }
+    guard since == nil, until == nil, !usage else { return false }
+    if kind == .preview {
+      if let recover { return change == nil && FleetID.valid(recover) }
+      return change?.valid == true
+    }
+    return change == nil && recover == nil
+  }
+
+  static let prefix = "agentmeter manage exchange "
+
+  /// The public IDs and typed parameters are data, never executable command
+  /// fragments. The alphabet excludes shell metacharacters on every target.
+  func command() throws -> String {
+    guard valid else { throw FleetOperator.denied }
+    let bytes = try JSONEncoder().encode(self)
+    let token = bytes.base64EncodedString().replacingOccurrences(of:"+",with:"-")
+      .replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
+    guard token.utf8.count <= 2048 else { throw FleetOperator.denied }
+    return Self.prefix + token
+  }
+
+  static func read(_ command: String, actor: String) throws -> Self {
+    guard command.hasPrefix(prefix), command.utf8.count <= prefix.utf8.count + 2048,
+          FleetID.valid(actor) else { throw FleetOperator.denied }
+    let token = String(command.dropFirst(prefix.count))
+    guard !token.isEmpty, token.utf8.allSatisfy({ byte in
+      (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
+    }) else { throw FleetOperator.denied }
+    let base64 = token.replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/")
+      + String(repeating:"=",count:(4 - token.utf8.count % 4) % 4)
+    guard let bytes = Data(base64Encoded:base64), let request = try? JSONDecoder().decode(Self.self,from:bytes),
+          request.valid, request.actor == actor, request.actor != request.target else { throw FleetOperator.denied }
+    return request
+  }
+}
+
+struct FleetResponse: Codable {
+  let schema: Int, id: String, actor: String, target: String, at: Int
+  var ticket: FleetTicket?
+  var page: FleetSync.Page?
+
+  init(_ request: FleetRequest, now: Int) {
+    schema = 1
+    id = request.id
+    actor = request.actor
+    target = request.target
+    at = now
+  }
+
+  func matches(_ request: FleetRequest, now: Int) -> Bool {
+    guard schema == 1, id == request.id, actor == request.actor, target == request.target,
+          at >= request.at - 10, at <= now + 10 else { return false }
+    if request.kind == .sync { return ticket == nil && page?.matches(request) == true }
+    guard let item = ticket, page == nil, item.valid,
+          item.id == id, item.actor == actor, item.target == target else { return false }
+    if request.kind == .preview {
+      guard item.phase == .prepared, item.issued == at,
+            item.expires > now, item.instance == nil else { return false }
+      if let change = request.change { return item.change == change }
+      return request.recover != nil
+    }
+    return request.kind != .apply || item.phase == .verified || item.phase == .uncertain
+  }
+}
+
+enum FleetExchange {
+  typealias Transport = (_ channel: String, _ request: FleetRequest) throws -> FleetResponse
+
+  static func send(_ channel: String, _ request: FleetRequest) throws -> FleetResponse {
+    let peer = FleetPeer(host:channel, windows:false, models:false)
+    guard peer.valid else { throw FleetOperator.unavailable }
+    guard case .success(let bytes) = peer.request(control:request),
+          let response = try? JSONDecoder().decode(FleetResponse.self,from:bytes) else {
+      throw EngineFailure("Check the restricted SSH channel and the target's grant and audit.", 2)
+    }
+    return response
+  }
+
+  static func serve(_ options: FleetControlCommand.Options, now: Int) throws -> [String:Any] {
+    try options.check(1)
+    let actor = options.positional[0]
+    let env = ProcessInfo.processInfo.environment
+    guard env["SSH_CONNECTION"] != nil, let command = env["SSH_ORIGINAL_COMMAND"] else {
+      throw FleetOperator.denied
+    }
+    let request = try FleetRequest.read(command, actor:actor)
+    let reply = try FleetOperator.receive(request,boundActor:actor,now:now)
+    guard let data = try JSONSerialization.jsonObject(with:JSONEncoder().encode(reply)) as? [String:Any] else {
+      throw FleetOperator.uncertain
+    }
+    return data
+  }
+
+  struct Destination {
+    let alias: String
+    let actor: String
+    let target: String
+    let role: FleetRole
+    let device: FleetDevice?
+    let report: MachineReport?
+
+    init(_ name: String, now: Int, mutation: Bool) throws {
+      guard let policy = try FleetPolicy.load() else { throw FleetOperator.unavailable }
+      self.actor = policy.machineID
+      self.alias = name.lowercased()
+      if alias == "@local" {
+        guard let grant = policy.grants[actor], grant.expires > now else { throw FleetOperator.denied }
+        self.target = actor
+        self.role = grant.role
+        self.device = nil
+        self.report = nil
+        return
+      }
+      let key = name.lowercased()
+      guard let device = policy.devices[key], !device.revoked,
+            let peer = FleetHub.list().first(where: { $0.id == key && $0.hub != true }),
+            !FleetHub.paused(peer),
+            let row = MachineReport.read(FleetHub.file(peer)), row.fresh(now),
+            row.machineID == device.machineID, row.id == peer.id, policy.accepts(row),
+            (row.platform == "Windows") == peer.windows, (!mutation || !row.partial) else {
+        throw FleetOperator.unavailable
+      }
+      self.target = device.machineID
+      self.role = device.role
+      self.device = device
+      self.report = row
+    }
+
+    func checkBinding(now: Int, mutation: Bool) throws {
+      let current = try Self(alias, now:now, mutation:mutation)
+      guard current.actor == actor, current.target == target, current.device == device else {
+        throw FleetOperator.changed
+      }
+    }
+  }
+
+  static func execute(_ options: FleetControlCommand.Options, now: Int,
+                      transport: Transport = send, runtime: FleetRuntime = .local) throws -> [String:Any] {
+    guard let name = options.positional.first else { throw EngineFailure(FleetControlCommand.help) }
+    let action = options.action
+    let destination = try Destination(name, now:now, mutation:action != "status")
+    let actor = destination.actor, target = destination.target
+    let journal = try FleetJournal()
+    let binding = destination.device?.revision ?? target
+    let request: FleetRequest
+    var prior: FleetTicket?
+    switch action {
+    case "preview":
+      guard options.positional.count == 2 || options.positional.count == 3,
+            let op = FleetChange.Operation(rawValue:options.positional[1]) else {
+        throw EngineFailure(FleetControlCommand.help)
+      }
+      try options.check(options.positional.count)
+      let change = FleetChange(operation:op,value:options.positional.count == 3 ? options.positional[2] : nil)
+      guard change.valid else { throw EngineFailure(FleetControlCommand.help) }
+      guard destination.role.maximum.contains(op.scope) else { throw FleetOperator.denied }
+      request = FleetRequest(kind:.preview, id:FleetID.make(), actor:actor, target:target, at:now, change:change)
+    case "recover", "apply", "status":
+      try options.check(2, change:action == "apply")
+      let id = options.positional[1]
+      guard FleetID.valid(id), action != "apply" || options.apply else { throw EngineFailure(FleetControlCommand.help) }
+      let stored = try journal.plan(id, binding:binding)
+      guard stored.actor == actor, stored.target == target, destination.role.maximum.contains(stored.change.operation.scope)
+        else { throw FleetOperator.denied }
+      if action == "recover" {
+        guard stored.phase == .verified, let inverse = stored.recovery, inverse.valid else { throw FleetOperator.changed }
+        prior = stored
+        request = FleetRequest(kind:.preview,id:FleetID.make(),actor:actor,target:target,at:now,recover:id)
+      } else {
+        if action == "apply" {
+          guard stored.phase == .prepared, stored.expires > now, stored.issued <= now + 10 else {
+            throw FleetOperator.changed
+          }
+        }
+        prior = stored
+        request = FleetRequest(kind:action == "apply" ? .apply : .status,id:id,actor:actor,target:target,at:now)
+      }
+    default: throw EngineFailure(FleetControlCommand.help)
+    }
+    if let device = destination.device {
+      let start = ProcessInfo.processInfo.systemUptime
+      if request.kind == .apply, var sending = prior {
+        try destination.checkBinding(now:now, mutation:true)
+        sending.phase = .executing
+        try journal.store(sending,binding:binding,replacing:.prepared,now:now)
+      }
+      do {
+        let reply = try transport(device.channel, request)
+        let finished = now + Int(ProcessInfo.processInfo.systemUptime - start)
+        guard reply.matches(request,now:finished), let ticket = reply.ticket,
+              destination.role.maximum.contains(ticket.change.operation.scope) else { throw FleetOperator.changed }
+        try destination.checkBinding(now:finished, mutation:action != "status")
+        if request.kind == .preview {
+          guard action != "recover" || ticket.change == prior?.recovery else { throw FleetOperator.changed }
+          try journal.store(ticket,binding:binding,replacing:nil,now:finished)
+        } else if let prior {
+          guard prior.matches(ticket) else { throw FleetOperator.changed }
+          if request.kind == .apply {
+            try journal.store(ticket,binding:binding,replacing:.executing,now:finished)
+          } else if ticket.phase == .verified && (prior.phase == .uncertain || prior.phase == .executing) {
+            try journal.store(ticket,binding:binding,replacing:prior.phase,now:finished)
+          }
+        }
+        return ticket.json.merging(["host":destination.alias]) { old, _ in old }
+      } catch {
+        if request.kind == .apply, var lost = prior {
+          lost.phase = .uncertain
+          try? journal.store(lost,binding:binding,replacing:.executing,now:now)
+          throw FleetOperator.uncertain
+        }
+        try? journal.audit(request.kind.rawValue, "unavailable", actor:actor,target:target,request:request.id,now:now)
+        throw error
+      }
+    }
+    let reply = try FleetOperator.receive(request,boundActor:actor,now:now,runtime:runtime)
+    guard let ticket = reply.ticket else { throw FleetOperator.uncertain }
+    return ticket.json.merging(["host":"@local"]) { old, _ in old }
+  }
+}

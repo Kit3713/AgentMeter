@@ -111,6 +111,69 @@ final class LabTests: XCTestCase {
     }
   }
 
+  func testConflictingCacheEvidenceAndUnfinishedGeneration() throws {
+    try isolated { _ in
+      let log = reader()
+      var record: Row = ["model":"m", "created":now, "id":"conflict",
+        "usage":["prompt_tokens":50, "completion_tokens":10, "prompt_tokens_details":["cached_tokens":0]] as Row,
+        "timings":["cache_n":30, "prompt_n":20, "prompt_ms":100, "predicted_n":10, "predicted_ms":200]]
+      log.local(record, local)
+      let c = try XCTUnwrap(log.h.pending.last?.1.counts)
+      XCTAssertEqual(c.cached, 0)
+      XCTAssertTrue(c.cacheObserved)
+      XCTAssertNil(LabEvidence.prefillTPS(c))
+      XCTAssertEqual(LabEvidence.decodeTPS(c), 50)
+      record = ["model":"m", "created":now, "id":"cache", "done":true,
+                "eval_count":20, "prompt_eval_count":50, "prompt_eval_duration":100_000_000]
+      for invalid: Any in [-1, 60, true, "unknown", NSNull()] as [Any] {
+        record["prompt_eval_cached_count"] = invalid
+        log.local(record, local)
+      }
+      XCTAssertEqual(log.h.pending.count, 1)
+      record["prompt_eval_cached_count"] = nil
+      record["done"] = false
+      log.local(record, local)
+      record["done"] = 1
+      let data = try JSONSerialization.data(withJSONObject: record)
+      log.other(data, "session", local)
+      record["done"] = true
+      record["id"] = nil
+      record["timestamp"] = "invalid"
+      log.local(record, local)
+      XCTAssertEqual(log.h.pending.count, 1)
+      record["response_id"] = "ollama"
+      log.local(record, local)
+      XCTAssertEqual(log.h.pending.count, 2)
+      XCTAssertEqual(LabEvidence.prefillTPS(log.h.pending[1].1.counts), 500)
+      XCTAssertFalse(log.h.pending[1].1.counts.cacheObserved)
+    }
+  }
+
+  func testRollingLocalRatesCrossMidnightWithoutLeakingDailyTotals() throws {
+    try isolated { _ in
+      let h = History()
+      let boundary = midnight(now)
+      let timestamp = boundary + 120
+      h.tick(timestamp - 900)
+      let c = Counts(fresh: 30, output: 11, telemetry: ["eval-ms":100, "decode-count":10])
+      h.record("outside", local, "older", "P1-test", timestamp - 900, c)
+      h.tick(timestamp - 899)
+      h.record("before", local, "overnight", "P1-test", timestamp - 899, c)
+      h.tick(timestamp)
+      h.record("after", local, "today", "P1-test", timestamp, c)
+      h.record("future", local, "future", "P1-test", timestamp + 1, c)
+      let snapshot = h.snapshot()
+      XCTAssertEqual(Set(snapshot.localRates.keys), ["P1 overnight", "P1 today"])
+      XCTAssertEqual(snapshot.localRates["P1 overnight"]?.value("decode-tps"), 100)
+      XCTAssertEqual(snapshot.meter.today[local].total, 41)
+      XCTAssertNil(snapshot.meter.models["P1 overnight"])
+      h.tick(timestamp + 1)
+      let next = h.snapshot()
+      XCTAssertEqual(Set(next.localRates.keys), ["P1 today", "P1 future"])
+      XCTAssertEqual(next.meter.today[local].total, 82)
+    }
+  }
+
   func testLifecycleWithoutTokensAndDeduplicationAfterRestart() throws {
     try isolated { root in
       let log = reader()
@@ -251,6 +314,54 @@ final class LabTests: XCTestCase {
     }
   }
 
+  func testSameBandLongerOutputAloneCannotProveSlowdown() throws {
+    try isolated { _ in
+      let db = try Archive(write: true)
+      let log = reader()
+      for i in 0..<10 {
+        for version in ["1.0","2.0"] {
+          let old = version == "1.0"
+          var row = response("task-" + version + "-\(i)", at: now - (old ? 100 : 20) + i,
+                             version: version, elapsed: old ? 620 : 1_240)
+          row["usage"] = ["prompt_tokens":200, "completion_tokens":old ? 32 : 63,
+                          "prompt_tokens_details":["cached_tokens":20]] as Row
+          log.local(row, local)
+        }
+      }
+      try persist(log, to: db)
+      let report = try LabCommand.run(["compare","--before","1.0","--after","2.0"], now: now)
+      let row = try XCTUnwrap((report["rows"] as? [Row])?.first)
+      let metrics = try XCTUnwrap(row["metrics"] as? [String:Row])
+      XCTAssertEqual(row["assessment"] as? String, "no-signal")
+      XCTAssertEqual(row["confidence"] as? String, "moderate")
+      XCTAssertEqual(metrics["eval-ms"]?["state"] as? String, "workload-shift")
+      XCTAssertEqual(metrics["decode-tps"]?["medianChangePct"] as? Double, 0)
+    }
+  }
+
+  func testBuildCapAndUnavailableElectricityDoNotMislead() throws {
+    try isolated { root in
+      let db = try Archive(write: true)
+      let log = reader()
+      try fm.createDirectory(at:root.appendingPathComponent(".agentmeter"),withIntermediateDirectories:true)
+      try Data("invalid".utf8).write(to:FinanceSettings.file)
+      for i in 0...256 {
+        var row = response("id-\(i)", at: now)
+        row["model"] = "demo-\(i)"
+        log.local(row, local)
+      }
+      try persist(log, to: db)
+      XCTAssertThrowsError(try LabCommand.run([], now: now)) { failure in
+        XCTAssertEqual((failure as? EngineFailure)?.code, 2)
+      }
+      let result = try LabCommand.run(["--model","demo-250"], now: now)
+      XCTAssertEqual(result["costState"] as? String, "configuration-error")
+      let row = try XCTUnwrap((result["rows"] as? [Row])?.first)
+      XCTAssertNil(row["electricityUSD"] as? Double)
+      XCTAssertEqual(row["weightedDecodeTPS"] as? Int, 40)
+    }
+  }
+
   func testExactRanksAndZeroDistinctFromMissing() throws {
     let ranks = try XCTUnwrap(LabQuantiles((1...100).reversed().map(Double.init)))
     XCTAssertEqual([ranks.p50, ranks.p90, ranks.p95, ranks.p99], [50,90,95,99])
@@ -321,5 +432,40 @@ final class LabTests: XCTestCase {
       XCTAssertEqual(nvml.power, 92.5)
       XCTAssertEqual(LabDevices.runtime(nil, now: now)["state"] as? String, "missing")
     }
+  }
+
+  func testProcessGPURequiresKnownWorkerAndSameLifetime() throws {
+    var load = Load(t: now, seconds: 1, cores: 8, physical: 8_000_000_000,
+                    systemCPU: nil, swap: nil, thermal: "unknown", direct: nil, children: nil, other: nil,
+                    visible: 6, sampled: 1)
+    load.runtimeCPU = 125
+    let worker = ImpactRow(born: 100, id: 9, parent: 1, root: 9, name: "llama-server",
+                           provider: "llama.cpp", child: false)
+    var reused = worker, duplicate = worker, child = worker, ui = worker
+    reused.id = 10
+    duplicate.id = 11
+    child.id = 12
+    child.child = true
+    ui.id = 13
+    ui.name = "LM Studio"
+    ui.provider = "LM Studio"
+    var impact = Impact(load: load, rows: [worker,reused,duplicate,duplicate,child,ui], notes: [])
+    let interested = LabDevices.Workers(impact, now: now) { $0.id != reused.id }
+    XCTAssertEqual(interested.rows.map(\.id), [9])
+    let partial = interested.memory(denied: false, samples: [0])
+    XCTAssertEqual(partial["bytes"] as? Int64, 0)
+    XCTAssertEqual(partial["measured"] as? Int, 1)
+    XCTAssertEqual(partial["state"] as? String, "partial")
+    XCTAssertTrue(interested.memory(denied: false, samples: [nil])["bytes"] is NSNull)
+    XCTAssertTrue(interested.memory(denied: false, samples: [-1])["bytes"] is NSNull)
+    XCTAssertEqual(interested.memory(denied: true, samples: [1])["state"] as? String, "denied")
+    let process = LabDevices.runtime(impact, now: now)
+    XCTAssertEqual(process["runtimeCPUCores"] as? Double, 1.25)
+    XCTAssertEqual(process["runtimeCPUPct"] as? Double, 15.625)
+    XCTAssertNil(process["inference"])
+    impact.load.t -= 91
+    let stale = LabDevices.Workers(impact, now: now) { _ in XCTFail("No PID check for stale snapshots"); return true }
+    XCTAssertEqual(stale.memory(denied: false, samples: [])["state"] as? String, "stale")
+    XCTAssertTrue(stale.rows.isEmpty)
   }
 }

@@ -86,6 +86,10 @@ def check(binary, root):
     assert info["testProfile"] and not info["exists"], info
     for topic in ("index", "query", "tree", "lab", "analytics", "incidents", "finance", "manage"):
         assert "agentmeter" in call(topic, "--help", raw=True)
+    stopped = call("discover", "--json")
+    assert stopped["backend"] == "isolated" and stopped["state"] == "unavailable"
+    assert stopped["names"] == [] and not stopped["trusted"]
+    call("discover","--seconds","0",status=1)
     partial = seed(root)
     write(partial, extra=json.dumps({"id": "p", "model": "one", "input": 0,
                                     "output": 5, "created": WHEN}).encode())

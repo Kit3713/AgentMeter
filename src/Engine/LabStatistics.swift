@@ -87,6 +87,23 @@ final class LabStatistics {
   private var usage = Report.Values()
   private var observations = [String: [Double]]()
   private var timeline = [Int: LabPoint]()
+  private let compareSizes: Bool
+  private var input = [Double](), output = [Double](), fresh = [Double]()
+
+  init(compareSizes: Bool = false) { self.compareSizes = compareSizes }
+
+  // Two requests can share a broad histogram band while one is almost twice
+  // the size of the other. Do not flag a longer raw time on that basis alone.
+  struct Sizes {
+    let input: Double?, output: Double?, fresh: Double?
+    var json: [String:Any] {
+      ["input": input as Any? ?? NSNull(), "output": output as Any? ?? NSNull(),
+       "fresh": fresh as Any? ?? NSNull()]
+    }
+  }
+  var sizes: Sizes {
+    Sizes(input: LabQuantiles(input)?.p50, output: LabQuantiles(output)?.p50, fresh: LabQuantiles(fresh)?.p50)
+  }
 
   var completed: Int { requests - failures }
   var total: Int { requests + restarts }
@@ -117,6 +134,11 @@ final class LabStatistics {
       return
     }
     guard let c = counts else { return }
+    if compareSizes {
+      input.append(Double(c.fresh + c.cached))
+      output.append(Double(c.output))
+      if c.cacheObserved { fresh.append(Double(c.fresh)) }
+    }
     if evidence?.state == .cold { cold += 1 }
     if evidence?.state == .warm { warm += 1 }
     usage.add(c)
@@ -169,13 +191,13 @@ private struct LabPoint {
 }
 
 struct LabPair {
-  let before = LabStatistics(), after = LabStatistics()
+  let before = LabStatistics(compareSizes: true), after = LabStatistics(compareSizes: true)
   var ordered: Bool { before.last < after.first }
   var matched: Bool { before.completed > 0 && after.completed > 0 }
 
   /// Screen for a large, sustained shift. Tails and denominators remain visible
   /// even where a small sample, overlap or a coverage gap suppresses a finding.
-  func comparison(_ metric: String, partial: Bool) -> (summary: [String: Any], state: String) {
+  func comparison(_ metric: String, partial: Bool, volumeShift: Bool = false) -> (summary: [String: Any], state: String) {
     let a = before.quantiles(metric), b = after.quantiles(metric)
     let delta = a.flatMap { old in b.flatMap { new in old.p50 > 0 ? 100 * (new.p50 / old.p50 - 1) : nil } }
     let state: String
@@ -183,6 +205,8 @@ struct LabPair {
       state = "partial-index"
     } else if !ordered {
       state = "overlapping-versions"
+    } else if volumeShift {
+      state = "workload-shift"
     } else if let a, let b, a.samples >= 8, b.samples >= 8,
               a.samples * 5 >= before.completed * 4, b.samples * 5 >= after.completed * 4 {
       if metric.hasSuffix("-ms") {
@@ -200,17 +224,45 @@ struct LabPair {
 
   func json(cohort: LabCohort, partial: Bool) -> [String: Any] {
     var metrics = [String: [String: Any]](), signals = [String]()
-    var assessment = "insufficient"
+    let old = before.sizes, new = after.sizes
+    func changed(_ x: Double?, _ y: Double?) -> Bool {
+      guard let x, let y else { return false }
+      return max(x,y) > 1.1 * min(x,y)
+    }
+    let promptShift = changed(old.input,new.input) || changed(old.fresh,new.fresh)
+    let outputShift = changed(old.output,new.output)
+    var assessed = 0, excluded = 0
     for name in LabStatistics.timingKeys + LabStatistics.speeds {
       if !before.has(name) && !after.has(name) { continue }
-      let result = comparison(name, partial: partial)
+      let shift = (promptShift && ["prefill-ms","ttft-ms","total-ms","overall-tps"].contains(name))
+        || (outputShift && ["eval-ms","total-ms","overall-tps"].contains(name))
+      let result = comparison(name, partial: partial, volumeShift: shift)
       metrics[name] = result.summary
       if result.state == "slower" { signals.append(name) }
-      if result.state != "insufficient" { assessment = result.state }
+      if result.state == "slower" || result.state == "no-signal" { assessed += 1 }
+      if result.state == "workload-shift" { excluded += 1 }
     }
-    if !signals.isEmpty { assessment = "slower" }
-    if !ordered { assessment = "overlapping-versions" }
-    if partial { assessment = "partial-index" }
+    let assessment: String, action: String
+    if partial {
+      assessment = "partial-index"
+      action = "Check index coverage and choose a fully retained interval before comparing builds."
+    } else if !ordered {
+      assessment = "overlapping-versions"
+      action = "Select an interval with the earlier version followed by the later one without interleaving."
+    } else if !signals.isEmpty {
+      assessment = "slower"
+      action = "Check queue load, background jobs and thermal throttling. Repeat the same workload under controlled conditions before attributing the change."
+    } else if assessed > 0 {
+      assessment = "no-signal"
+      action = "No assessed metric crossed the review threshold. Check coverage and the tails for sporadic delays."
+    } else if excluded > 0 {
+      assessment = "workload-shift"
+      action = "The amount of work changed inside a size band. Compare more closely matched requests."
+    } else {
+      assessment = "insufficient"
+      action = "Collect at least eight measurements covering 80% of completed requests for the same metric on each version."
+    }
+    let confidence = assessed == 0 ? "insufficient" : cohort.cachedBand < 0 || cohort.queueDepth == nil ? "limited" : "moderate"
     return [
       "source": keys[cohort.source], "hostID": cohort.hostID, "platform": cohort.platform,
       "runtime": cohort.runtime, "model": cohort.model, "quantization": cohort.quantization,
@@ -222,7 +274,9 @@ struct LabPair {
       "cachedBand": cohort.cachedBand < 0 ? NSNull() : cohort.cachedBand as Any,
       "beforeRequests": before.completed, "afterRequests": after.completed,
       "beforeLastAt": before.last, "afterFirstAt": after.first,
-      "metrics": metrics, "assessment": assessment, "slower": signals
+      "beforeMedianTokens": old.json, "afterMedianTokens": new.json,
+      "metrics": metrics, "assessment": assessment, "slower": signals, "assessed": assessed,
+      "severity": signals.isEmpty ? "info" : "review", "confidence": confidence, "action": action
     ]
   }
 }

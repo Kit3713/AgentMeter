@@ -1,0 +1,227 @@
+import Foundation
+import AgentMeterCore
+
+struct FleetChange: Codable, Equatable {
+  enum Operation: String, Codable {
+    case interval, suspend, resume, activate, load, unload
+    var scope: FleetCapability {
+      switch self {
+      case .interval: return .configuration
+      case .suspend, .resume: return .maintenance
+      case .activate: return .update
+      case .load, .unload: return .runtime
+      }
+    }
+  }
+  let operation: Operation
+  var value: String?
+
+  var valid: Bool {
+    switch operation {
+    case .interval:
+      guard let raw = value, let seconds = Int(raw) else { return false }
+      return String(seconds) == raw && (60...900).contains(seconds) && seconds % 60 == 0
+    case .resume, .suspend: return value == nil
+    case .activate: return value.map(FleetID.validVersion) == true
+    case .load, .unload: return value.map(FleetRuntime.validModel) == true
+    }
+  }
+
+  var description: String {
+    switch operation {
+    case .interval: return "Seconds between automatic SSH polls. Reports expire independently after 150 seconds."
+    case .suspend: return "Suspend automatic SSH polls here. Running jobs and explicit refreshes continue."
+    case .resume: return "Resume automatic polling of already configured SSH peers on this machine."
+    case .activate: return "Select an approved, staged Linux CLI version for subsequent launches. No process restart."
+    case .load: return "Load an installed model in the maintenance-controlled LM Studio instance. Clients keep their selections."
+    case .unload: return "Release only the named LM Studio instance under an active maintenance interlock."
+    }
+  }
+}
+
+struct FleetEffect: Codable, Equatable {
+  let before: String
+  let after: String
+  var recovery: FleetChange?
+  var runtime: FleetRuntime.Evidence?
+
+  func valid(for change: FleetChange) -> Bool {
+    guard change.valid, before != after, recovery?.valid != false else { return false }
+    switch change.operation {
+    case .interval:
+      return after == change.value && recovery == FleetChange(operation:.interval, value:before) && runtime == nil
+    case .suspend:
+      return before == "polling" && after == "suspended" && recovery == FleetChange(operation:.resume) && runtime == nil
+    case .resume:
+      return before == "suspended" && after == "polling" && recovery == FleetChange(operation:.suspend) && runtime == nil
+    case .activate:
+      return FleetID.validVersion(before) && after == change.value &&
+        recovery == FleetChange(operation:.activate,value:before) && runtime == nil
+    case .load, .unload:
+      return runtime?.valid(for:change) == true && before == (change.operation == .load ? "unloaded" : "loaded")
+        && after == (change.operation == .load ? "loaded" : "unloaded")
+    }
+  }
+}
+
+struct FleetTicket: Codable, Equatable {
+  enum Phase: String, Codable { case prepared, executing, verified, uncertain }
+  let id: String, actor: String, target: String
+  let issued: Int, expires: Int
+  let grant: String, revision: String, nextRevision: String
+  let change: FleetChange
+  let effect: FleetEffect
+  var phase = Phase.prepared
+  var instance: String?
+
+  var valid: Bool {
+    [id, actor, target, grant, revision, nextRevision].allSatisfy(FleetID.valid) &&
+      (1...4_102_444_800).contains(issued) && expires > issued && expires <= issued + 120 &&
+      effect.valid(for:change) && (effect.runtime.map { $0.machineID == target } ?? true) &&
+      (instance.map(FleetRuntime.validModel) ?? true) &&
+      (phase != .verified || (change.operation.scope == .runtime) == (instance != nil))
+  }
+
+  var recovery: FleetChange? {
+    if change.operation == .load, let instance { return FleetChange(operation:.unload, value:instance) }
+    return effect.recovery
+  }
+
+  var json: [String:Any] {
+    var result: [String:Any] = [
+      "request":id, "target":target, "operation":change.operation.rawValue,
+      "issued":issued, "expires":expires, "required":change.operation.scope.rawValue,
+      "before":effect.before, "after":effect.after, "effect":change.description,
+      "phase":phase.rawValue, "applied":phase == .verified,
+      "recovery":recovery?.operation.rawValue as Any? ?? NSNull()
+    ]
+    if let value = change.value { result["value"] = value }
+    if let instance { result["instance"] = instance }
+    if let runtime = effect.runtime { result["workload"] = runtime.json }
+    if phase == .uncertain || phase == .executing {
+      result["warning"] = "Outcome uncertain. Check the target and audit. Do not retry automatically."
+    }
+    return result
+  }
+
+  func matches(_ other: FleetTicket) -> Bool {
+    var preview = other
+    preview.phase = phase
+    preview.instance = instance
+    return self == preview
+  }
+}
+
+/// Both endpoints verify the authenticated actor, target, scope and lifetime.
+/// Only the managed host decides the preconditions. The controller never
+/// transmits a script or a copy of its local policy.
+enum FleetOperator {
+  static let unavailable = EngineFailure("Target is unavailable, paused, unenrolled or its identity changed.", 2)
+  static let denied = EngineFailure("This controller has no current grant for that operation.", 2)
+  static let changed = EngineFailure("The preview expired or the target changed. Review a new preview.", 2)
+  static let uncertain = EngineFailure("Outcome uncertain. Check request status and audit before taking further action.", 2)
+
+  static func effect(_ change: FleetChange, policy: FleetPolicy, now: Int,
+                     runtime: FleetRuntime = .local) throws -> FleetEffect {
+    guard change.valid else { throw EngineFailure(FleetControlCommand.help) }
+    let result: FleetEffect
+    switch change.operation {
+    case .interval:
+      let old = String(policy.pollSeconds)
+      result = FleetEffect(before:old, after:change.value!, recovery:.init(operation:.interval,value:old))
+    case .suspend, .resume:
+      let suspend = change.operation == .suspend
+      result = FleetEffect(before:policy.suspended ? "suspended" : "polling", after:suspend ? "suspended" : "polling",
+                           recovery:FleetChange(operation:suspend ? .resume : .suspend))
+    case .activate:
+      result = try FleetUpdate.preview(change, policy: policy)
+    case .load, .unload:
+      result = try runtime.preview(change, policy:policy, now:now)
+    }
+    guard result.valid(for:change) else { throw EngineFailure("No change is necessary.", 2) }
+    return result
+  }
+
+  static func receive(_ request: FleetRequest, boundActor: String, now: Int,
+                      runtime: FleetRuntime = .local) throws -> FleetResponse {
+    guard request.valid, boundActor == request.actor,
+          request.at >= now - 30, request.at <= now + 10 else { throw denied }
+    // The lease survives the full local precondition/apply/readback sequence.
+    // It is never held by a controller while waiting on an SSH connection.
+    return try IndexLease.withLock(FleetPolicy.file) {
+      guard let policy = try FleetPolicy.load(), policy.machineID == request.target else { throw unavailable }
+      let journal = try FleetJournal()
+      do {
+        guard let grant = policy.grants[boundActor], grant.expires > now else { throw denied }
+        var response = FleetResponse(request, now:now)
+        switch request.kind {
+        case .sync:
+          guard grant.permits(.history, now:now), !request.usage || grant.permits(.usage, now:now) else { throw denied }
+          response.page = try FleetSync.export(request, now:now)
+          try journal.audit("sync", "exported", actor:boundActor, target:policy.machineID,
+                            request:request.id, now:now)
+        case .preview:
+          let change: FleetChange
+          if let prior = request.recover {
+            let old = try journal.plan(prior, binding:policy.machineID)
+            guard old.actor == boundActor, old.target == policy.machineID, old.phase == .verified,
+                  let inverse = old.recovery, policy.revision == old.nextRevision else { throw changed }
+            change = inverse
+          } else if let proposed = request.change { change = proposed }
+          else { throw denied }
+          guard grant.permits(change.operation.scope, now:now) else { throw denied }
+          let expected = try effect(change, policy:policy, now:now, runtime:runtime)
+          let ticket = FleetTicket(id:request.id, actor:boundActor, target:policy.machineID,
+                                   issued:now, expires:min(now + 120, grant.expires),
+                                   grant:grant.revision, revision:policy.revision, nextRevision:FleetID.make(),
+                                   change:change, effect:expected)
+          try journal.store(ticket, binding:policy.machineID, replacing:nil, now:now)
+          response.ticket = ticket
+        case .apply, .status:
+          var ticket = try journal.plan(request.id, binding:policy.machineID)
+          guard ticket.actor == boundActor, ticket.target == policy.machineID,
+                grant.permits(ticket.change.operation.scope, now:now), grant.revision == ticket.grant else { throw denied }
+          if request.kind == .apply {
+            guard ticket.phase == .prepared, ticket.issued <= now + 10, ticket.expires > now,
+                  policy.revision == ticket.revision,
+                  try effect(ticket.change, policy:policy, now:now, runtime:runtime) == ticket.effect else { throw changed }
+            ticket.phase = .executing
+            try journal.store(ticket, binding:policy.machineID, replacing:.prepared, now:now)
+            do {
+              try commit(&ticket, policy:policy, now:now, runtime:runtime)
+              ticket.phase = .verified
+            } catch {
+              ticket.phase = .uncertain
+            }
+            do { try journal.store(ticket, binding:policy.machineID, replacing:.executing, now:now) }
+            catch { throw uncertain }
+          }
+          response.ticket = ticket
+        }
+        return response
+      } catch {
+        try? journal.audit(request.kind.rawValue, "rejected", actor:boundActor,
+                           target:policy.machineID, request:request.id, now:now)
+        throw error
+      }
+    }
+  }
+
+  private static func commit(_ ticket: inout FleetTicket, policy: FleetPolicy, now: Int,
+                             runtime: FleetRuntime) throws {
+    var next = policy
+    next.revision = ticket.nextRevision
+    switch ticket.change.operation {
+    case .interval:
+      guard let value = ticket.change.value, let n = Int(value) else { throw changed }
+      next.pollSeconds = n
+    case .suspend: next.suspended = true
+    case .resume: next.suspended = false
+    case .activate:
+      try FleetUpdate.activate(ticket, policy:policy)
+    case .load, .unload:
+      ticket.instance = try runtime.apply(ticket, now:now)
+    }
+    try next.save()
+  }
+}

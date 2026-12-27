@@ -10,7 +10,7 @@ struct IncidentDisplay: Codable {
     let currentFraction: Double?, previousFraction: Double?
   }
   let heading: String, period: String, empty: String, overhead: String
-  let gaps: [String], rows: [Row]
+  let gaps: [String], machines: [String], rows: [Row]
 
   private static func numeric(_ n: Double, decimals: Int = 2) -> String {
     n.formatted(.number.precision(.fractionLength(0...decimals)))
@@ -26,7 +26,7 @@ struct IncidentDisplay: Codable {
       while scaled >= 1_000 && i + 1 < labels.count { i += 1; scaled /= 1_000 }
       return numeric(scaled) + " " + labels[i] + rate
     case "estimated USD / 15 min":
-      return value > 0 && value < 0.01 ? "<$0.01" : "$" + numeric(value)
+      return value > 0 && value < 0.01 ? "<$0.01" : "$" + value.formatted(.number.precision(.fractionLength(2)))
     case "tokens / 15 min": return numeric(value) + " tokens"
     case "tokens/s": return numeric(value, decimals: 3) + " tok/s"
     case "seconds running", "seconds since report", "seconds":
@@ -52,7 +52,11 @@ struct IncidentDisplay: Codable {
     let replay = result["replay"] as? Bool == true
     let data = result["rows"] as? [[String: Any]] ?? []
     let clipped = matches > data.count ? " · Showing \(data.count) of \(matches)" : ""
-    let hosts = fleet ? " · \(coverage["hosts"] as? Int ?? 0) machines" : ""
+    let hostCount = coverage["hosts"] as? Int ?? 0
+    let hosts = fleet ? (hostCount == 1 ? " · 1 machine" : " · \(hostCount) machines") : ""
+    machines = (coverage["machines"] as? [[String: Any]] ?? []).compactMap {
+      $0["state"] as? String == "revoked" ? nil : $0["host"] as? String
+    }
     heading = "\(active) active · \(checks) checks" + hosts + clipped
     period = (replay ? "Replay" : "Snapshot") + " · " + Self.time(from) + " – " + Self.time(at)
     gaps = coverage["gaps"] as? [String] ?? []
@@ -60,10 +64,12 @@ struct IncidentDisplay: Codable {
       : "No incident threshold crossed in the measured checks."
     if let observer = result["overhead"] as? [String: Any], !observer.isEmpty {
       let cpu = Self.measurement(observer["cpuPercent"] as? Double, "% of machine")
-      let cores = Self.measurement(observer["cpuCores"] as? Double, "cores")
+      let cores = (observer["cpuCores"] as? Double).map { " (" + Self.numeric($0, decimals: 3) + " cores)" } ?? ""
       let memory = Self.measurement(observer["memoryBytes"] as? Double, "bytes")
       let writes = Self.measurement(observer["writeBytesPerSecond"] as? Double, "bytes/s")
-      overhead = "AgentMeter median · CPU \(cpu) (\(cores)) · RAM \(memory) · Process writes \(writes)"
+      overhead = cpu == "—" && memory == "—" && writes == "—"
+        ? "AgentMeter overhead unavailable. Check the latest process sample."
+        : "AgentMeter median · CPU \(cpu)\(cores) · RAM \(memory) · Process writes \(writes)"
     } else { overhead = "" }
 
     rows = data.compactMap { item in
@@ -78,6 +84,7 @@ struct IncidentDisplay: Codable {
       let evidence = item["evidence"] as? [String: Any] ?? [:]
       let host = item["host"] as? String ?? "local"
       var scope = fleet ? host : label
+      if fleet, let provider = evidence["provider"] as? String { scope += " · " + provider }
       if let session = evidence["session"] as? String { scope += " · " + session }
       if let helper = evidence["helper"] as? String { scope += " / " + helper }
       let observation = Self.measurement(recent, unit)
@@ -91,19 +98,34 @@ struct IncidentDisplay: Codable {
         detail = "\(count) recent · \(previous) earlier matching requests"
         basis = "Median " + (evidence["method"] as? String ?? "generation speed")
       case .cache, .tokens, .cost:
-        detail = "\(count) records · \(previous) earlier active windows"
+        detail = "\(count) records · \(previous) earlier windows"
         basis = unit + " · Baseline is the median of 15-minute windows"
-      case .failures, .blocks: detail = "\(count) reported stops"
-      case .oom, .runtimeFailure: detail = "\(count) runtime events"
-      case .agent, .subprocess: detail = "Latest verified snapshot"
-      case .coverage: detail = count > 0 ? "Latest cached report" : "No usable report"
+        if let end = item["until"] as? Int, evidence["completeMinutes"] != nil {
+          basis += " · Complete minutes ending " + Self.time(end)
+        }
+      case .failures, .blocks:
+        detail = "\(count) reported stops"
+        basis = "Review threshold · 3 matching stop reasons in 15 minutes"
+      case .oom, .runtimeFailure:
+        detail = count == 1 ? "1 runtime event" : "\(count) runtime events"
+        basis = "Reported by the runtime in the selected 15 minutes"
+      case .agent:
+        detail = "Latest busy signal"
+        basis = "Review threshold · 10 minutes without new activity"
+      case .subprocess:
+        detail = "Latest verified job sample"
+        basis = "Job age ≥15 min · Owner quiet ≥10 min · Latest sample only"
+      case .coverage:
+        detail = count > 0 ? "Latest cached report" : "No usable report"
+        basis = "Reports expire after 150 seconds"
       default:
         detail = "\(count) measured minutes · \(previous) earlier windows"
         basis = unit + " · Median per 15-minute window"
+        if let cores = evidence["cpuCores"] as? Double { basis += " · " + Self.numeric(cores) + " cores" }
       }
       if prior != nil {
-        let start = evidence["baselineBasis"] as? String == "earlier window medians"
-          ? result["baselineFrom"] as? Int ?? earlier : earlier
+        let start = evidence["baselineBasis"] as? String == "earlier window medians" || fleet
+          ? item["baselineFrom"] as? Int ?? earlier : earlier
         basis += " · Earlier samples since " + Self.time(start)
       }
       let badge: String, button: String, operation: String

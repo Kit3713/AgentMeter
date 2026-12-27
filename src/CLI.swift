@@ -205,16 +205,6 @@ public struct Command {
     switch arg {
     case "accounts": try AccountCommand.run(Array(args.dropFirst())); return
     case "wait": QuotaWait.run(Array(args.dropFirst())); return
-    case "prices":
-      guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else { Report.fail("Use agentmeter prices [--json]") }
-      let catalog = PriceBook.defaults.merging(PriceBook.overrides) { _,new in new }
-      if args.contains("--json") {
-        Report.json(["fields":PriceBook.fields,"rates":catalog,"overrides":PriceBook.overrides.keys.sorted(),"currency":"USD","perTokens":1000000])
-      } else {
-        print((["Model"] + PriceBook.fields).joined(separator:"\t"))
-        for key in catalog.keys.sorted() { print(([key]+catalog[key]!.map { String($0) }).joined(separator:"\t")) }
-      }
-      return
     case "impact", "agents", "helpers", "statusline": break
     case "fleet": FleetHub.run(Array(args.dropFirst())); return
     case "phone": PhoneFeed.run(Array(args.dropFirst())); return
@@ -222,7 +212,7 @@ public struct Command {
     case "savings":
       if args.contains("--fleet") { MachineReport.fleetSavings(args) } else { Savings.run(args) }
       return
-    case "brief","disk", "diagnose","claude","quotas":
+    case "brief","disk", "diagnose","claude":
       guard args.count == 1 || Array(args.dropFirst()) == ["--json"] else {
         Report.fail("Expected agentmeter \(arg) [--json]. Try agentmeter --help.")
       }
@@ -255,7 +245,7 @@ public struct Command {
       guard let index=target,sources[index].kind==1,sources[index].enabled else {
         Report.fail("Unknown Claude profile. Use statusline --account KEY.")
       }
-      let data = FileHandle.standardInput.readDataToEndOfFile()
+      guard let data = try ClaudeFeed.readInput(FileHandle.standardInput) else { return }
       let now = epoch()
       guard let out = ClaudeFeed.parse(data,now:now) else { return }
       try ensureSupport()
@@ -354,44 +344,6 @@ public struct Command {
       for i in s.visible { print(keys[i], details(s.today[i])) }
       print("ALL", details(sum(s.today)))
       print("\(flags)today \(s.totalToday)  7d \(sum(s.week).total)  next hour ~\(s.projectedHour)")
-    case "quotas":
-      var rows = [[String:Any]]()
-      for i in sources.indices where sources[i].enabled && [0,1,2,3].contains(sources[i].kind) {
-        for minutes in [300,10080] {
-          let l = s.limit(i,minutes)
-          let state = stale ? "stale snapshot" : l?.state(now) ?? "not reported"
-          var row:[String:Any] = ["account":keys[i],"provider":providers[i],"minutes":minutes,"state":state]
-          let check = ["Codex","Claude","Antigravity","Antigravity"][sources[i].kind]
-          row["checked"] = s.checks?[i<4 ? check : keys[i]]
-          if !stale && minutes == 300, let counts = s.fiveHourTokens, counts.indices.contains(i) {
-            row["last300CompleteMinutesTokens"] = counts[i].total
-          }
-          if !stale && minutes == 300, let plan = s.noFiveHourCap(i,at:now) {
-            row["state"] = "no 5h cap"
-            row["plan"] = plan
-            row["observed"] = s.limit(i,10080)?.time
-            row["source"] = s.limit(i,10080)?.origin
-            rows.append(row)
-            if !args.contains("--json") { print(providers[i],"5h",plan,"· Unlimited") }
-            continue
-          }
-          var text = state
-          if let l {
-            row["observed"] = l.time
-            row["reset"] = l.reset
-            row["source"] = l.origin
-            if !stale && l.valid(now) {
-              row["usedPct"] = l.used
-              row["remainingPct"] = l.leftPct
-              text = l.summary + " · resets in " + duration(l.reset-now)
-            }
-            text += " · " + l.origin + " " + duration(now-l.time) + " ago"
-          }
-          rows.append(row)
-          if !args.contains("--json") { print(providers[i],minutes == 300 ? "5h" : "7d",text) }
-        }
-      }
-      if args.contains("--json") { Report.json(["asOf":s.updated,"stale":stale,"windows":rows,"warnings":s.problems]) }
     case "helpers":
       guard !stale else { Report.fail("Stale snapshot. Open AgentMeter.",2) }
       var it=args.dropFirst().makeIterator(), seen=Set<String>()

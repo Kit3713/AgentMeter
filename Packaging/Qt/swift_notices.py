@@ -36,6 +36,22 @@ def swift_notices(root: Path):
     else:
         raise RuntimeError(f"Review Swift {version} runtime notices before packaging")
 
+    # Swift's Windows build links compression and HTTP libraries statically.
+    # Versions follow swiftlang/swift utils/update_checkout/update-checkout-config.json.
+    if sys.platform == "win32" and (root / "FoundationNetworking.dll").is_file():
+        brotli = "v1.2.0" if version.startswith("6.4") else "v1.1.0"
+        notices.update({
+            "Swift-curl": ("curl/curl/curl-8_9_1/COPYING",
+                           "adb1fc06547fd136244179809f7b7c2d2ae6c4534f160aa513af9b6a12866a32"),
+            "Swift-zlib": ("madler/zlib/v1.3.1/LICENSE",
+                           "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243"),
+            "Swift-Brotli": (f"google/brotli/{brotli}/LICENSE",
+                             "3d180008e36922a4e8daec11c34c7af264fed5962d07924aea928c38e8663c94"),
+        })
+    if sys.platform == "win32" and (root / "FoundationXML.dll").is_file():
+        notices["Swift-libxml2"] = ("GNOME/libxml2/v2.11.5/Copyright",
+                                    "c5c63674f8a83c4d2e385d96d1c670a03cb871ba2927755467017317878574bd")
+
     folder = root / "licenses"
     manifest = [f"Swift {version}", "SHA-256 of license texts and source locations"]
     for label, (source, expected) in notices.items():

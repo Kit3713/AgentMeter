@@ -180,15 +180,8 @@ struct IncidentUsage {
       let prior = windows.keys.sorted().compactMap { $0 > 0 ? windows[$0] : nil }.filter { $0.records >= 3 }
       let common: [String: Any] = ["account": keys[model.source], "model": model.model,
         "baselineBasis": "median of active 15-minute windows", "minimumRecordsPerWindow": 3]
-      if let base = IncidentBaseline(prior.map { Double($0.uncached) }, minimum: 4) {
-        let value = Double(current.uncached)
-        scan.add(IncidentObservation(.tokens, scope: model.scope, key: model.scope,
-          title: "Uncached token volume increased", triggered: base.rose(value, by: 100_000, factor: 3),
-          observed: value, baseline: base.median, unit: "tokens / 15 min", samples: current.records,
-          baselineSamples: base.count, cause: "Larger prompts, more output or more sessions can raise traffic.",
-          action: "Group this model by session and compare input and output with the previous period.",
-          evidence: common.merging(["medianAbsoluteDeviation": base.deviation]) { a, _ in a }))
-      }
+      Self.volume(scope: model.scope, value: Double(current.uncached), records: current.records,
+                  earlier: prior.map { Double($0.uncached) }, evidence: common, scan: &scan)
       let priced = prior.filter { $0.cost.priced == $0.records }
       if current.cost.priced == current.records,
          let base = IncidentBaseline(priced.map { $0.cost.total }, minimum: 4) {
@@ -240,5 +233,22 @@ struct IncidentUsage {
         baselineSamples: base.count, cause: "Other workloads or thermal limits may slow similar requests.",
         action: "Compare matched timings and resource load. No update or cause is inferred.", evidence: evidence))
     }
+  }
+
+  static func volume(scope: String, value: Double, records: Int, earlier: [Double], evidence: [String: Any],
+                     host: FleetTimeline.Host? = nil, window: IncidentPeriod? = nil, scan: inout IncidentScan) {
+    guard records >= 3, let base = IncidentBaseline(earlier, minimum: 4) else { return }
+    var details = evidence
+    details["medianAbsoluteDeviation"] = base.deviation
+    details["minimumIncrease"] = max(100_000, 4 * base.deviation)
+    details["minimumFactor"] = 3
+    let action = host == nil ? "Group this model by session and compare input and output with the previous period."
+      : "Compare provider activity in this machine's indexed history. Check the originating machine for session details."
+    scan.add(IncidentObservation(.tokens, host: host?.id ?? "local", identity: host?.key ?? "local",
+      scope: scope, key: scope, title: "Uncached token volume increased",
+      triggered: base.rose(value, by: 100_000, factor: 3),
+      observed: value, baseline: base.median, unit: "tokens / 15 min", samples: records,
+      baselineSamples: base.count, cause: "Larger prompts, more output or more sessions can raise traffic.",
+      action: action, evidence: details, window: window))
   }
 }

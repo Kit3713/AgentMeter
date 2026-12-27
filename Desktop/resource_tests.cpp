@@ -70,13 +70,19 @@ int main(int argc,char **argv)
     QSet<QString> checks;
     for (QJsonValue warning:s.diagnostics()) checks.insert(warning["target"].toString());
     CHECK(checks.contains("cpu") && checks.contains("ram") && checks.contains("disk"));
-    QJsonObject fast{{"fresh",true},{"cores",8},{"aiCPUPercent",25},{"aiMemoryBytes",120}};
-    QJsonObject small{{"fresh",true},{"cores",2},{"aiCPUPercent",100},{"writeBytesPerSecond",12}};
-    QJsonObject stale=small; stale["fresh"]=false;
-    auto fleet=Fleet::resources({fast,small,stale});
+    const auto now=QDateTime::currentSecsSinceEpoch();
+    QJsonObject fast{{"version",1},{"id","fast"},{"platform","Linux"},{"sampleSeconds",1},
+                     {"timestamp",now},{"linked",1},{"measured",1},{"runtimes",QJsonArray{}},
+                     {"cores",8},{"aiCPUPercent",25},{"aiMemoryBytes",120}};
+    auto small=fast;
+    small["id"]="small"; small["cores"]=2; small["aiCPUPercent"]=100;
+    small.remove("aiMemoryBytes"); small["writeBytesPerSecond"]=12;
+    auto stale=small; stale["id"]="stale"; stale["timestamp"]=now-151;
+    const auto fixtures=dir.filePath("fleet");
+    CHECK(QDir().mkpath(fixtures) && Fleet::write(fixtures,fast) && Fleet::write(fixtures,small) && Fleet::write(fixtures,stale));
+    const auto fleet=Fleet::read(fixtures);
     CHECK(fleet["aiCPUPercent"]==40 && fleet["writeBps"]==12 && fleet["memoryBytes"]==120);
-    CHECK(!fleet.contains("estimatedUSD"));
-    auto now=QDateTime::currentSecsSinceEpoch();
+    CHECK(!fleet.contains("estimatedUSD") && fleet["hosts"]==2 && fleet["stale"]==1);
     QFile log(dir.filePath("usage.jsonl"));
     CHECK(log.open(QIODevice::WriteOnly));
     auto emitRow=[&](int id,int cached,qint64 at) {
@@ -86,7 +92,7 @@ int main(int argc,char **argv)
     emitRow(1,10000,now); emitRow(1,10000,now); emitRow(2,10001,now); emitRow(3,10000,now-10*86400);
     log.close();
     Reader reader;
-    auto snapshot=reader.scan(dir.path(),dir.path(),true,false,true);
+    auto snapshot=reader.scan(dir.path(),dir.path(),true,false,false);
     CHECK(snapshot.all.records==2 && snapshot.localUsage.at(2)["records"]==3);
     CHECK(Savings::valid(snapshot.localUsage) && snapshot.localUsage.at(0)["longPrompts"]==1);
     auto summary=Savings::estimate(snapshot.localUsage);

@@ -80,6 +80,7 @@ enum FleetTimeline {
           """)
       }
     } else if version != 1 { throw IndexDatabase.Failure.incompatible }
+    if write { try db.run("PRAGMA max_page_count=131072") }
     return db
   }
 
@@ -124,7 +125,7 @@ enum FleetTimeline {
     }
   }
 
-  private static func savePoints(_ db: IndexDatabase, key: String, points: [[Int]], now: Int) throws {
+  static func savePoints(_ db: IndexDatabase, key: String, points: [[Int]], now: Int) throws {
     let statement = try db.prepare("""
       INSERT INTO samples VALUES(?,?,?,?,?,?,?) ON CONFLICT(key,minute) DO UPDATE SET
         t=excluded.t, cpu=excluded.cpu, memory=excluded.memory, writes=excluded.writes, runtime=excluded.runtime
@@ -139,7 +140,7 @@ enum FleetTimeline {
     }
   }
 
-  private static func expire(_ db: IndexDatabase, now: Int) throws {
+  static func expire(_ db: IndexDatabase, now: Int) throws {
     let first = (now - retention) / 60 * 60
     try db.run("""
       DELETE FROM samples WHERE minute < \(first);
