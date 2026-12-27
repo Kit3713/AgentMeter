@@ -5,11 +5,26 @@
 #include "resourcequery.h"
 #include "fleet.h"
 #include "limits.h"
+#include "testprofile.h"
 
 int runQuery(int argc, char **argv)
 {
+    if (!TestProfile::initialize(false)) {
+        QTextStream(stderr) << "Invalid isolated test profile." << Qt::endl;
+        return 2;
+    }
     QCoreApplication app(argc,argv);
     const auto requested = app.arguments().mid(1);
+    if (!TestProfile::allowCommand(requested)) {
+        QTextStream(stderr) << "This action is disabled in an isolated test profile." << Qt::endl;
+        return 2;
+    }
+    if (QStringList{"impact","disk","diagnose"}.contains(requested.value(0))) return resourceQuery(requested);
+    if (requested.isEmpty()) return Engine::command({"summary"});
+    if (requested.value(0)=="help" && (requested.size()==1 || requested.at(1).startsWith('-')))
+        return Engine::command(requested);
+    if (QStringList{"-h","--help"}.contains(requested.value(0)) && requested.contains("--json"))
+        return Engine::command(requested);
     if (Engine::handles(requested)) return Engine::command(requested);
     if (app.arguments().value(1)=="local") {
         const auto args=app.arguments().mid(2);
@@ -34,7 +49,6 @@ int runQuery(int argc, char **argv)
             {"readable",!path.isEmpty() && QFileInfo(path).isDir() && QFileInfo(path).isReadable()}}).toJson(QJsonDocument::Compact)<<Qt::endl;
         return 0;
     }
-    if (QStringList{"impact","disk","diagnose"}.contains(app.arguments().value(1))) return resourceQuery(app.arguments());
     if (app.arguments().value(1)=="fleet") return Hub::cli(app.arguments().mid(2));
     QCommandLineParser parser;
     parser.setApplicationDescription("AgentMeter local usage today. Shared commands include index, query, models, tps, analytics, tree, incidents, lab, and finance. Try agentmeter query --help. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Use accounts --help for multiple profiles. Use helpers --json for a short Claude breakdown. See wait --help for quiet quota notifications. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");

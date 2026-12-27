@@ -135,6 +135,11 @@ final class QuotaTests: XCTestCase {
       try raw.write(to:url)
       XCTAssertEqual(QuotaBridge.receipts(5,now:now).count,2)
       XCTAssertTrue(QuotaBridge.receipts(1,now:now).isEmpty)
+      let counter = TokenCounter([5:root.appendingPathComponent("profile/projects")])
+      _ = counter.update(now)
+      XCTAssertEqual(counter.meter.limit(5,300)?.used,8)
+      XCTAssertEqual(counter.meter.limit(5,10080)?.used,0)
+      XCTAssertNil(counter.meter.limit(1,300))
       XCTAssertEqual(try windows(["--account","Additional","--window","7d"]).first?["usedPct"] as? Double,0)
       var changed = receipt
       changed["binding"] = "different-profile"
@@ -205,6 +210,34 @@ final class QuotaTests: XCTestCase {
       XCTAssertTrue(ClaudeFeed.readings(1).isEmpty)
       XCTAssertEqual(try callback(week), "CC 7d 100% left")
       XCTAssertEqual(ClaudeFeed.readings(1).map(\.minutes),[10080])
+    }
+  }
+
+  func testBothCallbackHostsShareBoundedHeartbeatAndPreserveTimestamps() throws {
+    try isolated { root in
+      let file = root.appendingPathComponent("input")
+      try Data("{}".utf8).write(to:file)
+      func native(_ at:Int) throws -> String? {
+        let handle = try FileHandle(forReadingFrom:file)
+        defer { try? handle.close() }
+        return try ClaudeFeed.accept([],input:handle,config:nil,now:at)
+      }
+      func desktop(_ at:Int, _ key:String = "CC") throws -> ObjectMap {
+        try QuotaBridge.run(["receipt"],now:at,payload:["rates":ObjectMap(),"account":key])
+      }
+      XCTAssertNil(ClaudeFeed.lastEmpty())
+      XCTAssertEqual(try desktop(now,"P01")["changed"] as? Bool,false)
+      XCTAssertNil(ClaudeFeed.lastEmpty())
+      XCTAssertEqual(try desktop(now)["changed"] as? Bool,false)
+      XCTAssertEqual(ClaudeFeed.lastEmpty(),now)
+      XCTAssertNil(try native(now+299))
+      XCTAssertEqual(ClaudeFeed.lastEmpty(),now)
+      XCTAssertNil(try native(now+300))
+      XCTAssertEqual(ClaudeFeed.lastEmpty(),now+300)
+      XCTAssertEqual(try desktop(now+590)["changed"] as? Bool,false)
+      XCTAssertEqual(ClaudeFeed.lastEmpty(),now+300)
+      XCTAssertFalse(fm.fileExists(atPath:ClaudeFeed.file.path))
+      XCTAssertTrue(QuotaBridge.receipts(1,now:now+590).isEmpty)
     }
   }
 

@@ -139,6 +139,8 @@ struct Meter: Codable {
     problems: [String]
   // Quiet sessions with recent review signals stay outside all activity estimates.
   var quietReview: [Agent]? = nil
+  // Only counts from the strongest short-term change. No session metadata.
+  var usageIncrease: [String: Int]? = nil
   // A verified wait is distinct from running or recent usage.
   var waiting: [Agent]? = nil
   var costs: [APICost]? = nil

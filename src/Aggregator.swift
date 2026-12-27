@@ -178,7 +178,11 @@ final class Aggregator {
   private let probe=LinuxProbe()
   #endif
   private var warm=false
-  private func sample(_ role:HubRole,gui:Bool) -> MachineReport? {
+  private func measure() -> Impact {
+    if !warm { _=probe.sample(epoch(),children:true); Thread.sleep(forTimeInterval:1); warm=true }
+    return probe.sample(epoch(),children:true)
+  }
+  private func sample(_ role:HubRole,gui:Bool,observed:Impact?) -> MachineReport? {
     #if os(macOS)
     let osName="macOS"
     #else
@@ -189,10 +193,7 @@ final class Aggregator {
       guard let data=try? Data(contentsOf:Impact.file),let sample=try? JSONDecoder().decode(Impact.self,from:data),
             (epoch()-90...epoch()+10).contains(sample.load.t) else { return nil }
       impact=sample
-    } else {
-      if !warm { _=probe.sample(epoch(),children:true); Thread.sleep(forTimeInterval:1); warm=true }
-      impact=probe.sample(epoch(),children:true)
-    }
+    } else { impact = observed ?? measure() }
     var row=MachineReport(name:role.name,platform:osName,sample:impact)
     let meter:Meter
     if let data=try? Data(contentsOf:cache),let m=try? JSONDecoder().decode(Meter.self,from:data),
@@ -210,8 +211,20 @@ final class Aggregator {
        let s=try? Savings.load(db,epoch()),s.first != nil { row.localUsage=s.numeric }
     return row.valid ? row : nil
   }
-  func tick(gui:Bool,completion:@escaping (String)->Void) {
+  func tick(gui:Bool,history:(([String:Any])->Void)? = nil,completion:@escaping (String)->Void) {
+    let context = EngineContext.active
     worker.async {
+      EngineContext.$active.withValue(context) {
+        self.publish(gui:gui, history:history, completion:completion)
+      }
+    }
+  }
+  private func publish(gui:Bool,history:(([String:Any])->Void)?,completion:@escaping (String)->Void) {
+      var observed: Impact?
+      if !gui, let history {
+        observed = measure()
+        history(FleetSync.observe(observed?.load, now:epoch()))
+      }
       guard let role=HubRole.load() else { completion(""); return }
       if role.phone && !self.serving {
         let fd=am_phone_open(HubRole.port)
@@ -230,12 +243,11 @@ final class Aggregator {
         }
       }
       let bound = !role.phone || self.serving
-      guard let report=self.sample(role,gui:gui), let bytes=try? JSONEncoder().encode(report),
+      guard let report=self.sample(role,gui:gui,observed:observed), let bytes=try? JSONEncoder().encode(report),
         bytes.count<=524288,HubRole.load()==role,(try? HubRole.write(bytes,HubRole.local)) != nil else {
         completion(bound ? "Waiting for a local sample" : "Loopback port 8098 unavailable"); return
       }
       completion(bound ? "Aggregator running" : "Loopback port 8098 unavailable")
-    }
   }
   #endif
 }

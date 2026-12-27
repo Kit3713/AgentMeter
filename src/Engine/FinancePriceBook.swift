@@ -37,11 +37,11 @@ enum PriceBook {
 
   /// A revision changes only listed IDs, including an explicit way to mark an ID
   /// unpriced or to return to the legacy override / built-in rate.
-  struct History: Codable {
+  struct History: Codable, Equatable {
     let schema: Int
     let revisions: [Revision]
   }
-  struct Revision: Codable {
+  struct Revision: Codable, Equatable {
     let id: String
     let effective: Int
     var rates: [String: [Double]]?
@@ -171,16 +171,28 @@ enum PriceBook {
   final class Snapshot: @unchecked Sendable {
     let overrides: [String: [Double]]
     let installed: Result<Catalog, Error>
+    private let ledger: History?
+
+    /// A label alone cannot tell whether a user corrected a rate in place.
+    /// Profiles must be repriced after a correction or an unreadable catalog.
+    func matches(_ other: Snapshot) -> Bool {
+      switch (installed, other.installed) {
+      case (.success, .success): return overrides == other.overrides && ledger == other.ledger
+      case (.failure, .failure): return true
+      default: return false
+      }
+    }
 
     init(home: URL) {
       let flat = home.appendingPathComponent(".agentmeter/prices.json")
       let dated = home.appendingPathComponent(".agentmeter/price-history.json")
       let current = Result { try PriceBook.load(url: flat) }
       overrides = (try? current.get()) ?? [:]
+      let history = Result { try FinanceFile.data(dated).map { try FinanceFile.decode(History.self, from: $0) } }
+      ledger = try? history.get()
       installed = Result {
         do {
-          let history = try FinanceFile.data(dated).map { try FinanceFile.decode(History.self, from: $0) }
-          return try Catalog(overrides: current.get(), history: history)
+          return try Catalog(overrides: current.get(), history: history.get())
         } catch let failure as EngineFailure { throw failure }
         catch { throw EngineFailure("Check prices.json and price-history.json in ~/.agentmeter.", 2) }
       }

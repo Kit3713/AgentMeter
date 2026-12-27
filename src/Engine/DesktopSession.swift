@@ -10,9 +10,12 @@ final class DesktopSession {
   private var prior: EngineContext?
   private var generation: Int?
   private var period: Range<Int>?
+  private var priorLive = false
+  private var priorLocalOnly = false
   private var nextEvent: Int?
   private var nextMinute = 0
   private var lastPublish = 0
+  private let savingsReader = Savings.Reader()
   private var firstLocal: Int?
   private var localUsage = [[String:Int]]()
   private var calendarUsage = [[String:Int]]()
@@ -54,7 +57,8 @@ final class DesktopSession {
     let db = try Archive(resolveSessions:!localOnly)
     var response: ObjectMap = ["index":update.json, "impact":try object(impact)]
     let profileChanged = prior?.home != context.home || prior?.support != context.support ||
-                         prior?.sources != context.sources
+                         prior?.sources != context.sources || priorLive != current || priorLocalOnly != localOnly ||
+                         prior?.pricing.matches(context.pricing) != true
     do {
       try db.withSnapshot {
         let version = try db.generation()
@@ -67,7 +71,8 @@ final class DesktopSession {
         }
         if let dirty = earliest {
           let from = max(start,dirty - dirty % 60)
-          if dirty == 0 || reset || history == nil {
+          let rebuild = dirty < start || reset || history == nil
+          if rebuild {
             let h = History()
             h.tick(now)
             h.restoring = true
@@ -83,7 +88,8 @@ final class DesktopSession {
             nextEvent = nil
             // Include the previous half hour across midnight in activity
             // windows, without projecting yesterday's events into today's bars.
-            let lower = current && from == start ? min(start,now-1800) : from
+            let lower = current && rebuild ? min(start, now - now % 60 - 1800) : from
+            if current && rebuild { h.buckets = try db.minuteTotals(h.since,lower) }
             let upper = current ? now+121 : end
             try db.visit(lower,upper,helpers:true) { id,f in
               if f.time >= end {
@@ -99,7 +105,7 @@ final class DesktopSession {
             truncated = truncated || buckets.truncated
           }
           if current && !Savings.indices.isEmpty {
-            let estimates = try Savings.views(db, now)
+            let estimates = try savingsReader.read(db, now)
             let usage = estimates.rolling
             firstLocal = usage.first
             localUsage = usage.first == nil ? [] : usage.numeric
@@ -122,12 +128,12 @@ final class DesktopSession {
           let windows = try QuotaBridge.local(input["quotas"] as? ObjectMap ?? [:],now:now,samples:limits)
           response["quotas"] = windows
           for sample in QuotaBridge.samples(windows,now:now) { h.observe(sample) }
-          let waiting = try applySignals(h, db:db, signals:input["signals"] as? [ObjectMap] ?? [], impact:impact)
+          let waiting = try Self.applySignals(h, db:db, signals:input["signals"] as? [ObjectMap] ?? [], impact:impact)
           let view = h.snapshot(reuseTimeline:true)
           var meter = view.meter
+          meter.waiting = waiting
           if !waiting.isEmpty {
             let ids = Set(waiting.map(\.id))
-            meter.waiting = waiting
             meter.recent.removeAll { ids.contains($0.id) }
             meter.quietReview?.removeAll { ids.contains($0.id) }
           }
@@ -146,6 +152,8 @@ final class DesktopSession {
         }
         generation = version
         prior = context
+        priorLive = current
+        priorLocalOnly = localOnly
         period = start..<end
       }
     } catch {
@@ -162,7 +170,7 @@ final class DesktopSession {
     return response
   }
 
-  private func applySignals(_ h:History, db:Archive, signals:[ObjectMap], impact:Impact) throws -> [Agent] {
+  static func applySignals(_ h:History, db:Archive, signals:[ObjectMap], impact:Impact?) throws -> [Agent] {
     for (id,a) in h.lastSeen where a.running {
       h.lastSeen[id]?.running = false
       h.lastSeen[id]?.signal = nil
@@ -197,7 +205,7 @@ final class DesktopSession {
       guard let key = entry["key"] as? String, let index = keys.firstIndex(of:key), sources[index].kind == 1,
             let alias = entry["session"] as? String, !alias.isEmpty,
             let pid = entry["pid"] as? Int, pid > 0,
-            let process = impact.rows.first(where:{ $0.id == pid && !$0.child && $0.provider == "Claude" }),
+            let process = impact?.rows.first(where:{ $0.id == pid && !$0.child && $0.provider == "Claude" }),
             let status = entry["status"] as? String else { continue }
       let id = key + "-" + alias.suffix(10)
       let start = entry["at"] as? Int ?? 0

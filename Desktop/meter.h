@@ -126,6 +126,7 @@ class Reader {
     std::unique_ptr<AMGPUState,decltype(&am_gpu_free)> gpu{am_gpu_create(),am_gpu_free};
 #endif
     QElapsedTimer clock;
+    qint64 priorSampleWall = 0; // Unix seconds at the start of the previous sample.
 public:
     explicit Reader(QDate from = {}, QDate through = {}) : since(from), until(through) {}
     // Synthetic provider fixtures have no relationship to processes on

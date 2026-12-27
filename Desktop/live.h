@@ -1,6 +1,7 @@
 #pragma once
 #include "meter.h"
 #include "fleet.h"
+#include "testprofile.h"
 #include <QLocalServer>
 #include <QLocalSocket>
 
@@ -8,8 +9,12 @@
 // the current user's live dashboard. Never take a path or a command over IPC.
 inline QString meterSocket()
 {
-    auto id = QCryptographicHash::hash(QDir::homePath().toUtf8(),QCryptographicHash::Sha256);
-    return "agentmeter-" + QString::fromLatin1(id.toHex().left(20));
+    auto key = TestProfile::home();
+#ifdef Q_OS_WIN
+    if (TestProfile::active()) key = key.toCaseFolded();
+#endif
+    const auto id = QCryptographicHash::hash(key.toUtf8(),QCryptographicHash::Sha256);
+    return (TestProfile::active() ? "agentmeter-test-" : "agentmeter-") + QString::fromLatin1(id.toHex().left(20));
 }
 inline bool validGroup(const QString &name)
 {
@@ -32,19 +37,22 @@ inline bool serve(QLocalServer &server, const Snapshot &data, const QString &nam
             QObject::connect(socket,&QLocalSocket::disconnected,socket,&QObject::deleteLater);
             auto send = [socket,&data,reveal] {
                 if (!socket->canReadLine()) return;
-                const auto request = QJsonDocument::fromJson(socket->readLine()).object();
+                const auto document = QJsonDocument::fromJson(socket->readLine());
+                if (!document.isObject()) { socket->disconnectFromServer(); return; }
+                const auto request = document.object();
                 const auto group = request["group"].toString();
                 const auto span = request["minutes"].toInt();
                 if (group=="showDashboard" && reveal) {
                     reveal();
-                    socket->write(R"({"shown":true})");
-                } else if ((group=="fleet" || group=="fleetModels" || group=="fleetSnapshot" || group=="fleetSnapshotModels") && Fleet::valid(request["filter"].toString()) &&
+                    socket->write(TestProfile::interactive() ? R"({"shown":true,"testProfile":true})" : R"({"shown":true})");
+                } else if (!TestProfile::interactive() && (group=="fleet" || group=="fleetModels" || group=="fleetSnapshot" || group=="fleetSnapshotModels") && Fleet::valid(request["filter"].toString()) &&
                     data.sampleSeconds>0 && data.sampleSeconds<=95 && data.now>0) {
                     const auto report=Fleet::report(data,request["filter"].toString(),data.sampleSeconds,group.endsWith("Models"),group.startsWith("fleetSnapshot"));
                     socket->write(QJsonDocument(report).toJson(QJsonDocument::Compact));
                 } else if ((validGroup(group) || group=="attention") && span >= 0 && span <= 1500 && data.now) {
                     auto rows = data.json(group,request["filter"].toString(),span);
                     rows["liveDashboard"] = true;
+                    if (TestProfile::interactive()) rows["testProfile"] = true;
                     socket->write(QJsonDocument(rows).toJson(QJsonDocument::Compact));
                 }
                 socket->disconnectFromServer();
@@ -71,14 +79,16 @@ inline QJsonObject liveQuery(QString group, QString filter, int minutes, const Q
         if (socket.state()!=QLocalSocket::ConnectedState || !socket.waitForReadyRead(500)) break;
     }
     response += socket.readAll();
-    return QJsonDocument::fromJson(response).object();
+    const auto document = QJsonDocument::fromJson(response);
+    if (!document.isObject() || document.object().value("testProfile").toBool() != TestProfile::active()) return {};
+    return document.object();
 }
 
 // A sandbox may block local sockets. Cache only grouped counters, never raw events.
 // A bounded snapshot is replaced atomically and rates carry their real sample time.
 inline QString snapshotPath()
 {
-    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/desktop-summary.json";
+    return TestProfile::data()+"/desktop-summary.json";
 }
 inline bool saveSummary(const Snapshot &s, const QString &path = snapshotPath())
 {
@@ -88,6 +98,7 @@ inline bool saveSummary(const Snapshot &s, const QString &path = snapshotPath())
         if (data.isEmpty()) data = row;
         else data[group] = row[group];
     }
+    if (TestProfile::interactive()) data["testProfile"] = true;
     const auto raw = QJsonDocument(data).toJson(QJsonDocument::Compact);
     if (raw.size()>4194304 || !QDir().mkpath(QFileInfo(path).absolutePath())) return false;
     QSaveFile file(path);
@@ -102,7 +113,9 @@ inline QJsonObject readSummary(QString group, QString filter, const QString &pat
 {
     QFile file(path);
     if ((!validGroup(group) && group!="attention") || !file.open(QIODevice::ReadOnly) || file.size()>4194304) return {};
-    auto data = QJsonDocument::fromJson(file.readAll()).object();
+    const auto document = QJsonDocument::fromJson(file.readAll());
+    if (!document.isObject() || document.object().value("testProfile").toBool() != TestProfile::active()) return {};
+    auto data = document.object();
     if (group=="attention" && data.contains("sessions") && data.contains("agents")) {
         auto rows=data["sessions"].toObject();
         auto recent=data["agents"].toObject();

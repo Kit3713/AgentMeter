@@ -15,71 +15,129 @@ struct TokenTotal: Codable, Equatable {
   }
 }
 
-/// Counts today's usage from local JSONL logs with the same reader as the desktop app.
-/// Keeps nothing on disk and exports no session, model, account label or path.
+/// Today's JSONL fallback for a one-off report or an active headless watcher.
+/// The shared file reader retains cursors in this instance only. Never attach
+/// an archive, take the writer lease or create a second collector here.
 final class TokenCounter {
-  private let h = History()
-  private lazy var reader = LogReader(h)
-  private let profiles: [(index: Int, root: URL)]
-  private(set) var partial = false
-  var meter: Meter { h.snapshot().meter }
-  var since: Int { h.today }
+  private let catalog: IndexCatalog
+  private let folders: [IndexCatalog.Folder]
+  private let reader = IndexFileReader(History())
+  private var history: History { reader.history }
+  private var snapshot: Meter?
+  private var root = 0
+  private var entries: FileManager.DirectoryEnumerator?
+  private var unfinishedFile: URL?
+  private var observedRoots = Set<Int>()
+  private(set) var progress = IndexResult(now:0)
 
-  init(_ roots: [Int: URL]? = nil) {
-    let found = roots ?? Dictionary(uniqueKeysWithValues: available.map { ($0, sources[$0].url) })
-    profiles = found.filter { TokenTotal.names[sources[$0.key].kind] != nil }
-      .sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+  var partial: Bool { progress.partial }
+  var since: Int { history.today }
+  var meter: Meter {
+    if let snapshot { return snapshot }
+    let value = history.snapshot(reuseTimeline:true).meter
+    snapshot = value
+    return value
   }
 
-  /// Read what was appended since the last call. A nonzero budget stops early and marks the totals partial.
-  func update(_ now: Int, budget: TimeInterval = 0) -> [TokenTotal] {
-    h.tick(now)
-    h.since = h.today
-    let stop = ProcessInfo.processInfo.systemUptime + budget
-    partial = false
-    var visited = Set<String>()  // Profiles may overlap. The first one owns a file.
-    scan: for (index, root) in profiles {
-      for url in logs(root, sources[index].kind) where visited.insert(url.path).inserted {
-        repeat {
-          if budget > 0 && ProcessInfo.processInfo.systemUptime > stop {
-            partial = true
-            break scan
-          }
-          reader.more.remove(url.path)
-          autoreleasepool { reader.read(url, sources[index].kind == 1, profile: index) }
-          h.renamed.removeAll()
-          h.names.removeAll()
-          h.pending.removeAll()
-          h.timings.removeAll()
-          h.labEvents.removeAll()
-          h.turns.removeAll()
-          h.toolCalls.removeAll()
-          h.helperLinks.removeAll()
-        } while reader.more.contains(url.path)
-      }
+  init(_ roots: [Int:URL]? = nil) {
+    let catalog = IndexCatalog(roots:roots?.mapValues { [$0] })
+    self.catalog = catalog
+    // Other configured folders remain ownership boundaries. The privacy
+    // limited token report has always included only these JSONL families.
+    folders = catalog.folders.filter { TokenTotal.names[$0.kind] != nil }
+  }
+
+  func update(_ now:Int, budget:TimeInterval = 0) -> [TokenTotal] {
+    let deadline = budget > 0 ? ProcessInfo.processInfo.systemUptime + budget : .infinity
+    let previousDay = history.today
+    history.tick(now)
+    snapshot = nil
+    if !progress.exhausted || previousDay != history.today {
+      progress = IndexResult(now:now)
+      root = 0
+      entries = nil
+      unfinishedFile = nil
     }
-    for (i,_) in profiles where sources[i].kind==1 { for q in ClaudeFeed.readings(i) { h.observe(q) } }
-    var totals = [Int: Counts]()
-    for (time, rows) in h.buckets where time >= h.today {
-      for (index, counts) in rows { totals[sources[index].kind, default: Counts()] += counts }
+    history.since = history.today
+    progress.now = now
+    progress.exhausted = false
+    read(until:deadline)
+    for folder in folders where folder.kind == 1 {
+      for q in QuotaBridge.receipts(folder.profile,now:now) where q.time <= now + 5 { history.observe(q) }
     }
+    var totals = [Int:Counts]()
+    let rows = meter.today
+    for i in rows.indices where rows[i].total > 0 { totals[sources[i].kind,default:Counts()] += rows[i] }
     return totals.keys.sorted().compactMap { kind in
       guard let name = TokenTotal.names[kind], let c = totals[kind] else { return nil }
-      return TokenTotal(provider: name, input: c.fresh, cached: c.cached, output: c.output)
+      return TokenTotal(provider:name, input:c.fresh, cached:c.cached, output:c.output)
     }
   }
 
-  private func logs(_ root: URL, _ kind: Int) -> [URL] {
-    let fields: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
-    guard let list = fm.enumerator(at: root, includingPropertiesForKeys: Array(fields), options: .skipsHiddenFiles)
-    else { return [] }
-    var result = [URL]()
-    for case let url as URL in list where url.pathExtension == "jsonl" {
-      if kind == 4 && url.lastPathComponent != "updates.jsonl" { continue }
-      guard let info = try? url.resourceValues(forKeys: fields), info.isRegularFile == true, info.isSymbolicLink == false,
-        let date = info.contentModificationDate, stamp(date) >= h.today else { continue }
-      result.append(url)
+  /// Resume the enumerator itself when a budget runs out. Earlier files do
+  /// not consume every subsequent budget, even in a large nested directory.
+  /// Rechecking metadata on the next complete pass catches newly appended
+  /// records without reopening unchanged files or replaying old responses.
+  private func read(until deadline:TimeInterval) {
+    var advanced = false
+    while root < folders.count {
+      if advanced && ProcessInfo.processInfo.systemUptime >= deadline {
+        progress.exhausted = true
+        return
+      }
+      let folder = folders[root]
+      if entries == nil {
+        guard let info = IndexMetadata(folder.root.path) else {
+          if observedRoots.contains(root) { progress.offline += 1 }
+          root += 1
+          continue
+        }
+        guard info.kind == .directory,
+              let list = fm.enumerator(at:folder.root, includingPropertiesForKeys:[], options:.skipsHiddenFiles,
+                                       errorHandler:{ [weak self] _,_ in
+                                         self?.progress.unreadable += 1
+                                         return true
+                                       }) else {
+          progress.unreadable += 1
+          root += 1
+          continue
+        }
+        observedRoots.insert(root)
+        entries = list
+      }
+      let file:URL
+      let resumed = unfinishedFile != nil
+      if let pending = unfinishedFile {
+        unfinishedFile = nil
+        file = pending
+      } else if let entry = entries?.nextObject() as? URL {
+        file = IndexCatalog.normalized(entry)
+      } else {
+        entries = nil
+        root += 1
+        continue
+      }
+      advanced = true
+      guard let metadata = IndexMetadata(file.path) else { progress.unreadable += 1; continue }
+      if metadata.kind == .directory {
+        if catalog.isRoot(file.path) { entries?.skipDescendants() }
+        else if (entries?.level ?? 0) >= 128 { entries?.skipDescendants(); progress.unreadable += 1 }
+        continue
+      }
+      guard metadata.kind == .file, folder.accepts(file.lastPathComponent),
+            metadata.mtime / 1_000_000_000 >= history.today else { continue }
+      if !resumed { progress.files += 1 }
+      do {
+        let chunk = try reader.readChunk(file, profile:folder.profile, info:metadata)
+        chunk.add(to:&progress)
+        if chunk.more { unfinishedFile = file }
+        // Drop archive-only arrays at each chunk boundary. Without an attached
+        // archive this keeps live evidence, response deduplication and offsets.
+        if chunk.bytes > 0 || chunk.unreadable {
+          try reader.commit()
+          history.names.removeAll()
+        }
+      } catch { progress.unreadable += 1 }
     }
-    return result
   }
 }

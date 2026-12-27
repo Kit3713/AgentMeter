@@ -1,35 +1,6 @@
 import Foundation
 
 extension QuotaBridge {
-  /// The Qt host keeps its existing atomic writer and receipt filenames so
-  /// both an installed status line and a previous desktop can continue reading.
-  /// Only selected counters pass through the C interface.
-  private static func receipt(_ previous: ObjectMap, rates: ObjectMap, index: Int, now: Int) -> ObjectMap {
-    let incoming = ClaudeFeed.parseRates(rates, now:now)
-    guard !incoming.isEmpty else { return ["changed":false] }
-    var old = receiptSamples(previous, provider:index, now:now)
-    for i in old.indices { old[i].provider = 1 }
-    let merged = ClaudeFeed.merged(old, incoming, now:now).map { row -> Sample in
-      var next = row
-      next.provider = index
-      next.profileKey = keys[index]
-      next.weeklyOnlyPlan = nil
-      return next
-    }
-    var saved = windows(merged, now:now)
-    saved["binding"] = binding(index)
-    let unchanged = old.count == merged.count && old.allSatisfy { prior in
-      merged.contains { row in
-        prior.minutes == row.minutes && prior.used == row.used && prior.reset == row.reset &&
-          prior.time <= row.time && row.time - prior.time < 60
-      }
-    }
-    let summary = incoming.map {
-      $0.window + " " + $0.leftPct.formatted(.number.precision(.fractionLength(0...4))) + "% left"
-    }.joined(separator:"   ")
-    return ["changed":!unchanged || previous["binding"] == nil, "summary":summary, "receipt":saved]
-  }
-
   // A fixed default key can point at a new directory after an environment
   // change. Match the folder as well. Never put the path into a report.
   static func binding(_ i: Int) -> String {
@@ -82,7 +53,7 @@ extension QuotaBridge {
       return ["windows":try local(input, now:date, samples:values)]
     case "receipt":
       guard let rates = payload["rates"] as? ObjectMap else { throw invalid }
-      return receipt(input, rates:rates, index:try checked(1), now:now)
+      return try ClaudeFeed.accept(rates:rates, index:checked(1), now:now, legacy:input)
     case "observe":
       guard let i = index, QuotaPolicy.supported(i),
             let m = QuotaPolicy.number(payload["minutes"]) as? Int,

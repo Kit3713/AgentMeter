@@ -1,7 +1,6 @@
 #pragma once
 #include "limits.h"
 #include "savings.h"
-#include <QSqlDatabase>
 #include <QtWidgets>
 
 class ResourceTrend : public QWidget {
@@ -246,7 +245,7 @@ class Insights : public QWidget {
             const auto observations=last.diagnostics();
             int warnings=0;
             for (QJsonValue x : observations) if (x["severity"]=="warning") ++warnings;
-            info->setText(warnings ? QString("%1 warnings   ·   Choose a finding to inspect it").arg(warnings) :
+            info->setText(warnings ? QString("%1 %2   ·   Choose a finding to inspect it").arg(warnings).arg(warnings==1 ? "warning" : "warnings") :
                 "No active warnings in measured data   ·   Select a finding to inspect it");
             columns({"Check","Reading","Interpretation and next step"});
             rows->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);
@@ -260,14 +259,17 @@ class Insights : public QWidget {
             }
             const auto own=last.impact.value("monitor").toObject();
             auto pct=[](QJsonValue n) {return n.isDouble() ? QString::number(n.toDouble(),'f',2)+"%" : QString("—");};
-            row({"AgentMeter",pct(own["cpuPct"]),byteLabel(own["memoryBytes"])+" memory   ·   "+byteLabel(own["writeBps"],true)+" writes"});
+            const auto rawCPU=last.engineImpact.value("load")["monitorCPU"];
+            const auto cores=rawCPU.isDouble() ? QString("%1 logical cores   ·   ").arg(rawCPU.toDouble()/100.,0,'f',2) : QString();
+            row({"AgentMeter",pct(own["cpuPct"]),cores+byteLabel(own["memoryBytes"])+" memory   ·   "+byteLabel(own["writeBps"],true)+" writes"});
             row({"Installed RAM",byteLabel(last.impact["physicalBytes"]),"Available   "+byteLabel(last.impact["availableBytes"])});
             row({"Host disk",byteLabel(last.impact["diskWriteBps"],true),last.impact["diskSource"].toString()+"   ·   Writes across the host"});
             row({"AI transfers",byteLabel(last.impact["writeBps"],true),last.impact["ioSource"].toString()+"   ·   Writes"});
             row({"Version",AM_VERSION,"Use --version to compare the CLI"});
-            row({"Collection",last.partial?"Indexing":"Ready",QString::number(last.files)+" eligible files"});
-
-            row({"Storage",QSqlDatabase::isDriverAvailable("QSQLITE")?"SQLite ready":"Missing SQLite","Required for Antigravity"});
+            const auto state = !last.now ? "Waiting" : !last.collectionError.isEmpty() ? "Unavailable" :
+                               last.partial || last.unreadable ? "Partial" : "Ready";
+            row({"Collection",state,QString("%1 eligible files   ·   %2 read errors").arg(last.files).arg(last.unreadable)});
+            row({"Storage","Local SQLite","The Swift engine reads history and Antigravity records."});
             row({"Tray",QSystemTrayIcon::isSystemTrayAvailable()?"Available":"No host","No host means closing quits"});
             if (last.impact["systemCPUPercent"].isDouble())
                 row({"Host CPU",QString::number(last.impact["systemCPUPercent"].toDouble(),'f',1)+"%","All processes · compare with AI CPU on Performance"});

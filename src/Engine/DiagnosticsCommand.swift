@@ -9,7 +9,8 @@ enum DiagnosticsCommand {
     let scan: IncidentScan
     do {
       if options.fleet {
-        let hosts = try FleetTimeline.hosts(now: period.at, since: period.baselineFrom, until: period.until)
+        let hosts = try FleetTimeline.hosts(now: period.at, since: period.baselineFrom, until: period.until,
+                                            replay: options.at != nil)
         scan = try fleet(hosts, period: period, options: options)
       } else {
         let live = options.at == nil ? ExecutionSnapshot.load(now: now) : nil
@@ -38,7 +39,7 @@ enum DiagnosticsCommand {
         if details { scan.coverage["index"] = coverage }
         var usage = IncidentUsage(period)
         try usage.load(db, into: &scan, partial: partial)
-        for load in try db.loads(period.baselineFrom, period.until) { resources.local(load) }
+        try db.visitLoads(period.baselineFrom, period.until) { resources.local($0) }
       }
     } else {
       scan.coverage["archive"] = "missing"
@@ -84,7 +85,12 @@ enum DiagnosticsCommand {
         continue
       }
       let reachable = host.state == "fresh" || host.state == "partial"
-      let age = host.timestamp.flatMap { (0...period.at).contains($0) ? period.at - $0 : nil }
+      // FleetTimeline permits ten seconds of live clock drift. The report
+      // can establish connectivity, but future samples never enter a window.
+      let age = host.timestamp.flatMap { t -> Int? in
+        guard t > 0, t <= period.at + (options.at == nil ? 10 : 0) else { return nil }
+        return max(0, period.at - t)
+      }
       scan.add(IncidentObservation(.coverage, host: host.id, identity: host.key, scope: "report",
         title: "Fleet report · " + host.state, triggered: host.state != "fresh",
         severity: reachable ? "review" : "warning", confidence: "high", observed: age.map(Double.init),
@@ -120,28 +126,30 @@ enum DiagnosticsCommand {
 
   private static func checkLive(_ live: ExecutionSnapshot, scan: inout IncidentScan) {
     guard let meter = live.meter else { return }
-    let parents = Set(live.processes.values.map(\.parent))
+    let parents = Set(live.processes.values.map(\.parent)).union(live.processes.values.compactMap(\.parentAI))
     for agent in meter.recent.prefix(1024) {
       guard sources.indices.contains(agent.provider), sources[agent.provider].enabled,
             !live.duplicatedSessions.contains(agent.id), agent.id.utf8.count <= 128,
             agent.id.hasPrefix(keys[agent.provider] + "-"), agent.last > 0,
             agent.last <= meter.updated else { continue }
-      let quiet = meter.updated - agent.last
+      let since = max(agent.last, agent.busySince ?? 0)
+      guard since <= meter.updated else { continue }
+      let quiet = meter.updated - since
       let scope = String(agent.id.prefix(32))
       let jobs = agent.jobs ?? []
       if !agent.running || (jobs.isEmpty && agent.jobsPartial != true) {
         guard !agent.running || (agent.busySince ?? 0) > 0 else { continue }
-        let since = max(agent.last, agent.busySince ?? 0)
-        guard since <= meter.updated else { continue }
         scan.add(IncidentObservation(.agent, scope: scope, key: agent.id,
-          title: "Busy signal without recent activity", triggered: agent.running && meter.updated - since >= 600,
-          confidence: "low", observed: Double(meter.updated - since), unit: "seconds", samples: 1,
+          title: "Busy signal without recent activity", triggered: agent.running && quiet >= 600,
+          confidence: "low", observed: Double(quiet), unit: "seconds", samples: 1,
           cause: "A long operation, pending approval or missing event may explain the quiet interval.",
           action: "Check the session for a prompt or new activity. A busy signal cannot prove a stall.",
           evidence: ["lastActivity": agent.last, "busy": agent.running, "minimumSeconds": 600]))
         continue
       }
-      guard let load = live.impact?.load, load.seconds > 0, load.seconds <= 95 else { continue }
+      guard agent.jobsPartial != true, let impact = live.impact, impact.includeChildren != false,
+            (0.1...95).contains(impact.load.seconds) else { continue }
+      let load = impact.load
       for job in jobs.prefix(256) {
         guard job.start > 0, let row = live.process(for: job, owner: agent),
               let born = row.born, !parents.contains(row.id), let cpu = row.cpu, cpu.isFinite, cpu >= 0,

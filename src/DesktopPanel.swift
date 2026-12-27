@@ -262,12 +262,11 @@ struct DesktopPanelView: View {
     VStack(alignment: .leading, spacing: 4) {
       columns("Estimated USD", s.periods.map(\.id)).foregroundStyle(soft)
       ForEach(ClaudePrice.list, id: \.name) { price in
-        columns(price.name.replacingOccurrences(of: "Claude ", with: ""), s.periods.map { dollars(price.estimate($0)) })
+        columns(price.name.replacingOccurrences(of: "Claude ", with: ""), s.periods.map { ClaudePrice.widgetDollars(price.estimate($0)) })
       }
       columns("Tokens", s.periods.map { compact($0.counts.total) }).foregroundStyle(soft)
     }.help("Estimate at list prices checked \(ClaudePrice.checked). Excludes electricity and hardware.")
   }
-  private func dollars(_ v: Double) -> String { v >= 100 ? String(format: "$%.0f", v) : ClaudePrice.dollars(v) }
   private func columns(_ label: String, _ values: [String]) -> some View {
     HStack(spacing: 0) {
       Text(label).minimumScaleFactor(0.85)

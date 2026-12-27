@@ -3,6 +3,8 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,6 +23,18 @@ runtime = tool("windows-runtime")
 
 
 class PackagingTests(unittest.TestCase):
+    def test_wrong_qt_archive_rejected_before_staging(self):
+        script = Path(__file__).resolve().parents[1] / "Packaging/Qt/notices.py"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "qtbase-6.8.3.tar.gz").write_bytes(b"unexpected source")
+            target = root / "package"
+            target.mkdir()
+            result = subprocess.run([sys.executable, "-B", script, target], cwd=root, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"Review the Qt Base source archive", result.stderr)
+            self.assertFalse(list(target.iterdir()))
+
     def test_release_label(self):
         numeric = {"CFBundleShortVersionString": "0.7.0"}
         self.assertEqual(versions.release_version(numeric), "0.7.0")

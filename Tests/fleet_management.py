@@ -34,7 +34,13 @@ def check(binary: Path) -> None:
 
         if invoke("index", "status").get("testProfile") is not True:
             raise RuntimeError("This build does not acknowledge an isolated test profile")
+        guide = invoke("fleet", "--help")
+        assert "watch [--history] [--once]" in guide.get("fleet", guide.get("help", ""))
+        # Watchers may normally poll SSH. A disposable profile must decline
+        # even a one-cycle request before opening a sampler, socket or lease.
+        invoke("fleet", "watch", "--history", "--once", fail=True)
         data = home / "data"
+        assert not (data / "FleetWatcher.lock").exists()
         assert invoke("manage", "identity")["machineID"] is None
         assert not (data / "fleet-policy.json").exists()
         invoke("manage", "preview", "@local", "suspend", fail=True)

@@ -108,7 +108,7 @@ struct Setup: View {
   }
   func pick() {
     let name = store.label.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard ProfileSettings.validLabel(name,in:store.draft) else {
+    guard ProfileSettings.validLabel(name,in:store.draft,kind:store.sourceKind) else {
       store.note = "Choose a unique label starting with a letter or number, up to 32 characters."
       return
     }

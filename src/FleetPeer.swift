@@ -301,7 +301,7 @@ extension MachineReport {
     }
     for p in sample.rows {
       var row=[String:Double]()
-      row["cpuPct"]=sample.load.share(p.cpu)
+      row["cpuPct"]=Self.cpu(sample.load.share(p.cpu))
       row["memoryBytes"]=p.memory.map(Double.init)
       row["readBps"]=perSecond(p.read,sampleSeconds).map(Double.init)
       row["writeBps"]=perSecond(p.written,sampleSeconds).map(Double.init)
@@ -390,7 +390,7 @@ enum FleetHub {
        FleetRetry.load(peer,sync:true)?.delayed(at:epoch()) != true {
       do {
         let options = try FleetControlCommand.Options(["sync", peer.id, "--sync", device.synchronization.rawValue])
-        _ = try FleetSync.run(options, now:epoch(), automatic:true)
+        _ = try FleetSync.run(options, now:epoch(), automatic:true, revision:device.revision)
         FleetRetry.clear(peer,sync:true)
       } catch {
         try? FleetRetry.record(peer,success:false,now:epoch(),cadence:60,sync:true)
@@ -429,26 +429,42 @@ enum FleetHub {
   agentmeter fleet add HOST --hub [--windows] [--exclude MY_NAME]
   Run the dashboard or fleet watch. Use a private HTTPS proxy to 127.0.0.1:8098.
   Hub links import direct hosts only. Never publish the private phone path.
-  agentmeter fleet list | pause HOST | resume HOST | remove HOST | refresh [HOST] | watch
+  agentmeter fleet list | pause HOST | resume HOST | remove HOST | refresh [HOST]
+  agentmeter fleet watch [--history] [--once]
   Add a trusted SSH alias or hostname. Automatic polling defaults to 60 seconds and backs off on failure.
   For a headless hub run watch in the foreground. Refresh polls once.
+  --history also indexes local usage and minute resource samples for authorized history sync.
+  --once ends after one watch cycle. Neither option enables sharing or grants access.
   Diagnostics include stale machines. Other detail queries require fresh samples. Use machines --json for full cached reports.
   """
+  private static func validateWatch(_ args:[String]) throws {
+    let options = args.dropFirst()
+    guard Set(options).count == options.count,
+          options.allSatisfy({ $0 == "--history" || $0 == "--once" }) else { throw EngineFailure(guide) }
+  }
+
   static func run(_ args:[String]) {
     let json = args.contains("--json")
     let arguments = args.filter { $0 != "--json" }
     do {
       let watch = arguments.first == "watch"
-      if watch && arguments.count != 1 { throw EngineFailure(guide) }
+      if watch {
+        try validateWatch(arguments)
+        guard ProcessInfo.processInfo.environment["AGENTMETER_TEST_HOME"] == nil else {
+          throw EngineFailure("Fleet watchers are disabled in isolated test profiles.",2)
+        }
+      }
       if watch && !Aggregator.claim() { throw EngineFailure("Another watcher owns this profile or storage is unavailable.",2) }
       repeat {
         let start = Date()
-        let output = try response(arguments, now:epoch())
+        var output = try response(arguments, now:epoch())
         #if os(macOS) || os(Linux)
-        if watch && HubRole.load() != nil {
+        if watch && (arguments.contains("--history") || HubRole.load() != nil) {
           let done = DispatchSemaphore(value:0)
-          Aggregator.shared.tick(gui:false) { state in
-            FileHandle.standardError.write(Data((state+"\n").utf8)); done.signal()
+          let record: ([String:Any]) -> Void = { output["localHistory"] = $0 }
+          Aggregator.shared.tick(gui:false,history:arguments.contains("--history") ? record : nil) { state in
+            if !state.isEmpty { FileHandle.standardError.write(Data((state+"\n").utf8)) }
+            done.signal()
           }
           done.wait()
         }
@@ -459,6 +475,7 @@ enum FleetHub {
           print(String(decoding:data,as:UTF8.self))
         }
         if refreshFailed(arguments, output) { exit(2) }
+        if watch && arguments.contains("--once") { return }
         if watch { Thread.sleep(until:start.addingTimeInterval(60)) }
       } while watch
     } catch let failure as EngineFailure { Report.fail(failure.message, failure.code) }
@@ -480,8 +497,11 @@ enum FleetHub {
     switch a.first {
     case "refresh","watch":
       let watch = a.first == "watch"
-      guard a.count == 1 || (!watch && a.count == 2 && match(a[1]) != nil) else { throw EngineFailure(guide) }
-      let targets = a.count == 2 ? [match(a[1])!] : peers
+      let targets: [FleetPeer]
+      if watch { try validateWatch(a); targets = peers }
+      else if a.count == 1 { targets = peers }
+      else if a.count == 2, let selected = match(a[1]) { targets = [selected] }
+      else { throw EngineFailure(guide) }
       let lock = NSLock()
       let context = EngineContext.active
       var results = [String:String]()

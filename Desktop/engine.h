@@ -50,10 +50,8 @@ inline bool handles(const QStringList &arguments)
     const auto name = arguments.value(arguments.value(0)=="help" ? 1 : 0).toUtf8();
     return am_engine_v1_handles(reinterpret_cast<const uint8_t *>(name.constData()),name.size()) == 1;
 }
-inline int command(const QStringList &arguments)
+inline int printResult(const QJsonObject &result, int status)
 {
-    int status = 0;
-    const auto result = request(arguments, {}, {}, true, &status);
     auto text = result.value(status ? "error" : "text").toString().toUtf8();
     if (!text.isEmpty()) {
         if (!text.endsWith('\n')) text.append('\n');
@@ -61,6 +59,12 @@ inline int command(const QStringList &arguments)
         if (!stream.open(status ? stderr : stdout,QIODevice::WriteOnly) || stream.write(text)!=text.size() || !stream.flush())
             return 2;
     }
-    return status;
+    return status ? status : result.value("exit").toInt();
+}
+inline int command(const QStringList &arguments)
+{
+    int status = 0;
+    const auto result = request(arguments, {}, {}, true, &status);
+    return printResult(result,status);
 }
 }

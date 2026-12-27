@@ -12,12 +12,26 @@ jobs:
           persist-credentials: false
       - run: bash Packaging/release.sh
       - run: bash Tests/dashboard.sh
-      - run: AgentMeter.app/Contents/Helpers/agentmeter --help
-      - run: python3 Tests/engine.py AgentMeter.app/Contents/Helpers/agentmeter
-      - run: python3 Tests/fleet_management.py AgentMeter.app/Contents/Helpers/agentmeter
+      - name: Compare the Mac installer and ZIP payloads without installing
+        run: |
+          version=$(python3 Packaging/Qt/release_version.py)
+          out="outputs/v$version"
+          base="$out/AgentMeter-$version-macOS-$(uname -m)"
+          (cd "$out" && shasum -a 256 -c SHA256SUMS)
+          scratch=$(mktemp -d)
+          pkgutil --expand-full "$base.pkg" "$scratch/Installer"
+          ditto -x -k "$base.zip" "$scratch/Zip"
+          app="$scratch/Installer/Payload/Applications/AgentMeter.app"
+          codesign --verify --deep --strict "$app"
+          diff -qr "$app" "$scratch/Zip/AgentMeter.app"
+          echo "PACKAGED_CLI=$app/Contents/Helpers/agentmeter" >> "$GITHUB_ENV"
+      - run: '"$PACKAGED_CLI" --help'
+      - run: python3 Tests/engine.py "$PACKAGED_CLI"
+      - run: python3 Tests/packaged_sqlite.py "$PACKAGED_CLI"
+      - run: python3 Tests/fleet_management.py "$PACKAGED_CLI"
       - name: Upgrade from the published Mac helper with a disposable profile
         if: runner.arch == 'ARM64'
-        run: python3 Tests/package_upgrade.py AgentMeter.app/Contents/Helpers/agentmeter
+        run: python3 Tests/package_upgrade.py "$PACKAGED_CLI"
       - run: swift test
   linux-core:
     runs-on: ubuntu-latest
@@ -61,8 +75,11 @@ jobs:
           # Older Qt Mac kits link the AGL framework removed from the current SDK.
           version: ${{ runner.os == 'macOS' && '6.11.2' || '6.8.3' }}
       - run: cmake -S Desktop -B build-desktop -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build-desktop --config Release --parallel 2
-      - run: ctest --test-dir build-desktop -C Release --output-on-failure
+      - id: build_desktop
+        run: cmake --build build-desktop --config Release --parallel 2
+      # Check the Windows console transport separately before publishing the
+      # package artifact so both installer and console failures are reported.
+      - run: ctest --test-dir build-desktop -C Release --output-on-failure -E '^quota-terminal$'
         env:
           AGENTMETER_TEST_VIEW: ${{ github.workspace }}/build-desktop/preview
       - if: runner.os == 'Windows'
@@ -167,20 +184,28 @@ jobs:
           $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
           & $python Tests/engine.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python Tests/packaged_sqlite.py "$target/AgentMeter-CLI/agentmeter.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/fleet_management.py "$target/AgentMeter-CLI/agentmeter.exe"
       - name: Build and test the Linux AppImage
         if: runner.os == 'Linux'
         run: bash Packaging/Qt/linux.sh
-      - name: Upgrade a Linux CLI profile and recheck the standalone archive
+      - name: Upgrade a Linux CLI profile and verify the extracted AppImage and standalone CLI
         if: runner.os == 'Linux'
         run: |
           workspace=$(mktemp -d)
           tar -xzf dist/*-CLI.tar.gz -C "$workspace"
+          image=$(realpath dist/*.AppImage)
+          (cd "$workspace" && "$image" --appimage-extract >/dev/null)
           export PATH=/usr/bin:/bin
           unset LD_LIBRARY_PATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH DISPLAY WAYLAND_DISPLAY
           python3 Tests/package_upgrade.py "$workspace/AgentMeter-CLI/agentmeter"
-          python3 Tests/engine.py "$workspace/AgentMeter-CLI/agentmeter"
-          python3 Tests/fleet_management.py "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/engine.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/packaged_sqlite.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/fleet_management.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+      - name: Verify the isolated Windows quota terminal
+        if: runner.os == 'Windows' && !cancelled() && steps.build_desktop.outcome == 'success'
+        run: ctest --test-dir build-desktop -C Release --output-on-failure --no-tests=error -R '^quota-terminal$'
       - uses: actions/upload-artifact@v4
         if: runner.os != 'macOS'
         with:

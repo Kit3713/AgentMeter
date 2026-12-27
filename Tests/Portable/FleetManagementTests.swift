@@ -186,3 +186,74 @@ final class FleetManagementTests: XCTestCase {
     }
   }
 }
+
+extension FleetManagementTests {
+  func testLostBeforeDispatchKeepsControllerUncertaintyAndNoRetry() throws {
+    let now = epoch()
+    try paired(now) { remote, actor, _, call in
+      try EngineContext.$active.withValue(remote) { try grant(actor,"maintenance",now:now) }
+      let preview = try FleetExchange.execute(Options(["preview","studio","suspend"]),now:now,transport:call)
+      let id = try XCTUnwrap(preview["request"] as? String)
+      let apply = try Options(["apply","studio",id,"--apply"])
+      var submitted = 0
+      let lost: FleetExchange.Transport = { _,_ in submitted += 1; throw FleetOperator.unavailable }
+      XCTAssertThrowsError(try FleetExchange.execute(apply,now:now+1,transport:lost))
+      let status = try FleetExchange.execute(Options(["status","studio",id]),now:now+2,transport:call)
+      XCTAssertEqual(status["phase"] as? String,"uncertain")
+      XCTAssertEqual(status["targetPhase"] as? String,"prepared")
+      XCTAssertNotNil(status["warning"])
+      XCTAssertThrowsError(try FleetExchange.execute(apply,now:now+3,transport:lost))
+      XCTAssertEqual(submitted,1)
+      XCTAssertEqual(try EngineContext.$active.withValue(remote) { try FleetPolicy.load()?.suspended },false)
+    }
+  }
+
+  func testStaleGrantReviewAndOptOut() throws {
+    let now = epoch()
+    try paired(now) { _, actor, target, _ in
+      XCTAssertThrowsError(try run(["grant","self","--role","observer","--allow","usage"],now))
+      XCTAssertThrowsError(try run(["enroll","studio","--id",target,"--channel","STUDIO"],now))
+      let flags = ["grant","self","--role","operator","--allow","maintenance"]
+      let old = try XCTUnwrap(run(flags,now)["revision"] as? String)
+      _ = try run(["label","studio","--group","other","--apply"],now)
+      XCTAssertThrowsError(try run(flags+["--apply","--expected",old],now))
+      _ = try run(flags+["--apply"],now)
+      XCTAssertEqual(MachineReport(name:"example",platform:"Linux",sample:FleetFixtures.impact(now)).machineID,actor)
+      _ = try run(["disable","--apply"],now)
+      XCTAssertNil(MachineReport(name:"example",platform:"Linux",sample:FleetFixtures.impact(now)).machineID)
+      XCTAssertTrue(try XCTUnwrap(FleetPolicy.load()).grants.isEmpty)
+      XCTAssertTrue(try XCTUnwrap(FleetPolicy.load()?.devices["studio"]?.revoked))
+      XCTAssertThrowsError(try run(flags+["--apply"],now))
+      XCTAssertEqual(try identity(now),actor)
+      let peer = try XCTUnwrap(FleetHub.list().first)
+      XCTAssertThrowsError(try run(["forget","studio","--apply"],now))
+      try FleetHub.remove(peer)
+      _ = try run(["forget","studio","--apply"],now)
+      XCTAssertTrue(try XCTUnwrap(FleetPolicy.load()).devices.isEmpty)
+      XCTAssertTrue(try XCTUnwrap(FleetPolicy.load()).grants.isEmpty)
+    }
+  }
+
+  func testLegacyAuditSchemaAndGrantSubject() throws {
+    try FleetFixtures.isolated {
+      do {
+        let db = try IndexDatabase(url:FleetJournal.file,write:true,create:true)
+        try db.run("""
+          CREATE TABLE audit(seq INTEGER PRIMARY KEY AUTOINCREMENT, observed INTEGER NOT NULL,
+            actor TEXT NOT NULL, target TEXT NOT NULL, request TEXT NOT NULL, operation TEXT NOT NULL, outcome TEXT NOT NULL);
+          INSERT INTO audit(observed,actor,target,request,operation,outcome) VALUES(1,'a','b','c','grant','verified');
+          PRAGMA user_version=1;
+          """)
+      }
+      let now = epoch()
+      XCTAssertEqual(try FleetJournal(write:false).entries(limit:1).first?["timestamp"] as? Int,1)
+      let owner = try identity(now)
+      try grant(FleetFixtures.north,"maintenance",now:now)
+      let events = try FleetJournal(write:false).entries(limit:6)
+      XCTAssertEqual(events.first?["subject"] as? String,FleetFixtures.north)
+      XCTAssertEqual(events.first?["actor"] as? String,owner)
+      XCTAssertEqual(events.first?["target"] as? String,owner)
+      XCTAssertEqual(events.last?["timestamp"] as? Int,1)
+    }
+  }
+}

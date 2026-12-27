@@ -26,6 +26,8 @@ int main(int argc, char **argv) {
         for (int i = 1; i < argc; ++i) if (strcmp(argv[i], expected[i - 1])) return 1100 + i;
         HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
         if (!GetConsoleMode(output, &mode)) return 1200 + (int)GetLastError();
+        if (!GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode)) return 1400 + (int)GetLastError();
+        if (!GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode)) return 1500 + (int)GetLastError();
         // A real CLI writes to the console handle. Use the same path without
         // CRT text-mode buffering, redirection or code page conversion.
         const wchar_t marker[] = L"SYNTHETIC-QUOTA";
@@ -48,7 +50,8 @@ int main(int argc, char **argv) {
     FreeEnvironmentStringsW(env);
     if (n <= 0 || !ready(bytes, n)) {
         fprintf(stderr, "quota-terminal: missing synthetic marker. Bytes=%d, Win32/child status=%lu "
-                "(1000+argc, 1100+argument, 1200+console error, 1300+write error).\n", n, (unsigned long)status);
+                "(1000+argc, 1100+argument, 1200+stdout, 1300+write, 1400+stdin, 1500+stderr).\n",
+                n, (unsigned long)status);
         return 6;
     }
     if (am_quota_claude_windows(NULL, NULL, NULL, bytes, sizeof(bytes), 1, ready) != -1)

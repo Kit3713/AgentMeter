@@ -6,10 +6,10 @@ project(AgentMeterDesktop LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(AGENTMETER_CLI_ONLY "Build a headless reporter without Qt Widgets or a display server" OFF)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Sql Network Concurrent)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network)
 qt_standard_project_setup(REQUIRES 6.8)
 if(NOT AGENTMETER_CLI_ONLY)
-    find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Concurrent)
 endif()
 
 # Use the same SwiftPM product as the native tests. SwiftPM tracks its own
@@ -62,8 +62,9 @@ endif()
 
 # Both entry points link one reader, sampler, quota policy and query implementation.
 qt_add_library(MeterEngine STATIC ../SharedCore/FleetSetup.c ../SharedCore/PhoneServer.c cli.cpp live.h limits.h meter.h meter.cpp counters.cpp)
+target_sources(MeterEngine PRIVATE testprofile.cpp testprofile.h)
 target_include_directories(MeterEngine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
-target_link_libraries(MeterEngine PUBLIC AgentMeterEngine Qt6::Core Qt6::Network PRIVATE Qt6::Sql Qt6::Concurrent)
+target_link_libraries(MeterEngine PUBLIC AgentMeterEngine Qt6::Core Qt6::Network)
 if(APPLE)
     target_sources(MeterEngine PRIVATE ../SharedCore/GPU.c ../SharedCore/Tasks.c)
     target_link_libraries(MeterEngine PRIVATE "-framework IOKit" "-framework CoreFoundation")
@@ -85,6 +86,11 @@ add_test(NAME headless COMMAND agentmeter --version --json)
 qt_add_executable(engine_abi ../Tests/EngineABI.c)
 target_link_libraries(engine_abi PRIVATE AgentMeterEngine)
 add_test(NAME swift-engine-abi COMMAND engine_abi)
+# The synthetic reader benchmark keeps the real desktop reader alive across
+# polls. Build it explicitly and run it through Tests/index_reader.py.
+qt_add_executable(index_reader_benchmark ../Tests/IndexReader.cpp)
+target_link_libraries(index_reader_benchmark PRIVATE MeterEngine)
+set_target_properties(index_reader_benchmark PROPERTIES EXCLUDE_FROM_ALL TRUE)
 if(WIN32)
     # The child process is a fixture in the same executable. No provider is started.
     qt_add_executable(quota_terminal_test
@@ -99,7 +105,7 @@ if(AGENTMETER_CLI_ONLY)
 endif()
 
 qt_add_executable(AgentMeterDesktop WIN32 MACOSX_BUNDLE main.cpp insights.h)
-target_link_libraries(AgentMeterDesktop PRIVATE MeterEngine Qt6::Widgets Qt6::Concurrent Qt6::Sql)
+target_link_libraries(AgentMeterDesktop PRIVATE MeterEngine Qt6::Widgets Qt6::Concurrent)
 if(WIN32)
     target_sources(AgentMeterDesktop PRIVATE ../Packaging/Qt/icon.rc)
     target_include_directories(AgentMeterDesktop PRIVATE ../Packaging/Qt)
@@ -107,6 +113,13 @@ endif()
 add_test(NAME desktop COMMAND AgentMeterDesktop --self-test)
 set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME ipc COMMAND AgentMeterDesktop --ipc-test)
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME isolated-desktop
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../Tests/desktop_profile.py"
+            "$<TARGET_FILE:AgentMeterDesktop>" "$<TARGET_FILE:agentmeter>")
+    set_tests_properties(isolated-desktop PROPERTIES TIMEOUT 90)
+endif()
 
 # Exercise the actual panel widgets against a temporary Swift history.
 qt_add_executable(panel_tests ../Tests/PanelTests.cpp)

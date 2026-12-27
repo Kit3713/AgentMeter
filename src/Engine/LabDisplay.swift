@@ -28,7 +28,8 @@ extension LabCommand {
       if let counters = result["processes"] as? Row {
         var fields = ["Runtime processes", text(counters["state"])]
         if counters["state"] as? String == "fresh" {
-          fields += [number(counters["runtimeCPUPct"],"% CPU"), number(counters["runtimeCPUCores"]," cores"),
+          let cores = number(counters["runtimeCPUCores"])
+          fields += [number(counters["runtimeCPUPct"],"% CPU"), cores + (cores == "1" ? " core" : " cores"),
                      number(counters["runtimeMemoryBytes"]," B RAM"), number(counters["workerGPUMsPerSecond"]," worker GPU ms/s")]
         }
         lines.append(fields.joined(separator:" · "))
@@ -39,8 +40,9 @@ extension LabCommand {
       let compare = result["vary"] as? String
       if result["partial"] as? Bool == true { lines.append("Incomplete history. Findings suppressed.") }
       if let compare {
-        lines.append(compare + " " + text(result["before"]) + " → " + text(result["after"]) +
-                     " · " + number(result["matches"]) + " matched groups · " + number(result["unmatchedRequests"]) + " unmatched")
+        let groups = number(result["matches"], result["matches"] as? Int == 1 ? " matched group" : " matched groups")
+        let versions = compare + " " + text(result["before"]) + " → " + text(result["after"])
+        lines.append([versions, groups, number(result["unmatchedRequests"], " unmatched")].joined(separator: " · "))
       } else if result["state"] as? String != "no-source" {
         let samples = result["observations"] as? Int ?? 0, groups = result["matches"] as? Int ?? 0
         lines.append("\(samples) " + (samples == 1 ? "observation" : "observations") + " · " +
@@ -53,7 +55,7 @@ extension LabCommand {
         if let quantization = row["quantization"] as? String { fields.append(text(quantization)) }
         let metrics = row["metrics"] as? [String:Row] ?? [:]
         if compare != nil {
-          fields.append(number(row["beforeRequests"]) + " → " + number(row["afterRequests"]) + " requests")
+          fields.append("requests " + number(row["beforeRequests"]) + " → " + number(row["afterRequests"]))
           fields.append(text(row["assessment"]))
           let slower = row["slower"] as? [String] ?? []
           for key in slower { fields.append(key + " " + number(metrics[key]?["medianChangePct"],"%")) }

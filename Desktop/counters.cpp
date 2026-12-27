@@ -5,23 +5,7 @@
 #include <psapi.h>
 #include <pdh.h>
 #include <pdhmsg.h>
-
-// An SSH login may have a different session number from the desktop. Compare
-// account SIDs instead. Skip processes whose owner cannot be established.
-static QByteArray ownerSid(HANDLE process)
-{
-    HANDLE token=nullptr;
-    if (!OpenProcessToken(process,TOKEN_QUERY,&token)) return {};
-    DWORD size=0;
-    GetTokenInformation(token,TokenUser,nullptr,0,&size);
-    QByteArray user(size,0),sid;
-    if (size && GetTokenInformation(token,TokenUser,user.data(),size,&size)) {
-        const auto value=reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid;
-        if (IsValidSid(value)) sid=QByteArray(static_cast<const char*>(value),GetLengthSid(value));
-    }
-    CloseHandle(token);
-    return sid;
-}
+#include "../SharedCore/ProcessOwner.h"
 #elif defined(Q_OS_LINUX)
 #include <sys/stat.h>
 #include <unistd.h>
@@ -33,6 +17,14 @@ static QByteArray ownerSid(HANDLE process)
 #include <mach/mach_time.h>
 #include <unistd.h>
 #endif
+
+static bool validProcessName(const QString &name)
+{
+    if (name.isEmpty()) return false;
+    for (const QChar ch : name)
+        if (ch.category() == QChar::Other_Control) return false;
+    return true;
+}
 
 // Build an adapter-local PID index. Swift's native sampler and this adapter
 // use the same bounded walk, including the rules for idle desktop helpers.
@@ -50,7 +42,7 @@ Processes attributeProcesses(const Processes &all,qint64 monitor,bool children)
         const auto &sample = *all.constFind(pid);
         const auto name = sample.name.toUtf8();
         nodes.append(am_process_node(pid, indices.value(sample.parent, -1), sample.born,
-                                     name.contains(char(0)) ? "" : name.constData(), false));
+                                     validProcessName(sample.name) ? name.constData() : "", false));
     }
     for (int32_t i = 0; i < ids.size(); ++i) {
         const auto route = am_process_route(nodes.constData(), size_t(nodes.size()), i, monitor, children);
@@ -100,16 +92,17 @@ Processes processes(Sample *self,bool children)
     if (list == INVALID_HANDLE_VALUE) return found;
     PROCESSENTRY32W info{};
     info.dwSize = sizeof(info);
-    const auto owner=ownerSid(GetCurrentProcess());
-    if (!owner.isEmpty() && Process32FirstW(list,&info)) {
+    AMProcessOwner owner{};
+    if (am_process_owner(GetCurrentProcess(),&owner) && Process32FirstW(list,&info)) {
         do {
-            remember(info.th32ProcessID, info.th32ParentProcessID, QString::fromWCharArray(info.szExeFile));
+            const auto name = QString::fromWCharArray(info.szExeFile);
+            if (validProcessName(name)) remember(info.th32ProcessID, info.th32ParentProcessID, name);
         } while (Process32NextW(list,&info));
         for (auto [pid,name] : std::as_const(names).asKeyValueRange()) {
             if (!candidate(pid)) continue;
             auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,DWORD(pid));
             if (!handle) continue;
-            if (ownerSid(handle)!=owner) { CloseHandle(handle); continue; }
+            if (!am_process_owned_by(handle,&owner)) { CloseHandle(handle); continue; }
             FILETIME start,exit,kernel,user;
             DWORD exitCode = 0;
             if (GetProcessTimes(handle,&start,&exit,&kernel,&user) && ticks(start) > 0 &&
@@ -156,7 +149,8 @@ Processes processes(Sample *self,bool children)
         const auto stat = f.read(4096);
         const auto start = stat.indexOf('('), end = stat.lastIndexOf(')');
         if (start < 0 || end <= start) continue;
-        const auto name = QString::fromLocal8Bit(stat.mid(start+1,end-start-1));
+        const auto name = QString::fromUtf8(stat.mid(start+1,end-start-1));
+        if (!validProcessName(name)) continue;
         const auto fields = stat.mid(end+2).split(' ');
         if (fields.size() < 22 || fields[0] == "Z" || fields[0] == "X") continue;
         // /proc/PID/stat field 22 is the raw start time in clock ticks since
@@ -200,13 +194,14 @@ Processes processes(Sample *self,bool children)
         const auto fields = raw.mid(end+2).split(' ');
         if (start < 0 || end <= start || fields.size() < 22 || fields[0] == "Z" || fields[0] == "X" ||
             fields[19].toULongLong()!=p.born || fields[1].toLongLong()!=parents.value(it.key()) ||
-            QString::fromLocal8Bit(raw.mid(start+1,end-start-1)) != p.name) {
+            QString::fromUtf8(raw.mid(start+1,end-start-1)) != p.name) {
             it = found.erase(it);
             continue;
         }
         ++it;
     }
 #elif defined(Q_OS_MACOS)
+    if (getuid() != geteuid()) return found;
     mach_timebase_info_data_t scale{};
     mach_timebase_info(&scale);
     QVector<int> ids(qMax(2048,proc_listallpids(nullptr,0)+512));
@@ -226,13 +221,15 @@ Processes processes(Sample *self,bool children)
         proc_bsdinfo info{};
         if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof(info)) != sizeof(info) ||
             info.pbi_uid != geteuid() || info.pbi_status == SZOMB) continue;
+        const auto name = basename(info);
+        if (!validProcessName(name)) continue;
         births.insert(pid, birth(info));
-        remember(pid,info.pbi_ppid,basename(info));
+        remember(pid,info.pbi_ppid,name);
     }
     for (auto [pid,name] : std::as_const(names).asKeyValueRange()) {
         if (!candidate(pid)) continue;
         rusage_info_v2 usage{};
-        if (proc_pid_rusage(pid,RUSAGE_INFO_V2,reinterpret_cast<rusage_info_t*>(&usage))) continue;
+        const bool measured = proc_pid_rusage(pid,RUSAGE_INFO_V2,reinterpret_cast<rusage_info_t*>(&usage)) == 0;
         proc_bsdinfo identity{};
         if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&identity,sizeof(identity)) != sizeof(identity) ||
             identity.pbi_uid != geteuid() || identity.pbi_status == SZOMB ||
@@ -242,11 +239,13 @@ Processes processes(Sample *self,bool children)
         p.name = name;
         p.born = birth(identity);
         p.started = qint64(identity.pbi_start_tvsec);
-        if (scale.denom) p.seconds = (double(usage.ri_user_time) + double(usage.ri_system_time)) *
-                                     scale.numer / scale.denom / 1e9;
-        p.memory = qint64(usage.ri_phys_footprint);
-        p.read = qint64(usage.ri_diskio_bytesread);
-        p.written = qint64(usage.ri_diskio_byteswritten);
+        if (measured) {
+            if (scale.denom) p.seconds = (double(usage.ri_user_time) + double(usage.ri_system_time)) *
+                                         scale.numer / scale.denom / 1e9;
+            if (usage.ri_phys_footprint <= INT64_MAX) p.memory = qint64(usage.ri_phys_footprint);
+            if (usage.ri_diskio_bytesread <= INT64_MAX) p.read = qint64(usage.ri_diskio_bytesread);
+            if (usage.ri_diskio_byteswritten <= INT64_MAX) p.written = qint64(usage.ri_diskio_byteswritten);
+        }
         found.insert(pid,p);
     }
 #endif
@@ -285,7 +284,11 @@ QJsonObject rates(const Processes &before, const Processes &now, double seconds,
             {"directWriteBps",directSamples ? QJsonValue(directWrite/seconds) : QJsonValue::Null},
             {"childWriteBps",childSamples ? QJsonValue(childWrite/seconds) : QJsonValue::Null},{"cpuSamples",nCpu},{"memorySamples",nRam},
             {"readSamples",nRead},{"writeSamples",nWrite},
+            // Preserve the measured sum for history when counters sampled
+            // at different instants slightly exceed the display's 100% scale.
+            {"cpuPctRaw",nCpu ? QJsonValue(cpu) : QJsonValue::Null},
             {"cpuPct",nCpu ? QJsonValue(qMin(100.0,cpu)) : QJsonValue::Null},
+            {"sampleSkew",nCpu ? QJsonValue(am_process_skew(cpu,-1)) : QJsonValue::Null},
             {"memoryBytes",nRam ? QJsonValue(ram) : QJsonValue::Null},
             {"readBps",nRead ? QJsonValue(read / seconds) : QJsonValue::Null},
             {"writeBps",nWrite ? QJsonValue(write / seconds) : QJsonValue::Null}};
@@ -441,14 +444,16 @@ HostCounters hostCounters()
 void attachHost(QJsonObject &out,const HostCounters &old,const HostCounters &h,double seconds)
 {
     auto rate=[&](qint64 a,qint64 b)->QJsonValue {
-        if (seconds<0.1 || seconds>95 || h.devices.isEmpty() || h.devices!=old.devices ||
+        if (!am_process_seconds(seconds) || h.devices.isEmpty() || h.devices!=old.devices ||
             a<0 || b<a) return QJsonValue::Null;
         return (b-a)/seconds;
     };
     out["sampleSeconds"]=seconds;
-    if (seconds>=0.1 && seconds<=95 && old.cpuBusy>=0 && h.cpuBusy>=old.cpuBusy && h.cpuTotal>old.cpuTotal)
+    if (am_process_seconds(seconds) && old.cpuBusy>=0 && h.cpuBusy>=old.cpuBusy && h.cpuTotal>old.cpuTotal)
         out["systemCPUPercent"]=qMin(100.,100*(h.cpuBusy-old.cpuBusy)/(h.cpuTotal-old.cpuTotal));
     else out.remove("systemCPUPercent");
+    if (out.value("cpuPctRaw").isDouble())
+        out["sampleSkew"]=am_process_skew(out.value("cpuPctRaw").toDouble(),out.value("systemCPUPercent").toDouble(-1));
     out["diskReadBps"]=rate(old.read,h.read);
     out["diskWriteBps"]=rate(old.written,h.written);
     if (h.physical>0) out["physicalBytes"]=h.physical;

@@ -24,6 +24,7 @@ The default update budget is 1,000 ms. Choose one through 600,000 ms. It is a wo
 | `unfinished` | Files with a trailing record still waiting for its newline. An update after completion picks up the record. |
 | `oversized` | Records over 16 MiB skipped through their newline, including when the record spans two updates. |
 | `unreadable` | Local sources whose permissions, file type, read operation or database prevented ingestion. |
+| `offline` | Previously indexed sources whose configured folder is unavailable. Their committed events remain visible. |
 | `generation` | Archive change counter for local caches. Use it only with the same archive and profile configuration. |
 
 Coverage includes the first and last observed event among enabled profiles. An observed span can contain gaps. `lastIndexed` is the last recorded import change, so repeated unchanged polls can leave this timestamp alone. Unknown fields are null. A completed pass cannot prove that deleted or unavailable source files were ever logged. The importer observes configured sources and never reconstructs missing sessions from quotas or process activity.
@@ -33,6 +34,8 @@ For a short idle measurement, `agentmeter index watch --count 5 --interval 1 --j
 ## What persists
 
 Each usage event is unique within its provider profile, independent of a display label. An absolute path and the same home-relative path resolve to the existing profile. Disabling a profile hides its events. Removing a log does not remove already committed observations. Each update reuses the previous byte position and a bounded tail fingerprint. Truncation, file replacement or a changed checkpoint can trigger replay. The same ID can contribute distinct tool-call evidence, but its usage is charged once. Changes outside the checkpoint with unchanged file identity, length and timestamp may go undetected.
+
+The live Qt reader and the bounded watcher remember completed file metadata and directory listings. Each poll checks file identity, size and modification time. The cache expires after a minute, an external generation change or a profile change. Bounds are 16,384 file entries, 1,024 directory listings, 32,768 child names and 4 MiB for path and name text. Entries beyond these bounds are checked against SQLite directly. Incomplete and oversized records retain their coverage indicators.
 
 The schema adds indexed model timings, quota samples, local runtime evidence and execution links to the established event format. Schema 2 records 64 recent change boundaries so a dashboard can refresh just the affected interval. It preserves missing counters and explicit zeros. Turn completion data requires a matching fingerprint on the final response. Conflicting helper evidence stays unattributed. A comparison can read multiple ranges in a single snapshot even while the collector appends.
 
@@ -67,3 +70,16 @@ The default is to keep all recorded history. A finite policy keeps 1 through 36,
 Retention affects the live index. Source logs, settings, independently saved backups and exports follow their own lifetimes. SQLite can reuse freed pages, so database file size may stay constant. Keep only the backups you need.
 
 All commands return exit 0 on a successful operation, 1 on an invalid request or 2 when the archive is unavailable, busy or incompatible. Check `partial` even after a successful update.
+
+## Exercise the live Qt reader
+
+After [configuring the Qt build](../Desktop/README.md), build the optional console test target. It is excluded from the installed app and ordinary builds.
+
+```sh
+cmake --build build-desktop --target index_reader_benchmark --config Release
+python3 -B Tests/index_reader.py build-desktop/index_reader_benchmark --files 10000 --repeat 8
+```
+
+For a multi-configuration Windows build, pass `build-desktop/Release/index_reader_benchmark.exe` to Python. The helper uses a fresh, isolated profile. Each file holds one synthetic usage record. The test times the actual Qt reader, native OS counters, Swift import, projection and returned display buckets. Only aggregate test counters and timing data are printed. It checks the initial import, unchanged polls, one append, source disappearance, an offline process restart and reconnection.
+
+The default warm samples run back to back. Add `--interval 3` to leave three seconds between samples or `--output report.json` to save a new report. Elapsed and CPU times exclude fixture creation, startup and time between samples. Memory includes the running process. Compare results only on matching hardware and workloads. A zero in process I/O does not establish a physical drive write count.

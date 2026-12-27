@@ -827,7 +827,7 @@ struct Dashboard: View {
           Text("≈"+String(n)).font(.caption.monospacedDigit())
         }
         if index == 4, let d = store.data,
-          !d.meter.signals.isEmpty || !(d.impact?.notes.isEmpty ?? true)
+          d.resourceFindings.contains(where: { $0.severity == "warning" })
         {
           Circle().fill(.orange).frame(width: 6, height: 6)
         }

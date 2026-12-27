@@ -297,3 +297,93 @@ extension IndexIngestionTests {
   }
   #endif
 }
+
+extension IndexIngestionTests {
+  func testStagedFileReaderRetriesOneCompleteBatchAfterCommitFailure() throws {
+    try isolated { _ in
+      let db = try Archive(write:true)
+      let h = History()
+      h.tick(now)
+      let reader = IndexFileReader(h)
+      try reader.attach(db)
+      let file = try log(0,"session.jsonl")
+      let first = try record("one")
+      try first.write(to:file)
+      let info = try XCTUnwrap(IndexMetadata(file.path))
+      XCTAssertTrue(try reader.readChunk(file,profile:0,info:info,inspectOnly:true).more)
+      XCTAssertFalse(reader.pending)
+      XCTAssertEqual(try reader.readChunk(file,profile:0,info:info).bytes,first.count)
+      XCTAssertEqual(try reader.readChunk(file,profile:0,info:info).bytes,0)
+      XCTAssertTrue(reader.pending)
+      try db.run("""
+        CREATE TEMP TRIGGER deny_cursor BEFORE INSERT ON cursors
+        BEGIN SELECT raise(ABORT,'fixture'); END;
+        """)
+      XCTAssertThrowsError(try reader.commit())
+      XCTAssertTrue(reader.pending)
+      XCTAssertEqual(h.pending.count,1)
+      XCTAssertTrue(try Archive().positions().isEmpty)
+      XCTAssertEqual(try facts(Archive()).count,0)
+      try db.run("DROP TRIGGER deny_cursor")
+      XCTAssertEqual(try reader.commit(),1)
+      XCTAssertFalse(reader.pending)
+      XCTAssertEqual(h.snapshot().meter.week[0].total,21)
+      XCTAssertEqual(try Archive().positions()["j0:"+file.path],first.count)
+      let second = try record("two")
+      try append(second,to:file)
+      let resumed = try reindex()
+      XCTAssertEqual(resumed.bytes,second.count)
+      XCTAssertEqual(resumed.events,1)
+      XCTAssertEqual(try facts(Archive()).count,2)
+    }
+  }
+
+  func testLiveOnlyReaderKeepsItsCursorsWithoutCreatingAnArchive() throws {
+    try isolated { _ in
+      let h = History()
+      h.tick(now)
+      let reader = IndexFileReader(h)
+      let file = try log(0,"session.jsonl")
+      let a = try record("first"), b = try record("second")
+      try (a + b.dropLast()).write(to:file)
+      let info = try XCTUnwrap(IndexMetadata(file.path))
+      XCTAssertTrue(try reader.readChunk(file,profile:0,info:info).unfinished)
+      try reader.commit()
+      XCTAssertTrue(h.pending.isEmpty)
+      XCTAssertEqual(try reader.readChunk(file,profile:0,info:info).bytes,0)
+      try append(Data([10]),to:file)
+      let after = try XCTUnwrap(IndexMetadata(file.path))
+      XCTAssertEqual(try reader.readChunk(file,profile:0,info:after).bytes,b.count)
+      try reader.commit()
+      XCTAssertEqual(h.snapshot().meter.week[0].total,42)
+      XCTAssertFalse(fm.fileExists(atPath:Archive.file.path))
+    }
+  }
+
+  func testExplicitNestedRootOwnsEachFileOnceAcrossReaderAndSweep() throws {
+    try isolated { root in
+      let outer = try log(0,"outer.jsonl"), nested = try log(0,"private/inner.jsonl")
+      let a = try record("same"), b = try record("same")
+      try a.write(to:outer)
+      try b.write(to:nested)
+      let inner = Source(label:"Secondary",key:"P02",kind:0,path:nested.deletingLastPathComponent().path,enabled:true)
+      let context = EngineContext(home:root,support:support,sources:sources + [inner])
+      try EngineContext.$active.withValue(context) {
+        let catalog = IndexCatalog()
+        XCTAssertEqual(catalog.folder(for:outer)?.profile,0)
+        XCTAssertEqual(catalog.folder(for:nested)?.profile,6)
+        let first = try reindex()
+        XCTAssertEqual(first.files,2)
+        XCTAssertEqual(first.events,2)
+        XCTAssertEqual(first.bytes,a.count + b.count)
+        XCTAssertEqual(Set(try facts(Archive()).map(\.source)),[0,6])
+        XCTAssertEqual(try reindex().bytes,0)
+      }
+      // Disable the inner account. Its cursor belongs to another source.
+      let fallback = try reindex()
+      XCTAssertEqual(fallback.bytes,b.count)
+      XCTAssertEqual(fallback.events,0)
+      XCTAssertEqual(try facts(Archive()).count,1)
+    }
+  }
+}

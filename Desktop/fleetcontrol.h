@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine.h"
+#include "testprofile.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
 #include <functional>
@@ -68,7 +69,7 @@ class FleetControlPanel final : public QWidget {
     using Reply = std::function<void(const QJsonObject &)>;
 
     void ask(QStringList arguments, Reply reply) {
-        if (busy) return;
+        if (busy || (TestProfile::interactive() && arguments != QStringList{"panel"})) return;
         arguments.prepend("manage");
         busy = true;
         refresh->setEnabled(false);
@@ -99,6 +100,7 @@ class FleetControlPanel final : public QWidget {
             sections = model.value("sections").toArray();
             summary->setText(model.value("summary").toString());
             note->setText(model.value("note").toString());
+            if (TestProfile::interactive()) note->setText("Test profile  ·  Fleet management is disabled.");
             const QSignalBlocker quiet(tabs);
             const int selected = tabs->currentIndex();
             while (tabs->count()) tabs->removeTab(0);
@@ -157,7 +159,7 @@ class FleetControlPanel final : public QWidget {
         coverage->setText(timeline.value("label").toString());
         coverage->setToolTip(timeline.value("tooltip").toString());
         minutes->showSeries(timeline);
-        forms = row.value("actions").toArray();
+        forms = TestProfile::interactive() ? QJsonArray{} : row.value("actions").toArray();
         actions->clear();
         for (const auto &form : std::as_const(forms))
             actions->addItem(form.toObject().value("title").toString());
@@ -233,6 +235,7 @@ class FleetControlPanel final : public QWidget {
         if (refreshList) reload();
     }
     void reviewSelection() {
+        if (TestProfile::interactive()) return;
         const int index=actions->currentIndex();
         if (index<0 || index>=forms.size()) return;
         const auto form=forms.at(index).toObject();
@@ -310,6 +313,7 @@ public:
         controls->addWidget(actions,1);
         actions->setAccessibleName("Available operations");
         controls->addWidget(review);
+        if (TestProfile::interactive()) { actions->hide(); review->hide(); }
         body->addLayout(controls);
         body->addWidget(message);
         connect(refresh,&QPushButton::clicked,this,[this] { message->hide(); reload(); });

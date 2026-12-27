@@ -121,6 +121,11 @@ final class DiagnosticsTests: XCTestCase {
     XCTAssertTrue(active.contains { $0.rule == .writes && $0.cause.contains("network") })
     XCTAssertFalse(scan.checks.contains { $0.host == "off" })
     XCTAssertEqual(scan.coverage["freshResources"] as? Int, 2)
+    first.timestamp = at + 10
+    let tolerated = try DiagnosticsCommand.fleet([first], period: period, options: prefs)
+    XCTAssertEqual(tolerated.coverage["freshResources"] as? Int, 1)
+    XCTAssertEqual(tolerated.checks.first { $0.rule == .coverage }?.observed, 0)
+    XCTAssertTrue(findings(tolerated).contains(.cpuIncrease))
     XCTAssertThrowsError(try DiagnosticsCommand.fleet([first], period: period,
       options: IncidentOptions(["--host", "absent"], now: at)))
   }
@@ -241,6 +246,29 @@ final class DiagnosticsTests: XCTestCase {
       XCTAssertEqual(findings(scan), [.oom, .runtimeFailure])
     }
   }
+
+  func testRuntimeFailureWithUsageCountsOnceAlongsideStandaloneEvents() throws {
+    try inProfile { _ in
+      let db = try Archive(write: true)
+      func event(_ id: String, kind: LabEvidence.Kind = .failed) -> LabEvent {
+        LabEvent(source: 5, id: id, time: at, model: "m",
+                 evidence: LabEvidence(runtime: "ollama", kind: kind))
+      }
+      let failed = event("joined")
+      let fact = Fact(time: at, source: 5, model: "m", session: "P8-local",
+                      counts: Counts(fresh: 100, output: 1, lab: failed.evidence))
+      try db.save([(failed.id, fact)], changes: [:], samples: [],
+                  labEvents: [failed, event("second"), event("restart", kind: .restart)])
+      let first = try DiagnosticsCommand.local(db, live: nil, period: period, details: true)
+      XCTAssertFalse(findings(first).contains(.runtimeFailure))
+      try db.save([], changes: [:], samples: [], labEvents: [event("third"), event("oom", kind: .oom)])
+      let second = try DiagnosticsCommand.local(db, live: nil, period: period, details: true)
+      XCTAssertEqual(findings(second), [.runtimeFailure, .oom])
+      let failure = try XCTUnwrap(second.checks.first { $0.rule == .runtimeFailure })
+      XCTAssertEqual(failure.observed, 3)
+      XCTAssertEqual(failure.samples, 4)
+    }
+  }
 }
 
 extension DiagnosticsTests {
@@ -264,6 +292,19 @@ extension DiagnosticsTests {
       }
       XCTAssertEqual(try inspect(), [.agent])
       meter.recent[0].jobs = [TerminalJob(id: "task", pid: 23, start: at - 950, tools: [], processBorn: 101)]
+      XCTAssertEqual(try inspect(), [.subprocess])
+      meter.recent[0].busySince = at - 10
+      XCTAssertTrue(try inspect().isEmpty)
+      meter.recent[0].busySince = at - 1_200
+      meter.recent[0].jobsPartial = true
+      XCTAssertTrue(try inspect().isEmpty)
+      meter.recent[0].jobsPartial = false
+      impact.includeChildren = false
+      XCTAssertTrue(try inspect().isEmpty)
+      impact.includeChildren = true
+      impact.load.seconds = 0.01
+      XCTAssertTrue(try inspect().isEmpty)
+      impact.load.seconds = 1
       XCTAssertEqual(try inspect(), [.subprocess])
       impact.rows[1].born = 500
       XCTAssertTrue(try inspect().isEmpty)

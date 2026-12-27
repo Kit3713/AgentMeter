@@ -124,8 +124,26 @@ struct IncidentUsage {
     }
     scan.coverage["usageFrom"] = start
     if windows < IncidentPeriod.windows { scan.gaps.insert("Usage history was shortened to fit the query limit.") }
-    try db.visit(period.from, period.until, helpers: true, lab: true) { _, fact in record(fact) }
-    try db.visitLab(period.from, period.until) { lifecycle($0) }
+    try db.visit(period.from, period.until, helpers: true, lab: true) { id, fact in
+      record(fact)
+      if let lab = fact.counts.lab {
+        lifecycle(LabEvent(source: fact.source, id: id, time: fact.time, model: fact.model, evidence: lab))
+      }
+    }
+    // A runtime can emit failures without emitting any tokens. Read those
+    // separately, without decoding all the joined token events a second time.
+    enum Limit: Error { case lifecycle }
+    var count = 0
+    do {
+      try db.visitLab(period.from, period.until, lifecycleOnly: true) { event in
+        guard count < Self.limit else { throw Limit.lifecycle }
+        count += 1
+        lifecycle(event)
+      }
+    } catch Limit.lifecycle {
+      events.removeAll()
+      scan.gaps.insert("Runtime event limit reached. Failure and out-of-memory checks are unavailable.")
+    }
     if !groups.isEmpty && !partial {
       try db.visit(start, period.from, lab: true) { _, fact in record(fact) }
     }

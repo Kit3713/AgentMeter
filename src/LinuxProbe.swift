@@ -1,6 +1,7 @@
 #if os(Linux)
 import Foundation
 import Glibc
+import AgentMeterCore
 
 /// Linux host counters. Read only the calling user's process statistics, never command arguments.
 final class LinuxProbe {
@@ -31,11 +32,10 @@ final class LinuxProbe {
     // Linux stat fields 1 and 2 are PID and (comm). comm may itself contain spaces and ')'.
     let prefix = "\(pid) ("
     guard raw.hasPrefix(prefix), let end = raw.lastIndex(of: ")") else { return nil }
-    let name = String(raw[..<end].dropFirst(prefix.count).unicodeScalars.filter {
-      !CharacterSet.controlCharacters.contains($0)
-    })
+    let name = String(raw[..<end].dropFirst(prefix.count))
     let f = raw[raw.index(after: end)...].split(separator: " ", maxSplits: 22)
-    guard !name.isEmpty, f.count >= 22, f[0] != "Z", f[0] != "X", let parent = Int(f[1]),
+    guard !name.isEmpty, name.rangeOfCharacter(from: .controlCharacters) == nil,
+      f.count >= 22, f[0] != "Z", f[0] != "X", let parent = Int(f[1]),
       let user = UInt64(f[11]), let system = UInt64(f[12]), let born = UInt64(f[19])
     else { return nil }
     let cpu = ticks > 0 ? (Double(user) + Double(system)) / Double(ticks) : nil
@@ -68,6 +68,10 @@ final class LinuxProbe {
       let dir = "/proc/\(pid)"
       guard var counter = current(pid) else { continue }
       if let io = text(dir + "/io", own: true) {
+        // Check the uid again through the opened stat descriptor. A PID can
+        // exit, be reassigned, change parent or exec between these reads.
+        guard let checked = current(pid), checked.born == counter.born,
+              checked.parent == counter.parent, checked.name == counter.name else { continue }
         counter.read = Self.field("read_bytes", in: io)
         counter.written = Self.field("write_bytes", in: io)
       }
@@ -126,8 +130,8 @@ final class LinuxProbe {
 
   func sample(_ now: Int, children: Bool, extra: Set<String> = []) -> Impact {
     let time = ProcessInfo.processInfo.systemUptime
-    let dt = time - (priorTime ?? time)
-    let continuous = dt > 0 && dt <= 95 && abs(Double(now - (priorWall ?? now)) - dt) <= 2
+    let dt = am_process_interval(time - (priorTime ?? time), Double(now) - Double(priorWall ?? now))
+    let continuous = dt > 0
     if !continuous { priorCPU = nil }
     priorWall = now
     priorTime = time
@@ -139,7 +143,7 @@ final class LinuxProbe {
     let physical = bytes("MemTotal") ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
     let records = counters()
     let disk = diskDelta(continuous:continuous)
-    let load = Load(t: now, seconds: continuous ? dt : 0, cores: cores, physical: physical,
+    let load = Load(t: now, seconds: dt, cores: cores, physical: physical,
       systemCPU: systemCPU(), swap: diffCounter(bytes("SwapTotal"), bytes("SwapFree")),
       thermal: "Unknown", diskRead: disk.read, diskWrite: disk.write, direct: nil, children: nil, other: nil,
       visible: records.count, sampled: 0, availableMemory: bytes("MemAvailable"))

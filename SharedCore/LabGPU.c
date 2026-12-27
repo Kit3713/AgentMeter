@@ -7,13 +7,17 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "ProcessOwner.h"
 typedef HMODULE Driver;
 uint64_t am_lab_process_start(uint32_t pid) {
+    AMProcessOwner owner;
+    if (!pid || !am_process_owner(GetCurrentProcess(), &owner)) return 0;
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process) return 0;
     FILETIME start, ended, kernel, user;
     DWORD exitCode = 0;
-    const BOOL valid = GetProcessTimes(process, &start, &ended, &kernel, &user)
+    const BOOL valid = am_process_owned_by(process, &owner)
+                    && GetProcessTimes(process, &start, &ended, &kernel, &user)
                     && GetExitCodeProcess(process, &exitCode) && exitCode == STILL_ACTIVE;
     CloseHandle(process);
     if (!valid) return 0;

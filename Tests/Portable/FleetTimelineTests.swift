@@ -85,7 +85,7 @@ final class FleetTimelineTests: XCTestCase {
       try FleetTimeline.record(firstBatch, now: now)
       func load(_ until: Int, at: Int) throws -> FleetTimeline.Host {
         let rows = try FleetTimeline.hosts(now: at, since:start, until:until,
-                                           file:FleetTimeline.file, inventory:.init(), peers:[], policy:nil)
+                                           file:FleetTimeline.file, inventory:.init(), peers:[], policy:nil, replay:true)
         XCTAssertEqual(rows.count, 1)
         return try XCTUnwrap(rows.first)
       }
@@ -198,6 +198,69 @@ final class FleetTimelineTests: XCTestCase {
       XCTAssertNil((filtered["report"] as? [String: Any])?["private-note"])
       XCTAssertNil((filtered["report"] as? [String: Any])?["readings"])
       XCTAssertEqual(filtered["tokens"] as? Int,20)
+    }
+  }
+}
+
+extension FleetTimelineTests {
+  func testReportClockToleranceResolutionAndArchiveAliasCollision() throws {
+    try FleetFixtures.isolated {
+      let now = epoch()
+      let old = FleetFixtures.report("retired",now-60)
+      try FleetTimeline.record(.init(items:[old]),now:now)
+      let peer = FleetPeer(host:old.id,windows:false,models:false)
+      func hosts(_ t: Int, replay: Bool = false) throws -> [FleetTimeline.Host] {
+        var inventory = MachineReport.Inventory()
+        inventory.insert(FleetFixtures.report("active",t),via:"folder",now:now)
+        return try FleetTimeline.hosts(now:now,since:now-500,until:now+1,file:FleetTimeline.file,
+                                       inventory:inventory,peers:[peer],policy:nil,replay:replay)
+      }
+      for offset in [1,10] {
+        let list = try hosts(now+offset)
+        XCTAssertEqual(list.map(\.id),["active"])
+        XCTAssertEqual(list.first?.state,"fresh")
+        XCTAssertEqual(list.first?.timestamp,now+offset)
+        XCTAssertEqual(list.first?.history,[old.point])
+      }
+      XCTAssertEqual(try hosts(now+11).first?.state,"clock-skew")
+      XCTAssertEqual(try hosts(now+11,replay:true).first?.timestamp,now-60)
+      let records = [FleetFixtures.report("one",now),FleetFixtures.report("two",now)]
+      for row in records {
+        let registration = FleetPeer(host:row.id,windows:false,models:false)
+        try FleetHub.add(registration)
+        try FleetHub.save(row,for:registration)
+      }
+      let result = try FleetHub.response(["--host","two"],now:now)
+      XCTAssertEqual(result["fresh"] as? Int,1)
+      XCTAssertEqual(result["missing"] as? [String],[])
+      XCTAssertEqual(try FleetTimeline.hosts(now:now,since:now-600,until:now+1).count,1)
+    }
+  }
+
+  func testOutOfRangeCPUStaysLocalAndLeavesOtherReadingsUsable() throws {
+    try FleetFixtures.isolated {
+      var impact = FleetFixtures.impact(epoch())
+      impact.load.cpu = 1200
+      impact.rows[0].cpu = 1200
+      impact.load.systemCPU = 101
+      impact.rows[0].provider = "Ollama"
+      let meter = History().snapshot().meter
+      var row = MachineReport(name:"worker",platform:"Linux",sample:impact)
+      row.enrich(impact,meter:meter)
+      row.capture(impact,meter,false)
+      XCTAssertEqual(impact.load.machineShare,150)
+      XCTAssertTrue(row.valid)
+      XCTAssertEqual(row.aiMemoryBytes,400)
+      XCTAssertNil(row.aiCPUPercent)
+      XCTAssertNil(row.systemCPUPercent)
+      XCTAssertNil(row.runtimeCPUPercent)
+      XCTAssertNil(row.tools?.first?.cpuPercent)
+      XCTAssertNil(row.readings?["processes"]?.first?.values["cpuPct"])
+      XCTAssertEqual(row.point,[impact.load.t,-1,400,30,-1])
+      XCTAssertTrue(FleetID.validVersion("0.7.0-alpha.1"))
+      XCTAssertTrue(FleetID.validVersion("0.7.0+beta.4"))
+      XCTAssertFalse(FleetID.validVersion("0.7.0-alpha/slot"))
+      XCTAssertFalse(FleetID.validVersion("0.7.0.."))
     }
   }
 }

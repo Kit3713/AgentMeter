@@ -1,0 +1,139 @@
+"""Exercise the real Qt window, console query and second-launch IPC offscreen.
+
+Only two disposable profiles are used. The surrounding home has synthetic
+canaries so a fallback can be detected without exposing a real account.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def seed(folder, name, tokens):
+    folder.mkdir(parents=True, exist_ok=True)
+    event = {"id": name, "model": name, "done": True, "created": int(time.time()),
+             "prompt_eval_count": tokens - 4, "eval_count": 4}
+    (folder / "sample.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+
+def profile_env(root, fallback):
+    return dict(os.environ, AGENTMETER_TEST_HOME=str(root), QT_QPA_PLATFORM="offscreen",
+                XDG_CONFIG_HOME=str(fallback), XDG_DATA_HOME=str(fallback),
+                HOME=str(fallback), CFFIXED_USER_HOME=str(fallback),
+                CODEX_HOME=str(fallback / "provider-sentinel"), CLAUDE_CONFIG_DIR=str(fallback / "provider-sentinel"))
+
+
+def child(binary, args, env, expected=0):
+    result = subprocess.run([str(binary), *args], env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=10)
+    if result.returncode != expected:
+        raise AssertionError(f"Expected exit {expected}, got {result.returncode} from {binary.name}")
+    if any(x in result.stdout for x in (b"provider-sentinel", b"fallback-workload", b"fallback-data")):
+        raise AssertionError("Fallback data appeared in output")
+    return result.stdout
+
+
+def await_hidden(process, root):
+    deadline = time.monotonic() + 35
+    signal = root / "data/qt/window-hidden"
+    while time.monotonic() < deadline:
+        code = process.poll()
+        if code is not None:
+            log = process.stderr.read().decode(errors="replace")
+            issue = next((line for line in log.splitlines() if "Isolated dashboard assertion" in line), "")
+            raise AssertionError(f"Window quit before handshake with exit {code}. {issue}")
+        if signal.exists() and signal.read_bytes() == b"ready":
+            return
+        time.sleep(0.05)
+    raise AssertionError("Dashboard did not complete the keyboard and geometry exercise")
+
+
+def verify(desktop, cli):
+    with tempfile.TemporaryDirectory(prefix="AgentMeter profiles ") as directory:
+        base = Path(directory).resolve()
+        outer = base / "fallback-data"
+        seed(outer / "local", "fallback-workload", 904)
+        seed(outer / ".agentmeter/feeds/provider-sentinel", "fallback-workload", 906)
+        initial = {f.relative_to(outer): f.read_bytes() for f in outer.rglob("*") if f.is_file()}
+        first = base / "First profile"
+        other = base / "Second profile"
+        first.mkdir(mode=0o700)
+        other.mkdir(mode=0o700)
+        env = profile_env(first, outer)
+        alternate = profile_env(other, outer)
+
+        # Invalid profiles cannot start the normal dashboard or contact its CLI.
+        for bad in ("", "relative", str(first)):
+            invalid = dict(env, AGENTMETER_TEST_HOME=bad)
+            child(desktop, [], invalid, 2)
+            child(cli, ["--json"], invalid, 2)
+        marker = first / ".agentmeter-test"
+        marker.write_bytes(b"nonempty")
+        child(desktop, [], env, 2)
+        marker.unlink()
+        if os.name != "nt":
+            destination = base / "outside"
+            destination.touch()
+            marker.symlink_to(destination)
+            child(desktop, [], env, 2)
+            marker.unlink()
+        marker.touch()
+        if os.name != "nt":
+            first.chmod(0o755)
+            child(desktop, [], env, 2)
+            first.chmod(0o700)
+            (first / "data").symlink_to(outer, target_is_directory=True)
+            child(desktop, [], env, 2)
+            (first / "data").unlink()
+        assert not (first / "data").exists()
+        (other / ".agentmeter-test").touch()
+        for settings in (env, alternate):
+            status = json.loads(child(cli, ["index", "status", "--json"], settings))
+            assert status.get("testProfile") is True and not status["exists"]
+            child(cli, ["local", "--status"], settings, 2)
+            child(cli, ["--claude-connection=status"], settings, 2)
+            child(cli, ["manage", "sync", "fixture"], settings, 2)
+            child(cli, ["accounts", "--help"], settings)
+        seed(first / "local", "first-example", 42)
+        seed(other / "local", "second-example", 173)
+        processes = []
+        try:
+            for settings, root in ((env, first), (alternate, other)):
+                window = subprocess.Popen([str(desktop), "--test-dashboard"], env=settings,
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                processes.append(window)
+                await_hidden(window, root)
+                assert (root / "data/qt/dashboard.lock").is_file()
+                if root == first:
+                    # The second profile cannot read the first window or its summary.
+                    child(cli, ["--json"], alternate, 2)
+            for i, (settings, root, expected) in enumerate(((env, first, 42), (alternate, other, 173))):
+                report = json.loads(child(cli, ["--json"], settings))
+                assert report.get("liveDashboard") is True and report.get("testProfile") is True
+                assert report["today"]["total"] == expected
+                assert "monitor" in report["impact"]
+                child(desktop, [], settings)
+                assert processes[i].wait(timeout=10) == 0
+                assert not (root / "data/qt/dashboard.lock").exists()
+                assert any(b"geometry=" in f.read_bytes() for f in (root / "data/qt/settings").rglob("*.ini"))
+                child(cli, ["--json"], settings, 2)
+                assert not (root / "data/fleet-policy.json").exists()
+                assert not (root / "data/FleetWatcher.lock").exists()
+                assert not (root / "data/qt/accounts.json").exists()
+        finally:
+            for window in processes:
+                if window.poll() is None:
+                    window.terminate()
+                    window.wait(timeout=5)
+                window.stderr.close()
+        assert initial == {f.relative_to(outer): f.read_bytes() for f in outer.rglob("*") if f.is_file()}
+    print("PASS  Two private Qt windows, six workspace pages, scrolling, live CLI and second launches")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("Usage: python3 Tests/desktop_profile.py DESKTOP_EXECUTABLE CLI_EXECUTABLE")
+    verify(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())

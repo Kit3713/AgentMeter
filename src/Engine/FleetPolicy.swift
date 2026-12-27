@@ -41,6 +41,7 @@ struct FleetGrant: Codable, Equatable {
 
   var valid: Bool {
     FleetID.valid(revision) && !allow.isEmpty && allow.isSubset(of: role.maximum) &&
+      (!allow.contains(.usage) || allow.contains(.history)) &&
       (1...4_102_444_800).contains(expires)
   }
 

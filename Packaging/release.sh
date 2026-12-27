@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app=AgentMeter.app
-version=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Info.plist)
+numeric=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Info.plist)
+version=$(python3 Packaging/Qt/release_version.py)
 base="AgentMeter-$version-macOS-$(uname -m)"
 out="$PWD/outputs/v$version"
 mode="${1:-local}"
@@ -63,7 +64,7 @@ pkgbuild --analyze --root root components.plist
 options=()
 if [[ "$mode" == --notarize ]]; then options=(--sign "$INSTALLER_IDENTITY" --timestamp); fi
 pkgbuild --root root --component-plist components.plist --install-location / \
-  --identifier io.github.kit3713.AgentMeter --version "$version" ${options[@]+"${options[@]}"} "$base.pkg"
+  --identifier io.github.kit3713.AgentMeter --version "$numeric" ${options[@]+"${options[@]}"} "$base.pkg"
 if [[ "$mode" == --notarize ]]; then
   xcrun notarytool submit "$base.pkg" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$base.pkg"

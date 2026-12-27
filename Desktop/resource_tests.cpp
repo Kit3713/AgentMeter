@@ -1,10 +1,57 @@
+#include "engine.h"
 #include "fleet.h"
 #include <cstdio>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include "../SharedCore/ProcessOwner.h"
+#endif
 
 #define CHECK(expr) do { if (!(expr)) { qCritical()<<"Resource check failed on line"<<__LINE__<<#expr; return 1; } } while(false)
 
+static int resourceBridge(const QString &directory)
+{
+    const QJsonObject profile{{"home",directory},{"accounts",QJsonArray{}}};
+    const auto plan = Engine::query({"resource-bridge","prepare","impact","--since","1h"},{},profile);
+    CHECK(plan["historical"].toBool() && !plan["sample"].toBool());
+    const auto empty = Engine::query({"resource-bridge","cache","impact"},{},profile);
+    CHECK(empty.contains("ready") && !empty["ready"].toBool());
+    const QJsonObject parent{{"pid",1},{"parent",0},{"born","133456789012345670"},
+        {"name","codex"},{"provider","Codex"},{"cpuPct",5},{"writeBps",0}};
+    // A filtered wrapper is absent but the observed AI ancestor is still known.
+    const QJsonObject child{{"pid",3},{"parent",2},{"parentAI",1},{"child",true},{"born","133456789012345672"},
+        {"name","make"},{"provider","Codex"},{"cpuPct",20},{"writeBps",100}};
+    const QJsonObject impact{{"processes",QJsonArray{parent,child}},{"sampleSeconds",2},{"cpuPct",25},{"writeBps",100}};
+    const auto now = QDateTime::currentSecsSinceEpoch();
+    QJsonObject data{{"impact",impact},{"liveDashboard",true},{"asOf",now},{"cores",8}};
+    const QStringList args{"resource-bridge","dashboard","impact","--tree","--pid","1","--json"};
+    const auto answer = Engine::query(args,data,profile);
+    CHECK(answer["ready"].toBool());
+    const auto report = QJsonDocument::fromJson(answer["text"].toString().toUtf8()).object();
+    const auto items = report["processes"].toArray();
+    CHECK(report["liveDashboard"].toBool() && report["matches"]==2 && items.size()==2);
+    CHECK(items.at(0)["pid"]==1 && items.at(1)["depth"]==1 && items.at(1)["born"]==child["born"]);
+    CHECK(items.at(1)["written"]==200 && items.at(1)["readBps"].isNull() && report["load"]["cpuCores"]==2);
+    data["asOf"] = now-91;
+    const auto stale = Engine::query(args,data,profile);
+    CHECK(stale.contains("ready") && !stale["ready"].toBool());
+    return 0;
+}
+
 static int processAttribution()
 {
+#ifdef Q_OS_WIN
+    AMProcessOwner owner{};
+    CHECK(am_process_owner(GetCurrentProcess(), &owner));
+    CHECK(am_process_owned_by(GetCurrentProcess(), &owner));
+    CHECK(!am_process_owned_by(nullptr, &owner));
+    // Verify a different owner without opening another user's process.
+    AMProcessOwner different{};
+    CHECK(!am_process_owned_by(GetCurrentProcess(), &different));
+    DWORD length = sizeof different.storage;
+    CHECK(CreateWellKnownSid(WinNullSid,nullptr,different.storage,&length));
+    different.token.User.Sid = different.storage;
+    CHECK(!am_process_owned_by(GetCurrentProcess(), &different));
+#endif
     // Feed the same platform-independent snapshot and expectations to both
     // adapters. See Tests/Portable/ProcessAttributionTests.swift.
 #ifdef PROCESS_ATTRIBUTION_FIXTURE
@@ -81,6 +128,24 @@ static int processAttribution()
     CHECK(am_windows_started(116444736010000001ULL) == 1 && am_windows_started(0) == 0);
     CHECK(am_linux_started(100,299,100) == 102 && am_linux_started(100,299,0) == 0);
     CHECK(am_linux_started(INT64_MAX,299,100) == 0);
+    CHECK(am_process_interval(0.1,0) == 0.1 && am_process_interval(95,97) == 95);
+    CHECK(am_process_interval(5,3) == 5 && am_process_interval(5,8) == 0);
+    CHECK(am_process_interval(0.099,0) == 0 && am_process_interval(96,96) == 0);
+    from = to;
+    to[3].seconds += 9;
+    auto over = rates(from,to,1,8);
+    CHECK(over["cpuPct"] == 100 && over["cpuPctRaw"] == 112.5 && over["sampleSkew"].toBool());
+    CHECK(rates(from,to,0.099,8)["cpuPctRaw"].isNull() && rates(from,to,96,8)["sampleSkew"].isNull());
+    HostCounters previous, current;
+    previous.cpuBusy = previous.cpuTotal = 0;
+    current.cpuBusy = 40;
+    current.cpuTotal = 100;
+    over["cpuPctRaw"] = 43;
+    attachHost(over,previous,current,1);
+    CHECK(!over["sampleSkew"].toBool());
+    over["cpuPctRaw"] = 43.01;
+    attachHost(over,previous,current,1);
+    CHECK(over["sampleSkew"].toBool());
     return 0;
 }
 
@@ -89,6 +154,7 @@ int main(int argc,char **argv)
     QCoreApplication app(argc,argv);
     QTemporaryDir dir;
     CHECK(dir.isValid());
+    CHECK(resourceBridge(dir.path())==0);
     CHECK(processAttribution() == 0);
     // Exercise the real process counters on each CI runner. No secrets, AI
     // credentials, shell commands or user logs are needed to test attribution.
@@ -150,7 +216,8 @@ int main(int argc,char **argv)
     CHECK(impact["diskReadBps"].isNull());
     Snapshot s;
     s.impact=impact;
-    s.impact["cpuPct"]=80; s.impact["writeBps"]=30000000; s.impact["memoryBytes"]=500;
+    s.impact["cpuPct"]=80; s.impact["cpuPctRaw"]=80;
+    s.impact["writeBps"]=30000000; s.impact["memoryBytes"]=500;
     QSet<QString> checks;
     for (QJsonValue warning:s.diagnostics()) checks.insert(warning["target"].toString());
     CHECK(checks.contains("cpu") && checks.contains("ram") && checks.contains("disk"));
@@ -167,6 +234,14 @@ int main(int argc,char **argv)
     const auto fleet=Fleet::read(fixtures);
     CHECK(fleet["aiCPUPercent"]==40 && fleet["writeBps"]==12 && fleet["memoryBytes"]==120);
     CHECK(!fleet.contains("estimatedUSD") && fleet["hosts"]==2 && fleet["stale"]==1);
+    // A single synthetic watcher tick requires no SSH registration or hub.
+    const QJsonObject watcherProfile{{"home",fixtures},{"accounts",QJsonArray{}}};
+    const QJsonObject observed{{"t",now},{"seconds",2.0},{"cores",4},{"physical",2048},
+                               {"thermal","Unknown"},{"visible",1},{"sampled",1},{"memory",512}};
+    const QJsonObject tick{{"fleetAction","watchHistory"},{"load",observed}};
+    const auto recorded = Engine::query({"manage"},tick,watcherProfile);
+    CHECK(recorded["recorded"].toBool() && recorded["timestamp"]==now);
+    CHECK(Engine::query({"manage"},tick,watcherProfile).value("state")=="already-sampled");
     QFile log(dir.filePath("usage.jsonl"));
     CHECK(log.open(QIODevice::WriteOnly));
     auto emitRow=[&](int id,int cached,qint64 at) {

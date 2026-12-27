@@ -30,7 +30,7 @@ struct IncidentResources {
   }
 
   mutating func local(_ load: Load) {
-    guard load.seconds.isFinite, load.seconds > 0, load.seconds <= 160 else { return }
+    guard (0.1...160).contains(load.seconds) else { return }
     var values: [Signal: Double] = [:]
     func cpu(_ raw: Double?) -> Double? {
       guard let n = load.share(raw), (0...101).contains(n) else { return nil }
@@ -40,9 +40,13 @@ struct IncidentResources {
       guard let raw, raw >= 0 else { return nil }
       return Double(raw)
     }
-    values[.cpu] = cpu(load.cpu)
+    // Keep skewed counters in the raw archive. A disagreement with system
+    // capacity cannot establish sustained load or its recovery.
+    if load.sampleSkew != true {
+      values[.cpu] = cpu(load.cpu)
+      values[.runtimeCPU] = cpu(load.runtimeCPU)
+    }
     values[.memory] = bytes(load.memory)
-    values[.runtimeCPU] = cpu(load.runtimeCPU)
     if values[.cpu] != nil { values[.cpuCores] = load.cpu.map { $0 / 100 } }
     if values[.runtimeCPU] != nil { values[.runtimeCores] = load.runtimeCPU.map { $0 / 100 } }
     values[.swap] = bytes(load.swap)

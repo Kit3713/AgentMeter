@@ -114,7 +114,7 @@ enum FleetUpdate {
     return FleetEffect(before:current, after:next, recovery:.init(operation:.activate,value:current))
   }
 
-  static func activate(_ ticket: FleetTicket, policy: FleetPolicy) throws {
+  static func activate(_ ticket: FleetTicket, policy: FleetPolicy, current: () -> Int) throws {
     #if os(Linux) && arch(x86_64)
     let old = ticket.effect.before, next = ticket.effect.after
     guard policy.approvedSlots[old] != nil, policy.approvedSlots[next] != nil, try selected(root:home) == old else {
@@ -126,7 +126,8 @@ enum FleetUpdate {
     let command = bin.appendingPathComponent("agentmeter")
     try fm.createSymbolicLink(atPath:temp.path,withDestinationPath:target.path)
     defer { try? fm.removeItem(at:temp) }
-    guard try selected(root:home) == old, rename(temp.path,command.path) == 0, try selected(root:home) == next else {
+    guard try selected(root:home) == old, current() < ticket.expires,
+          rename(temp.path,command.path) == 0, try selected(root:home) == next else {
       throw modified
     }
     #else

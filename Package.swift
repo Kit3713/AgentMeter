@@ -23,6 +23,7 @@ var targets: [Target] = [
             .linkedFramework("CoreFoundation", .when(platforms: [.macOS])),
             .linkedLibrary("util", .when(platforms: [.linux])),
             .linkedLibrary("dl", .when(platforms: [.linux])),
+            .linkedLibrary("advapi32", .when(platforms: [.windows])),
             .linkedLibrary("dnsapi", .when(platforms: [.windows])),
             .linkedLibrary("ws2_32", .when(platforms: [.windows])),
           ]),

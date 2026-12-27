@@ -1341,7 +1341,8 @@ struct QuotasView: View {
 private struct HelperStatus: View {
   var body: some View {
     let bundle = Bundle.main
-    let version = bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
+    let version = bundle.object(forInfoDictionaryKey:"AgentMeterReleaseVersion") as? String
+      ?? bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
     let expected = bundle.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter")
     let link = home.appendingPathComponent(".local/bin/agentmeter")
     let target = link.resolvingSymlinksInPath()
@@ -1358,11 +1359,17 @@ private struct HelperStatus: View {
   }
 }
 
+extension ViewData {
+  var resourceFindings: [ResourceFinding] {
+    EngineDiagnostics(meter, partial: indexing > 0).evaluate(impact, now: meter.updated)
+  }
+}
+
 struct DiagnosticsView: View {
   @ObservedObject var store: Store
   let d: ViewData
   var body: some View {
-    let notices = d.meter.signals + (d.impact?.notes ?? ["Process sampling is off."])
+    let notices = d.resourceFindings
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
         HelperStatus()
@@ -1373,49 +1380,46 @@ struct DiagnosticsView: View {
         }
         ForEach(Array(notices.enumerated()), id: \.offset) { _, notice in
           HStack {
-            Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
-            Text(notice).fixedSize(horizontal: false, vertical: true)
+            Image(systemName: notice.severity == "warning" ? "exclamationmark.circle" : "info.circle")
+              .foregroundStyle(notice.severity == "warning" ? Color.orange : soft)
+            Text(notice.summary).fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("Inspect") {
-              if notice.hasPrefix("Needs attention ·") {
-                store.filter = ""
-                store.focus = nil
-                store.agentView = "attention"
+              switch notice.target {
+              case "agents":
+                store.filter = notice.session ?? ""
+                store.focus = notice.session
+                store.agentView = notice.session == nil ? "attention" : "all"
                 store.show(2)
-              } else if notice.contains("reset") || notice.contains("% left") {
-                store.show(3)
-              } else if notice.contains("writes") {
-                store.sorting = "Writes"
-                store.show(5)
-              } else if notice.contains("CPU") || notice.contains("memory")
-                || notice.contains("thermal")
-              {
+              case "quotas": store.show(3)
+              case "disk": store.show(5)
+              case "cpu", "ram":
                 store.show(1)
-                if notice.contains("memory") { store.sorting = "Memory" }
-              } else if let a = d.agents.first(where: { notice.contains($0.id) }) {
-                store.filter = a.id
-                store.focus = a.id
-                store.agentView = "all"
-                store.show(2)
-              } else {
-                store.show(6)
+                if notice.target == "ram" { store.sorting = "Memory" }
+              case "history": store.show(0)
+              default: store.show(6)
               }
             }
           }.modifier(Panel())
         }
         Text("AgentMeter’s own impact").font(.headline)
         let l = d.impact?.load
+        let cores = l.flatMap { reading in reading.monitorCPU.map { reading.coreLabel($0) + " logical cores" } }
+        let writes = l.flatMap { reading in
+          (0.1...95).contains(reading.seconds) ? reading.monitorWrites.map { Double($0) / reading.seconds } : nil
+        }
         HStack {
-          Stat("CPU · Mac", pct(l.flatMap { $0.share($0.monitorCPU) }), "Share of total capacity")
+          Stat("CPU · Mac", pct(l.flatMap { $0.share($0.monitorCPU) }), cores ?? "Share of total capacity")
           Stat("Memory", bytes(l?.monitorMemory), "Physical footprint", palette[3])
-          Stat("Writes", bytes(l?.monitorWrites), "Last sampling interval", palette[0])
+          Stat("Writes", IncidentDisplay.measurement(writes, "bytes/s"), "Last sampling interval", palette[0])
         }
         Text("Collection health").font(.headline)
         let helper = home.appendingPathComponent(".local/bin/agentmeter")
         let correct = fm.isExecutableFile(atPath:helper.path) && helper.resolvingSymlinksInPath().path == Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter").path
         Label(correct ? "Agent queries connected" : "Helper missing or linked to a different app in ~/.local/bin", systemImage:correct ? "checkmark.circle" : "exclamationmark.triangle").foregroundStyle(correct ? accent : Color.orange)
         if let impact = d.impact {
-          Text("Measured CPU for \(impact.load.measuredCPU ?? 0) of \(impact.rows.count) linked processes. Measured I/O for \(impact.load.sampled) of \(impact.load.visible) visible user processes. New processes need two readings.").foregroundStyle(soft)
+          let measured = impact.rows.filter { $0.cpu != nil }.count
+          Text("Measured CPU for \(measured) of \(impact.rows.count) linked processes. Measured writes for \(impact.load.sampled) of \(impact.load.visible) visible user processes. New processes need two readings.").foregroundStyle(soft)
         }
         ForEach(sources.indices, id: \.self) { i in
           HStack {

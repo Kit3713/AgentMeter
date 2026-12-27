@@ -19,16 +19,13 @@ final class MacProbe {
   }()
   private func counters() -> [Int: Counter] {
     let uid = getuid()
+    guard uid == geteuid() else { return [:] }
     let size = Int32(MemoryLayout<proc_bsdinfo>.size)
     let cap = max(2048, Int(proc_listallpids(nil, 0)) + 512)
     var ids = [Int32](repeating: 0, count: cap)
     let n = proc_listallpids(&ids, Int32(ids.count * 4))
     var records = [Int: Counter]()
-    for pid in ids.prefix(max(0, Int(n))) where pid > 0 {
-      var info = proc_bsdinfo()
-      guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == uid else {
-        continue
-      }
+    func basename(_ info: proc_bsdinfo) -> String {
       var name = withUnsafeBytes(of: info.pbi_name) {
         String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
       }
@@ -37,7 +34,18 @@ final class MacProbe {
           String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
         }
       }
-      name = String(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+      return name
+    }
+    func identity(_ pid: Int32) -> proc_bsdinfo? {
+      var value = proc_bsdinfo()
+      guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &value, size) == size,
+            value.pbi_uid == uid, value.pbi_status != SZOMB else { return nil }
+      return value
+    }
+    for pid in ids.prefix(max(0, Int(n))) where pid > 0 {
+      guard let info = identity(pid) else { continue }
+      let name = basename(info)
+      guard !name.isEmpty, name.rangeOfCharacter(from: .controlCharacters) == nil else { continue }
       var r = rusage_info_v2()
       let ok =
         withUnsafeMutablePointer(to: &r) { ptr in
@@ -45,14 +53,20 @@ final class MacProbe {
             proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
           }
         } == 0
+      // A PID may have been reused, reparented or exec'd while rusage was
+      // being read. Accept only the same user and exact process lifetime.
+      guard let checked = identity(pid),
+            info.pbi_start_tvsec == checked.pbi_start_tvsec,
+            info.pbi_start_tvusec == checked.pbi_start_tvusec,
+            info.pbi_ppid == checked.pbi_ppid, name == basename(checked) else { continue }
       let id = Int(pid)
       records[id] = Counter(
         pid: id, parent: Int(info.pbi_ppid),
         born: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec, name: name,
-        cpu: ok ? Double(r.ri_user_time + r.ri_system_time) * multiplier : nil,
-        memory: ok ? Int(clamping: r.ri_phys_footprint) : nil,
-        read: ok ? Int(clamping: r.ri_diskio_bytesread) : nil,
-        written: ok ? Int(clamping: r.ri_diskio_byteswritten) : nil)
+        cpu: ok ? (Double(r.ri_user_time) + Double(r.ri_system_time)) * multiplier : nil,
+        memory: ok ? Int(exactly: r.ri_phys_footprint) : nil,
+        read: ok ? Int(exactly: r.ri_diskio_bytesread) : nil,
+        written: ok ? Int(exactly: r.ri_diskio_byteswritten) : nil)
     }
     return records
   }
@@ -78,10 +92,9 @@ final class MacProbe {
     let time = ProcessInfo.processInfo.systemUptime
     let elapsed = time - (priorTime ?? time)
     // Sleep and clock changes break the relationship between process and disk counters.
-    let continuous = elapsed > 0 && elapsed <= 95 && abs(Double(now - (priorWall ?? now)) - elapsed) <= 2
-    let dt = continuous ? elapsed : 0
+    let dt = am_process_interval(elapsed, Double(now) - Double(priorWall ?? now))
     priorWall = now
-    if !continuous { priorIO = nil; priorCPU = nil }
+    if dt == 0 { priorIO = nil; priorCPU = nil }
     priorTime = time
     var swap = xsw_usage()
     var size = MemoryLayout<xsw_usage>.size

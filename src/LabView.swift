@@ -31,6 +31,10 @@ private enum LabFormat {
     let unit = definition["unit"] ?? ""
     return (definition["label"] ?? "") + (unit.isEmpty ? "" : " · " + unit)
   }
+  static func quantity(_ value: Any?, _ unit: String) -> String {
+    let displayed = number(value)
+    return displayed + " " + unit + (displayed == number(1) ? "" : "s")
+  }
 }
 
 struct LabView: View {
@@ -226,7 +230,7 @@ struct LabView: View {
           Text((row["platform"] as? String ?? "Unknown OS") + "  ·  " + host)
             .font(.caption.monospaced()).textSelection(.enabled)
         }
-        if let context = row["contextTokens"] as? Int { Text("·  \(context.formatted()) context") }
+        if let context = row["contextTokens"] as? Int { Text("·  Context \(context.formatted()) tok") }
         Spacer()
         if let at = row["lastAt"] as? Int { Text("Last observed  " + LabFormat.time(at)) }
       }.foregroundStyle(.secondary).font(.caption.monospacedDigit())
@@ -252,7 +256,7 @@ private struct LabRequests: View {
       Stat("Requests", n("requests"), n("cold") + " cold · " + n("warm") + " warm")
       Stat("Decode · tok/s", n("weightedDecodeTPS"), "Weighted · timed output")
       Stat("Prefill · tok/s", n("weightedPrefillTPS"), "Weighted · processed input")
-      Stat("Failures", n("failures"), n("outOfMemory") + " OOM · " + n("restarts") + " restarts",
+      Stat("Failures", n("failures"), n("outOfMemory") + " OOM · " + LabFormat.quantity(row["restarts"], "restart"),
            (row["failures"] as? Int ?? 0) > 0 ? .orange : .primary)
     }
   }
@@ -295,6 +299,9 @@ private struct LabRequests: View {
           Text(LabFormat.time(time) + "  ·  " + text + (metric == "completed" && value >= 0 ? " completed" : "")).foregroundStyle(accent)
           if let measured = evidence[metric + "Known"] as? Int { Text("\(measured) reporting") }
           if let failed = evidence["failures"] as? Int, failed > 0 { Text("\(failed) failed").foregroundStyle(.orange) }
+          if let restarts = evidence["restarts"] as? Int, restarts > 0 {
+            Text(LabFormat.quantity(restarts, "restart")).foregroundStyle(.orange)
+          }
         }.font(.callout.monospacedDigit())
       }
     }
@@ -365,7 +372,7 @@ private struct LabComparison: View {
         .font(.headline).foregroundStyle(verdict == "slower" ? .orange : accent)
       if let action = row["action"] as? String { Text(action).font(.callout) }
       if let confidence = row["confidence"] as? String {
-        Text("Confidence  " + confidence + "   ·   " + LabFormat.number(row["assessed"]) + " metrics assessed")
+        Text("Confidence  " + confidence + "   ·   Metrics assessed  " + LabFormat.number(row["assessed"]))
           .foregroundStyle(.secondary)
       }
       Text("Input " + group("inputBand") + "   ·   Cached " + group("cachedBand") + "   ·   Output " + group("outputBand"))
@@ -413,7 +420,7 @@ private struct LabHardware: View {
       Text("Runtime processes  ·  " + (process["state"] as? String ?? "missing")).font(.headline)
       if process["state"] as? String == "fresh" {
         HStack {
-          Stat("CPU", LabFormat.number(process["runtimeCPUPct"],suffix:"%"), LabFormat.number(process["runtimeCPUCores"]) + " cores")
+          Stat("CPU", LabFormat.number(process["runtimeCPUPct"],suffix:"%"), LabFormat.quantity(process["runtimeCPUCores"], "core"))
           Stat("Memory", bytes(process["runtimeMemoryBytes"] as? Int), "Runtime processes")
           Stat("Worker GPU", LabFormat.number(process["workerGPUMsPerSecond"],suffix:" ms/s"),
                LabFormat.number(process["workersWithGPUCounters"]) + " / " + LabFormat.number(process["workers"]) + " measured")
@@ -424,7 +431,6 @@ private struct LabHardware: View {
     }
   }
 }
-
 
 private struct LabDeviceRow: View {
   let d: LabRow

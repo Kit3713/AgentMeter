@@ -12,9 +12,10 @@ enum ProfileSettings {
   static let invalid = EngineFailure("Check the account settings and their source folders. No changes saved.",2)
   static let busy = EngineFailure("Account settings changed or are in use. Reopen the dashboard and try again.",2)
 
-  static func validLabel(_ label:String, in list:[Source]) -> Bool {
-    label.range(of:#"\A[A-Za-z0-9][A-Za-z0-9 ._-]{0,31}\z"#,options:.regularExpression) != nil &&
-    !["claude","gemini","codex","local","local ai","agc","agg","cx","cc"].contains(label.lowercased()) &&
+  static func validLabel(_ label:String, in list:[Source], kind:Int = 0) -> Bool {
+    let reserved = kind == 6 ? ["claude","gemini","codex"] : ["claude","gemini","codex","local","local ai"]
+    return label.range(of:#"\A[A-Za-z0-9][A-Za-z0-9 ._-]{0,31}\z"#,options:.regularExpression) != nil &&
+    label.last != " " && !reserved.contains(label.lowercased()) &&
     !list.contains { $0.label.caseInsensitiveCompare(label) == .orderedSame || $0.key == label.uppercased() }
   }
 
@@ -35,7 +36,7 @@ enum ProfileSettings {
   }
 
   static func newProfile(kind:Int, label:String, url:URL, list:[Source]) throws -> Source {
-    guard [0,1,5,6].contains(kind), validLabel(label, in:list), list.count < 32 else {
+    guard [0,1,5,6].contains(kind), validLabel(label, in:list,kind:kind), list.count < 32 else {
       throw EngineFailure("Choose a unique label of 1–32 letters, numbers, spaces, dots, _ or -. Up to 32 sources.")
     }
     let root = url.standardizedFileURL.resolvingSymlinksInPath()

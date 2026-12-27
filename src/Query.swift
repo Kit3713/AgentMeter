@@ -125,13 +125,16 @@ struct Report {
   ]
   static let guide = """
     AgentMeter • local usage, no model calls
+      agentmeter summary [--compact] [--json] [--scan]   activity, usage and valid limits
+      agentmeter discover --help      find private services on supported networks
+      agentmeter manage --help        inventory and optional authorised actions
       agentmeter claude [--json]       Claude totals and primary quota feed status
       agentmeter brief [--json]        busiest tools, system and local runtime impact
       agentmeter report --help         headless Mac/Linux aggregate reporter
       agentmeter fleet --help          add SSH hosts, watch or query the local fleet cache
       agentmeter phone --help          send readings to your own phone feed, off by default
       agentmeter machines --help       inspect reports from a shared folder
-      agentmeter savings [--fleet] [--json]      local model tokens at Claude API list prices
+      agentmeter savings [--fleet|--cached|--scan] [--calendar] [--json]   local tokens at API list prices
       agentmeter tps [--json]          output tok/s last complete minute, timed local speeds by model
       agentmeter -q                    one line of quotas, activity and pace
       agentmeter prices [--json]        effective USD rates per million text tokens
@@ -145,8 +148,8 @@ struct Report {
       agentmeter finance --json        monthly estimates, bills, subscriptions and budgets
       agentmeter tokens | models       today's token counts
       agentmeter models --json         today's model profiles by account, up to 1,000 groups
-      agentmeter agents [--json]       busy sessions, recent traffic and subagents
-        --view recent|running|attention   --filter TEXT (ID, provider, model, PID or job)
+      agentmeter agents [--json] [--compact] [--limit N]   sessions and subagents
+        --view recent|running|attention|waiting   --filter TEXT (ID, provider, model, PID or job)
         Attention includes failed, blocked or length stops in 15 min and busy runs ≥15 min.
       agentmeter accounts --json      Claude and Codex profiles, usage and plan windows
       agentmeter helpers --json       Claude totals by helper today [--account KEY] [--session ID] [--limit N]
@@ -164,7 +167,8 @@ struct Report {
       agentmeter help --json           command schema for agents
     Remaining % is 5h/7d. ? means unavailable. uncapped means no 5h cap. CX Codex, CC Claude Code,
     AGG Antigravity Gemini, AGC Antigravity Claude/GPT, GR Grok.
-    Exit 0 success, 1 bad request, 2 stale/missing data. No automatic routing.
+    Use --scan on summary, agents, tokens, brief or history for an explicit local import.
+    Exit 0 success, 1 bad request, 2 stale/missing data, 3 wait timeout. No automatic routing.
     """
   static let queryGuide = """
     agentmeter query [filters] [--by GROUP] [--metric METRIC] [--limit N] [--json]
@@ -215,10 +219,13 @@ struct Report {
       agentmeter query --since 30m --by account --compare
       agentmeter query --by provider --details --json
     """
-  static func help(_ args: [String]) {
-    if args.contains("--json") {
-      json([
-        "commands": Array(Set(commands).union(EngineRouter.help.keys)).sorted(), "version": AM_VERSION, "schema": 1,
+  static func commandSchema(compact:Bool, desktop:Bool) -> ObjectMap {
+    let platformCommands = commands.filter { !desktop || $0 != "phone" }
+    let verbs = Set(platformCommands).union(EngineRouter.help.keys).sorted()
+    let codes = ["0": "ok", "1": "invalid", "2": "missing/stale", "3":"wait timeout"]
+    if compact { return ["commands":verbs,"version":AM_VERSION,"schema":1,"exit":codes] }
+    var result:ObjectMap = [
+        "commands": verbs, "version": AM_VERSION, "schema": 1,
         "engine": EngineRouter.help,
         "tps":"--json for the last full clock minute, observed output vs timed decode and prefill tok/s",
         "models":"--json for account-model totals, size and timing distributions, API cost, coverage and outcomes",
@@ -229,7 +236,7 @@ struct Report {
         "agents":"--view recent|running|attention, --filter TEXT, review counts, machine-wide totals, busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",
         "prices":"effective standard USD rates and overrides, --json",
-        "savings":"local usage logs at Claude API list prices, --fleet for fresh remote hosts, --json for components and rates",
+        "savings":SavingsCommand.help,
         "brief":"snapshot only, top CPU, memory and write rate, --json",
         "report":"--name HOST [--tokens] [--details] [--snapshot] [--models] [--history] [--announce] [--folder DIR [--every 15..60]]",
         "fleet":"[add HOST [--windows] [--no-models] | remove HOST | list | refresh [HOST] | watch] or [--by GROUP] [--host HOST] [--filter TEXT] [--limit N] [--json]",
@@ -247,11 +254,17 @@ struct Report {
           "filters": flags, "switches": ["--compare", "--details", "--json"], "metrics": metrics,
           "groups": groups, "default": "today,total,all",
           "time": "30m, 1h, today, yesterday, 7d, month, all or ISO8601",
-        ], "exit": ["0": "ok", "1": "invalid", "2": "missing/stale"],
-      ])
-    } else {
-      print(args.contains("query") ? queryGuide : guide)
+        ], "exit": codes,
+      ]
+    if desktop {
+      result["report"] = "--name HOST [--details] [--snapshot] [--models] [--history] [--folder DIR [--every 15..60]]"
+      result["machines"] = "--machines [--folder DIR] [--compact]"
     }
+    return result
+  }
+  static func help(_ args: [String]) {
+    if args.contains("--json") { json(commandSchema(compact:args.contains("--compact"),desktop:false)) }
+    else { print(args.contains("query") ? queryGuide : guide) }
   }
   static func json(_ value: Any) {
     if let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) {

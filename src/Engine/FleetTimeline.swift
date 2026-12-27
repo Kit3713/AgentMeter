@@ -25,6 +25,7 @@ enum FleetTimeline {
     var version: String?
     var route: String?
     var truncated = false
+    var cached = false
     var key: String { machineID ?? "legacy:" + id.lowercased() }
   }
 
@@ -150,37 +151,40 @@ enum FleetTimeline {
 
   /// Read cache and history without starting a collector, polling a peer or
   /// deriving events from cumulative token counters. Empty coverage is unknown.
-  static func hosts(now: Int, since: Int, until: Int) throws -> [Host] {
+  static func hosts(now: Int, since: Int, until: Int, replay: Bool = false) throws -> [Host] {
     let policy = try FleetPolicy.load()
     let inventory = MachineReport.combined(MachineReport.folder, now: now)
     return try hosts(now: now, since: since, until: until, file: file, inventory: inventory,
-                     peers: FleetHub.list(), policy: policy)
+                     peers: FleetHub.list(), policy: policy, replay: replay)
   }
 
   static func hosts(now: Int, since: Int, until: Int, file: URL, inventory: MachineReport.Inventory,
-                    peers: [FleetPeer], policy: FleetPolicy?) throws -> [Host] {
+                    peers: [FleetPeer], policy: FleetPolicy?, replay: Bool = false) throws -> [Host] {
     guard now >= 0, now <= 4_102_444_800, since < until else { throw EngineFailure("Invalid fleet interval.") }
     if let db = try database(file,write:false) {
       return try db.withSnapshot {
-        try project(now:now,since:since,until:until,db:db,inventory:inventory,peers:peers,policy:policy)
+        try project(now:now,since:since,until:until,db:db,inventory:inventory,peers:peers,policy:policy,replay:replay)
       }
     }
-    return try project(now:now,since:since,until:until,db:nil,inventory:inventory,peers:peers,policy:policy)
+    return try project(now:now,since:since,until:until,db:nil,inventory:inventory,peers:peers,policy:policy,replay:replay)
   }
 
   private static func project(now: Int, since: Int, until: Int, db: IndexDatabase?,
-                              inventory: MachineReport.Inventory, peers: [FleetPeer], policy: FleetPolicy?) throws -> [Host] {
+                              inventory: MachineReport.Inventory, peers: [FleetPeer], policy: FleetPolicy?,
+                              replay: Bool) throws -> [Host] {
     let end = min(now + 1, until)
-    let start = max(0, since)
+    let oldest = max(0,now - retention)
+    let start = max(oldest,since)
     var hosts = [String: Host]()
     var cached = [String: MachineReport]()
     var keys = Set<String>()
-    for report in inventory.items where report.valid && policy?.accepts(report) != false {
+    for report in inventory.items where report.valid && report.timestamp >= oldest && policy?.accepts(report) != false {
       let alias = report.id.lowercased()
       guard hosts[alias] == nil, keys.insert(report.historyKey).inserted else { continue }
       var host = Host(id: report.id, machineID: report.machineID, platform: report.platform,
                       version: report.agentMeterVersion, route: inventory.connections[alias])
       host.latestObserved = report.timestamp
+      host.cached = true
       host.partial = report.partial
       hosts[alias] = host
       cached[alias] = report
@@ -194,7 +198,7 @@ enum FleetTimeline {
                          route: p.hub == true ? "hub" : "ssh")
     }
     // Fill in previously seen hosts, including sleeping folder reporters.
-    try db?.rows("SELECT key,alias,platform,version,observed,partial,via FROM hosts ORDER BY observed DESC,key LIMIT 128") { st in
+    try db?.rows("SELECT key,alias,platform,version,observed,partial,via FROM hosts WHERE observed>=\(oldest) ORDER BY observed DESC,key LIMIT 128") { st in
       guard let db, hosts.count < 64 else { return }
       let key = db.string(st, 0), id = db.string(st, 1), alias = id.lowercased()
       guard MachineReport.validName(id), FleetID.valid(key) || key == "legacy:" + alias,
@@ -202,7 +206,14 @@ enum FleetTimeline {
             policy?.machineID != key else { return }
       if let host = hosts[alias] {
         if cached[alias] != nil || host.state == "revoked" || host.latestObserved != nil { return }
-        if let pin = host.machineID, pin != key { return }
+        if let pin = host.machineID {
+          guard pin == key else { return }
+        } else if !keys.insert(key).inserted {
+          // The same installation already has a recent observation through
+          // another alias. The old registration is not a second machine.
+          hosts.removeValue(forKey:alias)
+          return
+        }
       } else if !keys.insert(key).inserted { return }
       let version = db.string(st, 3)
       hosts[alias] = Host(id: id, machineID: FleetID.valid(key) ? key : nil, platform: db.string(st, 2),
@@ -239,18 +250,22 @@ enum FleetTimeline {
       host.partial = host.partial || host.truncated
       host.history = byMinute.keys.sorted().suffix(perHost).compactMap { byMinute[$0] }
       let last = host.latestObserved
-      host.timestamp = last.flatMap { $0 < end ? $0 : nil } ?? host.history.last?.first
-      if let last, last > epoch() + 10 || (last > now + 10 && host.timestamp == nil) {
+      let live = !replay && end > now
+      host.timestamp = last.flatMap { $0 < end || (live && $0 <= now + 10) ? $0 : nil }
+        ?? host.history.last?.first
+      if live, let last, last > now + 10 {
         host.state = "clock-skew"
       } else if let seen = host.timestamp {
-        host.state = now - seen > 150 ? "stale" : host.partial ? "partial" : "fresh"
+        let stale = (live && !host.cached) || end - 1 - seen > 150
+        host.state = stale ? "stale" : host.partial ? "partial" : "fresh"
       }
       return host
     }
   }
 
-  static func usage(key: String, since: Int, until: Int, file: URL = file) throws -> [Usage] {
-    guard FleetID.valid(key), since < until, let db = try database(file, write: false) else { return [] }
+  static func usage(key: String, since: Int, until: Int, file: URL = file, now: Int = epoch()) throws -> [Usage] {
+    let lower = max(since,now - retention)
+    guard FleetID.valid(key), lower < until, let db = try database(file, write: false) else { return [] }
     let query = try db.prepare("""
       SELECT minute,provider,account,fresh,cached,output,records,partial FROM usage
       WHERE key=?1
@@ -259,7 +274,7 @@ enum FleetTimeline {
       """)
     defer { sqlite3_finalize(query) }
     try db.check(db.bind(query, 1, key))
-    try db.check(db.bind(query, 2, since))
+    try db.check(db.bind(query, 2, lower))
     try db.check(db.bind(query, 3, until))
     var result = [Usage]()
     try db.rows(query) { st in

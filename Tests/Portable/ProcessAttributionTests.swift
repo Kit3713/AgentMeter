@@ -4,6 +4,17 @@ import AgentMeterCore
 @testable import AgentMeterEngine
 
 final class ProcessAttributionTests: XCTestCase {
+  #if os(Windows)
+  func testWorkerBirthRequiresAnOwnedLiveProcess() throws {
+    let pid = try XCTUnwrap(UInt32(exactly: ProcessInfo.processInfo.processIdentifier))
+    let birth = am_lab_process_start(pid)
+    XCTAssertGreaterThan(birth, 0)
+    XCTAssertEqual(am_lab_process_start(pid), birth)
+    XCTAssertEqual(am_lab_process_start(0), 0)
+    XCTAssertEqual(am_lab_process_start(UInt32.max), 0)
+  }
+  #endif
+
   private func load(_ seconds: Double = 2) -> Load {
     Load(t: 100, seconds: seconds, cores: 8, physical: 32_000_000_000,
          systemCPU: nil, swap: nil, thermal: "Unknown", direct: nil, children: nil, other: nil,
@@ -19,14 +30,15 @@ final class ProcessAttributionTests: XCTestCase {
     let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .appendingPathComponent("process-attribution.tsv")
     let lines = try String(contentsOf: fixture, encoding: .utf8).split(whereSeparator: \.isNewline)
-    var raw = [Int:Counter](), expected = [Int:(String,Int,String?)]()
+    var raw = [Int:Counter](), expected = [Int:(String,Int,Int,String?)]()
     for line in lines.dropFirst() {
       let cols = line.split(separator:"\t").map(String.init)
       XCTAssertEqual(cols.count, 8)
       let id = try XCTUnwrap(Int(cols[0]))
       raw[id] = process(id, try XCTUnwrap(Int(cols[1])), try XCTUnwrap(UInt64(cols[2])), cols[3])
       guard cols[4] != "-" else { continue }
-      expected[id] = (cols[4], try XCTUnwrap(Int(cols[5])), cols[7] == "-" ? nil : cols[7])
+      expected[id] = (cols[4], try XCTUnwrap(Int(cols[5])), try XCTUnwrap(Int(cols[6])),
+                      cols[7] == "-" ? nil : cols[7])
     }
     XCTAssertGreaterThan(raw.count, 35)
     for children in [true, false] {
@@ -35,9 +47,10 @@ final class ProcessAttributionTests: XCTestCase {
       let selection = expected.filter { children || $0.key == $0.value.1 }
       XCTAssertEqual(first.rows.map(\.id), selection.keys.sorted())
       for row in first.rows {
-        let (provider, root, launch) = try XCTUnwrap(selection[row.id])
+        let (provider, root, ancestor, launch) = try XCTUnwrap(selection[row.id])
         XCTAssertEqual(row.provider, provider, row.name)
         XCTAssertEqual(row.root, root, row.name)
+        XCTAssertEqual(row.parentAI ?? 0, ancestor, row.name)
         XCTAssertEqual(row.child, row.id != root, row.name)
         XCTAssertEqual(row.launchedBy, launch, row.name)
         XCTAssertNil(row.cpu)
@@ -107,12 +120,63 @@ final class ProcessAttributionTests: XCTestCase {
     XCTAssertEqual(am_linux_started(Int64.max, 199, 100), 0)
     XCTAssertEqual(am_process_cpu(1,2,0.1), 1_000, accuracy: 0.001)
     XCTAssertEqual(am_process_cpu(1,1,95), 0)
+    XCTAssertEqual(am_process_interval(0.1,0), 0.1)
+    XCTAssertEqual(am_process_interval(95,97), 95)
+    XCTAssertEqual(am_process_interval(5,3), 5)
+    XCTAssertEqual(am_process_interval(5,2.999), 0)
+    XCTAssertEqual(am_process_interval(5,7.001), 0)
+    XCTAssertEqual(am_process_interval(5,.nan), 0)
     for dt in [0.0, 0.099, 95.001, .infinity, .nan] {
+      XCTAssertEqual(am_process_interval(dt,dt), 0)
       XCTAssertEqual(am_process_cpu(1,2,dt), -1)
       XCTAssertFalse(am_process_pair(dt,1,1,true,0,0,0,0,true))
     }
     XCTAssertEqual(am_process_bytes(5,5),0)
     XCTAssertEqual(am_process_bytes(5,4),-1)
     XCTAssertEqual(am_process_bytes(-1,0),-1)
+    XCTAssertEqual(perSecond(0,2),0)
+    XCTAssertEqual(perSecond(19,2),9)
+    XCTAssertNil(perSecond(nil,2))
+    XCTAssertNil(perSecond(-1,2))
+    XCTAssertNil(perSecond(1,.infinity))
+    XCTAssertNil(perSecond(Int.max,0.1))
+    XCTAssertNil(perSecond(100,.leastNonzeroMagnitude))
+  }
+
+  func testRawCPUAndSampleSkewSurviveBothAdaptersAndArchive() throws {
+    // Nine measured CPU seconds across eight logical cores in one second.
+    // Preserve the sample even though a display caps the chart at 100%.
+    var tracker = ProcessTracker()
+    var records = [2:process(2,0,10,"ollama")]
+    _ = tracker.update(records,load:load(1),monitor:900,children:true)
+    records[2]?.cpu = 10
+    let native = tracker.update(records,load:load(1),monitor:900,children:true)
+    let row: [String:Any] = ["pid":2, "name":"ollama", "provider":"Ollama", "cpuPct":100, "cpuPctRaw":112.5]
+    var sample: [String:Any] = ["sampleSeconds":1, "cpuPct":100, "cpuPctRaw":112.5,
+      "processes":[row], "systemCPUPercent":100]
+    let desktop = Impact.desktop(sample,at:100,cores:8)
+    for impact in [native,desktop] {
+      XCTAssertEqual(impact.load.machineShare,112.5)
+      XCTAssertEqual(impact.rows.first?.cpu,900)
+      XCTAssertEqual(impact.load.runtimeCPU,900)
+      XCTAssertEqual(impact.load.sampleSkew,true)
+      XCTAssertTrue(impact.notes.contains { $0.contains("sampled at different instants") })
+      let saved = try JSONDecoder().decode(Load.self,from:JSONEncoder().encode(impact.load))
+      XCTAssertEqual(saved.sampleSkew,true)
+      XCTAssertEqual(saved.peakCPUPercent,112.5)
+    }
+    sample["cpuPctRaw"] = nil
+    sample["cpuPct"] = 43
+    sample["systemCPUPercent"] = 40
+    let legacy = Impact.desktop(sample,at:100,cores:8)
+    XCTAssertEqual(legacy.load.machineShare,43)
+    XCTAssertEqual(legacy.load.sampleSkew,false)
+    sample["cpuPct"] = 43.01
+    XCTAssertEqual(Impact.desktop(sample,at:100,cores:8).load.sampleSkew,true)
+    sample["cpuPctRaw"] = 95
+    XCTAssertNil(Impact.desktop(sample,at:100,cores:8).load.machineShare)
+    sample["sampleSeconds"] = 0.099
+    XCTAssertNil(Impact.desktop(sample,at:100,cores:8).load.sampleSkew)
+    XCTAssertNil(Impact.desktop(sample,at:100,cores:8).rows.first?.cpu)
   }
 }

@@ -15,7 +15,9 @@ enum EngineBridge {
           let payload = (request["payload"] ?? [String:Any]()) as? [String:Any] else {
       throw EngineFailure("Invalid request for AgentMeter engine v1.")
     }
-    let context = try EngineContext.fixture() ?? EngineContext(desktop:spec, quotasOnly:args.first == "quota-bridge" || args.first == "account-catalog")
+    let metadataOnly = args.first == "quota-bridge" || args.first == "account-catalog" ||
+      (args.first == "resource-bridge" && ["findings", "prepare", "dashboard"].contains(args.dropFirst().first ?? ""))
+    let context = try EngineContext.fixture() ?? EngineContext(desktop:spec, quotasOnly:metadataOnly)
     return try EngineContext.$active.withValue(context) {
       let command = request["cli"] as? Bool == true
       if command && (!payload.isEmpty || !EngineRouter.handles(args)) {
@@ -25,9 +27,11 @@ enum EngineBridge {
         guard args == ["project"], !command else { throw EngineFailure("Invalid rendering request.") }
         return try projection(payload)
       }
-      let value = try EngineRouter.query(args, payload:payload)
-      if command { return ["text":try EngineRouter.output(args, result:value)] }
-      return value
+      if command {
+        let (text, status) = try EngineRouter.command(args,desktop:true)
+        return ["text":text,"exit":status]
+      }
+      return try EngineRouter.query(args, payload:payload)
     }
   }
 

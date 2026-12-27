@@ -46,6 +46,80 @@ import SwiftUI
     print("PASS • native collector retention, writer exclusion, backup and live history refresh")
   }
 
+  // Alternate the real native scheduler and the portable reader on one set
+  // of cursors. Trigger the missed-notification path without starting FSEvents.
+  static func collectorHandoff(_ fixture:URL) throws {
+    let root = fixture.appendingPathComponent("handoff")
+    let log = root.appendingPathComponent(".codex/sessions/project.jsonl")
+    try fm.createDirectory(at:log.deletingLastPathComponent(),withIntermediateDirectories:true)
+    let context = EngineContext(home:root,support:root.appendingPathComponent("storage"),sources:Source.defaults)
+    let now = epoch()
+    func record(_ id:String) throws -> Data {
+      let usage = ["input_tokens":12,"cached_input_tokens":3,"output_tokens":2]
+      let payload:[String:Any] = ["response_id":id,"model":"demo","usage":usage]
+      let row:[String:Any] = ["type":"token_usage_record","payload":payload,
+                              "timestamp":ISO8601DateFormatter().string(from:dateAt(now-5))]
+      return try JSONSerialization.data(withJSONObject:row) + Data([10])
+    }
+    func append(_ data:Data) throws {
+      let file = try FileHandle(forWritingTo:log)
+      defer { try? file.close() }
+      _ = try file.seekToEnd()
+      try file.write(contentsOf:data)
+    }
+    func native(_ body:(Collector) throws -> Void) throws {
+      let collector = Collector()
+      try collector.queue.sync {
+        try EngineContext.$active.withValue(context) {
+          guard try collector.claimWriter() else { fatalError("Missing native test writer lease") }
+          try collector.restore()
+          collector.scan()
+          try body(collector)
+        }
+      }
+    }
+    try EngineContext.$active.withValue(context) {
+      let a = try record("a"), b = try record("b"), c = try record("c")
+      try (a + b.dropLast()).write(to:log)
+      let initial = try UsageIndex.update(now:now,budgetMS:0)
+      precondition(initial.events == 1 && initial.unfinished == 1)
+      try native { collector in
+        precondition(collector.queueFiles.isEmpty)
+        collector.commit()
+        let db = try Archive()
+        let first = try db.coverage()
+        precondition(first["unfinished"] as? Int == 1)
+        try append(Data([10]))
+        collector.followRecent()
+        precondition(collector.changed.remove(log.path) != nil)
+        collector.read(log)
+        collector.commit()
+        let second = try db.coverage()
+        precondition(second["partial"] as? Bool == false)
+        precondition(collector.h.snapshot().meter.week[0].total == 28)
+        try append(c.dropLast())
+        collector.read(log)
+        collector.commit()
+        let third = try db.coverage()
+        precondition(third["unfinished"] as? Int == 1)
+      }
+      try append(Data([10]))
+      let completed = try UsageIndex.update(now:now,budgetMS:0)
+      precondition(completed.events == 1 && completed.bytes == c.count && !completed.partial)
+      try native { collector in
+        precondition(collector.queueFiles.isEmpty && collector.h.snapshot().meter.week[0].total == 42)
+        try record("d").write(to:log,options:.atomic)
+        collector.scan()
+        precondition(collector.queueFiles.map(\.path) == [log.path])
+        collector.batch()
+        precondition(collector.h.snapshot().meter.week[0].total == 56)
+      }
+      let check = try UsageIndex.update(now:now,budgetMS:0)
+      precondition(check.events == 0 && check.bytes == 0 && !check.partial)
+    }
+    print("PASS • native and portable handoff, partial lines, missed file events and rotation")
+  }
+
   static func settle(_ state:Store) {
     let deadline = Date().addingTimeInterval(8)
     while state.loading && Date() < deadline { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
@@ -56,6 +130,7 @@ import SwiftUI
     precondition(home.resolvingSymlinksInPath().path == fixture.path)
     try ensureSupport()
     try retention(fixture)
+    try collectorHandoff(fixture)
     precondition(FleetPeer.aliases("Host lab msi *.company\n# Host blocked\nHost -V") == ["lab","msi"])
     for host in ["-v","name;exit","spaces here","@x","a/b","*.local","x\n",""] {
       precondition(FleetPeer(host:host,windows:true,models:false).arguments==nil)

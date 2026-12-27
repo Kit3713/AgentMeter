@@ -72,6 +72,10 @@ final class SavingsTests: XCTestCase {
       try bytes.write(to: file)
       XCTAssertEqual(try first(call(["--cached"]))["records"] as? Int, 1)
       let updated = try call(["--scan","--json"])
+      let calendar = try call(["--cached","--calendar","--json"])
+      let columns = try XCTUnwrap(calendar["periods"] as? [ObjectMap])
+      XCTAssertEqual(columns.compactMap { $0["period"] as? String }, ["Today","Week","Month","All"])
+      XCTAssertEqual(columns.last?["total"] as? Int, 202001)
       let period = try first(updated)
       XCTAssertEqual(period["total"] as? Int, 202001)
       XCTAssertEqual(period["longPrompts"] as? Int, 1)
@@ -84,7 +88,7 @@ final class SavingsTests: XCTestCase {
       XCTAssertTrue(text.contains("Today\t7 days\tAll recorded"))
       try fm.removeItem(at: file)
       XCTAssertEqual(try first(call(["--cached"]))["records"] as? Int, 2)
-      for bad in [["--cached","--scan"], ["--fleet","--scan"], ["--json","--json"], ["--bogus"]] {
+      for bad in [["--cached","--scan"], ["--fleet","--scan"], ["--fleet","--calendar"], ["--json","--json"], ["--bogus"]] {
         XCTAssertThrowsError(try call(bad)) { XCTAssertEqual(($0 as? EngineFailure)?.code, 1) }
       }
     }
@@ -130,6 +134,45 @@ final class SavingsTests: XCTestCase {
       invalid[1]["output"] = 500
       XCTAssertNil(Savings(reported: invalid))
       XCTAssertNil(Savings(reported: [bucket]))
+    }
+  }
+}
+
+extension SavingsTests {
+  func testReaderReusesSealedMinutesAndReconcilesOutOfOrderActivity() throws {
+    let context = try profile()
+    try EngineContext.$active.withValue(context) {
+      let db = try Archive(write: true, url: home.appendingPathComponent("live.sqlite"))
+      let clock = now + 3650
+      let minute = clock - clock % 60
+      let reader = Savings.Reader()
+      func save(_ id: String, time: Int, source: Int = 5) throws {
+        let fact = Fact(time: time, source: source, model:"local", session:"LOCAL-fixture",
+                        counts: Counts(fresh: 90000, cached: 10001, output: 1000))
+        try db.save([(id,fact)], changes: [:], samples: [])
+      }
+      func check(_ time: Int, from: Int, records: Int, for selected: [Int] = [5]) throws {
+        let cached = try reader.read(db, time, selected)
+        let full = try Savings.views(db, time, selected)
+        XCTAssertEqual(cached.scannedFrom, from)
+        XCTAssertEqual(cached.rolling.numeric, full.rolling.numeric)
+        XCTAssertEqual(cached.calendar.numeric, full.calendar.numeric)
+        XCTAssertEqual(cached.rolling.first, full.rolling.first)
+        XCTAssertEqual(cached.rolling.periods.last?.records, records)
+      }
+      try save("earlier", time: clock - 2000)
+      try save("today", time: clock)
+      try save("future", time: clock + 90)
+      try check(clock, from: 0, records: 2)
+      try save("same-second", time: clock)
+      try check(clock, from: minute, records: 3)
+      try check(clock + 90, from: minute, records: 4)
+      try check(clock + 91, from: clock + 90 - (clock + 90) % 60, records: 4)
+      try save("backfill", time: clock - 25 * 3600)
+      try check(clock + 92, from: 0, records: 5)
+      try check(clock - 3600, from: 0, records: 1)
+      try check(clock + 86400, from: 0, records: 5)
+      try check(clock + 86400, from: 0, records: 0, for: [1])
     }
   }
 }

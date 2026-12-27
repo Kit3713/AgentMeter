@@ -1,6 +1,7 @@
 #include "engine.h"
 #include "meter.h"
 #include "limits.h"
+#include "testprofile.h"
 #include <algorithm>
 
 QJsonObject Bucket::distributions() const
@@ -216,7 +217,9 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
     int estimated=0;
     for (const auto &n : std::as_const(estimatesByTool)) estimated+=n.toInt();
     return {{"profileKeys",Accounts::keys()},{"agentReviewVersion",1},{"estimatedAgents",estimated},{"estimatedByProvider",estimatesByTool},{"detected",QJsonArray::fromStringList(detected)},{"asOf",now},{"quotas",quotas},{"today",all.json()},{group,groups},{"impact",impact},
-            {"localUsage",localUsage},{"firstLocal",firstLocal},{"diagnostics",diagnostics()},{"groupWindowMinutes",minutes},{"files",files},{"partial",partial || unreadable > 0},{"readErrors",unreadable}};
+            {"localUsage",localUsage},{"firstLocal",firstLocal},{"diagnostics",diagnostics()},{"groupWindowMinutes",minutes},
+            {"attentionCount",agents("attention").size()},{"usageIncrease",engineMeter.value("usageIncrease")},
+            {"forecasts",engineMeter.value("exhaust")},{"problems",engineMeter.value("problems")},{"files",files},{"partial",partial || unreadable > 0},{"readErrors",unreadable}};
 }
 
 namespace {
@@ -398,14 +401,17 @@ QJsonArray claudeSignals(const QString &home, const Processes &current, qint64 n
 
 void Reader::warmUp()
 {
+    priorSampleWall=QDateTime::currentSecsSinceEpoch();
+    clock.start();
     previous=processes(&previousSelf,QSettings().value("includeChildren",true).toBool());
     previousHost=hostCounters();
-    clock.start();
 }
 
-Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
+Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLocal, bool unlimited,
                       bool resourcesOnly, bool localOnly, bool collect)
 {
+    const auto home = TestProfile::active() ? TestProfile::home() : requestedHome;
+    const auto local = TestProfile::active() ? home + "/local" : requestedLocal;
     const auto day = since.isValid() ? since : QDate::currentDate();
     result.now = QDateTime::currentSecsSinceEpoch();
     result.periodStart = (std::max)(qint64(0),day.startOfDay().toSecsSinceEpoch());
@@ -418,17 +424,20 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
     Sample self;
     QSettings prefs;
     const bool children=prefs.value("includeChildren",true).toBool();
+    const auto elapsed = clock.isValid()
+        ? am_process_interval(clock.nsecsElapsed()/1e9, double(result.now) - double(priorSampleWall)) : 0;
+    priorSampleWall = result.now;
+    clock.start();
     const auto current = sampleHost ? processes(&self,children) : Processes{};
     const auto host = sampleHost ? hostCounters() : HostCounters{};
-    const auto elapsed = clock.isValid() ? clock.elapsed()/1000.0 : 0;
     result.sampleSeconds = elapsed;
     result.impact = rates(previous,current,elapsed,QThread::idealThreadCount());
-    clock.start();
     attachHost(result.impact,previousHost,host,elapsed);
     previousHost=host;
     auto own=rates({{1,previousSelf}},{{1,self}},elapsed,QThread::idealThreadCount());
     previousSelf=self;
-    result.impact["monitor"]=QJsonObject{{"cpuPct",own["cpuPct"]},{"memoryBytes",own["memoryBytes"]},{"writeBps",own["writeBps"]}};
+    result.impact["monitor"]=QJsonObject{{"cpuPct",own["cpuPct"]},{"cpuPctRaw",own["cpuPctRaw"]},
+        {"memoryBytes",own["memoryBytes"]},{"writeBps",own["writeBps"]}};
     result.impact["includeChildren"]=children;
     result.impact["thresholds"]=QJsonObject{
         {"cpuPct",qBound(1,prefs.value("warnCPU",60).toInt(),100)},
@@ -454,8 +463,10 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
         row["pid"] = pid;
         row["parent"] = p.parent;
         if (p.born) row["born"] = QString::number(p.born);
-        row["name"] = p.name;
         const auto provider=p.inherited.isEmpty() ? QString::fromUtf8(client.provider) : p.inherited;
+        // Keep the native counters, without publishing executable names from
+        // unrelated workloads in a disposable profile.
+        row["name"] = TestProfile::active() ? provider : p.name;
         row["provider"]=provider;
         row["child"]=!p.inherited.isEmpty();
         row["local"]=am_local_provider(provider.toUtf8().constData());
@@ -474,13 +485,13 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
     result.impact["workerProcesses"] = stats.workerCount;
     result.impact["processes"] = clients;
     previous = current;
-    result.engineContext=Engine::context(home,local);
+    result.engineContext=TestProfile::active() ? QJsonObject{} : Engine::context(home,local);
     const auto coreCount=(std::max)(1,QThread::idealThreadCount());
     QJsonObject payload = {{"now",result.now},{"from",result.periodStart},{"until",result.periodEnd},
         {"live",!since.isValid()},{"cores",coreCount},{"impact",result.impact},{"localOnly",localOnly},
         {"resourcesOnly",resourcesOnly},{"collect",collect},{"unlimited",unlimited}};
     if (!resourcesOnly && !localOnly && !since.isValid()) {
-        payload["signals"]=claudeSignals(home,current,result.now);
+        if (!TestProfile::active()) payload["signals"]=claudeSignals(home,current,result.now);
         payload["quotas"]=result.quotas;
     }
     Snapshot changed;
@@ -531,7 +542,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
     const auto &profiles=Accounts::all();
     for (const auto &profile : profiles) {
         if (profile.kind>1) continue;
-        const auto path=home==QDir::homePath() ? QFileInfo(profile.folder).absolutePath()
+        const auto path=!TestProfile::active() && home==QDir::homePath() ? QFileInfo(profile.folder).absolutePath()
             : home+(profile.kind==0 ? "/.codex" : "/.claude");
         if (profile.key.startsWith("P") || QFileInfo(path).isDir()) result.detected.append(profile.name());
     }
@@ -547,58 +558,18 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
     return result;
 }
 
-// One set of observations for the dashboard badge, inspector and CLI.
+// The dashboard badge and inspector use the same findings as diagnose.
 QJsonArray Snapshot::diagnostics() const
 {
-    QJsonArray items;
-    auto add=[&](QString name,QString reading,QString hint,QString target,QString severity="warning"){
-        items.append(QJsonObject{{"check",name},{"reading",reading},{"hint",hint},{"target",target},{"severity",severity}});
-    };
-    auto leader=[&](const QString &field) {
-        QJsonObject best;
-        for (QJsonValue row : impact["processes"].toArray())
-            if (row[field].toDouble(-1)>best.value(field).toDouble(0)) best=row.toObject();
-        if (best.isEmpty()) return QString();
-        return QString("Largest contributor is %1 (PID %2). ").arg(best["name"].toString()).arg(best["pid"].toInteger());
-    };
-    const auto limits=impact["thresholds"].toObject();
-    const auto cpu=impact["cpuPct"].toDouble(-1), ram=impact["physicalBytes"].toDouble(-1);
-    if (cpu>=limits["cpuPct"].toInt(60))
-        add("High AI CPU",QString::number(cpu,'f',1)+"%",leader("cpuPct")+"Inspect the busiest process tree.","cpu");
-    if (ram>0 && impact["memoryBytes"].toDouble(-1)*100/ram>=limits["ramPct"].toInt(25))
-        add("High AI memory",byteLabel(impact["memoryBytes"]),leader("memoryBytes")+"Compare with installed memory. Shared pages can overlap.","ram");
-    if (impact["writeBps"].toDouble(-1)>=limits["writeMBps"].toInt(25)*1e6)
-        add("High AI writes",byteLabel(impact["writeBps"],true),leader("writeBps")+"Compare child tools and host disk activity.","disk");
-    if (unreadable) add("Unreadable logs",QString::number(unreadable),"Check account access and source locations.","settings");
-    if (partial) add("Indexing","Partial","Wait for collection to finish before comparing totals.","history","info");
-    const auto attention=agents("attention").size();
-    if (attention) add("Agents to review",QString::number(attention),"Inspect stop reasons, long runs and cache changes.","agents");
-    const int count=impact["linkedProcesses"].toInt();
-    if (impact["sampleSeconds"].toDouble()<0.1 || impact["sampleSeconds"].toDouble()>95)
-        add("Rate sampling","Warming up","Two nearby samples are needed for rates.","disk","info");
-    else {
-        if (!impact["diskWriteBps"].isDouble() || !impact["diskReadBps"].isDouble())
-            add("Host disk","Unavailable","Check storage counter access. Virtual hosts can hide devices.","disk");
-        if (count && (impact["readSamples"].toInt()<count || impact["writeSamples"].toInt()<count))
-            add("Process I/O",QString("%1/%2 writers").arg(impact["writeSamples"].toInt()).arg(count),
-                "New or restricted processes may be missing. Recheck after the next refresh.","disk","info");
-    }
-    const auto current=Limits::fresh(quotas,now);
-    for (int i=0;i<Accounts::all().size();++i) {
-        const auto provider=Limits::providers()[i];
-        bool reported=false;
-        for (int minutes : {300,10080}) {
-            auto q=current.value(Limits::key(i,minutes));
-            auto left=q["remainingPct"].toDouble(-1);
-            if (left<0) continue;
-            reported=true;
-            if (left<=10) add(provider+(minutes==300 ? " · 5h" : " · 7d"),QString::number(left,'f',1)+"% left",
-                "Check the reset time and other windows.","quotas");
-        }
-        if (!reported && providers.contains(provider))
-            add(provider,"Quota unknown","Check the signed-in account and usage connection.","quotas","info");
-    }
-    for (const auto &name : detected) if (!providers.contains(name))
-        add(name,"No logs today","Check the log location or run a reporter inside WSL.","settings","info");
-    return items;
+    const QJsonObject fields{{"impact",impact},{"asOf",now},{"cores",qMax(1,QThread::idealThreadCount())},
+        {"attention",agents("attention").size()},{"readErrors",unreadable},{"partial",partial},
+        {"detected",QJsonArray::fromStringList(detected)},{"reported",QJsonArray::fromStringList(providers.keys())},
+        {"usageIncrease",engineMeter.value("usageIncrease")},{"quotas",quotas},
+        {"forecasts",engineMeter.value("exhaust")},{"problems",engineMeter.value("problems")}};
+    auto profile = engineContext;
+    if (profile.isEmpty()) profile = {{"home",TestProfile::home()},{"accounts",QJsonArray{}}};
+    const auto result = Engine::query({"resource-bridge","findings"},fields,profile);
+    if (result.value("diagnostics").isArray()) return result.value("diagnostics").toArray();
+    return {QJsonObject{{"check","Diagnostics"},{"reading","Unavailable"},{"target","settings"},
+                        {"hint","Check account settings and collection status."},{"severity","warning"}}};
 }

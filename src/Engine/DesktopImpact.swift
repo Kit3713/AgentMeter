@@ -1,4 +1,5 @@
 import Foundation
+import AgentMeterCore
 
 /// Convert Qt's OS-specific sampler output to the same interval quantities
 /// archived by the native collector. Process transfers and device counters
@@ -11,46 +12,58 @@ extension Impact {
             n.doubleValue.isFinite, n.doubleValue >= 0 else { return nil }
       return n.doubleValue
     }
+    func count(_ value: Any?) -> Int? {
+      guard let n = QuotaPolicy.number(value) as? Int, n >= 0 else { return nil }
+      return n
+    }
     let duration = number(snapshot["sampleSeconds"]) ?? 0
-    let seconds = (0.1...95).contains(duration) ? duration : 0
+    let seconds = am_process_seconds(duration) ? duration : 0
     func bytes(_ rate:Any?) -> Int? {
       guard seconds > 0, let value = number(rate) else { return nil }
       return Int(exactly:(value * seconds).rounded())
     }
-    func cpu(_ input:Any?) -> Double? {
-      guard seconds > 0, let percent = number(input), percent <= 100 else { return nil }
-      return percent * Double(coreCount)
+    func cpu(_ row:ObjectMap?) -> Double? {
+      guard seconds > 0, let row, let shown = number(row["cpuPct"]), shown <= 100 else { return nil }
+      // New adapters also supply the sum before the 100% display cap.
+      // Older adapters provide only the displayed reading.
+      let percent: Double
+      if let measured = row["cpuPctRaw"] {
+        guard let raw = number(measured), min(100,raw) == shown else { return nil }
+        percent = raw
+      } else { percent = shown }
+      let value = percent * Double(coreCount)
+      return value.isFinite ? value : nil
     }
     let monitor = snapshot["monitor"] as? ObjectMap
-    var load = Load(t:now, seconds:seconds, cores:coreCount, physical:snapshot["physicalBytes"] as? Int ?? 0,
+    var load = Load(t:now, seconds:seconds, cores:coreCount, physical:count(snapshot["physicalBytes"]) ?? 0,
                     systemCPU:number(snapshot["systemCPUPercent"]), swap:nil, thermal:"Unknown",
                     diskRead:bytes(snapshot["diskReadBps"]), diskWrite:bytes(snapshot["diskWriteBps"]),
                     direct:bytes(snapshot["directWriteBps"]), children:bytes(snapshot["childWriteBps"]),
-                    other:nil, visible:snapshot["linkedProcesses"] as? Int ?? 0,
-                    sampled:snapshot["writeSamples"] as? Int ?? 0)
-    load.cpu = cpu(snapshot["cpuPct"])
-    load.measuredCPU = snapshot["cpuSamples"] as? Int
-    load.memory = snapshot["memoryBytes"] as? Int
-    load.availableMemory = snapshot["availableBytes"] as? Int
+                    other:nil, visible:count(snapshot["linkedProcesses"]) ?? 0,
+                    sampled:count(snapshot["writeSamples"]) ?? 0)
+    load.cpu = cpu(snapshot)
+    load.measuredCPU = count(snapshot["cpuSamples"])
+    load.memory = count(snapshot["memoryBytes"])
+    load.availableMemory = count(snapshot["availableBytes"])
     load.written = bytes(snapshot["writeBps"])
     load.read = bytes(snapshot["readBps"])
-    load.monitorCPU = cpu(monitor?["cpuPct"])
-    load.monitorMemory = monitor?["memoryBytes"] as? Int
+    load.monitorCPU = cpu(monitor)
+    load.monitorMemory = count(monitor?["memoryBytes"])
     load.monitorWrites = bytes(monitor?["writeBps"])
     load.systemGPUPercent = number(snapshot["systemGPUPercent"])
     load.aiGPUMsPerSecond = number(snapshot["aiGPUMsPerSecond"])
     load.runtimeGPUMsPerSecond = number(snapshot["runtimeGPUMsPerSecond"])
-    load.runtimeGPUProcesses = snapshot["runtimeGPUProcesses"] as? Int
-    load.workerProcesses = snapshot["workerProcesses"] as? Int
+    load.runtimeGPUProcesses = count(snapshot["runtimeGPUProcesses"])
+    load.workerProcesses = count(snapshot["workerProcesses"])
     let rows = (snapshot["processes"] as? [ObjectMap] ?? []).compactMap { m -> ImpactRow? in
-      guard let pid = m["pid"] as? Int, pid > 0, let name = m["name"] as? String,
+      guard let pid = count(m["pid"]), pid > 0, let name = m["name"] as? String,
             let provider = m["provider"] as? String, !provider.isEmpty else { return nil }
       let child = m["child"] as? Bool == true
-      let ancestor = m["parentAI"] as? Int ?? 0
+      let ancestor = count(m["parentAI"]) ?? 0
       return ImpactRow(born:(m["born"] as? String).flatMap(UInt64.init), launchedBy:m["launchedBy"] as? String,
-        gpuMsPerSecond:number(m["gpuMsPerSecond"]), id:pid, parent:m["parent"] as? Int ?? ancestor,
-        root:child ? ancestor : pid, name:name, provider:provider, child:child, cpu:cpu(m["cpuPct"]),
-        memory:m["memoryBytes"] as? Int, read:bytes(m["readBps"]), written:bytes(m["writeBps"]))
+        parentAI:ancestor > 0 ? ancestor : nil, gpuMsPerSecond:number(m["gpuMsPerSecond"]), id:pid, parent:count(m["parent"]) ?? ancestor,
+        root:child ? ancestor : pid, name:name, provider:provider, child:child, cpu:cpu(m),
+        memory:count(m["memoryBytes"]), read:bytes(m["readBps"]), written:bytes(m["writeBps"]))
     }
     load.linked = rows.count
     load.directCPU = cpuSum(rows.filter { !$0.child })
@@ -63,7 +76,11 @@ extension Impact {
     load.runtimeObservedSeconds = load.runtimeCPU == nil ? 0 : seconds
     load.peakCPUPercent = load.machineShare
     load.peakMemoryBytes = load.memory
-    let notes = [snapshot["ioSource"] as? String, snapshot["diskSource"] as? String].compactMap { $0 }
-    return Impact(load:load, rows:rows.sorted { $0.id < $1.id }, notes:notes)
+    var notes = [snapshot["ioSource"] as? String, snapshot["diskSource"] as? String].compactMap { $0 }
+    load.checkSampleSkew(&notes)
+    return Impact(load:load, rows:rows.sorted { $0.id < $1.id }, notes:notes,
+                  thresholds:ResourceThresholds(snapshot["thresholds"] as? ObjectMap),
+                  ioSource:snapshot["ioSource"] as? String, diskSource:snapshot["diskSource"] as? String,
+                  includeChildren:snapshot["includeChildren"] as? Bool)
   }
 }

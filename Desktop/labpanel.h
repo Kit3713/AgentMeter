@@ -62,7 +62,8 @@ class Timeline final : public QWidget {
         if (point.value("failures").toInt() > 0)
             parts << tr("%1 failed").arg(number(point.value("failures")));
         if (point.value("restarts").toInt() > 0)
-            parts << tr("%1 restarts").arg(number(point.value("restarts")));
+            parts << (point.value("restarts").toInt() == 1 ? tr("1 restart") :
+                      tr("%1 restarts").arg(number(point.value("restarts"))));
         caption->setText(parts.join("   ·   "));
         setAccessibleDescription(caption->text());
         update();
@@ -277,10 +278,11 @@ class LabPanel final : public QWidget {
         if (reply.value("truncated").toBool()) text << tr("The device or process sample limit was reached.");
         text << tr("Runtime processes  ·  %1").arg(processes.value("state").toString());
         if (processes.value("state") == "fresh") {
-            text << tr("%1 CPU  ·  %2 cores  ·  %3 RAM  ·  %4 worker GPU")
-                .arg(number(processes.value("runtimeCPUPct"), "%"), number(processes.value("runtimeCPUCores")),
+            const auto cores = number(processes.value("runtimeCPUCores"));
+            text << tr("%1 CPU  ·  %2  ·  %3 RAM  ·  %4 worker GPU")
+                .arg(number(processes.value("runtimeCPUPct"), "%"), cores == number(1) ? tr("1 core") : tr("%1 cores").arg(cores),
                      bytes(processes.value("runtimeMemoryBytes")), number(processes.value("workerGPUMsPerSecond"), " ms/s"));
-            text << tr("Process sample %1  ·  %2/%3 workers measured")
+            text << tr("Process sample %1  ·  Workers measured %2/%3")
                 .arg(time(processes.value("sampledAt")), number(processes.value("workersWithGPUCounters")),
                      number(processes.value("workers")));
         }
@@ -321,7 +323,7 @@ class LabPanel final : public QWidget {
         QStringList text;
         if (row.value("hostID").isString())
             text << row.value("platform").toString() + "  ·  " + row.value("hostID").toString();
-        if (row.value("contextTokens").isDouble()) text << tr("%1 context").arg(number(row.value("contextTokens")));
+        if (row.value("contextTokens").isDouble()) text << tr("Context %1 tok").arg(number(row.value("contextTokens")));
         if (comparing()) {
             const auto assessment = row.value("assessment").toString().replace('-', ' ');
             card(0, tr("Before"), number(row.value("beforeRequests")), tr("Matched requests"));
@@ -338,8 +340,10 @@ class LabPanel final : public QWidget {
                  tr("%1 cold · %2 warm").arg(number(row.value("cold")), number(row.value("warm"))));
             card(1, tr("Decode · tok/s"), number(row.value("weightedDecodeTPS")), tr("Weighted output"));
             card(2, tr("Prefill · tok/s"), number(row.value("weightedPrefillTPS")), tr("Processed input"));
+            const auto restartCount = row.value("restarts");
+            const auto restarts = restartCount.toInt() == 1 ? tr("1 restart") : tr("%1 restarts").arg(number(restartCount));
             card(3, tr("Failures"), number(row.value("failures")),
-                 tr("%1 OOM · %2 restarts").arg(number(row.value("outOfMemory")), number(row.value("restarts"))));
+                 tr("%1 OOM · %2").arg(number(row.value("outOfMemory")), restarts));
             if (row.value("energyWh").isDouble()) text << tr("%1 attributed  ·  Electricity est. USD %2")
                 .arg(number(row.value("energyWh")," Wh",5), number(row.value("electricityUSD"),{},7));
             headings({tr("Measurement"), tr("Samples"), "P50", "P90", "P95", "P99"});

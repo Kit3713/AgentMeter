@@ -9,10 +9,10 @@
 #include "fleet.h"
 #include "insights.h"
 #include "navigation.h"
+#include "testprofile.h"
+#include "../Tests/InteractiveDesktop.h"
 #include <QtWidgets>
 #include <QtConcurrent/QtConcurrentRun>
-#include <QSqlDatabase>
-#include <QSqlQuery>
 
 namespace {
 QString compact(qint64 n)
@@ -42,11 +42,24 @@ void applyAppearance(int color, bool compactCards)
 }
 QIcon icon(int percent = -1, QString color=accents.first(), bool ringOnly=false)
 {
-    if (percent<0) return QIcon(":/AgentMeter.png");
+    if (percent<0 && !TestProfile::interactive()) return QIcon(":/AgentMeter.png");
     QPixmap px(64,64);
     px.fill(Qt::transparent);
     QPainter p(&px);
     p.setRenderHint(QPainter::Antialiasing);
+    if (TestProfile::interactive()) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#ffc65b"));
+        p.drawRoundedRect(px.rect(),18,18);
+        auto font=p.font();
+        font.setPixelSize(48);
+        font.setBold(true);
+        p.setFont(font);
+        p.setPen(QColor("#172431"));
+        p.drawText(px.rect(),Qt::AlignCenter,"T");
+        p.end();
+        return QIcon(px);
+    }
     p.setBrush(QColor("#112934"));
     p.setPen(Qt::NoPen);
     p.drawRoundedRect(px.rect(),18,18);
@@ -377,6 +390,7 @@ class Window : public QWidget {
     }
     QFuture<QJsonObject> folderHistory;
     void pollFleet() {
+        if (TestProfile::interactive()) return;
         if (!testing && !prefs.value("fleetFolder").toString().isEmpty() &&
             !folderHistory.isRunning() && Hub::claim()) {
             const auto capture=[] { return Engine::query({"manage"},{{"fleetAction","recordFolder"}}); };
@@ -385,7 +399,7 @@ class Window : public QWidget {
         pollSelected(QString());
     }
     void pollSelected(const QString &only) {
-        if (testing) return;
+        if (testing || TestProfile::interactive()) return;
         hubStatus=publisher.tick(&data);
         const auto selected=connections->currentText();
         connections->clear();
@@ -441,6 +455,7 @@ class Window : public QWidget {
         else pollFleet();
     }
     void refreshFleet() {
+        if (TestProfile::interactive()) return;
         if (tabs->currentIndex()!=7 || fleetReader.isRunning()) return;
         if (testing) {
             fleetReader.setFuture(QtConcurrent::run([] { return QJsonObject{}; }));
@@ -634,6 +649,10 @@ class Window : public QWidget {
     QVBoxLayout *providerLayout=new QVBoxLayout;
     QLabel *heading=new QLabel;
     QScrollArea *workspace=new QScrollArea;
+    void resetScroll() {
+        workspace->horizontalScrollBar()->setValue(0);
+        workspace->verticalScrollBar()->setValue(0);
+    }
     void highlight() {
         for (int i=0;i<links.size();++i) links[i]->setChecked(source.isEmpty() && tabs->currentIndex()==i);
         for (auto *button : providers) button->setChecked(source==button->text());
@@ -769,7 +788,8 @@ class Window : public QWidget {
         // Use logical pixels. Windows display scaling can leave only 680 available.
         const bool narrow=width()<1100;
         rail->setFixedWidth(narrow ? 182 : 280);
-        brandName->setText(narrow ? "<b style='font-size:16px'>AgentMeter</b>" :
+        brandName->setText(TestProfile::interactive() ? "<b>AgentMeter</b><br><b style='color:#ffc65b'>TEST PROFILE</b>" :
+            narrow ? "<b style='font-size:16px'>AgentMeter</b>" :
             "<b style='font-size:19px'>AgentMeter</b><br><span style='color:#a4a8b4'>Task Manager for AI</span>");
         providerCaption->setText(narrow ? "TOKENS TODAY" : "TOKENS TODAY   ·   QUOTA LEFT");
         const int count=width()-rail->width()<815 ? 2 : 4;
@@ -920,7 +940,7 @@ class Window : public QWidget {
         const auto path = prefs.value("local").toString();
         const auto read = [ptr=reader,path,windows=cliLimits] {
             ptr->setQuotaObservations(windows);
-            return ptr->scan(QDir::homePath(),path,false,false,false,true);
+            return ptr->scan(TestProfile::home(),path,false,false,false,true);
         };
         watcher.setFuture(QtConcurrent::run(read));
     }
@@ -930,6 +950,7 @@ class Window : public QWidget {
         timer.start(seconds*1000);
     }
     void customize() {
+        if (TestProfile::interactive()) return;
         QDialog dialog(this);
         dialog.setWindowTitle("AgentMeter settings");
         auto layout=new QVBoxLayout(&dialog);
@@ -1526,10 +1547,11 @@ class Window : public QWidget {
     }
 public:
     explicit Window(bool test=false)
-        : prefs(test ? QSettings::IniFormat : QSettings::NativeFormat, QSettings::UserScope,
+        : prefs(test || TestProfile::interactive() ? QSettings::IniFormat : QSettings::NativeFormat, QSettings::UserScope,
                 QCoreApplication::organizationName(), QCoreApplication::applicationName()), testing(test) {
+        if (TestProfile::interactive()) prefs.setFallbacksEnabled(false);
         setMinimumWidth(660);
-        setWindowTitle("AgentMeter  ·  Task Manager for AI");
+        setWindowTitle(TestProfile::interactive() ? "AgentMeter  ·  Test profile" : "AgentMeter  ·  Task Manager for AI");
         setWindowIcon(icon());
         auto shell=new QHBoxLayout(this);
         shell->setSpacing(0);
@@ -1547,6 +1569,7 @@ public:
         brand->addWidget(brandName,1);
         side->addLayout(brand);
         auto scroll=new QScrollArea;
+        scroll->setObjectName("navigationScroll");
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -1566,6 +1589,7 @@ public:
         section("MONITOR");
         // The two tab models retain selection and handle keyboard shortcuts.
         tabs->setParent(this);
+        tabs->setObjectName("dashboardPages");
         sources->setParent(this);
         tabs->hide(); sources->hide();
         for (QString page : {"Agents","Performance","Disk I/O","Local AI","Diagnostics","History","Quotas","Fleet","Workspace"}) {
@@ -1576,13 +1600,15 @@ public:
             link->setIconSize(QSize(19,19));
             link->setCursor(Qt::PointingHandCursor);
             auto shortcut=new QShortcut(QKeySequence("Ctrl+"+QString::number(i+1)),this);
+            link->setToolTip(page+"   "+shortcut->key().toString(QKeySequence::NativeText));
             shortcut->setAutoRepeat(false);
             connect(shortcut,&QShortcut::activated,link,&QPushButton::click);
             links<<link;
             nav->addWidget(link);
-            connect(link,&QPushButton::clicked,this,[this,i]{
+            connect(link,&QPushButton::clicked,this,[this,i,scroll,link]{
                 if (!source.isEmpty()) sources->setCurrentIndex(0);
                 tabs->setCurrentIndex(i);
+                scroll->ensureWidgetVisible(link,0,2);
                 highlight();
             });
         }
@@ -1591,7 +1617,10 @@ public:
         nav->addLayout(providerLayout);
         nav->addStretch();
         auto settings=new QPushButton("Settings");
+        settings->setObjectName("dashboardSettings");
+        settings->setEnabled(!TestProfile::interactive());
         auto widget=new QPushButton("Widget");
+        widget->setObjectName("toggleWidget");
         auto actions=new QHBoxLayout;
         actions->addWidget(settings,1);
         actions->addWidget(widget,1);
@@ -1599,6 +1628,7 @@ public:
         connect(widget,&QPushButton::clicked,this,&Window::toggleWidget);
         connect(settings,&QPushButton::clicked,this,&Window::customize);
         auto page=new QWidget;
+        workspace->setObjectName("dashboardScroll");
         workspace->setWidgetResizable(true);
         workspace->setFrameShape(QFrame::NoFrame);
         workspace->setWidget(page);
@@ -1615,6 +1645,7 @@ public:
         status->setMinimumWidth(68);
         status->setObjectName("status");
         auto connection=new QPushButton("Connect usage…");
+        connection->setEnabled(!TestProfile::interactive());
         connection->setToolTip("Connect Claude Code, Codex and Antigravity usage in Settings");
         connect(connection,&QPushButton::clicked,this,&Window::customize);
         connect(tabs,&QTabBar::currentChanged,connection,[connection](int index){connection->setVisible(index==6);});
@@ -1739,8 +1770,13 @@ public:
         connect(fleetField,&QComboBox::currentIndexChanged,this,[this]{drawHistory();});
         drawHistory();
         layout->addWidget(fleetPage,1);
+        if (TestProfile::interactive()) {
+            fleetPage->setEnabled(false);
+            fleetBanner->setText("Test profile  ·  Discovery and remote access are disabled.");
+        }
         fleetPage->hide();
         layout->addWidget(analysis,1);
+        analysis->sectionChanged = [this] { resetScroll(); };
         analysis->hide();
         connect(chooseFolder,&QPushButton::clicked,this,[this] {
             auto path=QFileDialog::getExistingDirectory(this,"Private Fleet reports folder");
@@ -1927,7 +1963,7 @@ public:
             source = name;
             highlight();
             updateCards();
-            workspace->verticalScrollBar()->setValue(0);
+            resetScroll();
             { QSignalBlocker block(sources); sources->setCurrentIndex(index); }
             chosen.clear();
             group->setVisible(source.isEmpty());
@@ -1955,7 +1991,7 @@ public:
             source.clear();
             highlight();
             updateCards();
-            workspace->verticalScrollBar()->setValue(0);
+            resetScroll();
             sources->setCurrentIndex(0);
             breakdown->hide();
             group->show();
@@ -2019,7 +2055,7 @@ public:
             from->setEnabled(false);
             through->setEnabled(false);
             history.setFuture(QtConcurrent::run([start,stop,path]{
-                return Reader(start,stop).scan(QDir::homePath(),path,true);
+                return Reader(start,stop).scan(TestProfile::home(),path,true);
             }));
         });
         connect(&history,&QFutureWatcher<Snapshot>::finished,this,[this]{
@@ -2047,7 +2083,7 @@ public:
         from->hide(); through->hide(); load->hide();
         tabs->setCurrentIndex(0);
         resize(1260,810);
-        panel.setWindowTitle("AgentMeter  ·  Today");
+        panel.setWindowTitle(TestProfile::interactive() ? "AgentMeter  ·  Test profile widget" : "AgentMeter  ·  Today");
         panel.setWindowIcon(icon());
         panel.setWindowFlag(Qt::WindowStaysOnTopHint,prefs.value("top",true).toBool());
         panel.setMinimumWidth(250);
@@ -2057,7 +2093,7 @@ public:
         panelCosts->hide();
         tiles->addWidget(panelCosts);
         tiles->setSizeConstraint(QLayout::SetFixedSize);
-        popup.addAction("Open AgentMeter",this,&Window::reveal);
+        popup.addAction(TestProfile::interactive() ? "Open AgentMeter test profile" : "Open AgentMeter",this,&Window::reveal);
         popup.addSeparator();
         for (int i=0;i<4;++i) {
             auto label = new QLabel;
@@ -2075,14 +2111,19 @@ public:
         appearance();
         popup.addSeparator();
         popup.addAction("Show / hide widget",this,&Window::toggleWidget);
-        popup.addAction("Customize…",this,&Window::customize);
-        popup.addAction("Quit",qApp,&QApplication::quit);
+        if (!TestProfile::interactive()) popup.addAction("Customize…",this,&Window::customize);
+        popup.addAction(TestProfile::interactive() ? "Quit test profile" : "Quit",qApp,&QApplication::quit);
         connect(&tray,&QSystemTrayIcon::activated,this,[this](auto reason){
             if (reason==QSystemTrayIcon::Trigger || reason==QSystemTrayIcon::DoubleClick) reveal();
         });
         if (testing) return;
         if (!serve(server,data,meterSocket(),[this]{reveal();})) status->setToolTip("Another dashboard owns the CLI connection or local IPC is unavailable.");
-        pollTimer.start(60000); pollFleet();
+        if (!TestProfile::interactive()) {
+            pollTimer.start(60000);
+            pollFleet();
+        } else {
+            tray.setToolTip("AgentMeter  ·  Test profile");
+        }
         tray.setContextMenu(&popup);
         tray.show();
         connect(qApp,&QCoreApplication::aboutToQuit,this,[this]{
@@ -2100,7 +2141,7 @@ public:
         timer.setSingleShot(true);
         connect(&timer,&QTimer::timeout,this,&Window::scan);
         connect(&watcher,&QFutureWatcher<Snapshot>::finished,this,[this]{display(watcher.result()); schedule();});
-        status->setText("Reading local logs…");
+        status->setText(TestProfile::interactive() ? "Reading test profile…" : "Reading local logs…");
         scan();
     }
     void display(const Snapshot &snapshot) {
@@ -2123,16 +2164,18 @@ public:
         auto state = !data.now ? QString("Starting…") : !data.collectionError.isEmpty() ? QString("Unavailable") : data.partial ? QString("Indexing…") :
                      data.unreadable ? QString("Partial · %1 read errors").arg(data.unreadable) :
                      QDateTime::fromSecsSinceEpoch(data.now).toString("hh:mm:ss");
-        const auto description = data.files ? QString("%1 local files").arg(data.files) : QString("No logs today · see Settings");
+        const auto description = TestProfile::interactive() ? QString("Test profile · %1 files").arg(data.files)
+            : data.files ? QString("%1 local files").arg(data.files) : QString("No logs today · see Settings");
         if (!data.collectionError.isEmpty()) status->setToolTip(data.collectionError);
         status->setText("●  "+state+"    ·    "+description);
+        if (TestProfile::interactive()) setProperty("profileReady",data.now && data.collectionError.isEmpty());
         int flags=0;
         for (QJsonValue note:data.diagnostics()) if (note["severity"]=="warning") ++flags;
         links[4]->setText(flags ? QString("  Diagnostics     %1").arg(flags) : "  Diagnostics");
         links[0]->setText("  Agents     "+reading(25,data));
-        panelState->setText("AgentMeter   /   " + state);
+        panelState->setText((TestProfile::interactive() ? "AgentMeter test profile   /   " : "AgentMeter   /   ") + state);
         updatePanelCosts();
-        QStringList tooltip{"AgentMeter  ·  "+state};
+        QStringList tooltip{(TestProfile::interactive() ? "AgentMeter test profile  ·  " : "AgentMeter  ·  ")+state};
         for (int i=0;i<4;++i) {
             int k = slotId("widget",i);
             widgets[i]->setText(widgetValue(k,panelLayout,accentColor));
@@ -2341,7 +2384,6 @@ int selfTest()
 {
     if (am_usage_percentage("12")>=0 || am_usage_percentage("1%2")>=0 ||
         am_usage_percentage(" 4.5 % ")!=4.5 || am_usage_percentage("0%")!=0) return 48;
-    if (!QSqlDatabase::isDriverAvailable("QSQLITE")) return 40;
     QJsonArray processes{
         QJsonObject{{"pid",42},{"parentAI",41},{"cpuPct",8}},
         QJsonObject{{"pid",43},{"parentAI",41},{"cpuPct",12}},
@@ -2388,6 +2430,10 @@ int selfTest()
     auto s = scan();
     if (s.all.total()!=145 || scan().all.records!=3 || s.all.cached!=110 || s.all.thinking!=2
         || s.all.thinkingKnown!=1 || s.all.write!=2 || s.all.minutes.size()!=1) return 4;
+    // Check the shared engine's SQLite archive using the same isolated
+    // directory and account mapping as the reader that created it.
+    const auto verified = Engine::query({"index","verify"}, {}, s.engineContext);
+    if (verified.value("integrity") != "ok") return 40;
     QJsonArray points;
     auto host=Fleet::report(s,"test-node",1.0);
     for (int i=61;i>=0;--i) {
@@ -2443,6 +2489,9 @@ int selfTest()
     am_gpu_add(&gpu,am_client("ollama-runner").role,0);
     am_gpu_add(&gpu,am_client("mlx_lm.generate").role,15);
     if (gpu.workerCount!=3 || gpu.measuredWorkers!=2 || gpu.workers!=15 || gpu.linked!=59) return 25;
+    // Fixture scans don't wait for a sampling interval. Supply the exact
+    // two-second interval used by the synthetic rates above.
+    s.sampleSeconds = 2;
     s.impact = impact;
     const auto now = s.now;
     QJsonObject limits;
@@ -2522,14 +2571,20 @@ int main(int argc, char **argv)
 {
     QCoreApplication::setOrganizationName("AgentMeter");
     QCoreApplication::setApplicationName("AgentMeterDesktop");
+    const bool exercise = argc == 2 && QByteArray(argv[1]) == "--test-dashboard";
+    if (argc > 1 && !exercise && QByteArray(argv[1]) != "--ipc-test" && QByteArray(argv[1]) != "--self-test")
+        return runQuery(argc,argv);
+    if (!TestProfile::initialize(true)) return 2;
+    if (exercise && (!TestProfile::interactive() || qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen"))
+        return 2;
+    if (TestProfile::interactive() && argc > 1 && !exercise) return 2;
     if (argc>1 && QByteArray(argv[1])=="--ipc-test") {
         QCoreApplication app(argc,argv);
         return ipcTest();
     }
-    if (argc>1 && QByteArray(argv[1])!="--self-test") {
-        return runQuery(argc,argv);
-    }
     QApplication app(argc,argv);
+    if (exercise && app.platformName() != "offscreen") return 2;
+    if (TestProfile::interactive() && !Engine::query({"index","status"}).value("testProfile").toBool()) return 2;
     app.setStyle(new DashboardStyle);
     app.setStyleSheet(dashboardTheme());
     if (app.arguments().contains("--self-test")) {
@@ -2542,7 +2597,7 @@ int main(int argc, char **argv)
         return code;
     }
     // Serialize simultaneous launches. Keep the lock for the GUI lifetime only.
-    const auto dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const auto dir=TestProfile::data();
     QLockFile instance(dir+"/dashboard.lock");
     instance.setStaleLockTime(0);
     if (!dir.isEmpty() && QDir().mkpath(dir) && !instance.tryLock(0) &&
@@ -2552,11 +2607,14 @@ int main(int argc, char **argv)
             if (instance.tryLock(100)) break;
         }
         if (!instance.isLocked()) {
+            if (TestProfile::interactive()) return 2;
             QMessageBox::information(nullptr,"AgentMeter","AgentMeter is already open. Use its tray icon to restore the dashboard.");
             return 0;
         }
     }
+    if (TestProfile::interactive() && !instance.isLocked()) return 2;
     Window window;
     window.show();
+    if (exercise) new DesktopExercise(&window);
     return app.exec();
 }

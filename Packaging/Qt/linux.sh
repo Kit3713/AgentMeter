@@ -35,10 +35,9 @@ stage_libraries() {
 }
 
 root="$PWD/AgentMeter.AppDir"
-mkdir -p "$root/usr/"{bin,lib,plugins/{platforms,sqldrivers}} dist
+mkdir -p "$root/usr/"{bin,lib,plugins/platforms} dist
 cp build-desktop/AgentMeterDesktop "$root/usr/bin/"
 cp "$qt/plugins/platforms/"{libqxcb,libqoffscreen}.so "$root/usr/plugins/platforms/"
-cp "$qt/plugins/sqldrivers/libqsqlite.so" "$root/usr/plugins/sqldrivers/"
 stage_libraries "$root/usr/lib" "$root/usr/bin/AgentMeterDesktop" "$root"/usr/plugins/*/*.so
 cat > "$root/usr/bin/qt.conf" <<'CONF'
 [Paths]
@@ -89,10 +88,9 @@ mv qtbase-6.8.3.tar.gz dist/
 
 # A separate headless distribution. No Qt GUI, Widgets, window plugins or FUSE.
 server="$PWD/AgentMeter-CLI"
-mkdir -p "$server"/{lib,sqldrivers}
+mkdir -p "$server/lib"
 cp build-desktop/agentmeter "$server/lib/agentmeter"
-cp "$root/usr/plugins/sqldrivers/libqsqlite.so" "$server/sqldrivers/"
-stage_libraries "$server/lib" "$server/lib/agentmeter" "$server/sqldrivers/libqsqlite.so"
+stage_libraries "$server/lib" "$server/lib/agentmeter"
 if compgen -G "$server/lib/libQt6Gui*" || compgen -G "$server/lib/libQt6Widgets*"; then
     echo 'Unexpected GUI dependency in the headless distribution' >&2
     exit 1

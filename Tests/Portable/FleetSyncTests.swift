@@ -5,6 +5,46 @@ import XCTest
 final class FleetSyncTests: XCTestCase {
   typealias Usage = FleetTimeline.Usage
 
+  func testHeadlessHistorySingleTickPersistsLocallyAndYieldsToCollector() throws {
+    try FleetFixtures.isolated {
+      let now = epoch() / 60 * 60
+      let args = ["watch","--history","--once"]
+      let response = try FleetHub.response(args, now:now, folder:nil)
+      XCTAssertEqual(response["results"] as? [String:String],[:])
+      XCTAssertThrowsError(try FleetHub.response(args + ["--history"],now:now,folder:nil))
+      XCTAssertThrowsError(try FleetHub.response(["watch","--unknown"],now:now,folder:nil))
+      XCTAssertFalse(fm.fileExists(atPath:Archive.file.path))
+      let load = FleetFixtures.impact(now-60).load
+      let fields = try JSONSerialization.jsonObject(with:JSONEncoder().encode(load))
+      let update = try FleetBridge.respond(["fleetAction":"watchHistory","load":fields],now:now-60)
+      XCTAssertEqual(update["state"] as? String,"recorded")
+      XCTAssertEqual(update["recorded"] as? Bool,true)
+      XCTAssertFalse(fm.fileExists(atPath:Impact.file.path))
+      XCTAssertFalse(fm.fileExists(atPath:cache.path))
+      XCTAssertNil(try FleetPolicy.load())
+      XCTAssertNil(HubRole.load())
+      XCTAssertEqual(FleetSync.observe(load,now:now-60)["state"] as? String,"already-sampled")
+      let next = FleetFixtures.impact(now)
+      try IndexLease.withWriter(Archive.file) {
+        XCTAssertEqual(FleetSync.observe(next.load,now:now)["state"] as? String,"busy")
+      }
+      try JSONEncoder().encode(next).write(to:Impact.file,options:.atomic)
+      XCTAssertEqual(FleetSync.observe(next.load,now:now)["state"] as? String,"collector")
+      XCTAssertEqual(FleetSync.observe(load,now:now+31)["state"] as? String,"unavailable")
+      XCTAssertEqual(try Archive().loads(now-120,now+60).map(\.t),[now-60])
+      let request = FleetRequest(kind:.sync,id:FleetID.make(),actor:FleetFixtures.north,
+                                 target:FleetFixtures.south,at:now,since:now-120,until:now)
+      XCTAssertThrowsError(try FleetOperator.receive(request,boundActor:FleetFixtures.north,now:now))
+      var policy = FleetPolicy(machineID:FleetFixtures.south)
+      policy.grants[FleetFixtures.north] = FleetGrant(role:.observer, allow:[.history],
+                                                      revision:FleetID.make(), expires:now+120)
+      try policy.save()
+      let exported = try FleetOperator.receive(request,boundActor:FleetFixtures.north,now:now)
+      XCTAssertEqual(exported.page?.points,[[now-60,250,400,30,-1]])
+      XCTAssertEqual(exported.page?.usage,[])
+    }
+  }
+
   func testAuthorizationLocalOnlyDataMinimizationAndIdempotentReplay() throws {
     try FleetFixtures.isolated {
       let local = FleetFixtures.north, remote = FleetFixtures.south
@@ -109,7 +149,8 @@ final class FleetSyncTests: XCTestCase {
       try policy.save()
       try FleetHub.save(host,for:peer)
       let options = try FleetControlCommand.Options(["sync",peer.id])
-      let result = try FleetSync.run(options,now:now,automatic:true) { channel, request in
+      let revision = try XCTUnwrap(policy.devices[peer.id]?.revision)
+      let result = try FleetSync.run(options,now:now,automatic:true,revision:revision) { channel, request in
         XCTAssertEqual(channel,"channel")
         XCTAssertEqual(request.since,now-86_400)
         XCTAssertFalse(request.usage)
@@ -118,7 +159,11 @@ final class FleetSyncTests: XCTestCase {
         return reply
       }
       XCTAssertEqual(result["points"] as? Int,1)
-      let next = try FleetSync.run(options,now:now+60,automatic:true) { _,_ in
+      XCTAssertEqual(result["minutes"] as? Int,1440)
+      XCTAssertEqual(result["missingMinutes"] as? Int,1439)
+      XCTAssertEqual(result["partial"] as? Bool,true)
+      XCTAssertEqual(result["usagePartial"] as? Bool,false)
+      let next = try FleetSync.run(options,now:now+60,automatic:true,revision:revision) { _,_ in
         XCTFail("Ineligible automatic request")
         throw FleetOperator.denied
       }
@@ -130,6 +175,65 @@ final class FleetSyncTests: XCTestCase {
         return reply
       })
       XCTAssertEqual(try FleetSync.cursor(key:key,usage:false),now)
+    }
+  }
+}
+
+extension FleetSyncTests {
+  func testConsentIsRecheckedBeforeAutomaticSyncAndDuringIngestion() throws {
+    try FleetFixtures.isolated {
+      let now = epoch()
+      let peer = FleetPeer(host:"studio",windows:false,models:false)
+      try FleetHub.add(peer)
+      var policy = FleetPolicy(machineID:FleetFixtures.north)
+      let revision = FleetID.make()
+      policy.devices[peer.id] = FleetDevice(machineID:FleetFixtures.south,role:.observer,channel:"restricted",
+                                            revision:revision,tags:[],revoked:false,sync:.history)
+      try policy.save()
+      try FleetHub.save(FleetFixtures.report(peer.id, now, id:FleetFixtures.south),for:peer)
+      let history = try FleetControlCommand.Options(["sync",peer.id])
+      let usage = try FleetControlCommand.Options(["sync",peer.id,"--sync","usage"])
+      let never: FleetExchange.Transport = { _,_ in XCTFail("Unexpected transport"); throw FleetOperator.denied }
+      XCTAssertThrowsError(try FleetSync.run(usage,now:now,automatic:true,revision:revision,transport:never))
+      XCTAssertThrowsError(try FleetSync.run(history,now:now,automatic:true,revision:FleetID.make(),transport:never))
+      policy.suspended = true
+      try policy.save()
+      XCTAssertThrowsError(try FleetSync.run(history,now:now,automatic:true,revision:revision,transport:never))
+      policy.suspended = false
+      try policy.save()
+      XCTAssertThrowsError(try FleetSync.run(history,now:now,automatic:true,revision:revision) { _,request in
+        // A second client cannot race an earlier in-flight history response.
+        XCTAssertThrowsError(try FleetSync.run(history,now:now,transport:never))
+        policy.suspended = true
+        try policy.save()
+        var reply = FleetResponse(request,now:now)
+        reply.page = .init(from:try XCTUnwrap(request.since),until:try XCTUnwrap(request.until),
+                           points:[],usage:[],partial:false)
+        return reply
+      })
+      XCTAssertNil(try FleetSync.cursor(key:FleetFixtures.south,usage:false))
+    }
+  }
+
+  func testRetainedPrefixAndReadTimeExpiration() throws {
+    try FleetFixtures.isolated {
+      let now = epoch()/60*60
+      let host = FleetFixtures.report("studio",now,id:FleetFixtures.south)
+      let request = FleetRequest(kind:.sync,id:FleetID.make(),actor:FleetFixtures.north,target:FleetFixtures.south,
+                                 at:now,since:now-600,until:now,usage:true)
+      let old = Usage(minute:now-540,provider:"Codex",account:"CX",fresh:80,cached:10,output:1,records:1,partial:false)
+      let lost = Usage(minute:now-60,provider:"Codex",account:"CX",fresh:80,cached:10,output:1,records:1,partial:false)
+      let first = FleetSync.Page(from:now-600,until:now,points:[],usage:[old,lost],partial:false)
+      try FleetSync.ingest(first,request:request,report:host,now:now)
+      let pruned = FleetSync.Page(from:now-600,until:now,points:[],usage:[],partial:false,availableFrom:now-300)
+      try FleetSync.ingest(pruned,request:request,report:host,now:now)
+      XCTAssertEqual(try FleetTimeline.usage(key:FleetFixtures.south,since:0,until:now),[old])
+      let after = now + FleetTimeline.retention + 1
+      XCTAssertTrue(try FleetTimeline.usage(key:FleetFixtures.south,since:0,until:now,now:after).isEmpty)
+      let cached = MachineReport.Inventory(items:[host])
+      let hosts = try FleetTimeline.hosts(now:after,since:0,until:after+1,file:FleetTimeline.file,inventory:cached,
+                                         peers:[],policy:nil)
+      XCTAssertTrue(hosts.isEmpty)
     }
   }
 }

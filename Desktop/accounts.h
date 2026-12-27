@@ -1,5 +1,6 @@
 #pragma once
 #include "engineio.h"
+#include "testprofile.h"
 
 // Immutable for the lifetime of a reader. Quota keys never depend on row order.
 namespace Accounts {
@@ -13,8 +14,9 @@ struct Profile {
 };
 inline QJsonObject operation(const QStringList &options)
 {
-    const QJsonObject spec = {{"home",QDir::homePath()},{"accounts",QJsonArray{}},
-        {"quotaStorage",QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)}};
+    if (TestProfile::interactive()) return {};
+    const QJsonObject spec = {{"home",TestProfile::home()},{"accounts",QJsonArray{}},
+        {"quotaStorage",TestProfile::data()}};
     int status = 0;
     return Engine::invoke(QStringList{"account-catalog"}+options,{},spec,false,&status);
 }

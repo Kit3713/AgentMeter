@@ -69,6 +69,11 @@ int am_quota_claude_windows(const uint16_t *path, const uint16_t *directory,
     if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
                                    terminal, sizeof(terminal), NULL, NULL)) goto done;
     startup.StartupInfo.cb = sizeof(startup);
+    // A redirected parent (CTest, service or GUI launched from a pipe) can
+    // leak its standard handles into the new process even with inheritance
+    // disabled. Explicit null handles let ConPTY supply all three endpoints.
+    // https://github.com/microsoft/terminal/issues/11276
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     if (!CreateProcessW((LPCWSTR)path, command, NULL, NULL, FALSE,
                         EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
                         environment, (LPCWSTR)directory, &startup.StartupInfo, &child)) goto done;

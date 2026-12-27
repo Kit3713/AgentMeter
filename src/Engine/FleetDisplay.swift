@@ -73,7 +73,7 @@ enum FleetDisplay {
     let start = now/60*60 - 3600
     let local = (try? Archive(resolveSessions:false).loads(start,now/60*60)) ?? []
     let points = local.compactMap { load -> [Int]? in
-      guard let cpu = load.machineShare, let value = Int(exactly:(cpu*10).rounded()) else { return nil }
+      guard let cpu = MachineReport.cpu(load.machineShare), let value = Int(exactly:(cpu*10).rounded()) else { return nil }
       return [load.t,value]
     }
     machines.append([
@@ -240,6 +240,7 @@ enum FleetDisplay {
       let id = value["target"] as? String ?? ""
       let phase = value["phase"] as? String ?? ""
       lines.append("Target  " + host + "  ·  " + id)
+      if let permission = value["required"] as? String { lines.append("Required permission  " + permission) }
       if let before = value["before"] as? String, let after = value["after"] as? String {
         lines.append(before + "  →  " + after + "  ·  " + phase)
       }
@@ -248,8 +249,16 @@ enum FleetDisplay {
         lines.append("Model  " + (workload["model"] as? String ?? "—"))
         if let instance = workload["instance"] as? String { lines.append("Instance  " + instance) }
         lines.append("No admitted or queued requests  ·  Affected clients  " + (clients.isEmpty ? "None" : clients))
-        if let n = workload["requiredBytes"] as? Int { lines.append("Expected memory  " + bytes(n)) }
+        if let n = workload["context"] as? Int { lines.append("Context  " + String(n) + " tokens") }
+        if let n = workload["requiredBytes"] as? Int, let free = workload["availableBytes"] as? Int {
+          lines.append("Expected memory  " + bytes(n) + "  ·  Available  " + bytes(free))
+        }
+        if let current = value["instance"] as? String, current != workload["instance"] as? String {
+          lines.append("Verified instance  " + current)
+        }
       }
+      if let recovery = value["recovery"] as? String { lines.append("Recovery action  " + recovery) }
+      else if value["operation"] as? String == "load" { lines.append("Recovery requires a fresh lease to unload the new instance.") }
       if let request = value["request"] as? String { lines.append("Request  " + request) }
       if phase == "prepared", let expires = value["expires"] as? Int { lines.append("Expires  " + moment(expires)) }
       if let warning = value["warning"] as? String { lines.append(warning) }
@@ -262,7 +271,8 @@ enum FleetDisplay {
       return "\(rows.count) sampled minutes  ·  Latest \(moment(time))  ·  AI CPU \(cpu)\nOpen Analytics to compare longer periods."
     case "sync":
       let state = value["partial"] as? Bool == true ? "Partial coverage" : "Synchronized"
-      return "\(state)  ·  \(value["points"] ?? 0) sampled minutes  ·  \(value["usageRows"] ?? 0) usage rows"
+      return "\(state)  ·  \(value["points"] ?? 0) / \(value["minutes"] ?? 0) sampled minutes  ·  \(value["usageRows"] ?? 0) usage rows"
+        + ((value["usagePartial"] as? Bool) == true ? "\nThe source usage index is incomplete. Retry once indexing finishes." : "")
         + ((value["hasMore"] as? Bool) == true ? "\nMore history is available. Synchronize again to continue." : "")
     default: return "Local settings verified."
     }

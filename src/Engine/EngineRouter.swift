@@ -27,14 +27,18 @@ enum EngineRouter {
     "tree": ExecutionCommand.help,
     "quotas": QuotaCommand.help,
     "wait": Report.waitGuide,
+    "impact": ProcessReport.guide,
+    "disk": ProcessReport.guide,
+    "diagnose": ProcessReport.guide,
     "incidents": DiagnosticsCommand.help,
     "lab": LabCommand.help,
     "finance": FinanceCommand.help,
     "savings": SavingsCommand.help,
-  ]
+  ].merging(MonitorCommand.help) { original,_ in original }
 
   static func handles(_ args:[String]) -> Bool {
     guard let name = args.first else { return false }
+    if ["help","--help","-h"].contains(name) && args.dropFirst().allSatisfy({ $0.hasPrefix("-") }) { return true }
     return help[name == "help" ? (args.dropFirst().first ?? "") : name] != nil
   }
 
@@ -44,11 +48,22 @@ enum EngineRouter {
       throw EngineFailure("Invalid engine arguments.")
     }
     let flags = Array(args.dropFirst())
+    if ["help","--help","-h"].contains(name), flags.allSatisfy({ $0.hasPrefix("-") }) {
+      guard Set(flags).isSubset(of:["--json","--compact"]), Set(flags).count == flags.count else {
+        throw EngineFailure("Try agentmeter help [--json] [--compact]")
+      }
+      let desktop = payload["qt"] as? Bool == true
+      if flags.contains("--json") { return Report.commandSchema(compact:flags.contains("--compact"), desktop:desktop) }
+      let guide = desktop ? Report.guide.split(separator:"\n").filter { !$0.contains("agentmeter phone ") }
+        .joined(separator:"\n") : Report.guide
+      return ["schema":1,"help":guide]
+    }
     if name == "help" || flags.contains("--help") || flags.contains("-h") {
       let verb = name == "help" ? (flags.first ?? "") : name
       guard let usage = help[verb] else { throw EngineFailure("Unknown command. See agentmeter --help.") }
       return ["schema":1, "command":verb, "help":usage]
     }
+    if MonitorCommand.help[name] != nil { return try MonitorCommand.run(name,flags,now:now) }
     switch name {
     case "prices":
       if flags == ["editor"] && !payload.isEmpty { return try PriceBook.editor(payload, at:now) }
@@ -73,6 +88,8 @@ enum EngineRouter {
     case "quotas": return try QuotaCommand.run(flags, now:now)
     case "wait": return try QuotaWait.run(flags, now:now)
     case "quota-bridge": return try QuotaBridge.run(flags, now:now, payload:payload)
+    case "resource-bridge": return try ProcessReport.bridge(flags, now:now, payload:payload)
+    case "impact", "disk", "diagnose": return try ProcessReport.run(args, now:now)
     case "incidents": return try DiagnosticsCommand.run(flags, now:now)
     case "finance": return try FinanceCommand.run(flags, now:now)
     case "savings": return try SavingsCommand.run(flags, now:now)
@@ -128,11 +145,21 @@ enum EngineRouter {
     return ["from":end-60,"until":end,"observedTPS":Double(output)/60,"rows":rows,"warnings":warnings]
   }
 
+  /// Stale cached summaries still carry useful data on stdout. Preserve that
+  /// distinction from a failed request, which only has an error on stderr.
+  static func command(_ args:[String], now:Int = epoch(), desktop:Bool = false) throws -> (String,Int32) {
+    let helpRequest = ["help","--help","-h"].contains(args.first ?? "")
+    let result = try query(args,now:now,payload:helpRequest && desktop ? ["qt":true] : [:])
+    let stale = MonitorCommand.help[args.first ?? ""] != nil && result["stale"] as? Bool == true
+    return (try output(args, result:result), stale ? 2 : 0)
+  }
+
   /// Formatting is identical whether the host is Swift, Qt Core or a GUI helper.
   static func output(_ args:[String], result:[String:Any]) throws -> String {
     let name = args.first
     if !args.contains("--json") {
       if let guide = result["help"] as? String { return guide }
+      if let name, MonitorCommand.help[name] != nil, let text = result["text"] as? String { return text }
       if args.contains("--csv"), let csv = result["csv"] as? String { return csv }
       if name == "savings" { return SavingsCommand.table(result) }
       if name == "prices", let catalog = result["rates"] as? [String:[Double]] {
@@ -147,6 +174,7 @@ enum EngineRouter {
       if name == "lab" { return LabCommand.table(result) }
       if name == "quotas" { return QuotaCommand.table(result) }
       if name == "wait" { return QuotaWait.table(result) }
+      if let name, ["impact", "disk", "diagnose"].contains(name) { return ProcessReport.text(result, topic:name) }
       if name == "incidents" { return DiagnosticsCommand.text(result) }
       if name == "query" { return Report.table(result, compare:args.contains("--compare")) }
       if name == "models" {

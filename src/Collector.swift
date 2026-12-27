@@ -6,9 +6,14 @@ final class Collector {
   let queue = DispatchQueue(label: "usage", qos: .utility)
   let h = History()
   var probe = MacProbe()
-  var archive: Archive?
+  private lazy var files = IndexFileReader(h)
+  private lazy var catalog = IndexCatalog(archive)
+  private var archive:Archive? { files.archive }
+  private var sweep:IndexResult?
+  private var incomplete = [String:IndexChunk]()
+  private var coverageDirty = false
   var trend = [Load](), samples = [Load]()
-  var queueFiles = [URL](), positions = [String: Int](), changes = [String: Int]()
+  var queueFiles = [URL]()
   var scanned = 0, lastScan = 0, lastPoll = 0
   let defaults = UserDefaults.standard
   var hidden = false
@@ -16,37 +21,28 @@ final class Collector {
     let floor = hidden && defaults.bool(forKey:"eco") ? 15 : 3
     return max(floor, min(60, defaults.integer(forKey: "interval")))
   }
-  func position(_ key: String, _ value: Int) {
-    if positions[key] != value {
-      positions[key] = value
-      changes[key] = value
-    }
-  }
-  func commit() {
-    guard let archive else {
-      h.helperLinks.removeAll()
-      h.labEvents.removeAll()
-      h.pending.removeAll()
-      h.timings.removeAll()
-      h.turns.removeAll()
-      h.toolCalls.removeAll()
-      samples.removeAll()
-      return
-    }
+  @discardableResult
+  func commit() -> Bool {
     do {
-      try archive.save(h.pending, changes: changes, samples: samples, names: h.renamed, timings: h.timings, toolCalls: h.toolCalls, helperLinks:h.helperLinks, labEvents:h.labEvents, turns:h.turns,
-        quotas:h.needsSave ? h.quotas.values.compactMap(\.last) : [])
-      h.helperLinks.removeAll()
-      h.labEvents.removeAll()
-      h.timings.removeAll()
-      h.turns.removeAll()
-      h.toolCalls.removeAll()
-      h.renamed.removeAll()
-      changes.removeAll()
+      let indexing = !queueFiles.isEmpty || !changed.isEmpty
+      var coverage:IndexResult?
+      if var result = sweep, coverageDirty || files.pending || result.exhausted != indexing {
+        result.now = h.now
+        result.exhausted = indexing
+        for item in incomplete.values { item.add(to:&result) }
+        coverage = result
+      }
+      try files.commit(samples:samples,quotas:h.needsSave ? h.quotas.values.compactMap(\.last) : [],
+                       coverage:coverage)
+      sweep?.exhausted = indexing
+      coverageDirty = false
       samples.removeAll()
-      h.pending.removeAll()
       h.issues.remove("Could not save history")
-    } catch { h.issues.insert("Could not save history") }
+      return true
+    } catch {
+      h.issues.insert("Could not save history")
+      return false
+    }
   }
   func restore() throws {
     let db = try Archive(write: true)
@@ -55,8 +51,6 @@ final class Collector {
       guard (1...36500).contains(days) else { throw Archive.Failure.incompatible }
       h.setRetention(days, cutoff: policy["retentionCutoff"] ?? 0)
     }
-    archive = db
-    positions = try db.positions()
     h.names = db.names()
     h.restoring = true
     defer { h.restoring = false }
@@ -65,6 +59,7 @@ final class Collector {
     }
     if let data = try? Data(contentsOf:cache), let previous = try? JSONDecoder().decode(Meter.self,from:data),
        previous.matchesProfiles { h.resume(previous) }
+    try files.attach(db)
   }
 
   /// The running collector owns the writer lock. Never contend with our own
@@ -77,10 +72,7 @@ final class Collector {
     guard queueFiles.isEmpty, !batchRunning else {
       throw EngineFailure("Indexing is in progress. Wait for it to finish, then preview retention again.", 2)
     }
-    if !h.pending.isEmpty || !changes.isEmpty || !samples.isEmpty || !h.renamed.isEmpty ||
-       !h.toolCalls.isEmpty || !h.turns.isEmpty || !h.helperLinks.isEmpty || !h.timings.isEmpty || !h.labEvents.isEmpty {
-      commit()
-    }
+    if files.pending || !samples.isEmpty || coverageDirty { commit() }
     guard !h.issues.contains("Could not save history") else {
       throw EngineFailure("Pending history could not be saved. Check storage and preview the change again.", 2)
     }
@@ -99,31 +91,20 @@ final class Collector {
     dirty = true
     return result
   }
-  lazy var ag = AGReader(h)
-  lazy var logs = LogReader(h)
-  private var recoveredResponses = Set<String>()
-  let roots = Array(Set(available.flatMap { sources[$0].folders })).filter { fm.isReadableFile(atPath: $0.path) }
-  func profile(_ file: URL) -> Int? {
-    let path = file.path
-    // A source the user added for a folder wins over the built-in ones.
-    return available.first { path.hasPrefix(sources[$0].url.path + "/") }
-      ?? available.first { i in sources[i].folders.contains { path.hasPrefix($0.path + "/") } }
-  }
+  func profile(_ file:URL) -> Int? { catalog.folder(for:file)?.profile }
   var stream: FSEventStreamRef?, changed = Set<String>(), cycle = 0, lastWrite = 0, lastQuotas = 0,
     dirty = true, refreshing = false
   var lastMinute = 0
-  var hot = [String: UInt64]()
+  private var hot = [String:IndexMetadata]()
   var lastDiscovery = 0
   // Notifications can coalesce during heavy writes. Stat recent files even with a live stream.
   func followRecent() {
-    for (path, size) in hot {
-      var info = stat()
-      if stat(path, &info) != 0 || info.st_mtimespec.tv_sec < h.now - 1800 {
+    for (path, prior) in hot {
+      guard let info = IndexMetadata(path), info.kind == .file, info.mtime / 1_000_000_000 >= h.now - 1800 else {
         hot.removeValue(forKey:path)
-      } else if info.st_size != size || positions["mtime:" + path] != info.st_mtimespec.tv_sec * 1_000_000_000 + info.st_mtimespec.tv_nsec
-        || positions["inode:" + path] != Int(truncatingIfNeeded:info.st_ino) {
-        changed.insert(path)
+        continue
       }
+      if info != prior { changed.insert(path) }
     }
     guard h.now - lastDiscovery >= 30 else { return }
     lastDiscovery = h.now
@@ -149,12 +130,11 @@ final class Collector {
     let parts = dayKey(h.now).replacingOccurrences(of:"-",with:"/")
     for i in available where sources[i].kind == 0 {
       let dir = sources[i].url.appendingPathComponent(parts)
-      for f in (try? fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.contentModificationDateKey,.fileSizeKey])) ?? []
+      for f in (try? fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.contentModificationDateKey])) ?? []
         where f.pathExtension == "jsonl" && hot[f.path] == nil {
-        guard let info = try? f.resourceValues(forKeys:[.contentModificationDateKey,.fileSizeKey]),
+        guard let info = try? f.resourceValues(forKeys:[.contentModificationDateKey]),
           let date = info.contentModificationDate, stamp(date) >= h.now - 1800 else { continue }
-        if positions["j0:" + f.path] != info.fileSize { changed.insert(f.path) }
-        hot[f.path] = UInt64(info.fileSize ?? 0)
+        changed.insert(f.path)
       }
     }
   }
@@ -226,6 +206,12 @@ final class Collector {
         }
       }
     }
+    // Resume recent readings from an earlier portable sweep. A cursor at
+    // EOF cannot recover these from the provider log a second time.
+    if let rows = try? archive?.quotaSamples(h.now-86_400,h.now+1) {
+      for sample in rows { h.observe(sample) }
+    }
+    let roots = catalog.folders.map(\.root).filter { IndexMetadata($0.path)?.kind == .directory }
     guard !roots.isEmpty else {
       run()
       return
@@ -254,68 +240,72 @@ final class Collector {
     }
     run()
   }
+  // Remember only files with outstanding problems. Bound this list even on
+  // a broken volume. A full sweep rechecks any overflow as well.
+  private func track(_ path:String, _ item:IndexChunk) {
+    if incomplete.removeValue(forKey:path) != nil { coverageDirty = true }
+    guard item.partial else { return }
+    coverageDirty = true
+    if incomplete.count < 4096 { incomplete[path] = item }
+    else { sweep?.unreadable += 1 }
+  }
+
   func scan() {
     let first = lastScan == 0
-    var files = [(URL, Int)]()
-    for root in roots {
-      guard let i = profile(root.appendingPathComponent("item")),
-        let e = fm.enumerator(
-          at: root,
-          includingPropertiesForKeys: [
-            .contentModificationDateKey, .fileSizeKey, .isRegularFileKey,
-          ], options: .skipsHiddenFiles)
-      else { continue }
-      let kind = sources[i].kind
-      for case let url as URL in e
-      where url.pathExtension == ([2, 3].contains(kind) ? "db" : "jsonl") {
-        if kind == 4 && url.lastPathComponent != "updates.jsonl" { continue }
-        guard
-          let info = try? url.resourceValues(forKeys: [
-            .contentModificationDateKey, .fileSizeKey, .isRegularFileKey,
-          ]), info.isRegularFile == true, let date = info.contentModificationDate
-        else { continue }
-        let t = stamp(date)
-        if !first && t < lastScan - 10 && url.pathExtension != "db" { continue }
-        if url.pathExtension == "jsonl", t >= h.now - 1800 {
-          hot[url.path] = UInt64(info.fileSize ?? 0)
+    var pending = [(URL,Int)]()
+    sweep = IndexResult(now:h.now)
+    coverageDirty = true
+    incomplete.removeAll()
+    func collect() throws {
+      sweep?.offline = try catalog.offline(archive)
+      for folder in catalog.folders {
+        guard let root = IndexMetadata(folder.root.path) else { continue }
+        guard root.kind == .directory,
+              let entries = fm.enumerator(at:folder.root,includingPropertiesForKeys:[],
+                options:.skipsHiddenFiles,errorHandler:{ [weak self] _,_ in
+                  self?.sweep?.unreadable += 1
+                  return true
+                }) else { sweep?.unreadable += 1; continue }
+        for case let entry as URL in entries {
+          let url = IndexCatalog.normalized(entry)
+          let path = url.path
+          if catalog.isRoot(path) { entries.skipDescendants(); continue }
+          guard folder.accepts(url.lastPathComponent) else { continue }
+          guard let info = IndexMetadata(path) else { sweep?.unreadable += 1; continue }
+          guard info.kind == .file else { continue }
+          let time = info.mtime / 1_000_000_000
+          if !folder.database && time >= h.now - 1800 { hot[path] = info }
+          let item = try files.readChunk(url,profile:folder.profile,info:info,inspectOnly:true)
+          if item.more { pending.append((url,time)) } else { track(path,item) }
         }
-        // One incremental pass over today's pre-upgrade helper logs only.
-        let recover = (kind == 1 && url.pathComponents.contains("subagents") && t >= h.today
-          && positions["helper1:" + url.path] != info.fileSize)
-          || (kind == 0 && t >= h.today && h.names[keys[i] + "-" + sessionID(url,0)] == nil && first)
-        if !recover && url.pathExtension == "jsonl" && positions["j\(kind):" + url.path] == info.fileSize,
-           t < h.now - 1800, positions["mtime:" + url.path].map({ $0 / 1_000_000_000 == t }) ?? true {
-          continue
-        }
-        if url.pathExtension == "db" && positions["m\(AGReader.cursor(i)):" + url.path] == t
-          && !fm.fileExists(atPath: url.path + "-wal")
-        {
-          continue
-        }
-        files.append((url, t))
       }
     }
+    do {
+      if let archive { try archive.withSnapshot(collect) } else { try collect() }
+    } catch { sweep?.unreadable += 1 }
     if first {
       var budget = 16 * 1024 * 1024
-      for path in hot.keys.sorted(by:{ (hot[$0] ?? 0) < (hot[$1] ?? 0) }) where budget > 0 {
+      for path in hot.keys.sorted(by:{ (hot[$0]?.length ?? 0) < (hot[$1]?.length ?? 0) }) where budget > 0 {
         let file = URL(fileURLWithPath:path)
         guard let i = profile(file), sources[i].kind == 0,
-              let date = try? file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate,
-              stamp(date) >= h.now - 900 else { continue }
-        logs.recoverTurn(file,i,budget:&budget)
+              let info = hot[path], info.mtime / 1_000_000_000 >= h.now - 900 else { continue }
+        files.logs.recoverTurn(file,i,budget:&budget)
       }
     }
     lastScan = epoch()
-    queueFiles = files.sorted { $0.1 < $1.1 }.map { $0.0 }
+    queueFiles = pending.sorted { $0.1 < $1.1 }.map { $0.0 }
     scanned = 0
   }
   func batch() {
+    // Back pressure on a failed archive write. Retry the same observations
+    // on the next regular poll before staging another chunk.
+    if files.shouldCommit && !commit() { batchRunning = false; return }
     let until = ProcessInfo.processInfo.systemUptime + 0.080
     var count = 0
     while count < 50, ProcessInfo.processInfo.systemUptime < until, let f = queueFiles.popLast() {
       count += 1
-      autoreleasepool { read(f) }
-      if logs.more.remove(f.path) != nil { queueFiles.append(f) } else { scanned += 1 }
+      if autoreleasepool(invoking:{ read(f) }) { queueFiles.append(f) } else { scanned += 1 }
+      if files.shouldCommit && !commit() { batchRunning = false; return }
     }
     if queueFiles.isEmpty {
       batchRunning = false
@@ -323,59 +313,21 @@ final class Collector {
       dirty = true
       return
     }
-    if h.pending.count >= 2500 || h.helperLinks.count >= 2500 || h.turns.count >= 2500 ||
-       h.labEvents.count >= 2500 || changes.count >= 500 { commit() }
     queue.asyncAfter(deadline: .now() + 0.10) { self.batch() }
   }
-  func read(_ f: URL) {
-    guard let i = profile(f),
-      let info = try? f.resourceValues(forKeys: [
-        .isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey,
-      ]), info.isSymbolicLink == false, info.isRegularFile == true
-    else { return }
-    let kind = sources[i].kind
-    if kind == 4 && f.lastPathComponent != "updates.jsonl" { return }
-    if f.pathExtension == "db" {
-      guard kind == 2 || kind == 3 else { return }
-      let id = AGReader.cursorID(f, i)
-      let k = "a" + id
-      ag.offsets[id] = positions[k]
-      ag.read(f, profile: i)
-      if let n = ag.offsets[id] { position(k, n) }
-      if !ag.failures.contains(id), let date = info.contentModificationDate {
-        position("m\(AGReader.cursor(i)):" + f.path, stamp(date))
-      }
-    } else if f.pathExtension == "jsonl" && kind != 2 && kind != 3 {
-      let key = "j\(kind):" + f.path
-      let helper = kind == 1 && f.pathComponents.contains("subagents")
-        && (info.contentModificationDate.map(stamp) ?? 0) >= h.today
-      let linkKey = "helper1:" + f.path
-      logs.offsets[f.path] = UInt64(max(0, positions[helper ? linkKey : key] ?? 0))
-      var metadata = stat()
-      guard stat(f.path,&metadata) == 0 else { return }
-      let inode = Int(truncatingIfNeeded:metadata.st_ino)
-      if let old = positions["inode:" + f.path], old != inode { logs.offsets[f.path] = 0 }
-      logs.checkpoints[f.path] = positions["check:" + f.path]
-      if kind == 0, let archive, recoveredResponses.insert(f.path).inserted {
-        try? logs.resumeResponse(f, i, from:archive)
-      }
-      let discardKey = "discard:" + f.path
-      if positions[discardKey] == 1 && (logs.offsets[f.path] ?? 0) > 0 { logs.discarding.insert(f.path) }
-      else { logs.discarding.remove(f.path) }
-      logs.read(f, kind == 1, profile: i)
-      if logs.discarding.contains(f.path) || positions[discardKey] == 1 {
-        position(discardKey, logs.discarding.contains(f.path) ? 1 : 0)
-      }
-      if let checkpoint = logs.checkpoints[f.path] { position("check:" + f.path,checkpoint) }
-      position("inode:" + f.path,inode)
-      position("mtime:" + f.path,metadata.st_mtimespec.tv_sec * 1_000_000_000 + metadata.st_mtimespec.tv_nsec)
-      if let offset = logs.offsets[f.path] {
-        if helper { position(linkKey,Int(offset)) }
-        if !helper || !logs.more.contains(f.path) || Int(offset) > (positions[key] ?? 0) { position(key, Int(offset)) }
-      }
-      if let date = info.contentModificationDate, stamp(date) > h.now - 1800 {
-        hot[f.path] = UInt64(info.fileSize ?? 0)
-      }
+  @discardableResult
+  func read(_ event:URL) -> Bool {
+    let file = IndexCatalog.normalized(event)
+    guard let folder = catalog.folder(for:file), folder.accepts(file.lastPathComponent),
+          let info = IndexMetadata(file.path), info.kind == .file else { return false }
+    do {
+      let item = try files.readChunk(file,profile:folder.profile,info:info)
+      track(file.path,item)
+      if !folder.database && info.mtime / 1_000_000_000 >= h.now - 1800 { hot[file.path] = info }
+      return item.more
+    } catch {
+      track(file.path,IndexChunk(unreadable:true))
+      return false
     }
   }
   static func terminalJobs(pid:Int32, session:String) -> ([TerminalJob],Bool,UInt64)? {
@@ -444,7 +396,7 @@ final class Collector {
       }
     }
     for i in sources.indices where sources[i].kind==1 && sources[i].enabled {
-      for l in ClaudeFeed.readings(i) {
+      for l in QuotaBridge.receipts(i,now:h.now) where l.time <= h.now + 5 {
         if l.time > (h.quotas["\(i)-\(l.minutes)"]?.last?.time ?? 0) { dirty=true }
         h.observe(l)
       }
@@ -528,24 +480,28 @@ final class Collector {
       let wasBusy = Set(h.lastSeen.values.filter { $0.running }.map { $0.id })
       let paths = Array(changed.prefix(24))
       for path in paths {
+        if files.shouldCommit && !commit() { break }
         changed.remove(path)
-        read(URL(fileURLWithPath: path))
-        if logs.more.remove(path) != nil { changed.insert(path) }
+        if read(URL(fileURLWithPath:path)) { changed.insert(path) }
       }
       h.tick(epoch())
       busy()
       if wasBusy != Set(h.lastSeen.values.filter { $0.running }.map { $0.id }) { dirty = true }
       var data = h.snapshot(reuseTimeline: h.now / 60 == lastMinute)
+      data.meter.waiting = waiting
       if !waiting.isEmpty {
-        data.meter.waiting = waiting
         let ids = Set(waiting.map(\.id))
         data.meter.recent.removeAll { ids.contains($0.id) }
+        data.meter.quietReview?.removeAll { ids.contains($0.id) }
       }
       data.meter.checks = checked
       data.indexing = queueFiles.count
       data.scanned = scanned
       data.names = h.names
       if data.indexing > 0 { data.meter.problems.append("Indexing local history") }
+      else if !incomplete.isEmpty || (sweep?.offline ?? 0) > 0 || (sweep?.unreadable ?? 0) > 0 {
+        data.meter.problems.append("Usage index is incomplete.")
+      }
       if defaults.bool(forKey: "monitor") {
         let custom = Set(
           (defaults.string(forKey: "extra") ?? "").lowercased().split(separator: ",").map {
@@ -564,18 +520,10 @@ final class Collector {
             window.removeAll()
           }
         }
-        impact.notes += impact.warnings(
+        impact.includeChildren = defaults.bool(forKey: "children")
+        impact.thresholds = ResourceThresholds(
           cpu: defaults.integer(forKey: "cpu"), memory: defaults.integer(forKey: "ram"),
           writes: defaults.integer(forKey: "writes"))
-        for (key, a) in data.activity
-        where a.current.requests >= 3 && a.previous.requests >= 3 && a.delta > 100000
-          && a.current.counts.uncached > 3 * a.previous.counts.uncached
-        {
-          impact.notes.append(
-            key + " used " + compact(a.current.counts.uncached)
-              + " tokens excluding reads in 15 min, up from " + compact(a.previous.counts.uncached)
-              + ".")
-        }
         data.meter.attach(impact)
         data.impact = impact
         data.trend = trend
@@ -624,6 +572,7 @@ final class Collector {
     }
     result.seconds = items.reduce(0) { $0 + $1.seconds }
     result.cpu = mean(\.cpu)
+    result.sampleSkew = items.contains { $0.sampleSkew == true } ? true : result.cpu.map { _ in false }
     result.systemGPUPercent = mean(\.systemGPUPercent)
     result.runtimeGPUMsPerSecond = mean(\.runtimeGPUMsPerSecond)
     result.aiGPUMsPerSecond = mean(\.aiGPUMsPerSecond)

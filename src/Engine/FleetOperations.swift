@@ -87,6 +87,17 @@ struct FleetTicket: Codable, Equatable {
     return effect.recovery
   }
 
+  func permitsRecovery(_ candidate: FleetEffect) -> Bool {
+    guard phase == .verified, effect.after == candidate.before, effect.before == candidate.after else { return false }
+    if let original = effect.runtime {
+      guard let current = candidate.runtime, current.model == original.model,
+            current.context == original.context, current.machineID == original.machineID,
+            current.lease != original.lease else { return false }
+      if change.operation == .load && current.instance != instance { return false }
+    }
+    return true
+  }
+
   var json: [String:Any] {
     var result: [String:Any] = [
       "request":id, "target":target, "operation":change.operation.rawValue,
@@ -143,9 +154,18 @@ enum FleetOperator {
   }
 
   static func receive(_ request: FleetRequest, boundActor: String, now: Int,
-                      runtime: FleetRuntime = .local) throws -> FleetResponse {
+                      runtime: FleetRuntime = .local,
+                      uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) throws -> FleetResponse {
     guard request.valid, boundActor == request.actor,
           request.at >= now - 30, request.at <= now + 10 else { throw denied }
+    let began = uptime()
+    // Time spent probing a runtime or verifying packages counts against
+    // the grant, lease and ticket. Round the partial second conservatively.
+    func current() -> Int {
+      let elapsed = uptime() - began
+      guard elapsed >= 0, elapsed <= 3600 else { return now + 3600 }
+      return now + Int(elapsed.rounded(.up))
+    }
     // The lease survives the full local precondition/apply/readback sequence.
     // It is never held by a controller while waiting on an SSH connection.
     return try IndexLease.withLock(FleetPolicy.file) {
@@ -158,21 +178,27 @@ enum FleetOperator {
         case .sync:
           guard grant.permits(.history, now:now), !request.usage || grant.permits(.usage, now:now) else { throw denied }
           response.page = try FleetSync.export(request, now:now)
+          guard grant.expires > current() else { throw denied }
           try journal.audit("sync", "exported", actor:boundActor, target:policy.machineID,
                             request:request.id, now:now)
         case .preview:
           let change: FleetChange
+          var original: FleetTicket?
           if let prior = request.recover {
             let old = try journal.plan(prior, binding:policy.machineID)
             guard old.actor == boundActor, old.target == policy.machineID, old.phase == .verified,
                   let inverse = old.recovery, policy.revision == old.nextRevision else { throw changed }
+            original = old
             change = inverse
           } else if let proposed = request.change { change = proposed }
           else { throw denied }
           guard grant.permits(change.operation.scope, now:now) else { throw denied }
           let expected = try effect(change, policy:policy, now:now, runtime:runtime)
+          guard original?.permitsRecovery(expected) != false else { throw changed }
+          let expires = min(now + 120, grant.expires, (expected.runtime?.expires ?? (now + 155)) - 35)
+          guard expires > current() else { throw changed }
           let ticket = FleetTicket(id:request.id, actor:boundActor, target:policy.machineID,
-                                   issued:now, expires:min(now + 120, grant.expires),
+                                   issued:now, expires:expires,
                                    grant:grant.revision, revision:policy.revision, nextRevision:FleetID.make(),
                                    change:change, effect:expected)
           try journal.store(ticket, binding:policy.machineID, replacing:nil, now:now)
@@ -184,16 +210,19 @@ enum FleetOperator {
           if request.kind == .apply {
             guard ticket.phase == .prepared, ticket.issued <= now + 10, ticket.expires > now,
                   policy.revision == ticket.revision,
-                  try effect(ticket.change, policy:policy, now:now, runtime:runtime) == ticket.effect else { throw changed }
+                  try effect(ticket.change, policy:policy, now:now, runtime:runtime) == ticket.effect,
+                  current() < ticket.expires, try FleetPolicy.load() == policy else { throw changed }
             ticket.phase = .executing
-            try journal.store(ticket, binding:policy.machineID, replacing:.prepared, now:now)
+            try journal.store(ticket, binding:policy.machineID, replacing:.prepared, now:current())
             do {
-              try commit(&ticket, policy:policy, now:now, runtime:runtime)
+              let active = current()
+              guard active < ticket.expires else { throw changed }
+              try commit(&ticket, policy:policy, current:current, runtime:runtime)
               ticket.phase = .verified
             } catch {
               ticket.phase = .uncertain
             }
-            do { try journal.store(ticket, binding:policy.machineID, replacing:.executing, now:now) }
+            do { try journal.store(ticket, binding:policy.machineID, replacing:.executing, now:current()) }
             catch { throw uncertain }
           }
           response.ticket = ticket
@@ -207,7 +236,7 @@ enum FleetOperator {
     }
   }
 
-  private static func commit(_ ticket: inout FleetTicket, policy: FleetPolicy, now: Int,
+  private static func commit(_ ticket: inout FleetTicket, policy: FleetPolicy, current: () -> Int,
                              runtime: FleetRuntime) throws {
     var next = policy
     next.revision = ticket.nextRevision
@@ -218,9 +247,12 @@ enum FleetOperator {
     case .suspend: next.suspended = true
     case .resume: next.suspended = false
     case .activate:
-      try FleetUpdate.activate(ticket, policy:policy)
+      try FleetUpdate.activate(ticket, policy:policy, current:current)
     case .load, .unload:
-      ticket.instance = try runtime.apply(ticket, now:now)
+      ticket.instance = try runtime.apply(ticket, current:current)
+    }
+    if ticket.change.operation.scope == .configuration || ticket.change.operation.scope == .maintenance {
+      guard current() < ticket.expires else { throw changed }
     }
     try next.save()
   }

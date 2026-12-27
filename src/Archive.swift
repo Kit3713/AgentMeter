@@ -329,9 +329,15 @@ final class Archive: IndexDatabase {
   }
 
   private func storeQuotas(_ quotas:[Sample], floor:Int) throws {
-    let insert = try prepare("INSERT OR REPLACE INTO quota_samples VALUES(?,?,?,?)")
+    // A native usage commit can run several times before the legacy quota
+    // snapshot is due. Repeating the same measurement must be a read-only no-op.
+    let insert = try prepare("""
+      INSERT OR REPLACE INTO quota_samples SELECT ?1,?2,?3,?4 WHERE NOT EXISTS
+        (SELECT 1 FROM quota_samples WHERE src=?1 AND minutes=?2 AND t=?3 AND data=?4)
+      """)
     defer { sqlite3_finalize(insert) }
     let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
     for q in quotas {
       guard let profile = ids[q.provider], q.time >= floor, [300,10080].contains(q.minutes) else { continue }
       try check(bind(insert,1,profile)); try check(bind(insert,2,q.minutes)); try check(bind(insert,3,q.time))
@@ -393,6 +399,25 @@ final class Archive: IndexDatabase {
       try block(string(s,1), Fact(time:int(s,2), source:i, model:string(s,3), session:keys[i]+"-"+parent, counts:c,
         helper:conflicting ? nil : helper, helperAmbiguous:conflicting ? true : nil, turnKey:turn.isEmpty ? nil : turn))
     }
+  }
+
+  /// Restore the previous calendar days without materializing old sessions,
+  /// response IDs or telemetry. Project into minutes as rows are streamed,
+  /// avoiding both a large in-memory deduplication set and a SQLite sort.
+  func minuteTotals(_ start:Int, _ end:Int) throws -> [Int:[Int:Counts]] {
+    guard start < end, !ids.isEmpty else { return [:] }
+    let order = version > 0 ? " INDEXED BY eventTime" : ""
+    var result = [Int:[Int:Counts]]()
+    try rows("""
+      SELECT t,src,fresh,cached,output,w,r FROM events\(order)
+      WHERE t>=\(start) AND t<\(end) AND src IN (\(visible))
+      """) { s in
+      guard let i = lookup[int(s,1)] else { return }
+      let t = int(s,0)
+      result[t - t % 60,default:[:]][i,default:Counts()] += Counts(
+        fresh:int(s,2), cached:int(s,3), output:int(s,4), write:optionalInt(s,5), reasoning:optionalInt(s,6))
+    }
+    return result
   }
 
   func eventCount(_ start:Int, _ end:Int, limit:Int) throws -> Int {
@@ -502,12 +527,12 @@ final class Archive: IndexDatabase {
   }
   // One indexed query for rolling and calendar views. Disjoint time ranges
   // count each event once without a GROUP BY sort or per-record Swift objects.
-  func costBuckets(_ indices: [Int], boundaries: [Int], now: Int, threshold: Int,
+  func costBuckets(_ indices: [Int], boundaries: [Int], from: Int, now: Int, threshold: Int,
                    visit: (Savings.Period, Int) -> Void) throws {
     let list = Set(indices.compactMap { ids[$0] }).sorted().map(String.init).joined(separator: ",")
     guard !list.isEmpty else { return }
-    guard (0...253_402_300_799).contains(now), (1...5).contains(boundaries.count) else { throw Failure.database }
-    let edges = Set(boundaries.filter { $0 > 0 && $0 <= now } + [0, now + 1]).sorted()
+    guard (0...253_402_300_799).contains(now), from >= 0, from <= now, (1...6).contains(boundaries.count) else { throw Failure.database }
+    let edges = Set(boundaries.filter { $0 > from && $0 <= now } + [from, now + 1]).sorted()
     let long = "(fresh + cached > \(threshold))"
     let ranges = zip(edges, edges.dropFirst()).map { start, end in
       """

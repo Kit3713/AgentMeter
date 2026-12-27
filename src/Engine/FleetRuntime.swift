@@ -112,9 +112,9 @@ struct FleetRuntime {
                        runtime:evidence)
   }
 
-  func apply(_ ticket: FleetTicket, now: Int) throws -> String {
+  func apply(_ ticket: FleetTicket, current: () -> Int) throws -> String {
     guard let evidence = ticket.effect.runtime, evidence.machineID == ticket.target,
-          evidence.valid(for:ticket.change), evidence.expires > now + 30, try lease() == evidence else {
+          evidence.valid(for:ticket.change), evidence.expires > current() + 30, try lease() == evidence else {
       throw Self.blocked
     }
     let load = ticket.change.operation == .load
@@ -122,6 +122,7 @@ struct FleetRuntime {
       ? ["model":evidence.model, "context_length":evidence.context, "echo_load_config":true]
       : ["instance_id":evidence.instance ?? ""]
     let body = try JSONSerialization.data(withJSONObject:fields)
+    guard current() < ticket.expires else { throw Self.blocked }
     let data = try exchange(load ? "load" : "unload", body)
     guard data.count <= 1_048_576, let reply = try? JSONDecoder().decode(Result.self,from:data),
           !load || reply.status == "loaded",
@@ -146,6 +147,7 @@ private final class FleetRuntimeHTTP: NSObject, URLSessionDataDelegate, @uncheck
   // The single serial URLSession delegate publishes these values once via done.
   private var bytes = Data()
   private var success = false
+  private var tooLarge = false
 
   func send(_ operation: String, body: Data?) throws -> Data {
     guard ["list","load","unload"].contains(operation), (operation == "list") == (body == nil) else {
@@ -179,13 +181,13 @@ private final class FleetRuntimeHTTP: NSObject, URLSessionDataDelegate, @uncheck
   }
 
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-    guard bytes.count <= limit - data.count else { dataTask.cancel(); return }
+    guard !tooLarge, bytes.count <= limit - data.count else { tooLarge = true; dataTask.cancel(); return }
     bytes.append(data)
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     if let http = task.response as? HTTPURLResponse {
-      success = error == nil && (200..<300).contains(http.statusCode)
+      success = !tooLarge && error == nil && (200..<300).contains(http.statusCode)
     }
     done.signal()
   }

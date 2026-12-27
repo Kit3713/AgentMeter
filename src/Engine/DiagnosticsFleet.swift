@@ -31,7 +31,8 @@ enum IncidentFleetUsage {
       return
     }
     let period = IncidentPeriod(at: (scan.period.until / 60) * 60 - 1)
-    let rows = try FleetTimeline.usage(key: machineID, since: period.baselineFrom, until: period.until)
+    let rows = try FleetTimeline.usage(key: machineID, since: period.baselineFrom, until: period.until,
+                                       now: scan.period.at)
     evaluate(rows, host: host, period: period, into: &scan)
   }
 

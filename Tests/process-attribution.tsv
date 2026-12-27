@@ -42,4 +42,7 @@ pid	parent	born	name	provider	owner	ancestor	launchedBy
 50	0	95	LM Studio	LM Studio	50	0	-
 51	50	96	LM Studio Helper (GPU)	LM Studio	51	50	-
 52	50	97	model-server	LM Studio	50	50	-
+53	1	0	AgentMeter.exe	-	0	0	-
+54	53	110	grok.exe	-	0	0	-
+55	40	0	codex.exe	-	0	0	-
 900	16	92	observer	-	0	0	-

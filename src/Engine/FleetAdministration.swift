@@ -56,7 +56,7 @@ extension FleetControlCommand {
                 let channel = flags["--channel"], FleetPeer(host:channel, windows:false, models:false).valid,
                 let sync = FleetDevice.Sync(rawValue: flags["--sync"] ?? "off") else { throw EngineFailure(help) }
           guard let peer = FleetHub.list().first(where: { $0.id == alias && $0.hub != true }),
-                !FleetHub.paused(peer), let recent = MachineReport.read(FleetHub.file(peer)),
+                peer.host.caseInsensitiveCompare(channel) != .orderedSame, !FleetHub.paused(peer), let recent = MachineReport.read(FleetHub.file(peer)),
                 recent.fresh(now), recent.machineID == pin, recent.id == peer.id,
                 (recent.platform == "Windows") == peer.windows else {
             throw EngineFailure("Enrollment requires a fresh direct SSH report with this installation ID.", 2)
@@ -108,6 +108,9 @@ extension FleetControlCommand {
           }
           let names = allow.split(separator:",", omittingEmptySubsequences:false)
           let scopes = Set(names.compactMap { FleetCapability(rawValue:String($0)) })
+          if scopes.contains(.usage) && !scopes.contains(.history) {
+            throw EngineFailure("Usage sync also requires history. Use --allow history,usage.")
+          }
           let grant = FleetGrant(role:role, allow:scopes, revision:FleetID.make(), expires:now + hours * 3600)
           guard scopes.count == names.count, grant.valid else {
             throw EngineFailure("Requested operations exceed the role or include an unknown or duplicate permission.")

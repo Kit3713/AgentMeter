@@ -171,7 +171,7 @@ enum FleetControlCommand {
       if let group = options.values["--group"], device?.group != group { return nil }
       if let tag = options.values["--tag"], device?.tags.contains(tag) != true { return nil }
       let peer = peers.first { $0.id == alias }
-      let direct = peer?.hub != true && host.route == "ssh" && peer != nil
+      let direct = host.cached && peer?.hub != true && host.route == "ssh" && peer != nil
       var row: [String:Any] = [
         "host": host.id, "state": host.state, "partial": host.partial, "tags": device?.tags ?? [],
         "machineID": host.machineID as Any? ?? NSNull(), "version": host.version as Any? ?? NSNull(),

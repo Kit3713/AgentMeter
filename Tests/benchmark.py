@@ -49,6 +49,15 @@ def machine():
                 cpu=cpu, logicalCPUs=os.cpu_count())
 
 
+def host_load():
+    # Aggregate load only. Do not collect process names or PIDs. The load is
+    # context for timing variation, not part of the hardware identity.
+    try:
+        return [round(v, 2) for v in os.getloadavg()]
+    except (AttributeError, OSError):
+        return None
+
+
 def mac_io(pid):
     # Query the exited child while it is still waitable. After wait4() the
     # counters disappear and a reused PID could refer to a different task.
@@ -302,11 +311,21 @@ def benchmark(binary, options):
                     phases={key: summarize(samples) for key, samples in phases.items()})
 
 
-def compare(report, baseline, threshold):
-    if any(report[key] != baseline.get(key) for key in ("schema", "machine", "workload")):
-        raise RuntimeError("Baseline schema, hardware, platform or workload differs")
-    if len(report["clients"]) != len(baseline["clients"]):
+def check_baseline(report, baseline, count):
+    if not isinstance(baseline, dict) or report["schema"] != baseline.get("schema"):
+        raise RuntimeError("Invalid or incompatible baseline schema")
+    for key in ("machine", "workload"):
+        prior = baseline.get(key)
+        if not isinstance(prior, dict) or report[key] != prior:
+            fields = [k for k, v in report[key].items() if not isinstance(prior, dict) or prior.get(k) != v]
+            label = " (" + ", ".join(fields) + ")" if fields else ""
+            raise RuntimeError(f"Baseline {key} differs{label}")
+    if not isinstance(baseline.get("clients"), list) or len(baseline["clients"]) != count:
         raise RuntimeError("Baseline client count differs. Match executable order.")
+
+
+def compare(report, baseline, threshold):
+    check_baseline(report, baseline, len(report["clients"]))
     comparisons = []
     for client, previous in zip(report["clients"], baseline["clients"]):
         if client["client"] != previous["client"]:
@@ -351,7 +370,7 @@ def main():
     if args.output and args.output.exists():
         parser.error("Choose a new output path to preserve previous results")
     baseline = json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline else None
-    if baseline and isinstance(baseline.get("workload"), dict):
+    if isinstance(baseline, dict) and isinstance(baseline.get("workload"), dict):
         # The first schema-1 reports always wrapped timestamps after one hour.
         baseline["workload"].setdefault("hours", 1)
     report = dict(schema=1, at=datetime.datetime.now(datetime.timezone.utc).isoformat(), machine=machine(),
@@ -362,8 +381,14 @@ def main():
                                io=IO_BASIS.get(sys.platform, "unavailable"),
                                memory="Peak working set" if sys.platform == "win32" else "Peak RSS",
                                stats="Median and nearest-rank p95 of reporting processes. Null means unavailable."),
-                  clients=[benchmark(binary.resolve(strict=True), args) for binary in args.executables])
-    if baseline:
+                  clients=[])
+    if args.baseline:
+        check_baseline(report, baseline, len(args.executables))
+    binaries = [path.resolve(strict=True) for path in args.executables]
+    report["loadAverageBefore"] = host_load()
+    report["clients"] = [benchmark(binary, args) for binary in binaries]
+    report["loadAverageAfter"] = host_load()
+    if args.baseline:
         compare(report, baseline, args.max_regression_pct)
     text = json.dumps(report, indent=2, allow_nan=False) + "\n"
     if args.output:

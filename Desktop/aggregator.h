@@ -42,9 +42,9 @@ class Publisher {
     std::unique_ptr<Reader> scanner;
 public:
     ~Publisher() { stopping=true; if (thread) thread->wait(); }
-    QString tick(const Snapshot *gui=nullptr) {
+    QString tick(const Snapshot *gui=nullptr, QJsonObject *history=nullptr) {
         const auto config=role();
-        if (config.isEmpty()) return {};
+        if (config.isEmpty() && !history) return {};
         if (!claim()) return "Using background watcher or storage unavailable";
         bool unavailable=false;
         if (!config["key"].toString().isEmpty() && (!thread || thread->isFinished())) {
@@ -75,7 +75,15 @@ public:
         Snapshot current;
         if (!gui) {
             if (!scanner) { scanner=std::make_unique<Reader>(); scanner->warmUp(); QThread::sleep(1); }
-            current=scanner->scan(QDir::homePath(),QSettings().value("local").toString());
+            // A history-only watcher needs native counters but no dashboard
+            // projection. The shared archive writer takes care of ingestion.
+            current=scanner->scan(QDir::homePath(),QSettings().value("local").toString(),false,config.isEmpty());
+            if (history) {
+                QJsonObject payload{{"fleetAction","watchHistory"},{"load",current.engineImpact.value("load")}};
+                if (!config.isEmpty()) payload["indexedPartial"]=current.partial || current.unreadable>0;
+                *history=Engine::query({"manage"},payload,current.engineContext);
+                if (config.isEmpty()) return {};
+            }
             gui=&current;
         }
         const auto row=Fleet::report(*gui,config["name"].toString(),gui->sampleSeconds,false,true);

@@ -90,33 +90,97 @@ struct Savings {
   var first: Int?
   static var indices: [Int] { sources.indices.filter { sources[$0].enabled && sources[$0].kind == 6 } }
 
-  /// Fetch the rolling view and widget calendar from one disjoint range query.
-  /// On a month boundary Monday and the first can occur in either order.
-  static func views(_ db: Archive, _ now: Int, _ indices: [Int] = Savings.indices,
-                    timeZone: TimeZone = .current) throws -> (rolling: Savings, calendar: Savings) {
-    var cal = Calendar(identifier: .iso8601)
-    cal.timeZone = timeZone
-    let date = dateAt(now)
-    let day = cal.startOfDay(for: date)
-    guard let start = cal.date(byAdding: .day, value: -6, to: day),
-          let monday = cal.dateInterval(of: .weekOfYear, for: date)?.start,
-          let first = cal.dateInterval(of: .month, for: date)?.start else { throw Archive.Failure.database }
-    let boundaries = [stamp(day), stamp(start), stamp(monday), stamp(first), 0]
-    var totals = ["Today","7 days","Week","Month","All"].map { Period(id:$0) }
-    var earliest: Int?
-    try db.costBuckets(indices, boundaries: boundaries, now: now, threshold: ClaudePrice.threshold) { part, at in
-      earliest = min(earliest ?? at, at)
-      for i in boundaries.indices where at >= boundaries[i] { totals[i].add(part) }
+  struct Views {
+    let rolling: Savings
+    let calendar: Savings
+    let scannedFrom: Int
+  }
+
+  /// A dashboard can reuse all completed minutes. Re-read the open minute
+  /// and later events, including events initially observed ahead of the clock.
+  /// Backfill, archive replacement, retention, profile changes and midnight
+  /// invalidate the prefix. No cache is persisted or shared between Qt readers.
+  final class Reader: @unchecked Sendable {
+    private struct Scope: Equatable {
+      let archive: URL
+      let profiles: [Int]
+      let boundaries: [Int]
     }
-    var rolling = Savings(), widget = Savings()
-    rolling.periods[0] = totals[0]
-    rolling.periods[1] = totals[1]
-    rolling.periods[2] = Period(id: "All recorded", counts: totals[4].counts, longCounts: totals[4].longCounts,
-                                records: totals[4].records, longRecords: totals[4].longRecords)
-    widget.periods = [totals[0], totals[2], totals[3], totals[4]]
-    rolling.first = earliest
-    widget.first = earliest
-    return (rolling, widget)
+
+    private struct Prefix {
+      let scope: Scope
+      let generation: Int
+      let end: Int
+      var first: Int?
+      var periods = ["Today", "7 days", "Week", "Month", "All"].map { Period(id:$0) }
+
+      mutating func add(_ part: Period, at time: Int) {
+        first = min(first ?? time, time)
+        for i in periods.indices where time >= scope.boundaries[i] { periods[i].add(part) }
+      }
+
+      func views(scannedFrom start: Int) -> Views {
+        var rolling = Savings(), calendar = Savings()
+        rolling.periods[0] = periods[0]
+        rolling.periods[1] = periods[1]
+        rolling.periods[2].add(periods[4])
+        calendar.periods = [periods[0], periods[2], periods[3], periods[4]]
+        rolling.first = first
+        calendar.first = first
+        return Views(rolling: rolling, calendar: calendar, scannedFrom: start)
+      }
+    }
+
+    private let lock = NSLock()
+    private var prefix: Prefix?
+
+    func read(_ db: Archive, _ now: Int, _ indices: [Int] = Savings.indices,
+              timeZone: TimeZone = .current) throws -> Views {
+      var cal = Calendar(identifier: .iso8601)
+      cal.timeZone = timeZone
+      let date = dateAt(now)
+      let day = cal.startOfDay(for: date)
+      guard let start = cal.date(byAdding: .day, value: -6, to: day),
+            let monday = cal.dateInterval(of: .weekOfYear, for: date)?.start,
+            let first = cal.dateInterval(of: .month, for: date)?.start else { throw Archive.Failure.database }
+      // Monday and the first of the month can occur in either order.
+      let boundaries = [stamp(day), stamp(start), stamp(monday), stamp(first), 0]
+      let scope = Scope(archive: db.url, profiles: indices.compactMap(db.profileID).sorted(), boundaries: boundaries)
+      let minute = now - now % 60
+      lock.lock()
+      let prior = prefix
+      lock.unlock()
+      return try db.withSnapshot {
+        let generation = try db.generation()
+        var lower = 0
+        var saved = Prefix(scope: scope, generation: generation, end: minute)
+        if db.version >= 2, let prior, prior.scope == scope, prior.generation > 0,
+           prior.end <= minute, try (db.dirtyStart(since: prior.generation) ?? Int.max) >= prior.end {
+          lower = prior.end
+          saved.periods = prior.periods
+          saved.first = prior.first
+        }
+        var current: (Period, Int)?
+        try db.costBuckets(indices, boundaries: boundaries + [minute], from: lower,
+                           now: now, threshold: ClaudePrice.threshold) { part, at in
+          if at < minute { saved.add(part, at: at) }
+          else { current = (part, at) }
+        }
+        lock.lock()
+        prefix = saved
+        lock.unlock()
+        if let (part, at) = current { saved.add(part, at: at) }
+        return saved.views(scannedFrom: lower)
+      }
+    }
+  }
+
+  private static let nativeReader = Reader()
+  static func views(_ db: Archive, _ now: Int, _ indices: [Int] = Savings.indices,
+                    timeZone: TimeZone = .current) throws -> Views {
+    let reusable = EngineContext.active == nil && db.url == Archive.file
+    let reader = reusable ? nativeReader : Reader()
+    return try reader.read(db, now, indices, timeZone: timeZone)
   }
   static func calendar(_ db: Archive, _ now: Int, _ indices: [Int] = Savings.indices) throws -> Savings {
     try views(db, now, indices).calendar
@@ -167,17 +231,19 @@ extension Savings {
 
 enum SavingsCommand {
   static let help = """
-  agentmeter savings [--fleet | --cached | --scan] [--json]
+  agentmeter savings [--fleet | --cached | --scan] [--calendar] [--json]
   Compare enabled local usage with separate Claude list prices for today, seven days and all history.
   With no fresh dashboard, refresh the local index incrementally for up to one second.
   --cached reads the existing archive only. --scan completes the local import without a time budget.
+  --calendar uses local widget periods (today, Monday through now, month, all).
   --fleet reads fresh remote reports from the local cache. It never contacts a machine.
   These scenarios exclude subscription fees, electricity and hardware. See agentmeter finance.
   """
 
   static func run(_ args: [String], now: Int) throws -> ObjectMap {
-    let options = args.filter { $0 != "--json" }
-    guard args.count - options.count <= 1, options.count <= 1,
+    let calendar = args.contains("--calendar")
+    let options = args.filter { $0 != "--json" && $0 != "--calendar" }
+    guard Set(args).count == args.count, options.count <= 1, !(calendar && options.contains("--fleet")),
           options.allSatisfy({ ["--fleet", "--cached", "--scan"].contains($0) }) else { throw EngineFailure(help) }
     if options == ["--fleet"] {
       let inventory = MachineReport.combined(MachineReport.folder, now: now)
@@ -204,7 +270,8 @@ enum SavingsCommand {
       }
       let db = try Archive(resolveSessions: false)
       return try db.withSnapshot {
-        let comparison = try Savings.load(db, now, indices)
+        let views = try Savings.views(db, now, indices)
+        let comparison = calendar ? views.calendar : views.rolling
         guard comparison.first != nil else {
           throw EngineFailure(partial ? "Local import incomplete. Run agentmeter savings --scan." :
                               "No local usage records yet. Check Local AI in AgentMeter.", 2)

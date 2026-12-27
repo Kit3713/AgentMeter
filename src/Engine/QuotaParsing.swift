@@ -60,24 +60,53 @@ enum ClaudeFeed {
     guard let index = target, sources[index].kind == 1, sources[index].enabled else {
       throw EngineFailure("Unknown Claude profile. Use statusline --account KEY.")
     }
-    guard let data = try readInput(input), let rows = parse(data,now:now) else { return nil }
-    try ensureSupport()
-    if rows.isEmpty {
-      // Reduce disk writes during frequent refreshes without extending either window.
-      guard index == 1 else { return nil }
-      let last = lastEmpty() ?? 0
-      if last < 0 || last > now || now - last >= 300 {
-        try Data(String(now).utf8).write(to:heartbeat,options:.atomic)
-      }
-      return nil
-    }
-    try save(rows,now:now,index:index)
-    return rows.map { "\(keys[index]) \($0.window) \($0.remaining)% left" }.joined(separator:"  ")
+    guard let data = try readInput(input), let rates = rateFields(data) else { return nil }
+    let result = try accept(rates:rates, index:index, now:now)
+    return result["summary"] as? String
   }
 
-  static func parse(_ data: Data, now: Int) -> [Sample]? {
+  /// Both status-line hosts use this entry point. A Qt caller supplies the
+  /// previous receipt under its QLockFile and atomically commits the result.
+  /// A native caller uses the original per-profile lock and array format.
+  static func accept(rates:ObjectMap, index:Int, now:Int, legacy:ObjectMap? = nil) throws -> ObjectMap {
+    guard QuotaPolicy.supported(index), sources[index].kind == 1 else {
+      throw EngineFailure("Unknown Claude profile. Use statusline --account KEY.")
+    }
+    let rows = parseRates(rates,now:now)
+    if rows.isEmpty {
+      // A valid status callback can arrive without any quota readings. Keep
+      // at most one heartbeat per five minutes, without extending a window.
+      if index == 1 {
+        let last = lastEmpty() ?? 0
+        if last <= 0 || last > now || now - last >= 300 {
+          try ensureSupport()
+          try Data(String(now).utf8).write(to:heartbeat,options:.atomic)
+        }
+      }
+      return ["changed":false]
+    }
+    if let legacy {
+      let previous = QuotaBridge.receiptSamples(legacy,provider:index,now:now)
+      let update = mergeReceipt(previous, rows, index:index, now:now)
+      var saved = QuotaBridge.windows(update.rows,now:now)
+      saved["binding"] = QuotaBridge.binding(index)
+      let summary = rows.map {
+        $0.window + " " + $0.leftPct.formatted(.number.precision(.fractionLength(0...4))) + "% left"
+      }.joined(separator:"   ")
+      return ["changed":update.changed || legacy["binding"] == nil, "summary":summary, "receipt":saved]
+    }
+    try ensureSupport()
+    try save(rows,now:now,index:index)
+    let summary = rows.map { "\(keys[index]) \($0.window) \($0.remaining)% left" }.joined(separator:"  ")
+    return ["summary":summary]
+  }
+
+  private static func rateFields(_ data: Data) -> ObjectMap? {
     guard data.count <= 1_048_576, let root = try? JSONSerialization.jsonObject(with:data) as? ObjectMap else { return nil }
-    return parseRates(root["rate_limits"] as? ObjectMap ?? [:], now: now)
+    return root["rate_limits"] as? ObjectMap ?? [:]
+  }
+  static func parse(_ data: Data, now: Int) -> [Sample]? {
+    rateFields(data).map { parseRates($0,now:now) }
   }
   static func parseRates(_ rates: ObjectMap, now: Int) -> [Sample] {
     var out = [Sample]()
@@ -99,6 +128,23 @@ enum ClaudeFeed {
     }
     return windows.values.sorted { $0.minutes < $1.minutes }
   }
+  private static func mergeReceipt(_ previous:[Sample], _ incoming:[Sample], index:Int,
+                                   now:Int) -> (rows:[Sample], changed:Bool) {
+    var old = previous
+    for i in old.indices { old[i].provider = 1 }
+    var next = merged(old,incoming,now:now)
+    for i in next.indices {
+      next[i].provider = index
+      next[i].profileKey = keys[index]
+    }
+    let unchanged = previous.count == next.count && previous.allSatisfy { a in
+      next.contains { b in
+        a.minutes == b.minutes && a.reset == b.reset && a.used == b.used &&
+        b.time >= a.time && b.time - a.time < 60
+      }
+    }
+    return (next,!unchanged)
+  }
   static func save(_ incoming: [Sample], now: Int, index:Int=1) throws {
     let file=path(index)
     // Separate lock inode because atomic replacement changes the data inode.
@@ -115,20 +161,19 @@ enum ClaudeFeed {
     defer { _ = close(fd) }
     guard lockf(fd, F_LOCK, 0) == 0 else { throw CocoaError(.fileWriteUnknown) }
     #endif
-    var previous = readings(index)
-    for i in previous.indices { previous[i].provider = 1 }
-    var next = merged(previous, incoming, now: now)
-    // The native callback format has always used provider 1 in each
-    // profile's own file. The immutable profile key records the binding.
-    for i in next.indices { next[i].profileKey = keys[index] }
-    let unchanged = previous.count == next.count && zip(previous, next).allSatisfy { a, b in
-      a.provider == b.provider && a.minutes == b.minutes && a.reset == b.reset &&
-      a.used == b.used && b.time >= a.time && b.time - a.time < 60
-    }
-    if !unchanged { try JSONEncoder().encode(next).write(to: file, options: .atomic) }
+    let update = mergeReceipt(readings(index),incoming,index:index,now:now)
+    guard update.changed else { return }
+    // Preserve the legacy provider slot in each account's separate receipt.
+    var next = update.rows
+    for i in next.indices { next[i].provider = 1 }
+    try JSONEncoder().encode(next).write(to:file, options:.atomic)
   }
   static func lastEmpty() -> Int? {
-    (try? String(contentsOf:heartbeat, encoding:.utf8)).flatMap(Int.init)
+    guard let info = try? heartbeat.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey]),
+          info.isRegularFile == true, info.isSymbolicLink == false, (info.fileSize ?? Int.max) <= 20,
+          let value = try? String(contentsOf:heartbeat,encoding:.utf8),
+          let t = Int(value), t > 0 else { return nil }
+    return t
   }
   static func status(_ m: Meter, now: Int) -> String {
     guard sources[1].enabled else { return "Claude Code is disabled in Sources." }

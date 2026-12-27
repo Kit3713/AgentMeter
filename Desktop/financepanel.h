@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine.h"
+#include "testprofile.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
 #include <algorithm>
@@ -157,7 +158,7 @@ class FinancePanel final : public QWidget {
             if (ticket != issued || !isVisible()) return;
             period->setEnabled(true);
             group->setEnabled(sections->currentIndex() == 0);
-            settings->setEnabled(true);
+            settings->setEnabled(!TestProfile::interactive());
             reload->setEnabled(true);
             const auto response = watcher->result();
             if (response.contains("error")) {
@@ -329,13 +330,18 @@ public:
         for (const auto &key : {"Provider","Account","Model","Project","Task","Agent","Session"}) {
             group->addItem(key, QString::fromLatin1(key).toLower());
         }
-        auto *menu = new QMenu(settings);
-        menu->addAction("Set budget and local costs…", this, &FinancePanel::adjust);
-        menu->addSeparator();
-        menu->addAction("Import finance settings…", this, [this] { choose(false); });
-        menu->addAction("Import dated prices…", this, [this] { choose(true); });
-        menu->addAction("Restore a backup…", this, &FinancePanel::restore);
-        settings->setMenu(menu);
+        if (TestProfile::interactive()) {
+            settings->setEnabled(false);
+            settings->setToolTip("Configuration is disabled in a test profile.");
+        } else {
+            auto *menu = new QMenu(settings);
+            menu->addAction("Set budget and local costs…", this, &FinancePanel::adjust);
+            menu->addSeparator();
+            menu->addAction("Import finance settings…", this, [this] { choose(false); });
+            menu->addAction("Import dated prices…", this, [this] { choose(true); });
+            menu->addAction("Restore a backup…", this, &FinancePanel::restore);
+            settings->setMenu(menu);
+        }
         controls->addWidget(period);
         controls->addWidget(group);
         controls->addStretch(1);

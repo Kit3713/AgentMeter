@@ -19,6 +19,26 @@ An empty result can reflect missing observations. Check `coverage.gaps`, `covera
 
 Choose **Fleet**, then a specific machine, or use `--host` to include provider traffic where minute history has been synchronized. A fresh report, stable machine ID and complete reporting are required. These rows cover 15 complete clock minutes ending at the last full minute. Each row states its own range. The comparison needs four earlier windows with all 15 minutes recorded, without partial readings, duplicate accounts or an overlapping provider total. Empty minutes remain unknown. The analysis uses only the selected machine’s local cache on the controller and never starts synchronization.
 
+## Live resource diagnostics
+
+The **Diagnostics** page and `agentmeter diagnose` use the same short-term checks. They look at the latest sample, including CPU and memory share, process writes, disk coverage, AgentMeter’s own measurements, source status, agent review signals and fresh quota windows. A low quota warning uses the rounded percentage remaining at or below 15% or a forecast before reset. The live token check compares fresh input plus output for a single session across adjacent 15-minute intervals. It requires three records in each, more than triple the earlier volume and an increase above 100,000 tokens. The summary contains only the number of affected sessions and the two counts for the largest change. A one-sample warning can disappear at the next reading. Historical incidents have separate evidence and recovery rules.
+
+```sh
+agentmeter diagnose --json
+agentmeter impact --scope children --sort write --limit 10 --json
+agentmeter disk --by provider --json
+agentmeter impact --since 1h --json
+agentmeter impact --at 1798320000 --json
+```
+
+The native CLI uses the local cache. Qt first requests a reading from the open dashboard, then tries the cache. When neither provides a recent pair of readings, Qt can sample OS counters once without starting a background collector or importing logs. On either client `--sample` explicitly requests this pair. It can measure resource use without a usage snapshot. In that case `diagnose` marks the usage view partial. Resource samples older than 90 seconds or more than five seconds ahead are unavailable. A historical query reads the local archive even when the dashboard is closed.
+
+The results distinguish three scopes. `load` and `impact` cover all linked processes, `matched` covers the selected processes before the limit, and `rows` contains the ranked process measurements. `--by provider` groups rows into `clients`. The Qt names `processes` and `providers` remain available. The default limit is five. Use `--compact` to omit the lists.
+
+- `cpuPercent` and `cpuPctRaw` preserve measured machine share, `cpuCores` gives average logical cores in use, and `cpuPct` caps a gauge at 100. `sampleSkew` flags conflicting host and process readings. The historical CPU incident rules skip those observations.
+- `read` and `written` are bytes for the sample. `readBps` and `writeBps` are bytes per second. A null rate is unknown. Check the individual sample counts in `impact`. Windows process transfers can include network and device I/O.
+- Range queries use sample end times in [since, until). `observedSeconds` sums recorded durations. `coverage.measuredSeconds` counts distinct covered seconds within the selected interval. For `--since all`, gaps are counted from the first observed interval. A missing CPU value contributes no time to `cpuObservedSeconds` or the CPU average.
+
 ## When a finding appears
 
 The baseline is the median of eligible earlier observations. The median absolute deviation (MAD) is the median distance from that baseline. A historical change must clear four MADs as well as the thresholds below. Thresholds are review heuristics. Missing intervals contribute no observations.
@@ -39,7 +59,7 @@ The baseline is the median of eligible earlier observations. The median absolute
 | `process-writes`, `child-writes` | Write rate up at least 1 MiB/s to at least three times the baseline. Child writes already count toward AI writes. Windows process transfers can include network and device I/O. Physical disk activity is measured separately. |
 | `report-coverage` | A registered or previously observed host has a missing, stale, future-dated or partial report. Missing, stale, revoked and skewed hosts cannot establish a resource incident or its recovery. |
 
-Token, cache and cost checks use the same model and account with three or more records per window and at least four eligible earlier windows. Partial imports suppress these comparisons and matched speed alerts. Previously observed failures remain evidence. Local queries cap usage analysis at 100,000 records, shortening history in whole windows first. The current window alone exceeding the cap disables usage checks. Results disclose clipping. The active scope limits are 256 model groups, 1,024 stop scopes, 512 matched timing groups and 256 runtime event groups.
+Token, cache and cost checks use the same model and account with three or more records per window and at least four eligible earlier windows. Partial imports suppress these comparisons and matched speed alerts. Previously observed failures remain evidence. Local queries cap usage analysis at 100,000 records, shortening history in whole windows first. If the current window alone exceeds that cap, usage checks are unavailable. Runtime events without token records have a separate 100,000-event cap. Exceeding it disables runtime failure and out-of-memory checks. Results disclose clipping. The active scope limits are 256 model groups, 1,024 stop scopes, 512 matched timing groups and 256 runtime event groups.
 
 Resource checks require measurements in ten distinct recent minutes, the latest within 150 seconds. Change rules compare with at least two earlier 15-minute windows of ten measured minutes each. Each minute uses the latest available observation. High CPU and low available memory can be assessed independently of earlier windows. Only local samples support child, swap, available-memory and self-overhead checks. Local CPU evidence includes logical core equivalents when available. The overhead summary gives median monitor CPU share and logical cores, process memory and process write rate in the selected period, with independent counts and timestamps. Stale overhead is unavailable.
 
@@ -61,4 +81,4 @@ agentmeter incidents clear ID --json
 
 ## Verification
 
-Run `swift test --filter Diagnostics` to replay synthetic fixtures. The suite includes 48 varying healthy resource histories, duplicate and missing samples, a seven-signal resource incident, a restarted SQLite archive, partial imports, an explicit cache zero, matched and unmatched generation speeds, terminal PID reuse and acknowledgement, cooldown and recovery transitions. The 48 healthy histories produced zero triggered rules in the local macOS test. This sample does not estimate the false-positive rate for real workloads. Run the Qt `panels` CTest to exercise selection, mute, resume, replay and cached Fleet navigation in a disposable profile.
+Run `swift test --filter Diagnostics` and `swift test --filter ResourceTests` to replay synthetic fixtures. The suite includes 48 varying healthy resource histories, duplicate and missing samples, a seven-signal resource incident, a restarted SQLite archive, partial imports, an explicit cache zero, matched and unmatched generation speeds, terminal PID reuse and acknowledgement, cooldown and recovery transitions. The 48 healthy histories produced zero triggered rules in the local macOS test. This sample does not estimate the false-positive rate for real workloads. Run the Qt `panels` CTest to exercise selection, mute, resume, replay and cached Fleet navigation in a disposable profile.

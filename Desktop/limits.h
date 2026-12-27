@@ -55,21 +55,26 @@ inline QString statusPath(int p = 1) {
     return directory + "/claude-windows" + (p == 1 ? QString() : "-" + Accounts::all().at(p).key) + ".json";
 }
 inline int statusLine(int p = 1) {
+    if (p < 0 || p >= Accounts::all().size() || Accounts::all().at(p).kind != 1) return 1;
     QFile input;
     if (!input.open(stdin,QIODevice::ReadOnly)) return 1;
-    const auto bytesIn = input.read(1048577);
-    if (bytesIn.size() > 1048576) return 0;
+    constexpr qsizetype maximum = 1048576;
+    QByteArray bytesIn;
+    while (bytesIn.size() <= maximum) {
+        const auto part = input.read(qMin<qsizetype>(65536, maximum + 1 - bytesIn.size()));
+        if (part.isEmpty()) break;
+        bytesIn += part;
+    }
+    if (bytesIn.size() > maximum) return 0;
     const auto document = QJsonDocument::fromJson(bytesIn);
     if (!document.isObject()) return 0;
     const auto rates = document.object().value("rate_limits").toObject();
-    if (rates.isEmpty()) return 0;
     QJsonObject counters;
     for (const auto *name : {"five_hour","seven_day"}) {
         const auto row = rates.value(name).toObject();
         if (!row.isEmpty()) counters[name] = QJsonObject{{"used_percentage",row.value("used_percentage")},
                                                         {"resets_at",row.value("resets_at")}};
     }
-    if (counters.isEmpty()) return 0;
     if (qEnvironmentVariableIsSet("AGENTMETER_TEST_HOME") &&
         !Engine::query({"index","status"}).value("testProfile").toBool()) return 1;
     const auto path = statusPath(p);

@@ -81,6 +81,9 @@ static inline AMProcessRoute am_process_route(const AMProcessNode *nodes, size_t
         const int32_t parent = node->parent;
         if (parent < 0 || (size_t)parent >= count) break;
         const AMProcessNode *p = nodes + parent;
+        // Missing counter metadata must not admit the monitor's own CLI
+        // helpers. A known, newer parent is still a reused PID.
+        if ((!p->born || !node->born) && (p->monitor || p->pid == monitor)) return absent;
         if (!p->born || p->born > node->born) break;
         // Continue beyond the nearest provider to exclude every monitor-owned
         // descendant. Fail closed on cycles and unreasonably deep chains.
@@ -91,6 +94,20 @@ static inline AMProcessRoute am_process_route(const AMProcessNode *nodes, size_t
     return result;
 }
 
+// Samples cover one monotonic interval. Discard suspend/resume or clock
+// discontinuities larger than the two-second wall-clock tolerance. Testing
+// both bounds explicitly also rejects infinities and NaN.
+static inline bool am_process_seconds(double seconds) {
+    return seconds >= 0.1 && seconds <= 95;
+}
+static inline double am_process_interval(double seconds, double wallDelta) {
+    const double drift = wallDelta - seconds;
+    return am_process_seconds(seconds) && drift >= -2 && drift <= 2 ? seconds : 0;
+}
+static inline bool am_process_skew(double cpu, double system) {
+    return cpu > 100 || (system >= 0 && cpu > system + 3);
+}
+
 // A positive PID and stable birth are necessary to pair counter samples.
 // Tool counters must also have the same owning process lifetime at both ends.
 // Owner zero denotes a direct process or an independent monitor measurement.
@@ -98,7 +115,7 @@ static inline bool am_process_pair(double seconds, uint64_t previousBirth, uint6
                                     bool sameExecutable, int64_t previousOwner, int64_t owner,
                                     uint64_t previousOwnerBirth, uint64_t ownerBirth,
                                     bool sameProvider) {
-    return seconds >= 0.1 && seconds <= 95 && birth && previousBirth == birth &&
+    return am_process_seconds(seconds) && birth && previousBirth == birth &&
            sameExecutable && sameProvider && previousOwner == owner &&
            (!owner || (owner > 0 && ownerBirth && previousOwnerBirth == ownerBirth));
 }
@@ -106,7 +123,7 @@ static inline bool am_process_pair(double seconds, uint64_t previousBirth, uint6
 // Process CPU is percent of one logical core. Normalize using the host's core
 // count only at presentation and report boundaries. Negative means unavailable.
 static inline double am_process_cpu(double previous, double current, double seconds) {
-    if (!(seconds >= 0.1 && seconds <= 95 && previous >= 0 && current >= previous)) return -1;
+    if (!(am_process_seconds(seconds) && previous >= 0 && current >= previous)) return -1;
     const double percent = (current - previous) * 100.0 / seconds;
     return percent >= 0 && percent <= DBL_MAX ? percent : -1;
 }

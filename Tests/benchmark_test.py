@@ -42,6 +42,27 @@ class OverheadTests(unittest.TestCase):
         with patch.object(Path, "read_text", side_effect=PermissionError):
             self.assertEqual(benchmark.linux_io(none), (None, None))
 
+    def test_host_load_distinguishes_idle_and_unsupported(self):
+        with patch.object(benchmark.os, "getloadavg", return_value=(0., 1., 2.), create=True):
+            self.assertEqual(benchmark.host_load(), [0., 1., 2.])
+        with patch.object(benchmark.os, "getloadavg", side_effect=OSError, create=True):
+            self.assertIsNone(benchmark.host_load())
+
+    def test_incompatible_report_rejected_before_any_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline.json"
+            args = ["benchmark.py", "--baseline", str(path), "--idle-count", "60", "--interval", "60",
+                    "unavailable-test-binary"]
+            with patch.object(benchmark.sys, "argv", args), patch.object(benchmark, "benchmark") as run:
+                for data in ({}, None, []):
+                    path.write_text(json.dumps(data))
+                    with self.assertRaisesRegex(RuntimeError, "schema"):
+                        benchmark.main()
+                path.write_text(json.dumps(dict(schema=1, machine=benchmark.machine(), workload={})))
+                with self.assertRaisesRegex(RuntimeError, "workload.*idleCount"):
+                    benchmark.main()
+                run.assert_not_called()
+
     @staticmethod
     def report(elapsed, written, method="index"):
         metrics = {key: None for key in benchmark.FLOORS}

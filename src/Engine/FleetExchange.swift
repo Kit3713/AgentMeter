@@ -119,12 +119,14 @@ enum FleetExchange {
     let actor: String
     let target: String
     let role: FleetRole
+    let suspended: Bool
     let device: FleetDevice?
     let report: MachineReport?
 
     init(_ name: String, now: Int, mutation: Bool) throws {
       guard let policy = try FleetPolicy.load() else { throw FleetOperator.unavailable }
       self.actor = policy.machineID
+      self.suspended = policy.suspended
       self.alias = name.lowercased()
       if alias == "@local" {
         guard let grant = policy.grants[actor], grant.expires > now else { throw FleetOperator.denied }
@@ -149,9 +151,9 @@ enum FleetExchange {
       self.report = row
     }
 
-    func checkBinding(now: Int, mutation: Bool) throws {
+    func checkBinding(now: Int, mutation: Bool, automatic: Bool = false) throws {
       let current = try Self(alias, now:now, mutation:mutation)
-      guard current.actor == actor, current.target == target, current.device == device else {
+      guard !automatic || !current.suspended, current.actor == actor, current.target == target, current.device == device else {
         throw FleetOperator.changed
       }
     }
@@ -214,14 +216,26 @@ enum FleetExchange {
               destination.role.maximum.contains(ticket.change.operation.scope) else { throw FleetOperator.changed }
         try destination.checkBinding(now:finished, mutation:action != "status")
         if request.kind == .preview {
-          guard action != "recover" || ticket.change == prior?.recovery else { throw FleetOperator.changed }
+          guard action != "recover" || (ticket.change == prior?.recovery && prior?.permitsRecovery(ticket.effect) == true)
+            else { throw FleetOperator.changed }
           try journal.store(ticket,binding:binding,replacing:nil,now:finished)
         } else if let prior {
           guard prior.matches(ticket) else { throw FleetOperator.changed }
           if request.kind == .apply {
             try journal.store(ticket,binding:binding,replacing:.executing,now:finished)
-          } else if ticket.phase == .verified && (prior.phase == .uncertain || prior.phase == .executing) {
-            try journal.store(ticket,binding:binding,replacing:prior.phase,now:finished)
+          } else if prior.phase == .uncertain || prior.phase == .executing {
+            if ticket.phase == .verified {
+              try journal.store(ticket,binding:binding,replacing:prior.phase,now:finished)
+            } else {
+              // A delayed request may arrive after a status response. Never
+              // resurrect a local single-use ticket from a remote preview.
+              var value = prior.json
+              value["host"] = destination.alias
+              value["targetPhase"] = ticket.phase.rawValue
+              return value
+            }
+          } else if prior.phase == .verified && ticket != prior {
+            throw FleetOperator.changed
           }
         }
         return ticket.json.merging(["host":destination.alias]) { old, _ in old }

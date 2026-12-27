@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine.h"
+#include "testprofile.h"
 
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
@@ -425,11 +426,13 @@ class AnalyticsPanel final : public QWidget
                 open->addAction(name, this, [this, name] { select({}, false, name); });
             }
         }
-        if (workspace.contains("retention"))
+        if (!TestProfile::interactive() && workspace.contains("retention"))
             menu->addAction(tr("History retention…"), this, &AnalyticsPanel::reviewRetention);
-        menu->addSeparator();
-        menu->addAction(tr("Export CSV without names…"), this, [this] { exportSnapshot("csv"); });
-        menu->addAction(tr("Export JSON without names…"), this, [this] { exportSnapshot("json"); });
+        if (!TestProfile::interactive()) {
+            menu->addSeparator();
+            menu->addAction(tr("Export CSV without names…"), this, [this] { exportSnapshot("csv"); });
+            menu->addAction(tr("Export JSON without names…"), this, [this] { exportSnapshot("json"); });
+        }
         auto *remove = filter->menu();
         remove->clear();
         const auto chips = workspace.value("filters").toArray();
@@ -599,7 +602,7 @@ class AnalyticsPanel final : public QWidget
         const auto summary = workspace.value("retention").toObject().value("summary").toString();
         policy->setText(tr("Local history · %1").arg(summary));
         policy->setVisible(!summary.isEmpty());
-        retention->setVisible(!summary.isEmpty());
+        retention->setVisible(!TestProfile::interactive() && !summary.isEmpty());
         QStringList warnings;
         for (const auto &source : {report, report.value("comparison").toObject()}) {
             const auto notices = source.value("warnings").toArray();

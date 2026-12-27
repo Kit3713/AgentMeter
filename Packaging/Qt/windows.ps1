@@ -10,7 +10,7 @@ windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw --n
 if ($LASTEXITCODE) { throw "windeployqt failed" }
 $qt = Split-Path (Split-Path (Get-Command windeployqt.exe).Source)
 Copy-Item "$qt/bin/Qt6Concurrent.dll" $stage -Force
-foreach ($plugin in 'platforms/qwindows.dll','platforms/qoffscreen.dll','sqldrivers/qsqlite.dll') {
+foreach ($plugin in 'platforms/qwindows.dll','platforms/qoffscreen.dll') {
     $dir = Split-Path $plugin
     New-Item -ItemType Directory -Force "$stage/$dir" | Out-Null
     Copy-Item "$qt/plugins/$plugin" "$stage/$plugin" -Force
@@ -32,8 +32,8 @@ if ($LASTEXITCODE) { throw "ISCC failed" }
 
 # Also deliver the headless runner without the GUI, windows plugins or installer.
 $headless = New-Item -ItemType Directory 'AgentMeter-CLI'
-Copy-Item "$stage/agentmeter.exe","$stage/Qt6Core.dll","$stage/Qt6Concurrent.dll","$stage/Qt6Network.dll","$stage/Qt6Sql.dll","$stage/LICENSE","$stage/NOTICE.txt" $headless
-Copy-Item "$stage/licenses","$stage/sqldrivers" $headless -Recurse
+Copy-Item "$stage/agentmeter.exe","$stage/Qt6Core.dll","$stage/Qt6Network.dll","$stage/LICENSE","$stage/NOTICE.txt" $headless
+Copy-Item "$stage/licenses" $headless -Recurse
 Copy-Item "$($crt.FullName)/*.dll" $headless
 foreach ($name in $engineFiles) { Copy-Item -LiteralPath (Join-Path $stage $name) $headless }
 Compress-Archive -Path $headless.FullName -DestinationPath "dist/AgentMeter-$version-Windows-x64-CLI.zip"
@@ -55,6 +55,12 @@ $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
 $env:QT_QPA_PLATFORM = 'windows'
 & $python Packaging/Qt/check-engine.py $dest
 if ($LASTEXITCODE) { throw "Installed engine failed" }
+& $python Tests/engine.py "$dest/agentmeter.exe"
+if ($LASTEXITCODE) { throw "Installed workload failed" }
+& $python Tests/packaged_sqlite.py "$dest/agentmeter.exe"
+if ($LASTEXITCODE) { throw "Installed SQLite checks failed" }
+& $python Tests/fleet_management.py "$dest/agentmeter.exe"
+if ($LASTEXITCODE) { throw "Installed fleet checks failed" }
 foreach ($test in '--self-test','--ipc-test') {
     $p = Start-Process "$dest/AgentMeterDesktop.exe" -ArgumentList $test -Wait -PassThru
     if ($p.ExitCode) { throw "$test failed $($p.ExitCode)" }

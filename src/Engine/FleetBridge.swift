@@ -42,6 +42,9 @@ enum FleetBridge {
     case "recordFolder":
       if let folder = MachineReport.folder { try FleetTimeline.recordFolder(folder, now: now) }
       return ["recorded": true]
+    case "watchHistory":
+      let load = try? decode(Load.self, payload["load"])
+      return FleetSync.observe(load, now:now, indexedPartial:payload["indexedPartial"] as? Bool)
     case "inventory":
       return try summary(MachineReport.combined(MachineReport.folder, now: now), now: now,
                          decorated: payload["decorated"] as? Bool == true)
@@ -97,7 +100,7 @@ enum FleetBridge {
   private static func capture(_ payload: [String: Any]) throws -> MachineReport {
     guard let name = payload["name"] as? String, MachineReport.validName(name),
           let os = payload["platform"] as? String, let at = payload["timestamp"] as? Int,
-          let seconds = payload["sampleSeconds"] as? Double, seconds > 0, seconds <= 95,
+          let seconds = payload["sampleSeconds"] as? Double, seconds >= 0.1, seconds <= 95,
           let cores = payload["cores"] as? Int, (1...65_536).contains(cores) else { throw invalid }
     let models = payload["models"] as? Bool == true
     let snapshot = payload["snapshot"] as? Bool == true

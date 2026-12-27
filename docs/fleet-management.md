@@ -86,6 +86,10 @@ The remote control request uses a fixed SSH command prefix and a bounded encoded
 
 ## Recover missing history
 
+Keep the desktop collector running on the target, or run `agentmeter fleet watch --history` there for headless collection. This also polls configured Fleet registrations. For one cycle use `agentmeter fleet watch --history --once --json`. The first cycle warms up the platform sampler. The watcher records at most one resource sample per minute and updates the local usage index. It does not enable a hub, a phone feed or any new grant.
+
+Inspect `localHistory.state` in the watch output. A successful write reports `recorded` with the sample timestamp. `collector`, `busy` and `already-sampled` indicate that the watcher yielded to the desktop, another writer or an existing reading. It checks again on the next cycle. `unavailable` means there was no valid reading or the archive could not be updated. Check storage, clock and permissions. `localHistory.partial` flags incomplete indexing or a skipped sample.
+
 ~~~sh
 agentmeter manage sync studio --sync history
 agentmeter manage sync studio --sync usage --since 12h
@@ -94,7 +98,9 @@ agentmeter analytics --fleet --machine studio --by provider --since 12h --json
 
 Sync contacts only the selected, enrolled target. It reads that host’s own archive. A request for `usage` requires both history and usage permissions. It adds aggregate input, cached input, output and record counts by complete minute, provider and opaque account key when available. It excludes model and session names, prompts, tool arguments, filenames and linked machines. Use local analysis on the reporter for finer detail.
 
-The first sync starts with the previous day unless given a narrower interval. Pages are limited to one day, 1,440 resource samples, 12,000 usage rows and a bounded SSH response. Large profiles can produce shorter pages. Check `hasMore` and use the returned `until` as the next Unix-second start if requesting a custom range. A normal sync resumes from its saved cursor with a short overlap to catch late events. Complete pages replace the same interval transactionally. Partial pages preserve existing complete observations and leave the cursor available for retry.
+The first sync starts with the previous day unless given a custom interval. Pages are limited to one day, 1,440 resource samples, 12,000 usage rows and a bounded SSH response. Large profiles can produce shorter pages. Check `hasMore` and use the returned `until` as the next Unix-second start if requesting a custom range. A normal sync resumes from its saved cursor with a short overlap to catch late events.
+
+Compare `points`, `minutes` and `missingMinutes` for resource coverage. Sleep and offline intervals stay visible as gaps. A missing resource sample does not prevent the cursor advancing. `usagePartial` means the target’s usage index is incomplete and the cursor stays available for retry. Complete usage pages replace only the covered interval transactionally. If the target already removed an older interval, `availableFrom` identifies the retained start and the controller keeps its earlier observations. `partial` flags gaps, incomplete usage or a shortened retention window.
 
 Automatic history sync is off by default. Enroll with `--sync history` or `--sync usage` to opt in to catch-up after automatic polls. Up-to-date peers are checked about every 15 minutes. After sleep, expired grants or a missing archive, verify the direct route, clock, source coverage and grant before retrying. The phone and federated exports never forward this history.
 

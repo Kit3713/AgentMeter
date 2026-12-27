@@ -160,6 +160,7 @@ final class History {
     include(fact)
   }
   private func include(_ fact: Fact) {
+    cachedTimeline = nil
     let t = fact.time, p = fact.source, c = fact.counts, model = fact.model, s = fact.session
     if t > now - 1800 { recentFacts.append(fact) }
     let minute = t - t % 60
@@ -265,7 +266,7 @@ final class History {
       if let child = a.children?.first { a.last = max(a.last,child.time) }
       agents.append(a)
     }
-    agents.sort { $0.last > $1.last }
+    agents.sort { $0.last == $1.last ? $0.id < $1.id : $0.last > $1.last }
     var limits = [Sample]()
     var risks = [String: Int]()
     for k in quotas.keys.sorted() {
@@ -280,11 +281,12 @@ final class History {
     let days = Dictionary(uniqueKeysWithValues: daily.map { (dayKey($0.id), $0.value) })
     var meter = Meter(
       updated: now, today: daily[6].rows, week: week,
-      recent: agents.filter { $0.last >= now - 120 || $0.running }, perMinute: pace / 15,
+      recent: agents.filter { sources[$0.provider].kind != 6 && ($0.last >= now - 120 || $0.running) }, perMinute: pace / 15,
       projectedHour: forecast, limits: limits, exhaust: risks, days: days, models: models,
-      problems: issues.sorted(),quietReview:agents.filter { !$0.running && $0.last < now-120 && $0.review?.flagged == true },costs:costs,fiveHourTokens:fiveHours)
+      problems: issues.sorted(),quietReview:agents.filter { sources[$0.provider].kind != 6 && !$0.running && $0.last < now-120 && $0.review?.flagged == true },costs:costs,fiveHourTokens:fiveHours)
     meter.profileKeys=keys
-    if reuseTimeline, let time = cachedTimeline {
+    meter.usageIncrease = EngineDiagnostics.usageIncrease(activity, agents: lastSeen)
+    if reuseTimeline, let time = cachedTimeline, time.minuteStart == end - 899 * 60 {
       return ViewData(localRates:localRates,activity:activity,meter:meter,time:time,hourly:hourly,daily:daily,agents:agents)
     }
     let start = end - 899 * 60

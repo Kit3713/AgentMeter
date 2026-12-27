@@ -11,6 +11,7 @@ swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit  -swift-ver
   "${engine_sources[@]}" Tests/Fresh.swift -o "$area/check"
 export HOME="$area/empty"
 export CFFIXED_USER_HOME="$HOME"
+unset CLAUDE_CONFIG_DIR CODEX_HOME AGENTMETER_TEST_HOME
 mkdir "$HOME"
 [[ "$("$cli" sources | grep -c ' missing$')" == 5 ]]
 mkdir -p "$HOME"/{.codex/sessions,.claude/projects,.gemini/antigravity-cli/conversations,.grok/sessions}
@@ -312,4 +313,43 @@ for exe in clients:
     wait(exe,13,0,"7d",12.5)
     wait(exe,12.5)
 print("PASS • helper reindex, parent reconciliation, duplicate blocks, Codex folder recovery and strict quota waits")
+
+# The marker overrides the disposable fallback HOME. A missing marker must
+# fail closed in both hosts. A malformed or oversized message is never a
+# heartbeat and an empty valid receipt cannot refresh either usage window.
+import os
+from pathlib import Path
+fixture=Path.home()/"status-fixture"
+fixture.mkdir()
+env=dict(os.environ,AGENTMETER_TEST_HOME=str(fixture))
+def callback(exe,payload,ok=True):
+    feed="statusline" if exe==swift else "--statusline"
+    result=subprocess.run([exe,feed],env=env,input=payload,capture_output=True,timeout=5)
+    assert (result.returncode==0)==ok,(exe,result.returncode,result.stderr)
+for exe in clients:
+    callback(exe,b"{}",False)
+assert not (fixture/"data").exists()
+(fixture/".agentmeter-test").touch()
+beat=fixture/"data/claude-status-time"
+for exe in clients:
+    callback(exe,b"invalid")
+    callback(exe,b" "*1048577)
+assert not beat.exists()
+for exe in reversed(clients):
+    callback(exe,b"{}")
+    assert beat.is_file()
+stamp=beat.read_text()
+for exe in clients:
+    callback(exe,b"{}")
+    assert beat.read_text()==stamp
+payload=json.dumps({"private":"unrelated-status-field","rate_limits":{
+    "five_hour":{"used_percentage":7.5,"resets_at":int(time.time())+1800}}}).encode()
+callback(clients[-1],payload)
+for exe in clients:
+    data=json.loads(subprocess.check_output([exe,"quotas","--account","CC","--latest","--json"],env=env))
+    assert data["windows"][0]["usedPct"]==7.5 and "usedPct" not in data["windows"][1],data
+    wait(exe,38,0,"5h",37.5)
+for file in fixture.rglob("*"):
+    if file.is_file(): assert b"unrelated-status-field" not in file.read_bytes()
+print("PASS • independent callback home, shared heartbeat, bounded messages and status-field privacy")
 HELPERS

@@ -2,7 +2,7 @@
 
 This development branch builds the Qt front end and console client against the shared [Swift engine](../Package.swift) through its [versioned C interface](../SharedCore/include/AgentMeterEngine.h). See the [roadmap](../ROADMAP.md) for the migration sequence. Installed v0.6.1 packages predate the bridge.
 
-Use the open-source shared Qt build with Widgets, Concurrent, Network and SQL. The charts use QPainter. AgentMeter code remains under the repository MIT license. Qt and its plugins retain their own licenses. Before distributing binaries, check [Qt’s licensing terms](https://doc.qt.io/qt-6/licensing.html) and [LGPL obligations](https://www.qt.io/development/open-source-lgpl-obligations) for the exact modules, include required notices, license texts and corresponding library source access, and allow users to replace the libraries. No Qt runtime is vendored in the source tree.
+Use the open-source shared Qt build with Core, Network, Widgets and Concurrent. The charts use QPainter. The Swift engine reads SQLite directly for usage history and Antigravity. AgentMeter code remains under the repository MIT license. Qt and its plugins retain their own licenses. Before distributing binaries, check [Qt’s licensing terms](https://doc.qt.io/qt-6/licensing.html) and [LGPL obligations](https://www.qt.io/development/open-source-lgpl-obligations) for the exact modules, include required notices, license texts and corresponding library source access, and allow users to replace the libraries. No Qt runtime is vendored in the source tree.
 
 ## Customize the desktop
 
@@ -92,7 +92,7 @@ Qt’s offscreen plugin can print `This plugin does not support propagateSizeHin
 
 ## Build and launch
 
-Install Qt 6.8 or newer, the matching C++17 compiler, CMake 3.21+, [Swift with Swift Package Manager](https://www.swift.org/install/) and the Qt SQLite driver. Both compilers must target the same architecture. Verify that `swift --version` and `cmake --version` work in the build shell.
+Install Qt 6.8 or newer, the matching C++17 compiler, CMake 3.21+ and [Swift with Swift Package Manager](https://www.swift.org/install/). Both compilers must target the same architecture. Verify that `swift --version` and `cmake --version` work in the build shell.
 
 - **Windows x64** uses the MSVC x64 kit and Windows SDK with [Swift for Windows](https://www.swift.org/install/windows/). The CI installer checks the Swift 6.4.4 x64 digest against the [WinGet manifest](https://github.com/microsoft/winget-pkgs/blob/master/manifests/s/Swift/Toolchain/6.4.4/Swift.Toolchain.installer.yaml). Keep the Swift runtime on PATH for local builds.
 - **Linux** requires SQLite headers and the shared library. On Ubuntu install `libsqlite3-dev`. Release packaging also uses `patchelf`.
@@ -112,13 +112,15 @@ ctest --test-dir build-desktop -C Release --output-on-failure
 | Linux | ./AgentMeterDesktop | ./agentmeter |
 | macOS | AgentMeterDesktop.app | ./agentmeter |
 
-The Qt runtime, platform plugins and SQLite plugin must be available. For single-configuration generators omit Release/ on Windows. CI runs the installed Windows app and Linux AppImage. Physical hardware and desktop configurations may differ. For an additional isolated CLI check on Linux or macOS, run python3 Desktop/check.py followed by the executable path.
+The desktop needs the Qt runtime and matching platform plugin. For single-configuration generators omit Release/ on Windows. CI runs the installed Windows app and Linux AppImage. Physical hardware and desktop configurations may differ. For an additional isolated CLI check on Linux or macOS, run python3 Desktop/check.py followed by the executable path.
 
-For a headless build add `-DAGENTMETER_CLI_ONLY=ON` to the configure command and use a fresh build directory. This builds the console client and C ABI probe with no Qt GUI or Widgets dependency. SwiftPM tracks the engine sources in the build directory’s `swift` subdirectory. The `swift-engine-abi` test calls the actual library through its C header and checks the version, 64-bit scalar handling and missing measurements.
+For a headless build add `-DAGENTMETER_CLI_ONLY=ON` to the configure command and use a fresh build directory. This builds the console client and C ABI probe using only Qt Core and Network. SwiftPM tracks the engine sources in the build directory’s `swift` subdirectory. The `swift-engine-abi` test calls the actual library through its C header and checks the version, 64-bit scalar handling and missing measurements.
 
 The [distribution scripts](../Packaging/Qt) stage the Swift engine and its runtime dependencies in both desktop and standalone CLI packages. Keep the standalone archive together when deploying it. The build directory and `cmake --install` alone assume the external SDK runtimes are available. The scripts also check the staged library, include license texts and record the compiler release and SHA-256 digests in `licenses/Swift-runtime.txt`.
 
-The hosted Windows check installs into an empty path, exercises the client with the SDKs removed from PATH and repeats setup in place. The separate [upgrade test](../Tests/package_upgrade.py) checks the [v0.6.1](https://github.com/Kit3713/AgentMeter/releases/tag/v0.6.1) download against a pinned checksum before testing its settings with the new build. It exercises the Windows installers, extracted Linux CLI and Mac app helper with a synthetic account, linked plan, quota windows and offline replay. Live tray behavior and hardware counters require separate verification. See [how to measure overhead](../Tests/benchmark.md) for isolated indexing, launch and query comparisons.
+The hosted Windows check installs into an empty path, exercises the client with the SDKs removed from PATH and repeats setup in place. CI runs the same [synthetic workload](../Tests/engine.py), [Antigravity SQLite import](../Tests/packaged_sqlite.py) and [fleet checks](../Tests/fleet_management.py) against the installed Windows CLI, extracted Linux AppImage, both standalone CLI archives and the Mac installer’s extracted helper. On macOS it checks the package digests, verifies the app signature and compares the unpacked installer and ZIP without replacing any installed app.
+
+The [upgrade test](../Tests/package_upgrade.py) checks the [v0.6.1](https://github.com/Kit3713/AgentMeter/releases/tag/v0.6.1) download against a pinned checksum before testing its settings with the new build. It exercises the Windows installers, extracted Linux CLI and Mac app helper with a synthetic account, linked plan, independent quota windows and offline replay. The Mac test also verifies the migration preview and the backup of an older SQLite event that has no surviving log. Live tray behavior and hardware counters require separate verification. See [how to measure overhead](../Tests/benchmark.md) for isolated indexing, launch and query comparisons.
 
 ### Prerelease filenames
 

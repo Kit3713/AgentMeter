@@ -62,6 +62,95 @@ def seed(root):
     return root / "local/partial.jsonl"
 
 
+def check_resource_snapshot(call, root):
+    """Use only a synthetic cache. A missing or old fixture may never sample the host."""
+    snapshot = root / "data/impact.json"
+    call("impact", "--json", status=2)
+    call("impact", "--sample", "--json", status=2)
+    call("disk", "--limit", "0", "--json", status=1)
+    for name in ("impact", "disk", "diagnose"):
+        assert "agentmeter" in call(name, "--help", raw=True)
+    load = dict(t=int(time.time()), seconds=2, cores=8, physical=2048, thermal="Unknown",
+                cpu=520, memory=600, written=60_000_000, direct=0, children=60_000_000,
+                monitorCPU=2, monitorMemory=100, monitorWrites=2, visible=2, sampled=2)
+    first = dict(id=11, parent=1, root=11, name="codex", provider="Codex", child=False,
+                 born=133456789012345670, cpu=120, memory=400, written=0)
+    child = dict(id=12, parent=11, root=11, name="make", provider="Codex", child=True,
+                 born=133456789012345671, cpu=400, memory=200, written=60_000_000)
+    data = dict(load=load, rows=[first, child], notes=[], includeChildren=True)
+    with snapshot.open("x", encoding="utf-8") as target:
+        json.dump(data, target)
+    try:
+        impact = call("impact", "--tree", "--pid", "11", "--json")
+        assert impact["load"]["cpuPercent"] == 65 and impact["load"]["cpuCores"] == 5.2
+        assert [(x["id"], x["depth"]) for x in impact["rows"]] == [(11, 0), (12, 1)]
+        assert impact["processes"][1]["born"] == str(child["born"])
+        assert impact["processes"][0]["readBps"] is None and impact["processes"][0]["writeBps"] == 0
+        assert impact["impact"]["childWriteBps"] == 30_000_000 and impact["matched"]["count"] == 2
+        disk = call("disk", "--scope", "children", "--by", "provider", "--json")
+        assert disk["clients"][0]["count"] == 1 and disk["providers"][0]["provider"] == "Codex"
+        health = call("diagnose", "--json")
+        assert health["partial"] and health["monitor"]["cpuPct"] == 0.25
+        checks = {x["check"] for x in health["diagnostics"] if x["severity"] == "warning"}
+        assert {"High AI CPU", "High AI memory", "High AI writes"} <= checks, checks
+        load["t"] -= 100
+        snapshot.write_text(json.dumps(data), encoding="utf-8")
+        call("disk", "--json", status=2)
+    finally:
+        snapshot.unlink()
+
+
+def check_monitor(call, root):
+    """Use the public commands both before and after a disposable snapshot."""
+    short = call("help", "--compact", "--json")
+    assert {"summary", "history", "agents", "tokens", "resets", "sources"} <= set(short["commands"])
+    assert short["exit"]["3"] == "wait timeout" and "engine" not in short
+    assert "agentmeter agents" in call("agents", "--help", raw=True)
+    call("summary", "--json", status=2)
+    call("agents", "--view", "waiting", "--scan", status=1)
+    call("history", "1d", "1m", status=1)
+    call("agents", "--json", "--limit", "0", status=1)
+    call("agents", "--filter", "--json", status=1)
+    sources = {r["key"]: r["state"] for r in call("sources", "--json")["sources"]}
+    assert all(sources[k] == "detected" for k in ["CX", "CC", "P00", "LOCAL"]), sources
+    full = call("summary", "--scan", "--json")
+    assert full["schema"] == 1 and full["snapshotState"] == "fresh"
+    assert full["source"] == "scan" and full["ageSeconds"] == 0
+    assert sum(sum(c[k] for k in ("fresh", "cached", "output")) for c in full["week"]) == 160
+    assert not (root / "data/snapshot.json").exists(), "an explicit scan replaced a live collector"
+    snapshot = root / "data/snapshot.json"
+    with snapshot.open("x", encoding="utf-8") as target:
+        json.dump(full, target)
+    try:
+        concise = call("-q", "--json")
+        assert concise["totalToday"] == full["totalToday"] and "models" not in concise
+        assert "left%" in call("-q", raw=True)
+        tokens = call("tokens", "--json")
+        assert tokens["week"]["total"] == 160 and tokens["today"]["total"] == concise["totalToday"]
+        assert sum(r["total"] for r in tokens["rows"]) == tokens["today"]["total"]
+        assert "ALL" in call("tokens", raw=True)
+        days = call("history", "1d", "--json")
+        assert len(days["rows"]) == 7 and sum(r["total"] for r in days["rows"]) == 160
+        assert all(sum(r["counts"]) == r["total"] for r in days["rows"])
+        agents = call("agents", "--view", "recent", "--compact", "--limit", "1", "--json")
+        assert agents["matches"] == agents["recentOnly"] and agents["busy"] == 0
+        assert len(agents["sessions"]) <= 1
+        assert all(r["key"] != "LOCAL" and "processID" not in r for r in agents["sessions"])
+        assert call("agents", "--view", "running", "--json")["matches"] == 0
+        assert call("brief", "--json")["impactFresh"] is False
+        assert isinstance(call("alerts", "--json")["alerts"], list)
+        assert call("claude", "--json")["primaryQuota"] == []
+        assert {r["minutes"] for r in call("resets", "--json")["windows"]} == {300, 10080}
+        full["updated"] -= 100
+        snapshot.write_text(json.dumps(full), encoding="utf-8")
+        call("agents", "--json", status=2)
+        call("resets", "--json", status=2)
+        stale = call("summary", "--compact", "--json", status=2, with_data=True)
+        assert stale["stale"] and not stale["validLimits"] and stale["busy"] is None
+    finally:
+        snapshot.unlink()
+
+
 def check(binary, root):
     env = {**os.environ, "AGENTMETER_TEST_HOME": str(root),
            "HOME": str(root), "CFFIXED_USER_HOME": str(root),
@@ -69,12 +158,12 @@ def check(binary, root):
     for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "DISPLAY", "WAYLAND_DISPLAY"):
         env.pop(key, None)
 
-    def call(*args, status=0, raw=False):
+    def call(*args, status=0, raw=False, with_data=False):
         completed = subprocess.run([binary, *args], env=env, capture_output=True, timeout=35)
         assert completed.returncode == status, (args, completed.returncode, completed.stderr[:500])
         assert CANARY.encode() not in completed.stdout + completed.stderr
         assert str(root).encode() not in completed.stdout
-        if status:
+        if status and not with_data:
             assert not completed.stdout and completed.stderr, args
             return
         result = completed.stdout.decode("utf-8")
@@ -101,6 +190,7 @@ def check(binary, root):
     replay = call("index", "update", "--json")
     assert replay["events"] == replay["bytes"] == 0, replay
     assert call("index", "verify", "--json")["integrity"] == "ok"
+    check_monitor(call, root)
 
     def query(*flags):
         return call("query", "--since", "all", *flags, "--details", "--json")
@@ -108,6 +198,7 @@ def check(binary, root):
     profile = query("--by", "model")
     rows = {row["key"]: row for row in profile["rows"]}
     assert profile["overall"]["records"] == 6 and profile["overall"]["total"] == 160, profile["overall"]
+    check_resource_snapshot(call, root)
     assert rows["gpt-6.3-astra"]["turn-ms"] == 500 and rows["gpt-6.3-astra"]["ttft-ms"] == 0
     assert rows["gpt-6.3-astra"]["thinking"] == 4 and rows["gpt-6.3-astra"]["total"] == 70
     assert query("--by", "helper")["overall"]["total"] == 15
@@ -125,7 +216,27 @@ def check(binary, root):
     for invalid in (["--by", "bad"], ["--limit", "0"], ["--since", "4d", "--since", "2d"]):
         call("query", *invalid, "--json", status=1)
     call("index", "retention", "--days", "-1", "--apply", status=1)
-    call("finance", "--json")
+    financial = call("finance", "--json")
+    # The seeded complete minute may fall in the preceding calendar month.
+    if WHEN < financial["from"]:
+        prior = dt.date.fromisoformat(financial["month"] + "-01") - dt.timedelta(days=1)
+        financial = call("finance", "--month", prior.isoformat()[:7], "--json")
+    overall = financial["overall"]
+    assert overall["records"] == 6 and overall["localRecords"] == overall["pricedRecords"] == 3
+    assert overall["estimatedUSD"] == profile["overall"]["estimatedUSD"]
+    assert financial["observed"]["billedUSD"] is None and financial["local"]["operatingUSD"] is None
+    savings = call("savings", "--cached", "--json")
+    lifetime = savings["periods"][-1]
+    assert (lifetime["input"], lifetime["cached"], lifetime["output"], lifetime["total"]) == (25, 30, 20, 75)
+    for scenario in financial["local"]["alternatives"]:
+        model = scenario["model"]
+        assert abs(scenario["estimatedUSD"] - lifetime["cost"][model]) < 1e-9
+        assert abs(sum(lifetime["components"][model].values()) - lifetime["cost"][model]) < 1e-9
+        assert scenario["differenceUSD"] is None
+    widget = call("savings", "--cached", "--calendar", "--json")
+    assert [p["period"] for p in widget["periods"]] == ["Today", "Week", "Month", "All"]
+    assert widget["periods"][-1]["cost"] == lifetime["cost"]
+    call("savings", "--fleet", "--calendar", status=1)
     call("incidents", "--json")
     assert call("tree", "--since", "all", "--json")["rows"]
     assert call("lab", "--since", "all", "--json")["matches"] >= 1

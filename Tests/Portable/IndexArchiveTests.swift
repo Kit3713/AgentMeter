@@ -154,6 +154,14 @@ final class IndexArchiveTests: IndexFixture {
       XCTAssertEqual(rows.map(\.id),["restart"])
       XCTAssertEqual(try reader.quotaSamples(0,now).first?.used,0)
       XCTAssertTrue(try reader.quotaSamples(0,now-5).isEmpty)
+      let generation = try reader.generation()
+      try writer.save([],changes:[:],samples:[],quotas:[quota])
+      XCTAssertEqual(try reader.generation(),generation)
+      var corrected = quota
+      corrected.used = 12.5
+      try writer.save([],changes:[:],samples:[],quotas:[corrected])
+      XCTAssertGreaterThan(try reader.generation(),generation)
+      XCTAssertEqual(try reader.quotaSamples(0,now).map(\.used),[12.5])
     }
   }
 

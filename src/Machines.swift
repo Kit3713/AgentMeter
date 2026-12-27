@@ -89,10 +89,16 @@ struct MachineReport: Identifiable, Codable {
   var version = 1
   var machineID: String?
   var agentMeterVersion: String?
+  /// Sampling windows can cross CPU accounting ticks. Keep the raw archive
+  /// intact and suppress out-of-capacity observations only in shared reports.
+  static func cpu(_ percentage: Double?) -> Double? {
+    guard let percentage, (0...100).contains(percentage) else { return nil }
+    return percentage
+  }
   var historyKey: String { machineID ?? "legacy:" + id.lowercased() }
   var partial: Bool { truncated == true || tokensPartial == true || (tools == nil && tokens == nil) }
   var point: [Int] {
-    func tenths(_ value: Double?) -> Int { value.flatMap { Int(exactly: ($0 * 10).rounded()) } ?? -1 }
+    func tenths(_ value: Double?) -> Int { Self.cpu(value).flatMap { Int(exactly: ($0 * 10).rounded()) } ?? -1 }
     return [timestamp, tenths(aiCPUPercent), aiMemoryBytes ?? -1,
             writeBytesPerSecond ?? -1, tenths(runtimeCPUPercent)]
   }
@@ -133,7 +139,7 @@ struct MachineReport: Identifiable, Codable {
     var groups = [String:FleetTool]()
     for c in sample.clients("cpu") {
       var t = FleetTool(id:c.id)
-      t.processes = c.count; t.children = c.tools; t.cpuPercent = sample.load.share(c.cpu)
+      t.processes = c.count; t.children = c.tools; t.cpuPercent = Self.cpu(sample.load.share(c.cpu))
       t.memoryBytes = c.memory; t.readBps = perSecond(c.read,sampleSeconds)
       t.writeBps = perSecond(c.written,sampleSeconds); t.gpuMsPerSecond = c.gpuMsPerSecond
       groups[c.id] = t
@@ -217,10 +223,10 @@ struct MachineReport: Identifiable, Codable {
     timestamp = l.t
     cores = l.cores
     sampleSeconds = l.seconds
-    systemCPUPercent = l.systemCPU
-    aiCPUPercent = l.machineShare
+    systemCPUPercent = Self.cpu(l.systemCPU)
+    aiCPUPercent = Self.cpu(l.machineShare)
     aiMemoryBytes = l.memory
-    runtimeCPUPercent = l.share(cpuSum(sample.localRows))
+    runtimeCPUPercent = Self.cpu(l.share(cpuSum(sample.localRows)))
     runtimeMemoryBytes = measuredSum(sample.localRows.map { $0.memory })
     writeBytesPerSecond = perSecond(l.written, l.seconds)
     readBytesPerSecond = perSecond(l.read, l.seconds)
@@ -238,6 +244,7 @@ struct MachineReport: Identifiable, Codable {
       localUsage.map({ Savings(reported: $0) != nil }) ?? true, version == 1, Self.validName(id), ["macOS","Linux","Windows"].contains(platform),
       (1...65536).contains(cores), (1...4102444800).contains(timestamp),
       sampleSeconds.isFinite, sampleSeconds > 0, sampleSeconds <= 95,
+      agentMeterVersion == nil || sampleSeconds >= 0.1,
       (0...10000000).contains(linked), (0...linked).contains(measured),
       runtimes.count <= 16, runtimes.allSatisfy(LocalEngine.isLocal)
     else { return false }
