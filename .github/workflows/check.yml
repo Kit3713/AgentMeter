@@ -10,7 +10,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: bash Packaging/release.sh
+      - name: Build a readable Mac installer even with a private umask
+        run: |
+          umask 077
+          bash Packaging/release.sh
       - run: bash Tests/dashboard.sh
       - name: Compare the Mac installer and ZIP payloads without installing
         run: |

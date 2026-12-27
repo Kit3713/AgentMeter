@@ -2,9 +2,9 @@
 
 AgentMeter should answer five questions on one computer or a private fleet. What is running? What resources is it using? What does it cost? What changed or went wrong? What can I safely do about it?
 
-**First priorities** are cross-platform parity, durable history and local inference performance. Begin all three in the engine. Deliver them in working increments throughout the 0.6 series. The work below is planned unless linked to a released build in the [changelog](CHANGELOG.md). See [platform coverage](Desktop/parity.md) for current differences, [measurements](METRICS.md) for definitions and [Fleet](FLEET.md) for today's connection options.
+**Priorities** are cross-platform parity, durable history and local inference performance. The 0.6.2 through 0.6.9 headings below describe engineering milestones grouped into [0.7.0](CHANGELOG.md), without separate public builds for each step. See [platform coverage](Desktop/parity.md) for current differences, [measurements](METRICS.md) for definitions and [Fleet](FLEET.md) for connection options.
 
-Read the [implementation and validation notes](docs/engine.md) for progress on this branch. Each milestone below keeps its own exit criteria.
+Read the [implementation and validation notes](docs/engine.md), [Windows field checks](Desktop/windows-verification.md) and [overhead measurements](Tests/benchmark.md). Each milestone below keeps its own exit criteria. A supported adapter can still lack data on a particular machine.
 
 ## Architecture and migration
 

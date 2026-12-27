@@ -18,20 +18,20 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 **Private fleet aggregation** · [Set up a private aggregator, link another fleet or connect your phone](FLEET.md). Use a desktop or the headless CLI on macOS, Windows or Linux.
 
-**Building the development branch?** See the [shared engine guide](docs/engine.md) for the new CLIs, archive compatibility and validation. Public downloads below describe the released software.
+**New in 0.7.0** · Open **Workspace** for [historical comparisons](docs/analytics.md), [execution trees](docs/execution.md), [incidents](docs/diagnostics.md), [local inference performance](docs/laboratory.md), [costs](docs/finance.md) and [Fleet management](docs/fleet-management.md). The [shared Swift engine](docs/engine.md) powers SwiftUI, Qt and the headless clients. Observation remains the default.
 
 ## Windows, Linux and macOS downloads
 
-See the [platform checklist and savings examples](Desktop/parity.md). The [Qt desktop guide](Desktop/README.md) covers Windows, Linux and macOS, tray and widget settings, data sources, local CLI queries, and which features still differ by platform. Windows and Linux packages include the Qt runtime and SQLite plugin. No developer tools are required.
+See the [platform checklist](Desktop/parity.md) and [Qt desktop guide](Desktop/README.md) for system requirements and available measurements. The Windows and Linux downloads include the Swift and Qt runtimes. No developer tools are required.
 
-| Platform | v0.6.1 download | Launch |
+| Platform | v0.7.0 download | Launch |
 |---|---|---|
-| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.6.1/AgentMeter-0.6.1-Windows-x64-Setup.exe) | Quit the previous dashboard, install for your account and open AgentMeter from Start. The EXE is unsigned. |
-| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.6.1/AgentMeter-0.6.1-Linux-x86_64.AppImage) | Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
-| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.6.1/AgentMeter-0.6.1-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.6.1/AgentMeter-0.6.1-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
-| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.6.1/AgentMeter-0.6.1-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.6.1/AgentMeter-0.6.1-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
+| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-Windows-x64-Setup.exe) | Quit the previous dashboard, install for your account and open AgentMeter from Start. The EXE is unsigned. |
+| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-Linux-x86_64.AppImage) | Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
+| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
+| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
 
-Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.6.1/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
+Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
 
 ![Windows Agents dashboard showing provider limits, activity charts and sessions](Desktop/screenshots/windows-agents.png)
 
@@ -48,6 +48,17 @@ Select **Compare with** to see two models over the same interval. Check reportin
 Open a provider in the sidebar and select **Models**. Choose a model to compare request sizes, cache reads, output and latency. Switch between record counts and token volume to spot costly long inputs. The [measurement guide](METRICS.md#model-profiles-in-042) explains how to interpret output per second, reporting coverage and local inference speed.
 
 ## Dashboard and command line
+
+Use the same commands on all three platforms. With the dashboard closed, check `agentmeter index preview --json` and run `agentmeter index update --json` to import new records. See [archive migration, backups and recovery](docs/history.md) before changing retention.
+
+| Workspace | Terminal |
+|---|---|
+| Analytics | `agentmeter analytics --since 7d --by day --compare --heatmap --json` |
+| Execution | `agentmeter tree --since 1h --limit 20 --json` |
+| Incidents | `agentmeter incidents --details --json` |
+| Local AI lab | `agentmeter lab --since 24h --details --json` |
+| Finance | `agentmeter finance --by provider --json` |
+| Management | `agentmeter manage list --json` |
 
 The examples below use the native macOS app. For Qt, see [Windows and Linux CLI examples](Desktop/README.md#agent-queries) and [platform differences](Desktop/README.md#platform-differences).
 
@@ -173,9 +184,9 @@ The detailed query returns the matching total before limiting rows. Percentages 
 
 **5h breakdown** opens History for the last 300 completed minutes of recorded tokens across providers. These local totals include cache reads and are independent of plan reset times. Use `agentmeter quotas --json` for the same snapshot or `agentmeter query --since 5h --by model` for a rolling query up to the current second.
 
-The first import waits for this choice. Missing folders can mean the provider has never run. Run a task and reopen AgentMeter. For separate accounts, add a unique label and a separate log directory per account, then save and reopen. Accounts sharing logs cannot be separated. The 0.6.1 development branch also supports [per-profile Claude and Codex quotas](#multiple-accounts). Setup allows up to 32 sources including default entries. The menu shows up to five active sources. The sidebar shows all active sources. Use Settings to edit them.
+The first import waits for this choice. Missing folders can mean the provider has never run. Run a task and reopen AgentMeter. For separate accounts, add a unique label and a separate log directory per account, then save and reopen. Accounts sharing logs cannot be separated. AgentMeter supports [per-profile Claude and Codex quotas](#multiple-accounts). Setup allows up to 32 sources including default entries. The menu shows up to five active sources. The sidebar shows all active sources. Use Settings to edit them.
 
-On the shared engine branch, both desktops and the headless CLI recognize dedicated API feeds under `~/.agentmeter/feeds/ProviderName/`. Give each provider or account its own folder. Reopen the dashboard to pick up newly added folders. On Mac, choose **Cloud / other • usage JSONL** to configure a folder manually. A configured folder takes precedence, even when tracking is switched off. A previously indexed feed can still appear in history after its folder goes offline.
+Both desktops and the headless CLI recognize dedicated API feeds under `~/.agentmeter/feeds/ProviderName/`. Give each provider or account its own folder. Reopen the dashboard to pick up newly added folders. On Mac, choose **Cloud / other • usage JSONL** to configure a folder manually. A configured folder takes precedence, even when tracking is switched off. A previously indexed feed can still appear in history after its folder goes offline.
 
 Write newline-terminated `.jsonl` records like the one below. Supply current ISO 8601 timestamps, a unique ID per event, a model name and integer token counts. Input excludes cache reads. Session is optional and shortened for display.
 

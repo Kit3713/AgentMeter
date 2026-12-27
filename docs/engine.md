@@ -1,8 +1,8 @@
-# Shared engine development
+# AgentMeter 0.7.0 shared engine
 
-The [roadmap](../ROADMAP.md) describes the release gates. This branch is under development. It has no effect on public v0.6.1 downloads.
+The macOS app, Qt desktops and standalone clients use one Swift implementation for usage accounting, archive queries and management policy. Platform adapters collect hardware and process readings. See [platform coverage](../Desktop/parity.md) and the [roadmap](../ROADMAP.md) for the boundaries of each measurement.
 
-## What is implemented on the branch
+## Where to start
 
 Open **Workspace** in the desktop sidebar (Ctrl+9 in Qt). Use the section picker to switch views. On small windows the picker collapses to a menu.
 
@@ -12,7 +12,7 @@ Open **Workspace** in the desktop sidebar (Ctrl+9 in Qt). Use the section picker
 | What is running? | [Execution trees](execution.md) | Mixed providers and helper, process birth, reused PID and uncertain ownership fixtures |
 | What changed? | [Incidents](diagnostics.md) and [model lab](laboratory.md) | Healthy and degraded replays, coverage gaps and matched workloads |
 | What did it cost? | [Financial comparison](finance.md) | Priced and unpriced records, bills, subscriptions and power inputs |
-| Which machines can I monitor? | [Private discovery](discovery.md) and [Fleet](../FLEET.md) | Offline name validation, cache replay and duplicate routes |
+| Which machines can I monitor? | [Private discovery](discovery.md), [Fleet](../FLEET.md) and [control permissions](fleet-management.md) | Offline name validation, cache replay, duplicate routes, denials and recovery |
 
 ### Release evidence
 

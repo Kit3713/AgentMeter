@@ -48,6 +48,13 @@ fi
 FILES
   diff -u "$scratch/expected" "$scratch/files"
 )
+# pkgbuild assigns these files to root. A private build umask must not
+# prevent other accounts from launching the installed app or its helper.
+# Normalize only the checked distribution tree inside the private scratch dir.
+find "$scratch/root" -type d -exec chmod 0755 {} +
+find "$scratch/root" -type f -exec chmod 0644 {} +
+chmod 0755 "$scratch/root/Applications/$app/Contents/MacOS/AgentMeter" \
+  "$scratch/root/Applications/$app/Contents/Helpers/agentmeter"
 bash Tests/fresh.sh "$scratch/root/Applications/$app/Contents/Helpers/agentmeter"
 cd "$scratch"
 if [[ "$mode" == --notarize ]]; then
@@ -72,6 +79,20 @@ if [[ "$mode" == --notarize ]]; then
   spctl --assess --type install "$base.pkg"
 fi
 pkgutil --expand-full "$base.pkg" unpacked
+# Reading the expanded files as the builder alone cannot catch an installer
+# that would grant access only to root. Check actual install modes in the BOM.
+lsbom unpacked/Bom | awk -F '\t' '
+  /\/\._/ { next }
+  $2 ~ /^4/ { if ($2 != "40755") bad=1; next }
+  $1 == "./Applications/AgentMeter.app/Contents/MacOS/AgentMeter" ||
+  $1 == "./Applications/AgentMeter.app/Contents/Helpers/agentmeter" {
+    if ($2 != "100755") bad=1
+    programs++
+    next
+  }
+  $2 != "100644" { bad=1 }
+  END { if (bad || programs != 2) exit 1 }
+' || { echo "Incorrect package permissions" >&2; exit 1; }
 codesign --verify --deep --strict "unpacked/Payload/Applications/$app"
 diff -qr "root/Applications/$app" "unpacked/Payload/Applications/$app"
 shasum -a 256 "$base.pkg" "$base.zip" > SHA256SUMS

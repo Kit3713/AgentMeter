@@ -1,6 +1,6 @@
 # AgentMeter Desktop with Qt
 
-This development branch builds the Qt front end and console client against the shared [Swift engine](../Package.swift) through its [versioned C interface](../SharedCore/include/AgentMeterEngine.h). See the [roadmap](../ROADMAP.md) for the migration sequence. Installed v0.6.1 packages predate the bridge.
+AgentMeter 0.7.0 builds the Qt front end and console client against the shared [Swift engine](../Package.swift) through its [versioned C interface](../SharedCore/include/AgentMeterEngine.h). See the [engine guide](../docs/engine.md) for shared commands and [platform coverage](parity.md) for measurement differences.
 
 Use the open-source shared Qt build with Core, Network, Widgets and Concurrent. The charts use QPainter. The Swift engine reads SQLite directly for usage history and Antigravity. AgentMeter code remains under the repository MIT license. Qt and its plugins retain their own licenses. Before distributing binaries, check [Qt’s licensing terms](https://doc.qt.io/qt-6/licensing.html) and [LGPL obligations](https://www.qt.io/development/open-source-lgpl-obligations) for the exact modules, include required notices, license texts and corresponding library source access, and allow users to replace the libraries. No Qt runtime is vendored in the source tree.
 
@@ -46,7 +46,7 @@ agentmeter diagnose --json
 
 ## Investigate a session
 
-The dashboard opens on **Agents**. Select a provider in the sidebar to see its model, daily, session and live views. Select **History** to return to all providers. Ctrl+1 through Ctrl+8 switch monitor pages. **Settings** contains separate source and widget controls.
+The dashboard opens on **Agents**. Select a provider in the sidebar to see its model, daily, session and live views. Select **History** to return to all providers. Ctrl+1 through Ctrl+8 switch monitor pages. Ctrl+9 opens **Workspace** for analytics, execution trees, incidents, the model lab, finance and management. **Settings** contains separate source and widget controls.
 
 Choose **Needs attention** and select a row to inspect it. Use the column menu to compare timing, cost or outcomes. The same review is available with `agentmeter --json --by agents --view attention --compact`. See [how review signals work](../METRICS.md#agent-review).
 
@@ -56,20 +56,22 @@ Download from [GitHub Releases](https://github.com/Kit3713/AgentMeter/releases/l
 
 **Windows 10/11 x64** — Run the unsigned Setup EXE. The per-user installer adds a Start menu shortcut. The CLI is installed alongside the app at `%LOCALAPPDATA%\Programs\AgentMeter\agentmeter.exe` by default. Quit the dashboard before updating.
 
+**Headless Windows or Linux** — Extract the entire standalone CLI archive and keep the launcher alongside its libraries. The `AgentMeter-CLI` folder contains `agentmeter.exe` on Windows and `agentmeter` on Linux. These packages run without Qt GUI libraries or a display server. Check `agentmeter --version` and `agentmeter index preview --json` before the first import.
+
 **Linux x86-64** — Target Ubuntu 24.04 or compatible, with X11 or XWayland, standard desktop graphics libraries and libxcb-cursor0. In the download directory run
 
 ~~~sh
-chmod +x AgentMeter-0.6.1-Linux-x86_64.AppImage
-./AgentMeter-0.6.1-Linux-x86_64.AppImage
+chmod +x AgentMeter-0.7.0-Linux-x86_64.AppImage
+./AgentMeter-0.7.0-Linux-x86_64.AppImage
 ~~~
 
-If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.6.1-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
+If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.7.0-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
 
 The Qt application is written in [C++](main.cpp) and shares native code in [SharedCore](../SharedCore). See [packaging scripts](../Packaging/Qt) and the [CI workflow](../.github/workflows/check.yml). Packaged builds include shared Qt libraries, notices and licenses. The matching Qt Base source archive is a separate release download for developers.
 
 ### Release checks
 
-[v0.5.0 CI](https://github.com/Kit3713/AgentMeter/actions/runs/51522164421) installed the Windows x64 setup executable on Windows Server 2022 and ran the installed desktop and CLI checks. Ubuntu 24.04 ran the x86-64 AppImage under a virtual X display. The Qt tests on macOS compared the same synthetic model usage, model comparisons, fragmented tool calls and Fleet reports against the native CLI.
+The [release workflow](../.github/workflows/check.yml) installs the Windows x64 setup executable on Windows Server 2022, runs the Linux AppImage under a virtual X display and compares native and Qt results on macOS. It also exercises the standalone clients without a desktop, checks migration from 0.6.1 and tests approved operations in an isolated SSH environment.
 
 We verified the installed Windows Claude status line with synthetic percentages from PowerShell and Git Bash, and captured native Qt previews at 100%, 125% and 150% scaling. Earlier hardware checks included the v0.4.4 installer and the v0.4.5 dashboard on Windows 11. Hardware counters, desktop tray behavior and live provider accounts still need per-machine validation.
 
@@ -84,8 +86,8 @@ Select a provider, switch to Models and select a row. Compare records and token 
 To repeat a headless check in a disposable user profile, run this from the folder with the executable AppImage.
 
 ~~~sh
-QT_QPA_PLATFORM=offscreen ./AgentMeter-0.6.1-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
-./AgentMeter-0.6.1-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
+QT_QPA_PLATFORM=offscreen ./AgentMeter-0.7.0-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
+./AgentMeter-0.7.0-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
 ~~~
 
 Qt’s offscreen plugin can print `This plugin does not support propagateSizeHints()`. Check for the final PASS messages and a zero exit status. These tests cannot verify physical displays, window placement or desktop-specific tray integration.

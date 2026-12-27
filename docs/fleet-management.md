@@ -1,6 +1,6 @@
 # Fleet history and controlled management
 
-These commands describe the development branch. Start with [ordinary Fleet setup](../FLEET.md) to read an existing computer, private shared folder or linked aggregator. **Observation is the default.** An existing Fleet link, phone URL, machine ID or tag grants no control rights.
+Start with [ordinary Fleet setup](../FLEET.md) to read an existing computer, private shared folder or linked aggregator. **Observation is the default.** An existing Fleet link, phone URL, machine ID or tag grants no control rights.
 
 Open **Management** in the desktop analysis workspace. **Machines** shows the local installation and cached computers. Select a row to inspect its route, version, age and AI CPU over the last hour. A dash marks a missing reading. A short colored bar can represent a measured zero. **Access** lists grants on this computer. **Audit** lists recent requests and outcomes. Refreshing this panel reads the local cache. Operations that contact a machine name that machine during review.
 

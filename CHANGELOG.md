@@ -1,15 +1,16 @@
 # Changelog
 
-## Unreleased · Shared engine branch
+## 0.7.0 · One engine across desktops and servers
 
-- Build a portable Swift engine and call it from both desktop CLIs through a [versioned C interface](SharedCore/include/AgentMeterEngine.h). The [development guide](docs/engine.md) lists the shared commands and limitations.
-- Import local usage into a versioned SQLite archive with incremental cursors, backups, retention previews and restart recovery. Query archived records without a running dashboard.
-- Inspect latency and speed distributions, including the sample count for each measurement. A legacy prefill duration with cache reads and no explicit count no longer yields a rate.
-- Explore historical comparisons, execution trees, evidence-based incidents, local inference and monthly costs through shared commands. These changes have not been released.
-- Open Workspace on either desktop for historical analytics, the execution tree, incidents, the model lab, financial comparisons and fleet administration. The Qt collector now streams Swift archive results through the bridge.
-- Inspect one source at a time, including plan windows and versioned prices. Browse nearby reporter names only on request. Keep enrollment separate from discovery.
+- Open **Workspace** on Mac, Windows or Linux. The native SwiftUI app, Qt dashboard and headless clients use the [same Swift engine](docs/engine.md). Existing Qt command aliases remain available.
+- Keep [indexed history](docs/history.md) across restarts and offline sources. Preview migrations, back up before schema changes and apply retention deliberately. The first import can take several passes.
+- Follow a turn through [helpers and child processes](docs/execution.md). Compare periods, drill into a spike and export filtered [analytics](docs/analytics.md) as CSV or JSON. Check [incidents](docs/diagnostics.md) for evidence and next steps.
+- Compare [local model performance](docs/laboratory.md) using matched workloads and sample counts. Unknown cached prefill stays unknown. Device counters and model timing have separate sources.
+- Inspect [quota windows](docs/quotas.md) independently. Separate observed bills, estimates, subscriptions and local operating assumptions in [Finance](docs/finance.md).
+- Review machine versions, routes, gaps and access in [Fleet management](docs/fleet-management.md). Observation is the default. Scoped changes need explicit grants, previews and approval. Runtime control and package activation have additional platform limits.
+- Improve Windows idle helper detection and tray relaunch. See [physical checks](Desktop/windows-verification.md), [platform coverage](Desktop/parity.md) and [overhead measurements](Tests/benchmark.md).
 
-## 0.6.2 · In development
+### Maintenance and companion source changes since 0.6.1
 
 - Explore a sample fleet offline on iOS and Android. No account or server is required for the preview.
 - Prepare independent test builds without changing the original mobile app identities. The CI build produces unsigned Android files only.

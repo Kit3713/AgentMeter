@@ -1,6 +1,6 @@
 # AgentMeter platform coverage
 
-This checklist describes the v0.6.1 release. The [development branch](../docs/engine.md) is moving both desktops to the Swift engine and a common SQLite archive. The release table below remains a reference for older installations. Check the installed version with `agentmeter --version`. Older reporters can send fewer fields. A dash means the measurement is missing.
+AgentMeter 0.7.0 uses the [shared Swift engine](../docs/engine.md) and SQLite archive on every desktop and in the headless clients. Check the installed version with `agentmeter --version`. Older reporters can send fewer fields. A dash means the measurement is missing.
 
 | Task | macOS native | Windows x64 | Linux x86-64 |
 |---|---|---|---|
@@ -9,7 +9,10 @@ This checklist describes the v0.6.1 release. The [development branch](../docs/en
 | Local comparison periods | Today, 7 days, all recorded | Same | Same |
 | Widget periods for this computer | Today, week, month, all | Same | Same |
 | Remote API comparison | Fleet, CLI, desktop panel | Fleet, CLI | Fleet, CLI |
-| Connect machines | SSH, private folder, Bonjour names | SSH, private folder | SSH, private folder |
+| Connect machines | SSH, private folder | Same | Same |
+| [Discover names](../docs/discovery.md) on request | Bonjour | Windows DNS-SD | Optional Avahi |
+| [Workspace](../docs/engine.md) | Analytics, Execution, Incidents, Lab, Finance, Management | Same | Same |
+| [Scoped management](../docs/fleet-management.md) | Controller and approved targets | Same | Same, plus activation of approved headless packages |
 | [Fleet aggregator and private phone summary](../FLEET.md) | Desktop, CLI | Desktop, CLI | Desktop, CLI |
 | Remote setup and hub links | Desktop, CLI | Desktop, CLI | Desktop, CLI |
 | Optional watcher | LaunchAgent | Login task | systemd user unit |
@@ -18,9 +21,11 @@ This checklist describes the v0.6.1 release. The [development branch](../docs/en
 | Machine disk counters | disk0 | PhysicalDisk total | Whole device-backed block devices |
 | Per-process I/O | macOS storage counters | File, network and device transfers | Process storage counters |
 | Memory basis | Physical footprint | Working set | RSS |
-| GPU attribution | Supported Apple hardware | Unavailable | Unavailable |
-| Claude quota data | Status line and independent terminal checks | Status line | Status line |
-| Usage history | Indexed SQLite archive | Incremental today, date range from logs | Incremental today, date range from logs |
+| [Device readings](../docs/laboratory.md#hardware-coverage) | Supported Apple accelerators | NVIDIA NVML | NVIDIA NVML and AMDGPU |
+| Worker GPU readings | Process GPU time where exposed | NVML compute memory if available, often absent on WDDM | NVML compute memory if available |
+| [Claude quota data](../docs/quotas.md) | Status line and optional terminal check | Status line, compatible native CLI and pseudoconsole | Status line and optional terminal check |
+| Usage history | Indexed SQLite archive | Same | Same |
+| Headless client | App's CLI helper | Standalone ZIP | Standalone tarball |
 | Menu and widgets | Menu bar and desktop panel | Tray and floating widget | Tray when supported and floating widget |
 
 ## Verify an estimate
@@ -53,4 +58,4 @@ agentmeter impact --by provider --sort write --json
 agentmeter diagnose --json
 ```
 
-The two CLI implementations have different flags and JSON layouts beyond these shared commands. See [Qt setup](README.md) and the [native CLI guide](../README.md). For a reproducible issue, include the OS, app version, reporter version and a synthetic example. Remove private hostnames, paths, session IDs and logs.
+Use the [shared commands](../docs/engine.md#build-and-inspect) for automation. Legacy Qt flags and platform setup commands can still differ. See [Qt setup](README.md) and the [native CLI guide](../README.md). For a reproducible issue, include the OS, app version, reporter version and a synthetic example. Remove private hostnames, paths, session IDs and logs.

@@ -1,4 +1,4 @@
-# Fleet diagnostics research · 0.6.1
+# Fleet diagnostics and polling controls
 
 ## Which machine changed?
 
@@ -20,9 +20,9 @@ Use the existing one-hour cache for a host's AI CPU, AI memory, write rate and r
 
 A version comparison needs independent evidence of both versions on that host. Match the same runtime, model build, quantization, context, input and output size bands, concurrent load and warm or cold state. Keep samples from different operating systems and machines separate. Show the number of matched observations, medians and tails before and after the change. With insufficient evidence, report the gap. A change near an update warrants investigation. Causation requires a controlled repeat, ideally using a separately approved comparison environment.
 
-Automatic version inventory, matched request cohorts and before/after release comparisons are follow-up work. The first pass does not run benchmarks or roll back software.
+Use [Management](docs/fleet-management.md) for reporter versions and [the model lab](docs/laboratory.md) for matched local observations. The short-window Fleet diagnostics below never run benchmarks or roll back software.
 
-## Using the 0.6.1 development build
+## Reviewing the Fleet cache
 
 Open Fleet and expand a remote computer's **Diagnostics**. A refresh button targets the registered SSH connection. For a host observed through another aggregator, refreshing fetches that aggregator's latest cached report. It does not force every machine behind it to run. Shared folders update when new reports arrive.
 
