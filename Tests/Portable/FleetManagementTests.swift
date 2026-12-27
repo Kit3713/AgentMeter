@@ -143,6 +143,101 @@ final class FleetManagementTests: XCTestCase {
     }
   }
 
+  // Companion to Tests/fleet_pair.py. Use the actual controller and target
+  // state machines, replacing only SSH with the typed in-memory transport.
+  func testPairedIntervalRecoverySyncAndRevocation() throws {
+    let now = epoch() / 60 * 60
+    try paired(now) { remote, actor, target, relay in
+      let transport: FleetExchange.Transport = { channel, packet in
+        XCTAssertEqual(packet.actor,actor)
+        XCTAssertEqual(packet.target,target)
+        let reply = try relay(channel,packet)
+        let wire = try JSONEncoder().encode(reply)
+        XCTAssertFalse(String(decoding:wire,as:UTF8.self).contains("private-test"))
+        return try JSONDecoder().decode(FleetResponse.self,from:wire)
+      }
+      func change(_ args:[String]) throws -> Fields {
+        try FleetExchange.execute(Options(args),now:now,transport:transport)
+      }
+      func sync(_ mode:String) throws -> Fields {
+        try FleetSync.run(Options(["sync","studio","--sync",mode,"--since",String(now-300)]),
+                          now:now,transport:transport)
+      }
+      func audit(_ id:String) throws -> [String] {
+        let rows = try XCTUnwrap(run(["audit","--request",id],now)["rows"] as? [Fields])
+        return rows.compactMap { $0["outcome"] as? String }
+      }
+      func interval() throws -> Int {
+        try EngineContext.$active.withValue(remote) { try XCTUnwrap(FleetPolicy.load()?.pollSeconds) }
+      }
+      try EngineContext.$active.withValue(remote) {
+        _ = try run(["grant",actor,"--role","observer","--allow","history","--apply"],now)
+        let index = try Archive(write:true)
+        let fact = Fact(time:now-70,source:0,model:"private-test-model",session:"CX-private-test",
+                        counts:Counts(fresh:20,cached:10,output:5))
+        try index.save([("private-test-1",fact),("private-test-1",fact)],changes:[:],
+                       samples:[FleetFixtures.impact(now-180).load,FleetFixtures.impact(now-60).load])
+        try index.saveCoverage(IndexResult(now:now-60),changed:true)
+      }
+      let preview = ["preview","studio","interval","120"]
+      XCTAssertThrowsError(try change(preview))
+      XCTAssertThrowsError(try sync("usage"))
+      let resources = try sync("history")
+      XCTAssertEqual(resources["minutes"] as? Int,5)
+      XCTAssertEqual(resources["points"] as? Int,2)
+      XCTAssertEqual(resources["missingMinutes"] as? Int,3)
+      XCTAssertEqual(resources["usageRows"] as? Int,0)
+      try EngineContext.$active.withValue(remote) { try grant(actor,"history,usage,configuration",now:now) }
+      for _ in 0..<2 {
+        let data = try sync("usage")
+        XCTAssertEqual(data["usageRows"] as? Int,1)
+        let id = try XCTUnwrap(data["request"] as? String)
+        XCTAssertEqual(try audit(id),["received"])
+        XCTAssertEqual(try EngineContext.$active.withValue(remote) { try audit(id) },["exported"])
+      }
+      let traffic = try FleetTimeline.usage(key:target,since:now-300,until:now)
+      XCTAssertEqual(traffic.count,1)
+      XCTAssertEqual(traffic.first?.fresh,20)
+      XCTAssertEqual(traffic.first?.cached,10)
+      XCTAssertEqual(traffic.first?.output,5)
+      XCTAssertEqual(traffic.first?.records,1)
+      XCTAssertEqual(try FleetSync.cursor(key:target,usage:true),now)
+      let prepared = try change(preview)
+      let first = try XCTUnwrap(prepared["request"] as? String)
+      XCTAssertEqual(try interval(),60)
+      let verified = ["verified","executing","prepared"]
+      XCTAssertEqual(try change(["apply","studio",first,"--apply"])["phase"] as? String,"verified")
+      XCTAssertEqual(try interval(),120)
+      XCTAssertThrowsError(try change(["apply","studio",first,"--apply"]))
+      XCTAssertEqual(try change(["status","studio",first])["phase"] as? String,"verified")
+      let reverse = try change(["recover","studio",first])
+      XCTAssertEqual(reverse["after"] as? String,"60")
+      let recovery = try XCTUnwrap(reverse["request"] as? String)
+      XCTAssertNotEqual(first,recovery)
+      XCTAssertEqual(try interval(),120)
+      _ = try change(["apply","studio",recovery,"--apply"])
+      XCTAssertEqual(try interval(),60)
+      for request in [first,recovery] {
+        XCTAssertEqual(try audit(request),verified)
+        XCTAssertEqual(try EngineContext.$active.withValue(remote) { try audit(request) },verified)
+      }
+      let pending = try XCTUnwrap(change(preview)["request"] as? String)
+      _ = try EngineContext.$active.withValue(remote) { try run(["deny",actor,"--apply"],now) }
+      XCTAssertThrowsError(try change(["apply","studio",pending,"--apply"]))
+      XCTAssertEqual(try interval(),60)
+      XCTAssertEqual(try audit(pending).first,"uncertain")
+      XCTAssertEqual(try EngineContext.$active.withValue(remote) { try audit(pending) }.first,"rejected")
+      XCTAssertThrowsError(try sync("history"))
+      _ = try run(["revoke","studio","--apply"],now)
+      let blocked: FleetExchange.Transport = { _,_ in
+        XCTFail("Revoked device reached transport")
+        throw FleetOperator.denied
+      }
+      XCTAssertThrowsError(try FleetExchange.execute(Options(preview),now:now,transport:blocked))
+      XCTAssertThrowsError(try FleetSync.run(Options(["sync","studio"]),now:now,transport:blocked))
+    }
+  }
+
   func testObserverAndMissingDirectRouteFailBeforeTransport() throws {
     let now = epoch()
     try paired(now,role:"observer") { _,_,target,_ in

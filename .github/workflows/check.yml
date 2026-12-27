@@ -177,6 +177,14 @@ jobs:
           python3 Desktop/check.py build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
       - if: runner.os == 'Linux'
         run: python3 Desktop/check.py build-desktop/AgentMeterDesktop
+      - name: Rehearse local Fleet management in both client directions
+        if: runner.os == 'macOS' || runner.os == 'Linux'
+        shell: bash
+        run: |
+          native="$GITHUB_WORKSPACE/.build/release/agentmeter"
+          qt="$GITHUB_WORKSPACE/build-desktop/agentmeter"
+          python3 Tests/fleet_pair.py --local-pair --run --controller-cli "$native" --target-cli "$qt"
+          python3 Tests/fleet_pair.py --local-pair --run --controller-cli "$qt" --target-cli "$native"
       - name: Measure synthetic launch, indexing, cached queries and idle polls
         shell: bash
         run: |
