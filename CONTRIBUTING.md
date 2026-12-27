@@ -49,6 +49,8 @@ Use a Mac with a full Xcode installation selected. Review pending agreements at 
 
 ### Windows and Linux packaging
 
+The reviewed Swift 6.4.3 and 6.4.4 kits use [unmodified license texts](Packaging/Qt/swift-licenses) from their verified package builds. The [packaging script](Packaging/Qt/swift_notices.py) pins each SHA-256 digest and includes the corresponding upstream URLs in the installed manifest. For another toolchain version, review the license sources and ICU version before adding it to the offline list. Keep the original whitespace and line endings. Any missing or changed pinned notice stops the build.
+
 The [desktop workflow](.github/workflows/check.yml) installs Windows Setup on a disposable runner and runs the Linux AppImage under a virtual display. It tests the shared Swift engine, Antigravity SQLite import, dashboards, IPC, upgrades and standalone CLIs. Record hardware-only checks separately.
 
 On macOS and Ubuntu the workflow also runs [the local Fleet rehearsal](Tests/fleet_pair.py) twice, alternating the native and Qt CLIs as controller. Both processes use disposable profiles. The fixture checks local permissions, previews, recovery and revocation, then exchanges synthetic reports to check duplicate routes and sparse history. It opens no SSH connection. Live synchronization and server access controls require separate verification.

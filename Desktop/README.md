@@ -8,7 +8,7 @@ Use the open-source shared Qt build with Core, Network, Widgets and Concurrent. 
 
 **Settings → Appearance** controls the four Agents cards, visible charts, accent, density, panel layout and opacity. **Widget and tray** selects independent readings for the floating panel and tray menu. Use a logo or a live percentage with optional digits. The dial returns when there is no current percentage. Save applies your changes. Reset appearance only touches display options.
 
-The provider page and History cards follow the loaded range and any selected bar. The Quotas cards show all-provider totals, the last hour as a forecast, the last 15 full minutes as a rate and the API estimate with record coverage. Scroll across the comparison table for fresh input, cache reads and writes, thinking and pricing coverage. Cache writes and thinking can be subsets of other counts. Hover for coverage.
+The provider page and History cards follow the loaded range and any selected bar. Focus the usage timeline and use the arrow keys to inspect intervals. Home and End jump to the first or latest available interval. Escape clears the selection. The Quotas cards show all-provider totals, the last hour as a forecast, the last 15 full minutes as a rate and the API estimate with record coverage. Scroll across the comparison table for fresh input, cache reads and writes, thinking and pricing coverage. Cache writes and thinking can be subsets of other counts. Hover for coverage. A dash indicates an unavailable reading. An asterisk beside a cache count marks partial or unknown coverage. Model comparisons omit the difference in cache percentage if either side has incomplete coverage.
 
 <details>
 <summary>Preview the Appearance settings on Windows</summary>

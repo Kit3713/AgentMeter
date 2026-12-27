@@ -24,9 +24,39 @@ versions = tool("release_version")
 runtime = tool("windows-runtime")
 release = tool("release_manifest")
 qa = tool("check_windows_stage")
+notices = tool("swift_notices")
 
 
 class PackagingTests(unittest.TestCase):
+    def test_runtime_notices_are_available_offline_for_reviewed_release_kits(self):
+        for host, version, count in (("win32", "6.4.4", 8), ("linux", "6.4.3", 5)):
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                destination = root / "licenses"
+                destination.mkdir()
+                if host == "win32":
+                    (root / "FoundationNetworking.dll").write_bytes(b"fixture")
+                else:
+                    (root / "usr/lib").mkdir(parents=True)
+                with patch.object(notices.sys, "platform", host), patch.object(
+                        notices.subprocess, "check_output", return_value=f"Swift version {version}") as run:
+                    notices.swift_notices(root)
+                    run.assert_called_once_with(["swiftc", "--version"], text=True)
+                manifest = (destination / "Swift-runtime.txt").read_text(encoding="utf-8")
+                copies = [file for file in destination.iterdir() if file.name != "Swift-runtime.txt"]
+                self.assertEqual(len(copies), count)
+                self.assertIn(f"swift-{version}-RELEASE/", manifest)
+                for file in copies:
+                    self.assertIn(hashlib.sha256(file.read_bytes()).hexdigest(), manifest)
+
+    def test_missing_or_altered_runtime_notice_blocks_packaging(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(notices, "TEXTS", Path(directory)):
+            with self.assertRaisesRegex(RuntimeError, "Missing the reviewed"):
+                notices.notice_text("6.4.4", "Swift", "https://example.invalid", "0"*64)
+            (Path(directory) / "Swift.txt").write_text("changed")
+            with self.assertRaisesRegex(RuntimeError, "Review the updated"):
+                notices.notice_text("6.4.4", "Swift", "https://example.invalid", "0"*64)
+
     def test_portable_windows_qa_matches_only_installed_application_files(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory) / "qt-stage"

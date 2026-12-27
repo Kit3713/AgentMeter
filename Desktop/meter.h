@@ -33,6 +33,16 @@ struct Bucket {
     qint64 last = 0;
     QMap<QString,qint64> sums, samples;
     qint64 cacheKnown() const { return sums.value("cache-known"); }
+    bool hasCacheReads() const { return cacheKnown()>0 || (cached>0 && !sums.contains("cache-known")); }
+    QString cacheReadsLabel(const QString &formatted = {}) const {
+        const auto reported = cacheKnown();
+        if (!hasCacheReads()) return QString("—");
+        return (formatted.isEmpty() ? QLocale().toString(cached) : formatted) +
+               (reported < records || !reported ? "*" : "");
+    }
+    QString cacheCoverage() const {
+        return QString("Cache reads reported in %1 of %2 records").arg(cacheKnown()).arg(records);
+    }
     double cacheRate() const { return cacheKnown() ? am_cache_percent(fresh,cached) : -1; }
     QString cacheLabel() const {
         const auto hit = cacheRate();

@@ -157,6 +157,15 @@ struct FleetMetrics: View {
     if key=="memoryBytes" { return bytes(Int(value)) }
     return value.formatted(.number.precision(.fractionLength(0...4)))
   }
+  private func detail(_ key:String,_ row:FleetReading) -> String {
+    if key == "cached" { return row.cacheLabel }
+    if key == "cachePct" {
+      guard row.cacheReading.value != nil else { return "—" }
+      return pct(row.values[key]) + (row.cachePartial ? "*" : "")
+    }
+    guard let value = row.values[key] else { return "—" }
+    return detail(key,value)
+  }
   private func list(_ rows:[FleetReading],_ group:String) -> some View {
     DisclosureGroup("\(names[group] ?? group) · \(rows.count)") {
       LazyVStack(alignment:.leading,spacing:8) {
@@ -167,7 +176,13 @@ struct FleetMetrics: View {
               ForEach(row.values.keys.sorted().filter{$0 != "sourceIndex"},id:\.self) { key in
                 VStack(alignment:.leading,spacing:2) {
                   Text(key.replacingOccurrences(of:"([a-z])([A-Z])",with:"$1 $2",options:.regularExpression).capitalized).font(.caption).foregroundStyle(soft)
-                  Text(verbatim:detail(key,row.values[key] ?? 0)).monospacedDigit()
+                  Text(verbatim:detail(key,row)).monospacedDigit()
+                }
+              }
+              if row.values["cached"] != nil {
+                VStack(alignment:.leading,spacing:2) {
+                  Text("Cache coverage").font(.caption).foregroundStyle(soft)
+                  Text(verbatim:row.cacheReading.coverageLabel).monospacedDigit()
                 }
               }
             }.padding(.vertical,8)

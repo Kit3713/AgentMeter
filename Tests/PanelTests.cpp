@@ -10,6 +10,8 @@
 #include "../Desktop/fleetcontrol.h"
 #include "../Desktop/incidentspanel.h"
 #include "../Desktop/labpanel.h"
+#include "../Desktop/usagechart.h"
+#include "../Desktop/modelprofile.h"
 
 #include <atomic>
 #include <chrono>
@@ -491,6 +493,67 @@ bool retention()
     return true;
 }
 
+bool timeline()
+{
+    Metrics chosen, peer;
+    chosen.fresh=peer.fresh=20;
+    chosen.cached=10;
+    chosen.records=peer.records=2;
+    chosen.sums["cache-known"]=1;
+    peer.sums["cache-known"]=2;
+    ModelProfilePanel panel;
+    const QMap<QString,Metrics> choices{{"other",peer}};
+    panel.inspect(chosen,0,60,"current",choices,-1,-1);
+    auto *delta = panel.findChild<QLabel *>("cacheDelta");
+    auto *comparison = panel.findChild<QComboBox *>("modelCompare");
+    if (!comparison || !delta) return false;
+    comparison->setCurrentIndex(1);
+    panel.inspect(chosen,0,60,"current",choices,-1,-1);
+    if (delta->text()!="—" || delta->toolTip().isEmpty()) return false;
+    chosen.sums["cache-known"]=2;
+    panel.inspect(chosen,0,60,"current",choices,-1,-1);
+    if (!delta->text().startsWith('+') || !delta->toolTip().isEmpty()) return false;
+
+    UsageChart chart;
+    chart.resize(660,140);
+    if (chart.focusPolicy()!=Qt::StrongFocus) return false;
+    Metrics usage;
+    const qint64 anchor = 28000000;
+    usage.minutes[anchor].fresh = 1;
+    usage.minutes[anchor].records = 1;
+    auto &end = usage.minutes[anchor+10];
+    end.fresh = 2;
+    end.records = 1;
+    end.sums["cache-known"] = 1;
+    qint64 first = -1, until = -1;
+    int changes = 0;
+    chart.inspect = [&](qint64 from,qint64 stop) {
+        first=from;
+        until=stop;
+        ++changes;
+    };
+    const auto press = [&](int key) {
+        QKeyEvent event(QEvent::KeyPress,key,Qt::NoModifier);
+        QApplication::sendEvent(&chart,&event);
+    };
+    chart.set(usage,(anchor+12)*60,5,2,"Cache reads",-1,anchor);
+    press(Qt::Key_End);
+    if (first!=anchor+10 || until!=anchor+13 || !chart.accessibleDescription().contains("1 of 1")) return false;
+    press(Qt::Key_Right);
+    if (changes!=1) return false;
+    press(Qt::Key_Left);
+    if (first!=anchor+5 || until!=anchor+10 || !chart.accessibleDescription().contains("No recorded")) return false;
+    press(Qt::Key_Home);
+    if (first!=anchor || until!=anchor+5 || !chart.accessibleDescription().contains("0 of 1")) return false;
+    press(Qt::Key_Escape);
+    if (first!=-1 || until!=-1 || changes!=4) return false;
+    // A full calendar-day chart can show future bars. Keep them unselectable.
+    const auto noon = QDateTime(QDate(2026,11,1),QTime(12,4));
+    chart.set(usage,noon.toSecsSinceEpoch(),30,0,"Total",-1,-1);
+    press(Qt::Key_End);
+    return first==noon.toSecsSinceEpoch()/60-4 && until==first+5;
+}
+
 int run()
 {
     const auto status = Engine::query({"index", "status"});
@@ -508,6 +571,7 @@ int run()
     if (!fleet()) return 9;
     if (!discovery()) return 10;
     if (!FinanceWidgets::run()) return 12;
+    if (!timeline()) return 13;
     if (!retention()) return 11;
     return 0;
 }

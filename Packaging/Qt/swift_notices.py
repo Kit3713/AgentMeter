@@ -6,6 +6,26 @@ import subprocess
 import sys
 
 
+REVIEWED_KITS = {"6.4.3", "6.4.4"}
+TEXTS = Path(__file__).resolve().with_name("swift-licenses")
+
+
+def notice_text(version: str, label: str, url: str, expected: str) -> bytes:
+    # Keep license distribution independent of upstream service availability
+    # for the reviewed release kits. Other versions must check the actual tag.
+    if version in REVIEWED_KITS and label != "Swift-libxml2":
+        copy = TEXTS / f"{label}.txt"
+        if copy.is_symlink() or not copy.is_file():
+            raise RuntimeError(f"Missing the reviewed {label} notice")
+        data = copy.read_bytes()
+    else:
+        data = subprocess.check_output(["curl", "-fsSL", "--proto", "=https", "--retry", "3", url],
+                                       timeout=120)
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise RuntimeError(f"Review the updated {label} license text at {url}")
+    return data
+
+
 def swift_notices(root: Path):
     compiler = subprocess.check_output(["swiftc", "--version"], text=True)
     release = re.search(r"Swift version (\d+\.\d+(?:\.\d+)?)", compiler)
@@ -56,9 +76,7 @@ def swift_notices(root: Path):
     manifest = [f"Swift {version}", "SHA-256 of license texts and source locations"]
     for label, (source, expected) in notices.items():
         url = f"https://raw.githubusercontent.com/{source}"
-        data = subprocess.check_output(["curl", "-fsSL", "--proto", "=https", "--retry", "3", url])
-        if hashlib.sha256(data).hexdigest() != expected:
-            raise RuntimeError(f"Review the updated {label} license text at {url}")
+        data = notice_text(version, label, url, expected)
         (folder / f"{label}.txt").write_bytes(data)
         manifest.append(f"{expected}  {url}")
     manifest.append("\nSHA-256 of the engine and Swift runtime libraries")

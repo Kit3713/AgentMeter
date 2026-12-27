@@ -6,6 +6,17 @@
 // Platform sampler and file adapters only. Report contents, validation,
 // aggregation, diagnostics and freshness use the same Swift engine as macOS.
 namespace Fleet {
+// Older reporters supplied a subtotal without its sample count. They can
+// establish positive reads, but cannot distinguish missing readings from zero.
+inline QString cacheReadsLabel(const QJsonObject &row, const QString &formatted = {}) {
+    const auto cached = row.contains("values") ? row.value("values").toObject().value("cached") : row.value("cached");
+    if (!cached.isDouble() || cached.toInteger(-1)<0) return QString("—");
+    const auto known = row.value("cacheKnown").toInteger(-1);
+    if (!known || (!cached.toInteger() && known<0)) return QString("—");
+    const auto text = formatted.isEmpty() ? QLocale().toString(cached.toInteger()) : formatted;
+    return known>0 && known==row.value("records").toInteger(-1) ? text : text+"*";
+}
+
 inline bool valid(const QString &name) {
     static const QRegularExpression pattern("\\A[A-Za-z0-9][A-Za-z0-9_-]{0,31}\\z");
     return pattern.match(name).hasMatch();

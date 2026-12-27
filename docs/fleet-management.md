@@ -23,6 +23,10 @@ Use the host label shown in `manage list`. SSH aliases containing periods have h
 - The controller retains up to 30 days of received resource samples, one per installation and UTC minute. Each sample contains AI CPU and runtime CPU as percentages of host capacity, AI memory in bytes and process writes in bytes per second. Windows process transfers can include device and network traffic. Missing values are null in the history command. Current-day token totals never become synthetic events.
 - Reads use inclusive starts and exclusive ends. A broad query can be truncated to a share of 262,144 samples across up to 64 hosts. Inspect `truncated` or select a narrower range. Analytics can read longer histories in chunks.
 
+### How the control channel is verified
+
+The [packaged Linux integration check](https://github.com/Kit3713/AgentMeter/actions/runs/52043043894/job/160916055475) ran separate controller and reporter accounts in a temporary container. A real OpenSSH server accepted only restricted commands over loopback. In 13 authenticated control sessions, the test verified a change from 60 to 120 seconds and back, repeated synchronization of one 35-token fixture without duplication, identity checks, denial after a grant was withdrawn and revocation of the device. An arbitrary network path or a separately configured SSH server needs its own validation.
+
 ## First try a reversible change locally
 
 The local profile owner can enable identity. A separate, expiring grant is required even for local management. In the GUI, select **This computer**, enable identity, then grant this profile only the permissions needed. In the CLI, omit `--apply` to inspect a grant first.

@@ -180,10 +180,71 @@ import SwiftUI
     while state.loading && Date() < deadline { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
     precondition(!state.loading && state.period.notice.isEmpty)
   }
+  static func cacheDisplays() {
+    let now = midnight(epoch()) + 12 * 3600
+    let history = History()
+    history.tick(now)
+    let missing = Counts(fresh:10)
+    let zero = Counts(fresh:10,telemetry:["cache-observed":1])
+    let reads = Counts(fresh:10,cached:30)
+    history.record("missing",0,"model","CX-active",now-80,missing)
+    var data = history.snapshot()
+    precondition(Glance.reading(27,data) == "—")
+    precondition(UsageRow(label:"Legacy",c:missing,color:.white).cache.label == "—")
+    precondition(UsageRow(label:"Legacy",c:reads,color:.white).cache.label == "30*")
+    history.record("explicit",1,"model","CC-zero",now-60,zero)
+    data = history.snapshot()
+    precondition(Glance.reading(27,data) == "0*")
+    precondition(UsageRow(label:"Measured",c:data.meter.today[1],color:.white).cache.label == "0")
+    history.record("reads",0,"model","CX-active",now-75,reads)
+    data = history.snapshot()
+    precondition(Glance.reading(27,data) == "30*")
+    precondition(Glance.reading(7,data) == "50.0%*")
+    let store = Store()
+    let tiles = SessionView(store:store,d:data)
+    precondition(tiles.detail(7) == "2 / 3 reporting" && tiles.detail(27) == tiles.detail(7))
+    for window in ["Today","5h","7 days"] {
+      let values = UsageComparison.Values(data.meter,window:window,metric:"Cache reads",visible:[0,1])
+      precondition(values.totalLabel == "30*" && values.share(0) == 1 && values.share(1) == 0)
+      precondition(values.cacheHints[0]?.hasPrefix(window + " · 1 of 2") == true)
+      precondition(values.difference(0,from:1) == "—")
+      let full = UsageComparison.Values(data.meter,window:window,metric:"Input",visible:[0,1])
+      precondition(full.total == 30 && full.difference(0,from:1) == "+10")
+    }
+    let activity = data.activity["CX-active"]!
+    let trend = AgentDetail.trend(activity,metric:"Cache reads",now:now)
+    precondition(trend.partial == [now-120])
+    precondition(trend.points.last?.1 == -1 && trend.points[28].1 == 30)
+    let chart = Plot("Cache reads",.white,trend.points,"n",bars:true,partial:trend.partial)
+    precondition(chart.pointLabel((now-120,30)).contains("partial"))
+    precondition(chart.pointLabel((now,-1)) == "Unknown")
+    let empty = Plot("Cache reads",.white,[(now,-1)],"n",bars:true)
+    precondition(empty.peakLabel == "Unknown")
+    store.value = "Cache reads"
+    let view = HistoryView(store:store)
+    var period = Period()
+    period.step = 60
+    func add(_ c:Counts,_ at:Int) {
+      period.add(Fact(time:at,source:0,model:"test",session:"CX-test",counts:c))
+    }
+    add(missing,now-180)
+    add(zero,now-120)
+    add(missing,now)
+    add(reads,now)
+    precondition(view.plot(period).map { $0.1 } == [-1,0,-1,30])
+    precondition(view.partialSlots(period) == [now])
+    precondition(view.score(period.hours[now-180]!) == -1)
+    let row = UsageRow(label:"Test",c:period.overall.counts,color:.white,coverage:period.overall)
+    precondition(row.cache.label == "30*" && row.cache.known == 2 && row.cache.records == 4)
+    store.value = "Records with reads"
+    precondition(view.score(period.hours[now-180]!) == -1 && view.score(period.overall) == 1)
+    print("PASS • native cache evidence in widgets, usage tables, provider comparisons and chart labels")
+  }
   static func main() throws {
     let fixture = URL(fileURLWithPath:CommandLine.arguments[1]).resolvingSymlinksInPath()
     precondition(home.resolvingSymlinksInPath().path == fixture.path)
     try ensureSupport()
+    cacheDisplays()
     try retention(fixture)
     try offlineActivity(fixture)
     try collectorHandoff(fixture)

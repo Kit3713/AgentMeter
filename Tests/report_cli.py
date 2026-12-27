@@ -99,6 +99,22 @@ def check(binary, home):
     assert selected["fleet"]["hosts"] == 1 and selected["fleet"]["tokens"] == 0
     assert selected["machines"][0]["fresh"] and selected["machines"][0]["connection"] == "folder"
     assert result(*query, "--name", "other", "--json")["machines"] == []
+    if not qt:
+        # A native inventory must honor the folder saved by the dashboard
+        # while deduplicating a host also observed over its direct route.
+        direct = storage / "DirectFleet"
+        direct.mkdir(parents=True, exist_ok=True)
+        (storage / "reports-folder").write_text(str(reports), encoding="utf-8")
+        (direct / "alpha.agentmeter.json").write_text(json.dumps(stored), encoding="utf-8")
+        combined = result("machines", "--json")
+        assert {s["id"]: s["connection"] for s in combined["machines"]} == {
+            "alpha": "ssh", "alphabet": "folder"}
+        assert combined["ignored"] == 1 and combined["fleet"]["hosts"] == 2
+        assert combined["fleet"]["tokens"] == 42
+        assert result("machines", "--name", "alphabet", "--json")["fleet"]["hosts"] == 1
+        assert result(*query, "--json")["ignored"] == 0
+        (storage / "reports-folder").unlink()
+        assert result("machines", "--json")["fleet"]["hosts"] == 1
     compact = result(*query, "--compact")
     assert "machines" not in compact and compact["fleet"]["hosts"] == 2 and compact["fleet"]["tokens"] == 42
     text = run(*query, "--name", "alpha")

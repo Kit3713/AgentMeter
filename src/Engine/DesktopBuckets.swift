@@ -73,7 +73,9 @@ struct DesktopBuckets {
     // UTF-8 strings stay valid only inside these closures. All keys are from
     // Report's fixed metric vocabulary, not data supplied by the producer.
     var fields = Array(value.sums)
-    if value.cacheKnown > 0 { fields.append(("cache-known",value.cacheKnown)) }
+    // A rejected or clamped cache counter can leave a positive subtotal.
+    // Distinguish that case from an old bucket with no coverage metadata.
+    if value.cacheKnown > 0 || value.counts.cached > 0 { fields.append(("cache-known",value.cacheKnown)) }
     var details = [AMDetailV1]()
     details.reserveCapacity(fields.count)
     func attach(_ i:Int) {

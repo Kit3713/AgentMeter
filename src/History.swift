@@ -14,10 +14,11 @@ struct Activity {
   }
   mutating func add(_ fact: Fact, now: Int) {
     if fact.time > now || fact.time <= now - 1800 { return }
-    minutes[fact.time / 60, default:Counts()] += fact.counts
+    let measured = fact.counts.withCacheObservation()
+    minutes[fact.time / 60, default:Counts()] += measured
     if fact.time > now - 900 {
       current.add(fact.counts)
-      byModel[fact.model,default:Counts()] += fact.counts
+      byModel[fact.model,default:Counts()] += measured
     } else { previous.add(fact.counts) }
   }
 }
@@ -212,13 +213,13 @@ final class History {
   }
   private func include(_ fact: Fact) {
     cachedTimeline = nil
-    let t = fact.time, p = fact.source, c = fact.counts, model = fact.model, s = fact.session
+    let t = fact.time, p = fact.source, c = fact.counts.withCacheObservation(), model = fact.model, s = fact.session
     if t > now - 1800 { recentFacts.append(fact) }
     let minute = t - t % 60
     buckets[minute, default: [:]][p, default: Counts()] += c
     if t >= today {
       costs[p] += fact.cost
-      if c.cacheObserved { cacheKnown[p] += 1 }
+      if c.cacheCoverage?.known == 1 { cacheKnown[p] += 1 }
       models[keys[p] + " " + model, default: Counts()] += c
       sessions[s, default: Counts()] += c
     }
@@ -317,6 +318,12 @@ final class History {
       if let detail = activity[k] {
         a.last15m = detail.current.counts
         a.previous15m = detail.previous.counts
+        if detail.current.requests > 0 {
+          a.last15m?.cacheCoverage = CacheCoverage(known:detail.current.cacheKnown, records:detail.current.requests)
+        }
+        if detail.previous.requests > 0 {
+          a.previous15m?.cacheCoverage = CacheCoverage(known:detail.previous.cacheKnown, records:detail.previous.requests)
+        }
         a.records15m = detail.current.requests
         a.models15m = detail.byModel
       }

@@ -72,7 +72,7 @@ enum Glance {
     case 24: return c.write.map { compact($0) } ?? "—"
     case 25: return c.reasoning.map { compact($0) } ?? "—"
     case 26: return compact(c.fresh)
-    case 27: return compact(c.cached)
+    case 27: return m.cacheReads().compactLabel
     case 28: return m.fiveHourTokens.map { compact(sum($0).total) } ?? "—"
     default: return compact(m.projectedHour)
     }
@@ -94,6 +94,7 @@ struct MetricTiles: View {
             else { name; Spacer(); value }
           }.lineLimit(1).minimumScaleFactor(0.72).padding(layout == 2 ? 4 : 8)
             .background(accent.opacity(0.08),in:RoundedRectangle(cornerRadius:8))
+            .help(i == 7 || i == 27 ? d.meter.cacheReads().coverageLabel : "")
         }
       }
     }

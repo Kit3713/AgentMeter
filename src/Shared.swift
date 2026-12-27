@@ -25,11 +25,58 @@ func duration(_ sec: Int) -> String {
   if sec >= 60 { return "\(sec/60)m" }
   return "\(max(sec,0))s"
 }
+/// Present on aggregates assembled from individual usage records. A legacy
+/// aggregate cannot establish how many of its records reported a cache count.
+struct CacheCoverage: Codable, Equatable {
+  let known: Int
+  let records: Int
+
+  func merging(_ other: Self) -> Self? {
+    guard known >= 0, known <= records, other.known >= 0, other.known <= other.records,
+          records <= Int.max - other.records else { return nil }
+    return Self(known:known + other.known, records:records + other.records)
+  }
+}
+
+/// Shared display rules. Numeric token totals remain available as before.
+struct CacheReading {
+  let value: Int?
+  let known: Int?
+  let records: Int?
+  var partial: Bool { value != nil && (known == nil || known != records) }
+  var label: String { value.map { $0.formatted() + (partial ? "*" : "") } ?? "—" }
+  var compactLabel: String { value.map { compact($0) + (partial ? "*" : "") } ?? "—" }
+  var coverageLabel: String {
+    if let known, let records { return "\(known) of \(records) records reported cache reads" }
+    return value == nil ? "No confirmed cache reading" : "Recorded reads only. Coverage is unknown."
+  }
+
+  init(_ tokens: Int, known: Int? = nil, records: Int? = nil) {
+    self.known = known
+    self.records = records
+    if let known {
+      value = tokens >= 0 && known > 0 && known <= (records ?? Int.max) ? tokens : nil
+    } else {
+      value = tokens > 0 ? tokens : nil
+    }
+  }
+}
+
 struct Counts: Codable, Equatable {
   var fresh = 0, cached = 0, output = 0, write: Int? = nil, reasoning: Int? = nil
   // Optional telemetry belongs to a single event. Counts totals never add it.
   var telemetry: [String:Int]? = nil
   var lab: LabEvidence? = nil
+  var cacheCoverage: CacheCoverage? = nil
+  var cacheReading: CacheReading {
+    CacheReading(cached, known:cacheCoverage?.known, records:cacheCoverage?.records)
+  }
+  /// Call only at the individual event boundary, never on an SQL subtotal.
+  func withCacheObservation() -> Self {
+    var row = self
+    row.cacheCoverage = CacheCoverage(known:cacheObserved ? 1 : 0, records:1)
+    return row
+  }
   var uncached: Int { fresh + output }
   var cachePercent: Double? {
     let value = am_cache_percent(Int64(fresh),Int64(cached))
@@ -37,6 +84,14 @@ struct Counts: Codable, Equatable {
   }
   var total: Int { fresh + cached + output }
   static func += (a: inout Counts, b: Counts) {
+    if a.cacheCoverage != nil || b.cacheCoverage != nil {
+      if a.total == 0 { a.cacheCoverage = b.cacheCoverage }
+      else if b.total > 0 {
+        // A subtotal without evidence is not a single request. Keep the
+        // numeric sum and fall back to the conservative legacy display.
+        a.cacheCoverage = b.cacheCoverage.flatMap { a.cacheCoverage?.merging($0) }
+      }
+    }
     a.fresh += b.fresh
     a.cached += b.cached
     a.output += b.output
@@ -298,8 +353,10 @@ var providers: [String] { (EngineContext.active ?? EngineContext.native).labels 
 var keys: [String] { (EngineContext.active ?? EngineContext.native).keys }
 var available: [Int] { (EngineContext.active ?? EngineContext.native).readable }
 extension Meter {
-  func cacheHitLabel(_ provider: Int? = nil) -> String {
+  func cacheReads(_ provider: Int? = nil) -> CacheReading {
+    if let provider, !today.indices.contains(provider) { return CacheReading(0) }
     let counts = provider.map { today[$0] } ?? sum(today)
+    if counts.cacheCoverage != nil { return counts.cacheReading }
     let known = cacheKnownToday.flatMap { values -> Int? in
       guard values.count == today.count else { return nil }
       return provider.map { values[$0] } ?? values.reduce(0,+)
@@ -308,10 +365,12 @@ extension Meter {
       guard values.count == today.count else { return nil }
       return provider.map { values[$0].records } ?? values.reduce(0) { $0 + $1.records }
     }
-    // Legacy snapshots carry positive reads, but cannot prove full coverage.
-    guard (known ?? counts.cached) > 0, let hit = counts.cachePercent else { return "—" }
-    let partial = known == nil || records == nil || known != records
-    return String(format:"%.1f%%",hit) + (partial ? "*" : "")
+    return CacheReading(counts.cached, known:known, records:records)
+  }
+  func cacheHitLabel(_ provider: Int? = nil) -> String {
+    let reading = cacheReads(provider)
+    guard reading.value != nil, let hit = (provider.map { today[$0] } ?? sum(today)).cachePercent else { return "—" }
+    return String(format:"%.1f%%",hit) + (reading.partial ? "*" : "")
   }
   func windowDetail(_ i:Int, _ minutes:Int) -> String {
     let label = minutes == 300 ? "5h" : "7d"
@@ -324,12 +383,14 @@ extension Meter {
   }
   func providerPreview(_ i:Int) -> String {
     let c = today[i]
+    let reads = cacheReads(i)
     let hit = cacheHitLabel(i)
     let busy = recent.filter { $0.provider == i && $0.running }.count
     return [
       "\(providers[i]) · \(c.total.formatted()) tokens today · \(busy) busy",
       "\(c.fresh.formatted()) input excl. reads · \(c.output.formatted()) output",
-      "\(c.cached.formatted()) cache reads · \(hit) of input",
+      "\(reads.label) cache reads · \(hit) of input",
+      reads.coverageLabel,
       windowDetail(i,300), windowDetail(i,10080),
       "Click for models, sessions, daily trends and live agents."
     ].joined(separator:"\n")

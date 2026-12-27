@@ -158,12 +158,13 @@ class Insights : public QWidget {
                 m.money(), names[i]==reference->currentText() ? "Reference" : (delta>0 ? "+" : "")+QLocale().toString(delta)};
             if (!known) { cells[1]="No logs"; cells[3]=cells[4]="—"; }
             if (!comparable) cells[7]="—";
-            cells << (known ? QLocale().toString(m.fresh) : "—") << (known ? QLocale().toString(m.cached) : "—")
+            cells << (known ? QLocale().toString(m.fresh) : "—") << m.cacheReadsLabel()
                   << (m.writesKnown ? QLocale().toString(m.write) : "—") << (m.thinkingKnown ? QLocale().toString(m.thinking) : "—")
                   << (known ? QString("%1 / %2").arg(m.priced).arg(m.records) : "—");
             for (int k=0;k<cells.size();k++) {
                 auto cell=new QTableWidgetItem(cells[k]);
                 cell->setToolTip(cells[k]);
+                if (k==5 || k==9) cell->setToolTip(m.cacheCoverage());
                 if (k==10 || k==11) cell->setToolTip(QString("Reported in %1 / %2 records").arg(k==10 ? m.writesKnown : m.thinkingKnown).arg(m.records));
                 shares->setItem(i,k,cell);
             }

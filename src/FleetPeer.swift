@@ -166,6 +166,15 @@ struct FleetReading: Codable {
   var model:String?
   var values:[String:Double]
   var account:String? = nil
+  // Keep additions outside values. Version 1 controllers validate every
+  // key in that numeric dictionary and ignore optional sibling properties.
+  var cacheKnown:Int?, records:Int?
+  var cacheReading:CacheReading {
+    let tokens = values["cached"].flatMap(Int.init(exactly:)) ?? -1
+    return CacheReading(tokens,known:cacheKnown,records:records ?? values["records"].flatMap(Int.init(exactly:)))
+  }
+  var cacheLabel:String { cacheReading.label }
+  var cachePartial:Bool { cacheReading.partial }
   static let groups=["agents","quotas","processes","usage","models"]
   static let allowed:Set<String> = {
     let basic="last total input cached output uncached records peakUncached write writeKnown thinking thinkingKnown activeMinutes peakMinute peakMinuteAt longInput cachePct estimatedUSD inputUSD cachedUSD outputUSD writeUSD pricedRecords assumedRecords avgOutput ttft-msSum turn-msSum last15mUncached last15mOutput running jobs subagents busySince contextCapacity cpuPct memoryBytes readBps writeBps gpuMsPerSecond minutes sourceIndex usedPct remainingPct reset observed uncapped"
@@ -180,6 +189,12 @@ struct FleetReading: Codable {
     }
     guard FleetTool(id:tool).valid, values.allSatisfy({ Self.allowed.contains($0.key) && $0.value.isFinite && abs($0.value)<=1e16 }) else { return false }
     if let model, !FleetModel(tool:tool,model:model,input:0,cached:0,output:0).valid { return false }
+    if cacheKnown != nil || records != nil {
+      guard ["usage","models","agents"].contains(group),
+            FleetCacheCoverage.valid(known:cacheKnown,records:cacheReading.records,
+                                     cached:values["cached"].flatMap(Int.init(exactly:))) else { return false }
+      if let stored = values["records"], stored != cacheReading.records.map(Double.init) { return false }
+    }
     if group=="quotas" {
       guard let index=values["sourceIndex"], [0,1,2,3].contains(index), [300,10080].contains(values["minutes"] ?? 0),
             values["observed"] != nil, values["reset"] != nil else { return false }
@@ -206,11 +221,20 @@ struct FleetAccount:Identifiable {
   var hosts=[String]()
   var totals=[String:Double]()
   var windows=[Int:[String:Double]]()
+  var coverage = FleetCacheCoverage()
+  var cacheKnown:Int? { coverage.known }
+  var records:Int? { totals["records"].flatMap(Int.init(exactly:)) }
+  var cacheReading:CacheReading {
+    CacheReading(totals["cached"].flatMap(Int.init(exactly:)) ?? -1,known:cacheKnown,records:records)
+  }
+  var cacheLabel:String { cacheReading.label }
+  var cachePartial:Bool { cacheReading.partial }
   var id:String { tool+" "+account }
   var fields:[String:Any] {
     var result:[String:Any]=["tool":tool,"account":account,"linked":linked,"hosts":hosts,
                             "windows":windows.keys.sorted().compactMap{windows[$0]}]
     for (k,v) in totals { result[k]=v }
+    result["cacheKnown"] = cacheKnown
     return result
   }
   static func rollup(_ reports:[MachineReport],_ now:Int) -> [FleetAccount] {
@@ -224,8 +248,12 @@ struct FleetAccount:Identifiable {
           var value=grouped[id] ?? FleetAccount(tool:row.tool,account:name,linked:linked)
           if !value.hosts.contains(host.id) { value.hosts.append(host.id) }
           if group=="usage" {
+            value.coverage.add(row.cacheReading)
             for k in ["input","cached","output","total","records","estimatedUSD","pricedRecords"] {
               if let n=row.values[k],n>=0 { value.totals[k,default:0]+=n }
+            }
+            if row.values["records"] == nil, let records = row.records {
+              value.totals["records",default:0] += Double(records)
             }
           } else if let m=row.values["minutes"] {
             let span=Int(m)
@@ -248,41 +276,42 @@ extension MachineReport {
     var result=[String:[FleetReading]]()
     let families=["Codex","Claude","Antigravity","Antigravity","Grok","Other","Local AI"]
     func family(_ i:Int) -> String { families[sources[i].kind] }
-    func numbers(_ c:Counts, cacheKnown:Int? = nil) -> [String:Double] {
+    func numbers(_ c:Counts, cache:CacheReading) -> [String:Double] {
       var row=["total":Double(c.total),"input":Double(c.fresh),"cached":Double(c.cached),"output":Double(c.output),"uncached":Double(c.uncached)]
       row["write"]=c.write.map(Double.init)
       row["thinking"]=c.reasoning.map(Double.init)
-      // Old snapshots and model/session totals have no field coverage. Only
-      // positive reads establish a measurement for those aggregates.
-      if (cacheKnown ?? c.cached) > 0 { row["cachePct"]=c.cachePercent }
+      if cache.value != nil { row["cachePct"]=c.cachePercent }
       return row
     }
-    func add(_ group:String,_ tool:String,_ values:[String:Double],_ model:String?=nil,account:Int?=nil) {
+    func add(_ group:String,_ tool:String,_ values:[String:Double],_ model:String?=nil,
+             account:Int?=nil,cache:CacheReading?=nil) {
       if (result[group]?.count ?? 0)>=96 { truncated=true; return }
-      var row=FleetReading(tool:tool,model:modelsEnabled ? model : nil,values:values)
+      var row=FleetReading(tool:tool,model:modelsEnabled ? model : nil,values:values,
+                           cacheKnown:cache?.known,records:cache?.records)
       if let i=account,sources[i].kind<=1 { row.account=sources[i].fleetID ?? keys[i] }
       if !row.valid(group) { row.model=nil }
       if row.valid(group) { result[group,default:[]].append(row) }
     }
     for i in meter.today.indices where sources.indices.contains(i) && meter.today[i].total>0 {
-      let known = meter.cacheKnownToday.flatMap { $0.count == meter.today.count ? $0[i] : nil }
-      var row=numbers(meter.today[i],cacheKnown:known)
+      let cache = meter.cacheReads(i)
+      var row=numbers(meter.today[i],cache:cache)
       if let costs=meter.costs,costs.indices.contains(i) {
-        row["records"]=Double(costs[i].records)
+        row["records"]=Double(cache.records ?? costs[i].records)
         row["pricedRecords"]=Double(costs[i].priced)
         if costs[i].priced>0 { row["estimatedUSD"]=costs[i].total }
       }
-      add("usage",family(i),row,account:i)
+      add("usage",family(i),row,account:i,cache:cache)
     }
     if modelsEnabled {
       for (key,c) in meter.models.sorted(by:{$0.value.total>$1.value.total}) {
         let parts=key.split(separator:" ",maxSplits:1)
         guard parts.count==2,let i=keys.firstIndex(of:String(parts[0])) else { continue }
-        add("models",family(i),numbers(c),String(parts[1]),account:i)
+        add("models",family(i),numbers(c,cache:c.cacheReading),String(parts[1]),account:i,cache:c.cacheReading)
       }
     }
     for a in meter.recent where sources.indices.contains(a.provider) && a.visible("recent",now:timestamp) {
-      var row=numbers(a.counts)
+      let cache = a.counts.cacheReading
+      var row=numbers(a.counts,cache:cache)
       row["running"]=a.running ? 1 : 0
       row["last"]=Double(a.last)
       row["busySince"]=a.busySince.map(Double.init)
@@ -291,7 +320,7 @@ extension MachineReport {
       row["contextCapacity"]=a.contextCapacity.map(Double.init)
       row["last15mUncached"]=a.last15m.map{Double($0.uncached)}
       row["last15mOutput"]=a.last15m.map{Double($0.output)}
-      add("agents",family(a.provider),row,a.model,account:a.provider)
+      add("agents",family(a.provider),row,a.model,account:a.provider,cache:cache)
     }
     for i in sources.indices where sources[i].enabled && sources[i].kind<4 {
       for minutes in [300,10080] {
@@ -596,6 +625,7 @@ enum FleetHub {
       if group=="hosts" {
         out["tokens"]=total.tokens; out["estimatedAgents"]=total.estimatedAgents; out["estimatedUSD"]=total.estimatedUSD
         out["aiCPUPercent"]=total.aiCPUPercent; out["memoryBytes"]=total.memoryBytes
+        out["cached"]=total.cached; out["cacheKnown"]=total.cacheKnown; out["records"]=total.records
       }
       var rows=[(Double,[String:Any])]()
       let detailed=opts["--details"] != nil
@@ -615,7 +645,9 @@ enum FleetHub {
           fields["aiCPUPercent"]=r.aiCPUPercent; fields["memoryBytes"]=r.aiMemoryBytes
           fields["agents"]=r.tools?.reduce(0){$0+$1.agents}
           if r.tools != nil || r.tokens != nil {
-            fields["tokens"] = FleetSummary([r], now:r.timestamp).tokens
+            let usage = FleetSummary([r],now:r.timestamp)
+            fields["tokens"]=usage.tokens; fields["cached"]=usage.cached
+            fields["cacheKnown"]=usage.cacheKnown; fields["records"]=usage.records
           }
           fields["truncated"]=r.truncated
           if detailed && r.fresh(now) { fields["savings"]=r.savings?.comparison }
@@ -626,6 +658,7 @@ enum FleetHub {
         case "providers":
           for t in r.tools ?? [] {
             var fields:[String:Any]=["tool":t.id,"total":t.total,"agents":t.agents]
+            fields["cached"]=t.cached; fields["cacheKnown"]=t.cacheKnown; fields["records"]=t.records
             fields["cpuPct"]=t.cpuPercent; fields["estimatedUSD"]=t.estimatedUSD
             if detailed,let data=try? JSONEncoder().encode(t),let raw=try? JSONSerialization.jsonObject(with:data) as? [String:Any] {
               fields.merge(raw){a,_ in a}
@@ -652,7 +685,9 @@ enum FleetHub {
         default:
           if group=="models" && r.readings?["models"]==nil {
             for m in r.models ?? [] {
-              append(["tool":m.tool,"model":m.model,"input":m.input,"cached":m.cached,"output":m.output],Double(m.input+m.cached+m.output))
+              var fields:[String:Any]=["tool":m.tool,"model":m.model,"input":m.input,"cached":m.cached,"output":m.output]
+              fields["cacheKnown"]=m.cacheKnown; fields["records"]=m.records
+              append(fields,Double(m.input+m.cached+m.output))
             }
           }
           for row in r.readings?[group] ?? [] {
@@ -662,6 +697,12 @@ enum FleetHub {
             fields["model"]=row.model
             fields["account"]=row.account
             for (key,value) in v where detailed || ["total","output","estimatedUSD","running","last15mUncached","cpuPct","memoryBytes","minutes","remainingPct","reset","uncapped","sourceIndex"].contains(key) { fields[key]=value }
+            if ["usage","models","agents"].contains(group) {
+              fields["cached"]=v["cached"]
+              fields["cacheKnown"]=row.cacheKnown
+              if let n = row.cacheReading.records { fields["records"]=n }
+              if row.cacheReading.value == nil { fields.removeValue(forKey:"cachePct") }
+            }
             let score:Double
             switch group {
             case "agents": score=v["last15mUncached"] ?? v["total"] ?? 0

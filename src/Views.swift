@@ -36,7 +36,7 @@ private final class PlotSeries {
     let padding = bars || first == last ? step : 0
     start = first - padding / 2
     span = max(1, last - first + padding)
-    peak = points.reduce(0.0) { max($0, $1.1) }
+    peak = points.lazy.map { $0.1 }.max() ?? 0
     high = percent ? 100 : max(1, peak)
   }
   func fraction(_ i: Int) -> Double { (Double(points[i].0) - start) / span }
@@ -135,17 +135,20 @@ private final class PlotCursor: ObservableObject { @Published var x: Double? }
 struct Plot: View {
   let name: String, color: Color, style: String
   private let series: PlotSeries
+  private let partial: Set<Int>
   private let select: ((Int) -> Void)?
   private let selected: Int?
   @ObservedObject private var cursor = PlotCursor()
   init(
-    _ name: String, _ color: Color, _ points: [(Int, Double)], _ style: String, bars: Bool = false, selected: Int? = nil, select: ((Int) -> Void)? = nil
+    _ name: String, _ color: Color, _ points: [(Int, Double)], _ style: String, bars: Bool = false,
+    selected: Int? = nil, partial: Set<Int> = [], select: ((Int) -> Void)? = nil
   ) {
     self.name = name
     self.color = color
     self.style = style
     self.select = select
     self.selected = selected
+    self.partial = partial
     series = PlotSeries(points, bars: bars, percent: style == "%")
   }
   func label(_ n: Double) -> String {
@@ -159,6 +162,12 @@ struct Plot: View {
   func stampLabel(_ t: Int) -> String {
     dateAt(t).formatted(date: .abbreviated, time: series.step < 60 ? .standard : .shortened)
   }
+  func pointLabel(_ point: (Int, Double)) -> String {
+    label(point.1) + (partial.contains(point.0) ? " · partial" : "")
+  }
+  var peakLabel: String {
+    label(series.peak) + (partial.isEmpty ? "" : " · partial reporting")
+  }
   var body: some View {
     let points = series.points
     let index = cursor.x.flatMap { series.nearest($0) }
@@ -167,9 +176,9 @@ struct Plot: View {
         Text(name).font(.headline)
         Spacer()
         if let i = index {
-          Text(stampLabel(points[i].0) + "  ·  " + label(points[i].1)).foregroundStyle(color)
+          Text(stampLabel(points[i].0) + "  ·  " + pointLabel(points[i])).foregroundStyle(color)
         } else if !points.isEmpty {
-          Text((name.hasSuffix("· mean") ? "Peak mean  " : "Peak  ") + label(series.peak)).foregroundStyle(soft)
+          Text((name.hasSuffix("· mean") ? "Peak mean  " : "Peak  ") + peakLabel).foregroundStyle(soft)
         }
       }.font(.caption).lineLimit(1).minimumScaleFactor(0.72)
       HStack(spacing: 6) {
@@ -247,7 +256,12 @@ struct SessionView: View {
     case 3: return d.impact?.load.coreDetail ?? "Share of CPU capacity"
     case 4: return Glance.reading(18,d) + " direct processes"
     case 1: return "15 complete minutes"
-    case 7: return "Share of input"
+    case 7,27:
+      let reading = m.cacheReads()
+      if let known = reading.known, let records = reading.records, records > 0 {
+        return "\(known.formatted()) / \(records.formatted()) reporting"
+      }
+      return reading.value == nil ? "No cache reading" : "Coverage unknown"
     case 14: return m.apiCost.coverage
     case 19...22: return "Lowest fresh quota"
     case 24,25: return "Reported records only"
@@ -746,10 +760,12 @@ private struct UsageDetailRow: View {
       } else if mode == "Peaks" {
         field("Max input",v.peakInput.formatted(),105,"Largest input including cached tokens")
         field("Max output",v.peakOutput.formatted(),90,"Largest reported output")
-        field("With reads",v.cacheReads.formatted(),88,"Records with a positive cache read count")
+        field("With reads",CacheReading(v.cacheReads,known:v.cacheKnown,records:v.requests).label,88,
+              "Records with a positive cache read count. " + CacheReading(v).coverageLabel)
         field(">100k in",v.longPrompts.formatted(),78,"Records over 100,000 input tokens")
         field("Peak time",v.peakAt.map { dateAt($0).formatted(date:.numeric,time:.shortened) },150,"Time of largest uncached record")
       } else {
+        field("Cache reports",v.cacheKnown.formatted(),89,"Records with a cache read count, including zero")
         field("Written¹",c.write?.formatted(),108,"Reported cache creation tokens within input")
         field("Reporting",v.writesKnown.formatted(),87,"Records with a cache creation count, including zero")
         field("Thinking¹",c.reasoning?.formatted(),100,"Reported reasoning tokens within output")
@@ -772,12 +788,14 @@ private struct ModelComparison: View {
     let precision = key == "usdPerPricedRecord" ? 7 : key == "records" ? 0 : 2
     return (delta && value > 0 ? "+" : "") + value.formatted(.number.precision(.fractionLength(0...precision)))
   }
-  private func reading(_ v:Double?,_ n:Int,_ key:String,_ peak:Double,_ color:Color) -> some View {
+  private func reading(_ v:Double?,_ n:Int,_ key:String,_ peak:Double,_ color:Color,records:Int) -> some View {
     VStack(alignment:.trailing,spacing:3) {
       HStack(spacing:5) {
-        Text(number(v,key)).bold()
+        let partial = key == "cachePct" && n < records && v != nil
+        Text(number(v,key) + (partial ? "*" : "")).bold()
         if v != nil && key != "records" {
-          Text("n \(n.formatted())").font(.caption2).foregroundStyle(soft)
+          Text(key == "cachePct" ? "\(n.formatted()) / \(records.formatted())" : "n \(n.formatted())")
+            .font(.caption2).foregroundStyle(soft)
         }
       }
       GeometryReader { g in
@@ -804,15 +822,16 @@ private struct ModelComparison: View {
           }.bold().lineLimit(1).truncationMode(.middle)
           ForEach(usage.comparison(with:other),id:\.key) { r in
             let peak=max(r.left ?? 0,r.right ?? 0)
+            let incomplete = r.key == "cachePct" && (usage.cachePartial || other.cachePartial)
             GridRow {
               Text(r.label)
-              reading(r.left,r.leftSamples,r.key,peak,accent)
-              reading(r.right,r.rightSamples,r.key,peak,palette[3])
-              Text(number(r.delta,r.key,delta:true)).frame(minWidth:88,alignment:.trailing)
+              reading(r.left,r.leftSamples,r.key,peak,accent,records:usage.requests)
+              reading(r.right,r.rightSamples,r.key,peak,palette[3],records:other.requests)
+              Text(number(incomplete ? nil : r.delta,r.key,delta:true)).frame(minWidth:88,alignment:.trailing)
             }.accessibilityElement(children:.combine)
           }
         }.font(.callout.monospacedDigit()).textSelection(.enabled)
-        Text("First minus second · % differences in points · n = reporting records. Costs are API estimates. Workloads may differ.")
+        Text("First minus second · % differences in points · n = reporting records. * Partial cache coverage. Costs are API estimates. Workloads may differ.")
           .font(.caption).foregroundStyle(soft)
       }
     }
@@ -929,6 +948,7 @@ private struct TokenMix: View {
   var body: some View {
     let c = usage.counts
     let amounts = [c.fresh,c.cached,c.output]
+    let labels = [c.fresh.formatted(),CacheReading(usage).label,c.output.formatted()]
     let names = ["Input excl. reads","Cache reads","Output"]
     let colors = [accent,palette[3],palette[1]]
     VStack(alignment:.leading,spacing:9) {
@@ -942,7 +962,7 @@ private struct TokenMix: View {
           ForEach(0..<3,id:\.self) { i in
             Rectangle().fill(colors[i].gradient)
               .frame(width:g.size.width * Double(amounts[i]) / Double(max(1,c.total)))
-              .help(names[i] + " · " + amounts[i].formatted())
+              .help(names[i] + " · " + labels[i])
           }
         }.clipShape(Capsule())
       }.frame(height:10)
@@ -951,12 +971,13 @@ private struct TokenMix: View {
           HStack(spacing:5) {
             Circle().fill(colors[i]).frame(width:8,height:8)
             Text(names[i]).foregroundStyle(soft)
-            Text(amounts[i].formatted()).bold()
+            Text(labels[i]).bold()
           }
         }
       }.font(.callout.monospacedDigit()).textSelection(.enabled)
       Text("\(usage.requests.formatted()) records   ·   \(usage.cacheLabel) cached input   ·   \(usage.peakUncached.formatted()) peak uncached   ·   \(usage.averageUncached?.formatted() ?? "—") avg. uncached")
         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        .help(CacheReading(usage).coverageLabel)
       if let peers {
         ModelComparison(name:key,usage:usage,models:peers,baseline:baseline)
         ModelInspector(usage:usage)
@@ -999,13 +1020,16 @@ struct HistoryView: View {
   private var families: [String] {
     Array(Set(sources.indices.filter { sources[$0].enabled }.map { Report.family($0) })).sorted()
   }
+  var metricKey: String? {
+    store.value == "Cache reads" ? "cached" : usageLabels.first(where: { $0.value == store.value })?.key
+  }
+  var cacheMetric: Bool { ["cached","cache-reads","cache-rate"].contains(metricKey ?? "") }
   func score(_ v: Report.Values) -> Int {
-    if let key = usageLabels.first(where: { $0.value == store.value })?.key { return v.value(key) ?? -1 }
+    if let key = metricKey { return v.value(key) ?? -1 }
     switch store.value {
     case "Uncached": return v.counts.uncached
     case "Input": return v.counts.fresh
     case "Output": return v.counts.output
-    case "Cache reads": return v.counts.cached
     case "Records": return v.requests
     case "Peak / record": return v.peakUncached
     case "Peak / min": return v.peakMinute
@@ -1026,10 +1050,11 @@ struct HistoryView: View {
   }
   @ViewBuilder func row(_ name: String, _ v: Report.Values?, _ total: Int) -> some View {
     if store.historyDetail == "Rank" {
-      let metric = usageLabels.first { $0.value == store.value }?.key
+      let metric = metricKey
       let known = metric.map { v?.known($0) ?? 0 } ?? (v?.requests ?? 0)
       let n = v.map(score) ?? -1
-      let amount = store.value == "API cost" ? (v?.cost.label ?? "—") : n < 0 ? "—" : n.formatted() + (store.value.hasSuffix("%") ? "%" : "")
+      let suffix = (store.value.hasSuffix("%") ? "%" : "") + (cacheMetric && v?.cachePartial == true ? "*" : "")
+      let amount = store.value == "API cost" ? (v?.cost.label ?? "—") : n < 0 ? "—" : n.formatted() + suffix
       HStack {
         Text(name).lineLimit(1).truncationMode(.middle).help(name)
         Spacer()
@@ -1052,10 +1077,14 @@ struct HistoryView: View {
     var result = [(Int, Double)]()
     var t = a
     while t <= b && result.count < 10000 {
-      result.append((t, Double(values[t].map(score) ?? 0)))
+      result.append((t, Double(values[t].map(score) ?? (cacheMetric ? -1 : 0))))
       t = hourly ? t + p.step : midnight(t, 1)
     }
     return result
+  }
+  func partialSlots(_ p: Period) -> Set<Int> {
+    guard cacheMetric else { return [] }
+    return Set((p.dailyChart ? p.days : p.hours).compactMap { $0.value.cachePartial ? $0.key : nil })
   }
   var body: some View {
     let series = store.usageScope == store.period.scope && store.modelFilter == store.period.model ? store.period : Period()
@@ -1072,9 +1101,9 @@ struct HistoryView: View {
       Stat("Total tokens", compact(total.total), p.overall.requests.formatted() + " records")
       Stat("Excluding reads", compact(total.uncached), "Input + output", palette[0])
       Stat(
-        "Cache reads", compact(total.cached),
+        "Cache reads", CacheReading(p.overall).compactLabel,
         p.overall.cacheLabel + " of input",
-        palette[3])
+        palette[3]).help(CacheReading(p.overall).coverageLabel)
       Stat("Output", compact(total.output), String(p.sessions.count) + " sessions", palette[1])
     }
     HStack {
@@ -1117,7 +1146,7 @@ struct HistoryView: View {
       store.value + " · " + (series.dailyChart ? "daily" : duration(series.step)) + " · click to inspect", accent,
       plot(series), store.value == "API cost" ? "usd" : store.value.hasSuffix("%") ? "%" : "n", bars:true, selected:store.timeFilter.map { range in
         series.dailyChart ? midnight(range.lowerBound) : range.lowerBound - range.lowerBound % series.step
-      }
+      }, partial:partialSlots(series)
     ) { t in
       let end = series.dailyChart ? midnight(t,1) : t + series.step
       store.inspect(store.timeFilter?.lowerBound == max(t,series.window?.lowerBound ?? t) ? nil : t..<end)
@@ -1179,7 +1208,7 @@ struct HistoryView: View {
       }
       Divider()
       row("Total",p.overall,total.total).bold().textSelection(.enabled)
-      if let key = usageLabels.first(where: { $0.value == store.value })?.key {
+      if let key = metricKey {
         let reading = key == "api-microusd" ? p.overall.cost.label : (p.overall.value(key)?.formatted() ?? "—")
         let coverage = "\(p.overall.known(key)) of \(p.overall.requests)"
         Text(verbatim:"Chart & rank · \(store.value)    \(reading)    ·    \(coverage) records report it. Orange bars indicate unknown values.")
@@ -1188,15 +1217,15 @@ struct HistoryView: View {
       Text(store.historyDetail == "Cost"
         ? "Estimated USD at standard API rates. * Partial. — No priced records. Excludes plan fees, tools and discounts. Unspecified cache writes use short retention."
         : store.historyDetail == "Rank"
-        ? "Rank uses the chart metric. Share uses all selected tokens. Expand a row to see reported fields. Timings use matched records only."
+        ? "Rank uses the chart metric. Share uses all selected tokens. * Partial reporting. — Unknown. Timings use matched records only."
         : store.historyDetail == "Pace"
         ? "A minute counts once if any records arrived. Peak includes cache reads. Gaps measure silence between records, not idle time."
         : store.historyDetail == "Mix"
         ? "Thinking and writes use reporting records only. See Coverage for counts. >100k input sums all input in those records."
         : store.historyDetail == "Efficiency"
-        ? "Share uses total traffic. Cache hit uses input. Average and peak exclude cache reads. A record can combine requests."
+        ? "Share uses total traffic. Cache hit uses input. * Partial reporting. — Unknown. Average and peak exclude cache reads."
         : store.historyDetail == "Peaks"
-        ? "Max input includes cache reads. Peak time is the largest uncached record. A record may combine requests."
+        ? "Max input includes cache reads. Peak time is the largest uncached record. * Partial reporting. — Unknown."
         : store.historyDetail == "Coverage"
         ? "Reporting counts records with that field, including explicit zeros. ¹ Subsets count only reported tokens. — means unknown."
         : "¹ Subset of input or output. * Partial reporting. — Unknown. See Coverage for reporting counts. Totals use indexed activity.")
@@ -1258,7 +1287,7 @@ struct QuotasView: View {
             HStack {
               Text("Input " + cc.fresh.formatted())
               Spacer()
-              Text("Cache reads " + cc.cached.formatted())
+              Text("Cache reads " + m.cacheReads(1).label).help(m.cacheReads(1).coverageLabel)
               Spacer()
               Text("Output " + cc.output.formatted())
             }.font(.callout.monospacedDigit()).foregroundStyle(soft).textSelection(.enabled)
@@ -1766,6 +1795,24 @@ private let usageLabels = [
 struct AgentDetail: View {
   let a: Agent, live: Activity, now: Int
   @AppStorage("agentDetailMetric") private var metric = "Uncached"
+  static func trend(_ live: Activity, metric: String, now: Int) -> (points:[(Int,Double)], partial:Set<Int>) {
+    var partial = Set<Int>()
+    let points = ((now/60-30)...(now/60)).map { minute in
+      let c = live.minutes[minute] ?? Counts()
+      let n: Int
+      switch metric {
+      case "Cache reads":
+        let reading = c.cacheReading
+        n = reading.value ?? -1
+        if reading.partial { partial.insert(minute*60) }
+      case "Output": n = c.output
+      case "Total": n = c.total
+      default: n = c.uncached
+      }
+      return (minute*60,Double(n))
+    }
+    return (points,partial)
+  }
   var body: some View {
     HStack {
       Text(a.signal ?? "Usage recorded · no live turn signal").foregroundStyle(accent)
@@ -1781,11 +1828,12 @@ struct AgentDetail: View {
       Text("Fresh input rose by at least 10K tokens as the cache share fell ≥40 points across two 15-minute windows. A change in workload can cause this.")
         .font(.caption).foregroundStyle(soft)
     }
-    Plot(metric + " · 30 min · partial edges",accent,((now/60-30)...(now/60)).map { minute in
-      let c = live.minutes[minute] ?? Counts()
-      let n = metric == "Output" ? c.output : metric == "Cache reads" ? c.cached : metric == "Total" ? c.total : c.uncached
-      return (minute*60,Double(n))
-    },"n",bars:true).frame(height:118)
+    let chart = Self.trend(live,metric:metric,now:now)
+    Plot(metric + " · 30 min · partial edges",accent,chart.points,"n",bars:true,partial:chart.partial).frame(height:118)
+    if metric == "Cache reads" {
+      Text("Orange marks minutes without a cache reading. * Partial reporting. — Unknown.")
+        .font(.caption).foregroundStyle(soft)
+    }
     if !live.byModel.isEmpty {
       UsageRow(label:"Model · 15m",c:nil,color:soft)
       ForEach(live.byModel.keys.sorted(),id:\.self) { name in

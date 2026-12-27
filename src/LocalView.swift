@@ -134,16 +134,18 @@ private struct LocalSavings: View {
         DisclosureGroup("Token breakdown and pricing") {
           VStack(alignment:.leading,spacing:6) {
             row("Fresh input",savings.periods.map { $0.counts.fresh.formatted() },.primary)
-            row("Cache reads",savings.periods.map { $0.counts.cached.formatted() },.primary)
+            row("Cache reads",savings.periods.map { $0.counts.cacheReading.label },.primary)
             row("Output",savings.periods.map { $0.counts.output.formatted() },.primary)
             row("Requests",savings.periods.map { $0.records.formatted() },.primary)
             row("Long prompts",savings.periods.map { $0.longRecords.formatted() },.primary)
             if savings.periods.contains(where: { $0.longRecords>0 }) {
               row("Long · fresh input",savings.periods.map { $0.longCounts.fresh.formatted() },.primary)
-              row("Long · cache reads",savings.periods.map { $0.longCounts.cached.formatted() },.primary)
+              row("Long · cache reads",savings.periods.map { $0.longCounts.cacheReading.label },.primary)
               row("Long · output",savings.periods.map { $0.longCounts.output.formatted() },.primary)
             }
             Divider()
+            Text("* Recorded cache reads with incomplete coverage. — No confirmed count.")
+              .font(.caption).foregroundStyle(soft)
             row("USD per million",["Input","Cache reads","Output"],soft)
             ForEach(ClaudePrice.list,id:\.name) { price in
               row(price.name,[price.input,price.cached,price.output].map { ClaudePrice.dollars($0) },.primary)
@@ -209,6 +211,7 @@ private struct LocalTokens: View {
         }
         Divider()
         UsageRow(label:"Total",c:totals,color:accent)
+        Text("* Partial reporting. — Unknown.").font(.caption).foregroundStyle(soft)
       }
       if !rates.isEmpty {
         Divider()
@@ -443,6 +446,7 @@ private struct SubscriptionList:View {
             HStack {
               Text(row.id).bold().textSelection(.enabled)
               Spacer()
+              Text("Cached " + row.cacheLabel).help(row.cacheReading.coverageLabel)
               Text(row.totals["total"].map { $0.formatted()+" tokens" } ?? "Usage unknown")
             }
             HStack {
@@ -456,7 +460,7 @@ private struct SubscriptionList:View {
             }.foregroundStyle(soft)
           }.padding(.vertical,4)
         }
-        Text("Linked plans use one reading per window. Host totals include each machine’s local usage today.").font(.caption)
+        Text("Linked plans use one reading per window. Hosts use their own local day. * Partial cache reporting. — Unknown.").font(.caption)
       }.modifier(Panel())
     }
   }
@@ -519,12 +523,14 @@ private struct FleetDetails: View {
               Text("API est. " + t.costText)
             }
             Text(verbatim:"CPU \(pct(t.cpuPercent)) · RAM \(bytes(t.memoryBytes)) · Read \(bytes(t.readBps))/s · Write \(bytes(t.writeBps))/s · GPU \(gpuText(t.gpuMsPerSecond)) ms/s")
-            Text(verbatim:"Input \(t.input.formatted()) · Cached \(t.cached.formatted()) · Output \(t.output.formatted()) · \(t.priced)/\(t.records) priced")
+            Text(verbatim:"Input \(t.input.formatted()) · Cached \(t.cacheLabel) · Output \(t.output.formatted()) · \(t.priced)/\(t.records) priced")
+              .help(t.cacheReading.coverageLabel)
           }.font(.callout.monospacedDigit())
         }
         if let models = item.models {
           ForEach(models.indices,id:\.self) { i in Text(models[i].line).font(.caption.monospacedDigit()) }
         }
+        Text("* Partial cache reporting. — Unknown.").font(.caption).foregroundStyle(soft)
         if item.tokensPartial == true { Text("Usage coverage is partial.").foregroundStyle(.orange) }
       }.padding(.top,5)
     }
@@ -644,16 +650,17 @@ private struct FleetSavings: View {
         }
         row("Total tokens") { $0.counts.total }
         row("Fresh input") { $0.counts.fresh }
-        row("Cache reads") { $0.counts.cached }
+        cacheRow("Cache reads") { $0.counts }
         row("Output") { $0.counts.output }
         row("Requests") { $0.records }
         row("Long prompts") { $0.longRecords }
         if value.periods.contains(where: { $0.longRecords>0 }) {
           row("Long · fresh input") { $0.longCounts.fresh }
-          row("Long · cache reads") { $0.longCounts.cached }
+          cacheRow("Long · cache reads") { $0.longCounts }
           row("Long · output") { $0.longCounts.output }
         }
       }.monospacedDigit().padding(.vertical,6)
+      Text("* Recorded cache reads with incomplete coverage. — No confirmed count.").font(.caption).foregroundStyle(soft)
       Text("Rates dated \(ClaudePrice.checked). "+Savings.assumptions+" Excludes electricity, hardware and subscriptions. Each host uses its own midnight.").font(.caption).foregroundStyle(soft)
     }
   }
@@ -662,6 +669,13 @@ private struct FleetSavings: View {
     return GridRow {
       Text(name)
       ForEach(amounts.indices,id:\.self) { i in Text(amounts[i].formatted()) }
+    }
+  }
+  func cacheRow(_ name:String,_ counts:(Savings.Period)->Counts) -> some View {
+    let readings = value.periods.map { counts($0).cacheReading }
+    return GridRow {
+      Text(name)
+      ForEach(readings.indices,id:\.self) { i in Text(readings[i].label).help(readings[i].coverageLabel) }
     }
   }
 }

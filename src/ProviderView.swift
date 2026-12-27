@@ -131,34 +131,61 @@ struct QuotaWorkspace: View {
 struct UsageComparison: View {
   @ObservedObject var store: Store
   let meter: Meter
-  private var data: [Counts] {
-    switch store.compareWindow {
-    case "7 days": return meter.week
-    case "5h": return meter.fiveHourTokens ?? []
-    default: return meter.today
+  struct Values {
+    let ids: [Int]
+    let amounts: [Int?]
+    let partial: Set<Int>
+    let cacheHints: [Int:String]
+    let total: Int?
+    var totalLabel: String { total.map { $0.formatted() + (partial.isEmpty ? "" : "*") } ?? "—" }
+
+    init(_ meter: Meter, window: String, metric: String, visible: [Int]) {
+      let rows = window == "7 days" ? meter.week : window == "5h" ? meter.fiveHourTokens ?? [] : meter.today
+      var incomplete = Set<Int>()
+      var hints = [Int:String]()
+      let values: [Int?] = rows.enumerated().map { i,row in
+        switch metric {
+        case "Excl. reads": return row.uncached
+        case "Input": return row.fresh
+        case "Cache reads":
+          let reading = window == "Today" ? meter.cacheReads(i) : row.cacheReading
+          hints[i] = window + " · " + reading.coverageLabel
+          if reading.partial || (reading.value == nil && row.total > 0) { incomplete.insert(i) }
+          return reading.value
+        case "Output": return row.output
+        default: return row.total
+        }
+      }
+      amounts = values
+      cacheHints = hints
+      ids = visible.filter { values.indices.contains($0) }.sorted {
+        let a = values[$0] ?? -1, b = values[$1] ?? -1
+        return a == b ? $0 < $1 : a > b
+      }
+      partial = incomplete.intersection(ids)
+      let reported = ids.compactMap { values[$0] }
+      total = reported.isEmpty && metric == "Cache reads" ? nil : reported.reduce(0,+)
     }
-  }
-  private func amount(_ row:Counts) -> Int {
-    switch store.compareMetric {
-    case "Excl. reads": return row.uncached
-    case "Input": return row.fresh
-    case "Cache reads": return row.cached
-    case "Output": return row.output
-    default: return row.total
+    func share(_ i:Int) -> Double? {
+      guard let n = amounts[i], let total, total > 0 else { return nil }
+      return Double(n) / Double(total)
+    }
+    func difference(_ i:Int, from base:Int) -> String {
+      guard let current = amounts[i], let reference = amounts[base],
+            !partial.contains(i), !partial.contains(base) else { return "—" }
+      if i == base { return "Reference" }
+      let delta = current - reference
+      return (delta > 0 ? "+" : "") + delta.formatted()
     }
   }
   var body: some View {
-    let rows = data
-    let ids = meter.visible.filter { rows.indices.contains($0) }.sorted {
-      let a = amount(rows[$0]), b = amount(rows[$1])
-      return a == b ? $0 < $1 : a > b
-    }
-    let total = ids.reduce(0) { $0 + amount(rows[$1]) }
+    let values = Values(meter,window:store.compareWindow,metric:store.compareMetric,visible:meter.visible)
+    let ids = values.ids
     let base = ids.contains(store.compareBase) ? store.compareBase : (ids.first ?? -1)
     VStack(alignment:.leading,spacing:9) {
       HStack(spacing:10) {
         Text("Usage share").font(.headline)
-        Text(total.formatted()).monospacedDigit().foregroundStyle(accent).textSelection(.enabled)
+        Text(values.totalLabel).monospacedDigit().foregroundStyle(accent).textSelection(.enabled)
         Spacer()
         Picker("Metric",selection:$store.compareMetric) {
           ForEach(["Total","Excl. reads","Input","Cache reads","Output"],id:\.self) { Text($0) }
@@ -169,33 +196,36 @@ struct UsageComparison: View {
       }
       if base >= 0 {
         HStack {
-          Text("Share of selected tokens").foregroundStyle(soft)
+          Text(values.partial.isEmpty ? "Share of selected tokens" : "Share of recorded reads only").foregroundStyle(soft)
           Spacer()
           Picker("Difference vs",selection:Binding(get:{base},set:{store.compareBase = $0})) {
             ForEach(ids,id:\.self) { i in Text(providers[i]).tag(i) }
           }.frame(width:245)
         }.font(.caption).controlSize(.small)
         ForEach(ids,id:\.self) { i in
-          let n = amount(rows[i])
-          let delta = n - amount(rows[base])
-          let share = total > 0 ? Double(n)/Double(total) : 0
+          let share = values.share(i)
+          let amount = values.amounts[i].map { $0.formatted() + (values.partial.contains(i) ? "*" : "") }
           Button { store.openSource(i) } label: {
             HStack(spacing:10) {
               HStack(spacing:5) { Brand(index:i); Text(providers[i]).lineLimit(1) }
                 .frame(width:150,alignment:.leading)
               GeometryReader { g in
                 Capsule().fill(.white.opacity(0.07))
-                Capsule().fill(palette[i]).frame(width:g.size.width*share)
+                Capsule().fill(palette[i]).frame(width:g.size.width*(share ?? 0))
               }.frame(height:8)
-              Text(total > 0 ? pct(100*share) : "—").frame(width:64,alignment:.trailing)
-              Text(n.formatted()).frame(width:130,alignment:.trailing)
-              Text(i == base ? "Reference" : (delta > 0 ? "+" : "") + delta.formatted())
+              Text(pct(share.map { 100*$0 })).frame(width:64,alignment:.trailing)
+              Text(amount ?? "—").frame(width:130,alignment:.trailing)
+              Text(values.difference(i,from:base))
                 .foregroundStyle(i == base ? soft : palette[i]).frame(width:136,alignment:.trailing)
             }.monospacedDigit().contentShape(Rectangle())
-          }.buttonStyle(.plain).help(meter.providerPreview(i))
+          }.buttonStyle(.plain).help(values.cacheHints[i] ?? meter.providerPreview(i))
         }
       } else {
         Text("No readings for this window.").foregroundStyle(soft)
+      }
+      if store.compareMetric == "Cache reads" {
+        Text("* Partial reporting. — Unknown. Differences require complete cache counts for both providers.")
+          .font(.caption).foregroundStyle(soft)
       }
       Text(store.compareWindow == "5h" ? "Last 300 complete minutes. Provider reset windows can differ." :
         "Usage is token volume across accounts. Each subscription has its own limits.")

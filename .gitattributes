@@ -2,3 +2,6 @@ Desktop/*.cpp linguist-detectable=true linguist-language=C++
 Desktop/*.h linguist-detectable=true linguist-language=C++
 SharedCore/include/*.h linguist-detectable=true linguist-language=C
 *.sh text eol=lf
+# Preserve the exact upstream license bytes checked at packaging time.
+Packaging/Qt/swift-licenses/*.txt -text
+Packaging/Qt/swift-licenses/Corelibs-Foundation-and-Dispatch.txt whitespace=-blank-at-eol

@@ -5,6 +5,7 @@
 #include "claudeconnection.h"
 #include "priceeditor.h"
 #include "modelprofile.h"
+#include "usagechart.h"
 #include "live.h"
 #include "fleet.h"
 #include "insights.h"
@@ -139,7 +140,7 @@ QString reading(int id, const Snapshot &s)
         return QString::number(n);
     }
     case 29: return compact(m.fresh);
-    case 30: return compact(m.cached);
+    case 30: return m.cacheReadsLabel(compact(m.cached));
     case 31: {
         if (s.engineMeter.value("projectedHour").isDouble())
             return compact(s.engineMeter.value("projectedHour").toInteger());
@@ -165,91 +166,6 @@ QString reading(int id, const Snapshot &s)
     }
     }
 }
-
-class Bars : public QWidget {
-    QList<qint64> values;
-    qint64 start = 0;
-    int step = 0, selected = -1;
-    QString unit;
-    QList<Bucket> buckets;
-public:
-    std::function<void(qint64,qint64)> inspect;
-    int current=-1;
-    void clear() { selected=-1; update(); }
-    void mousePressEvent(QMouseEvent *e) override {
-        if (!inspect || values.isEmpty()) return;
-        const int i = qBound(0,int(e->position().x()*values.size()/width()),int(values.size())-1);
-        selected = selected==i ? -1 : i;
-        const auto t = start+i*step;
-        inspect(selected<0 ? -1 : t,t+step);
-        update();
-    }
-public:
-    Bars() { setMinimumHeight(115); setMouseTracking(true); setAccessibleName("Usage timeline"); }
-    void set(const Metrics &m, qint64 now, int interval, int metric, QString label, qint64 pinned, qint64 anchor)
-    {
-        step = interval;
-        int count=60;
-        start = anchor>=0 ? anchor : (now/60/step - 59)*step;
-        if (anchor<0 && interval==30) {
-            const auto day=QDateTime::fromSecsSinceEpoch(now).date();
-            start=day.startOfDay().toSecsSinceEpoch()/60;
-            count=qMax(1,int((day.addDays(1).startOfDay().toSecsSinceEpoch()/60-start+step-1)/step));
-        }
-        current=int((now/60-start)/step);
-        unit = label;
-        selected = pinned>=start && pinned<start+count*step ? int((pinned-start)/step) : -1;
-        buckets.fill(Bucket{},count);
-        values.fill(0,count);
-        for (auto [minute,n] : m.minutes.asKeyValueRange())
-            if (minute >= start && minute < start+count*step && minute <= now/60) buckets[(minute-start)/step].combine(n);
-        for (int i=0;i<count;++i) values[i] = buckets[i].metric(metric);
-        update();
-    }
-    void mouseMoveEvent(QMouseEvent *event) override
-    {
-        if (values.isEmpty()) return;
-        const int i = qBound(0,int(event->position().x()*values.size()/width()),int(values.size())-1);
-        const auto time = QDateTime::fromSecsSinceEpoch((start+i*step)*60);
-        QToolTip::showText(event->globalPosition().toPoint(),time.toString(step>30 ? "dd MMM hh:mm" : "hh:mm") + "   " +
-                           unit + "   " + (unit=="API cost" ? buckets[i].money() : values[i]<0 ? QString("—") : QLocale().toString(values[i])) +
-                           QString("\nFresh %1 · Read %2 · Out %3\nRecords %4 · Writes reported %5 · Thinking reported %6")
-                           .arg(buckets[i].fresh).arg(buckets[i].cached).arg(buckets[i].output)
-                           .arg(buckets[i].records).arg(buckets[i].writesKnown).arg(buckets[i].thinkingKnown),this);
-    }
-    void paintEvent(QPaintEvent *) override
-    {
-        if (values.isEmpty()) return;
-        QPainter p(this);
-        const double w = width()/double(values.size());
-        const double peak = qMax<qint64>(1,*std::max_element(values.cbegin(),values.cend()));
-        for (int j = 0; j < 4; ++j)
-            p.fillRect(0,5+j*(height()-28)/3,width(),1,QColor("#2c3948"));
-        for (int i = 0; i < values.size(); ++i) {
-            if (i==selected) p.fillRect(QRectF(w*i,0,w,height()-23),QColor("#344e64"));
-            const double h = (height()-28)*qMax<qint64>(0,values[i])/peak;
-            if (unit=="Total" && values[i]>0) {
-                double bottom = height()-23;
-                auto segment = [&](qint64 n,QColor color) {
-                    const double size = h*n/values[i];
-                    bottom -= size;
-                    p.fillRect(QRectF(w*i,bottom,w-2,size),color);
-                };
-                segment(buckets[i].fresh,QColor("#50cdb8"));
-                segment(buckets[i].cached,QColor("#9e92fa"));
-                segment(buckets[i].output,QColor("#f0b579"));
-            } else {
-                p.fillRect(QRectF(w*i,height()-23-h,w-2,h),i==current ? QColor("#eab776") : QColor("#50cdb8"));
-                if (values[i]<0 && buckets[i].records) p.fillRect(QRectF(w*i,height()-26,w-2,3),QColor("#eab776"));
-            }
-            if ((i%qMax(1,int(values.size()/(width()<450?3:4)))==0 && i*w<width()-95) || i==values.size()-1) {
-                p.setPen(QColor("#acbdcd"));
-                p.drawText(i==values.size()-1 ? width()-42 : int(i*w),height()-3,
-                           QDateTime::fromSecsSinceEpoch((start+i*step)*60).toString(step>30 ? "dd MMM" : "hh:mm"));
-            }
-        }
-    }
-};
 
 class Window : public QWidget {
     QSettings prefs;
@@ -632,6 +548,10 @@ class Window : public QWidget {
         }
         auto show=[](QJsonValue v) {return v.isDouble() ? QString::number(v.toDouble(),'f',1) : QString("—");};
         auto size=[](QJsonValue v) {return v.isDouble() ? compact(v.toInteger()) : QString("—");};
+        const auto reads = [&](const QJsonValue &row) {
+            const auto value = row["values"].isObject() ? row["values"]["cached"] : row["cached"];
+            return Fleet::cacheReadsLabel(row.toObject(),size(value));
+        };
         const auto &path=view.folder;
         disconnectFolder->setVisible(!path.isEmpty());
         folderState->setText(path.isEmpty() ? "No folder connected" : view.folderAvailable ? QDir(path).dirName() : "Folder unavailable");
@@ -647,7 +567,7 @@ class Window : public QWidget {
                         (w["uncapped"].toInt() ? QString("Unlimited") : show(w["remainingPct"])+"% left");
                 auto item=new QTreeWidgetItem(group,QStringList{row["tool"].toString()+" · "+row["account"].toString(),
                     row["hosts"].toVariant().toStringList().join(", "),quota.join(" · "),{},{},{},
-                    size(row["input"]),size(row["cached"]),size(row["output"]),show(row["estimatedUSD"])});
+                    size(row["input"]),reads(row),size(row["output"]),show(row["estimatedUSD"])});
                 item->setToolTip(0,"Host totals include each machine’s usage today. Linked accounts share one reading per window.");
             }
         }
@@ -725,13 +645,13 @@ class Window : public QWidget {
             }
             for (QJsonValue t : r["tools"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["id"].toString(),"",size(t["agents"]),show(t["cpuPercent"]),
-                    byteLabel(t["memoryBytes"]),byteLabel(t["writeBps"],true),size(t["input"]),size(t["cached"]),size(t["output"]),show(t["estimatedUSD"])});
+                    byteLabel(t["memoryBytes"]),byteLabel(t["writeBps"],true),size(t["input"]),reads(t),size(t["output"]),show(t["estimatedUSD"])});
             if (r["tools"].toArray().isEmpty()) for (QJsonValue t : r["tokens"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["provider"].toString(),"Tokens only","","","","",
-                    size(t["input"]),size(t["cached"]),size(t["output"])});
+                    size(t["input"]),reads(t),size(t["output"])});
             for (QJsonValue t : r["models"].toArray())
                 new QTreeWidgetItem(host,QStringList{t["model"].toString(),t["tool"].toString(),"","","","",
-                    size(t["input"]),size(t["cached"]),size(t["output"])});
+                    size(t["input"]),reads(t),size(t["output"])});
             host->setText(2,host->text(2)+QString(" · %1s").arg(qMax<qint64>(0,r["ageSeconds"].toInteger())));
             if (r["fresh"].toBool()) {
                 const auto readings=r["readings"].toObject();
@@ -745,7 +665,7 @@ class Window : public QWidget {
                             group=="agents" ? QString(v.value("running").toInt()?"Busy":"Recent") : QString();
                         auto item=new QTreeWidgetItem(header,QStringList{entry["tool"].toString()+(entry["account"].isString() ? " · "+entry["account"].toString().left(8):QString()),entry["model"].toString(),state,
                             show(v.value("cpuPct")),byteLabel(v.value("memoryBytes")),byteLabel(v.value("writeBps"),true),
-                            size(v.value("input")),size(v.value("cached")),size(v.value("output")),show(v.value("estimatedUSD"))});
+                            size(v.value("input")),reads(entry),size(v.value("output")),show(v.value("estimatedUSD"))});
                         for (auto field=v.begin();field!=v.end();++field)
                             new QTreeWidgetItem(item,QStringList{field.key(),QString::number(field.value().toDouble(),'g',12)});
                     }
@@ -931,7 +851,7 @@ class Window : public QWidget {
     QLabel *trafficHeading=new QLabel("Token traffic   ·   last hour");
     QFrame *cpuBox=new QFrame, *usageBox=new QFrame;
     QComboBox *group = new QComboBox, *range = new QComboBox;
-    Bars *bars = new Bars;
+    UsageChart *bars = new UsageChart;
     ModelProfilePanel *profile = new ModelProfilePanel;
     QComboBox *metric = new QComboBox;
     qint64 first = -1, end = -1;
@@ -965,8 +885,8 @@ class Window : public QWidget {
         const auto m = data.providers.value(name);
         QStringList text{name+" · "+QLocale().toString(m.total())+" tokens today",
             QString("Input excl. reads %1   ·   Output %2").arg(m.fresh).arg(m.output),
-            QString("Cache reads %1   ·   Input hit rate %2").arg(m.cached)
-                .arg(m.cacheLabel())};
+            QString("Cache reads %1   ·   Input hit rate %2").arg(m.cacheReadsLabel(),m.cacheLabel()),
+            m.cacheCoverage()};
         const int i = Limits::providers().indexOf(name);
         if (i>=0) for (int minutes : {300,10080}) {
             const auto w = data.quotas[Limits::key(i,minutes)];
@@ -1481,7 +1401,7 @@ class Window : public QWidget {
                     auto label=key.mid(prefix.size());
                     if (label=="unattributed") label="Parent / unattributed";
                     text+=QString("\n%1   %2 total   %3 uncached   %4 cache reads   %5 out   %6   %7")
-                        .arg(label).arg(usage.total()).arg(usage.fresh+usage.output).arg(usage.cached).arg(usage.output)
+                        .arg(label).arg(usage.total()).arg(usage.fresh+usage.output).arg(usage.cacheReadsLabel()).arg(usage.output)
                         .arg(usage.money(),data.helperModels.value(key).values().join(", "));
                 }
             }
@@ -1548,7 +1468,7 @@ class Window : public QWidget {
             auto amount=[&](qint64 n){ return known ? compact(n) : QString("—"); };
             const QStringList names{first>=0 ? "Selected tokens" : historic() ? "Range tokens" : "Tokens today",
                 "Fresh input","Cache reads","API estimate"};
-            const QStringList values{amount(scope.total()),amount(scope.fresh),amount(scope.cached),scope.money()};
+            const QStringList values{amount(scope.total()),amount(scope.fresh),scope.cacheReadsLabel(amount(scope.cached)),scope.money()};
             const auto missing = !scopeData().collectionError.isEmpty() ? "Unavailable" :
                                  scopeData().partial ? "Check coverage" : "No matching logs";
             const QStringList notes{known ? compact(scope.fresh+scope.output)+" excluding reads" : QString(missing),
@@ -1559,6 +1479,7 @@ class Window : public QWidget {
                 cards[i]->setText(names[i]+"<br><span style='font-size:22px;color:"+colors[i]+"'><b>"+
                     values[i].toHtmlEscaped()+"</b></span><br><span style='font-size:12px;color:#a7a8b3'>"+notes[i]+"</span>");
                 cards[i]->setToolTip(names[i]+" · "+values[i]+" · "+notes[i]);
+                if (i==2) cards[i]->setToolTip(cards[i]->toolTip()+"\n"+scope.cacheCoverage());
                 cards[i]->show();
             }
         }
@@ -1639,7 +1560,7 @@ class Window : public QWidget {
                 }
                 table->setItem(r,c++,item);
             };
-            cell(m.total()); cell(m.fresh); cell(m.cached); cell(m.output); cell(m.fresh+m.output);
+            cell(m.total()); cell(m.fresh); cell(m.cached,m.cacheKnown()); cell(m.output); cell(m.fresh+m.output);
             cell(m.records); cell(m.write,m.writesKnown); cell(m.thinking,m.thinkingKnown);
             cell(m.minutes.size()); cell(m.peakMinute()); cell(m.peak); cell(m.longInput);
             cell(m.metric(11)); cell(m.metric(10),m.cacheKnown());
@@ -1876,6 +1797,7 @@ public:
         });
         connect(&pollTimer,&QTimer::timeout,this,&Window::pollFleet);
         hosts->setHeaderLabels({"Host / Tool","OS / Source","Status / Est.","CPU %","RAM","Writes","Input","Cached","Output","API est. $"});
+        hosts->headerItem()->setToolTip(7,"Cache reads · — unavailable · * subtotal with incomplete or unknown coverage");
         hosts->setColumnWidth(0,165);
         hosts->setColumnWidth(1,145);
         hosts->setColumnWidth(2,105);

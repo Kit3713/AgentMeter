@@ -354,16 +354,26 @@ struct RingCard: View {
       .help("Remaining quota and time until reset. Gray means no fresh reading. AG = Antigravity.")
   }
 }
+extension CacheReading {
+  init(_ value: Report.Values) {
+    self.init(value.counts.cached, known:value.cacheKnown, records:value.requests)
+  }
+}
+
 struct UsageRow: View {
   var label: String, c: Counts?, color: Color
   var coverage: Report.Values? = nil
+  var cache: CacheReading { coverage.map(CacheReading.init) ?? c?.cacheReading ?? CacheReading(0) }
   var body: some View {
     HStack(spacing: 5) {
       Text(label).foregroundStyle(color).frame(maxWidth: .infinity, alignment: .leading).lineLimit(
         1
       ).truncationMode(.middle).help(label)
       cell(c?.fresh, "Input", 99)
-      cell(c?.cached, "Cache reads", 110)
+      Text(c == nil ? "Cache reads" : cache.label)
+        .lineLimit(1).minimumScaleFactor(0.70).frame(width:110,alignment:.trailing)
+        .help(c == nil ? "Recorded cache reads" : cache.coverageLabel)
+        .foregroundStyle(c == nil ? Color.secondary : Color.primary)
       cell(c?.output, "Output", 93)
       cell(c?.write, "Written¹", 88, coverage?.writesKnown)
       cell(c?.reasoning, "Thinking¹", 86, coverage?.thinkingKnown)
@@ -445,7 +455,7 @@ private struct HelperBreakdown: View {
       try Archive().visit(midnight(now),now+1,only:[provider],helpers:true) { _,f in
         guard f.session == session else { return }
         let name=f.helper ?? "Parent / unattributed"
-        summary[name,default:Row(id:name)].tokens += f.counts
+        summary[name,default:Row(id:name)].tokens += f.counts.withCacheObservation()
         summary[name,default:Row(id:name)].cost += f.cost
         summary[name]?.models.insert(f.model)
       }
@@ -466,12 +476,13 @@ private struct HelperBreakdown: View {
             GridRow {
               Text(row.id+" · "+row.models.sorted().joined(separator:", ")).lineLimit(2)
               Text(row.tokens.total.formatted()); Text(row.tokens.uncached.formatted())
-              Text(row.tokens.cached.formatted()); Text(row.tokens.output.formatted())
+              Text(row.tokens.cacheReading.label).help(row.tokens.cacheReading.coverageLabel)
+              Text(row.tokens.output.formatted())
               Text(row.cost.label).help(row.cost.coverage)
             }
           }
         }.font(.caption.monospacedDigit()).textSelection(.enabled)
-        Text("API estimates exclude subscription fees. * Partial pricing.").font(.caption).foregroundStyle(.secondary)
+        Text("API estimates exclude subscription fees. * Partial reporting or pricing. — Unknown.").font(.caption).foregroundStyle(.secondary)
       }
     }.task(id:"\(agent.id):\(now/30)") {
       let id=agent.id, index=agent.provider, t=now
@@ -582,8 +593,8 @@ struct LiveTable: View {
             }
           }
           Text(
-            "\(live.current.requests) usage records    •    \(counts.fresh.formatted()) input    •    \(counts.cached.formatted()) cache reads    •    \(counts.output.formatted()) output"
-          )
+            "\(live.current.requests) usage records    •    \(counts.fresh.formatted()) input    •    \(CacheReading(live.current).label) cache reads    •    \(counts.output.formatted()) output"
+          ).help(CacheReading(live.current).coverageLabel)
           Text(
             "Excluding reads, \(counts.uncached.formatted()) vs \(live.previous.counts.uncached.formatted()) in the previous 15 min."
           ).foregroundStyle(.secondary)
@@ -593,7 +604,7 @@ struct LiveTable: View {
       }
     }
     Text(
-      "Select a session to inspect it. Cache hit is the share of input read from cache in 15 min. Quiet means no recent event."
+      "Cache hit is the recorded share of input read from cache in 15 min. * Partial reporting. — Unknown. Quiet means no recent event."
     ).font(.caption).foregroundStyle(.secondary).padding(.top, 8)
   }
 }

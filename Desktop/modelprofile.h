@@ -33,15 +33,20 @@ class ModelProfilePanel final : public QFrame {
             names[i]->setText(QString::fromLatin1(x.label));
             int col=0;
             for (auto r : {x,y}) {
+                const auto records = col==0 ? left.records : right.records;
                 auto bar=values[2*i+col++];
                 bar->setVisible(visible);
-                const QString text=r.value<0 ? QString("—") : number(r.value,i)+
-                    (i ? QString("   ·   n %1").arg(r.samples) : QString());
+                const QString coverage = i==3 ? QString("   ·   %1/%2").arg(r.samples).arg(records)
+                                               : i ? QString("   ·   n %1").arg(r.samples) : QString();
+                const QString text=r.value<0 ? QString("—") : number(r.value,i)+coverage;
+                bar->setToolTip(QString("%1 of %2 records report this value").arg(r.samples).arg(records));
                 bar->setValue(maximum>0 && r.value>0 ? qRound(1000.*r.value/maximum) : 0);
                 bar->setFormat(text);
                 bar->setAccessibleName(names[i]->text()+" "+(col==1?"selected ":"baseline ")+text);
             }
-            deltas[i]->setText(x.value<0 || y.value<0 ? "—" :
+            const bool partialCache = i==3 && (x.samples<left.records || y.samples<right.records);
+            deltas[i]->setToolTip(partialCache ? QString("Both models need complete cache readings to compare.") : QString());
+            deltas[i]->setText(x.value<0 || y.value<0 || partialCache ? "—" :
                 (x.value>y.value ? QString("+") : QString())+number(x.value-y.value,i));
         }
     }
@@ -119,6 +124,7 @@ public:
                 values<<bar; rows->addWidget(bar,i,j);
             }
             auto delta=new QLabel;
+            if (i==3) delta->setObjectName("cacheDelta");
             delta->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
             deltas<<delta; rows->addWidget(delta,i,3);
         }

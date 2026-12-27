@@ -61,7 +61,7 @@ qint64 Bucket::metric(int index) const
     }
     switch (index) {
     case 1: return fresh;
-    case 2: return cached;
+    case 2: return hasCacheReads() ? cached : -1;
     case 3: return output;
     case 4: return fresh + output;
     case 5: return records;

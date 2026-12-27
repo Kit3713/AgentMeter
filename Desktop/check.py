@@ -69,10 +69,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert direct["readings"]["usage"] and direct["readings"]["models"]
     assert sum(row["values"]["total"] for row in direct["readings"]["usage"]) == 213
     assert sum(row["values"]["total"] for row in direct["readings"]["models"]) == 213
-    for rows in direct["readings"].values():
+    for group, rows in direct["readings"].items():
         assert len(rows)<=96
         for row in rows:
-            assert set(row)<= {"tool","model","values"} and all(type(n) in (int,float) for n in row["values"].values())
+            fields = {"tool","model","values"}
+            if group in {"usage","agents","models"}:
+                fields.update({"cacheKnown","records"})
+                assert all(type(row[k]) is int and row[k]>=0 for k in ("records","cacheKnown") if k in row)
+                if "cacheKnown" in row:
+                    assert row["cacheKnown"] <= row["records"]
+            assert set(row) <= fields and all(type(n) in (int,float) for n in row["values"].values())
+            assert "cacheKnown" not in row["values"]
+    for name in examples:
+        model = next(r for r in direct["readings"]["models"] if r["model"] == name)
+        assert model["cacheKnown"] == model["records"] == 1 and model["values"]["cached"] == 30
     print("PASS · Detailed fleet counters, limited fields and no private session data")
     def fleet(*args):
         return json.loads(subprocess.check_output([binary,"fleet",*args,"--json"],env=env))

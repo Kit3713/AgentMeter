@@ -1,6 +1,42 @@
 import Foundation
 import AgentMeterCore
 
+// Only count records for which a reporter supplied evidence. An older
+// positive subtotal proves reads occurred, but not how many requests
+// reported them. Never infer request counts from the number of hosts.
+struct FleetCacheCoverage {
+  private var observed: Int?
+  private var missingDenominator = false
+  private var legacyReads = false
+
+  mutating func add(_ value: CacheReading) {
+    guard let records = value.records, (1...1_000_000_000).contains(records) else {
+      missingDenominator = true
+      return
+    }
+    if let known = value.known {
+      guard (0...records).contains(known) else { missingDenominator = true; return }
+      observed = (observed ?? 0) + known
+    } else if value.value != nil { legacyReads = true }
+  }
+
+  var known: Int? {
+    // A numeric records subtotal is not a complete denominator if a
+    // contributing reporter never counted its requests.
+    if missingDenominator || (legacyReads && observed == 0) { return nil }
+    return observed
+  }
+
+  static func valid(known:Int?, records:Int?, cached:Int?) -> Bool {
+    if let records, !(0...1_000_000_000).contains(records) { return false }
+    guard let known else { return true }
+    // An inconsistent source count can leave a positive numeric subtotal
+    // after clamping. cacheKnown == 0 still suppresses that measurement.
+    guard let cached, cached >= 0 else { return false }
+    return (0...(records ?? 1_000_000_000)).contains(known)
+  }
+}
+
 // Detailed reports contain tool families, never command lines, filenames or session IDs.
 struct FleetTool: Identifiable, Codable {
   let id:String
@@ -8,12 +44,17 @@ struct FleetTool: Identifiable, Codable {
   var cpuPercent:Double?, memoryBytes:Int?, readBps:Int?, writeBps:Int?, gpuMsPerSecond:Double?
   var input = 0, cached = 0, output = 0, records = 0, priced = 0
   var estimatedUSD:Double?
+  var cacheKnown:Int?
+  var cacheReading:CacheReading { CacheReading(cached,known:cacheKnown,records:records) }
+  var cacheLabel:String { cacheReading.label }
+  var cachePartial:Bool { cacheReading.partial }
   var total:Int { input + cached + output }
   var valid:Bool {
     let known = ["Codex","Claude","Antigravity","Grok","Cursor","OpenCode","Windsurf","Gemini","ChatGPT","Local AI","Other"]
     return (known.contains(id) || LocalEngine.isLocal(id))
       && [processes,children,agents,records,priced].allSatisfy { (0...1000000000).contains($0) }
       && priced <= records && children <= processes
+      && FleetCacheCoverage.valid(known:cacheKnown,records:records,cached:cached)
       && [input,cached,output,memoryBytes,readBps,writeBps].compactMap { $0 }.allSatisfy { (0...1000000000000000).contains($0) }
       && (0...101).contains(cpuPercent ?? 0) && (0...1e10).contains(gpuMsPerSecond ?? 0)
       && (0...1e12).contains(estimatedUSD ?? 0)
@@ -23,11 +64,16 @@ struct FleetTool: Identifiable, Codable {
 struct FleetModel:Codable {
   let tool:String, model:String
   let input:Int, cached:Int, output:Int
+  var cacheKnown:Int?, records:Int?
+  var cacheReading:CacheReading { CacheReading(cached,known:cacheKnown,records:records) }
+  var cacheLabel:String { cacheReading.label }
+  var cachePartial:Bool { cacheReading.partial }
   var valid:Bool {
     FleetTool(id:tool).valid && model.range(of:#"\A[A-Za-z0-9][A-Za-z0-9._:/+@ -]{0,95}\z"#,options:.regularExpression) != nil
       && [input,cached,output].allSatisfy { (0...1000000000000000).contains($0) }
+      && FleetCacheCoverage.valid(known:cacheKnown,records:records,cached:cached)
   }
-  var line:String { "\(tool) · \(model)   ·   \(input.formatted()) input   \(cached.formatted()) cached   \(output.formatted()) output" }
+  var line:String { "\(tool) · \(model)   ·   \(input.formatted()) input   \(cacheLabel) cached   \(output.formatted()) output" }
 }
 struct FleetSummary: Codable {
   struct Leader: Codable {
@@ -45,10 +91,12 @@ struct FleetSummary: Codable {
   var partialHosts = 0
   var hosts = 0, stale = 0, detailed = 0, estimatedAgents = 0, jobs = 0
   var tokens = 0, priced = 0, records = 0
+  var cached:Int?, cacheKnown:Int?
   var estimatedUSD:Double?, aiCPUPercent:Double?, memoryBytes:Int?, writeBps:Int?
   var byProvider = [String:Int]()
   init(_ reports:[MachineReport], now:Int) {
     var cores = 0, cpu = 0.0
+    var cache = FleetCacheCoverage()
     for r in reports {
       guard r.fresh(now) else { stale += 1; continue }
       hosts += 1
@@ -61,7 +109,13 @@ struct FleetSummary: Codable {
       if let n = r.aiMemoryBytes { memoryBytes = (memoryBytes ?? 0) + n }
       if let n = r.writeBytesPerSecond { writeBps = (writeBps ?? 0) + n }
       guard let tools = r.tools, !tools.isEmpty else {
-        for row in r.tokens ?? [] { tokens += row.input + row.cached + row.output }
+        for row in r.tokens ?? [] {
+          tokens += row.input + row.cached + row.output
+          if row.input + row.cached + row.output > 0 {
+            cached = (cached ?? 0) + row.cached
+            cache.add(CacheReading(row.cached))
+          }
+        }
         continue
       }
       detailed += 1
@@ -70,12 +124,17 @@ struct FleetSummary: Codable {
         estimatedAgents += tool.agents
         byProvider[tool.id,default:0] += tool.agents
         tokens += tool.total
+        if tool.total > 0 {
+          cached = (cached ?? 0) + tool.cached
+          cache.add(tool.cacheReading)
+        }
         records += tool.records
         priced += tool.priced
         if let cost = tool.estimatedUSD { estimatedUSD = (estimatedUSD ?? 0) + cost }
       }
     }
     if cores > 0 { aiCPUPercent = cpu/Double(cores) }
+    cacheKnown = cache.known
   }
   var label:String {
     let price = estimatedUSD.map { APICost.usd($0) + (priced < records ? "*" : "") } ?? "—"
@@ -147,6 +206,7 @@ struct MachineReport: Identifiable, Codable {
     workers = sample.load.workerProcesses
     launches = live.launches
     var groups = [String:FleetTool]()
+    var coverage = [String:FleetCacheCoverage]()
     for c in sample.clients("cpu") {
       var t = FleetTool(id:c.id)
       t.processes = c.count; t.children = c.tools; t.cpuPercent = Self.cpu(sample.load.share(c.cpu))
@@ -159,11 +219,14 @@ struct MachineReport: Identifiable, Codable {
       var t = groups[name] ?? FleetTool(id:name)
       let c = live.today[i]
       t.input += c.fresh; t.cached += c.cached; t.output += c.output
+      let reading = live.cacheReads(i)
+      coverage[name,default:FleetCacheCoverage()].add(reading)
+      t.cacheKnown = coverage[name]?.known
       if let costs = live.costs, costs.indices.contains(i) {
         let cost = costs[i]
-        t.records += cost.records; t.priced += cost.priced
+        t.records += reading.records ?? cost.records; t.priced += cost.priced
         if cost.priced > 0 { t.estimatedUSD = (t.estimatedUSD ?? 0) + cost.total }
-      }
+      } else { t.records += reading.records ?? 0 }
       groups[name] = t
     }
     for (key,count) in live.estimatedByProvider {
@@ -176,7 +239,8 @@ struct MachineReport: Identifiable, Codable {
         let parts = key.split(separator:" ",maxSplits:1)
         guard parts.count==2, let i=keys.firstIndex(of:String(parts[0])) else { continue }
         let family = ["Codex","Claude","Antigravity","Antigravity","Grok","Other","Local AI"][sources[i].kind]
-        let row = FleetModel(tool:family,model:String(parts[1]),input:c.fresh,cached:c.cached,output:c.output)
+        let row = FleetModel(tool:family,model:String(parts[1]),input:c.fresh,cached:c.cached,output:c.output,
+                             cacheKnown:c.cacheCoverage?.known,records:c.cacheCoverage?.records)
         if row.valid { rows.append(row) }
       }
       models = Array(rows.sorted { $0.input+$0.cached+$0.output > $1.input+$1.cached+$1.output }.prefix(24))
@@ -298,7 +362,7 @@ struct MachineReport: Identifiable, Codable {
   }
   var tokenSummary: String? {
     guard let tokens else { return nil }
-    let list = tokens.map { "\($0.provider) \(compact($0.uncached)) + \(compact($0.cached)) cached" }
+    let list = tokens.map { "\($0.provider) \(compact($0.uncached)) + \(CacheReading($0.cached).compactLabel) cached" }
     return (list.isEmpty ? "none" : list.joined(separator: ", ")) + (tokensPartial == true ? " (partial)" : "")
   }
   struct Inventory {
@@ -562,6 +626,13 @@ enum MachineCommand {
   static func run(_ args: [String]) {
     do {
       let options = try Options(args)
+      // Inventory uses the selected reports folder and direct cache. Opening
+      // a reporter catalog here would hide the native folder preference and
+      // inspect unrelated provider settings for a read-only query.
+      if !options.reporting {
+        print(try inventory(options,now:epoch()))
+        return
+      }
       let context = EngineContext.active ?? EngineContext.nativeCatalog(
         skipUsageArchive:!options.details, metadataOnly:!options.details && !options.tokens)
       try EngineContext.$active.withValue(context) { try perform(options) }
@@ -571,10 +642,6 @@ enum MachineCommand {
   }
 
   private static func perform(_ options: Options) throws {
-    if !options.reporting {
-      print(try inventory(options, now:epoch()))
-      return
-    }
     #if os(macOS)
     let probe = MacProbe()
     let platform = "macOS"
