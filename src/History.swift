@@ -47,21 +47,35 @@ final class History {
     guard t > now - 120, t <= now, t >= (children[session]?[id]?.time ?? 0) else { return }
     children[session,default:[:]][id] = ChildActivity(id:id,time:t,model:model)
   }
-  private var activeTurn = [String:String]()
   func turn(_ session:String, _ provider:Int, _ t:Int, _ running:Bool, id:String? = nil, archivedKey:String? = nil) {
     guard t >= now - 21600, t <= now + 5 else { return }
     var a = lastSeen[session] ?? Agent(id:session,provider:provider,model:"Codex",last:t)
-    guard t >= a.last else { return }
     let token = archivedKey ?? ExecutionTurn.key(id)
-    if !running, let current=activeTurn[session], let token, current != token { return }
-    if running, a.running, let token, activeTurn[session] == token { return }
-    activeTurn[session] = running ? token : nil
+    let same = token != nil && a.turnKey == token
+    guard t >= a.last || (!running && same && t >= (a.busySince ?? 0)) else { return }
+    if !running, a.running, let current = a.turnKey, let token, current != token { return }
+    if running && same && (a.running || a.signal == "Codex turn ended") { return }
     a.turnKey = token
-    a.last = t
+    a.last = max(t,a.last)
     a.running = running
     a.busySince = running ? t : nil
     a.signal = running ? "Codex turn started" : "Codex turn ended"
     lastSeen[session] = a
+  }
+
+  // The desktop projection rebuilds open turns from the archive at every
+  // poll. Streaming readers rely on new evidence arriving within 15 minutes.
+  func clearBusySignals(replayingTurns:Bool = false) {
+    for (id, a) in lastSeen where a.running &&
+      (replayingTurns || sources[a.provider].kind != 0 || now - a.last > 900) {
+      lastSeen[id]?.running = false
+      lastSeen[id]?.signal = nil
+      lastSeen[id]?.processID = nil
+      lastSeen[id]?.processBorn = nil
+      lastSeen[id]?.busySince = nil
+      lastSeen[id]?.jobs = nil
+      lastSeen[id]?.jobsPartial = nil
+    }
   }
   func claudeBusy(_ session:String, _ start:Int, pid:Int? = nil, provider:Int=1) {
     var a = lastSeen[session] ?? Agent(id:session,provider:provider,model:"Claude",last:start > 0 ? min(now,start) : now)
@@ -71,15 +85,48 @@ final class History {
     a.signal = "Claude busy status + live PID"
     lastSeen[session] = a
   }
-  func resume(_ previous:Meter) {
+  /// Archive boundaries survive a collector restart or a switch from headless
+  /// polling. Use the same turn selection for every desktop and scan.
+  @discardableResult
+  func restoreTurnSignals(from db:Archive) throws -> Set<String> {
+    var turns = [String:ExecutionTurn]()
+    try db.visitTurns(now-21600,now+1) { turn in
+      let old = turns[turn.session]
+      let previous = old?.started ?? old?.ended ?? 0
+      let at = turn.started ?? turn.ended ?? 0
+      // A late end marker for an older turn must not close a newer turn.
+      if previous > at { return }
+      if previous == at, let old, (old.ended == nil) != (turn.ended == nil) {
+        // A named open turn survives a late end for a different named turn.
+        // If the boundary is anonymous, do not infer an open turn on a tie.
+        let preferOpen = old.providerKey != nil && turn.providerKey != nil
+        if preferOpen == (old.ended == nil) { return }
+      }
+      turns[turn.session] = turn
+    }
+    for (id,turn) in turns {
+      let last = lastSeen[id]?.last ?? 0
+      let t = turn.ended ?? turn.started ?? 0
+      guard max(t,last) >= now-900 else { continue }
+      if let end = turn.ended {
+        self.turn(id,turn.source,end,false,archivedKey:turn.providerKey)
+      } else if let start = turn.started {
+        guard ExecutionTurn.canRefresh(turn.providerKey,from:start,with:lastSeen[id]?.turnKey,at:last) else { continue }
+        self.turn(id,turn.source,max(start,last),true,archivedKey:turn.providerKey)
+        if lastSeen[id]?.running == true { lastSeen[id]?.busySince = start }
+      }
+    }
+    return Set(turns.keys)
+  }
+
+  func resume(_ previous:Meter, excluding archived:Set<String> = []) {
     guard previous.updated <= now, now - previous.updated <= 900 else { return }
     for a in previous.recent where sources.indices.contains(a.provider) && sources[a.provider].enabled {
-      if sources[a.provider].kind == 0 && a.running && a.last > now - 900 {
+      if sources[a.provider].kind == 0 && a.running && a.last > now - 900 && !archived.contains(a.id) {
         var restored = a
         restored.last15m=nil; restored.previous15m=nil; restored.records15m=nil; restored.models15m=nil
         restored.last = max(a.last,lastSeen[a.id]?.last ?? 0)
         restored.signal = "Resumed Codex turn"
-        activeTurn[a.id] = restored.turnKey
         lastSeen[a.id] = restored
       }
       for c in a.children ?? [] { child(a.id,c.id,c.time,c.model) }
@@ -140,7 +187,6 @@ final class History {
       models.removeAll()
       sessions.removeAll()
       lastSeen = lastSeen.filter { $0.value.last >= day - 3600 }
-      activeTurn = activeTurn.filter { lastSeen[$0.key]?.running == true }
     }
     // Index slightly future-dated records with their file cursor, but do not
     // put them in the live day or session until the clock catches up.
@@ -180,7 +226,18 @@ final class History {
       let prior = lastSeen[s]
       var a = Agent(id:s,provider:p,model:model,last:t,running:prior?.running ?? false)
       a.contextCapacity = prior?.contextCapacity
-      if prior?.signal == "Codex turn ended" && prior?.last == t { a.signal = prior?.signal }
+      a.turnKey = fact.turnKey
+      if let prior, prior.running,
+         !ExecutionTurn.canRefresh(prior.turnKey,from:prior.last,with:fact.turnKey,at:t) {
+        a.running = false
+      }
+      // The final response can be logged after the completion. A matching
+      // response adds usage but cannot reopen the finished turn.
+      if let prior, prior.signal == "Codex turn ended",
+         (prior.turnKey == nil || fact.turnKey == nil) ? prior.last == t : prior.turnKey == fact.turnKey {
+        a.signal = prior.signal
+        a.turnKey = prior.turnKey
+      }
       if a.running {
         a.signal = prior?.signal
         a.busySince = prior?.busySince

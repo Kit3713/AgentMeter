@@ -6,10 +6,10 @@ enum AnalyticsCommand {
   static let help = """
     agentmeter analytics [--since TIME] [--until TIME] [--timezone IANA]
       [--compare | --compare-since TIME --compare-until TIME]
-      [--by all|machine|provider|account|model|project|task|session|helper|day|hour|weekday|heatmap]
+      [--by all|machine|provider|account|model|project|task|session|agent|helper|day|hour|weekday|heatmap]
       [--metric METRIC] [--limit 1..1000] [--offset N] [--heatmap] [--details | --compact]
       [--provider FAMILY] [--account KEY] [--model TEXT | --exact-model ID]
-      [--project NAME] [--task NAME] [--session ID] [--helper SESSION/ID]
+      [--project NAME] [--task NAME] [--session ID] [--agent KEY] [--helper SESSION/ID]
       [--hour 0..23] [--weekday 1..7] [--fleet] [--machine ID] [--labels] [--json | --csv]
     agentmeter analytics save NAME [--replace] [query options]
     agentmeter analytics list | open NAME [--labels] [--csv | --json] | remove NAME --apply
@@ -22,7 +22,10 @@ enum AnalyticsCommand {
     --unassigned-account selects unlinked synchronized Fleet usage.
     Dashboard names accept 1–48 lowercase letters, digits, hyphens and underscores.
     Labels are local identifiers. A saved view cannot enable --labels automatically.
-    Use --since all --by session to inspect recorded session lifetimes.
+    Use --since all --by agent for observed lifetimes. An agent is one session's
+    direct usage or a linked helper. --agent KEY accepts SESSION or SESSION/ID.
+    Conflicting helper links remain under --unassigned-agent. A session includes
+    all of its helpers. Agent keys identify recorded software activity only.
     Fleet supports total, input, cached, output, uncached and responses from synced usage,
     or cpu-pct, memory-bytes, write-bps and runtime-cpu-pct from sampled reports.
     Names and IDs are masked unless --labels is specified. Exports go to stdout.
@@ -107,17 +110,17 @@ enum AnalyticsCommand {
 
 struct AnalyticsQuery {
   static let groups = ["all", "machine", "provider", "account", "model", "project", "task",
-                       "session", "helper", "day", "hour", "weekday", "heatmap"]
+                       "session", "agent", "helper", "day", "hour", "weekday", "heatmap"]
   static let hostMetrics = ["cpu-pct", "memory-bytes", "write-bps", "runtime-cpu-pct"]
   static let syncedMetrics = ["total", "input", "cached", "output", "uncached", "responses"]
   private static let values: Set<String> = [
     "--since", "--until", "--compare-since", "--compare-until", "--timezone", "--by", "--metric",
     "--limit", "--offset", "--machine", "--provider", "--account", "--model", "--exact-model",
-    "--session", "--helper", "--project", "--task", "--hour", "--weekday"
+    "--session", "--agent", "--helper", "--project", "--task", "--hour", "--weekday"
   ]
   private static let switches: Set<String> = [
     "--json", "--csv", "--details", "--compact", "--compare", "--heatmap", "--labels", "--fleet",
-    "--unassigned-project", "--unassigned-task", "--unassigned-helper", "--unassigned-account"
+    "--unassigned-project", "--unassigned-task", "--unassigned-agent", "--unassigned-helper", "--unassigned-account"
   ]
 
   let period: Range<Int>
@@ -137,6 +140,7 @@ struct AnalyticsQuery {
   let labels: Bool
   let details: Bool
   let compact: Bool
+  var overallDetails: Bool { details || (heatmap && !compact) }
   let csv: Bool
   let projectNeeded: Bool
   let helperNeeded: Bool
@@ -157,7 +161,7 @@ struct AnalyticsQuery {
     guard options["--model"] == nil || options["--exact-model"] == nil,
           options["--compact"] == nil || options["--details"] == nil,
           options["--json"] == nil || options["--csv"] == nil,
-          ["project", "task", "helper", "account"].allSatisfy({
+          ["project", "task", "agent", "helper", "account"].allSatisfy({
             options["--" + $0] == nil || options["--unassigned-" + $0] == nil
           }) else { throw EngineFailure("Conflicting analytics options.") }
     let selectedZone: TimeZone
@@ -195,7 +199,7 @@ struct AnalyticsQuery {
     let resource = Self.hostMetrics.contains(selectedMetric)
     if options["--fleet"] != nil {
       let supported = ["machine", "all", "hour", "day", "weekday", "heatmap"] + (resource ? [] : ["provider", "account"])
-      var unsupported = ["--model", "--exact-model", "--session", "--helper", "--unassigned-helper",
+      var unsupported = ["--model", "--exact-model", "--session", "--agent", "--unassigned-agent", "--helper", "--unassigned-helper",
                          "--task", "--project", "--unassigned-project", "--unassigned-task"]
       if resource { unsupported += ["--account", "--unassigned-account", "--provider"] }
       guard supported.contains(selectedGroup), resource || Self.syncedMetrics.contains(selectedMetric),
@@ -233,8 +237,9 @@ struct AnalyticsQuery {
     csv = options["--csv"] != nil
     projectNeeded = selectedGroup == "project" || selectedGroup == "task" ||
       ["--project", "--task", "--unassigned-project", "--unassigned-task"].contains { options[$0] != nil }
-    helperNeeded = projectNeeded || selectedGroup == "helper" || options["--helper"] != nil ||
-      options["--unassigned-helper"] != nil
+    helperNeeded = projectNeeded || selectedGroup == "helper" || selectedGroup == "agent" ||
+      options["--helper"] != nil || options["--unassigned-helper"] != nil ||
+      options["--agent"] != nil || options["--unassigned-agent"] != nil
   }
 }
 

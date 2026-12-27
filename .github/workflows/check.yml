@@ -27,6 +27,7 @@ jobs:
           echo "PACKAGED_CLI=$app/Contents/Helpers/agentmeter" >> "$GITHUB_ENV"
       - run: '"$PACKAGED_CLI" --help'
       - run: python3 Tests/engine.py "$PACKAGED_CLI"
+      - run: python3 Tests/analytics_parity.py "$PACKAGED_CLI"
       - run: python3 Tests/packaged_sqlite.py "$PACKAGED_CLI"
       - run: python3 Tests/fleet_management.py "$PACKAGED_CLI"
       - name: Upgrade from the published Mac helper with a disposable profile
@@ -102,6 +103,8 @@ jobs:
         run: |
           $cli = Join-Path $env:RUNNER_TEMP 'AgentMeter install/agentmeter.exe'
           python Tests/report_cli.py $cli
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/analytics_parity.py $cli
       # Keep independent diagnostics available after a failed fixture. Every
       # failure still blocks the release archives. Two isolated tests run last.
       - name: Exercise desktop, engine ABI, resources and IPC
@@ -185,6 +188,9 @@ jobs:
           qt="$GITHUB_WORKSPACE/build-desktop/agentmeter"
           python3 Tests/fleet_pair.py --local-pair --run --controller-cli "$native" --target-cli "$qt"
           python3 Tests/fleet_pair.py --local-pair --run --controller-cli "$qt" --target-cli "$native"
+      - name: Compare chart drill-downs with CLI, JSON and CSV in both clients
+        if: runner.os == 'macOS' || runner.os == 'Linux'
+        run: python3 Tests/analytics_parity.py .build/release/agentmeter build-desktop/agentmeter
       - name: Measure synthetic launch, indexing, cached queries and idle polls
         shell: bash
         run: |
@@ -220,6 +226,8 @@ jobs:
           $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
           & $python Tests/engine.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python Tests/analytics_parity.py "$target/AgentMeter-CLI/agentmeter.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/packaged_sqlite.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/fleet_management.py "$target/AgentMeter-CLI/agentmeter.exe"
@@ -237,8 +245,15 @@ jobs:
           unset LD_LIBRARY_PATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH DISPLAY WAYLAND_DISPLAY
           python3 Tests/package_upgrade.py "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/engine.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/analytics_parity.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/packaged_sqlite.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_management.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+      - name: Exercise the packaged controller and reporter over restricted loopback SSH
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted' && github.repository == 'Kit3713/AgentMeter' && github.event_name == 'push'
+        timeout-minutes: 6
+        env:
+          AGENTMETER_CI_FLEET_SSH: '1'
+        run: bash Tests/fleet_ssh.sh --run "$GITHUB_WORKSPACE/AgentMeter-CLI"
       - name: Verify isolated desktop profiles and second-launch IPC
         if: steps.build_desktop.outcome == 'success' && !cancelled()
         run: ctest --test-dir build-desktop -C Release --output-on-failure --no-tests=error -R '^isolated-desktop$'

@@ -62,6 +62,73 @@ def seed(root):
     return root / "local/partial.jsonl"
 
 
+def check_lab_runtime(binary, parent_env):
+    """Replay all four runtime families and a known upgrade slowdown offline."""
+    with tempfile.TemporaryDirectory(prefix="agentmeter laboratory ") as folder:
+        root = Path(folder).resolve()
+        env = dict(parent_env, HOME=folder, CFFIXED_USER_HOME=folder,
+                   XDG_CONFIG_HOME=folder, XDG_DATA_HOME=folder, AGENTMETER_TEST_HOME=folder)
+        (root / ".agentmeter-test").touch()
+
+        def run(*args):
+            proc = subprocess.run([binary, *args, "--json"], env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=35)
+            assert proc.returncode == 0, (args, proc.returncode, proc.stderr[:160])
+            assert CANARY.encode() not in proc.stdout + proc.stderr
+            return json.loads(proc.stdout)
+
+        assert run("index", "status").get("testProfile") is True
+        clock = int(time.time())
+        active = dict(model="demo", digest="a"*64, context_length=4096,
+                      details=dict(quantization_level="Q4_K_M"))
+        records = []
+        for version, age, duration in (("1.0", 300, 200_000_000), ("1.1", 100, 400_000_000)):
+            metadata = dict(host_id="1234567890abcdef", platform="linux", server=dict(version=version),
+                            instance=active, concurrency=1, queue_depth=0, state="warm")
+            for i in range(8):
+                records.append(dict(id=f"{version}-{i}", created=clock-age-i, model="demo", done=True,
+                                    prompt_eval_count=50, prompt_eval_cached_count=30,
+                                    prompt_eval_duration=100_000_000, eval_count=10, eval_duration=duration,
+                                    agentmeter=metadata, response=CANARY))
+        lm = dict(type="chat.end", timestamp=clock-15,
+                  result=dict(response_id="lm", model_instance_id="studio",
+                              stats=dict(input_tokens=50, total_output_tokens=10,
+                                         model_load_time_seconds=1.5, tokens_per_second=24.1)))
+        llama = dict(id="native", model="llama", created=clock-20, stop=True,
+                     tokens_evaluated=50, tokens_predicted=10, tokens_cached=59,
+                     generation_settings=dict(n_ctx=4096),
+                     timings=dict(prompt_n=20, cache_n=30, prompt_ms=100, predicted_n=10, predicted_ms=200))
+        response = dict(id="vllm", model="served", created_at=clock-10,
+                        usage=dict(input_tokens=50, output_tokens=21),
+                        metrics=dict(time_to_first_token_ms=100, time_to_first_content_token_ms=120.5,
+                                     generation_time_ms=500, queue_time_ms=6, mean_itl_ms=25))
+        stream = dict(type="response.completed", response=response)
+        idle = dict(id="idle", model="loaded", created=clock-1, done=True, done_reason="load",
+                    agentmeter=dict(runtime="ollama", instance=active))
+        write(root / "local/runtime.jsonl", *records, lm, llama, stream, stream, idle)
+        assert run("index", "update", "--budget-ms", "30000")["events"] == 19
+        assert run("index", "update")["bytes"] == 0
+        lab = run("lab", "--since", "1h", "--details")
+        assert lab["observations"] == 19 and lab["matches"] == 5
+        rows = {r["runtime"]:r for r in lab["rows"]}
+        assert rows["ollama"]["modelRevision"] == "a"*64 and rows["ollama"]["contextTokens"] == 4096
+        assert rows["lmstudio"]["cold"] == 1 and rows["lmstudio"]["meanReportedTPS"] == 24
+        assert rows["llama.cpp"]["metrics"]["prefill-tps"]["timedTokens"] == 20
+        assert rows["vllm"]["metrics"]["first-content-ms"]["p50"] == 120.5
+        assert rows["vllm"]["metrics"]["decode-tps"]["timedTokens"] == 20
+        profile = run("query", "--since", "1h", "--by", "model", "--details")
+        models = {r["key"]:r for r in profile["rows"]}
+        assert models["demo"]["decode-tpsKnown"] == 16 and models["demo"]["decode-tps"] == 33
+        assert models["llama"]["cached"] == 30 and models["llama"]["prefill-tps"] == 200
+        assert models["served"]["decode-tps"] == 40 and models["studio"]["decode-tps"] is None
+        regression = run("lab", "compare", "--runtime", "ollama", "--before", "1.0", "--after", "1.1")
+        assert regression["matches"] == 1 and regression["rows"][0]["assessment"] == "slower"
+        delta = regression["rows"][0]["metrics"]["decode-tps"]
+        assert delta["medianChangePct"] == -50 and delta["after"]["timedTokens"] == 80
+        assert CANARY.encode() not in (root / "data/activity.sqlite").read_bytes()
+        print("PASS •", binary.name, "four local runtime adapters and matched upgrade regression")
+
+
 def check_resource_snapshot(call, root):
     """Use only a synthetic cache. A missing or old fixture may never sample the host."""
     snapshot = root / "data/impact.json"
@@ -212,6 +279,8 @@ def check(binary, root):
     info = call("index", "status", "--json")
     assert info["testProfile"] and not info["exists"], info
     check_profile_dispatch(binary, root, env)
+    check_codex_rollout(binary, env)
+    check_lab_runtime(binary, env)
     for topic in ("index", "query", "tree", "lab", "analytics", "incidents", "finance", "manage"):
         assert "agentmeter" in call(topic, "--help", raw=True)
     stopped = call("discover", "--json")
@@ -311,6 +380,65 @@ def check(binary, root):
     assert CANARY.encode() not in db.read_bytes()
     print("PASS •", binary.name, "isolated replay, recovery, timing, account and export parity")
     return profile["rows"], profile["overall"]
+
+
+def check_codex_rollout(binary, parent_env):
+    """Exercise Windows-style CRLF logs across separate CLI invocations."""
+    with tempfile.TemporaryDirectory(prefix="agentmeter rollout ") as folder:
+        root = Path(folder).resolve()
+        env = dict(parent_env, HOME=folder, CFFIXED_USER_HOME=folder, XDG_CONFIG_HOME=folder,
+                   XDG_DATA_HOME=folder, AGENTMETER_TEST_HOME=folder)
+        (root / ".agentmeter-test").touch()
+        turn = "fixture-turn-identifier-not-for-export"
+
+        def run(*args):
+            p = subprocess.run([binary, *args, "--json"], env=env, stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=35)
+            assert p.returncode == 0, (args, p.returncode, p.stderr[:200])
+            assert turn.encode() not in p.stdout and CANARY.encode() not in p.stdout
+            return json.loads(p.stdout)
+
+        assert run("index", "status").get("testProfile") is True
+        log = root / ".codex/sessions/2026/12/24/rollout-fixture001.jsonl"
+        log.parent.mkdir(parents=True)
+        clock = int(time.time())
+
+        def event(age, name, **fields):
+            stamp = dt.datetime.fromtimestamp(clock-age+0.123, dt.timezone.utc).isoformat()
+            kind = "token_usage_record" if name == "token_usage_record" else "event_msg"
+            payload = fields if kind == name else dict(type=name, **fields)
+            return json.dumps(dict(timestamp=stamp, type=kind, payload=payload)).encode() + b"\r\n"
+
+        def append(*records):
+            with log.open("ab") as stream:
+                stream.writelines(records)
+
+        usage = dict(input_tokens=30, cached_input_tokens=10, output_tokens=5)
+        cumulative = event(80, "token_count", info=dict(last_token_usage=usage, total_token_usage=usage))
+        append(event(90, "task_started"), cumulative, cumulative)
+        assert run("agents", "--scan")["busy"] == 1
+        assert run("query", "--since", "1h", "--details")["overall"]["records"] == 0
+        append(event(70, "task_complete", last_agent_message=CANARY))
+        assert run("agents", "--scan")["estimatedAgents"] == 0
+
+        first = event(45, "token_usage_record", response_id="a", turn_id=turn, model="base", usage=usage)
+        second = event(45, "token_usage_record", response_id="b", turn_id=turn, model="final", usage=usage)
+        append(event(55, "turn_started", turn_id=turn), first, second)
+        assert run("agents", "--scan")["busy"] == 1
+        ended = event(20, "turn_complete", turn_id=turn, duration_ms=35000, time_to_first_token_ms=0,
+                      turn_token_usage=usage, thread_token_usage=usage)
+        append(first, cumulative, ended)
+        current = run("agents", "--scan")
+        assert current["busy"] == current["estimatedAgents"] == 0
+        append(first, second, ended)
+        assert run("index", "update", "--budget-ms", "10000")["events"] == 0
+        details = run("query", "--since", "1h", "--by", "model", "--details")
+        models = {r["key"]: r for r in details["rows"]}
+        assert details["overall"]["total"] == 70 and details["overall"]["records"] == 2
+        assert models["base"]["turn-ms"] is None and models["final"]["turn-ms"] == 35000
+        result = run("tree", "--since", "1h", "--details")
+        turns = [r for r in result["rows"] if r["kind"] == "turn"]
+        assert len(turns) == 1 and turns[0]["state"] == "finished" and turns[0]["direct"]["total"] == 70
 
 
 if __name__ == "__main__":

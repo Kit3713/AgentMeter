@@ -116,6 +116,7 @@ struct AnalyticsView: View {
   @State private var editor = false
   @State private var filtering = false
   @State private var saving = false
+  @State private var showingQuery = false
   @State private var retention = false
   @State private var newName = ""
   @State private var exporting = false
@@ -158,6 +159,9 @@ struct AnalyticsView: View {
       Spacer(minLength: 0)
       Menu("Views") {
         Button("Save as…") { newName = ""; saving = true }
+        if controls["replay"] != nil {
+          Button("Show CLI query…") { showingQuery = true }
+        }
         if !snapshot.saved.isEmpty {
           Divider()
           ForEach(snapshot.saved, id: \.self) { name in Button(name) { model.navigate([:], open: name) } }
@@ -215,7 +219,7 @@ struct AnalyticsView: View {
           target["--compare"] = enabled ? "" : nil
           target["--offset"] = nil
           model.navigate(target)
-        })).disabled(options["--since"] == "all" && !snapshot.prior)
+        })).disabled(controls["canCompare"] as? Bool != true)
           .help("Compare with the preceding interval of equal duration")
       }
       if let prior = controls["baseline"] as? String {
@@ -262,6 +266,10 @@ struct AnalyticsView: View {
             .foregroundStyle(soft)
         }
         Spacer()
+        if let action = controls["lifetimes"] as? AnalyticsRow,
+           let target = action["options"] as? AnalyticsOptions, let label = action["title"] as? String {
+          Button(label) { model.navigate(target) }.help(action["hint"] as? String ?? "")
+        }
         if let prior = controls["previousPage"] as? AnalyticsOptions { Button("Previous") { model.navigate(prior) } }
         if let next = controls["nextPage"] as? AnalyticsOptions { Button("Next") { model.navigate(next) } }
       }
@@ -327,6 +335,9 @@ struct AnalyticsView: View {
           ScrollView {
             VStack(alignment: .leading, spacing: 12) {
               cards
+              if let note = controls["scopeNote"] as? String {
+                Text(verbatim: note).font(.callout).foregroundStyle(soft).textSelection(.enabled)
+              }
               AnalyticsHeatmap(snapshot: snapshot, choose: { model.navigate($0) })
               if !snapshot.warnings.isEmpty {
                 Text(snapshot.warnings.joined(separator: " ")).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
@@ -351,6 +362,23 @@ struct AnalyticsView: View {
     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .overlay { if model.loading { ProgressView("Reading history…").padding().modifier(Panel()) } }
       .onAppear { model.navigate(options) }.onDisappear { model.stop() }
+      .sheet(isPresented: $showingQuery) {
+        if let replay = controls["replay"] as? AnalyticsRow {
+          VStack(alignment: .leading, spacing: 14) {
+            Text(replay["shell"] as? Bool == true ? "CLI query · Bash, Zsh or PowerShell" : "CLI arguments · JSON")
+              .font(.headline)
+            Text(verbatim: replay["note"] as? String ?? "").font(.callout)
+            ScrollView {
+              Text(verbatim: replay["text"] as? String ?? "").font(.callout.monospaced())
+                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 142).padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            HStack {
+              Spacer()
+              Button("Done") { showingQuery = false }.keyboardShortcut(.defaultAction)
+            }
+          }.frame(width: 510).padding(24)
+        }
+      }
       .sheet(isPresented: $filtering) {
         AnalyticsFilterEditor(choices: controls["refinements"] as? [AnalyticsRow] ?? []) { model.navigate($0) }
       }
@@ -481,16 +509,36 @@ private struct AnalyticsDateEditor: View {
   @State private var earlierEnd = Date()
   @State private var zone = ""
   @State private var comparison = false
+  // macOS DatePicker only exposes hours and minutes. Retain and edit the
+  // second component separately so the exclusive upper bound stays exact.
+  private func date(_ label: String, _ value: Binding<Date>) -> some View {
+    let seconds = Binding<Int>(
+      get: { stamp(value.wrappedValue) % 60 },
+      set: { second in
+        let time = stamp(value.wrappedValue)
+        value.wrappedValue = dateAt(time - time % 60 + second)
+      })
+    return HStack {
+      DatePicker(label, selection: Binding(
+        get: { value.wrappedValue },
+        set: { entered in
+          let time = stamp(entered)
+          value.wrappedValue = dateAt(time - time % 60 + seconds.wrappedValue)
+        }), in: dateAt(0)...)
+      Stepper(String(format: "%02d s", seconds.wrappedValue), value: seconds, in: 0...59)
+        .monospacedDigit().fixedSize().accessibilityLabel(label + " seconds")
+    }
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       Text("Analysis period").font(.title2.bold())
       TextField("Time zone", text: $zone).help("Use an IANA name such as America/Chicago or UTC.")
-      DatePicker("From", selection: $start)
-      DatePicker("Until, exclusive", selection: $end)
+      date("From", $start)
+      date("Until, exclusive", $end)
       Toggle("Choose comparison period", isOn: $comparison)
       if comparison {
-        DatePicker("Earlier from", selection: $earlierStart)
-        DatePicker("Earlier until, exclusive", selection: $earlierEnd)
+        date("Earlier from", $earlierStart)
+        date("Earlier until, exclusive", $earlierEnd)
       }
       HStack {
         Spacer()
@@ -507,17 +555,17 @@ private struct AnalyticsDateEditor: View {
           apply(options)
           dismiss()
         }.keyboardShortcut(.defaultAction)
-          .disabled(start >= end || end > Date() || TimeZone(identifier: zone) == nil ||
-                      (comparison && (earlierStart >= earlierEnd || earlierEnd > Date())))
+          .disabled(start >= end || stamp(end) > epoch() + 1 || TimeZone(identifier: zone) == nil ||
+                      (comparison && (earlierStart >= earlierEnd || stamp(earlierEnd) > epoch() + 1)))
       }
-    }.frame(width: 380).padding(24)
+    }.frame(width: 462).padding(24)
       .environment(\.timeZone, TimeZone(identifier: zone) ?? .current)
       .onAppear {
         let prior = snapshot.result["comparison"] as? AnalyticsRow
         let first = snapshot.result["from"] as? Int ?? 0
         let last = snapshot.result["until"] as? Int ?? epoch()
-        start = dateAt(first == 0 ? max(0, last - 7 * 86_400) : first)
-        end = dateAt(last - last % 60)
+        start = dateAt(first)
+        end = dateAt(last)
         earlierStart = dateAt(prior?["from"] as? Int ?? max(0, 2 * stamp(start) - stamp(end)))
         earlierEnd = dateAt(prior?["until"] as? Int ?? stamp(start))
         comparison = snapshot.prior

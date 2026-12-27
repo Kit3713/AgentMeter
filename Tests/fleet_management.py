@@ -15,6 +15,8 @@ import time
 
 
 def check(binary: Path) -> None:
+    if not binary.is_file():
+        raise SystemExit("AgentMeter executable missing. Supply the full CLI path visible to the test process.")
     with tempfile.TemporaryDirectory(prefix="AgentMeter control ") as folder:
         home = Path(folder)
         env = dict(os.environ, HOME=folder, CFFIXED_USER_HOME=folder,

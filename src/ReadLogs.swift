@@ -113,8 +113,17 @@ final class LogReader {
   var checkpoints = [String:Int]()
   var offsets = [String: UInt64]()
   let assistant = Data("\"assistant\"".utf8)
-  let tags = ["\"session_meta\"", "\"turn_context\"", "\"token_usage_record\"", "\"token_count\"", "\"task_", "\"turn_aborted\""].map {
-    Data($0.utf8)
+  private static let boundaries = ExecutionTurn.Boundary.names.keys.map { Data("\"\($0)\"".utf8) }
+  private static let tags = ["session_meta","turn_context","token_usage_record","token_count"].map {
+    Data("\"\($0)\"".utf8)
+  } + boundaries
+
+  // The type can follow a long final-message field. Check both ends before
+  // deserializing a large record, including in bounded startup recovery.
+  private static func containsTag(_ tags:[Data], in data:Data, range:Range<Int>) -> Bool {
+    let prefix = range.prefix(4096)
+    if tags.contains(where:{ data.range(of:$0,in:prefix) != nil }) { return true }
+    return range.count > 4096 && tags.contains(where:{ data.range(of:$0,in:range.suffix(4096)) != nil })
   }
   init(_ history: History) { h = history }
   // Session metadata is usually the first line. Recover only the folder label
@@ -233,9 +242,7 @@ final class LogReader {
               autoreleasepool { rename(line,s) }
             }
             if !holds(at, line.count, assistant) { continue }
-          } else if !tags.contains(where: {
-            line.range(of: $0, in: 0..<min(4096, line.count)) != nil
-          }) {
+          } else if !Self.containsTag(Self.tags,in:line,range:line.startIndex..<line.endIndex) {
             continue
           }
           autoreleasepool { parse(line, s, claude, profile: index, childID: childID) }
@@ -279,21 +286,26 @@ final class LogReader {
     let start = size - UInt64(count)
     guard (try? handle.seek(toOffset:start)) != nil,
           let data = try? handle.read(upToCount:count) else { return }
-    let markers = ["\"task_started\"","\"task_complete\"","\"turn_aborted\""].map { Data($0.utf8) }
     var end = data.lastIndex(of:10) ?? 0
     while end > 0 {
       let separator = data[..<end].lastIndex(of:10)
       if separator == nil && start != 0 { break }
       let offset = (separator ?? -1)+1
-      let range = offset..<min(offset+1024,end)
-      if markers.contains(where:{ data.range(of:$0,in:range) != nil }),
+      if Self.containsTag(Self.boundaries,in:data,range:offset..<end),
          let row = try? JSONSerialization.jsonObject(with:Data(data[offset..<end])) as? ObjectMap,
          row["type"] as? String == "event_msg", let payload = row["payload"] as? ObjectMap,
-         let type = payload["type"] as? String, ["task_started","task_complete","turn_aborted"].contains(type),
+         let marker = ExecutionTurn.Boundary(payload["type"] as? String),
          let stamp = row["timestamp"] as? String, let event = parseTime(stamp), event <= h.now+5 {
         let last = max(event,h.lastSeen[key]?.last ?? 0)
         guard last >= h.now-900 else { return }
-        h.turn(key,profile,last,type == "task_started",id:payload["turn_id"] as? String)
+        let turn = ExecutionTurn.key(payload["turn_id"] as? String)
+        if marker == .started && !ExecutionTurn.canRefresh(turn,from:event,with:h.lastSeen[key]?.turnKey,at:last) {
+          return
+        }
+        h.turn(key,profile,last,marker == .started,archivedKey:turn)
+        if marker == .started, h.lastSeen[key]?.running == true, h.lastSeen[key]?.turnKey == turn {
+          h.lastSeen[key]?.busySince = event
+        }
         return
       }
       end = separator ?? 0
@@ -338,45 +350,49 @@ final class LogReader {
       }
       h.record(id,index,m["model"] as? String ?? "Claude",s,t,counts)
     } else if let p = obj["payload"] as? ObjectMap {
+      let event = p["type"] as? String
       let turnKey = ExecutionTurn.key(p["turn_id"] as? String)
-      if p["type"] as? String == "task_complete", let match = latestResponse[s],
-         match.turn == turnKey {
-        latestResponse.removeValue(forKey:s)
-        if let timing = fields([("turn-ms",p["duration_ms"]),("ttft-ms",p["time_to_first_token_ms"])]) {
-          h.timings.append((index,match.id,timing))
-        }
-      }
-      if p["type"] as? String == "token_count", let info = p["info"] as? ObjectMap,
-         let size = info["model_context_window"] as? Int, size > 0, t >= (h.lastSeen[s]?.last ?? 0) {
-        h.lastSeen[s]?.contextCapacity = size
-      }
-      if obj["type"] as? String == "token_usage_record", let u = p["usage"] as? ObjectMap {
-        let input = number(u, "input_tokens")
-        let cached = min(input, number(u, "cached_input_tokens"))
+      if type == "token_usage_record" || (type == "event_msg" && event == "token_usage_record") {
+        guard let u = p["usage"] as? ObjectMap else { return }
         let id = p["response_id"] as? String ?? s + ts
-        if let turnKey { latestResponse[s] = (turnKey,id) }
-        h.record(
-          id, index, p["model"] as? String ?? "Codex", s, t,
-          Counts(
-            fresh: input - cached, cached: cached, output: number(u, "output_tokens"),
-            write: u["cache_write_input_tokens"] as? Int,
-            reasoning: u["reasoning_output_tokens"] as? Int)
-            .notingCache(u["cached_input_tokens"], input: u["input_tokens"]), turnKey:turnKey)
-      } else if p["type"] as? String == "token_count", let q = p["rate_limits"] as? ObjectMap {
+        guard !id.isEmpty, !id.utf8.contains(0) else { return }
+        let input = number(u,"input_tokens"), output = number(u,"output_tokens")
+        let cachedValue = u["cached_input_tokens"] ?? (u["input_tokens_details"] as? ObjectMap)?["cached_tokens"]
+        let cached = min(input,reportedCount(cachedValue) ?? 0)
+        let thoughts = u["reasoning_output_tokens"] ?? (u["output_tokens_details"] as? ObjectMap)?["reasoning_tokens"]
+        let counts = Counts(fresh:input-cached,cached:cached,output:output,
+                            write:reportedCount(u["cache_write_input_tokens"]),
+                            reasoning:reportedCount(thoughts).flatMap { $0 <= output ? $0 : nil })
+          .notingCache(cachedValue,input:u["input_tokens"])
+        let before = h.pending.count
+        h.record(id,index,p["model"] as? String ?? "Codex",s,t,counts,turnKey:turnKey)
+        // Duplicates, rejected timestamps and empty records must not steal the
+        // timing of the turn's last actual response.
+        if let turnKey, h.pending.count > before { latestResponse[s] = (turnKey,id) }
+      } else if event == "token_count", type == "event_msg" || type == nil {
+        // info may repeat both thread totals and the last request. Neither is
+        // an independent response. Quota and context observations still apply.
+        if let info = p["info"] as? ObjectMap, let size = reportedCount(info["model_context_window"]),
+           size > 0, t >= (h.lastSeen[s]?.last ?? 0), t <= h.now+5 {
+          h.lastSeen[s]?.contextCapacity = size
+        }
+        guard let q = p["rate_limits"] as? ObjectMap else { return }
         for reading in PlanParser.codexWindows(q,account:false,index:index,at:t) {
           if captureQuotas && t <= h.now + 90 && QuotaPolicy.valid(reading) { stagedQuotas.append(reading) }
           h.observe(reading)
         }
-      } else if obj["type"] as? String == "event_msg", let k = p["type"] as? String,
-        ["task_started", "task_complete", "turn_aborted"].contains(k), t > 0, t <= h.now + 120
-      {
-        if let turnKey {
-          h.turns.append(ExecutionTurn(source:index, session:s, key:turnKey,
-            started:k == "task_started" ? t : nil, ended:k == "task_started" ? nil : t,
-            aborted:k == "turn_aborted"))
+      } else if type == "event_msg", let marker = ExecutionTurn.Boundary(event), t > 0, t <= h.now+120 {
+        let began = marker == .started
+        h.turns.append(ExecutionTurn(source:index,session:s,key:turnKey ?? ExecutionTurn.sessionMarker(at:t),
+                                     started:began ? t : nil,ended:began ? nil : t,aborted:marker == .aborted))
+        if !began, let match = latestResponse[s], match.turn == turnKey {
+          latestResponse.removeValue(forKey:s)
+          if marker == .completed,
+             let timing = fields([("turn-ms",p["duration_ms"]),("ttft-ms",p["time_to_first_token_ms"])]) {
+            h.timings.append((index,match.id,timing))
+          }
         }
-        if k == "turn_aborted", latestResponse[s]?.turn == turnKey { latestResponse[s] = nil }
-        h.turn(s,index,t,k == "task_started",id:p["turn_id"] as? String)
+        h.turn(s,index,t,began,archivedKey:turnKey)
       }
     }
   }
@@ -431,10 +447,12 @@ extension LogReader {
 
 extension LogReader {
   // Dedicated local usage folders only. Never save response text or prompt fields.
-  func local(_ json: ObjectMap, _ index: Int) {
-    var lab = sources[index].kind == 6 ? LabEvidence.parse(json) : nil
+  func local(_ original: ObjectMap, _ index: Int) {
+    let dedicated = sources[index].kind == 6
+    guard let json = dedicated ? LabResponse.terminal(original) : original else { return }
+    var lab = dedicated ? LabEvidence.parse(json) : nil
     let model = (json["model"] ?? json["modelVersion"] ?? json["model_instance_id"]) as? String ?? ""
-    guard (model.isEmpty && lab?.kind == .restart) ||
+    guard (model.isEmpty && lab != nil && lab?.kind != .request) ||
       model.range(of: #"\A[a-zA-Z0-9./ _:@+-]{1,120}\z"#, options:.regularExpression) != nil else { return }
     let iso = (json["timestamp"] ?? json["created_at"] ?? json["createTime"]) as? String
     let isoTime = iso.flatMap(parseTime)
@@ -442,7 +460,8 @@ extension LogReader {
       guard let value = raw as? NSNumber, !isBoolean(value) else { return nil }
       return raw as? Int
     }
-    guard let when = isoTime ?? unixTime(json["created"]) ?? unixTime(json["created_at"]) else { return }
+    guard let when = isoTime ?? unixTime(json["created"]) ?? unixTime(json["created_at"]) ??
+      (dedicated ? unixTime(json["timestamp"]) : nil) else { return }
     let ollama = json["eval_count"] != nil
     let rawID = json["id"] ?? json["responseId"] ?? json["response_id"]
     // A generated key needs a real timestamp. Never collapse every invalid
@@ -459,7 +478,7 @@ extension LogReader {
         h.labEvents.append(LabEvent(source:index,id:identifier,time:when,model:model,evidence:lab))
       }
     }
-    if lab?.kind == .restart { return }
+    if lab?.kind == .restart || model.isEmpty { return }
     let valid = reportedCount
     var counts = Counts()
     if ollama {
@@ -480,14 +499,16 @@ extension LogReader {
       guard let input=valid(stats["input_tokens"]),let output=valid(stats["total_output_tokens"]) else { return }
       let thinking=valid(stats["reasoning_output_tokens"])
       guard (thinking ?? 0)<=output else { return }
-      var extra=[String:Int]()
-      for (name,field) in [("reported-tps","tokens_per_second"),("ttft-ms","time_to_first_token_seconds"),
-                           ("load-ms","model_load_time_seconds")] {
-        guard let n=stats[field] as? NSNumber, !isBoolean(n),
-              (0...86400).contains(n.doubleValue) else { continue }
-        extra[name]=Int(milliUnits(n.doubleValue))
-      }
+      let extra = LabResponse.studioTiming(stats,legacy:false,rateLimit:dedicated ? 1_000_000 : 86_400)
       counts=Counts(fresh:input,output:output,reasoning:thinking,telemetry:extra)
+    } else if lab?.runtime == "llama.cpp", json["usage"] == nil,
+              json["tokens_evaluated"] != nil || json["tokens_predicted"] != nil {
+      // Native /completion reports all prompt tokens, including reads.
+      // tokens_cached describes the resulting context, not the cache hit.
+      guard let stop = json["stop"] as? NSNumber, isBoolean(stop), stop.boolValue,
+            let input = valid(json["tokens_evaluated"]), let output = valid(json["tokens_predicted"])
+      else { return }
+      counts = Counts(fresh:input,output:output)
     } else if let u = json["usageMetadata"] as? ObjectMap {
       guard let input = valid(u["promptTokenCount"]), let output = valid(u["candidatesTokenCount"]) else { return }
       let reads = valid(u["cachedContentTokenCount"]) ?? 0
@@ -534,28 +555,69 @@ extension LogReader {
       counts = Counts(fresh:input,cached:valid(json["cached"]) ?? 0,output:out)
         .notingCache(json["cached"], input: input)
     }
-    if let t=json["timings"] as? ObjectMap, !ollama {
+    if lab?.runtime == "lmstudio", LabResponse.lmStudioLegacy(json), let stats = json["stats"] as? ObjectMap {
+      var extra = counts.telemetry ?? [:]
+      extra.merge(LabResponse.studioTiming(stats,legacy:true)) { old,_ in old }
+      counts.telemetry = extra
+    }
+    if let t=json["timings"] as? ObjectMap, !ollama, lab == nil || lab?.runtime == "llama.cpp" {
       func ms(_ key:String) -> Int? {
         guard let n=t[key] as? NSNumber, !isBoolean(n),
-          (0.5...86400000).contains(n.doubleValue) else { return nil }
+          (0...86400000).contains(n.doubleValue), dedicated || n.doubleValue >= 0.5 else { return nil }
         return Int(n.doubleValue.rounded())
       }
       var extra=counts.telemetry ?? [:]
-      if let n=valid(t["predicted_n"]), n==counts.output, let duration=ms("predicted_ms") {
+      let predicted = valid(t["predicted_n"])
+      if predicted == counts.output, let duration=ms("predicted_ms") {
         extra["eval-ms"]=duration
       }
-      if let n=valid(t["prompt_n"]), let read=valid(t["cache_n"] ?? 0),
-         n+read==counts.fresh+counts.cached, (counts.cached==read || !counts.cacheObserved),
-         counts.write==nil, let duration=ms("prompt_ms") {
-        counts.cached=read
-        counts.fresh=n
+      let fallbackRead = dedicated && counts.cacheObserved ? counts.cached : 0
+      let read = valid(t["cache_n"] ?? fallbackRead)
+      let processed = valid(t["prompt_n"])
+      let total = counts.fresh + counts.cached
+      let duration = ms("prompt_ms")
+      if dedicated {
+        if let predicted, predicted != counts.output { extra["timing-conflict"] = 1 }
+        if let read, counts.cacheObserved && counts.cached != read { extra["timing-conflict"] = 1 }
+        if let processed, let read, processed + read != total,
+           t["cache_n"] != nil || counts.cacheObserved || processed > total {
+          extra["timing-conflict"] = 1
+        }
+      }
+      if let n = processed, let read, n+read == total, (counts.cached==read || !counts.cacheObserved),
+         counts.write==nil, dedicated || duration != nil {
+        // A missing timer cannot erase a separately reported cache count.
+        counts.cached = read
+        counts.fresh = n
         if t["cache_n"] != nil { extra["cache-observed"] = 1 }
-        extra["prefill-count"]=n
-        extra["prefill-ms"]=duration
+        if let duration {
+          extra["prefill-count"] = n
+          extra["prefill-ms"] = duration
+        }
       }
       if !extra.isEmpty { counts.telemetry=extra }
     }
     enrich(json,&counts)
+    if dedicated {
+      // Optional exporter times can be fractional milliseconds. Keep
+      // provider-specific values when both the envelope and runtime report.
+      var fields = counts.telemetry ?? [:]
+      for (source,destination) in [("time_to_first_token_ms","ttft-ms"),("duration_ms","total-ms")] {
+        if fields[destination] == nil, let n = json[source] as? NSNumber, !isBoolean(n),
+           (0...86_400_000).contains(n.doubleValue) {
+          fields[destination] = Int(n.doubleValue.rounded())
+        }
+      }
+      counts.telemetry = fields.isEmpty ? nil : fields
+    }
+    if dedicated && LabResponse.remote(json) {
+      // Keep usage once for the source, excluding remote execution from
+      // local rates and residency evidence. Never store the remote host.
+      var fields = counts.telemetry ?? [:]
+      for key in ["eval-ms","prefill-ms","prefill-count","ttft-ms","load-ms","total-ms"] { fields[key] = nil }
+      fields["remote-execution"] = 1
+      counts.telemetry = fields
+    }
     if lab?.kind == .request && counts.telemetry?["finish-code"] == 5 { lab?.kind = .failed }
     counts.lab = lab
     lab?.apply(to: &counts)

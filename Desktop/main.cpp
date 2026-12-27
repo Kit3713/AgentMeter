@@ -782,6 +782,8 @@ class Window : public QWidget {
     QDateEdit *through = new QDateEdit(QDate::currentDate());
     QPushButton *load = new QPushButton("Load range");
     QFutureWatcher<Snapshot> history;
+    quint64 rangeRevision = 0;
+    quint64 requestedRange = 0;
     QFutureWatcher<QJsonObject> planWatcher;
     QJsonObject cliLimits;
     QuotaSchedule planSchedule;
@@ -1430,6 +1432,8 @@ class Window : public QWidget {
         if (visible) panel.show();
         if (path->text()!=prefs.value("local").toString()) {
             prefs.setValue("local",path->text());
+            ++rangeRevision;
+            past = {};
             watcher.waitForFinished();
             reader = std::make_shared<Reader>();
             data = {};
@@ -1558,7 +1562,9 @@ class Window : public QWidget {
                 cards[i]->show();
             }
         }
-        selection->setText(first<0 ? (historic() ? QString("Range  ·  %1 records  ·  %2 read errors").arg(scope.records).arg(past.unreadable) : QString("Today  ·  select a bar or row")) :
+        selection->setText(first<0 ? (historic() ? QString("Range  ·  %1  ·  %2")
+                           .arg(scope.records==1 ? QString("1 record") : QString("%1 records").arg(scope.records),
+                                past.unreadable==1 ? QString("1 read error") : QString("%1 read errors").arg(past.unreadable)) : QString("Today  ·  select a bar or row")) :
                            QDateTime::fromSecsSinceEpoch(first*60).toString(historic() ? "dd MMM hh:mm" : "hh:mm")+"   ·   "+
                            QLocale().toString(scope.total())+" tokens   ·   "+QString::number(scope.records)+" records");
         if (historic() && past.partial && past.collectionError.isEmpty())
@@ -1922,6 +1928,7 @@ public:
             date->setMaximumDate(QDate::currentDate());
             dates->addWidget(date);
         }
+        load->setToolTip("Read saved measurements for the selected dates. The live collector keeps importing in the background.");
         dates->addWidget(load);
         dates->addStretch();
         body->addLayout(dates);
@@ -2143,10 +2150,12 @@ public:
             }
         });
         connect(period,&QComboBox::currentIndexChanged,this,[this](int index){
+            ++rangeRevision;
             const auto today = QDate::currentDate();
             const auto start = index==1 ? today.addDays(-6) : index==2 ? QDate(today.year(),today.month(),1) :
                 index==3 ? today.addDays(-29) : index==4 ? QDate(1970,1,1) : today;
             for (auto *date : {from,through}) {
+                date->setMaximumDate(today);
                 date->setVisible(index>0);
                 date->setEnabled(index==5);
             }
@@ -2166,6 +2175,7 @@ public:
             resetSlice();
         });
         for (auto *date : {from,through}) connect(date,&QDateEdit::dateChanged,this,[this]{
+            ++rangeRevision;
             past = {};
             resetSlice();
         });
@@ -2176,6 +2186,7 @@ public:
             }
             chosen.clear();
             const auto start = from->date(), stop = through->date();
+            requestedRange = rangeRevision;
             auto path = prefs.value("local").toString();
             load->setEnabled(false);
             load->setText("Reading…");
@@ -2183,11 +2194,11 @@ public:
             from->setEnabled(false);
             through->setEnabled(false);
             history.setFuture(QtConcurrent::run([start,stop,path]{
-                return Reader(start,stop).scan(TestProfile::home(),path,true);
+                return Reader::history(TestProfile::home(),path,start,stop);
             }));
         });
         connect(&history,&QFutureWatcher<Snapshot>::finished,this,[this]{
-            if (period->currentIndex()) past = history.result();
+            if (period->currentIndex() && requestedRange == rangeRevision) past = history.result();
             updateSources();
             load->setText("Load range");
             load->setEnabled(true);
@@ -2298,7 +2309,9 @@ public:
         const auto reason = data.coverageMessage();
         const auto state = !data.now ? QString("Starting…") : !data.collectionError.isEmpty() ? QString("Unavailable") :
                            !reason.isEmpty() ? reason : QDateTime::fromSecsSinceEpoch(data.now).toString("hh:mm:ss");
-        const auto description = TestProfile::interactive() ? QString("Test profile · %1 files").arg(data.files)
+        const auto description = TestProfile::interactive()
+            ? (data.files==1 ? QString("Test profile · 1 file") : QString("Test profile · %1 files").arg(data.files))
+            : data.files==1 ? QString("1 local file")
             : data.files ? QString("%1 local files").arg(data.files) : QString("No logs today · see Settings");
         status->setToolTip(!reason.isEmpty() ? reason : !server.isListening() && !testing
                            ? QString("Live dashboard IPC is unavailable. Reading cached counts.") : QString());
@@ -2733,8 +2746,16 @@ int selfTest()
     auto old = cc;
     old.replace(ts,prior).replace("\"m\"","\"older\"");
     if (!write(".claude/projects/a.jsonl",old)) return 21;
+    // The GUI reads only saved events. It must not steal a pending line or
+    // a backfill cursor from the live collector when changing dates.
+    const auto beforeImport = Reader::history(dir.path(),dir.filePath("local"),prev,prev);
+    if (!beforeImport.collectionError.isEmpty() || beforeImport.all.records ||
+        !beforeImport.coverage.value("archiveOnly").toBool()) return 54;
     const auto archive = Reader::usageFixture(prev,prev).scan(dir.path(),dir.filePath("local"),true);
     if (archive.all.total()!=108 || archive.models.size()!=1) return 22;
+    const auto afterImport = Reader::history(dir.path(),dir.filePath("local"),prev,prev);
+    if (afterImport.all.total()!=108 || !afterImport.coverage.value("archiveOnly").toBool() ||
+        !afterImport.impact.value("processes").toArray().isEmpty()) return 55;
     const auto fallback = dir.filePath("test-summary.json");
     if (!saveSummary(s,fallback)) return 16;
     const auto cache = readSummary("models","deepseek",fallback);

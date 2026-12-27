@@ -80,11 +80,13 @@ class AnalyticsPanel final : public QWidget
     int tileCount = 0;
     int columns = 0;
     QLabel *message = new QLabel(this);
+    QLabel *scopeNote = new QLabel(this);
     QWidget *receipt = new QWidget(this);
     QLabel *outcome = new QLabel(receipt);
     QLabel *activity = new QLabel(this);
     QLabel *breakdown = new QLabel(this);
     QLabel *timingTitle = new QLabel(this);
+    QToolButton *lifetime = new QToolButton(this);
     QToolButton *earlier = new QToolButton(this);
     QToolButton *later = new QToolButton(this);
     QTableWidget *heatmap = new QTableWidget(7, 24, this);
@@ -361,10 +363,9 @@ class AnalyticsPanel final : public QWidget
         auto *zone = new QLineEdit(report.value("timezone").toString(), dialog);
         zone->setPlaceholderText(tr("UTC or an IANA time zone"));
         form->addRow(tr("Time zone"), zone);
-        const auto first = report.value("from").toInteger();
+        const auto start = report.value("from").toInteger();
         const auto last = report.value("until").toInteger();
         const auto prior = report.value("comparison").toObject();
-        const auto start = first ? first : (std::max)(qint64(0), last - 7 * 86400);
         const auto date = [dialog, zone, form](const QString &title, qint64 stamp) {
             auto *input = new QDateTimeEdit(dialog);
             input->setCalendarPopup(true);
@@ -412,6 +413,34 @@ class AnalyticsPanel final : public QWidget
         dialog->open();
     }
 
+    void showQuery()
+    {
+        const auto replay = workspace.value("replay").toObject();
+        if (replay.isEmpty()) return;
+        auto *dialog = new QDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(replay.value("shell").toBool() ?
+            tr("CLI query · Bash, Zsh or PowerShell") : tr("CLI arguments · JSON"));
+        auto *layout = new QVBoxLayout(dialog);
+        auto *note = new QLabel(dialog);
+        note->setTextFormat(Qt::PlainText);
+        note->setWordWrap(true);
+        note->setText(replay.value("note").toString());
+        layout->addWidget(note);
+        auto *text = new QPlainTextEdit(dialog);
+        text->setObjectName("analyticsQueryText");
+        text->setAccessibleName(tr("CLI arguments for this chart"));
+        text->setReadOnly(true);
+        text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        text->setPlainText(replay.value("text").toString());
+        layout->addWidget(text, 1);
+        auto *close = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+        connect(close, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+        layout->addWidget(close);
+        dialog->resize(560, 250);
+        dialog->open();
+    }
+
     void buildMenus()
     {
         for (auto *button : {period, saved, filter}) {
@@ -442,6 +471,8 @@ class AnalyticsPanel final : public QWidget
         menu->clear();
         openSaved->clear();
         menu->addAction(tr("Save dashboard as…"), this, &AnalyticsPanel::saveView);
+        if (workspace.contains("replay"))
+            menu->addAction(tr("Show CLI query…"), this, &AnalyticsPanel::showQuery)->setObjectName("analyticsQuery");
         const auto names = workspace.value("saved").toArray();
         if (!names.isEmpty()) {
             menu->addMenu(openSaved);
@@ -574,6 +605,10 @@ class AnalyticsPanel final : public QWidget
         const auto title = group->currentText();
         breakdown->setText(rows.isEmpty() ? tr("No matching observations") :
             tr("%1  ·  %2–%3 of %4").arg(title).arg(offset + 1).arg(offset + rows.size()).arg(matches));
+        const auto action = workspace.value("lifetimes").toObject();
+        lifetime->setText(action.value("title").toString());
+        lifetime->setToolTip(action.value("hint").toString());
+        lifetime->setVisible(!action.isEmpty());
         earlier->setVisible(workspace.contains("previousPage"));
         later->setVisible(workspace.contains("nextPage"));
         rank->clearContents();
@@ -620,7 +655,9 @@ class AnalyticsPanel final : public QWidget
         populate(metric, workspace.value("metrics").toArray(), report.value("metric").toString());
         back->setEnabled(!history.isEmpty());
         compare->setChecked(workspace.contains("baseline"));
-        compare->setEnabled(options.value("--since").toString() != "all" || compare->isChecked());
+        compare->setEnabled(workspace.value("canCompare").toBool());
+        scopeNote->setText(workspace.value("scopeNote").toString());
+        scopeNote->setVisible(!scopeNote->text().isEmpty());
         displayMenus();
         displayCards();
         const auto summary = workspace.value("retention").toObject().value("summary").toString();
@@ -749,7 +786,7 @@ public:
         charts->setContentsMargins(0, 0, 4, 0);
         charts->setSpacing(8);
         scroll->setWidget(body);
-        for (auto *label : {dates, message, activity, breakdown, timingTitle, policy}) {
+        for (auto *label : {dates, message, scopeNote, activity, breakdown, timingTitle, policy}) {
             label->setTextFormat(Qt::PlainText);
             label->setWordWrap(true);
             label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -770,6 +807,9 @@ public:
             tiles.append(tile);
         }
         charts->addLayout(cards);
+        scopeNote->setObjectName("analyticsScope");
+        scopeNote->hide();
+        charts->addWidget(scopeNote);
         message->setStyleSheet("QLabel { color:#ffb570; }");
         charts->addWidget(message);
         activity->setText(tr("Activity by hour   ·   Gray = no records    Orange = unknown    Dot = zero"));
@@ -795,6 +835,9 @@ public:
         auto *heading = new QHBoxLayout;
         breakdown->setObjectName("chartTitle");
         heading->addWidget(breakdown, 1);
+        lifetime->setObjectName("analyticsLifetime");
+        lifetime->hide();
+        heading->addWidget(lifetime);
         earlier->setText(tr("Previous"));
         later->setText(tr("Next"));
         heading->addWidget(earlier);
@@ -852,6 +895,10 @@ public:
         connect(group, &QComboBox::activated, this, [this] { change("--by", group->currentData().toString()); });
         connect(metric, &QComboBox::activated, this, [this] { change("--metric", metric->currentData().toString()); });
         connect(back, &QToolButton::clicked, this, [this] { if (!history.isEmpty()) select(history.last(), true); });
+        connect(lifetime, &QToolButton::clicked, this, [this] {
+            const auto target = workspace.value("lifetimes").toObject().value("options").toObject();
+            if (!target.isEmpty()) select(target);
+        });
         connect(earlier, &QToolButton::clicked, this, [this] { select(workspace.value("previousPage").toObject()); });
         connect(later, &QToolButton::clicked, this, [this] { select(workspace.value("nextPage").toObject()); });
         connect(compare, &QCheckBox::clicked, this, [this](bool enabled) {

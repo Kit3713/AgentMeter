@@ -74,10 +74,19 @@ final class DesktopSession {
     if input["resourcesOnly"] as? Bool == true {
       return ["impact":try object(impact)]
     }
+    // A date selection in a running dashboard reads the collector's committed
+    // snapshot. An explicit CLI --scan may still import on a headless host.
+    let archiveOnly = input["archiveOnly"] as? Bool == true
+    guard !archiveOnly || (!current && !localOnly && input["collect"] as? Bool != true) else {
+      throw EngineFailure("Select an archive range or a live collection.")
+    }
     let sample = collecting && now >= nextMinute && impact.load.seconds > 0
-    let update = try UsageIndex.update(now:now, budgetMS:input["unlimited"] as? Bool == true ? 0 : 400,
-                                       localOnly:localOnly, samples:sample ? [impact.load] : [], cache:indexCache)
-    if sample && !update.busy { nextMinute = now - now%60 + 60 }
+    var update = IndexResult(now:now)
+    if !archiveOnly {
+      update = try UsageIndex.update(now:now, budgetMS:input["unlimited"] as? Bool == true ? 0 : 400,
+                                     localOnly:localOnly, samples:sample ? [impact.load] : [], cache:indexCache)
+      if sample && !update.busy { nextMinute = now - now%60 + 60 }
+    }
     let db = try Archive(resolveSessions:!localOnly)
     var response: ObjectMap = ["index":update.json, "impact":try object(impact)]
     let profileChanged = prior?.home != context.home || prior?.support != context.support ||
@@ -86,6 +95,15 @@ final class DesktopSession {
     do {
       try db.withSnapshot {
         let version = try db.generation()
+        if archiveOnly {
+          // Missing coverage on a pre-index archive is unknown. Never turn
+          // it into an assertion that every source was imported successfully.
+          var coverage = try db.coverage()
+          coverage["generation"] = version
+          coverage["archiveOnly"] = true
+          coverage["partial"] = coverage["partial"] as? Bool ?? true
+          response["index"] = coverage
+        }
         let reset = profileChanged || period?.lowerBound != start || end < (period?.upperBound ?? 0)
         let changed = try generation.map { try db.dirtyStart(since:$0) } ?? 0
         var earliest = reset || generation == nil ? 0 : changed
@@ -93,7 +111,7 @@ final class DesktopSession {
         if let upcoming = nextEvent, upcoming < end || earliest != nil {
           earliest = min(earliest ?? upcoming, upcoming)
         }
-        if generation != version || reset {
+        if current && (generation != version || reset) {
           limits = try db.quotaSamples(now - 86_400, now+1)
         }
         if let dirty = earliest {
@@ -207,35 +225,8 @@ final class DesktopSession {
   }
 
   static func applySignals(_ h:History, db:Archive, signals:[ObjectMap], impact:Impact?) throws -> [Agent] {
-    for (id,a) in h.lastSeen where a.running {
-      h.lastSeen[id]?.running = false
-      h.lastSeen[id]?.signal = nil
-      h.lastSeen[id]?.processID = nil
-      h.lastSeen[id]?.processBorn = nil
-      h.lastSeen[id]?.busySince = nil
-      h.lastSeen[id]?.jobs = nil
-      h.lastSeen[id]?.jobsPartial = nil
-    }
-    var turns = [String:ExecutionTurn]()
-    try db.visitTurns(h.now-21600,h.now+1) { turn in
-      let old = turns[turn.session]
-      let previous = old?.started ?? old?.ended ?? 0
-      let at = turn.started ?? turn.ended ?? 0
-      // A late end marker for an older turn must not close a newer turn.
-      if previous > at || (previous == at && old?.ended == nil && turn.ended != nil) { return }
-      turns[turn.session] = turn
-    }
-    for (id,turn) in turns {
-      let last = h.lastSeen[id]?.last ?? 0
-      let t = turn.ended ?? turn.started ?? 0
-      guard max(t,last) >= h.now-900 else { continue }
-      if let end = turn.ended {
-        if end >= last { h.turn(id,turn.source,end,false,archivedKey:turn.key) }
-      } else if let start = turn.started {
-        h.turn(id,turn.source,max(start,last),true,archivedKey:turn.key)
-        h.lastSeen[id]?.busySince = start
-      }
-    }
+    h.clearBusySignals(replayingTurns:true)
+    try h.restoreTurnSignals(from:db)
     var waiting = [Agent]()
     for entry in signals {
       guard let key = entry["key"] as? String, let index = keys.firstIndex(of:key), sources[index].kind == 1,

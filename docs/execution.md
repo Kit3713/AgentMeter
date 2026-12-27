@@ -24,6 +24,12 @@ Use a returned `id` with `--root`. Rows arrive parent first. Each row has a kind
 
 A busy signal means the provider or a verified terminal job reported activity. **Recent** means a signal in the last two minutes and does not prove a job is still running. **Waiting** requires an explicit wait signal and a matching process lifetime. **Finished** applies to a reported end and includes interrupted turns, which also show an aborted outcome. Missing, conflicting or silent evidence can leave the state **Unknown**. A running model server does not prove inference. Branch state describes the selected node, even if its descendants have different states.
 
+### Codex sessions without token records
+
+An older Codex log can report a task start and completion without a turn ID. These markers establish session activity only. They do not create a separate turn row or establish elapsed time across two unidentified markers. A start expires after 15 minutes of silence. A response from a different named turn cannot renew an expired start.
+
+Usage requires a response-level `token_usage_record`. The reader counts each response ID once per account. Repeated `token_count.info` summaries, cumulative thread totals and completion totals contribute no extra tokens. When a branch has no measured responses, its detailed result has `records: 0` and omits the token total. That branch can still be busy or finished.
+
 ## Reading the measurements
 
 `overall` covers all matched rows before pagination. Add each direct measurement once, or use the inclusive values of the selected roots. Never sum inclusive values from every level. A synthetic session with 60 tokens of its own, 10 from a helper and 20 from a verified nested session has 90 branch tokens. Each helper, turn or nested session owns its own responses. Tool-call and finish counts include only events reporting those fields. Check the known counts beside them. API estimates include priced responses only. An asterisk indicates incomplete price coverage.

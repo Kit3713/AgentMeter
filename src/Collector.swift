@@ -54,11 +54,20 @@ final class Collector {
     h.names = db.names()
     h.restoring = true
     defer { h.restoring = false }
-    try db.visit(h.since, h.now + 121) { id, f in
+    // Only recent responses participate in live turn / helper attribution.
+    // Avoid the additional joins over the entire week of retained events.
+    let boundary = max(h.since, h.now - 1800)
+    try db.visit(h.since,boundary) { id, f in
       h.record(id, f.source, f.model, f.session, f.time, f.counts)
     }
-    if let data = try? Data(contentsOf:cache), let previous = try? JSONDecoder().decode(Meter.self,from:data),
-       previous.matchesProfiles { h.resume(previous) }
+    try db.visit(boundary,h.now+121,helpers:true) { id, f in
+      h.record(id,f.source,f.model,f.session,f.time,f.counts,turnKey:f.turnKey)
+      if let helper = f.helper { h.child(f.session,helper,f.time,f.model) }
+    }
+    let archived = try h.restoreTurnSignals(from:db)
+    if let previous = ExecutionSnapshot.read(Meter.self,cache), MonitorCommand.valid(previous) {
+      h.resume(previous,excluding:archived)
+    }
     try files.attach(db)
   }
 
@@ -348,16 +357,7 @@ final class Collector {
   private var waiting = [Agent]()
   func busy() {
     waiting.removeAll(keepingCapacity:true)
-    for (k, a) in h.lastSeen
-    where a.running && (sources[a.provider].kind != 0 || h.now - a.last > 900) {
-      h.lastSeen[k]?.jobs = nil
-      h.lastSeen[k]?.jobsPartial = nil
-      h.lastSeen[k]?.running = false
-      h.lastSeen[k]?.busySince = nil
-      h.lastSeen[k]?.processID = nil
-      h.lastSeen[k]?.processBorn = nil
-      h.lastSeen[k]?.signal = nil
-    }
+    h.clearBusySignals()
     for index in available where sources[index].kind==1 {
       guard let dir=sources[index].configRoot?.appendingPathComponent("sessions") else { continue }
       for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []

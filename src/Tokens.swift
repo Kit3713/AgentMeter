@@ -63,6 +63,7 @@ final class TokenCounter {
     progress.now = now
     progress.exhausted = false
     read(until:deadline)
+    history.clearBusySignals()
     for folder in folders where folder.kind == 1 {
       for q in QuotaBridge.receipts(folder.profile,now:now) where q.time <= now + 5 { history.observe(q) }
     }

@@ -50,6 +50,9 @@ extension AnalyticsReport {
       } else {
         reporting = try readUsage(period, hosts: eligible, window: start..<end, usage: usage)
         period.warnings.append("Only opted-in, synchronized usage for complete minutes is included.")
+        if query.metric == "cached" {
+          period.warnings.append("Synced cache totals count recorded reads. Per-request cache coverage is unavailable.")
+        }
       }
       try period.checkLimit()
       if reporting < known.count {

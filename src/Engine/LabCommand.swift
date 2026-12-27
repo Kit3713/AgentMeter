@@ -62,7 +62,7 @@ struct LabQuery {
     var row = input
     let fields = ["source", "hostID", "platform", "runtime", "model", "runtimeVersion", "modelRevision",
                   "quantization", "contextTokens", "concurrency", "state", "queueDepth",
-                  "inputBand", "cachedBand", "outputBand"]
+                  "inputBand", "cachedBand", "outputBand", "backend"]
     let dimensions: [String?] = fields.map { field in
       if let text = row[field] as? String { return text }
       if let count = row[field] as? Int { return String(count) }
@@ -76,7 +76,7 @@ struct LabQuery {
     if details {
       var parts = [row["source"] as? String, row["model"] as? String ?? "Runtime events",
                    row["hostID"] as? String, row["platform"] as? String, row["runtime"] as? String,
-                   row["runtimeVersion"] as? String, row["modelRevision"] as? String,
+                   row["backend"] as? String, row["runtimeVersion"] as? String, row["modelRevision"] as? String,
                    row["quantization"] as? String].compactMap { $0 }
       if let context = row["contextTokens"] as? Int { parts.append("context \(context)") }
       if comparing {
@@ -161,10 +161,15 @@ private final class LabScan {
   private var groups = [LabGroup: LabStatistics]()
   private var pairs = [LabCohort: LabPair]()
   private static let limit = EngineFailure("Narrow the lab filters. Exact ranks cover up to 100,000 events, 256 builds or 1,024 matched groups.", 2)
-  private var observed = 0, invalid = 0, metadataMissing = 0, unmatched = 0
+  private var observed = 0, invalid = 0, metadataMissing = 0, unmatched = 0, remote = 0
   init(query: LabQuery) { self.query = query }
 
   func add(time: Int, source: Int, model: String, evidence: LabEvidence?, counts: Counts?) throws {
+    if counts?.telemetry?["remote-execution"] == 1 {
+      if query.state == nil, query.model == nil || model == query.model,
+         query.runtime == nil || query.runtime == "ollama" { remote += 1 }
+      return
+    }
     guard query.model == nil || model == query.model,
           query.runtime == nil || evidence?.runtime == query.runtime,
           query.state == nil || evidence?.state?.rawValue == query.state else { return }
@@ -208,6 +213,7 @@ private final class LabScan {
     var result: [String: Any] = [
       "schema": 1, "from": query.start, "until": query.end, "observations": observed,
       "withoutMetadata": metadataMissing, "invalid": invalid, "partial": partial,
+      "remoteExcluded": remote,
       "state": partial ? "partial" : observed > 0 ? "recorded" : "no-records",
       "lastIndexed": settings["lastIndexed"] as Any? ?? NSNull(), "percentiles": "nearest-rank"
     ]
@@ -245,6 +251,9 @@ private final class LabScan {
         return query.identified(group.json.merging(summary) { a, _ in a })
       }
       result["note"] = "Request timings cover measured completions. Failures include out-of-memory events. Energy covers only attributed measurements."
+    }
+    if remote > 0, let note = result["note"] as? String {
+      result["note"] = note + " Excluded \(remote) remote Ollama " + (remote == 1 ? "request." : "requests.")
     }
     return result
   }

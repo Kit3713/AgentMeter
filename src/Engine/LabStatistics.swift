@@ -31,13 +31,14 @@ struct LabQuantiles {
 
 struct LabGroup: Hashable {
   let source: Int, model: String
-  let runtime: String?, hostID: String?, platform: String?, runtimeVersion: String?
+  let runtime: String?, backend: String?, hostID: String?, platform: String?, runtimeVersion: String?
   let modelRevision: String?, quantization: String?, context: Int?
 
   init(source: Int, model: String, evidence: LabEvidence?) {
     self.source = source
     self.model = model
     runtime = evidence?.runtime
+    backend = evidence?.backend
     hostID = evidence?.hostID
     platform = evidence?.platform
     runtimeVersion = evidence?.runtimeVersion
@@ -46,13 +47,13 @@ struct LabGroup: Hashable {
     context = evidence?.context
   }
   var sortKey: String {
-    [String(source), model, runtime ?? "", hostID ?? "", platform ?? "", runtimeVersion ?? "",
+    [String(source), model, runtime ?? "", backend ?? "", hostID ?? "", platform ?? "", runtimeVersion ?? "",
      modelRevision ?? "", quantization ?? "", String(context ?? 0)].joined(separator: "|")
   }
   var json: [String: Any] {
     [
       "source": keys[source], "model": model.isEmpty ? NSNull() : model as Any,
-      "runtime": runtime as Any? ?? NSNull(), "hostID": hostID as Any? ?? NSNull(),
+      "runtime": runtime as Any? ?? NSNull(), "backend": backend as Any? ?? NSNull(), "hostID": hostID as Any? ?? NSNull(),
       "platform": platform as Any? ?? NSNull(), "runtimeVersion": runtimeVersion as Any? ?? NSNull(),
       "modelRevision": modelRevision as Any? ?? NSNull(), "quantization": quantization as Any? ?? NSNull(),
       "contextTokens": context as Any? ?? NSNull()
@@ -61,18 +62,21 @@ struct LabGroup: Hashable {
 }
 
 final class LabStatistics {
-  static let timingKeys = ["queue-ms", "ttft-ms", "load-ms", "prefill-ms", "eval-ms", "total-ms"]
+  static let timingKeys = ["queue-ms", "ttft-ms", "load-ms", "prefill-ms", "eval-ms", "total-ms",
+                           "first-content-ms", "inter-token-ms"]
   static let speeds = ["prefill-tps", "decode-tps", "reported-tps", "overall-tps"]
   // One ordered measurement contract powers both inspectors. Keep personal
   // labels and raw request IDs out of the metadata sent to UI clients.
   static let guide: [[String: String]] = [
     ["key":"ttft-ms", "label":"First token", "unit":"ms", "reason":"Time to the first output token. A runtime may count reasoning before visible content."],
+    ["key":"first-content-ms", "label":"First content", "unit":"ms", "reason":"vLLM scheduling to first visible text. Reasoning or tool tokens may precede text."],
+    ["key":"inter-token-ms", "label":"Inter-token latency", "unit":"ms", "reason":"vLLM mean time between successive output tokens per request. Single-token responses have no interval."],
     ["key":"decode-tps", "label":"Decode", "unit":"tok/s", "reason":"Generated tokens per measured decode second. vLLM times the intervals after the first token."],
     ["key":"prefill-tps", "label":"Prefill", "unit":"tok/s", "reason":"Processed prompt tokens per measured prefill second. Excludes cache reads."],
     ["key":"reported-tps", "label":"Reported generation", "unit":"tok/s", "reason":"Generation speed reported by the runtime for each request."],
     ["key":"overall-tps", "label":"Overall generation", "unit":"tok/s", "reason":"vLLM output rate including prompt processing, excluding scheduler wait."],
     ["key":"queue-ms", "label":"Queue wait", "unit":"ms", "reason":"Time waiting for scheduling before the runtime began work."],
-    ["key":"load-ms", "label":"Model load", "unit":"ms", "reason":"Reported model load duration. The exporter must independently label cold and warm starts."],
+    ["key":"load-ms", "label":"Model load", "unit":"ms", "reason":"Reported load duration. A positive LM Studio v1 request load identifies a cold start. Other runtimes require explicit labels."],
     ["key":"prefill-ms", "label":"Prefill time", "unit":"ms", "reason":"Reported duration of prompt processing."],
     ["key":"eval-ms", "label":"Decode time", "unit":"ms", "reason":"Reported output evaluation duration. Read the decode rate alongside output sizes."],
     ["key":"total-ms", "label":"Total duration", "unit":"ms", "reason":"Total elapsed time when reported. Phase durations can overlap."],
@@ -83,7 +87,7 @@ final class LabStatistics {
 
   private(set) var requests = 0, failures = 0, oom = 0, restarts = 0
   private(set) var first = Int.max, last = 0
-  private var cold = 0, warm = 0
+  private var cold = 0, warm = 0, multipleStreams = 0, timingConflicts = 0
   private var usage = Report.Values()
   private var observations = [String: [Double]]()
   private var timeline = [Int: LabPoint]()
@@ -141,11 +145,15 @@ final class LabStatistics {
     }
     if evidence?.state == .cold { cold += 1 }
     if evidence?.state == .warm { warm += 1 }
+    if evidence?.multipleStreams == true { multipleStreams += 1 }
+    if c.telemetry?["timing-conflict"] == 1 { timingConflicts += 1 }
     usage.add(c)
     if let bin { timeline[bin, default: LabPoint()].add(c) }
     observe("concurrency", evidence?.concurrent.map(Double.init))
     observe("queue-depth", evidence?.queueDepth.map(Double.init))
     observe("overall-tps", evidence?.overallTPS)
+    observe("first-content-ms", evidence?.firstContentMS)
+    if c.output > 1 { observe("inter-token-ms", evidence?.meanInterTokenMS) }
     for key in Self.timingKeys {
       if let n = c.telemetry?[key] { observe(key, Double(n)) }
     }
@@ -154,13 +162,28 @@ final class LabStatistics {
     if let reported = c.telemetry?["reported-tps"] { observe("reported-tps", Double(reported) / 1_000) }
   }
 
+  func metric(_ key: String, _ ranks: LabQuantiles, details: Bool) -> [String: Any] {
+    var fields = ranks.json(details:details)
+    if key == "decode-tps" || key == "prefill-tps",
+       let tokens = usage.sums[key], let duration = usage.sums[key + "-duration"], duration > 0 {
+      fields["timedTokens"] = tokens
+      fields["durationMS"] = duration
+      fields["weightedTPS"] = usage.value(key)
+    }
+    return fields
+  }
+
   func json(details: Bool, usdPerKWh: Double?) -> [String: Any] {
-    let metrics = observations.mapValues { LabQuantiles($0)!.json(details: details) }
+    var metrics = [String:[String:Any]]()
+    for key in observations.keys {
+      if let ranks = quantiles(key) { metrics[key] = metric(key,ranks,details:details) }
+    }
     let energy = observations["energy-wh"]?.reduce(0, +)
     let usd = energy.flatMap { wh in usdPerKWh.map { wh * $0 / 1_000 } }
     var result: [String: Any] = [
       "requests": requests, "completed": completed, "failures": failures, "outOfMemory": oom,
       "restarts": restarts, "cold": cold, "warm": warm, "firstAt": first, "lastAt": last,
+      "unknownStart": completed - cold - warm, "multipleStreams": multipleStreams, "timingConflicts": timingConflicts,
       "metrics": metrics, "energyWh": energy as Any? ?? NSNull(), "electricityUSD": usd as Any? ?? NSNull(),
       "weightedDecodeTPS": usage.value("decode-tps") as Any? ?? NSNull(),
       "weightedPrefillTPS": usage.value("prefill-tps") as Any? ?? NSNull(),
@@ -199,7 +222,11 @@ struct LabPair {
   /// even where a small sample, overlap or a coverage gap suppresses a finding.
   func comparison(_ metric: String, partial: Bool, volumeShift: Bool = false) -> (summary: [String: Any], state: String) {
     let a = before.quantiles(metric), b = after.quantiles(metric)
-    let delta = a.flatMap { old in b.flatMap { new in old.p50 > 0 ? 100 * (new.p50 / old.p50 - 1) : nil } }
+    var delta: Double?
+    if let a, let b, a.p50 > 0 {
+      let change = 100 * (b.p50 / a.p50 - 1)
+      if change.isFinite { delta = change }
+    }
     let state: String
     if partial {
       state = "partial-index"
@@ -217,8 +244,8 @@ struct LabPair {
     } else {
       state = "insufficient"
     }
-    return (["before": a?.json(details: true) as Any? ?? NSNull(),
-             "after": b?.json(details: true) as Any? ?? NSNull(),
+    return (["before": a.map { before.metric(metric,$0,details:true) } as Any? ?? NSNull(),
+             "after": b.map { after.metric(metric,$0,details:true) } as Any? ?? NSNull(),
              "medianChangePct": delta as Any? ?? NSNull(), "state": state], state)
   }
 
@@ -234,7 +261,7 @@ struct LabPair {
     var assessed = 0, excluded = 0
     for name in LabStatistics.timingKeys + LabStatistics.speeds {
       if !before.has(name) && !after.has(name) { continue }
-      let shift = (promptShift && ["prefill-ms","ttft-ms","total-ms","overall-tps"].contains(name))
+      let shift = (promptShift && ["prefill-ms","ttft-ms","first-content-ms","total-ms","overall-tps"].contains(name))
         || (outputShift && ["eval-ms","total-ms","overall-tps"].contains(name))
       let result = comparison(name, partial: partial, volumeShift: shift)
       metrics[name] = result.summary
@@ -265,7 +292,8 @@ struct LabPair {
     let confidence = assessed == 0 ? "insufficient" : cohort.cachedBand < 0 || cohort.queueDepth == nil ? "limited" : "moderate"
     return [
       "source": keys[cohort.source], "hostID": cohort.hostID, "platform": cohort.platform,
-      "runtime": cohort.runtime, "model": cohort.model, "quantization": cohort.quantization,
+      "runtime": cohort.runtime, "backend": cohort.backend as Any? ?? NSNull(),
+      "model": cohort.model, "quantization": cohort.quantization,
       "runtimeVersion": cohort.runtimeVersion as Any? ?? NSNull(),
       "modelRevision": cohort.modelRevision as Any? ?? NSNull(),
       "contextTokens": cohort.context, "concurrency": cohort.concurrent, "state": cohort.state.rawValue,

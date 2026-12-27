@@ -14,7 +14,8 @@ enum AnalyticsWorkspace {
     "reported-tps": "Reported speed", "total-ms": "Total latency", "turn-ms": "Turn time", "load-ms": "Model load",
     "api-microusd": "Est. API cost", "span-seconds": "Observed span", "cpu-pct": "AI CPU",
     "memory-bytes": "AI memory", "write-bps": "Process writes", "runtime-cpu-pct": "Runtime CPU",
-    "write": "Cache writes", "thinking": "Reasoning", "queue-ms": "Queue time", "all": "All matched"
+    "write": "Cache writes", "thinking": "Reasoning", "queue-ms": "Queue time", "all": "All matched",
+    "agent": "Agent (direct)"
   ]
   static func title(_ key: String) -> String {
     titles[key] ?? key.replacingOccurrences(of: "-", with: " ").capitalized
@@ -40,6 +41,7 @@ enum AnalyticsWorkspace {
         ("project", "Project", "Project alias in Finance"),
         ("task", "Task", "Task alias in Finance"),
         ("session", "Session", "Short session key including its profile"),
+        ("agent", "Agent", "Session key for direct usage, or session/helper for a linked helper"),
         ("helper", "Helper", "Session key followed by / and the helper ID")
       ]
     }
@@ -58,11 +60,15 @@ enum AnalyticsWorkspace {
     }
   }
 
-  private static func dateRange(_ range: Range<Int>, _ zone: TimeZone) -> String {
+  private static func dateFormatter(_ zone: TimeZone) -> DateFormatter {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.timeZone = zone
     formatter.dateFormat = "MMM d, yyyy HH:mm:ss"
+    return formatter
+  }
+
+  private static func dateRange(_ range: Range<Int>, _ formatter: DateFormatter) -> String {
     let start = range.lowerBound == 0 ? "First record" : formatter.string(from: dateAt(range.lowerBound))
     return start + " – " + formatter.string(from: dateAt(range.upperBound))
   }
@@ -83,7 +89,13 @@ enum AnalyticsWorkspace {
     }
   }
 
-  private static func present(_ row: inout [String: Any], unit: String, query: AnalyticsQuery) {
+  private static func observations(_ row: [String: Any], formatter: DateFormatter) -> String? {
+    guard let first = row["firstAt"] as? Int, let last = row["lastAt"] as? Int else { return nil }
+    return "First " + formatter.string(from: dateAt(first)) + "  ·  Last " + formatter.string(from: dateAt(last))
+  }
+
+  private static func present(_ row: inout [String: Any], unit: String, query: AnalyticsQuery,
+                              formatter: DateFormatter) {
     func formatted(_ raw: Any?, delta: Bool = false) -> String {
       guard let number = raw as? NSNumber else { return "—" }
       let x = number.doubleValue
@@ -106,7 +118,13 @@ enum AnalyticsWorkspace {
     row["reporting"] = reporting
     var info: [String] = []
     if let host = row["hostState"] as? String { info.append(host.capitalized) }
-    if ["session", "helper"].contains(query.group), let span = row["spanSeconds"] as? Int,
+    if let kind = row["agentKind"] as? String {
+      info.append(kind == "direct" ? "Direct session" : kind == "helper" ? "Linked helper" : "Conflicting links")
+    }
+    if row["state"] as? String == "empty", let prior = row["previous"] as? [String: Any],
+       (prior["records"] as? Int ?? 0) > 0 { info.append("Earlier only") }
+    let identity = ["session", "agent", "helper"].contains(query.group)
+    if identity, row["agentKind"] as? String != "unassigned", let span = row["spanSeconds"] as? Int,
        let active = row["activeMinutes"] as? Int {
       info += [duration(span) + " span", String(active) + " active min"]
     }
@@ -120,8 +138,21 @@ enum AnalyticsWorkspace {
       row["earlier"] = earlier
       row["change"] = change
       tooltip.append("Earlier " + earlier + " · Change " + change)
+      if let known = previous["known"] as? Int, let records = previous["records"] as? Int {
+        tooltip.append("Earlier reporting  \(known) / \(records)")
+      }
+      if row["drillPeriod"] as? String == "previous" {
+        tooltip.append("Open the earlier interval. The current period has no matching time bucket.")
+      }
     }
     if !info.isEmpty { tooltip.append(info.joined(separator: " · ")) }
+    if identity, let dates = observations(row, formatter: formatter) {
+      tooltip.append(dates + " " + query.zone.identifier)
+      if let total = row["total"] as? Int { tooltip.append(total.formatted() + " recorded tokens") }
+      if let priced = row["pricedRecords"] as? Int, let usd = row["estimatedUSD"] as? Double {
+        tooltip.append("API estimate " + APICost.usd(usd) + " · \(priced) / \(records) priced")
+      }
+    }
     row["hint"] = tooltip.joined(separator: "\n")
   }
 
@@ -181,38 +212,54 @@ enum AnalyticsWorkspace {
       options["--offset"] = nil
       return ["title": label, "options": options]
     }
+    let formatter = dateFormatter(query.zone)
     var workspace: [String: Any] = [
       "selection": selection, "groups": choices(groups), "metrics": choices(metrics), "filters": chips,
       "refinements": refinements(query, selection: selection),
       "mode": dimension, "modes": modes, "saved": saved,
-      "range": dateRange(query.period, query.zone), "timings": timings(result["overall"] as? [String: Any] ?? [:])
+      "range": dateRange(query.period, formatter), "timings": timings(result["overall"] as? [String: Any] ?? [:]),
+      "canCompare": query.comparison != nil || query.period.lowerBound >= query.period.count,
+      "replay": try replay(query, selection)
     ]
+    if let action = lifetimes(query, selection) { workspace["lifetimes"] = action }
     let coverage = report.current.coverage
     if !query.fleet && coverage["retentionDays"] != nil {
       let days = coverage["retentionDays"] as? Int
       let label = days.map { $0 == 1 ? "1 calendar day" : "\($0) calendar days" } ?? "All recorded history"
       workspace["retention"] = ["days": days.map(String.init) ?? "all", "summary": label]
     }
-    if let prior = query.comparison { workspace["baseline"] = dateRange(prior, query.zone) }
+    if let prior = query.comparison { workspace["baseline"] = dateRange(prior, formatter) }
     if query.offset > 0 {
-      var page = selection
+      var page = fixed(query, selection)
       page["--offset"] = String(max(0, query.offset - query.limit))
       workspace["previousPage"] = page
     }
     if query.offset + query.limit < (result["matches"] as? Int ?? 0) {
-      var page = selection
+      var page = fixed(query, selection)
       page["--offset"] = String(query.offset + query.limit)
       workspace["nextPage"] = page
     }
     let unit = result["unit"] as? String ?? ""
     if var total = result["overall"] as? [String: Any] {
-      present(&total, unit: unit, query: query)
+      present(&total, unit: unit, query: query, formatter: formatter)
       result["overall"] = total
       workspace["cards"] = cards(total, unit: unit, query: query, coverage: report.current.coverage)
+      var notes = [String]()
+      if query.group == "agent" {
+        notes.append("Each response counts once. Direct session usage excludes linked helpers. Conflicting links stay unassigned.")
+      }
+      if ["--agent", "--session", "--helper"].contains(where: { selection[$0] != nil }),
+         let dates = observations(total, formatter: formatter), let active = total["activeMinutes"] as? Int {
+        notes.append(dates + "  ·  \(active) active min")
+      }
+      if query.fleet && !query.hostMetric && (selection["--account"] != nil || query.group == "account") {
+        notes.append("Synced history stops at account totals. Open Analytics on the reporting machine for model, session and helper details.")
+      }
+      if !notes.isEmpty { workspace["scopeNote"] = notes.joined(separator: "\n") }
     }
     if var rows = result["rows"] as? [[String: Any]] {
       for i in rows.indices {
-        present(&rows[i], unit: unit, query: query)
+        present(&rows[i], unit: unit, query: query, formatter: formatter)
         guard let drill = rows[i]["drill"] as? [String] else { continue }
         rows[i]["destination"] = destination(query, selection, drill, row: rows[i])
       }
@@ -220,7 +267,7 @@ enum AnalyticsWorkspace {
     }
     if var cells = result["heatmap"] as? [[String: Any]] {
       for i in cells.indices {
-        present(&cells[i], unit: unit, query: query)
+        present(&cells[i], unit: unit, query: query, formatter: formatter)
         guard let day = cells[i]["weekday"] as? Int, let hour = cells[i]["hour"] as? Int else { continue }
         let drill = ["--weekday", String(day), "--hour", String(hour)]
         cells[i]["destination"] = destination(query, selection, drill, row: cells[i], cell: true)
@@ -233,18 +280,73 @@ enum AnalyticsWorkspace {
     result["workspace"] = workspace
   }
 
-  private static func destination(_ query: AnalyticsQuery, _ selection: [String: String], _ drill: [String],
-                                  row: [String: Any], cell: Bool = false) -> [String: String] {
+  private static func lifetimes(_ query: AnalyticsQuery, _ selection: [String: String]) -> [String: Any]? {
+    guard !query.fleet, selection["--unassigned-agent"] == nil else { return nil }
+    var next = ["--since": "all", "--by": "agent", "--metric": "total", "--timezone": query.zone.identifier]
+    let title: String, hint: String
+    if let agent = selection["--agent"] ?? selection["--helper"] {
+      next["--agent"] = agent
+      title = "Agent lifetime"
+      hint = "Show all retained direct usage for this software agent across models and projects."
+    } else if let session = selection["--session"] {
+      next["--session"] = session
+      title = "Session lifetime"
+      hint = "Show the full retained session and its helpers across all models and projects."
+    } else {
+      for key in ["--provider", "--account", "--project", "--task", "--unassigned-project", "--unassigned-task"] {
+        next[key] = selection[key]
+      }
+      title = "Agent lifetimes"
+      hint = "Group all retained usage by software agent. Keep provider, account, project and task filters."
+    }
+    guard next != selection else { return nil }
+    return ["title": title, "hint": hint, "options": next]
+  }
+
+  private static func fixed(_ query: AnalyticsQuery, _ selection: [String: String]) -> [String: String] {
     var next = selection
-    next["--offset"] = nil
-    // A relative interval becomes fixed at the time of the click.
+    next["--timezone"] = query.zone.identifier
     next["--since"] = String(query.period.lowerBound)
     next["--until"] = String(query.period.upperBound)
     if let prior = query.comparison {
       next["--compare"] = nil
       next["--compare-since"] = String(prior.lowerBound)
       next["--compare-until"] = String(prior.upperBound)
-      if drill.contains("--since") {
+    }
+    return next
+  }
+
+  /// Provide the displayed query only to the local, labeled workspace.
+  /// Use an argument array when a filter cannot be shown as a plain shell word.
+  private static func replay(_ query: AnalyticsQuery, _ selection: [String: String]) throws -> [String: Any] {
+    var flags = fixed(query, selection)
+    flags["--heatmap"] = ""
+    if query.details { flags["--details"] = "" }
+    var args = ["analytics"]
+    for key in flags.keys.sorted() {
+      args.append(key)
+      if let value = flags[key], !value.isEmpty { args.append(value) }
+    }
+    args.append("--json")
+    let clean = args.allSatisfy { $0.range(of: #"\A[A-Za-z0-9_.:/+ -]+\z"#, options: .regularExpression) != nil }
+    let words = ["agentmeter"] + args
+    let text: String
+    if clean { text = words.map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " ") }
+    else { text = String(decoding: try JSONSerialization.data(withJSONObject: words), as: UTF8.self) }
+    let usage = clean ? "" : "Pass this JSON argument list to a process API. "
+    return ["arguments": args, "text": text, "shell": clean,
+            "note": usage + "Includes private filters. Rerunning reads the latest records for these exact times. Replace --json with --csv for the table."]
+  }
+
+  private static func destination(_ query: AnalyticsQuery, _ selection: [String: String], _ drill: [String],
+                                  row: [String: Any], cell: Bool = false) -> [String: String] {
+    var next = fixed(query, selection)
+    next["--offset"] = nil
+    if query.comparison != nil && drill.contains("--since") {
+      if row["drillPeriod"] as? String == "previous" {
+        next["--compare-since"] = nil
+        next["--compare-until"] = nil
+      } else {
         next["--compare-since"] = (row["previousFrom"] as? Int).map(String.init)
         next["--compare-until"] = (row["previousUntil"] as? Int).map(String.init)
       }
@@ -268,6 +370,7 @@ enum AnalyticsWorkspace {
     case "account": next["--by"] = query.fleet ? "day" : "model"
     case "model", "task": next["--by"] = "session"
     case "project": next["--by"] = "task"
+    case "agent": next["--by"] = next["--exact-model"] == nil ? "model" : "hour"
     case "session": next["--by"] = "helper"
     case "helper", "day": next["--by"] = "hour"
     default: next["--by"] = base

@@ -66,6 +66,7 @@ final class ExecutionTree {
   private var unboundSessions = 0
   private var jobRoots = [Int: String]()
   private var ownerRoots = [Int: String]()
+  private var sessionEnds = [String:Int]()
   private var conflicts = 0
   private var indexCoverage = [String: Any]()
   // Bound peak memory even on a request that spans an entire large archive.
@@ -129,6 +130,11 @@ final class ExecutionTree {
   private func add(_ observation: ExecutionTurn) {
     guard sources.indices.contains(observation.source), Self.safeKey(observation.key) else { return }
     let owner = session(observation.source, observation.session)
+    if observation.providerKey == nil {
+      if let at = observation.ended ?? observation.started { owner.observe(at) }
+      if let end = observation.ended { sessionEnds[owner.id] = max(sessionEnds[owner.id] ?? 0,end) }
+      return
+    }
     let row = turn(owner, observation.key)
     row.started = observation.started
     row.ended = observation.ended
@@ -320,7 +326,10 @@ final class ExecutionTree {
     var children = [String: [ExecutionNode]]()
     for row in nodes.values {
       if row.state == "unknown" && row.confidence != "unknown" {
-        if query.live, let last = row.last, last > snapshot.now - 120 {
+        if row.kind == .session, let end = sessionEnds[row.id], row.last == end {
+          row.state = "finished"
+          row.evidence = "turn-ended"
+        } else if query.live, let last = row.last, last > snapshot.now - 120 {
           row.state = "recent"
         }
       }

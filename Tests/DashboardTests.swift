@@ -3,6 +3,55 @@ import SwiftUI
 // Run the real dashboard state and background history reader with a temporary HOME.
 // No application delegate, provider login, polling or desktop windows are started.
 @main struct DashboardTests {
+  static func offlineActivity(_ fixture:URL) throws {
+    let root = fixture.appendingPathComponent("offline-activity")
+    let context = EngineContext(home:root,support:root.appendingPathComponent("storage"),sources:Source.defaults)
+    try EngineContext.$active.withValue(context) {
+      try ensureSupport()
+      let now = epoch()
+      let writer = try Archive(write:true)
+      let closed = ExecutionTurn(source:0,session:"CX-closed",key:ExecutionTurn.key("closed")!,
+                                 started:now-80,ended:now-12,aborted:false)
+      let open = ExecutionTurn(source:0,session:"CX-open",key:ExecutionTurn.key("open")!,
+                               started:now-90,aborted:false)
+      let completed = Fact(time:now-5,source:0,model:"demo",session:closed.session,
+                           counts:Counts(fresh:13),turnKey:closed.key)
+      let running = Fact(time:now-6,source:0,model:"demo",session:open.session,
+                         counts:Counts(fresh:17),turnKey:open.key)
+      let helper = Fact(time:now-10,source:1,model:"demo",session:"CC-parent",counts:Counts(fresh:5))
+      try writer.save([("finished",completed),("busy",running),("child",helper)],changes:[:],samples:[],
+                      helperLinks:[(1,"child","CC-parent","worker")],turns:[closed,open])
+      let earlier = History()
+      earlier.tick(now-30)
+      earlier.turn(closed.session,0,now-80,true,archivedKey:closed.key)
+      try JSONEncoder().encode(earlier.snapshot().meter).write(to:cache)
+      let collector = Collector()
+      try collector.queue.sync {
+        try EngineContext.$active.withValue(context) {
+          guard try collector.claimWriter() else { fatalError("Missing activity test lease") }
+          try collector.restore()
+          let h = collector.h
+          precondition(h.lastSeen[closed.session]?.signal == "Codex turn ended")
+          precondition(h.lastSeen[open.session]?.busySince == open.started)
+          precondition(h.snapshot().meter.busyCount == 1)
+          precondition(h.children["CC-parent"]?["worker"]?.time == helper.time)
+          precondition(h.pending.isEmpty && h.turns.isEmpty)
+          let comparison = History()
+          comparison.tick(h.now)
+          try writer.visit(h.since,h.now+1,helpers:true) { id, f in
+            comparison.record(id,f.source,f.model,f.session,f.time,f.counts,turnKey:f.turnKey)
+            if let helper = f.helper { comparison.child(f.session,helper,f.time,f.model) }
+          }
+          _ = try DesktopSession.applySignals(comparison,db:writer,signals:[],impact:nil)
+          let native = h.snapshot().meter, portable = comparison.snapshot().meter
+          precondition(native.estimatedByProvider == portable.estimatedByProvider)
+          precondition(native.totalToday == portable.totalToday && native.childCount == portable.childCount)
+        }
+      }
+    }
+    print("PASS • native and portable restore agree on finished, running and helper activity with logs offline")
+  }
+
   // Use the actual writer lease and collector queue with a disposable archive.
   // Do not start monitoring, file watchers or provider checks.
   static func retention(_ fixture: URL) throws {
@@ -136,6 +185,7 @@ import SwiftUI
     precondition(home.resolvingSymlinksInPath().path == fixture.path)
     try ensureSupport()
     try retention(fixture)
+    try offlineActivity(fixture)
     try collectorHandoff(fixture)
     precondition(FleetPeer.aliases("Host lab msi *.company\n# Host blocked\nHost -V") == ["lab","msi"])
     for host in ["-v","name;exit","spaces here","@x","a/b","*.local","x\n",""] {

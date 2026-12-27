@@ -50,6 +50,7 @@ extension LabCommand {
       }
       for row in rows {
         var fields = [text(row["source"]), text(row["runtime"]), text(row["model"])]
+        if let backend = row["backend"] as? String { fields.append(text(backend)) }
         if let version = row["runtimeVersion"] as? String { fields.append(text(version)) }
         if let revision = row["modelRevision"] as? String { fields.append(text(revision)) }
         if let quantization = row["quantization"] as? String { fields.append(text(quantization)) }
@@ -57,6 +58,7 @@ extension LabCommand {
         if compare != nil {
           fields.append("requests " + number(row["beforeRequests"]) + " → " + number(row["afterRequests"]))
           fields.append(text(row["assessment"]))
+          fields.append("confidence " + text(row["confidence"]))
           let slower = row["slower"] as? [String] ?? []
           for key in slower { fields.append(key + " " + number(metrics[key]?["medianChangePct"],"%")) }
         } else {
@@ -74,7 +76,11 @@ extension LabCommand {
             guard let data = metrics[key] else { continue }
             func ranks(_ values: Row) -> String {
               let fields = ["p50","p90","p95","p99"].map { number(values[$0]) }
-              return fields.joined(separator:"/") + " (n " + number(values["samples"]) + ")"
+              var evidence = "n " + number(values["samples"])
+              if let tokens = values["timedTokens"] as? Int, let ms = values["durationMS"] as? Int {
+                evidence += ", \(tokens) timed tok / \(ms) ms"
+              }
+              return fields.joined(separator:"/") + " (" + evidence + ")"
             }
             let values = compare != nil
               ? ranks(data["before"] as? Row ?? [:]) + " → " + ranks(data["after"] as? Row ?? [:])

@@ -299,6 +299,33 @@ bool analytics()
     if (!waitFor([&] { return ready() && group->currentData() == "provider"; })) return false;
     auto *menu = views->menu();
     if (!menu || menu->actions().isEmpty()) return false;
+    auto *lifetime = panel.findChild<QToolButton *>("analyticsLifetime");
+    auto *scope = panel.findChild<QLabel *>("analyticsScope");
+    auto *compare = panel.findChild<QCheckBox *>("analyticsCompare");
+    if (!lifetime || !scope || !compare || !lifetime->isVisible()) return false;
+    lifetime->click();
+    if (!waitFor([&] { return ready() && group->currentData() == "agent"; }) ||
+        rank->rowCount() != 4 || compare->isEnabled() || !scope->isVisible()) return false;
+    int helper = -1;
+    for (int row = 0; row < rank->rowCount(); ++row)
+        if (rank->item(row, 0)->text() == "CC-task/worker") helper = row;
+    if (helper < 0) return false;
+    rank->cellActivated(helper, 0);
+    if (!waitFor([&] { return ready() && group->currentData() == "model"; }) ||
+        rank->rowCount() != 1 || rank->item(0, 4)->text() != "1 / 1" || !scope->text().contains("active min"))
+        return false;
+    auto *query = menu->findChild<QAction *>("analyticsQuery");
+    if (!query) return false;
+    query->trigger();
+    const auto *text = panel.findChild<QPlainTextEdit *>("analyticsQueryText");
+    if (!text || !text->isReadOnly() || !text->toPlainText().contains("--agent CC-task/worker") ||
+        !text->toPlainText().contains("--since 0") || !text->toPlainText().contains("--until ") ||
+        text->toPlainText().contains("--labels")) return false;
+    text->window()->close();
+    back->click();
+    if (!waitFor([&] { return ready() && group->currentData() == "agent"; })) return false;
+    back->click();
+    if (!waitFor([&] { return ready() && group->currentData() == "provider" && compare->isEnabled(); })) return false;
     const auto editor = [] { return qobject_cast<QInputDialog *>(QApplication::activeModalWidget()); };
     for (const bool duplicate : {false, true}) {
         menu->actions().first()->trigger();

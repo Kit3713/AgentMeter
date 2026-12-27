@@ -615,7 +615,7 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     const auto coreCount=(std::max)(1,QThread::idealThreadCount());
     QJsonObject payload = {{"now",result.now},{"from",result.periodStart},{"until",result.periodEnd},
         {"live",!since.isValid()},{"cores",coreCount},{"impact",result.impact},{"localOnly",localOnly},
-        {"resourcesOnly",resourcesOnly},{"collect",collect},{"unlimited",unlimited}};
+        {"resourcesOnly",resourcesOnly},{"collect",collect},{"unlimited",unlimited},{"archiveOnly",archiveOnly}};
     if (!reportCommand.isEmpty()) payload["reportCommand"] = reportCommand;
     if (!resourcesOnly && !localOnly && !since.isValid()) {
         if (!TestProfile::active()) payload["signals"]=claudeSignals(home,current,result.now);
@@ -717,7 +717,7 @@ QString Snapshot::coverageMessage() const
     if (coverage.value("busy").toBool()) notes << "Collector busy";
     if (coverage.value("truncated").toBool()) notes << "Display limit reached · narrow the range";
     if (coverage.value("cacheError").toBool()) notes << "Could not save CLI snapshot";
-    if (unreadable) notes << QString("%1 read errors").arg(unreadable);
+    if (unreadable) notes << (unreadable==1 ? QString("1 read error") : QString("%1 read errors").arg(unreadable));
     for (const auto *key : {"offline","oversized","unfinished"}) {
         const auto n = coverage.value(key).toInt();
         if (n) notes << QString::number(n) + " " + key;

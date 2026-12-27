@@ -189,6 +189,8 @@ struct Report {
     records reported the metric. Partial totals omit unreported values.
     Cache rate is recorded reads / all input. Check cacheKnown in detailed
     results. No cache observation or no input gives an unknown percentage.
+    For cached tokens and cache-reads, known counts records with cache
+    evidence. A reported zero is measured. No observation gives an unknown value.
     Average and peak uncached are per recorded usage event. A record may cover
     multiple requests. Share is percent of total tokens in the filtered range.
     peak-input includes cache reads. cache-reads counts records with reads.
@@ -505,7 +507,7 @@ struct Report {
     func known(_ metric: String) -> Int {
       switch metric {
       case "api-microusd": return cost.priced
-      case "cache-rate": return cacheKnown
+      case "cache-rate", "cached", "cache-reads": return cacheKnown
       case "write", "write-share": return writesKnown
       case "thinking", "thinking-share": return thinkingKnown
       default: return Report.extras.contains(metric) ? samples[metric,default:0] : requests
@@ -526,7 +528,7 @@ struct Report {
       case "thinking-share": return thinkingShare.map { Int($0.rounded()) }
       case "write-share": return writeShare.map { Int($0.rounded()) }
       case "input": return counts.fresh
-      case "cached": return counts.cached
+      case "cached": return cacheKnown > 0 ? counts.cached : nil
       case "uncached": return counts.uncached
       case "output": return counts.output
       case "write": return counts.write
@@ -535,7 +537,7 @@ struct Report {
       case "average-uncached": return averageUncached
       case "peak-input": return requests > 0 ? peakInput : nil
       case "peak-output": return requests > 0 ? peakOutput : nil
-      case "cache-reads": return cacheReads
+      case "cache-reads": return cacheKnown > 0 ? cacheReads : nil
       case "long-prompts": return longPrompts
       case "peak-uncached": return requests > 0 ? peakUncached : nil
       case "cache-rate": return cacheRate.map { Int($0.rounded()) }
@@ -693,7 +695,8 @@ struct Report {
       return ["from":start, "until":end, "by":group, "rankMetric":metric,
               "matches":labels.count, "overall":total, "rows":entries, "warnings":warnings]
     }
-    let showCoverage = Report.extras.contains(metric) || ["api-microusd","cache-rate","write","thinking","write-share","thinking-share"].contains(metric)
+    let showCoverage = Report.extras.contains(metric) ||
+      ["api-microusd","cache-rate","cached","cache-reads","write","thinking","write-share","thinking-share"].contains(metric)
     var rows = [[String: Any]]()
     for name in labels.prefix(limit) {
       let latest = current[name] ?? Values()

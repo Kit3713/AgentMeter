@@ -176,6 +176,7 @@ struct GroupEnds {
 class Reader {
     QDate since, until;
     bool sampleHost = true;
+    bool archiveOnly = false;
     std::unique_ptr<void,decltype(&am_engine_v1_close)> session{am_engine_v1_reader(),am_engine_v1_close};
     Snapshot result;
     GroupEnds groupEnds;
@@ -191,6 +192,12 @@ class Reader {
     QString encodedReport;
 public:
     explicit Reader(QDate from = {}, QDate through = {}) : since(from), until(through) {}
+    static Snapshot history(const QString &home, const QString &local, QDate from, QDate through) {
+        Reader reader(from,through);
+        reader.sampleHost = false;
+        reader.archiveOnly = true;
+        return reader.scan(home,local);
+    }
     // Synthetic provider fixtures have no relationship to processes on
     // this machine. Exclude those inputs before the engine does attribution.
     static Reader usageFixture(QDate from = {}, QDate through = {}) {

@@ -64,6 +64,23 @@ struct AnalyticsClock {
     return slot
   }
 
+  // Sparse reports omit empty buckets. Derive the other period's actual
+  // calendar boundary so a drill still compares like positions across DST.
+  func matching(_ ordinal: Int, group: String) -> AnalyticsKey? {
+    let start: Int
+    if group == "day", let day = calendar.date(byAdding: .day, value: ordinal, to: firstDay) {
+      start = stamp(day)
+    } else if group == "hour" {
+      start = firstHour + ordinal
+    } else { return nil }
+    let time = max(start, period.lowerBound)
+    guard period.contains(time) else { return nil }
+    var other = self
+    let bucket = key(other.slot(time), group: group)
+    guard bucket.order == ordinal, bucket.interval?.isEmpty == false else { return nil }
+    return bucket
+  }
+
   func key(_ slot: Slot, group: String) -> AnalyticsKey {
     switch group {
     case "weekday":

@@ -20,6 +20,8 @@ struct LabEvidence: Codable, Equatable {
   var state: State?
   var energyWh: Double?
   var firstMS: Int?, decodeMS: Int?, overallTPS: Double?
+  var backend: String?, multipleStreams: Bool?
+  var firstContentMS: Double?, meanInterTokenMS: Double?
 
   private static func numeric(_ raw: Any?, upper: Double) -> Double? {
     guard let n = raw as? NSNumber, !isBoolean(n),
@@ -30,25 +32,12 @@ struct LabEvidence: Codable, Equatable {
   static func parse(_ row: [String: Any]) -> LabEvidence? {
     let metadata = row["agentmeter"] as? [String:Any] ?? [:]
     let metrics = row["metrics"] as? [String:Any]
-    let timings = row["timings"] as? [String:Any]
-    let runtime: String
-    // Explicit exporter metadata wins. An arbitrary OpenAI-compatible usage
-    // object, a model name or a resident process cannot identify a runtime.
-    if let declared = metadata["runtime"] {
-      guard let name = declared as? String, runtimes.contains(name) else { return nil }
-      runtime = name
-    } else if row["done"] as? Bool == true, row["eval_count"] != nil, row["prompt_eval_count"] != nil {
-      runtime = "ollama"
-    } else if row["model_instance_id"] is String, row["stats"] is [String:Any] {
-      runtime = "lmstudio"
-    } else if timings?["predicted_n"] != nil, timings?["prompt_n"] != nil {
-      runtime = "llama.cpp"
-    } else if metrics?["generation_time_ms"] != nil, metrics?["queue_time_ms"] != nil,
-              metrics?["mean_itl_ms"] != nil, metrics?["time_to_first_token_ms"] != nil {
-      runtime = "vllm"
-    } else {
-      return nil
-    }
+    let detected = LabResponse.runtime(row)
+    let runtime = metadata["runtime"] == nil ? detected : metadata["runtime"] as? String
+    // A model name, idle server or generic OpenAI-compatible usage object
+    // cannot identify a runtime. Do not compare contradictory adapters.
+    guard !LabResponse.remote(row), let runtime, runtimes.contains(runtime),
+          detected == nil || detected == runtime else { return nil }
 
     func token(_ key: String, _ pattern: String) -> String? {
       guard let value = metadata[key] as? String, value.utf8.count <= 96,
@@ -64,31 +53,40 @@ struct LabEvidence: Codable, Equatable {
     if let raw = metadata["event"] {
       guard let text = raw as? String, let event = Kind(rawValue: text) else { return nil }
       evidence.kind = event
-    } else if ["failed", "error"].contains(row["status"] as? String ?? "") {
-      evidence.kind = .failed
+    }
+    if let failure = LabResponse.failure(row), evidence.kind == .request || (evidence.kind == .failed && failure == .oom) {
+      evidence.kind = failure
     }
     evidence.hostID = token("host_id", #"\A[a-f0-9]{16,64}\z"#)
     evidence.platform = token("platform", #"\A(?:macos|linux|windows)\z"#)
-    let version = #"\A(?:sha256:)?[A-Za-z0-9][A-Za-z0-9._+-]{0,79}\z"#
-    evidence.runtimeVersion = token("runtime_version", version)
-    evidence.modelRevision = token("model_revision", version)
-    evidence.quantization = token("quantization", #"\A[A-Za-z0-9][A-Za-z0-9._+-]{0,31}\z"#)
-    evidence.context = integer("context_tokens", 1...1_000_000_000)
+    evidence.loadConfiguration(row,metadata:metadata)
     evidence.concurrent = integer("concurrency", 1...1_000_000)
     evidence.queueDepth = integer("queue_depth", 0...1_000_000)
     evidence.state = (metadata["state"] as? String).flatMap(State.init(rawValue:))
+    if runtime == "lmstudio", row["model_instance_id"] is String,
+       let stats = row["stats"] as? ObjectMap,
+       let load = numeric(stats["model_load_time_seconds"],upper:86_400), load > 0 {
+      // LM Studio v1 documents this as a load performed for this request.
+      // A missing or zero value alone does not verify a warm start.
+      evidence.state = evidence.state == .warm ? nil : .cold
+    }
     if evidence.kind != .restart {
       // Never turn a device power sample into a bill for a single workload.
       evidence.energyWh = numeric(metadata["request_energy_wh"], upper: 1_000_000)
     }
-    if runtime == "vllm", let metrics, ((row["choices"] as? [Any])?.count ?? 1) <= 1,
-       numeric(row["n"] ?? 1, upper: 1) == 1 {
+    if LabResponse.multipleStreams(row) { evidence.multipleStreams = true }
+    if runtime == "vllm", let metrics, evidence.multipleStreams != true {
       func milliseconds(_ key: String) -> Int? {
         numeric(metrics[key], upper: 86_400_000).map { Int($0.rounded()) }
       }
       evidence.firstMS = milliseconds("time_to_first_token_ms")
       evidence.decodeMS = milliseconds("generation_time_ms")
       evidence.queueMS = milliseconds("queue_time_ms")
+      if let first = numeric(metrics["time_to_first_token_ms"],upper:86_400_000),
+         let content = numeric(metrics["time_to_first_content_token_ms"],upper:86_400_000), content >= first {
+        evidence.firstContentMS = content
+      }
+      evidence.meanInterTokenMS = numeric(metrics["mean_itl_ms"],upper:86_400_000)
       // vLLM overall rate includes prefill. Do not combine it with LM Studio's
       // reported generation speed or derive a decode measurement from it.
       evidence.overallTPS = numeric(metrics["tokens_per_second"], upper: 1_000_000_000)
@@ -110,6 +108,13 @@ struct LabEvidence: Codable, Equatable {
       fields["eval-ms"] = decodeMS
       fields["decode-count"] = counts.output - 1
     }
+    // Partial token usage is still chargeable. Failed or multi-stream work
+    // cannot supply a successful request's normalized throughput.
+    if kind != .request || multipleStreams == true {
+      for key in ["eval-ms","decode-count","prefill-ms","prefill-count","reported-tps","ttft-ms"] {
+        fields[key] = nil
+      }
+    }
     counts.telemetry = fields.isEmpty ? nil : fields
   }
 
@@ -128,6 +133,7 @@ struct LabEvidence: Codable, Equatable {
 /// investigated, never both. Missing information cannot identify a match.
 struct LabCohort: Hashable, Codable {
   let source: Int, hostID: String, platform: String, runtime: String, model: String
+  let backend: String?
   let runtimeVersion: String?, modelRevision: String?, quantization: String
   let context: Int, concurrent: Int, state: LabEvidence.State, queueDepth: Int?
   let inputBand: Int, cachedBand: Int, outputBand: Int
@@ -140,12 +146,15 @@ struct LabCohort: Hashable, Codable {
   static func match(_ fact: Fact, varying: String? = nil) -> LabCohort? {
     let c = fact.counts
     guard varying == nil || varying == "runtime" || varying == "model",
-          let e = c.lab, e.kind == .request, let host = e.hostID, let platform = e.platform,
+          let e = c.lab, e.kind == .request, e.multipleStreams != true, c.telemetry?["finish-code"] != 5,
+          c.telemetry?["timing-conflict"] != 1,
+          let host = e.hostID, let platform = e.platform,
           let runtimeVersion = e.runtimeVersion, let modelRevision = e.modelRevision,
           let quantization = e.quantization, let context = e.context, let concurrent = e.concurrent,
-          let state = e.state, !fact.model.isEmpty, c.fresh >= 0, c.cached >= 0, c.output > 0 else { return nil }
+          let state = e.state, !fact.model.isEmpty, c.fresh >= 0, c.cached >= 0,
+          c.fresh <= Int.max - c.cached, c.output > 0 else { return nil }
     return LabCohort(source: fact.source, hostID: host, platform: platform,
-      runtime: e.runtime, model: fact.model,
+      runtime: e.runtime, model: fact.model, backend:e.backend,
       runtimeVersion: varying == "runtime" ? nil : runtimeVersion,
       modelRevision: varying == "model" ? nil : modelRevision,
       quantization: quantization, context: context, concurrent: concurrent, state: state, queueDepth: e.queueDepth,

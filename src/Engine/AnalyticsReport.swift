@@ -1,13 +1,23 @@
 import Foundation
 
+extension Fact {
+  /// One bucket per response. A conflicting helper link is insufficient
+  /// evidence to credit the session's direct workload.
+  var analyticsAgentKey: String? {
+    guard helperAmbiguous != true, !session.isEmpty else { return nil }
+    return helper == nil ? session : helperKey
+  }
+}
+
 struct AnalyticsKey {
   let id: String
-  let label: String
+  var label: String
   var drill: [String] = []
   var masked = false
   var order: Int?
   var interval: Range<Int>?
   var selector: String?
+  var agentKind: String?
 
   static func named(_ field: String, _ value: String?, display: String? = nil, masked: Bool = true) -> Self {
     guard let value, !value.isEmpty else {
@@ -23,7 +33,11 @@ struct AnalyticsKey {
     let safe = !id.hasPrefix("--") && id != "-h" && id.utf8.count <= 512 &&
       !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
     let title = label.components(separatedBy: .controlCharacters).joined(separator: " ")
-    return Self(id: id, label: String(title.prefix(512)), drill: safe ? ["--" + selector, id] : [], masked: masked)
+    var key = self
+    key.selector = nil
+    key.label = String(title.prefix(512))
+    key.drill = safe ? ["--" + selector, id] : []
+    return key
   }
 }
 
@@ -63,6 +77,9 @@ private struct AnalyticsBucket {
     guard records > 0 else { return nil }
     if q.hostMetric { return measured > 0 ? NSNumber(value: sum / Double(measured)) : nil }
     if q.metric == "responses" { return NSNumber(value: records) }
+    // The synchronized feed contains aggregate recorded reads only. It does
+    // not carry per-record cache observations into Report.Values.
+    if q.fleet && q.metric == "cached" { return NSNumber(value: values.counts.cached) }
     let n = q.metric == "span-seconds" ? span : values.value(q.metric)
     return n.map { NSNumber(value: $0) }
   }
@@ -81,6 +98,7 @@ private struct AnalyticsBucket {
     row["cached"] = values.counts.cached
     row["output"] = values.counts.output
     guard !q.fleet else { return row }
+    row["cacheKnown"] = values.cacheKnown
     row["firstAt"] = values.firstEvent
     row["lastAt"] = values.lastEvent
     row["spanSeconds"] = span
@@ -121,6 +139,11 @@ final class AnalyticsPeriod {
   var warnings = [String]()
   var hostStates = [String: String]()
   func include(_ key: AnalyticsKey) { keys[key.id] = key.resolved() }
+  func matching(_ key: AnalyticsKey) -> AnalyticsKey? {
+    if let own = keys[key.id] { return own }
+    guard key.interval != nil, let order = key.order else { return nil }
+    return clock.matching(order, group: query.group)
+  }
   var contributions: Int { query.hostMetric ? total.measured : total.records }
   var tokenTotal: Int { total.values.counts.total }
   var overflow = false
@@ -131,7 +154,7 @@ final class AnalyticsPeriod {
     clock = AnalyticsClock(query, period: interval)
     useClock = query.hour != nil || query.weekday != nil || query.heatmap ||
       ["day", "hour", "weekday", "heatmap"].contains(query.group)
-    paceWindow = (query.details || query.interactive) && query.hour == nil && query.weekday == nil ? interval : nil
+    paceWindow = query.overallDetails && query.hour == nil && query.weekday == nil ? interval : nil
   }
 
   func add(_ point: AnalyticsPoint, key: @autoclosure () -> AnalyticsKey) {
@@ -165,7 +188,7 @@ final class AnalyticsPeriod {
       }
       include(dimension)
     }
-    total.add(point, query: query, range: paceWindow, profile: query.details || query.interactive)
+    total.add(point, query: query, range: paceWindow, profile: query.overallDetails)
     buckets[dimension.id, default: AnalyticsBucket()].add(point, query: query, range: range, profile: query.details)
   }
 
@@ -234,6 +257,8 @@ final class AnalyticsReport {
             if let model = filters["--exact-model"], fact.model != model { return }
             if let match = filters["--model"], !fact.model.localizedCaseInsensitiveContains(match) { return }
             if let session = filters["--session"], fact.session != session { return }
+            if let agent = filters["--agent"], fact.analyticsAgentKey != agent { return }
+            if filters["--unassigned-agent"] != nil && fact.analyticsAgentKey != nil { return }
             if let helper = filters["--helper"], fact.helper == nil || fact.helperKey != helper { return }
             if filters["--unassigned-helper"] != nil && fact.helper != nil { return }
             let allocation = self.query.projectNeeded ? FinanceAllocation.resolve(fact, in: map) : nil
@@ -258,6 +283,10 @@ final class AnalyticsReport {
     case "account": return .named("account", keys[fact.source], display: providers[fact.source] + " · " + keys[fact.source])
     case "model": return .named("model", fact.model)
     case "session": return .named("session", fact.session)
+    case "agent":
+      var key = AnalyticsKey.named("agent", fact.analyticsAgentKey)
+      key.agentKind = key.id.isEmpty ? "unassigned" : fact.helper == nil ? "direct" : "helper"
+      return key
     case "helper": return .named("helper", fact.helper == nil ? nil : fact.helperKey)
     case "project": return .named("project", allocation?.project)
     case "task": return .named("task", allocation?.task)
@@ -267,7 +296,7 @@ final class AnalyticsReport {
 
   private func joined(_ current: AnalyticsBucket?, _ previous: AnalyticsBucket?, compact: Bool, overall: Bool = false) -> [String: Any] {
     let empty = AnalyticsBucket()
-    let expanded = (query.details && !compact) || (overall && query.interactive)
+    let expanded = !compact && (overall ? query.overallDetails : query.details)
     var row = (current ?? empty).fields(query, compact: compact, details: expanded)
     if query.comparison != nil {
       let prior = (previous ?? empty).fields(query, compact: compact, details: expanded)
@@ -313,15 +342,20 @@ final class AnalyticsReport {
     var rows = [[String: Any]]()
     for (index, key) in dimensions.enumerated().dropFirst(q.offset).prefix(q.limit) {
       var item = joined(current.buckets[key.id], previous?.buckets[key.id], compact: q.compact)
+      let selected = current.matching(key)
+      let before = previous?.matching(key)
+      let displayed = selected ?? key
       let privateLabel = key.masked && !reportingLabels
-      item["key"] = privateLabel ? q.group.capitalized + " " + String(index + 1) : key.label
-      if !privateLabel, !key.drill.isEmpty, current.keys[key.id] != nil { item["drill"] = key.drill }
+      item["key"] = privateLabel ? q.group.capitalized + " " + String(index + 1) : displayed.label
+      if !privateLabel, !displayed.drill.isEmpty { item["drill"] = displayed.drill }
+      if let kind = key.agentKind { item["agentKind"] = kind }
       if let status = current.hostStates[key.id] { item["hostState"] = status }
-      if let prior = previous?.keys[key.id]?.interval {
+      if let prior = before?.interval {
         item["previousFrom"] = prior.lowerBound
         item["previousUntil"] = prior.upperBound
+        if selected == nil { item["drillPeriod"] = "previous" }
       }
-      if let range = current.keys[key.id]?.interval {
+      if let range = selected?.interval {
         item["from"] = range.lowerBound
         item["until"] = range.upperBound
       }
@@ -340,7 +374,7 @@ final class AnalyticsReport {
       result["comparison"] = ["from": previous.interval.lowerBound, "until": previous.interval.upperBound,
                               "coverage": previous.coverage, "warnings": previous.warnings] as [String: Any]
     }
-    if (q.details || q.interactive) && !q.fleet { result["percentiles"] = "zero-based containing bins, upper bounds inclusive" }
+    if q.overallDetails && !q.fleet { result["percentiles"] = "zero-based containing bins, upper bounds inclusive" }
     if q.heatmap {
       var ids = Set(current.cells.keys)
       if let previous { ids.formUnion(previous.cells.keys) }

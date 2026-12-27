@@ -53,6 +53,8 @@ The [desktop workflow](.github/workflows/check.yml) installs Windows Setup on a 
 
 On macOS and Ubuntu the workflow also runs [the local Fleet rehearsal](Tests/fleet_pair.py) twice, alternating the native and Qt CLIs as controller. Both processes use disposable profiles. The fixture checks local permissions, previews, recovery and revocation, then exchanges synthetic reports to check duplicate routes and sparse history. It opens no SSH connection. Live synchronization and server access controls require separate verification.
 
+On pushes to this repository, the hosted Linux job also exercises the packaged controller and reporter through [restricted OpenSSH commands](Tests/fleet_ssh.py). It runs in a disposable container with only a loopback interface. The accounts, keys and fixture archives disappear with the container. The test covers reporting, role checks, approval, recovery, history synchronization and revocation. Never use an existing account or key for this fixture.
+
 The Windows job also retains `AgentMeter-Windows-QA` for two days. It contains the application files compared byte for byte with a fresh installation, without Setup or an uninstaller. Keep this test artifact out of the release folder. Extract it separately and use a disposable test profile for side-by-side checks. Launching the executable normally still uses the current user’s settings.
 
 For a release, use the successful workflow run for the exact reviewed commit. Check out that commit when generating checksums so the [release label](Packaging/Qt/release_version.py) matches the downloads. Assemble a clean staging directory with seven files.

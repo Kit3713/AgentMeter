@@ -3,6 +3,21 @@ import Foundation
 /// A provider turn can span multiple incremental reads. Each boundary is optional.
 /// Keys are local fingerprints, scoped to source and short session ID.
 struct ExecutionTurn {
+  enum Boundary {
+    case started, completed, aborted
+
+    static let names: [String:Self] = [
+      "task_started":.started, "turn_started":.started,
+      "task_complete":.completed, "turn_complete":.completed, "turn_completed":.completed,
+      "turn_aborted":.aborted
+    ]
+
+    init?(_ type: String?) {
+      guard let type, let boundary = Self.names[type] else { return nil }
+      self = boundary
+    }
+  }
+
   var source: Int
   var session: String
   var key: String
@@ -13,10 +28,32 @@ struct ExecutionTurn {
   /// Use the same small, deterministic local fingerprint as tool call deduplication.
   /// This is a correlation hint scoped to a provider session, never authorization.
   static func key(_ value: String?) -> String? {
-    guard let value, !value.isEmpty, value.utf8.count <= 256 else { return nil }
+    guard let value, !value.isEmpty, value.utf8.count <= 256, !value.utf8.contains(0) else { return nil }
+    return fingerprint(value)
+  }
+  private static func fingerprint(_ value: String) -> String {
     let n = UInt64(truncatingIfNeeded: LogReader.fingerprint(value.utf8))
     let hex = String(n, radix: 16)
     return String(repeating: "0", count: 16 - hex.count) + hex
+  }
+
+  // Older event_msg records can omit a turn ID. Save their start/end signal
+  // at the session's time resolution. No response is assigned by proximity,
+  // and these markers never establish a turn duration or a separate child.
+  static func sessionMarker(at time: Int) -> String {
+    fingerprint("\u{0}session-boundary/\(time)")
+  }
+
+  var providerKey: String? {
+    if let at = started ?? ended, key == Self.sessionMarker(at:at) { return nil }
+    return key
+  }
+
+  // A long-running turn can remain active through measured responses.
+  // A response explicitly belonging to another turn is not a heartbeat.
+  static func canRefresh(_ key:String?, from start:Int, with response:String?, at time:Int) -> Bool {
+    guard time - start > 900, let key, let response else { return true }
+    return key == response
   }
 }
 

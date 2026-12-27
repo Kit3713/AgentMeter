@@ -106,6 +106,7 @@ final class Archive: IndexDatabase {
         try check(bind(extra, 3, String(decoding:try encoder.encode(fields), as:UTF8.self)))
         try step(extra)
       }
+      var replayed = [Int:[String:(session:String,turn:String)]]()
       for (id, f) in batch {
         guard let profile = ids[f.source], f.time >= floor else { continue }
         try check(bind(event, 1, profile))
@@ -121,7 +122,12 @@ final class Archive: IndexDatabase {
         try step(event)
         // The first response owns the usage and measurements. Later fragments
         // can contribute distinct tools, confirmed helper links and end times.
-        guard sqlite3_changes(db) != 0 else { continue }
+        guard sqlite3_changes(db) != 0 else {
+          if !timings.isEmpty, let turn = f.turnKey {
+            replayed[f.source,default:[:]][id] = (String(f.session.dropFirst(keys[f.source].count+1)),turn)
+          }
+          continue
+        }
         inserted += 1
         dirty = min(dirty ?? f.time,f.time)
         if let fields = f.counts.telemetry, !fields.isEmpty { try persist(profile,id,fields) }
@@ -133,14 +139,24 @@ final class Archive: IndexDatabase {
         }
       }
       let beforeDetails = sqlite3_total_changes(db)
+      var timed = [(Int,String)]()
       if !timings.isEmpty {
         let lookup = try prepare("SELECT data FROM telemetry WHERE src=? AND eid=?")
         defer { sqlite3_finalize(lookup) }
         let merge = try prepare("UPDATE telemetry SET data=? WHERE src=? AND eid=?")
         defer { sqlite3_finalize(merge) }
         let decoder = JSONDecoder()
-        for (source,id,fields) in timings {
+        for (source,candidate,fields) in timings {
           guard let profile = ids[source] else { continue }
+          var id = candidate
+          // After a restart the in-memory seen set can be empty. Resolve a
+          // repeated response only when it would claim the turn's timing.
+          // Normal appends need no extra lookup per response.
+          if let old = replayed[source]?[candidate] {
+            guard let last = try openResponse(source,old.session,turn:old.turn) else { continue }
+            id = last.id
+          }
+          timed.append((source,id))
           try check(bind(lookup,1,profile)); try check(bind(lookup,2,id))
           var previous:[String:Int]?
           try rows(lookup) { previous = try decoder.decode([String:Int].self,from:Data(string($0,0).utf8)) }
@@ -180,7 +196,7 @@ final class Archive: IndexDatabase {
           try check(bind(changed,1,profile)); try check(bind(changed,2,id))
           try rows(changed) { dirty = min(dirty ?? Int.max,int($0,0)) }
         }
-        for (source,id,_) in timings { try include(source,id) }
+        for (source,id) in timed { try include(source,id) }
         for (source,id,_) in toolCalls { try include(source,id) }
         for (source,id,_,_) in helperLinks { try include(source,id) }
       }
@@ -431,15 +447,17 @@ final class Archive: IndexDatabase {
   /// Resume only the last response of this source and short session when
   /// the corresponding turn has no closing boundary. The parser must still
   /// match the exact local turn fingerprint before attaching any timing.
-  func openResponse(_ source:Int, _ session:String) throws -> (turn:String,id:String)? {
+  func openResponse(_ source:Int, _ session:String, turn:String? = nil) throws -> (turn:String,id:String)? {
     guard version > 0, let profile = ids[source] else { return nil }
+    let filter = turn == nil ? "" : " AND response_turns.turn=?"
     let stmt = try prepare("""
       SELECT response_turns.turn, events.eid, turns.ended FROM events
       LEFT JOIN response_turns USING(src,eid) LEFT JOIN turns USING(src,session,turn)
-      WHERE events.src=? AND events.session=? ORDER BY events.t DESC, events.rowid DESC LIMIT 1
+      WHERE events.src=? AND events.session=?\(filter) ORDER BY events.t DESC, events.rowid DESC LIMIT 1
       """)
     defer { sqlite3_finalize(stmt) }
     try check(bind(stmt,1,profile)); try check(bind(stmt,2,session))
+    if let turn { try check(bind(stmt,3,turn)) }
     var pair:(turn:String,id:String)?
     try rows(stmt) { row in
       let key = string(row,0)

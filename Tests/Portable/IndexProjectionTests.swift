@@ -3,6 +3,46 @@ import XCTest
 @testable import AgentMeterEngine
 
 final class IndexProjectionTests: IndexFixture {
+  func testDashboardHistoryKeepsTheLiveWriterAndReadsItsCoverage() throws {
+    try isolated { _ in
+      let range:ObjectMap = ["now":now,"from":now-600,"until":now+1,"cores":2,"archiveOnly":true]
+      func cached(_ options:ObjectMap) throws -> ObjectMap {
+        let result = try DesktopSession().project(options,owner:nil,visitor:{ _,_ in })
+        XCTAssertNil(result["meter"])
+        return try XCTUnwrap(result["index"] as? ObjectMap)
+      }
+      // Reading a date selection cannot create an empty archive or ingest logs.
+      XCTAssertThrowsError(try cached(range))
+      XCTAssertFalse(fm.fileExists(atPath:Archive.file.path))
+      let writer = try Archive(write:true)
+      try writer.save([("committed",event(now-20))],changes:["pending":9],samples:[])
+      let generation = try writer.generation()
+      XCTAssertEqual(try cached(range)["partial"] as? Bool,true)
+      var state = IndexResult(now:now-2)
+      state.unfinished = 1
+      try writer.saveCoverage(state,changed:true)
+      try IndexLease.withWriter(Archive.file) {
+        let view = try cached(range)
+        XCTAssertEqual(view["archiveOnly"] as? Bool,true)
+        XCTAssertEqual(view["generation"] as? Int,generation)
+        XCTAssertEqual(view["unfinished"] as? Int,1)
+        XCTAssertEqual(view["partial"] as? Bool,true)
+        XCTAssertEqual(view["lastIndexed"] as? Int,now-2)
+        XCTAssertEqual(view["lastEvent"] as? Int,now-20)
+        XCTAssertNil(view["files"])
+        XCTAssertNil(view["busy"])
+      }
+      XCTAssertEqual(try writer.positions()["pending"],9)
+      XCTAssertEqual(try writer.generation(),generation)
+      XCTAssertFalse(fm.fileExists(atPath:cache.path))
+      for key in ["collect","live","localOnly"] {
+        var incompatible = range
+        incompatible[key] = true
+        XCTAssertThrowsError(try cached(incompatible))
+      }
+    }
+  }
+
   private func json<T:Encodable>(_ value:T) throws -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
