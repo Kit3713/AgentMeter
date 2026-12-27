@@ -29,6 +29,7 @@ class ExecutionPanel final : public QWidget {
     QJsonObject report;
     QString root;
     int offset = 0;
+    int previousState = 0;
     quint64 generation = 0;
     bool running = false;
 
@@ -88,6 +89,7 @@ class ExecutionPanel final : public QWidget {
     }
     void refreshValues(QTreeWidgetItem *item) const {
         const auto row = item->data(0, Qt::UserRole).toJsonObject();
+        if (row.isEmpty()) return; // Continuation headings have no counters.
         const auto t = totals(row);
         item->setText(2, number(t.value("total")));
         item->setText(3, price(t));
@@ -103,6 +105,7 @@ class ExecutionPanel final : public QWidget {
     void render() {
         const auto selection = selectedRow().value("id").toString();
         const auto rows = report.value("rows").toArray();
+        const auto earlier = report.value("continuationParents").toObject();
         const QSignalBlocker quiet(tree);
         tree->clear();
         QHash<QString, QTreeWidgetItem *> items;
@@ -112,10 +115,21 @@ class ExecutionPanel final : public QWidget {
             const auto id = row.value("id").toString();
             const QStringList columns{row.value("label").toString(),
                                       row.value("outcome").toString(row.value("state").toString())};
-            auto *parent = items.value(row.value("parent").toString());
+            const auto parentID = row.value("parent").toString();
+            auto *parent = items.value(parentID);
+            if (!parent && earlier.contains(parentID)) {
+                const auto context = earlier.value(parentID).toObject();
+                const auto heading = tr("Continued from %1  ·  Parent level %2")
+                    .arg(context.value("label").toString()).arg(context.value("depth").toInt() + 1);
+                parent = new QTreeWidgetItem(tree, QStringList{heading});
+                parent->setFirstColumnSpanned(true);
+                parent->setFlags(Qt::ItemIsEnabled);
+                parent->setToolTip(0, parentID);
+                items.insert(parentID, parent);
+            }
             auto *item = parent ? new QTreeWidgetItem(parent, columns) : new QTreeWidgetItem(tree, columns);
             items.insert(id, item);
-            if (id == selection) current = item;
+            if (!current || id == selection) current = item;
             item->setData(0, Qt::UserRole, row);
             item->setToolTip(0, id + "\n" + row.value("explanation").toString());
             refreshValues(item);
@@ -128,7 +142,7 @@ class ExecutionPanel final : public QWidget {
                 item->setTextAlignment(i, Qt::AlignRight | Qt::AlignVCenter);
         }
         tree->expandAll();
-        tree->setCurrentItem(current ? current : tree->topLevelItem(0));
+        tree->setCurrentItem(current);
         selectionChanged();
     }
     void display(const QJsonObject &result) {
@@ -178,17 +192,36 @@ class ExecutionPanel final : public QWidget {
         coverage->setText(notes.join("  ·  "));
         render();
     }
+    QStringList arguments() const {
+        QStringList args{"tree", "--details", "--since", range->currentData().toString(),
+            "--limit", QString::number(pageSize), "--offset", QString::number(offset)};
+        if (!root.isEmpty()) args << "--root" << root;
+        else if (state->currentIndex() > 0) args << "--state" << state->currentData().toString();
+        if (account->currentIndex() > 0) args << "--account" << account->currentText();
+        return args;
+    }
+    void showBranch(const QString &id) {
+        // A matching branch can contain descendants in different states.
+        // Remember the outer filter even across multiple focus operations.
+        const QSignalBlocker quiet(state);
+        if (root.isEmpty() && !id.isEmpty()) previousState = state->currentIndex();
+        if (!id.isEmpty()) state->setCurrentIndex(0);
+        else if (!root.isEmpty()) state->setCurrentIndex(previousState);
+        root = id;
+        offset = 0;
+        state->setEnabled(root.isEmpty());
+        state->setToolTip(root.isEmpty() ? tr("Keep matching rows and their descendants") :
+            tr("Focused branches show all states. All branches restores the previous filter."));
+        reset->setVisible(!root.isEmpty());
+        request();
+    }
     void request() {
         ++generation;
         if (running || !isVisible()) return;
         running = true;
         for (auto *button : {refresh, focus, previous, next}) button->setEnabled(false);
         coverage->setText(tr("Reading indexed activity…"));
-        QStringList args{"tree", "--details", "--since", range->currentData().toString(),
-            "--limit", QString::number(pageSize), "--offset", QString::number(offset)};
-        if (!root.isEmpty()) args << "--root" << root;
-        if (state->currentIndex() > 0) args << "--state" << state->currentData().toString();
-        if (account->currentIndex() > 0) args << "--account" << account->currentText();
+        const auto args = arguments();
         auto *query = new QFutureWatcher<QJsonObject>(this);
         const auto finished = [this, query, stamp = generation] {
             running = false;
@@ -200,6 +233,49 @@ class ExecutionPanel final : public QWidget {
         connect(query, &QFutureWatcher<QJsonObject>::finished, this, finished);
         const auto read = [args] { return Engine::query(args); };
         query->setFuture(QtConcurrent::run(read));
+    }
+
+    // A hidden panel exercises the actual controls without issuing queries
+    // or changing the running panel's selection and preview.
+    static bool navigationTest() {
+        ExecutionPanel test;
+        const QJsonObject owner{{"id","CC-main"},{"label","CC-main"},{"state","busy"}};
+        const QJsonObject helper{{"id","CC-main/helper-one"},{"parent","CC-main"},{"label","Helper one"},
+                                 {"depth",1},{"state","unknown"},{"direct",QJsonObject{{"total",17}}}};
+        QJsonObject document{{"accounts",QJsonArray{"CC"}},{"rows",QJsonArray{owner,helper}},{"matches",2}};
+        test.display(document);
+        test.state->setCurrentIndex(test.state->findData("busy"));
+        test.account->setCurrentIndex(1);
+        auto *first = test.tree->topLevelItem(0);
+        if (!first || !first->childCount()) return false;
+        test.tree->setCurrentItem(first->child(0));
+        test.offset = pageSize;
+        test.focus->click();
+        const auto args = test.arguments();
+        if (test.offset || test.state->isEnabled() || test.state->currentIndex() || args.contains("--state")
+            || !args.contains("--root") || !args.contains("CC-main/helper-one") || !args.contains("CC")) return false;
+        test.showBranch("pid-7@10");
+        test.reset->click();
+        if (!test.root.isEmpty() || !test.state->isEnabled() || !test.arguments().contains("busy")) return false;
+        test.focus->click();
+        test.range->setCurrentIndex(2);
+        if (!test.root.isEmpty() || !test.arguments().contains("busy") || !test.arguments().contains("today"))
+            return false;
+
+        auto another = helper;
+        another["id"] = "CC-main/helper-two";
+        document["rows"] = QJsonArray{helper,another};
+        document["matches"] = pageSize + 2;
+        document["continuationParents"] = QJsonObject{{"CC-main",QJsonObject{{"label","CC-main"},{"depth",0}}}};
+        test.offset = pageSize;
+        test.display(document);
+        auto *heading = test.tree->topLevelItem(0);
+        if (!heading || test.tree->topLevelItemCount() != 1 || heading->childCount() != 2 ||
+            !heading->text(0).contains("CC-main") || heading->flags().testFlag(Qt::ItemIsSelectable) ||
+            heading->data(0,Qt::UserRole).isValid()) return false;
+        test.mode->setCurrentIndex(1);
+        return test.tree->currentItem() == heading->child(0) && test.selectedRow() == helper &&
+            heading->text(2).isEmpty() && heading->child(0)->text(2) == number(17);
     }
 
 protected:
@@ -240,7 +316,8 @@ public:
             return false;
         mode->setCurrentIndex(0);
         return selectedRow() == row && tree->currentItem()->text(2) == number(row.value("inclusive").toObject().value("total"))
-            && tree->viewport()->width() > 0 && tree->viewport()->height() > 0 && refresh->isVisibleTo(this);
+            && tree->viewport()->width() > 0 && tree->viewport()->height() > 0 && refresh->isVisibleTo(this)
+            && navigationTest();
     }
 
     ExecutionPanel() {
@@ -271,7 +348,7 @@ public:
         mode->addItems({tr("Branch"), tr("Direct")});
         mode->setAccessibleName(tr("Counter scope"));
         mode->setToolTip(tr("Branch includes descendants. Direct counts only this row."));
-        const auto filter = [this] { root.clear(); offset = 0; request(); };
+        const auto filter = [this] { showBranch({}); };
         for (auto *combo : {range, state, account, mode}) {
             combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
             combo->setMinimumContentsLength(6);
@@ -325,9 +402,7 @@ public:
         reset->hide();
         for (auto *button : {focus, previous, next}) button->setEnabled(false);
         connect(focus, &QPushButton::clicked, this, [this] {
-            root = selectedRow().value("id").toString();
-            offset = 0;
-            request();
+            showBranch(selectedRow().value("id").toString());
         });
         connect(reset, &QPushButton::clicked, this, filter);
         connect(previous, &QPushButton::clicked, this, [this] { offset = qMax(0, offset - pageSize); request(); });

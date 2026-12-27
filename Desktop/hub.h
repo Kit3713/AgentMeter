@@ -23,10 +23,7 @@ inline QJsonObject command(const QStringList &args, int *status=nullptr) {
     if (status) *status=code ? code : reply.value("exit").toInt();
     return reply.contains("result") ? reply.value("result").toObject() : reply;
 }
-inline bool paused(const QString &host) {
-    return valid(host) && QFileInfo::exists(root()+"/FleetConnections/"+id(host)+".paused");
-}
-inline QJsonArray list() { return command({"list"}).value("connections").toArray(); }
+inline QJsonObject list() { return command({"list"}); }
 inline bool add(const QString &host,bool windows,bool models,bool hub=false,const QString &exclude={}) {
     QStringList args{"add",host};
     if (windows) args<<"--windows";
@@ -49,6 +46,15 @@ inline QString pull(const QJsonValue &peer, bool automatic) {
 }
 inline QJsonObject inventory(bool decorated=false) {
     return Engine::query({"manage"},{{"fleetAction","inventory"},{"decorated",decorated}});
+}
+inline QString inventoryError(const QJsonObject &result) {
+    const auto machines = result.value("machines");
+    if (result.contains("error") || !machines.isArray() || !result.value("hosts").isDouble() ||
+        (result.value("incomplete").toBool() && machines.toArray().isEmpty())) {
+        const auto message = result.value("error").toString();
+        return message.isEmpty() ? QString("Check the reports folder and local Fleet settings.") : message;
+    }
+    return {};
 }
 }
 #include "aggregator.h"

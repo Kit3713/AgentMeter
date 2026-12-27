@@ -11,6 +11,28 @@ import benchmark
 
 
 class OverheadTests(unittest.TestCase):
+    def test_chronological_fixture_keeps_size_and_appends_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            ordered = home / "ordered"
+            now = 1700000000
+            count = 4001
+            size = benchmark.fixture(ordered, 0, count, now, 1, count)
+            self.assertEqual(size, benchmark.fixture(home / "cyclic", 0, count, now))
+            benchmark.fixture(ordered, count, 2, now, 1, count)
+            for source in benchmark.ROOTS:
+                times = [json.loads(line)["timestamp"]
+                         for line in (ordered / source / "synthetic.jsonl").read_bytes().splitlines()]
+                self.assertEqual(times, sorted(times))
+            self.assertEqual(benchmark.event_time(now, 0, 1, count), now - 3600)
+            self.assertEqual(benchmark.event_time(now, count + 1, 1, count), now - 1)
+            self.assertEqual(benchmark.event_time(now, 3600, 1, None), now - 1)
+            current, prior = self.report(10, 0), self.report(10, 0)
+            current["workload"]["timeOrder"] = "chronological"
+            prior["workload"]["timeOrder"] = "cyclic"
+            with self.assertRaisesRegex(RuntimeError, "timeOrder"):
+                benchmark.compare(current, prior, 25)
+
     def test_duplicate_source_isolation_and_append(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

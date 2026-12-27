@@ -2,6 +2,7 @@
 #include <QtCore>
 #include <AgentMeterCore.h>
 #include <AgentMeterEngine.h>
+#include <array>
 #include <memory>
 
 int runQuery(int argc, char **argv);
@@ -40,6 +41,11 @@ struct Bucket {
 };
 struct Metrics : Bucket {
     QMap<qint64, Bucket> minutes;
+    // Peaks and distributions cannot be subtracted from a series. Remember
+    // the aggregate before a frequently replaced last minute instead.
+    struct Prefix { qint64 until; Bucket totals; };
+    std::shared_ptr<const Prefix> prefix;
+    QMap<qint64,QSet<QString>> helperModelsByMinute;
     QJsonObject observedOutput(qint64 from, qint64 until) const;
     qint64 peakMinute() const {
         qint64 peakTokens=0;
@@ -48,6 +54,35 @@ struct Metrics : Bucket {
     }
     QJsonObject json() const;
     Metrics slice(qint64 first, qint64 end) const;
+};
+
+// The display holds the previous snapshot during collection. Dividing the
+// largest grouping into independently shared maps limits copy-on-write work
+// to pages touched by the new suffix. Only a sessions view needs sorted rows.
+class SessionGroups {
+    using Page = QMap<QString,Metrics>;
+    std::array<Page,128> pages;
+    size_t page(const QString &key) const { return qHash(key) % pages.size(); }
+public:
+    Metrics &operator[](const QString &key) { return pages[page(key)][key]; }
+    Metrics value(const QString &key) const { return pages[page(key)].value(key); }
+    bool contains(const QString &key) const { return pages[page(key)].contains(key); }
+    void remove(const QString &key) { pages[page(key)].remove(key); }
+    qsizetype size() const {
+        qsizetype n = 0;
+        for (const auto &part : pages) n += part.size();
+        return n;
+    }
+    bool isEmpty() const { return size()==0; }
+    template<class F> void each(F visit) const {
+        for (const auto &part : pages)
+            for (auto [key,value] : part.asKeyValueRange()) visit(key,value);
+    }
+    operator Page() const {
+        Page result;
+        each([&](const QString &key, const Metrics &value) { result.insert(key,value); });
+        return result;
+    }
 };
 
 struct Sample {
@@ -91,6 +126,15 @@ struct Snapshot {
     QJsonObject engineContext, engineMeter, engineImpact, estimated;
     QMap<QString,QJsonObject> activity;
     QString collectionError;
+    QJsonObject coverage;
+    // Only a bounded import with more work requests rapid follow-up.
+    // Offline, malformed or open files use the user's normal sampling period.
+    bool indexing() const {
+        return collectionError.isEmpty() && coverage.value("budgetExhausted").toBool();
+    }
+    QString coverageMessage() const;
+    int nextPollSeconds(bool hidden, int interval) const;
+    QJsonValue preparedFindings = QJsonValue::Undefined;
     QJsonArray localUsage;
     QJsonObject localComparison, widgetComparison;
     qint64 firstLocal=0;
@@ -105,7 +149,8 @@ struct Snapshot {
     QMap<QString,Metrics> helpers;
     QMap<QString,QSet<QString>> helperModels;
     QMap<QString,qint64> lastSeen, ended;
-    QMap<QString, Metrics> providers, models, sessions;
+    QMap<QString, Metrics> providers, models;
+    SessionGroups sessions;
     Metrics all;
     QJsonObject json(QString group = "providers", QString filter = {}, int minutes = 0) const;
     QJsonObject agentReview(const QString &key) const;
@@ -114,11 +159,19 @@ struct Snapshot {
     QJsonObject agentInfo(const QString &key) const;
 };
 
+// Reader-owned, never copied to the GUI. A group belongs to one minute,
+// the latest minute represented in the current projection.
+struct GroupEnds {
+    using Index = QMap<qint64,QSet<QString>>;
+    Index providers, models, sessions, helpers;
+};
+
 class Reader {
     QDate since, until;
     bool sampleHost = true;
     std::unique_ptr<void,decltype(&am_engine_v1_close)> session{am_engine_v1_reader(),am_engine_v1_close};
     Snapshot result;
+    GroupEnds groupEnds;
     Processes previous;
     Sample previousSelf;
     HostCounters previousHost;

@@ -4,6 +4,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
 #include <cmath>
+#include <optional>
 #include <utility>
 
 class PriceEditorDialog final : public QDialog {
@@ -17,6 +18,15 @@ class PriceEditorDialog final : public QDialog {
     QJsonObject rates;
     QJsonArray blank;
     QString revision;
+    std::optional<QString> displayed = std::nullopt;
+    bool writing = false;
+
+    static QString modelID(const QString &text) { return text.toLower().trimmed(); }
+
+    void closeEvent(QCloseEvent *event) override {
+        if (writing) event->ignore();
+        else QDialog::closeEvent(event);
+    }
 
     void enable(bool ready) {
         model->setEnabled(ready);
@@ -25,7 +35,10 @@ class PriceEditorDialog final : public QDialog {
         buttons->button(QDialogButtonBox::RestoreDefaults)->setEnabled(ready);
     }
     void fill(const QString &id) {
-        const auto row = rates.value(id).toArray(blank);
+        const auto key = modelID(id);
+        if (displayed && *displayed == key) return;
+        displayed = key;
+        const auto row = rates.value(key).toArray(blank);
         for (int i = 0; i < boxes.size(); ++i)
             boxes.at(i)->setText(QString::number(row.at(i).toDouble(), 'g', 15));
     }
@@ -54,12 +67,16 @@ class PriceEditorDialog final : public QDialog {
         model->setFocus();
     }
     void send(const QJsonObject &payload, bool reading) {
+        writing = !reading;
+        buttons->button(QDialogButtonBox::Cancel)->setEnabled(!writing);
         enable(false);
         note->setText(reading ? "Reading price settings…" : "Saving price settings…");
         auto *watcher = new QFutureWatcher<QJsonObject>(this);
         const auto finish = [this, watcher, reading] {
             const auto response = watcher->result();
             watcher->deleteLater();
+            writing = false;
+            buttons->button(QDialogButtonBox::Cancel)->setEnabled(true);
             if (response.contains("error")) {
                 note->setText(response.value("error").toString());
                 enable(!reading);
@@ -73,7 +90,7 @@ class PriceEditorDialog final : public QDialog {
     }
     void save(bool reset) {
         QJsonObject change = {{"action", reset ? "reset" : "save"}, {"revision", revision},
-                              {"model", model->currentText().toLower().trimmed()}};
+                              {"model", modelID(model->currentText())}};
         if (!reset) {
             QJsonArray numbers;
             for (const auto *field : std::as_const(boxes)) {
@@ -91,6 +108,11 @@ class PriceEditorDialog final : public QDialog {
     }
 
 public:
+    // Escape calls reject directly. Once submitted, a local write cannot be canceled.
+    void reject() override {
+        if (!writing) QDialog::reject();
+    }
+
     explicit PriceEditorDialog(QWidget *parent) : QDialog(parent) {
         setWindowTitle("API prices · USD per million text tokens");
         setAttribute(Qt::WA_DeleteOnClose);

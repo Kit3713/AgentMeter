@@ -277,4 +277,79 @@ final class ExecutionTests: XCTestCase {
       XCTAssertThrowsError(try ExecutionOptions(args,now:now), "\(args)")
     }
   }
+
+  func testMixedStateFocusAndPageContinuationsDoNotRecountAncestors() throws {
+    try fixture { db in
+      var records = [(String,Fact)](), links = [(Int,String,String,String)]()
+      for i in 0..<104 {
+        let key = "fixture-\(i)"
+        records.append((key,Fact(time:now-200,source:1,model:"fixture",session:"CC-root",counts:Counts(output:1))))
+        links.append((1,key,"CC-root","child-\(i)"))
+      }
+      try db.save(records,changes:[:],samples:[],helperLinks:links)
+      var meter = current()
+      meter.recent = [meter.recent[0]]
+      meter.recent[0].jobs = nil
+      try JSONEncoder().encode(meter).write(to:cache)
+      let options = ["--limit","100","--state","busy","--account","CC"]
+      let first = try query(options)
+      XCTAssertEqual(first["matches"] as? Int,105)
+      XCTAssertEqual(first["nextOffset"] as? Int,100)
+      XCTAssertNil(first["continuationParents"])
+      let second = try query(options + ["--offset","100"])
+      let children = try nodes(second)
+      XCTAssertEqual(children.count,5)
+      XCTAssertTrue(children.allSatisfy { $0["parent"] as? String == "CC-root" && $0["depth"] as? Int == 1 })
+      let parents = try object(second,"continuationParents")
+      XCTAssertEqual(parents.count,1)
+      let continuation = try object(parents,"CC-root")
+      XCTAssertEqual(Set(continuation.keys),["label","depth"])
+      XCTAssertEqual(continuation["label"] as? String,"CC-root")
+      XCTAssertEqual(continuation["depth"] as? Int,0)
+      XCTAssertEqual(second["roots"] as? Int,1)
+      XCTAssertEqual(second["matches"] as? Int,105)
+      XCTAssertNil(second["nextOffset"])
+      let all = try nodes(first) + children
+      XCTAssertEqual(Set(all.compactMap { $0["id"] as? String }).count,105)
+      let direct = try all.map { try object($0,"direct") }
+      XCTAssertEqual(direct.compactMap { $0["total"] as? Int }.reduce(0,+),104)
+      XCTAssertEqual(try object(first,"overall")["total"] as? Int,104)
+      XCTAssertEqual(try object(second,"overall")["total"] as? Int,104)
+
+      // Focus retains the account and suspends the outer state filter.
+      let id = try XCTUnwrap(children.first?["id"] as? String)
+      XCTAssertEqual(children.first?["state"] as? String,"unknown")
+      let focused = try query(["--account","CC","--root",id])
+      XCTAssertEqual(focused["matches"] as? Int,1)
+      XCTAssertEqual(try nodes(focused).first?["id"] as? String,id)
+      XCTAssertNil(try nodes(focused).first?["parent"])
+      XCTAssertEqual(try object(focused,"overall")["total"] as? Int,1)
+      XCTAssertNil(focused["continuationParents"])
+    }
+  }
+
+  func testPageCanReturnToSeveralOffPageParents() throws {
+    try fixture { _ in
+      var data = measurements()
+      data.rows += [
+        ImpactRow(born:140,id:20,parent:11,root:10,name:"build",provider:"Claude",child:true,memory:1),
+        ImpactRow(born:150,id:21,parent:10,root:10,name:"test",provider:"Claude",child:true,memory:2)
+      ]
+      try JSONEncoder().encode(data).write(to:Impact.file)
+      let second = try query(["--limit","3","--offset","3"])
+      let parents = try object(second,"continuationParents")
+      let rows = try nodes(second)
+      XCTAssertEqual(rows.map { $0["depth"] as? Int },[3,2,1])
+      XCTAssertEqual(parents.count,3)
+      for row in rows {
+        let id = try XCTUnwrap(row["parent"] as? String)
+        let parent = try object(parents,id)
+        let depth = try XCTUnwrap(row["depth"] as? Int)
+        XCTAssertEqual(parent["depth"] as? Int,depth-1)
+        XCTAssertNil(parent["direct"])
+        XCTAssertNil(parent["inclusive"])
+      }
+      XCTAssertEqual(try object(second,"overall")["memoryBytes"] as? Int,103)
+    }
+  }
 }

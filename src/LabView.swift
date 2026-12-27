@@ -17,12 +17,6 @@ private enum LabFormat {
     }
     return value.formatted(.number.precision(.fractionLength(0...digits)).rounded(rule: .toNearestOrAwayFromZero)) + suffix
   }
-  static func name(_ row: LabRow) -> String {
-    let model = row["model"] as? String ?? "Runtime events"
-    let parts = [row["source"] as? String, model, row["runtime"] as? String,
-                 row["runtimeVersion"] as? String, row["modelRevision"] as? String, row["quantization"] as? String]
-    return parts.compactMap { $0 }.joined(separator: "  ·  ")
-  }
   static func time(_ raw: Any?) -> String {
     guard let stamp = raw as? Int else { return "—" }
     return dateAt(stamp).formatted(date: .abbreviated, time: .standard)
@@ -37,36 +31,60 @@ private enum LabFormat {
   }
 }
 
+// The dashboard unmounts hidden tools. Keep choices scoped to this window,
+// without writing machine aliases, version edits or measurements to defaults.
+final class LabSession: ObservableObject {
+  fileprivate struct Comparison {
+    var before = ""
+    var after = ""
+    var selected = ""
+  }
+  @Published fileprivate var screen = LabScreen.requests
+  @Published fileprivate var since = "7d"
+  @Published fileprivate var runtime = ""
+  @Published fileprivate var state = ""
+  @Published fileprivate var varying = "runtime"
+  @Published fileprivate var runtimePair = Comparison()
+  @Published fileprivate var modelPair = Comparison()
+  @Published fileprivate var versions = [String:[String]]()
+  @Published fileprivate var build = ""
+  fileprivate var comparison: (arguments: [String], report: LabRow)?
+}
+
 struct LabView: View {
-  @State private var screen = LabScreen.requests
-  @State private var since = "7d"
-  @State private var runtime = ""
-  @State private var state = ""
-  @State private var varying = "runtime"
-  @State private var before = ""
-  @State private var after = ""
+  @ObservedObject private var session: LabSession
   @State private var reply = LabRow()
-  @State private var versions = [String:[String]]()
-  @State private var selected = 0
   @State private var ticket = UUID()
   @State private var busy = false
   @State private var problem = ""
 
+  init(session: LabSession = LabSession()) { self.session = session }
+
+  private var screen: LabScreen { session.screen }
+  private var pair: Binding<LabSession.Comparison> {
+    session.varying == "runtime" ? $session.runtimePair : $session.modelPair
+  }
+  private var selection: Binding<String> { screen == .comparison ? pair.selected : $session.build }
   private var rows: [LabRow] { reply["rows"] as? [LabRow] ?? [] }
+  private var selected: Int? { rows.firstIndex { $0["selectionKey"] as? String == selection.wrappedValue } }
   private var filtered: [String] {
-    var args = ["--since", since, "--details", "--limit", "100"]
-    if !runtime.isEmpty { args += ["--runtime", runtime] }
-    if !state.isEmpty { args += ["--state", state] }
+    var args = ["--since", session.since, "--details", "--limit", "100"]
+    if !session.runtime.isEmpty { args += ["--runtime", session.runtime] }
+    if !session.state.isEmpty { args += ["--state", session.state] }
     return args
   }
-  private var canCompare: Bool { !before.isEmpty && !after.isEmpty && before != after }
+  private var canCompare: Bool {
+    let edit = pair.wrappedValue
+    return !edit.before.isEmpty && !edit.after.isEmpty && edit.before != edit.after
+  }
   private var arguments: [String] {
     switch screen {
     case .requests: return ["lab"] + filtered
     case .devices: return ["lab", "devices"]
     case .comparison:
       guard canCompare else { return [] }
-      return ["lab", "compare", "--vary", varying, "--before", before, "--after", after] + filtered
+      let edit = pair.wrappedValue
+      return ["lab", "compare", "--vary", session.varying, "--before", edit.before, "--after", edit.after] + filtered
     }
   }
 
@@ -75,12 +93,14 @@ struct LabView: View {
     busy = false
     problem = ""
     reply = [:]
-    selected = 0
   }
   private func refresh() {
     let args = arguments
     clear()
     guard !args.isEmpty else { return }
+    if screen == .comparison, let cached = session.comparison, cached.arguments == args {
+      reply = cached.report
+    }
     let token = ticket
     let current = EngineContext.active
     busy = true
@@ -93,13 +113,19 @@ struct LabView: View {
         guard token == ticket else { return }
         busy = false
         switch result {
-        case .failure(let error): problem = error.localizedDescription
+        case .failure(let error):
+          if screen == .comparison { session.comparison = nil }
+          problem = error.localizedDescription
         case .success(let value):
           reply = value
+          if screen == .comparison { session.comparison = (args, value) }
+          let builds = value["rows"] as? [LabRow] ?? []
+          if screen != .devices, selection.wrappedValue.isEmpty, let first = builds.first?["selectionKey"] as? String {
+            selection.wrappedValue = first
+          }
           if screen == .requests {
-            let builds = value["rows"] as? [LabRow] ?? []
             for (key, field) in [("runtime","runtimeVersion"), ("model","modelRevision")] {
-              versions[key] = Set(builds.compactMap { $0[field] as? String }).sorted()
+              session.versions[key] = Set(builds.compactMap { $0[field] as? String }).sorted()
             }
           }
         }
@@ -112,7 +138,7 @@ struct LabView: View {
       TextField(label, text: text).textFieldStyle(.roundedBorder)
         .accessibilityLabel(label + " version")
         .onSubmit { if canCompare { refresh() } }
-      if let choices = versions[varying], !choices.isEmpty {
+      if let choices = session.versions[session.varying], !choices.isEmpty {
         Menu {
           ForEach(choices, id: \.self) { choice in
             Button(choice) { text.wrappedValue = choice }
@@ -127,7 +153,7 @@ struct LabView: View {
   private var controls: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Picker("View", selection: $screen) {
+        Picker("View", selection: $session.screen) {
           ForEach(LabScreen.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
         }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 380)
         Spacer()
@@ -138,18 +164,18 @@ struct LabView: View {
       }
       if screen != .devices {
         HStack {
-          Picker("Period", selection: $since) {
+          Picker("Period", selection: $session.since) {
             Text("15 minutes").tag("15m")
             Text("1 hour").tag("1h")
             Text("24 hours").tag("24h")
             Text("7 days").tag("7d")
             Text("30 days").tag("30d")
           }
-          Picker("Runtime", selection: $runtime) {
+          Picker("Runtime", selection: $session.runtime) {
             Text("All runtimes").tag("")
             ForEach(LabEvidence.runtimes, id: \.self) { name in Text(name).tag(name) }
           }
-          Picker("Start", selection: $state) {
+          Picker("Start", selection: $session.state) {
             Text("All starts").tag("")
             Text("Cold").tag("cold")
             Text("Warm").tag("warm")
@@ -158,13 +184,13 @@ struct LabView: View {
       }
       if screen == .comparison {
         HStack {
-          Picker("Change", selection: $varying) {
+          Picker("Change", selection: $session.varying) {
             Text("Runtime version").tag("runtime")
             Text("Model revision").tag("model")
           }.frame(maxWidth: 220)
-          version("Before", $before)
+          version("Before", pair.before)
           Image(systemName: "arrow.right").foregroundStyle(soft)
-          version("After", $after)
+          version("After", pair.after)
         }
         Text("Match the same host, model, precision, context, load, start state and token size bands. Change one build at a time.")
           .font(.callout).foregroundStyle(.secondary)
@@ -179,10 +205,10 @@ struct LabView: View {
         VStack(alignment: .leading, spacing: 12) {
           if !problem.isEmpty {
             Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-          } else if !busy {
+          } else if !busy || !reply.isEmpty {
             if screen == .devices {
               LabHardware(reply: reply)
-            } else if rows.indices.contains(selected) {
+            } else if !rows.isEmpty {
               build
             } else if screen == .comparison && reply.isEmpty {
               Label("Choose two versions, then select Compare.", systemImage: "arrow.left.arrow.right")
@@ -201,21 +227,28 @@ struct LabView: View {
     .onDisappear { clear() }
     .onChange(of: screen) { _, _ in refresh() }
     .onChange(of: filtered) { _, _ in refresh() }
-    .onChange(of: varying) { _, _ in before = ""; after = ""; clear() }
-    .onChange(of: [before, after]) { _, _ in clear() }
+    .onChange(of: session.varying) { _, _ in refresh() }
+    .onChange(of: [session.runtimePair.before, session.runtimePair.after]) { _, _ in
+      session.runtimePair.selected = ""
+      clear()
+    }
+    .onChange(of: [session.modelPair.before, session.modelPair.after]) { _, _ in
+      session.modelPair.selected = ""
+      clear()
+    }
   }
 
   @ViewBuilder private var build: some View {
-    let row = rows[selected]
     let comparison = screen == .comparison
-    let guide = reply["guide"] as? [[String: String]] ?? []
     HStack {
-      Picker(comparison ? "Matched workload" : "Build", selection: $selected) {
+      Picker(comparison ? "Matched workload" : "Build", selection: selection) {
+        if selected == nil { Text("Choose a result").tag(selection.wrappedValue).disabled(true) }
         ForEach(rows.indices, id: \.self) { i in
-          Text("\(i+1)   " + LabFormat.name(rows[i])).tag(i)
+          let title = rows[i]["selectionTitle"] as? String ?? ""
+          Text("\(i+1)   " + title).tag(rows[i]["selectionKey"] as? String ?? "").help(title)
         }
       }.lineLimit(1)
-      Text("\(selected+1) / \(rows.count)").monospacedDigit().foregroundStyle(soft)
+      if let selected { Text("\(selected+1) / \(rows.count)").monospacedDigit().foregroundStyle(soft) }
     }
     if reply["partial"] as? Bool == true {
       Label("History is incomplete. Performance findings are suppressed.", systemImage: "exclamationmark.triangle")
@@ -224,6 +257,17 @@ struct LabView: View {
     if (reply["matches"] as? Int ?? 0) > rows.count {
       Text("Showing the first \(rows.count) groups. Narrow the period or runtime to inspect more.").foregroundStyle(.secondary)
     }
+    if let selected {
+      let row = rows[selected]
+      report(row, comparison: comparison)
+    } else {
+      Label("The previous selection is outside these results. Choose a result or adjust the filters.",
+            systemImage: "line.3.horizontal.decrease.circle").foregroundStyle(.secondary)
+    }
+  }
+
+  @ViewBuilder private func report(_ row: LabRow, comparison: Bool) -> some View {
+    let guide = reply["guide"] as? [[String: String]] ?? []
     if row["hostID"] != nil || row["contextTokens"] != nil {
       HStack {
         if let host = row["hostID"] as? String {
@@ -236,9 +280,9 @@ struct LabView: View {
       }.foregroundStyle(.secondary).font(.caption.monospacedDigit())
     }
     if comparison {
-      LabComparison(row: row, guide: guide, before: before, after: after)
+      LabComparison(row: row, guide: guide, before: reply["before"] as? String ?? "", after: reply["after"] as? String ?? "")
     } else {
-      LabRequests(row: row, reply: reply, guide: guide).id(selected)
+      LabRequests(row: row, reply: reply, guide: guide).id(selection.wrappedValue)
     }
     if let note = reply["note"] as? String { Text(note).font(.callout).foregroundStyle(.secondary) }
   }

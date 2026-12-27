@@ -131,7 +131,13 @@ class IndexDatabase {
     return result
   }
 
-  func withTransaction<T>(_ body: () throws -> T) throws -> T {
+  func withTransaction<T>(joiningImport:Bool = false, _ body: () throws -> T) throws -> T {
+    // Only the resumable importer can group multiple parser chunks. In that
+    // case IndexScan owns rollback and discards the entire failed reader.
+    if joiningImport {
+      guard sqlite3_get_autocommit(db) == 0 else { throw Failure.database }
+      return try body()
+    }
     try run("BEGIN IMMEDIATE")
     return try finishTransaction(body)
   }

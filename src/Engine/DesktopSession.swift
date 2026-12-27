@@ -65,13 +65,16 @@ final class DesktopSession {
         let reset = profileChanged || period?.lowerBound != start || end < (period?.upperBound ?? 0)
         let changed = try generation.map { try db.dirtyStart(since:$0) } ?? 0
         var earliest = reset || generation == nil ? 0 : changed
-        if let upcoming = nextEvent, upcoming < end { earliest = min(earliest ?? upcoming, upcoming) }
+        // A second append must not hide an earlier, still-future record.
+        if let upcoming = nextEvent, upcoming < end || earliest != nil {
+          earliest = min(earliest ?? upcoming, upcoming)
+        }
         if generation != version || reset {
           limits = try db.quotaSamples(now - 86_400, now+1)
         }
         if let dirty = earliest {
           let from = max(start,dirty - dirty % 60)
-          let rebuild = dirty < start || reset || history == nil
+          let rebuild = dirty == 0 || dirty < start || reset || history == nil
           if rebuild {
             let h = History()
             h.tick(now)
@@ -84,6 +87,9 @@ final class DesktopSession {
             guard let h = history else { throw EngineFailure("Missing desktop history.",2) }
             h.tick(now)
             var buckets = DesktopBuckets(owner:owner, visit:visitor)
+            // Only the projected sessions need labels. A quiet session can
+            // still be searched after it leaves the active half-hour window.
+            var titles = [String:[String:String]]()
             response["replaceFrom"] = from/60
             nextEvent = nil
             // Include the previous half hour across midnight in activity
@@ -96,12 +102,19 @@ final class DesktopSession {
                 nextEvent = min(nextEvent ?? f.time, f.time)
                 return
               }
-              if f.time >= from { buckets.add(f) }
+              if f.time >= from {
+                buckets.add(f)
+                if !buckets.truncated, let title = names[f.session] {
+                  let local = String(f.session.dropFirst(keys[f.source].count+1))
+                  titles[sources[f.source].desktopName,default:[:]][local] = title
+                }
+              }
               guard current else { return }
               h.record(id,f.source,f.model,f.session,f.time,f.counts,turnKey:f.turnKey)
               if let helper = f.helper { h.child(f.session,helper,f.time,f.model) }
             }
             buckets.flush()
+            if !titles.isEmpty { response["sessionNames"] = titles }
             truncated = truncated || buckets.truncated
           }
           if current && !Savings.indices.isEmpty {
@@ -129,7 +142,7 @@ final class DesktopSession {
           response["quotas"] = windows
           for sample in QuotaBridge.samples(windows,now:now) { h.observe(sample) }
           let waiting = try Self.applySignals(h, db:db, signals:input["signals"] as? [ObjectMap] ?? [], impact:impact)
-          let view = h.snapshot(reuseTimeline:true)
+          let view = h.snapshot(reuseTimeline:true,activityOnly:true)
           var meter = view.meter
           meter.waiting = waiting
           if !waiting.isEmpty {

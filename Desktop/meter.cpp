@@ -194,11 +194,16 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
             if (!row["records"].toInteger()) continue;
             row["session"]=key.section('/',0,-2);
             row["helper"]=key.section('/',-1);
-            if (!minutes) {
-                auto names=helperModels.value(key).values();
-                names.sort();
-                row["models"]=QJsonArray::fromStringList(names);
+            QSet<QString> used;
+            if (!minutes) used=helperModels.value(key);
+            else {
+                const auto &membership=m.helperModelsByMinute;
+                for (auto it=membership.lowerBound(now/60+1-minutes);it!=membership.cend() && it.key()<=now/60;++it)
+                    used.unite(it.value());
             }
+            auto names=used.values();
+            names.sort();
+            row["models"]=QJsonArray::fromStringList(names);
         }
         if (group=="models") {
             const auto from=minutes ? qMax(periodStart,(now/60+1-minutes)*60) : periodStart;
@@ -267,7 +272,9 @@ void receiveBucket(void *state, const AMBucketV1 *input)
     }
     if (!helper.isEmpty()) {
         const auto child = session + "/" + (helper=="unattributed" ? helper : opaqueLabel(helper));
-        combineMinute(pending.helpers[child],input->minute,b);
+        auto &series=pending.helpers[child];
+        combineMinute(series,input->minute,b);
+        series.helperModelsByMinute[input->minute].insert(model);
         pending.helperModels[child].insert(model);
     }
     if (input->shape) b.shape.append(*input->shape);
@@ -280,24 +287,93 @@ void replaceSeries(Metrics &existing, const Metrics &next, qint64 from)
         existing=next;
         return;
     }
-    if (from<=existing.minutes.lastKey()) existing=existing.slice(existing.minutes.firstKey(),from);
-    existing.combine(next);
-    for (auto [minute,b] : next.minutes.asKeyValueRange()) existing.minutes.insert(minute,b);
-}
-
-void replaceGroups(QMap<QString,Metrics> &existing, const QMap<QString,Metrics> &next, qint64 from)
-{
-    for (auto it=existing.begin();it!=existing.end();) {
-        const auto fresh=next.constFind(it.key());
-        if (fresh!=next.cend()) replaceSeries(it.value(),fresh.value(),from);
-        else if (!it->minutes.isEmpty() && it->minutes.lastKey()>=from) replaceSeries(it.value(),{},from);
-        if (it->minutes.isEmpty()) it=existing.erase(it);
-        else ++it;
+    if (from<=existing.minutes.lastKey()) {
+        // Rebuild only the retained prefix on a correction. A subsequent
+        // update of the same minute reuses its immutable aggregate, including
+        // histogram shape, missing counters, maximums and cost estimates.
+        const auto &minutes=std::as_const(existing.minutes);
+        Bucket retained;
+        auto begin=minutes.cbegin();
+        if (existing.prefix && existing.prefix->until<=from) {
+            retained=existing.prefix->totals;
+            begin=minutes.lowerBound(existing.prefix->until);
+        }
+        for (auto it=begin;it!=minutes.cend() && it.key()<from;++it) retained.combine(it.value());
+        static_cast<Bucket &>(existing)=std::move(retained);
+        existing.minutes.erase(existing.minutes.lowerBound(from),existing.minutes.end());
+        auto &membership=existing.helperModelsByMinute;
+        if (!membership.isEmpty()) membership.erase(membership.lowerBound(from),membership.end());
     }
-    for (auto [key,m] : next.asKeyValueRange()) if (!existing.contains(key)) existing.insert(key,m);
+    if (existing.minutes.size()>=8 && (!existing.prefix || existing.prefix->until!=from))
+        existing.prefix=std::make_shared<const Metrics::Prefix>(Metrics::Prefix{from,existing});
+    else if (existing.minutes.size()<8) existing.prefix.reset();
+    existing.combine(next);
+    existing.minutes.insert(next.minutes);
+    if (!next.helperModelsByMinute.isEmpty()) existing.helperModelsByMinute.insert(next.helperModelsByMinute);
 }
 
-void mergeBuckets(Snapshot &target, Snapshot &&pending, qint64 from)
+template<class F>
+void eachGroup(const QMap<QString,Metrics> &items,F visit)
+{
+    for (auto [key,m] : items.asKeyValueRange()) visit(key,m);
+}
+
+template<class F>
+void eachGroup(const SessionGroups &items,F visit)
+{
+    items.each(visit);
+}
+
+template<class Groups>
+void indexGroups(GroupEnds::Index &index,const Groups &groups)
+{
+    index.clear();
+    eachGroup(groups,[&](const QString &key,const Metrics &m) {
+        index[m.minutes.lastKey()].insert(key);
+    });
+}
+
+// Visit the new suffix and groups which previously ended inside it. A late
+// helper assignment can remove a group even if it has no replacement rows.
+template<class Groups>
+QSet<QString> replaceGroups(Groups &existing,const Groups &next,GroupEnds::Index &index,qint64 from)
+{
+    QSet<QString> touched;
+    for (auto it=index.lowerBound(from);it!=index.end();) {
+        touched.unite(it.value());
+        it=index.erase(it);
+    }
+    eachGroup(next,[&](const QString &key,const Metrics &m) {
+        auto &series=existing[key];
+        if (!series.minutes.isEmpty() && series.minutes.lastKey()<from) {
+            auto previous=index.find(series.minutes.lastKey());
+            if (previous!=index.end()) {
+                previous->remove(key);
+                if (previous->isEmpty()) index.erase(previous);
+            }
+        }
+        replaceSeries(series,m,from);
+        index[series.minutes.lastKey()].insert(key);
+        touched.insert(key);
+    });
+    for (const auto &key : std::as_const(touched)) {
+        if (next.contains(key)) continue;
+        auto &series=existing[key];
+        replaceSeries(series,{},from);
+        if (series.minutes.isEmpty()) existing.remove(key);
+        else index[series.minutes.lastKey()].insert(key);
+    }
+    return touched;
+}
+
+template<class T>
+void updateIfChanged(QMap<QString,T> &values,const QString &key,const T &value)
+{
+    const auto old=values.constFind(key);
+    if (old==values.cend() || old.value()!=value) values.insert(key,value);
+}
+
+void mergeBuckets(Snapshot &target,Snapshot &&pending,qint64 from,GroupEnds &ends)
 {
     if (from<=target.periodStart/60) {
         target.all=std::move(pending.all);
@@ -306,17 +382,42 @@ void mergeBuckets(Snapshot &target, Snapshot &&pending, qint64 from)
         target.sessions=std::move(pending.sessions);
         target.helpers=std::move(pending.helpers);
         target.helperModels=std::move(pending.helperModels);
+        target.lastSeen=std::move(pending.lastSeen);
         target.sessionModels=std::move(pending.sessionModels);
-    } else {
-        replaceSeries(target.all,pending.all,from);
-        replaceGroups(target.providers,pending.providers,from);
-        replaceGroups(target.models,pending.models,from);
-        replaceGroups(target.sessions,pending.sessions,from);
-        replaceGroups(target.helpers,pending.helpers,from);
-        for (auto [key,models] : std::as_const(pending.helperModels).asKeyValueRange())
-            target.helperModels[key].unite(models);
-        for (auto [key,model] : std::as_const(pending.sessionModels).asKeyValueRange())
-            target.sessionModels.insert(key,model);
+        target.sessionNames=std::move(pending.sessionNames);
+        indexGroups(ends.providers,target.providers);
+        indexGroups(ends.models,target.models);
+        indexGroups(ends.sessions,target.sessions);
+        indexGroups(ends.helpers,target.helpers);
+        return;
+    }
+    replaceSeries(target.all,pending.all,from);
+    replaceGroups(target.providers,pending.providers,ends.providers,from);
+    replaceGroups(target.models,pending.models,ends.models,from);
+    const auto sessions=replaceGroups(target.sessions,pending.sessions,ends.sessions,from);
+    const auto helpers=replaceGroups(target.helpers,pending.helpers,ends.helpers,from);
+    for (const auto &key : helpers) {
+        const auto series=target.helpers.constFind(key);
+        if (series==target.helpers.cend()) {
+            target.helperModels.remove(key);
+            continue;
+        }
+        QSet<QString> models;
+        for (const auto &names : series->helperModelsByMinute) models.unite(names);
+        updateIfChanged(target.helperModels,key,models);
+    }
+    for (const auto &key : sessions) {
+        if (!target.sessions.contains(key)) {
+            target.sessionNames.remove(key);
+            target.lastSeen.remove(key);
+            target.sessionModels.remove(key);
+            continue;
+        }
+        updateIfChanged(target.lastSeen,key,target.sessions.value(key).last);
+        if (pending.sessionModels.contains(key))
+            updateIfChanged(target.sessionModels,key,pending.sessionModels.value(key));
+        if (pending.sessionNames.contains(key))
+            updateIfChanged(target.sessionNames,key,pending.sessionNames.value(key));
     }
 }
 
@@ -324,26 +425,37 @@ void refreshActivity(Snapshot &target, const QJsonArray &rows)
 {
     target.busy.clear();
     target.ended.clear();
-    target.activity.clear();
+    const auto previous=std::move(target.activity);
+    target.activity={};
     target.jobs.clear();
     target.agentPIDs.clear();
     target.subagents.clear();
-    target.sessionNames.clear();
-    target.lastSeen.clear();
-    for (auto [key,m] : std::as_const(target.sessions).asKeyValueRange()) target.lastSeen[key]=m.last;
     for (const auto &item : rows) {
         const auto row=item.toObject();
         const auto key=row.value("provider").toString()+" · "+opaqueLabel(row.value("id").toString());
         target.activity.insert(key,row);
-        target.lastSeen[key]=row.value("last").toInteger();
-        target.sessionModels[key]=row.value("model").toString();
-        if (row.contains("name")) target.sessionNames[key]=row.value("name").toString();
+        updateIfChanged(target.lastSeen,key,row.value("last").toInteger());
+        updateIfChanged(target.sessionModels,key,row.value("model").toString());
+        if (row.contains("name")) updateIfChanged(target.sessionNames,key,row.value("name").toString());
         if (row.value("busy").toBool()) target.busy[key]=row.value("since").toInteger(target.now);
         if (row.value("ended").toBool()) target.ended[key]=target.lastSeen.value(key);
         if (row.contains("pid")) target.agentPIDs[key]=row.value("pid").toInteger();
         if (row.contains("jobs")) target.jobs[key]=row.value("jobs").toArray();
         for (const QJsonValue child : row.value("children").toArray())
             target.subagents[key][opaqueLabel(child["id"].toString())]=child["time"].toInteger();
+    }
+    // Expire transient signals without clearing searchable names and models
+    // from the projected period or walking every inactive session.
+    for (auto it=previous.cbegin();it!=previous.cend();++it) {
+        const auto &key=it.key();
+        if (target.activity.contains(key)) continue;
+        if (target.sessions.contains(key)) {
+            updateIfChanged(target.lastSeen,key,target.sessions.value(key).last);
+        } else {
+            target.lastSeen.remove(key);
+            target.sessionModels.remove(key);
+            target.sessionNames.remove(key);
+        }
     }
 }
 
@@ -420,6 +532,8 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         : result.now+1;
     result.partial = false;
     result.collectionError.clear();
+    result.coverage = {};
+    result.preparedFindings = QJsonValue::Undefined;
     result.unreadable = result.files = 0;
     Sample self;
     QSettings prefs;
@@ -502,6 +616,8 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         // Never leave a previous account's measurements on a failed refresh.
         result.partial=true;
         result.collectionError=answer.value("error").toString();
+        result.firstLocal=0;
+        result.detected.clear();
         result.engineMeter={};
         result.engineImpact={};
         result.quotas={};
@@ -510,7 +626,7 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         result.localComparison = {};
         result.widgetComparison = {};
         result.localRates={};
-        mergeBuckets(result,Snapshot{},0);
+        mergeBuckets(result,Snapshot{},0,groupEnds);
         refreshActivity(result,{});
         session.reset(am_engine_v1_reader());
         return result;
@@ -520,6 +636,9 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     const auto update=answer.value("index").toObject();
     result.files=update.value("files").toInt();
     result.unreadable=update.value("unreadable").toInt();
+    result.coverage=update;
+    result.coverage["truncated"]=answer.value("truncated").toBool();
+    result.coverage["cacheError"]=answer.value("cacheError").toBool();
     result.partial=update.value("partial").toBool() || answer.value("truncated").toBool() ||
                    answer.value("cacheError").toBool();
     result.localUsage=answer.value("localUsage").toArray();
@@ -527,7 +646,19 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     result.localComparison = answer.value("localComparison").toObject();
     result.widgetComparison = answer.value("widgetComparison").toObject();
     if (localOnly) return result;
-    if (answer.contains("replaceFrom")) mergeBuckets(result,std::move(changed),answer.value("replaceFrom").toInteger());
+    if (answer.contains("replaceFrom")) {
+        // Session IDs are local to the in-process bridge. Only the opaque
+        // compatibility key may enter the snapshot used by CLI and IPC.
+        const auto labels=answer.value("sessionNames").toObject();
+        for (auto provider=labels.constBegin();provider!=labels.constEnd();++provider) {
+            const auto titles=provider.value().toObject();
+            for (auto it=titles.constBegin();it!=titles.constEnd();++it) {
+                const auto key=provider.key()+" · "+opaqueLabel(it.key());
+                if (changed.sessions.contains(key)) changed.sessionNames.insert(key,it.value().toString());
+            }
+        }
+        mergeBuckets(result,std::move(changed),answer.value("replaceFrom").toInteger(),groupEnds);
+    }
     result.engineMeter=answer.value("meter").toObject();
     result.quotas=answer.value("quotas").toObject();
     result.estimated=answer.value("estimates").toObject();
@@ -555,13 +686,40 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     for (const auto &name : names)
         if (name.size()<=48 && !name.contains(" · ")) result.detected.append("API / "+name);
     result.detected.removeDuplicates();
+    // The immutable sample is consumed by the inspector, status badge,
+    // live CLI and fallback summary. Compute diagnostics on the reader queue.
+    if (collect) result.preparedFindings=result.diagnostics();
     return result;
+}
+
+QString Snapshot::coverageMessage() const
+{
+    if (!collectionError.isEmpty()) return collectionError;
+    QStringList notes;
+    if (indexing()) notes << "Indexing…";
+    if (coverage.value("busy").toBool()) notes << "Collector busy";
+    if (coverage.value("truncated").toBool()) notes << "Display limit reached · narrow the range";
+    if (coverage.value("cacheError").toBool()) notes << "Could not save CLI snapshot";
+    if (unreadable) notes << QString("%1 read errors").arg(unreadable);
+    for (const auto *key : {"offline","oversized","unfinished"}) {
+        const auto n = coverage.value(key).toInt();
+        if (n) notes << QString::number(n) + " " + key;
+    }
+    if (partial && !indexing()) notes.prepend("Partial");
+    return notes.join(" · ");
+}
+
+int Snapshot::nextPollSeconds(bool hidden, int interval) const
+{
+    if (indexing()) return 2;
+    return (std::max)(hidden ? 30 : 5,std::clamp(interval,5,60));
 }
 
 // The dashboard badge and inspector use the same findings as diagnose.
 QJsonArray Snapshot::diagnostics() const
 {
-    const QJsonObject fields{{"impact",impact},{"asOf",now},{"cores",qMax(1,QThread::idealThreadCount())},
+    if (preparedFindings.isArray()) return preparedFindings.toArray();
+    const QJsonObject fields = {{"impact",impact},{"asOf",now},{"cores",(std::max)(1,QThread::idealThreadCount())},
         {"attention",agents("attention").size()},{"readErrors",unreadable},{"partial",partial},
         {"detected",QJsonArray::fromStringList(detected)},{"reported",QJsonArray::fromStringList(providers.keys())},
         {"usageIncrease",engineMeter.value("usageIncrease")},{"quotas",quotas},

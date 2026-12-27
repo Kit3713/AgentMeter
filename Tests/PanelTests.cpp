@@ -6,10 +6,12 @@
 #include "../Desktop/discoverypanel.h"
 #include "../Desktop/executionpanel.h"
 #include "../Desktop/financepanel.h"
+#include "FinanceWidgets.h"
 #include "../Desktop/fleetcontrol.h"
 #include "../Desktop/incidentspanel.h"
 #include "../Desktop/labpanel.h"
 
+#include <atomic>
 #include <chrono>
 
 namespace {
@@ -51,10 +53,15 @@ bool seed(const QString &home)
     QByteArray requests;
     for (int i = 0; i < 72; ++i) {
         const qint64 age = i < 30 ? i * 65 : (i - 29) * 3 * 3600;
+        // Keep the recent slowdown on one host. Two identical model builds
+        // swap comparison ranks between 24 hours and seven days.
+        auto configuration = meta;
+        if (i == 30 || i == 35 || i >= 37) configuration["host_id"] = "2222222222222222";
+        if (i > 30) configuration["runtime_version"] = "0.9";
         requests += line({{"id", QString::number(i)}, {"created", now - age}, {"model", "Demo-8B"},
             {"done", true}, {"eval_count", 100}, {"prompt_eval_count", 512}, {"prompt_eval_cached_count", 110},
             {"eval_duration", i < 14 ? 2500000000LL : 1000000000LL}, {"prompt_eval_duration", 100000000},
-            {"time_to_first_token_ms", 80 + ((i * 11) % 13) * 15}, {"agentmeter", meta}});
+            {"time_to_first_token_ms", 80 + ((i * 11) % 13) * 15}, {"agentmeter", configuration}});
     }
     QJsonArray history;
     for (int minute = 59; minute >= 0; --minute)
@@ -146,7 +153,100 @@ bool fleet()
 {
     FleetControlPanel panel;
     panel.show();
-    return waitFor([&] { return panel.readyForTest(); }) && panel.selfTest() && preview(panel, "management");
+    if (!waitFor([&] { return panel.readyForTest(); }) || !panel.selfTest() || !preview(panel, "management"))
+        return false;
+    panel.hide();
+
+    // The injected backend is entirely local. Hold the final response until
+    // the panel is hidden. It must never submit the same operation twice.
+    struct Fixture {
+        std::atomic<int> reads{0}, previews{0}, applies{0}, syncs{0};
+        QSemaphore complete;
+    };
+    const auto fixture = std::make_shared<Fixture>();
+    const auto command = [fixture](const QStringList &args) -> QJsonObject {
+        if (args == QStringList{"manage","panel"}) {
+            const auto read = ++fixture->reads;
+            if (read == 5) return {{"error","Fixture inventory unavailable."}};
+            const auto title = QString::number(read);
+            const QJsonObject preview{{"title","Suspend"},{"arguments",QJsonArray{"preview","sample","suspend"}}};
+            const QJsonObject sync{{"title","Sync"},{"arguments",QJsonArray{"sync","sample"}}};
+            const QJsonObject row{{"id","sample"},{"cells",QJsonArray{title}},{"actions",QJsonArray{preview,sync}}};
+            const QJsonObject section{{"title","Machines"},{"headers",QJsonArray{"Refresh"}},{"rows",QJsonArray{row}}};
+            return {{"sections",QJsonArray{section}}};
+        }
+        if (args == QStringList{"manage","preview","sample","suspend"}) {
+            const auto preview = ++fixture->previews;
+            const auto expires = QDateTime::currentSecsSinceEpoch() + (preview == 2 ? -1 : 120);
+            return {{"description","Review fixture"},{"phase","prepared"},{"expires",expires},
+                    {"request","request-" + QString::number(preview)}};
+        }
+        if (args == QStringList{"manage","apply","sample","request-3","--apply"}) {
+            ++fixture->applies;
+            if (fixture->complete.tryAcquire(1, 5000)) return {{"error","Outcome uncertain. Check audit."}};
+        } else if (args == QStringList{"manage","apply","sample","request-4","--apply"}) {
+            ++fixture->applies;
+            if (fixture->complete.tryAcquire(1, 5000)) return {{"description","Verified suspend."}};
+        } else if (args == QStringList{"manage","sync","sample"}) {
+            ++fixture->syncs;
+            if (fixture->complete.tryAcquire(1, 5000)) return {{"description","Synchronized fixture."}};
+        }
+        return {{"error","Unexpected fixture operation."}};
+    };
+    FleetControlPanel control(nullptr, command);
+    auto *refresh = control.findChild<QPushButton *>("fleetRefresh");
+    auto *actions = control.findChild<QComboBox *>("fleetActions");
+    auto *review = control.findChild<QPushButton *>("fleetReview");
+    auto *outcome = control.findChild<QLabel *>("fleetOutcome");
+    auto *rows = control.findChild<QTableWidget *>("fleetControlRows");
+    if (!refresh || !actions || !review || !outcome || !rows) return false;
+    int approvals = 0;
+    QTimer confirm;
+    const auto answer = [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->parentWidget() != &control) return;
+        if (auto *question = qobject_cast<QMessageBox *>(dialog)) {
+            ++approvals;
+            question->button(QMessageBox::Yes)->click();
+        } else dialog->accept();
+    };
+    QObject::connect(&confirm, &QTimer::timeout, &control, answer);
+    confirm.start(std::chrono::milliseconds(5));
+    control.show();
+    const auto ready = [&] { return refresh->isEnabled() && review->isEnabled() && actions->count() == 2; };
+    if (!waitFor(ready)) return false;
+    review->click();
+    control.hide();
+    control.show();
+    if (!waitFor(ready) || approvals || fixture->previews != 1 || fixture->applies != 0 || fixture->reads != 2)
+        return false;
+    review->click();
+    if (!waitFor(ready) || approvals || fixture->previews != 2 || !outcome->text().contains("expired")) return false;
+    review->click();
+    if (!waitFor([&] { return fixture->applies == 1; }) || approvals != 1) return false;
+    control.hide();
+    fixture->complete.release();
+    if (!waitFor([&] { return refresh->isEnabled(); })) return false;
+    control.show();
+    if (!waitFor(ready) || fixture->reads != 3 || !outcome->isVisible() ||
+        !outcome->text().contains("uncertain") || !outcome->text().contains("request-3")) return false;
+    actions->setCurrentIndex(1);
+    review->click();
+    if (!waitFor([&] { return fixture->syncs == 1; })) return false;
+    control.hide();
+    control.show();
+    fixture->complete.release();
+    if (!waitFor(ready) || fixture->reads != 4 || !rows->item(0, 0) || rows->item(0, 0)->text() != "4" ||
+        !outcome->isVisible() || outcome->text() != "Synchronized fixture.") return false;
+    review->click();
+    if (!waitFor([&] { return fixture->applies == 2; })) return false;
+    control.hide();
+    control.show();
+    fixture->complete.release();
+    // The subsequent inventory read fails. Keep the verified result and request ID.
+    return waitFor(ready) && fixture->reads == 5 && fixture->applies == 2 && fixture->previews == 4 &&
+        fixture->syncs == 1 && approvals == 2 && outcome->isVisible() &&
+        outcome->text().contains("Verified suspend") && outcome->text().contains("request-4");
 }
 
 bool discovery()
@@ -186,7 +286,9 @@ bool analytics()
     auto group = panel.findChild<QComboBox *>("analyticsGroup");
     auto refresh = panel.findChild<QPushButton *>("analyticsRefresh");
     auto back = panel.findChild<QToolButton *>("analyticsBack");
-    if (!rank || !heatmap || !group || !refresh || !back) return false;
+    auto *views = panel.findChild<QToolButton *>("analyticsViews");
+    auto *outcome = panel.findChild<QLabel *>("analyticsOutcome");
+    if (!rank || !heatmap || !group || !refresh || !back || !views || !outcome) return false;
     panel.show();
     const auto ready = [&] { return refresh->isEnabled() && rank->rowCount() > 0; };
     if (!waitFor(ready) || heatmap->rowCount() != 7 || heatmap->columnCount() != 24) return false;
@@ -194,7 +296,32 @@ bool analytics()
     rank->cellActivated(0, 0);
     if (!waitFor([&] { return ready() && group->currentData() == "account" && back->isEnabled(); })) return false;
     back->click();
-    return waitFor([&] { return ready() && group->currentData() == "provider"; });
+    if (!waitFor([&] { return ready() && group->currentData() == "provider"; })) return false;
+    auto *menu = views->menu();
+    if (!menu || menu->actions().isEmpty()) return false;
+    const auto editor = [] { return qobject_cast<QInputDialog *>(QApplication::activeModalWidget()); };
+    for (const bool duplicate : {false, true}) {
+        menu->actions().first()->trigger();
+        if (!waitFor(editor)) return false;
+        editor()->setTextValue("after-switch");
+        editor()->accept();
+        panel.hide();
+        if (!duplicate && !waitFor([&] { return panel.isEnabled(); })) return false;
+        panel.show();
+        if (!waitFor(ready) || !outcome->isVisible() ||
+            !outcome->text().contains(duplicate ? "Dashboard exists" : "after-switch")) return false;
+    }
+    const auto children = menu->findChildren<QMenu *>();
+    if (children.size() != 1) return false;
+    const QPointer<QMenu> open = children.first();
+    for (int i = 0; i < 4; ++i) {
+        refresh->click();
+        if (!waitFor(ready) || !open || open->actions().size() != 1 ||
+            open->actions().first()->text() != "after-switch" || menu->findChildren<QMenu *>().size() != 1)
+            return false;
+    }
+    return outcome->text().contains("Dashboard exists") &&
+        Engine::query({"analytics","list"}).value("dashboards").toArray() == QJsonArray{"after-switch"};
 }
 
 bool laboratory()
@@ -203,12 +330,63 @@ bool laboratory()
     auto rows = panel.findChild<QTableWidget *>("labMeasurements");
     auto groups = panel.findChild<QComboBox *>("labGroup");
     auto metric = panel.findChild<QComboBox *>("labMetric");
-    if (!rows || !groups || !metric) return false;
+    auto mode = panel.findChild<QComboBox *>("labMode");
+    auto period = panel.findChild<QComboBox *>("labPeriod");
+    auto vary = panel.findChild<QComboBox *>("labVary");
+    auto before = panel.findChild<QComboBox *>("labBefore");
+    auto after = panel.findChild<QComboBox *>("labAfter");
+    auto refresh = panel.findChild<QPushButton *>("labRefresh");
+    if (!rows || !groups || !metric || !mode || !period || !vary || !before || !after || !refresh) return false;
+    const auto ready = [&] { return refresh->isEnabled() && rows->isVisible() && rows->rowCount() > 0; };
     panel.show();
-    if (!waitFor([&] { return rows->isVisible() && rows->rowCount() > 0 && groups->count() > 0; }))
-        return false;
+    if (!waitFor(ready) || groups->count() != 4) return false;
+    // Preview the build with measured intervals spanning several days.
+    groups->setCurrentIndex(3);
     if (metric->count() > 1) metric->setCurrentIndex(1);
-    return preview(panel, "laboratory");
+    if (!preview(panel, "laboratory")) return false;
+    groups->setCurrentIndex(1);
+    const auto build = groups->currentData().toString();
+    if (build.isEmpty() || !groups->currentText().contains("2222222222222222")) return false;
+
+    // Filtering away a host must not silently display another machine.
+    period->setCurrentIndex(period->findData("1h"));
+    if (!waitFor([&] { return refresh->isEnabled() && groups->count() == 1; }) ||
+        groups->currentIndex() != -1 || rows->isVisible()) return false;
+    period->setCurrentIndex(period->findData("7d"));
+    if (!waitFor(ready) || groups->currentData() != build) return false;
+
+    mode->setCurrentIndex(1);
+    before->setEditText("0.9");
+    after->setEditText("1.0");
+    refresh->click();
+    if (!waitFor(ready) || groups->count() != 2) return false;
+    groups->setCurrentIndex(1);
+    const auto workload = groups->currentData().toString();
+    if (workload.isEmpty() || workload == build || !groups->currentText().contains("1234567890abcdef")) return false;
+    const auto preserved = [&] {
+        return ready() && groups->currentData() == workload &&
+               before->currentText() == "0.9" && after->currentText() == "1.0";
+    };
+    period->setCurrentIndex(period->findData("24h"));
+    if (!waitFor(preserved) || groups->currentIndex() != 0) return false;
+    refresh->click();
+    if (!waitFor(preserved)) return false;
+    panel.hide();
+    panel.show();
+    if (!waitFor(preserved)) return false;
+    mode->setCurrentIndex(0);
+    if (!waitFor(ready) || groups->currentData() != build) return false;
+    mode->setCurrentIndex(1);
+    if (!waitFor(preserved)) return false;
+
+    // An unfinished edit on the other comparison axis survives a hide/show.
+    vary->setCurrentIndex(1);
+    before->setEditText("manual-revision");
+    panel.hide();
+    panel.show();
+    if (before->currentText() != "manual-revision" || !after->currentText().isEmpty()) return false;
+    vary->setCurrentIndex(0);
+    return waitFor(preserved);
 }
 
 // Last test only, after all read-only views have inspected the original fixture.
@@ -220,27 +398,35 @@ bool retention()
     const auto count = [] {
         return Engine::query({"analytics", "--since", "all"}).value("overall").toObject().value("records").toInt(-1);
     };
-    const auto before = count();
+    auto before = count();
     if (before < 1) return false;
     AnalyticsPanel panel;
     auto *review = panel.findChild<QToolButton *>("analyticsRetention");
-    if (!review) return false;
+    auto *outcome = panel.findChild<QLabel *>("analyticsOutcome");
+    if (!review || !outcome) return false;
     panel.show();
     const auto ready = [review] { return review->isVisible() && review->isEnabled(); };
     if (!waitFor(ready)) return false;
-    for (const bool apply : {false, true}) {
+    enum class Trial { LeavePreview, Cancel, Conflict, Apply };
+    for (const auto trial : {Trial::LeavePreview, Trial::Cancel, Trial::Conflict, Trial::Apply}) {
         review->click();
         const auto editor = [] { return qobject_cast<QInputDialog *>(QApplication::activeModalWidget()); };
         if (!waitFor(editor)) return false;
         editor()->setTextValue("2");
         editor()->accept();
         const auto prompt = [] { return qobject_cast<QMessageBox *>(QApplication::activeModalWidget()); };
+        if (trial == Trial::LeavePreview) {
+            panel.hide();
+            panel.show();
+            if (!waitFor(ready) || prompt() || count() != before) return false;
+            continue;
+        }
         if (!waitFor(prompt)) return false;
         auto *dialog = prompt();
         auto *cancel = dialog->button(QMessageBox::Cancel);
         if (!cancel || dialog->defaultButton() != cancel) return false;
         if (count() != before || !Engine::query({"index", "status"}).value("backups").toArray().isEmpty()) return false;
-        if (!apply) { cancel->click(); continue; }
+        if (trial == Trial::Cancel) { cancel->click(); continue; }
 
         const auto preview = Engine::query({"index", "retention", "--days", "2"});
         const int expiring = preview.value("eventsToExpire").toInt();
@@ -250,11 +436,28 @@ bool retention()
         for (auto *button : actions)
             if (dialog->buttonRole(button) == QMessageBox::DestructiveRole) confirm = button;
         if (!confirm) return false;
+        if (trial == Trial::Conflict) {
+            // A newly indexed older record invalidates the reviewed count.
+            const auto dir = qEnvironmentVariable("AGENTMETER_TEST_HOME");
+            if (dir.isEmpty() || !writeFile(dir + "/local/older.jsonl", line({
+                {"id","older"},{"created",QDateTime::currentSecsSinceEpoch() - 12*86400},
+                {"done",true},{"model","Demo-8B"},{"eval_count",8},{"prompt_eval_count",10}}))) return false;
+            if (Engine::query({"index","update"}).contains("error") || count() != before + 1) return false;
+            ++before;
+        }
         confirm->click();
-        if (!waitFor([&] { return ready() && prompt() && prompt()->button(QMessageBox::Ok); })) return false;
-        prompt()->button(QMessageBox::Ok)->click();
+        panel.hide();
+        if (trial == Trial::Apply && !waitFor([&] { return panel.isEnabled(); })) return false;
+        panel.show();
+        if (!waitFor(ready) || !outcome->isVisible() || prompt()) return false;
         const auto result = Engine::query({"index", "status"});
-        if (result.value("backups").toArray().size() != 1 ||
+        const auto backups = result.value("backups").toArray();
+        if (trial == Trial::Conflict) {
+            if (!backups.isEmpty() || !outcome->text().contains("Preview again") || count() != before) return false;
+            continue;
+        }
+        if (backups.size() != 1 || backups.first().toString().isEmpty() ||
+            !outcome->text().contains("Verified backup") || !outcome->text().contains(backups.first().toString()) ||
             result.value("coverage").toObject().value("retentionDays").toInt() != 2 ||
             count() != before - expiring) return false;
     }
@@ -277,6 +480,7 @@ int run()
     if (!analytics()) return 8;
     if (!fleet()) return 9;
     if (!discovery()) return 10;
+    if (!FinanceWidgets::run()) return 12;
     if (!retention()) return 11;
     return 0;
 }

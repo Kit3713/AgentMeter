@@ -16,6 +16,7 @@ class FinancePanel final : public QWidget {
     QComboBox *group = new QComboBox;
     QPushButton *reload = new QPushButton;
     QPushButton *settings = new QPushButton("Finance");
+    QLabel *outcome = new QLabel;
     QLabel *message = new QLabel;
     QLabel *coverage = new QLabel;
     QLabel *notice = new QLabel;
@@ -30,7 +31,18 @@ class FinancePanel final : public QWidget {
     QJsonArray pages;
     QTimer debounce;
     int columns = 0;
-    quint64 ticket = 0;
+    enum class Work { Idle, Report, Preview, Write };
+    Work active = Work::Idle;
+    bool pendingReport = false;
+
+    void syncControls() {
+        const bool ready = active == Work::Idle && !pendingReport;
+        const bool selecting = active == Work::Idle || active == Work::Report;
+        reload->setEnabled(ready);
+        settings->setEnabled(ready && !TestProfile::interactive());
+        period->setEnabled(selecting);
+        group->setEnabled(selecting && sections->currentIndex() == 0);
+    }
 
     static void setupLabel(QLabel *label) {
         label->setTextFormat(Qt::PlainText);
@@ -62,7 +74,7 @@ class FinancePanel final : public QWidget {
     void showSection() {
         const int index = sections->currentIndex();
         if (index < 0 || index >= pages.size()) return;
-        group->setEnabled(index == 0);
+        syncControls();
         const QJsonObject page = pages.at(index).toObject();
         const auto values = page.value("rows").toArray();
         note(intro, page.value("note").toString());
@@ -140,47 +152,68 @@ class FinancePanel final : public QWidget {
         } else showSection();
     }
 
+    void writeResult(const QJsonObject &response) {
+        QString status;
+        if (response.contains("error")) {
+            status = "Settings update failed. " + response.value("error").toString();
+        } else if (response.value("applied").toBool()) {
+            status = "Settings saved. Restore earlier settings from the Finance menu.";
+            if (response.value("restart").toBool()) status += " Reopen AgentMeter to use dated prices throughout the app.";
+        } else {
+            status = "No change was applied. Preview the settings again.";
+        }
+        note(outcome, status);
+    }
+
     using Reply = std::function<void(const QJsonObject &)>;
-    void request(QStringList arguments, Reply finished) {
-        if (!isVisible()) return;
+    void request(Work work, QStringList arguments, Reply finished = {}) {
+        if (active != Work::Idle || (!isVisible() && work != Work::Write)) return;
         debounce.stop();
         arguments.prepend("finance");
-        const bool report = arguments.contains("--panel");
-        const auto issued = ++ticket;
-        reload->setEnabled(false);
-        settings->setEnabled(false);
-        period->setEnabled(report);
-        group->setEnabled(report && sections->currentIndex() == 0);
-        note(message, report ? "Reading this month’s usage…" : "Checking local settings…");
+        active = work;
+        syncControls();
+        if (work == Work::Write) note(outcome, {});
+        note(message, work == Work::Report ? "Reading this month’s usage…" :
+                      work == Work::Write ? "Saving local settings…" : "Checking local settings…");
         auto *watcher = new QFutureWatcher<QJsonObject>(this);
-        const auto receive = [this, watcher, issued, report, finished = std::move(finished)] {
-            watcher->deleteLater();
-            if (ticket != issued || !isVisible()) return;
-            period->setEnabled(true);
-            group->setEnabled(sections->currentIndex() == 0);
-            settings->setEnabled(!TestProfile::interactive());
-            reload->setEnabled(true);
+        const auto receive = [this, watcher, work, finished = std::move(finished)] {
             const auto response = watcher->result();
+            watcher->deleteLater();
+            active = Work::Idle;
+            // A confirmed write is independent of the displayed period. Keep its
+            // outcome even if the panel was closed or the next report fails.
+            if (work == Work::Write) {
+                writeResult(response);
+                pendingReport = true;
+            }
+            if (!isVisible()) return;
+            if (pendingReport) {
+                if (!debounce.isActive()) refresh();
+                return;
+            }
+            syncControls();
             if (response.contains("error")) {
-                if (report) render({});
+                if (work == Work::Report) render({});
                 note(message, response.value("error").toString());
                 return;
             }
             note(message, {});
-            finished(response);
+            if (finished) finished(response);
         };
         connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, receive);
         const auto query = [arguments] { return Engine::query(arguments); };
         watcher->setFuture(QtConcurrent::run(query));
     }
-    void refresh(const QString &status = {}) {
+    void refresh() {
         debounce.stop();
-        const auto display = [this, status](const QJsonObject &panel) {
-            render(panel);
-            note(message, status);
-        };
-        request({"--panel", "--month", period->date().toString("yyyy-MM"), "--by", group->currentData().toString(),
-                 "--limit", "100"}, display);
+        if (!isVisible()) return;
+        // Keep at most one query in flight. Resolve the latest selection only
+        // when that query has finished and the debounce interval has elapsed.
+        pendingReport = active != Work::Idle;
+        if (pendingReport) return;
+        request(Work::Report, {"--panel", "--month", period->date().toString("yyyy-MM"),
+                "--by", group->currentData().toString(), "--limit", "100"},
+                [this](const QJsonObject &panel) { render(panel); });
     }
     void review(const QStringList &args) {
         const auto ask = [this, args](const QJsonObject &result) {
@@ -197,14 +230,9 @@ class FinancePanel final : public QWidget {
             preview.setDefaultButton(QMessageBox::Cancel);
             preview.setTextFormat(Qt::PlainText);
             if (preview.exec() != QMessageBox::Apply) return;
-            const auto applied = [this](const QJsonObject &saved) {
-                QString status = "Settings saved. Restore earlier settings from the Finance menu.";
-                if (saved.value("restart").toBool()) status += " Reopen AgentMeter to use dated prices throughout the app.";
-                refresh(status);
-            };
-            request(args + QStringList{"--apply", "--revision", revision}, applied);
+            request(Work::Write, args + QStringList{"--apply", "--revision", revision});
         };
-        request(args, ask);
+        request(Work::Preview, args, ask);
     }
     void choose(bool history) {
         const auto file = QFileDialog::getOpenFileName(this, "Preview local settings", {}, "JSON files (*.json)");
@@ -222,7 +250,7 @@ class FinancePanel final : public QWidget {
             const auto selected = QInputDialog::getItem(this, "Restore local settings", "Preview a backup", names, 0, false);
             if (!selected.isEmpty()) review({"restore", selected});
         };
-        request({"backups"}, list);
+        request(Work::Preview, {"backups"}, list);
     }
     void adjust() {
         QDialog dialog(this);
@@ -231,6 +259,7 @@ class FinancePanel final : public QWidget {
         form.setRowWrapPolicy(QFormLayout::WrapLongRows);
         form.addRow(new QLabel("Blank amounts keep your existing settings."));
         QLineEdit budget, power, hardware;
+        budget.setObjectName("financeBudget");
         QCheckBox remove("Remove the overall API budget");
         QSpinBox months;
         QDateEdit from(period->date());
@@ -304,7 +333,7 @@ class FinancePanel final : public QWidget {
         refresh();
     }
     void hideEvent(QHideEvent *event) override {
-        ++ticket;
+        pendingReport = true;
         debounce.stop();
         QWidget::hideEvent(event);
     }
@@ -322,11 +351,14 @@ public:
         period->setAccessibleName("Report month");
         period->setDisplayFormat("MMM yyyy");
         reload->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
+        reload->setObjectName("financeRefresh");
         reload->setAccessibleName("Refresh finance report");
         reload->setToolTip("Refresh finance report");
         period->setDateRange(QDate(1970, 1, 1), QDate::currentDate());
         period->setDate(QDate::currentDate());
         group->setAccessibleName("Group equivalents by");
+        group->setObjectName("financeGroup");
+        settings->setObjectName("financeSettings");
         for (const auto &key : {"Provider","Account","Model","Project","Task","Agent","Session"}) {
             group->addItem(key, QString::fromLatin1(key).toLower());
         }
@@ -348,6 +380,10 @@ public:
         controls->addWidget(reload);
         controls->addWidget(settings);
         main->addLayout(controls);
+        setupLabel(outcome);
+        outcome->setObjectName("financeWriteResult");
+        outcome->hide();
+        main->addWidget(outcome);
         scroll->setWidgetResizable(true);
         scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         scroll->setFrameShape(QFrame::NoFrame);
@@ -405,7 +441,8 @@ public:
         debounce.setInterval(std::chrono::milliseconds(160));
         const auto changed = [this] {
             if (!isVisible()) return;
-            ++ticket;
+            pendingReport = true;
+            syncControls();
             debounce.start();
         };
         connect(group, &QComboBox::currentIndexChanged, this, changed);

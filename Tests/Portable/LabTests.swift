@@ -43,6 +43,84 @@ final class LabTests: XCTestCase {
     return LogReader(h)
   }
 
+  func testSelectionKeysSurviveChangingRanksForTwoHosts() throws {
+    try isolated { _ in
+      let db = try Archive(write: true)
+      let firstHost = "1111111111111111", secondHost = "2222222222222222"
+      let summary = ["--details"]
+      let compare = ["compare", "--before", "1.0", "--after", "2.0", "--details"]
+      func add(_ reader: LogReader, _ host: String, version: String, ago: Int) {
+        var row = response("hidden-request-\(ago)", at: now - ago, version: version)
+        var meta = metadata(version)
+        meta["host_id"] = host
+        row["agentmeter"] = meta
+        reader.local(row,local)
+      }
+      func ranking(_ args: [String]) throws -> [String] {
+        let report = try LabCommand.run(args, now: now)
+        let rows = try XCTUnwrap(report["rows"] as? [Row])
+        let keys = try rows.map { row in
+          let key = try XCTUnwrap(row["selectionKey"] as? String)
+          let title = try XCTUnwrap(row["selectionTitle"] as? String)
+          XCTAssertTrue(title.contains(try XCTUnwrap(row["hostID"] as? String)))
+          XCTAssertFalse(key.contains("hidden-request"))
+          XCTAssertTrue(JSONSerialization.isValidJSONObject(row))
+          return key
+        }
+        XCTAssertEqual(Set(keys).count,keys.count)
+        return keys
+      }
+      let initial = reader()
+      add(initial,firstHost,version:"1.0",ago:600)
+      add(initial,secondHost,version:"1.0",ago:500)
+      add(initial,secondHost,version:"1.0",ago:400)
+      add(initial,firstHost,version:"2.0",ago:90)
+      add(initial,secondHost,version:"2.0",ago:100)
+      try persist(initial,to:db)
+      let oldBuilds = try ranking(summary), oldMatches = try ranking(compare)
+      XCTAssertEqual(oldBuilds.count,4)
+      XCTAssertEqual(oldMatches.count,2)
+      let updates = reader()
+      add(updates,firstHost,version:"1.0",ago:300)
+      add(updates,firstHost,version:"1.0",ago:200)
+      add(updates,secondHost,version:"2.0",ago:30)
+      try persist(updates,to:db)
+      let builds = try ranking(summary), matches = try ranking(compare)
+      XCTAssertEqual(Set(builds),Set(oldBuilds))
+      XCTAssertEqual(builds.first,oldBuilds.dropFirst().first)
+      XCTAssertEqual(matches,Array(oldMatches.reversed()))
+    }
+  }
+
+  func testSelectionIdentityIncludesConfigurationAndComparisonPair() throws {
+    let versions = ["compare", "--before", "1.0", "--after", "2.0"]
+    let query = try LabQuery(versions, now: now)
+    let row: Row = ["source":"LOCAL", "hostID":"1234567890abcdef", "platform":"linux",
+      "runtime":"ollama", "model":"demo|2:xx", "runtimeVersion":"1.2", "modelRevision":"rev01",
+      "quantization":"Q4", "contextTokens":4096, "state":"warm", "concurrency":1, "queueDepth":0,
+      "inputBand":256, "cachedBand":0, "outputBand":64]
+    func key(_ input: Row, _ q: LabQuery) throws -> String {
+      try XCTUnwrap(q.identified(input)["selectionKey"] as? String)
+    }
+    let original = try key(row, query)
+    for field in row.keys {
+      var changed = row
+      changed[field] = NSNull()
+      XCTAssertNotEqual(try key(changed,query),original,field)
+    }
+    var changed = row
+    changed["metrics"] = ["decode-tps":40]
+    changed["lastAt"] = now
+    changed["beforeRequests"] = 12
+    XCTAssertEqual(try key(changed,LabQuery(versions + ["--details","--since","1h"],now:now)),original)
+    XCTAssertNotEqual(try key(row,LabQuery(versions + ["--vary","model"],now:now)),original)
+    XCTAssertNotEqual(try key(row,LabQuery(["compare","--before","1.0","--after","2.1"],now:now)),original)
+    XCTAssertNotEqual(try key(row,LabQuery(["compare","--before","0.9","--after","2.0"],now:now)),original)
+    XCTAssertNotEqual(try key(row,LabQuery([],now:now)),original)
+    XCTAssertNotEqual(try key(["model":"a|b","runtimeVersion":"c"],query),
+                      try key(["model":"a","runtimeVersion":"b|c"],query))
+  }
+
   func testVLLMSingleStreamAndDurationBoundaries() throws {
     try isolated { _ in
       let log = reader()

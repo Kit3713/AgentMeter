@@ -208,12 +208,12 @@ final class IndexFileReader {
 
   @discardableResult
   func commit(samples:[Load] = [], quotas:[Sample] = [], coverage:IndexResult? = nil,
-              resetHistory:Bool = false) throws -> Int {
+              resetHistory:Bool = false, joiningImport:Bool = false) throws -> Int {
     let h = history
     if let db = archive {
       try db.save(h.pending,changes:changes,samples:samples,names:h.renamed,timings:h.timings,
                   toolCalls:h.toolCalls,helperLinks:h.helperLinks,labEvents:h.labEvents,
-                  turns:h.turns,quotas:logs.stagedQuotas + quotas,index:coverage)
+                  turns:h.turns,quotas:logs.stagedQuotas + quotas,index:coverage,joiningImport:joiningImport)
       changes.removeAll(keepingCapacity:true)
     }
     // A failed transaction leaves both observations and cursors available

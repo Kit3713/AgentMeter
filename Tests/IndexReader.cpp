@@ -2,6 +2,7 @@
 // Keep one real Reader and its Swift projection alive between fixture changes.
 #include "../Desktop/engine.h"
 #include "../Desktop/meter.h"
+#include "../Desktop/testprofile.h"
 #include <QtCore>
 #include <cstdio>
 #ifdef Q_OS_WIN
@@ -89,6 +90,113 @@ template<class T> QJsonValue difference(T before, T after)
     return QJsonValue(after - before);
 }
 
+// Use a different disposable process and profile from the timed workload.
+// Keep the original display snapshot alive through every later correction.
+int projectionChecks(const QString &home)
+{
+    const auto today=QDate::currentDate();
+    const auto yesterday=today.addDays(-1);
+    const auto old=yesterday.startOfDay().addSecs(12*3600).toSecsSinceEpoch();
+    const auto quiet=qMax(today.startOfDay().toSecsSinceEpoch(),QDateTime::currentSecsSinceEpoch()-3600);
+    const QString log=".codex/sessions/hidden-0123456789.jsonl";
+    auto line=[](QJsonObject data) { return QJsonDocument(data).toJson(QJsonDocument::Compact)+'\n'; };
+    auto at=[](qint64 t) { return QDateTime::fromSecsSinceEpoch(t).toUTC().toString(Qt::ISODate); };
+    auto append=[&](const QString &name,const QByteArray &bytes) {
+        QFile file(home+"/"+name);
+        return QDir().mkpath(QFileInfo(file).absolutePath()) && file.open(QIODevice::Append)
+            && file.write(bytes)==bytes.size() && file.flush();
+    };
+    auto title=[&](const QString &name) {
+        return line({{"type","session_meta"},{"payload",QJsonObject{{"cwd","/private/fixture-owner/"+name}}}});
+    };
+    auto codex=[&](qint64 time,int n) {
+        QJsonObject usage{{"input_tokens",10+n},{"cached_input_tokens",4},{"output_tokens",1+n%3}};
+        QJsonObject payload{{"response_id",QString::number(n)},{"model","test-model"},{"usage",usage}};
+        return line({{"type","token_usage_record"},{"timestamp",at(time)},{"payload",payload}});
+    };
+    auto claude=[&](qint64 time,const QString &id) {
+        QJsonObject usage{{"input_tokens",7},{"output_tokens",4}};
+        QJsonObject message{{"id",id},{"model",id},{"usage",usage}};
+        return line({{"type","assistant"},{"timestamp",at(time)},{"message",message}});
+    };
+    auto scan=[&](Reader &reader) { return reader.scan(home,home+"/local",true); };
+    auto full=[&] {
+        auto fresh=Reader::usageFixture(yesterday,today);
+        return scan(fresh);
+    };
+    auto named=[](const Snapshot &s,const QString &term) {
+        for (auto it=s.sessionNames.cbegin();it!=s.sessionNames.cend();++it)
+            if (Snapshot::matchesAgent(it.key(),s.agentInfo(it.key()),term)) return it.key();
+        return QString();
+    };
+    QByteArray series=title("Quiet Birch");
+    for (int i=0;i<120;++i) series+=codex(old-7200+i*60,i);
+    series+=codex(quiet,120);
+    const auto moved=claude(old+3600,"moves");
+    if (!append(log,series) ||
+        !append(".claude/projects/room.jsonl",claude(old,"stays")+moved)) return __LINE__;
+    auto reader=Reader::usageFixture(yesterday,today);
+    const auto initial=scan(reader);
+    const auto id=named(initial,"quiet birch");
+    if (initial.partial || !initial.collectionError.isEmpty()) return __LINE__;
+    if (initial.all.records!=123) return __LINE__;
+    if (initial.helpers.size()!=1) return __LINE__;
+    if (id.isEmpty()) return __LINE__;
+    if (!initial.sessions.contains(id)) return __LINE__;
+    if (!QRegularExpression(R"(^Codex · [0-9a-f]{10}$)").match(id).hasMatch()) return __LINE__;
+    const auto json=QJsonDocument(initial.json("sessions")).toJson(QJsonDocument::Compact);
+    if (json.contains("0123456789") || json.contains("fixture-owner") || !json.contains("Quiet Birch")) return __LINE__;
+    auto live=Reader::usageFixture();
+    auto current=scan(live);
+    if (named(current,"quiet birch")!=id || !current.agents("today").contains(id)) return __LINE__;
+    if (current.now-quiet>1800 && current.activity.contains(id)) return __LINE__;
+    current=scan(live);
+    if (named(current,"quiet birch")!=id) return __LINE__;
+
+    const auto parent=initial.helpers.firstKey();
+    if (!parent.endsWith("/unattributed") || initial.helperModels.value(parent)!=QSet<QString>{"moves","stays"})
+        return __LINE__;
+    if (!append(".claude/projects/room/subagents/first.jsonl",moved)) return __LINE__;
+    const auto linked=scan(reader);
+    if (linked.all.records!=123 || linked.helpers.size()!=2 ||
+        linked.helperModels.value(parent)!=QSet<QString>{"stays"}) return __LINE__;
+    auto children=linked.helpers.keys();
+    children.removeAll(parent);
+    const auto child=children.first();
+    if (linked.helperModels.value(child)!=QSet<QString>{"moves"} ||
+        linked.helpers.value(parent).total()+linked.helpers.value(child).total()!=22) return __LINE__;
+    const auto members=linked.json("helpers").value("helpers").toObject().value(parent).toObject();
+    if (members.value("models").toArray()!=QJsonArray{"stays"}) return __LINE__;
+    if (!append(".claude/projects/room/subagents/second.jsonl",moved)) return __LINE__;
+    const auto conflicted=scan(reader);
+    if (conflicted.helpers.size()!=1 || conflicted.helperModels.contains(child) ||
+        conflicted.helperModels.value(parent)!=initial.helperModels.value(parent) ||
+        conflicted.all.total()!=initial.all.total()) return __LINE__;
+
+    // Repeated same-minute updates, an earlier correction, then a newer
+    // append must all produce the same shape and sums as a clean projection.
+    int n=121;
+    for (const auto t : {old+7200,old+7201,old+7300,old+7301,old-1200,old+7302}) {
+        if (!append(log,codex(t,n++))) return __LINE__;
+        const auto incremental=scan(reader);
+        const auto restored=full();
+        const auto model=QString("Codex · test-model");
+        if (incremental.partial || incremental.all.json()!=restored.all.json() ||
+            incremental.sessions.value(id).json()!=restored.sessions.value(id).json() ||
+            incremental.models.value(model).json()!=restored.models.value(model).json() ||
+            incremental.helperModels!=restored.helperModels ||
+            incremental.sessionNames!=restored.sessionNames || initial.all.records!=123 ||
+            initial.helpers.size()!=1 || !linked.helperModels.contains(child)) return __LINE__;
+    }
+    if (!append(log,title("New Birch")) ||
+        !append("secondary/sessions/hidden-0123456789.jsonl",title("Other Orchard")+codex(quiet,120))) return __LINE__;
+    const auto updated=scan(reader);
+    if (!named(updated,"Quiet Birch").isEmpty() || named(updated,"New Birch")!=id ||
+        named(updated,"Other Orchard").isEmpty() || named(updated,"Other Orchard")==id ||
+        named(initial,"Quiet Birch")!=id || updated.all.records!=130) return __LINE__;
+    return 0;
+}
+
 bool sendResult(const QJsonObject &result)
 {
     const auto bytes = QJsonDocument(result).toJson(QJsonDocument::Compact) + '\n';
@@ -100,9 +208,10 @@ bool sendResult(const QJsonObject &result)
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    if (!TestProfile::initialize(false) || !TestProfile::active()) return 2;
     QCoreApplication::setOrganizationName("AgentMeterTests");
     QCoreApplication::setApplicationName("IndexReader");
-    const auto home = QDir::fromNativeSeparators(qEnvironmentVariable("AGENTMETER_TEST_HOME"));
+    const auto home = TestProfile::home();
     if (argc != 1 || !QDir::isAbsolutePath(home) || !QFileInfo(home + "/.agentmeter-test").isFile())
         return 2;
     QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -115,10 +224,19 @@ int main(int argc, char **argv)
                      {"dayStart", now.date().startOfDay().toSecsSinceEpoch()}})) return 3;
 
     Reader reader;
+    Snapshot displayed;
     for (int command = std::getchar(); command != EOF; command = std::getchar()) {
         if (command == '\r' || command == '\n') continue;
         if (command == 'q') return 0;
-        if (command != 's') return 1;
+        if (command == 't') {
+            const int failure=projectionChecks(home);
+            if (!sendResult({{"failure",failure},{"from",now.date().startOfDay().toSecsSinceEpoch()}})) return 3;
+            continue;
+        }
+        if (command != 's' && command != 'd') return 1;
+        if (command == 'd') displayed = {};
+        const auto priorTotal = displayed.all.total();
+        const auto priorRecords = displayed.all.records;
         const auto before = counters();
         QElapsedTimer timer;
         timer.start();
@@ -128,13 +246,16 @@ int main(int argc, char **argv)
         const auto elapsed = timer.nsecsElapsed() / 1e6;
         const auto after = counters();
         if (!snapshot.collectionError.isEmpty()) return 4;
+        if (displayed.all.total() != priorTotal || displayed.all.records != priorRecords) return 5;
+        // The GUI holds the previous result while its worker builds the next.
+        if (command == 's') displayed = snapshot;
         if (!sendResult({
                 {"elapsedMs", elapsed}, {"cpuMs", difference(before.cpuMs, after.cpuMs)},
                 {"readBytes", difference(before.read, after.read)},
                 {"writtenBytes", difference(before.written, after.written)},
                 {"residentBytes", difference(qint64(0), after.resident)},
                 {"peakMemoryBytes", difference(qint64(0), after.peak)},
-                {"files", snapshot.files}, {"partial", snapshot.partial},
+                {"files", snapshot.files}, {"partial", snapshot.partial}, {"coverage", snapshot.coverage},
                 {"records", snapshot.all.records}, {"total", snapshot.all.total()},
                 {"from", snapshot.periodStart},
             })) return 3;

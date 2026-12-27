@@ -41,6 +41,11 @@ final class ProcessAttributionTests: XCTestCase {
                       cols[7] == "-" ? nil : cols[7])
     }
     XCTAssertGreaterThan(raw.count, 35)
+    #if os(Linux)
+    XCTAssertTrue(am_process_monitor("AgentMeterDesktop.exe"))
+    XCTAssertFalse(am_process_monitor("AgentMeterDesktX"))
+    raw[40] = process(40, 1, 80, "AgentMeterDeskt")
+    #endif
     for children in [true, false] {
       var tracker = ProcessTracker()
       let first = tracker.update(raw, load: load(), monitor: 900, children: children)

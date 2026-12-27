@@ -35,7 +35,9 @@ class DesktopExercise final : public QObject {
             auto *settings = window->findChild<QPushButton *>("dashboardSettings");
             auto *find = window->findChild<QPushButton *>("findReporters");
             if (!settings || settings->isEnabled() || !find || find->isEnabled()) return fail(__LINE__);
-            window->resize(690, 420);
+            // Make even an empty Analytics page taller than the viewport.
+            // Scroll coverage must not depend on when its worker returns.
+            window->resize(690, 300);
             window->activateWindow();
             ++step;
             return;
@@ -56,6 +58,7 @@ class DesktopExercise final : public QObject {
         if (step == 10) {
             if (window->width() > 690 || window->height() > 420 || !navigation->verticalScrollBar()->value())
                 return fail(__LINE__);
+            if (!body->verticalScrollBar()->maximum()) return; // wait for Qt's layout pass
         }
         if (step < 22) {
             const int index = (step - 10) % 6;
@@ -96,6 +99,9 @@ class DesktopExercise final : public QObject {
             if (!labeled) return fail(__LINE__);
             toggle->click();
             window->hide();
+            // The second independent window performs the whole exercise
+            // before the harness requests this instance's restoration.
+            deadline = QDeadlineTimer(std::chrono::seconds(45));
             QFile signal(TestProfile::data() + "/window-hidden");
             if (!signal.open(QIODevice::WriteOnly | QIODevice::NewOnly) || signal.write("ready") != 5)
                 return fail(__LINE__);

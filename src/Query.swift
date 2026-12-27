@@ -139,6 +139,7 @@ struct Report {
       agentmeter -q                    one line of quotas, activity and pace
       agentmeter prices [--json]        effective USD rates per million text tokens
       agentmeter sources               source keys, configured accounts and coverage
+      agentmeter local --help          select a dedicated local usage folder
       agentmeter query --help          filters, grouping and examples
       agentmeter index update           import new records, resume interrupted indexing
       agentmeter analytics --help      custom ranges, heatmaps, saved views and exports

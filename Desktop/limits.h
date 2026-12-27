@@ -2,6 +2,7 @@
 #include "accounts.h"
 #include "engine.h"
 #include "meter.h"
+#include "quotaschedule.h"
 
 // Qt adapts platform I/O and existing settings. Eligibility, observation
 // merging, parsing and independent plan windows belong to the Swift engine.
@@ -155,9 +156,10 @@ inline QByteArray readPipe(const QString &tool, int provider) {
 }
 #endif
 
-inline QJsonObject check(const QString &tool, int provider) {
+inline QJsonObject check(const QString &tool, int provider, const QuotaSchedule::Ticket &attempt) {
     if (qEnvironmentVariableIsSet("AGENTMETER_TEST_HOME")) return {};
-    QJsonObject payload{{"tool",tool},{"approved",true}};
+    if (!attempt || !attempt->begin()) return {};
+    QJsonObject payload = {{"tool",tool},{"approved",true}};
     if (tool != "agy") payload["account"] = Accounts::all().at(provider).key;
 #ifdef Q_OS_WIN
     if (tool != "claude") {

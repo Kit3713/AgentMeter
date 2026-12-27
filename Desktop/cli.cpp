@@ -25,30 +25,25 @@ int runQuery(int argc, char **argv)
         return Engine::command(requested);
     if (QStringList{"-h","--help"}.contains(requested.value(0)) && requested.contains("--json"))
         return Engine::command(requested);
-    if (Engine::handles(requested)) return Engine::command(requested);
-    if (app.arguments().value(1)=="local") {
-        const auto args=app.arguments().mid(2);
-        QSettings settings;
-        if (args.size()==2 && args[0]=="--folder") {
-            const auto dir=QFileInfo(args[1]);
-            if (args[1].isEmpty() || !dir.isDir() || !dir.isReadable() || dir.canonicalFilePath().isEmpty() ||
-                QDir(dir.canonicalFilePath()).isRoot() || dir.canonicalFilePath()==QFileInfo(QDir::homePath()).canonicalFilePath()) {
-                QTextStream(stderr)<<"Choose a readable, dedicated local usage directory."<<Qt::endl;
-                return 1;
-            }
-            settings.setValue("local",dir.canonicalFilePath());
-        } else if (args==QStringList{"--disconnect"}) settings.remove("local");
-        else if (args!=QStringList{"--status"}) {
-            QTextStream(stderr)<<"agentmeter local --folder DIR | --status | --disconnect"<<Qt::endl;
-            return args==QStringList{"--help"} ? 0 : 1;
+    if (requested.value(0)=="local" && !requested.contains("--help") && !requested.contains("-h")) {
+        auto args=requested;
+        args[0]="local-config";
+        int status=0;
+        const auto plan=Engine::request(args,{},{},false,&status);
+        if (status) return Engine::printResult(plan,status);
+        if (!plan.value("status").isObject()) return 2;
+        if (plan.value("folder").isString()) {
+            QSettings settings;
+            const auto path=plan.value("folder").toString();
+            if (path.isEmpty()) settings.remove("local");
+            else settings.setValue("local",path);
+            settings.sync();
+            if (settings.status()!=QSettings::NoError) return 2;
         }
-        settings.sync();
-        if (settings.status()!=QSettings::NoError) return 2;
-        const auto path=settings.value("local").toString();
-        QTextStream(stdout)<<QJsonDocument(QJsonObject{{"configured",!path.isEmpty()},
-            {"readable",!path.isEmpty() && QFileInfo(path).isDir() && QFileInfo(path).isReadable()}}).toJson(QJsonDocument::Compact)<<Qt::endl;
+        QTextStream(stdout)<<QJsonDocument(plan.value("status").toObject()).toJson(QJsonDocument::Compact)<<Qt::endl;
         return 0;
     }
+    if (Engine::handles(requested)) return Engine::command(requested);
     if (app.arguments().value(1)=="fleet") return Hub::cli(app.arguments().mid(2));
     QCommandLineParser parser;
     parser.setApplicationDescription("AgentMeter local usage today. Shared commands include index, query, models, tps, analytics, tree, incidents, lab, and finance. Try agentmeter query --help. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Use accounts --help for multiple profiles. Use helpers --json for a short Claude breakdown. See wait --help for quiet quota notifications. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
@@ -157,8 +152,12 @@ int runQuery(int argc, char **argv)
     if (parser.isSet("prices")) return Engine::command({"prices","--json"});
     if (parser.isSet("machines")) {
         auto r=parser.isSet("folder") ? Fleet::read(parser.value("folder")) : Hub::inventory();
+        const auto error=Hub::inventoryError(r);
+        if (!error.isEmpty()) {
+            QTextStream(stderr)<<"Fleet inventory unavailable. "<<error<<Qt::endl;
+            return 2;
+        }
         if (parser.isSet("compact")) r.remove("machines");
-        if (r.isEmpty()) return printHelp(1);
         QTextStream(stdout)<<QJsonDocument(r).toJson(QJsonDocument::Compact)<<Qt::endl;
         return 0;
     }

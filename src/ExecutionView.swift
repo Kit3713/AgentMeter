@@ -17,6 +17,7 @@ private struct ExecutionPage: Decodable, Sendable {
   }
   struct Row: Decodable, Identifiable, Sendable {
     let id: String, label: String, kind: String, state: String, confidence: String, depth: Int
+    let parent: String?
     let provider: String?, explanation: String?, outcome: String?, model: String?
     let started: Int?, elapsedSeconds: Int?, idleSeconds: Int?, sinceActivitySeconds: Int?
     let direct: Totals, inclusive: Totals
@@ -35,8 +36,26 @@ private struct ExecutionPage: Decodable, Sendable {
     let archive: String, sessions: String, resources: String, partial: Bool
     let sampleAt: Int?, sampleSeconds: Double?, unboundProcesses: Int
   }
+  struct Parent: Decodable, Sendable {
+    let label: String
+    let depth: Int
+  }
   let matches: Int, offset: Int, until: Int, nextOffset: Int?
   let rows: [Row], overall: Totals, coverage: Coverage, accounts: [String]
+  let continuationParents: [String:Parent]?
+
+  // The selected branch may have begun several pages earlier. Follow its
+  // visible ancestors first so a nested row retains the same heading.
+  func continuation(for selection: String?) -> Parent? {
+    guard let continuationParents, !rows.isEmpty else { return nil }
+    var i = rows.firstIndex { $0.id == selection } ?? 0
+    while let id = rows[i].parent {
+      if let parent = continuationParents[id] { return parent }
+      guard let earlier = rows[..<i].lastIndex(where: { $0.id == id }) else { return nil }
+      i = earlier
+    }
+    return nil
+  }
 
   static func read(_ args: [String]) throws -> Self {
     let document = try EngineRouter.query(args)
@@ -61,7 +80,7 @@ struct ExecutionView: View {
   private var command: [String] {
     var args = ["tree", "--details", "--since", interval, "--limit", String(Self.pageSize),
                 "--offset", String(offset)]
-    if !state.isEmpty { args += ["--state", state] }
+    if focus.isEmpty && !state.isEmpty { args += ["--state", state] }
     if !account.isEmpty { args += ["--account", account] }
     if !focus.isEmpty { args += ["--root", focus] }
     return args
@@ -84,12 +103,14 @@ struct ExecutionView: View {
         Text("7 days").tag("7d")
         Text("Yesterday").tag("yesterday")
       }.labelsHidden().frame(width: 120)
-      Picker("Session state", selection: picker($state)) {
+      Picker("Session state", selection: focus.isEmpty ? picker($state) : .constant("")) {
         Text("All states").tag("")
         ForEach(["busy", "recent", "waiting", "finished", "unknown"], id: \.self) { s in
           Text(s.capitalized).tag(s)
         }
-      }.labelsHidden().frame(width: 117).help("Keep matching rows and their descendants")
+      }.labelsHidden().frame(width: 117).disabled(!focus.isEmpty)
+        .help(focus.isEmpty ? "Keep matching rows and their descendants" :
+              "Focused branches show all states. All branches restores the previous filter.")
       Picker("Account", selection: picker($account)) {
         Text("All accounts").tag("")
         ForEach(page?.accounts ?? [], id: \.self) { key in Text(key).tag(key) }
@@ -162,7 +183,7 @@ struct ExecutionView: View {
           .lineLimit(1).truncationMode(.middle).foregroundStyle(soft)
         Spacer()
         Text("Confidence · " + row.confidence).foregroundStyle(accent)
-        Button("Focus branch") { focus = row.id; offset = 0 }.disabled(focus == row.id)
+        Button("Focus branch") { focus = row.id; offset = 0 }.disabled(loading || focus == row.id)
       }
       if let explanation = row.explanation { Text(explanation) }
       if !timings.isEmpty { Text(timings.joined(separator: "   ·   ")) }
@@ -212,6 +233,11 @@ struct ExecutionView: View {
           ContentUnavailableView("No matching activity", systemImage: "rectangle.stack",
                                  description: Text("Try another time range or clear the current filters."))
         } else {
+          if let parent = page.continuation(for:selection) {
+            Label("Continued from \(parent.label)  ·  Parent level \(parent.depth + 1)",
+                  systemImage:"arrow.turn.down.right")
+              .font(.callout).foregroundStyle(soft).lineLimit(1).truncationMode(.middle)
+          }
           GeometryReader { size in rows(page.rows, width:size.size.width) }
           if let selected = page.rows.first(where: { $0.id == selection }) { detail(selected) }
         }

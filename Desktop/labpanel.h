@@ -50,9 +50,9 @@ class Timeline final : public QWidget {
     void inspect(int index)
     {
         if (bins.isEmpty() || !caption) return;
-        selected = qBound(0, index, int(bins.size()) - 1);
+        selected = std::clamp(index, 0, int(bins.size()) - 1);
         const auto point = bins.value(selected);
-        QStringList parts{time(point.value("from"))};
+        QStringList parts = {time(point.value("from"))};
         if (point.value(key).isDouble()) {
             parts << number(point.value(key));
             if (key != "completed") parts << tr("%1 reporting").arg(number(point.value(key + "Known")));
@@ -103,7 +103,7 @@ protected:
         for (int i = 0; i < bins.size(); ++i) {
             const qreal x = area.left() + step * i;
             const auto value = bins.at(i).value(key);
-            const qreal bar = value.isDouble() ? qMax(2., value.toDouble() * area.height() / maximum) : 2.;
+            const qreal bar = value.isDouble() ? (std::max)(2., value.toDouble() * area.height() / maximum) : 2.;
             const qreal y = area.bottom() - bar;
             if (i == selected) p.fillRect(QRectF(x, area.top(), step, area.height()), QColor(245, 245, 255, 32));
             const auto color = value.isDouble() ? (selected == i ? accent.lighter(135) : accent) : gap;
@@ -153,7 +153,7 @@ public:
             if (index >= bins.size()) continue;
             bins[index] = entry;
             if (entry.value(key).isDouble()) {
-                maximum = qMax(maximum, entry.value(key).toDouble());
+                maximum = (std::max)(maximum, entry.value(key).toDouble());
                 latest = int(index);
             }
         }
@@ -189,11 +189,20 @@ class LabPanel final : public QWidget {
     QTableWidget *table = new QTableWidget(this);
     QJsonObject reply;
     QStringList runtimeVersions, modelRevisions;
+    struct Comparison {
+        QString earlier, later, selected;
+    };
+    Comparison runtimePair, modelPair;
+    QString selectedBuild;
+    QStringList comparisonArguments;
+    QJsonObject comparisonReport;
     quint64 generation = 0;
     bool running = false, queued = false;
 
     bool comparing() const { return mode->currentIndex() == 1; }
     bool devices() const { return mode->currentIndex() == 2; }
+    Comparison &pair() { return vary->currentIndex() ? modelPair : runtimePair; }
+    QString &selection() { return comparing() ? pair().selected : selectedBuild; }
     bool ready() const {
         return !comparing() || (!before->currentText().isEmpty() && !after->currentText().isEmpty()
                                 && before->currentText() != after->currentText());
@@ -270,7 +279,7 @@ class LabPanel final : public QWidget {
             card(2, tr("Temperature"), number(sensor.value("temperatureC"), " °C"), tr("GPU sensor"));
             card(3, tr("Power"), number(sensor.value("powerW"), " W"), tr("Sensor reading"));
         }
-        QStringList text{tr("Device sensors  ·  %1").arg(time(reply.value("sampledAt")))};
+        QStringList text = {tr("Device sensors  ·  %1").arg(time(reply.value("sampledAt")))};
         if (sensors.isEmpty()) text << tr("No supported device readings.");
         const auto adapters = reply.value("adapters").toObject();
         for (auto it = adapters.constBegin(); it != adapters.constEnd(); ++it)
@@ -287,7 +296,7 @@ class LabPanel final : public QWidget {
                      number(processes.value("workers")));
         }
         summary->setText(text.join('\n'));
-        QStringList labels{tr("Device"), tr("Busy"), tr("VRAM used"), tr("Total"), tr("Temperature"), tr("Power")};
+        QStringList labels = {tr("Device"), tr("Busy"), tr("VRAM used"), tr("Total"), tr("Temperature"), tr("Power")};
         const bool workers = std::any_of(sensors.cbegin(), sensors.cend(), [](const QJsonValue &value) {
             return value.toObject().value("workerMemory").isObject();
         });
@@ -295,11 +304,11 @@ class LabPanel final : public QWidget {
         headings(labels);
         for (const auto &item : sensors) {
             const auto data = item.toObject();
-            QStringList info{data.value("source").toString(), data.value("state").toString()};
+            QStringList info = {data.value("source").toString(), data.value("state").toString()};
             if (data.value("powerScope").isString()) info << data.value("powerScope").toString();
             const auto denied = data.value("denied").toArray();
             for (const auto &field : denied) info << tr("Access denied for %1").arg(field.toString());
-            QStringList cells{data.value("id").toString(), number(data.value("busyPct"), "%"), bytes(data.value("vramUsedBytes")),
+            QStringList cells = {data.value("id").toString(), number(data.value("busyPct"), "%"), bytes(data.value("vramUsedBytes")),
                               bytes(data.value("vramTotalBytes")), number(data.value("temperatureC"), " °C"),
                               number(data.value("powerW"), " W")};
             const auto memory = data.value("workerMemory").toObject();
@@ -337,20 +346,20 @@ class LabPanel final : public QWidget {
             headings({tr("Metric"), tr("P50 before"), tr("P50 after"), tr("Change"), tr("Assessment")});
         } else {
             card(0, tr("Requests"), number(row.value("requests")),
-                 tr("%1 cold · %2 warm").arg(number(row.value("cold")), number(row.value("warm"))));
+                 tr("%1 cold · %2 warm").arg(number(row.value("cold"))).arg(number(row.value("warm"))));
             card(1, tr("Decode · tok/s"), number(row.value("weightedDecodeTPS")), tr("Weighted output"));
             card(2, tr("Prefill · tok/s"), number(row.value("weightedPrefillTPS")), tr("Processed input"));
             const auto restartCount = row.value("restarts");
             const auto restarts = restartCount.toInt() == 1 ? tr("1 restart") : tr("%1 restarts").arg(number(restartCount));
             card(3, tr("Failures"), number(row.value("failures")),
-                 tr("%1 OOM · %2").arg(number(row.value("outOfMemory")), restarts));
+                 tr("%1 OOM · %2").arg(number(row.value("outOfMemory"))).arg(restarts));
             if (row.value("energyWh").isDouble()) text << tr("%1 attributed  ·  Electricity est. USD %2")
                 .arg(number(row.value("energyWh")," Wh",5), number(row.value("electricityUSD"),{},7));
             headings({tr("Measurement"), tr("Samples"), "P50", "P90", "P95", "P99"});
         }
         summary->setText(text.join("    ·    "));
         summary->setVisible(!text.isEmpty());
-        const QStringList selectable{"decode-tps","prefill-tps","reported-tps","ttft-ms","queue-ms","load-ms"};
+        const QStringList selectable = {"decode-tps","prefill-tps","reported-tps","ttft-ms","queue-ms","load-ms"};
         for (const auto &item : guide) {
             const auto def = item.toObject();
             const auto key = def.value("key").toString();
@@ -373,7 +382,7 @@ class LabPanel final : public QWidget {
                 if (selectable.contains(key)) metric->addItem(label, key);
             }
         }
-        metric->setCurrentIndex(qMax(0, metric->findData(selected)));
+        metric->setCurrentIndex((std::max)(0, metric->findData(selected)));
         if (!comparing()) timeline->display(reply, row, metric->currentData().toString());
         QStringList notes;
         if (comparing() && row.value("action").isString()) notes << row.value("action").toString();
@@ -385,6 +394,17 @@ class LabPanel final : public QWidget {
     }
     void render() {
         const QSignalBlocker silent(table);
+        if (!devices()) {
+            group->setToolTip(group->currentData(Qt::ToolTipRole).toString());
+            // A filter or the 100-row limit can hide the pinned machine.
+            // Keep its key for a later refresh, but never show another row's data.
+            if (group->currentIndex() < 0) {
+                for (auto *item : QList<QWidget*>{cards, summary, chart, table, hint}) item->hide();
+                notice->setText(tr("The previous selection is outside these results. Choose a result or adjust the filters."));
+                return;
+            }
+            selection() = group->currentData().toString();
+        }
         chart->setVisible(!devices() && !comparing());
         summary->show();
         if (devices()) renderDevices();
@@ -407,7 +427,6 @@ class LabPanel final : public QWidget {
         reply = result;
         const auto rows = result.value("rows").toArray();
         const QSignalBlocker guard(group);
-        const auto selected = group->currentText();
         group->clear();
         if (!devices() && !comparing()) {
             runtimeVersions.clear();
@@ -416,11 +435,14 @@ class LabPanel final : public QWidget {
         int i = 0;
         for (const auto &item : rows) {
             const auto row = item.toObject();
-            QStringList parts{QString::number(++i), row.value("source").toString(),
-                              row.value("model").toString(tr("Runtime events"))};
-            for (const auto &key : {"runtime","runtimeVersion","modelRevision","quantization"})
-                if (row.value(key).isString()) parts << row.value(key).toString();
-            group->addItem(parts.join("   ·   "));
+            const auto title = row.value("selectionTitle").toString();
+            const auto key = row.value("selectionKey").toString();
+            if (key.isEmpty() || title.isEmpty()) {
+                clear(tr("The laboratory result has no build identity. Refresh the report."));
+                return;
+            }
+            group->addItem(QString::number(++i) + "   ·   " + title, key);
+            group->setItemData(i - 1, "<qt>" + title.toHtmlEscaped() + "</qt>", Qt::ToolTipRole);
             if (!comparing()) {
                 if (row.value("runtimeVersion").isString()) runtimeVersions << row.value("runtimeVersion").toString();
                 if (row.value("modelRevision").isString()) modelRevisions << row.value("modelRevision").toString();
@@ -432,7 +454,10 @@ class LabPanel final : public QWidget {
             const QString unit = comparing() ? tr("%1 matched") : matches == 1 ? tr("%1 build") : tr("%1 builds");
             count->setText(unit.arg(QLocale().toString(matches)));
         }
-        group->setCurrentIndex(qMax(0, group->findText(selected)));
+        if (!devices() && !rows.isEmpty()) {
+            group->setPlaceholderText(tr("Choose a result"));
+            group->setCurrentIndex(selection().isEmpty() ? 0 : group->findData(selection()));
+        }
         if (!devices() && rows.isEmpty()) {
             clear(comparing() || reply.value("state") == "no-source" ? reply.value("note").toString()
                   : tr("No local usage in this selection. Check the period, filters and source indexing."));
@@ -446,8 +471,8 @@ class LabPanel final : public QWidget {
         refresh->setEnabled(!running && ready());
         if (!isVisible()) return;
         if (!ready()) { clear(tr("Choose two distinct versions, then select Compare. Only matching workloads can be compared.")); return; }
-        if (running) { queued = true; return; }
-        QStringList args{"lab"};
+        if (running) { clear(tr("Reading measurements…")); queued = true; return; }
+        QStringList args = {"lab"};
         if (devices()) args << "devices";
         else {
             if (comparing()) args << "compare" << "--vary" << vary->currentData().toString()
@@ -458,13 +483,21 @@ class LabPanel final : public QWidget {
         }
         running = true;
         refresh->setEnabled(false);
-        clear(tr("Reading measurements…"));
+        if (comparing() && comparisonArguments == args && !comparisonReport.isEmpty()) display(comparisonReport);
+        else clear(tr("Reading measurements…"));
         auto *watcher = new QFutureWatcher<QJsonObject>(this);
-        const auto complete = [this, watcher, token] {
+        const auto complete = [this, watcher, token, args] {
             watcher->deleteLater();
             running = false;
             refresh->setEnabled(ready());
-            if (token == generation && isVisible()) display(watcher->result());
+            if (token == generation && isVisible()) {
+                const auto result = watcher->result();
+                if (comparing()) {
+                    comparisonArguments = args;
+                    comparisonReport = result.contains("error") ? QJsonObject{} : result;
+                }
+                display(result);
+            }
             if (queued && isVisible()) load();
         };
         connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, complete);
@@ -480,6 +513,7 @@ class LabPanel final : public QWidget {
             field->clear();
             field->addItems(choices);
             field->setCurrentIndex(-1);
+            field->setEditText(field == before ? pair().earlier : pair().later);
         }
     }
     void switchPage() {
@@ -521,6 +555,11 @@ public:
         };
         mode->addItems({tr("Requests"),tr("Compare builds"),tr("Devices")});
         mode->setObjectName("labMode");
+        vary->setObjectName("labVary");
+        before->setObjectName("labBefore");
+        after->setObjectName("labAfter");
+        refresh->setObjectName("labRefresh");
+        period->setObjectName("labPeriod");
         group->setObjectName("labGroup");
         metric->setObjectName("labMetric");
         summary->setAccessibleName(tr("Local AI summary"));
@@ -552,7 +591,12 @@ public:
             field->setInsertPolicy(QComboBox::NoInsert);
             field->lineEdit()->setPlaceholderText(field == before ? tr("Before") : tr("After"));
             field->lineEdit()->setMaxLength(96);
-            const auto invalidate = [this] {
+            const auto invalidate = [this, field](const QString &version) {
+                auto &edit = pair();
+                auto &currentVersion = field == before ? edit.earlier : edit.later;
+                if (version == currentVersion) return;
+                currentVersion = version;
+                edit.selected.clear();
                 ++generation;
                 queued = false;
                 refresh->setEnabled(!running && ready());

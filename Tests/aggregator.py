@@ -25,6 +25,25 @@ def check(cli, reader):
                 return
             assert not result.returncode,(args,result.stderr[:120])
             return json.loads(result.stdout)
+        version = subprocess.run([cli, "--version", "--json"], env=env, capture_output=True,
+                                 timeout=15, check=True)
+        if json.loads(version.stdout).get("client") == "qt":
+            # An unavailable inventory must never be a successful empty fleet.
+            root.mkdir(parents=True, exist_ok=True)
+            policy = root / "fleet-policy.json"
+            with policy.open("xb") as handle:
+                handle.write(b"invalid synthetic policy")
+            try:
+                for flags in ([], ["--compact"], ["--folder", str(root / "missing")]):
+                    result = subprocess.run([cli, "--machines", "--json", *flags], env=env,
+                                            capture_output=True, timeout=15)
+                    assert result.returncode == 2 and not result.stdout, flags
+                    assert b"Fleet inventory unavailable" in result.stderr, flags
+            finally:
+                policy.unlink()
+            empty = subprocess.run([cli, "--machines", "--json"], env=env, capture_output=True,
+                                   timeout=15, check=True)
+            assert json.loads(empty.stdout)["machines"] == []
         for target in ["linux","windows","macos"]:
             args=("setup","server","--os",target,"--install","--hub","central","--link","family","--share","--phone","--start")
             preview=run(*args)

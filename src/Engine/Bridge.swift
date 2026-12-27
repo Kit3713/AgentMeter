@@ -6,6 +6,20 @@ enum EngineBridge {
   static let outputLimit = 32 * 1024 * 1024
 
   typealias Projection = ([String:Any]) throws -> [String:Any]
+  // Connection settings don't need the usage archive, archived feed catalog
+  // or local pricing. Folder queries must keep the full profile because the
+  // lightweight quota context intentionally omits the reports directory.
+  static func fleetMetadataOnly(_ args:[String], payload:[String:Any], folder:Bool) -> Bool {
+    guard args.first == "manage" else { return false }
+    if let action = payload["fleetAction"] as? String {
+      guard action == "command", let command = (payload["arguments"] as? [String])?.first else { return false }
+      return ["list","add","remove","pause","resume","hub","address","setup","help","--help"].contains(command)
+    }
+    let verb = args.dropFirst().first(where: { $0 != "--json" }) ?? "list"
+    if ["identity","grants","grant","deny","audit","revoke","forget","enroll","label","disable",
+        "approve-update","withdraw-update"].contains(verb) { return true }
+    return !folder && ["list","history"].contains(verb)
+  }
   static func reply(_ bytes: Data, projection:Projection? = nil) throws -> [String:Any] {
     guard bytes.count <= inputLimit,
           let request = try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
@@ -16,6 +30,7 @@ enum EngineBridge {
       throw EngineFailure("Invalid request for AgentMeter engine v1.")
     }
     let metadataOnly = args.first == "quota-bridge" || args.first == "account-catalog" ||
+      fleetMetadataOnly(args,payload:payload,folder:spec["fleetFolder"] != nil) ||
       (args.first == "resource-bridge" && ["findings", "prepare", "dashboard"].contains(args.dropFirst().first ?? ""))
     let context = try EngineContext.fixture() ?? EngineContext(desktop:spec, quotasOnly:metadataOnly)
     return try EngineContext.$active.withValue(context) {

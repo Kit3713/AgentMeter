@@ -29,6 +29,7 @@ enum WorkspaceTool: Int, CaseIterable {
 struct OperationsView: View {
   @Binding var selection: WorkspaceTool
   let collector: Collector?
+  let lab: LabSession
   private var picker: some View {
     Picker("Workspace section",selection:$selection) {
       ForEach(WorkspaceTool.allCases,id:\.self) { tool in
@@ -47,7 +48,7 @@ struct OperationsView: View {
         case .analytics: AnalyticsView(collector:collector)
         case .execution: ExecutionView()
         case .incidents: IncidentsView()
-        case .lab: LabView()
+        case .lab: LabView(session:lab)
         case .finance: FinanceView()
         case .management: FleetControlView()
         }

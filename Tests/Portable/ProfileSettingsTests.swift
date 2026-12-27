@@ -60,3 +60,64 @@ final class ProfileSettingsTests: IndexFixture {
     }
   }
 }
+
+extension ProfileSettingsTests {
+  func testDedicatedLocalSelectionAlsoProtectsExistingProviderPickers() throws {
+    try isolated { root in
+      let other = root.appendingPathComponent("archive/logs")
+      let cloud = root.appendingPathComponent(".agentmeter/feeds/Cloud")
+      for folder in [other,cloud] { try fm.createDirectory(at:folder,withIntermediateDirectories:true) }
+      for kind in [0,1,2,4,5,6] {
+        let leaf = kind == 1 ? "projects" : "sessions"
+        let url = other.appendingPathComponent(leaf)
+        try fm.createDirectory(at:url,withIntermediateDirectories:true)
+        XCTAssertEqual(try ProfileSettings.newProfile(kind:kind,label:"Imported",url:url,list:Source.defaults).kind,kind)
+      }
+      for dir in [root, support, cloud, cloud.deletingLastPathComponent()] {
+        XCTAssertThrowsError(try LocalCommand.folder(dir,in:Source.defaults))
+      }
+      let desktop = EngineContext(home:root,support:support,sources:Source.defaults,
+                                  quotaStorage:root.appendingPathComponent("qt"))
+      try EngineContext.$active.withValue(desktop) {
+        let preview = try EngineRouter.query(["local-config","--folder",other.path])
+        XCTAssertEqual(preview["folder"] as? String,other.resolvingSymlinksInPath().path)
+        XCTAssertEqual((preview["status"] as? [String:Bool])?["readable"],true)
+        XCTAssertThrowsError(try EngineRouter.query(["local","--folder",other.path]))
+        XCTAssertFalse(fm.fileExists(atPath:Source.file.path))
+      }
+    }
+  }
+
+  #if os(macOS) || os(Linux)
+  func testLocalConfigurationSwitchAndDisconnectPreserveOriginals() throws {
+    try isolated { root in
+      let first = root.appendingPathComponent("Library/test-models")
+      let second = root.appendingPathComponent("Another Model")
+      let marker = Data("retained".utf8)
+      for dir in [first,second] {
+        try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+        try marker.write(to:dir.appendingPathComponent("original"))
+      }
+      func run(_ args:[String]) throws -> ObjectMap {
+        let context = EngineContext(home:root,support:support,sources:Source.load())
+        return try EngineContext.$active.withValue(context) { try EngineRouter.query(["local"]+args) }
+      }
+      XCTAssertEqual(try run(["--status"])["configured"] as? Bool,false)
+      let set = try run(["--folder",first.path])
+      XCTAssertEqual(set["readable"] as? Bool,true)
+      XCTAssertNil(set["folder"])
+      let profile = try XCTUnwrap(Source.load().last)
+      XCTAssertEqual(profile.kind,6)
+      _ = try run(["--folder",first.path,"--json"])
+      XCTAssertEqual(Source.load().last?.key,profile.key)
+      _ = try run(["--folder",second.path])
+      XCTAssertNotEqual(Source.load().last?.key,profile.key)
+      XCTAssertEqual(try run(["--disconnect"])["configured"] as? Bool,false)
+      XCTAssertEqual(Source.load(),Source.defaults)
+      for dir in [first,second] {
+        XCTAssertEqual(try Data(contentsOf:dir.appendingPathComponent("original")),marker)
+      }
+    }
+  }
+  #endif
+}

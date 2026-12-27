@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <utility>
 
 // All data, period boundaries, comparisons, drill targets, column units and
@@ -67,6 +68,7 @@ class AnalyticsPanel final : public QWidget
     QToolButton *back = new QToolButton(this);
     QToolButton *period = new QToolButton(this);
     QToolButton *saved = new QToolButton(this);
+    QMenu *openSaved = nullptr;
     QToolButton *filter = new QToolButton(this);
     QPushButton *refresh = new QPushButton(tr("Refresh"), this);
     QLabel *dates = new QLabel(this);
@@ -77,6 +79,8 @@ class AnalyticsPanel final : public QWidget
     int tileCount = 0;
     int columns = 0;
     QLabel *message = new QLabel(this);
+    QWidget *receipt = new QWidget(this);
+    QLabel *outcome = new QLabel(receipt);
     QLabel *activity = new QLabel(this);
     QLabel *breakdown = new QLabel(this);
     QLabel *timingTitle = new QLabel(this);
@@ -109,15 +113,14 @@ class AnalyticsPanel final : public QWidget
         box->setToolTip(box->currentText());
     }
 
-    void select(const QJsonObject &selection, bool goBack = false, const QString &name = {}, bool save = false)
+    void select(const QJsonObject &selection, bool goBack = false, const QString &name = {})
     {
         if (loading || !isVisible()) return;
         loading = true;
         setEnabled(false);
         message->setText(tr("Reading indexed activity…"));
         message->show();
-        const auto flags = arguments(selection);
-        const auto requested = name.isEmpty() || save ? flags : QStringList{"open", name};
+        const auto requested = name.isEmpty() ? arguments(selection) : QStringList{"open", name};
         auto *watcher = new QFutureWatcher<QJsonObject>(this);
         const auto ready = [this, watcher, goBack, ticket = ++revision] {
             const auto result = watcher->result();
@@ -144,14 +147,34 @@ class AnalyticsPanel final : public QWidget
             render();
         };
         connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, ready);
-        const auto query = [requested, flags, save, name] {
-            if (save) {
-                const auto savedView = Engine::query(QStringList{"analytics", "save", name} + flags);
-                if (savedView.contains("error")) return savedView;
-            }
+        const auto query = [requested] {
             return Engine::query(QStringList{"analytics", "workspace"} + requested + QStringList{"--labels"});
         };
         watcher->setFuture(QtConcurrent::run(query));
+    }
+
+    // A write has one outcome, even if its page is hidden while it runs.
+    // Refresh independently so neither warnings nor a failed read erase it.
+    void commit(const QStringList &args, const QString &progress,
+                std::function<QString(const QJsonObject &)> describe)
+    {
+        if (loading || !isVisible()) return;
+        ++revision;
+        loading = true;
+        setEnabled(false);
+        outcome->setText(progress);
+        receipt->show();
+        auto *watcher = new QFutureWatcher<QJsonObject>(this);
+        const auto complete = [this, watcher, describe = std::move(describe)] {
+            const auto result = watcher->result();
+            watcher->deleteLater();
+            loading = false;
+            setEnabled(true);
+            outcome->setText(result.contains("error") ? result.value("error").toString() : describe(result));
+            if (isVisible()) select(options);
+        };
+        connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, complete);
+        watcher->setFuture(QtConcurrent::run([args] { return Engine::query(args); }));
     }
 
     void change(const QString &key, const QString &value)
@@ -168,8 +191,14 @@ class AnalyticsPanel final : public QWidget
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowTitle(tr("Save dashboard"));
         dialog->setLabelText(tr("Name (1–48 lowercase letters, digits, hyphens or underscores)"));
-        connect(dialog, &QInputDialog::textValueSelected, this, [this](const QString &name) {
-            select(options, false, name, true);
+        connect(dialog, &QInputDialog::textValueSelected, this, [this, ticket = revision](const QString &name) {
+            if (ticket != revision) return;
+            const auto savedView = [name](const QJsonObject &result) {
+                return !name.isEmpty() && result.value("saved") == name
+                    ? tr("Saved dashboard “%1”.").arg(name)
+                    : tr("Save could not be verified. Check Views before retrying.");
+            };
+            commit(QStringList{"analytics", "save", name} + arguments(options), tr("Saving dashboard…"), savedView);
         });
         dialog->open();
     }
@@ -241,7 +270,8 @@ class AnalyticsPanel final : public QWidget
                                 "The change affects all local profiles, including disabled profiles."));
         dialog->setTextValue(current);
         dialog->setOkButtonText(tr("Preview"));
-        const auto preview = [this, current](const QString &value) {
+        const auto preview = [this, current, ticket = revision](const QString &value) {
+            if (ticket != revision) return;
             const auto days = value.trimmed().toLower();
             bool ok = false;
             const int count = days.toInt(&ok);
@@ -256,17 +286,16 @@ class AnalyticsPanel final : public QWidget
         dialog->open();
     }
 
-    void requestRetention(const QString &days, const QString &checked = {})
+    void requestRetention(const QString &days)
     {
         if (loading || !isVisible()) return;
         loading = true;
         setEnabled(false);
-        message->setText(checked.isEmpty() ? tr("Checking affected history…") : tr("Verifying backup and updating retention…"));
+        message->setText(tr("Checking affected history…"));
         message->show();
-        QStringList args = {"index", "retention", "--days", days};
-        if (!checked.isEmpty()) args << "--backup-first" << "--revision" << checked << "--apply";
+        const QStringList args = {"index", "retention", "--days", days};
         auto *watcher = new QFutureWatcher<QJsonObject>(this);
-        const auto ready = [this, watcher, days, checked, ticket = ++revision] {
+        const auto ready = [this, watcher, days, args, ticket = ++revision] {
             const auto result = watcher->result();
             watcher->deleteLater();
             loading = false;
@@ -277,22 +306,6 @@ class AnalyticsPanel final : public QWidget
             if (result.contains("error")) {
                 message->setText(result.value("error").toString());
                 message->show();
-                return;
-            }
-            if (!checked.isEmpty()) {
-                const auto backup = result.value("backup").toString();
-                if (result.value("applied").toBool() && !backup.isEmpty()) {
-                    select(options);
-                    auto *notice = new QMessageBox(QMessageBox::Information, tr("Retention updated"), {},
-                                                   QMessageBox::Ok, this);
-                    notice->setAttribute(Qt::WA_DeleteOnClose);
-                    notice->setTextFormat(Qt::PlainText);
-                    notice->setText(tr("Verified backup\n%1\n\nUse agentmeter index restore with this backup to preview recovery.").arg(backup));
-                    notice->open();
-                } else {
-                    message->setText(tr("Could not verify the outcome. Check index status before retrying."));
-                    message->show();
-                }
                 return;
             }
             const auto token = result.value("revision").toString();
@@ -320,8 +333,16 @@ class AnalyticsPanel final : public QWidget
                 "Extending retention cannot recover expired records."));
             auto *apply = confirm->addButton(tr("Back up and apply"), QMessageBox::DestructiveRole);
             confirm->setDefaultButton(QMessageBox::Cancel);
-            const auto confirmed = [this, apply, days, ticket, token](QAbstractButton *button) {
-                if (button == apply && ticket == revision) requestRetention(days, token);
+            const auto confirmed = [this, apply, args, ticket, token](QAbstractButton *button) {
+                if (button != apply || ticket != revision) return;
+                const auto verification = [](const QJsonObject &reply) {
+                    const auto backup = reply.value("backup").toString();
+                    if (!reply.value("applied").toBool() || backup.isEmpty())
+                        return tr("Could not verify the outcome. Check index status before retrying.");
+                    return tr("Retention updated. Verified backup\n%1\nUse agentmeter index restore with this backup to preview recovery.").arg(backup);
+                };
+                commit(args + QStringList{"--backup-first", "--revision", token, "--apply"},
+                       tr("Verifying backup and updating retention…"), verification);
             };
             connect(confirm, &QMessageBox::buttonClicked, this, confirmed);
             confirm->open();
@@ -396,6 +417,7 @@ class AnalyticsPanel final : public QWidget
             button->setPopupMode(QToolButton::InstantPopup);
             button->setMenu(new QMenu(button));
         }
+        openSaved = new QMenu(tr("Open dashboard"), saved->menu());
         const QList<std::pair<QString, QString>> ranges = {
             {tr("Today"), "today"}, {tr("Yesterday"), "yesterday"}, {tr("Last 24 hours"), "24h"},
             {tr("Last 7 days"), "7d"}, {tr("This month"), "month"}, {tr("All recorded"), "all"}
@@ -417,13 +439,14 @@ class AnalyticsPanel final : public QWidget
     {
         auto *menu = saved->menu();
         menu->clear();
+        openSaved->clear();
         menu->addAction(tr("Save dashboard as…"), this, &AnalyticsPanel::saveView);
         const auto names = workspace.value("saved").toArray();
         if (!names.isEmpty()) {
-            auto *open = menu->addMenu(tr("Open dashboard"));
+            menu->addMenu(openSaved);
             for (const auto &item : names) {
                 const auto name = item.toString();
-                open->addAction(name, this, [this, name] { select({}, false, name); });
+                openSaved->addAction(name, this, [this, name] { select({}, false, name); });
             }
         }
         if (!TestProfile::interactive() && workspace.contains("retention"))
@@ -646,6 +669,8 @@ protected:
     void hideEvent(QHideEvent *event) override
     {
         ++revision;
+        const auto dialogs = findChildren<QDialog *>(Qt::FindDirectChildrenOnly);
+        for (auto *dialog : dialogs) if (dialog->isVisible()) dialog->reject();
         QWidget::hideEvent(event);
     }
 
@@ -681,6 +706,7 @@ public:
                                   "QToolButton:hover, QToolButton:focus { border-color:#5fe1ca; }");
         }
         period->setText(tr("Period"));
+        saved->setObjectName("analyticsViews");
         saved->setText(tr("Views"));
         saved->setToolTip(tr("Save, open and export dashboards"));
         filter->setObjectName("analyticsFilter");
@@ -696,6 +722,21 @@ public:
         bar->addWidget(saved);
         bar->addWidget(refresh);
         layout->addLayout(bar);
+        auto *notice = new QHBoxLayout(receipt);
+        notice->setContentsMargins(0, 0, 0, 0);
+        outcome->setObjectName("analyticsOutcome");
+        outcome->setTextFormat(Qt::PlainText);
+        outcome->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        outcome->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        outcome->setWordWrap(true);
+        auto *dismiss = new QToolButton(receipt);
+        dismiss->setText(tr("Dismiss"));
+        dismiss->setAccessibleName(tr("Dismiss result"));
+        connect(dismiss, &QToolButton::clicked, receipt, &QWidget::hide);
+        notice->addWidget(outcome, 1);
+        notice->addWidget(dismiss);
+        receipt->hide();
+        layout->addWidget(receipt);
         auto *scroll = new QScrollArea(this);
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);

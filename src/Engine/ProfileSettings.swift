@@ -36,10 +36,10 @@ enum ProfileSettings {
   }
 
   static func newProfile(kind:Int, label:String, url:URL, list:[Source]) throws -> Source {
-    guard [0,1,5,6].contains(kind), validLabel(label, in:list,kind:kind), list.count < 32 else {
+    guard [0,1,2,4,5,6].contains(kind), validLabel(label, in:list,kind:kind), list.count < 32 else {
       throw EngineFailure("Choose a unique label of 1–32 letters, numbers, spaces, dots, _ or -. Up to 32 sources.")
     }
-    let root = url.standardizedFileURL.resolvingSymlinksInPath()
+    let root = kind == 6 ? try LocalCommand.folder(url,in:list) : url.standardizedFileURL.resolvingSymlinksInPath()
     guard root.pathComponents.count >= 3, root != home, !root.path.utf8.contains(0),
           (kind != 0 || root.lastPathComponent == "sessions"),
           (kind != 1 || root.lastPathComponent == "projects"),

@@ -209,7 +209,7 @@ final class History {
     needsSave = true
   }
   private var cachedTimeline: Timeline?
-  func snapshot(reuseTimeline: Bool = false) -> ViewData {
+  func snapshot(reuseTimeline: Bool = false, activityOnly: Bool = false) -> ViewData {
     let dates = (-6...0).map { midnight(now, $0) }
     var daily = dates.map { Bar(id: $0) }
     let hour = stamp(calendar.dateInterval(of: .hour, for: dateAt(now))!.start)
@@ -245,6 +245,11 @@ final class History {
     }
     var agents = [Agent]()
     for (k, var a) in lastSeen where a.last >= today || a.last > now - 1800 || a.running {
+      // Qt already has today's session buckets and labels. Skip constructing
+      // inactive rows which the live activity window would immediately drop.
+      if activityOnly && !a.running && a.last < now - 1800 && children[k] == nil && activity[k] == nil {
+        continue
+      }
       a.counts = sessions[k] ?? Counts()
       if let detail = activity[k] {
         a.last15m = detail.current.counts

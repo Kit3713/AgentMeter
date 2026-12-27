@@ -53,6 +53,45 @@ struct LabQuery {
 
   var binSeconds: Int { max(1, (end - start + 47) / 48) }
   func bin(_ time: Int) -> Int? { details ? start + ((time - start) / binSeconds) * binSeconds : nil }
+
+  /// Stable across rank, language and time-window changes. A comparison
+  /// omits the varying build from its cohort, so include both requested
+  /// versions here. Lengths keep model names containing separators distinct.
+  /// Unknown and measured zero are different dimensions.
+  func identified(_ input: [String:Any]) -> [String:Any] {
+    var row = input
+    let fields = ["source", "hostID", "platform", "runtime", "model", "runtimeVersion", "modelRevision",
+                  "quantization", "contextTokens", "concurrency", "state", "queueDepth",
+                  "inputBand", "cachedBand", "outputBand"]
+    let dimensions: [String?] = fields.map { field in
+      if let text = row[field] as? String { return text }
+      if let count = row[field] as? Int { return String(count) }
+      return nil
+    }
+    let values: [String?] = [comparing ? varying : "summary", before, after] + dimensions
+    row["selectionKey"] = "lab1|" + values.map { value -> String in
+      guard let text = value?.precomposedStringWithCanonicalMapping else { return "-" }
+      return "\(text.utf8.count):\(text)"
+    }.joined()
+    if details {
+      var parts = [row["source"] as? String, row["model"] as? String ?? "Runtime events",
+                   row["hostID"] as? String, row["platform"] as? String, row["runtime"] as? String,
+                   row["runtimeVersion"] as? String, row["modelRevision"] as? String,
+                   row["quantization"] as? String].compactMap { $0 }
+      if let context = row["contextTokens"] as? Int { parts.append("context \(context)") }
+      if comparing {
+        if let state = row["state"] as? String { parts.append(state) }
+        if let active = row["concurrency"] as? Int { parts.append("\(active) active") }
+        if let depth = row["queueDepth"] as? Int { parts.append("\(depth) queued") }
+        for (key, name) in [("inputBand","in"), ("cachedBand","cached"), ("outputBand","out")] {
+          guard let low = row[key] as? Int else { parts.append(name + " —"); continue }
+          parts.append(name + (low == 0 ? " 0" : " \(low)–\(2 * low - 1)"))
+        }
+      }
+      row["selectionTitle"] = parts.joined(separator:"  ·  ")
+    }
+    return row
+  }
 }
 
 enum LabCommand {
@@ -175,14 +214,14 @@ private final class LabScan {
     if query.details { result["guide"] = LabStatistics.guide }
     if query.comparing {
       let selected = pairs.filter { $0.value.matched }
-      let rows = selected.map { $0.value.json(cohort: $0.key, partial: partial) }
+      let rows = selected.map { query.identified($0.value.json(cohort: $0.key, partial: partial)) }
         .sorted { before, after in
           let left = before["assessment"] as? String == "slower"
           let right = after["assessment"] as? String == "slower"
           if left != right { return left }
           let a = before["beforeRequests"] as? Int ?? 0, b = after["beforeRequests"] as? Int ?? 0
           if a != b { return a > b }
-          return stableKey(before) < stableKey(after)
+          return (before["selectionKey"] as? String ?? "") < (after["selectionKey"] as? String ?? "")
         }
       result["vary"] = query.varying
       result["before"] = query.before
@@ -202,16 +241,12 @@ private final class LabScan {
       result["usdPerKWh"] = usdPerKWh as Any? ?? NSNull()
       if query.details { result["binSeconds"] = query.binSeconds }
       result["rows"] = selected.prefix(query.limit).map { group, stats in
-        group.json.merging(stats.json(details: query.details, usdPerKWh: usdPerKWh)) { a, _ in a }
+        let summary = stats.json(details: query.details, usdPerKWh: usdPerKWh)
+        return query.identified(group.json.merging(summary) { a, _ in a })
       }
       result["note"] = "Request timings cover measured completions. Failures include out-of-memory events. Energy covers only attributed measurements."
     }
     return result
   }
 
-  private func stableKey(_ row: [String: Any]) -> String {
-    ["source", "hostID", "platform", "runtime", "model", "runtimeVersion", "modelRevision",
-     "quantization", "contextTokens", "concurrency", "state", "queueDepth", "inputBand", "cachedBand", "outputBand"]
-      .map { String(describing: row[$0] ?? "") }.joined(separator: "|")
-  }
 }

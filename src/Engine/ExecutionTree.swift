@@ -401,6 +401,19 @@ final class ExecutionTree {
     if more { result["nextOffset"] = query.offset + page.count }
     if query.details {
       result["accounts"] = sources.indices.filter { sources[$0].enabled }.map { keys[$0] }
+      // A page may begin deep in one branch and then return to several
+      // earlier parents. Carry only the absent direct parents needed by
+      // this page, with no measurements, extra rows or offset changes.
+      if query.offset > 0 {
+        let visible = Set(page.map(\.id))
+        var parents = [String:[String:Any]]()
+        for item in page {
+          guard let id = item.parent, !visible.contains(id), parents[id] == nil,
+                let parent = nodes[id] else { continue }
+          parents[id] = ["label":parent.label, "depth":parent.depth]
+        }
+        if !parents.isEmpty { result["continuationParents"] = parents }
+      }
     }
     return result
   }

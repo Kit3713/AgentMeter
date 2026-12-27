@@ -119,6 +119,7 @@ final class Store: ObservableObject {
     }
   }
   @Published var workspaceTool = WorkspaceTool.analytics
+  let labSession = LabSession()
   @Published var tab = 2 {
     didSet {
       if !isResourcePage {
@@ -787,7 +788,7 @@ struct Dashboard: View {
             } else if store.tab == 0 {
               HistoryView(store: store)
             } else if store.tab == 9 {
-              OperationsView(selection:$store.workspaceTool, collector:store.retentionCollector)
+              OperationsView(selection:$store.workspaceTool, collector:store.retentionCollector, lab:store.labSession)
             } else if store.tab == 8 {
               MachineList(now:d.meter.updated,state:store.inventory,local:d)
             } else if store.tab == 7 {

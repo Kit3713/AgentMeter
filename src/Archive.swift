@@ -83,12 +83,12 @@ final class Archive: IndexDatabase {
   func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load],
     names: [String: String] = [:], timings: [(Int,String,[String:Int])] = [], toolCalls: [(Int,String,Set<Int>)] = [],
     helperLinks: [(Int,String,String,String)] = [], labEvents: [LabEvent] = [], turns: [ExecutionTurn] = [],
-    quotas: [Sample] = [], index: IndexResult? = nil
+    quotas: [Sample] = [], index: IndexResult? = nil, joiningImport: Bool = false
   ) throws {
     inserted = 0
     if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty && timings.isEmpty &&
       toolCalls.isEmpty && helperLinks.isEmpty && labEvents.isEmpty && turns.isEmpty && quotas.isEmpty && index == nil { return }
-    try withTransaction {
+    try withTransaction(joiningImport:joiningImport) {
       let before = sqlite3_total_changes(db)
       let floor = try advanceRetention(at:index?.now ?? epoch())
       var dirty:Int? = sqlite3_total_changes(db) == before ? nil : 0

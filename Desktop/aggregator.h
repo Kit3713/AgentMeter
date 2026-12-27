@@ -1,12 +1,15 @@
 #pragma once
 #include "fleet.h"
 #include <atomic>
+#include <future>
 
 // Qt owns the platform sampler and the loopback socket lifetime. The engine
 // constructs the sanitized document and checks the current publication role.
 namespace Hub {
 inline bool claim() {
-    static bool owner=false; // called only on the owning application thread
+    static QMutex guard;
+    QMutexLocker lock(&guard);
+    static bool owner=false;
     if (!owner && QDir().mkpath(root()))
         owner=am_claim_watcher((root()+"/FleetWatcher.lock").toUtf8())==1;
     return owner;
@@ -38,16 +41,32 @@ inline bool disable() {
 }
 class Publisher {
     std::atomic<bool> stopping{false};
-    std::unique_ptr<QThread> thread;
+    // Desktop ticks can run on different pool threads. The loopback server
+    // has no QObject affinity and lives until the publisher requests shutdown.
+    std::future<void> server;
     std::unique_ptr<Reader> scanner;
 public:
-    ~Publisher() { stopping=true; if (thread) thread->wait(); }
+    void stop() { stopping=true; }
+    ~Publisher() { stop(); if (server.valid()) server.wait(); }
+    static std::shared_ptr<Publisher> background() {
+        // A queued tick retains the publisher even after its window closes.
+        // Stop the listener immediately on last release and join off the GUI.
+        return std::shared_ptr<Publisher>(new Publisher, [ui=QThread::currentThread()](Publisher *owner) {
+            owner->stop();
+            if (owner->server.valid() && QThread::currentThread()==ui)
+                QThreadPool::globalInstance()->start([owner]{ delete owner; });
+            else
+                delete owner;
+        });
+    }
     QString tick(const Snapshot *gui=nullptr, QJsonObject *history=nullptr) {
+        if (stopping) return {};
         const auto config=role();
         if (config.isEmpty() && !history) return {};
         if (!claim()) return "Using background watcher or storage unavailable";
         bool unavailable=false;
-        if (!config["key"].toString().isEmpty() && (!thread || thread->isFinished())) {
+        if (!config["key"].toString().isEmpty() &&
+            (!server.valid() || server.wait_for(std::chrono::seconds::zero())==std::future_status::ready)) {
             const auto fd=am_phone_open(8098);
             if (fd<0) unavailable=true;
             else {
@@ -59,17 +78,17 @@ public:
                         const auto client=am_phone_accept(fd,key.constData());
                         if (client<0) continue;
                         QByteArray bytes;
-                        if (role()==r) {
+                        if (!stopping && role()==r) {
                             const auto value=Engine::query({"manage"},{{"fleetAction","phone"}});
-                            if (value.value("v")==1 && role()==r)
+                            if (!stopping && value.value("v")==1 && role()==r)
                                 bytes=QJsonDocument(value).toJson(QJsonDocument::Compact);
                         }
                         am_phone_reply(client,bytes.constData(),bytes.size());
                     }
                     am_phone_close(fd);
                 };
-                thread.reset(QThread::create(serve));
-                thread->start();
+                try { server=std::async(std::launch::async,serve); }
+                catch (const std::system_error &) { am_phone_close(fd); unavailable=true; }
             }
         }
         Snapshot current;
@@ -87,7 +106,7 @@ public:
             gui=&current;
         }
         const auto row=Fleet::report(*gui,config["name"].toString(),gui->sampleSeconds,false,true);
-        if (role()!=config || row.isEmpty() ||
+        if (stopping || role()!=config || row.isEmpty() ||
             !Engine::query({"manage"},{{"fleetAction","publish"},{"report",row}}).value("saved").toBool())
             return unavailable ? "Loopback port 8098 unavailable" : "Waiting for a local sample";
         return unavailable ? "Loopback port 8098 unavailable" : "Aggregator running";

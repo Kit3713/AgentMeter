@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "fleet.h"
+#include "quotaschedule.h"
 #include <cstdio>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -80,6 +81,12 @@ static int processAttribution()
         expected.insert(pid,columns);
     }
     CHECK(raw.size() > 35);
+#if defined(Q_OS_LINUX)
+    // The same helper chain must be excluded with Linux's 15-byte comm.
+    CHECK(am_process_monitor("AgentMeterDesktop.exe"));
+    CHECK(!am_process_monitor("AgentMeterDesktX"));
+    raw[40].name = QStringLiteral("AgentMeterDeskt");
+#endif
     for (bool children : {true,false}) {
         const auto observed = attributeProcesses(raw,900,children);
         for (auto [pid,columns] : std::as_const(expected).asKeyValueRange()) {
@@ -149,12 +156,50 @@ static int processAttribution()
     return 0;
 }
 
+static int refreshPolicy()
+{
+    // Withdrawn checks cannot start. A started check still consumes only its
+    // own profile's cooldown, even when its result must be discarded.
+    QuotaSchedule checks;
+    const auto start=QuotaSchedule::Clock::now();
+    auto waiting=checks.queue("CX",0);
+    CHECK(waiting && !checks.idle());
+    checks.revoke(0);
+    CHECK(!waiting->begin(start) && checks.finished().isEmpty() && !checks.last("CX"));
+    auto launched=checks.queue("CX",0);
+    CHECK(launched && launched->begin(start) && !launched->begin(start));
+    checks.revoke(1);
+    CHECK(checks.finished()=="CX");
+    CHECK(!checks.eligible("CX",start+std::chrono::seconds(179)));
+    CHECK(checks.eligible("CX",start+std::chrono::seconds(180)) && checks.eligible("CC",start));
+    auto ignored=checks.queue("CC",1);
+    CHECK(ignored && ignored->begin(start));
+    checks.revoke(1);
+    CHECK(checks.finished().isEmpty() && !checks.eligible("CC",start));
+    auto last=checks.queue("AGG",2);
+    checks.stop();
+    CHECK(last && !last->begin(start) && checks.finished().isEmpty() && !checks.eligible("P01",start));
+    Snapshot partial;
+    partial.partial=true;
+    for (const auto *key : {"offline","unreadable","unfinished","oversized","truncated","cacheError","busy"}) {
+        partial.coverage={{key,1}};
+        CHECK(!partial.indexing() && partial.nextPollSeconds(true,15)==30 && partial.nextPollSeconds(false,24)==24);
+        CHECK(partial.coverageMessage().contains("Partial"));
+    }
+    partial.coverage={{"budgetExhausted",true}};
+    CHECK(partial.indexing() && partial.nextPollSeconds(false,60)==2);
+    partial.collectionError="No history";
+    CHECK(!partial.indexing() && partial.nextPollSeconds(true,60)==60 && partial.coverageMessage()=="No history");
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
     QCoreApplication app(argc,argv);
     QTemporaryDir dir;
     CHECK(dir.isValid());
     CHECK(resourceBridge(dir.path())==0);
+    CHECK(refreshPolicy()==0);
     CHECK(processAttribution() == 0);
     // Exercise the real process counters on each CI runner. No secrets, AI
     // credentials, shell commands or user logs are needed to test attribution.

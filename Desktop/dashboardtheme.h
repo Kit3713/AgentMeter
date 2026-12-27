@@ -4,6 +4,7 @@
 
 // The Windows light palette can otherwise erase the outline on a dark surface.
 class DashboardStyle final : public QProxyStyle {
+    Q_DISABLE_COPY_MOVE(DashboardStyle)
 public:
     DashboardStyle() : QProxyStyle("Fusion") {}
     void drawPrimitive(PrimitiveElement pe,const QStyleOption *opt,QPainter *p,const QWidget *widget) const override {

@@ -4,7 +4,10 @@
 #include "testprofile.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
+#include <algorithm>
+#include <chrono>
 #include <functional>
+#include <utility>
 
 class FleetMinuteChart final : public QWidget {
     Q_DISABLE_COPY_MOVE(FleetMinuteChart)
@@ -18,16 +21,16 @@ class FleetMinuteChart final : public QWidget {
         painter.setPen(Qt::NoPen);
         for (int i=0;i<values.size();++i) {
             const auto sample=values.at(i);
-            const double ratio=qBound(0.0,sample.toDouble()/100,1.0);
-            const double h=sample.isDouble() ? qMax(3.,height()*ratio) : 1.;
-            const QRectF bar(i*unit,height()-h,qMax(1.,unit-2.),h);
+            const double ratio=std::clamp(sample.toDouble()/100,0.0,1.0);
+            const double h=sample.isDouble() ? (std::max)(3.,height()*ratio) : 1.;
+            const QRectF bar(i*unit,height()-h,(std::max)(1.,unit-2.),h);
             painter.fillRect(bar,sample.isDouble() ? QColor("#4bc9b4") : QColor("#727b89"));
         }
     }
     bool event(QEvent *event) override {
         if (event->type()==QEvent::ToolTip && width()>0 && !values.isEmpty()) {
             const auto *hover=static_cast<QHelpEvent *>(event);
-            const int i=qBound(0,int(hover->x()*values.size()/width()),int(values.size())-1);
+            const int i=std::clamp(int(hover->x()*values.size()/width()),0,int(values.size())-1);
             const auto stamp=QDateTime::fromSecsSinceEpoch(from+i*60).toString("hh:mm");
             const auto value=values.at(i);
             const auto label=value.isDouble() ? QString::number(value.toDouble(),'f',1)+"%" : QString("No reading");
@@ -51,6 +54,10 @@ public:
 // All commands are explicit. Showing the panel performs a cached query only.
 class FleetControlPanel final : public QWidget {
     Q_DISABLE_COPY_MOVE(FleetControlPanel)
+public:
+    using Query = std::function<QJsonObject(const QStringList &)>;
+private:
+    Query query;
     QLabel *summary = new QLabel;
     QLabel *note = new QLabel;
     QLabel *detail = new QLabel;
@@ -65,34 +72,60 @@ class FleetControlPanel final : public QWidget {
     QJsonArray sections;
     QJsonArray forms;
     bool busy = false;
+    quint64 revision = 0;
 
     using Reply = std::function<void(const QJsonObject &)>;
 
-    void ask(QStringList arguments, Reply reply) {
-        if (busy || (TestProfile::interactive() && arguments != QStringList{"panel"})) return;
+    void ask(QStringList arguments, Reply reply = {}) {
+        if (busy || !isVisible() || (TestProfile::interactive() && arguments != QStringList{"panel"})) return;
+        const bool panel = arguments.value(0) == "panel";
+        const bool writing = arguments.contains("--apply") || arguments.value(0) == "sync";
+        const auto request = arguments.value(0) == "apply" ? arguments.value(2) : QString{};
         arguments.prepend("manage");
         busy = true;
         refresh->setEnabled(false);
         review->setEnabled(false);
+        if (!panel && !writing) {
+            // Keep a pending review associated with its selected machine and action.
+            actions->setEnabled(false);
+            tabs->setEnabled(false);
+            table->setEnabled(false);
+        }
         note->setText("Checking…");
         auto *job = new QFutureWatcher<QJsonObject>(this);
-        const auto finish = [this,job,reply=std::move(reply)] {
+        const auto finish = [this,job,reply=std::move(reply),panel,writing,request,ticket=revision] {
             const auto result = job->result();
             job->deleteLater();
             busy = false;
             refresh->setEnabled(true);
+            actions->setEnabled(true);
+            tabs->setEnabled(true);
+            table->setEnabled(true);
             note->setText("Cached inventory   ·   Only an explicit request contacts a selected machine");
             updateSelection();
-            if (!isVisible()) return;
-            if (result.contains("error")) {
-                message->setText(result.value("error").toString());
+            if (writing) {
+                // An interrupted response can require manual reconciliation.
+                // Keep the outcome separate from the following cache refresh.
+                auto text = result.value("error").toString(result.value("description").toString());
+                if (text.isEmpty()) text = "Could not verify the outcome. Check the audit before taking further action.";
+                if (!request.isEmpty() && !text.contains(request)) text += "\nRequest  " + request;
+                message->setText(text);
                 message->show();
+                if (isVisible()) reload();
                 return;
             }
-            reply(result);
+            if (!isVisible()) return;
+            if (ticket != revision) { reload(); return; }
+            if (result.contains("error")) {
+                auto *target = panel ? note : message;
+                target->setText(result.value("error").toString());
+                target->show();
+                return;
+            }
+            if (reply) reply(result);
         };
         connect(job,&QFutureWatcher<QJsonObject>::finished,this,finish);
-        const auto run = [arguments] { return Engine::query(arguments,{{"display",true}}); };
+        const auto run = [arguments,fetch=query] { return fetch(arguments); };
         job->setFuture(QtConcurrent::run(run));
     }
     void reload() {
@@ -106,7 +139,7 @@ class FleetControlPanel final : public QWidget {
             while (tabs->count()) tabs->removeTab(0);
             for (const auto &section : std::as_const(sections))
                 tabs->addTab(section.toObject().value("title").toString());
-            if (!sections.isEmpty()) tabs->setCurrentIndex(qBound(0,selected,tabs->count()-1));
+            if (!sections.isEmpty()) tabs->setCurrentIndex(std::clamp(selected,0,tabs->count()-1));
             showSection();
         });
     }
@@ -167,13 +200,25 @@ class FleetControlPanel final : public QWidget {
         review->setEnabled(!busy && !forms.isEmpty());
         review->setVisible(!forms.isEmpty());
     }
-    static bool acceptReview(QWidget *parent, const QString &title, const QString &description) {
-        QMessageBox box(QMessageBox::Question,title,QString(),QMessageBox::Yes|QMessageBox::No,parent);
+    bool acceptReview(const QString &title, const QString &description, qint64 expires = 0) {
+        const auto expired = [this,expires] {
+            if (!expires || expires > QDateTime::currentSecsSinceEpoch()) return false;
+            message->setText("The preview expired. Request a new review.");
+            message->show();
+            return true;
+        };
+        if (expired()) return false;
+        QMessageBox box(QMessageBox::Question,title,QString(),QMessageBox::Yes|QMessageBox::No,this);
+        QTimer deadline;
+        if (expires) {
+            connect(&deadline, &QTimer::timeout, &box, [&box,expired] { if (expired()) box.reject(); });
+            deadline.start(std::chrono::seconds(1));
+        }
         box.setTextFormat(Qt::PlainText);
         box.setText(description);
         box.setDefaultButton(QMessageBox::No);
         box.button(QMessageBox::Yes)->setText("Apply");
-        return box.exec()==QMessageBox::Yes;
+        return box.exec()==QMessageBox::Yes && !expired();
     }
     bool collect(const QJsonObject &form, QStringList &args) {
         const auto fields=form.value("fields").toArray();
@@ -228,14 +273,9 @@ class FleetControlPanel final : public QWidget {
         }
         return true;
     }
-    void resultMessage(const QJsonObject &result, bool refreshList) {
-        const auto text=result.value("description").toString("Operation complete.");
-        message->setText(text);
-        message->show();
-        if (refreshList) reload();
-    }
     void reviewSelection() {
-        if (TestProfile::interactive()) return;
+        if (TestProfile::interactive() || busy || !isVisible()) return;
+        const auto ticket = revision;
         const int index=actions->currentIndex();
         if (index<0 || index>=forms.size()) return;
         const auto form=forms.at(index).toObject();
@@ -246,40 +286,53 @@ class FleetControlPanel final : public QWidget {
         const auto verb=args.first();
         message->hide();
         if (verb=="identity") {
-            if (!acceptReview(this,action,form.value("effect").toString())) return;
-            ask({"identity","--apply"},[this](const QJsonObject &result) { resultMessage(result,true); });
+            if (!acceptReview(action,form.value("effect").toString()) || ticket != revision) return;
+            ask({"identity","--apply"});
             return;
         }
         if (verb!="history" && !collect(form,args)) return;
-        ask(args,[this,args,action,verb](const QJsonObject &result) {
-            if (verb=="history" || verb=="sync" || verb=="status") {
-                resultMessage(result,verb=="sync");
+        if (ticket != revision) return;
+        if (verb=="sync") { ask(args); return; }
+        ask(args,[this,args,action,verb,ticket](const QJsonObject &result) {
+            if (verb=="history" || verb=="status") {
+                message->setText(result.value("description").toString());
+                message->show();
                 return;
             }
             const auto description=result.value("description").toString();
             if (description.isEmpty()) return;
             QStringList next;
+            qint64 expires = 0;
             if (verb=="preview" || verb=="recover") {
                 const auto id=result.value("request").toString();
-                if (id.isEmpty() || result.value("phase")!="prepared") return;
+                expires = result.value("expires").toInteger();
+                if (id.isEmpty() || result.value("phase")!="prepared" || expires <= 0) return;
                 next<<"apply"<<args.value(1)<<id<<"--apply";
             } else {
-                const auto revision=result.value("revision").toString();
-                if (revision.isEmpty()) return;
+                const auto expected=result.value("revision").toString();
+                if (expected.isEmpty()) return;
                 next=args;
-                next<<"--expected"<<revision<<"--apply";
+                next<<"--expected"<<expected<<"--apply";
                 if (verb=="approve-update") next<<"--manifest"<<result.value("manifest").toString();
             }
-            if (!acceptReview(this,action,description)) return;
-            ask(next,[this](const QJsonObject &verified) { resultMessage(verified,true); });
+            if (!acceptReview(action,description,expires) || ticket != revision) return;
+            ask(next);
         });
     }
     void showEvent(QShowEvent *event) override {
         QWidget::showEvent(event);
         reload();
     }
+    void hideEvent(QHideEvent *event) override {
+        ++revision;
+        const auto dialogs = findChildren<QDialog *>(Qt::FindDirectChildrenOnly);
+        for (auto *dialog : dialogs) if (dialog->isVisible()) dialog->reject();
+        QWidget::hideEvent(event);
+    }
 public:
-    FleetControlPanel() {
+    explicit FleetControlPanel(QWidget *parent = nullptr, Query request = {})
+        : QWidget(parent), query(std::move(request)) {
+        if (!query) query = [](const QStringList &args) { return Engine::query(args,{{"display",true}}); };
         auto *body = new QVBoxLayout(this);
         body->setContentsMargins(12,12,12,12);
         auto *top = new QHBoxLayout;
@@ -291,6 +344,11 @@ public:
         }
         detail->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);
         detail->setObjectName("tile");
+        message->setObjectName("fleetOutcome");
+        message->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);
+        actions->setObjectName("fleetActions");
+        refresh->setObjectName("fleetRefresh");
+        review->setObjectName("fleetReview");
         message->hide();
         top->addWidget(summary,1);
         top->addWidget(refresh);
@@ -316,7 +374,7 @@ public:
         if (TestProfile::interactive()) { actions->hide(); review->hide(); }
         body->addLayout(controls);
         body->addWidget(message);
-        connect(refresh,&QPushButton::clicked,this,[this] { message->hide(); reload(); });
+        connect(refresh,&QPushButton::clicked,this,&FleetControlPanel::reload);
         connect(tabs,&QTabBar::currentChanged,this,[this] { showSection(); });
         connect(table,&QTableWidget::itemSelectionChanged,this,[this] { updateSelection(); });
         connect(review,&QPushButton::clicked,this,[this] { reviewSelection(); });

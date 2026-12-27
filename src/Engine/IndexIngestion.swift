@@ -99,6 +99,10 @@ private final class IndexScan {
   private var result:IndexResult
   private let files = IndexFileReader(History())
   private var visited = 0
+  private var committedBytes = 0
+  private var chunks = 0
+  private var batchStart = ProcessInfo.processInfo.systemUptime
+  private var previousCacheSize:Int?
 
   init(_ archive:Archive, now:Int, budgetMS:Int, localOnly:Bool, roots:[Int:[URL]]?, cache:UsageIndex.Cache?) throws {
     db = archive
@@ -111,18 +115,38 @@ private final class IndexScan {
   }
 
   private func flush(samples:[Load] = [], final:Bool = false) throws {
-    try db.run("COMMIT")
     var state = result
     if !final { state.exhausted = true }
-    result.events += try files.commit(samples:samples,coverage:state,resetHistory:true)
-    if !final { try db.run("BEGIN") }
+    // Retain only SQLite pages across parser batches, never transcript bytes
+    // or a second set of usage events. A mixed-time import otherwise rewrites
+    // the same index pages at the end of every small chunk. Change the soft
+    // cache limit only for a large pass and restore it before the next poll.
+    if !final, previousCacheSize == nil, result.bytes >= 4 * 1024 * 1024 {
+      previousCacheSize = try db.scalar("PRAGMA cache_size")
+      if previousCacheSize != nil { try db.run("PRAGMA cache_size=-24576") }
+    }
+    result.events += try files.commit(samples:samples,coverage:state,resetHistory:true,joiningImport:true)
+    chunks += 1
+    let uptime = ProcessInfo.processInfo.systemUptime
+    guard final || result.bytes - committedBytes >= 16 * 1024 * 1024 || chunks >= 16 ||
+      uptime - batchStart >= 1.5 else { return }
+    try db.run("COMMIT")
+    if !final {
+      batchStart = uptime
+      committedBytes = result.bytes
+      chunks = 0
+      try db.run("BEGIN")
+    }
   }
 
   func run(samples:[Load]) throws -> IndexResult {
     // One cursor snapshot per batch avoids acquiring and releasing SQLite's
     // read lock for every metadata comparison on a large unchanged tree.
     try db.run("BEGIN")
-    defer { if sqlite3_get_autocommit(db.db) == 0 { try? db.run("ROLLBACK") } }
+    defer {
+      if sqlite3_get_autocommit(db.db) == 0 { try? db.run("ROLLBACK") }
+      if let previousCacheSize { try? db.run("PRAGMA cache_size=\(previousCacheSize)") }
+    }
     try cache?.start(url:db.url,generation:db.generation(),scope:signature)
     try db.rows("SELECT bookmark FROM index_scan WHERE scope=\(result.localOnly ? 1 : 0)") { row in
       if let saved = try? JSONDecoder().decode(IndexBookmark.self,from:Data(db.string(row,0).utf8)),

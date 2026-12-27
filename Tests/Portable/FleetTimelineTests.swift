@@ -36,6 +36,39 @@ enum FleetFixtures {
 }
 
 final class FleetTimelineTests: XCTestCase {
+  func testConnectionMetadataSkipsUsageButPreservesReportsFolderAndProfiles() throws {
+    try FleetFixtures.isolated {
+      let command: [String:Any] = ["fleetAction":"command","arguments":["list"]]
+      XCTAssertTrue(EngineBridge.fleetMetadataOnly(["manage"],payload:command,folder:true))
+      XCTAssertTrue(EngineBridge.fleetMetadataOnly(["manage","identity"],payload:[:],folder:true))
+      XCTAssertTrue(EngineBridge.fleetMetadataOnly(["manage","list"],payload:[:],folder:false))
+      XCTAssertFalse(EngineBridge.fleetMetadataOnly(["manage","list"],payload:[:],folder:true))
+      for action in ["watchHistory","report","phone","inventory","recordFolder","poll"] {
+        XCTAssertFalse(EngineBridge.fleetMetadataOnly(["manage"],payload:["fleetAction":action],folder:true))
+      }
+      let dir = home.appendingPathComponent("reports")
+      try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+      let report=FleetFixtures.report("studio",epoch())
+      try JSONEncoder().encode(report).write(to:dir.appendingPathComponent("studio.agentmeter.json"))
+      let context:[String:Any] = ["home":home.path, "accounts":[], "storage":support.path, "fleetFolder":dir.path]
+      func bridge(_ args:[String], _ payload:[String:Any]) throws -> [String:Any] {
+        let request:[String:Any] = ["schema":1,"args":args,"context":context,"payload":payload]
+        return try EngineBridge.reply(JSONSerialization.data(withJSONObject:request))
+      }
+      let peer = FleetPeer(host:"fixture",windows:false,models:false)
+      try FleetHub.add(peer)
+      try FleetHub.pause(peer,true)
+      let reply = try bridge(["manage"], command)
+      let result = try XCTUnwrap(reply["result"] as? [String:Any])
+      let connections = try XCTUnwrap(result["connections"] as? [[String:Any]])
+      XCTAssertEqual(connections.first?["paused"] as? Bool,true)
+      let inventory = try bridge(["manage","list"], [:])
+      let rows = try XCTUnwrap(inventory["rows"] as? [[String:Any]])
+      XCTAssertTrue(rows.contains(where: { ($0["host"] as? String) == "studio" }))
+      XCTAssertFalse(fm.fileExists(atPath:Archive.file.path))
+    }
+  }
+
   func testRoutesDeduplicateIdentityAndRetainLegacyFallback() throws {
     try FleetFixtures.isolated {
       let now = epoch()

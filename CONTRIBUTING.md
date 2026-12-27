@@ -51,6 +51,8 @@ Use a Mac with a full Xcode installation selected. Review pending agreements at 
 
 The [desktop workflow](.github/workflows/check.yml) installs Windows Setup on a disposable runner and runs the Linux AppImage under a virtual display. It tests the shared Swift engine, Antigravity SQLite import, dashboards, IPC, upgrades and standalone CLIs. Record hardware-only checks separately.
 
+The Windows job also retains `AgentMeter-Windows-QA` for two days. It contains the application files compared byte for byte with a fresh installation, without Setup or an uninstaller. Keep this test artifact out of the release folder. Extract it separately and use a disposable test profile for side-by-side checks. Launching the executable normally still uses the current user’s settings.
+
 For a release, use the successful workflow run for the exact reviewed commit. Check out that commit when generating checksums so the [release label](Packaging/Qt/release_version.py) matches the downloads. Assemble a clean staging directory with seven files.
 
 - From `AgentMeter-Windows-x64`, take the Setup EXE and standalone CLI ZIP.

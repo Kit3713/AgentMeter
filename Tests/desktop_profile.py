@@ -6,10 +6,50 @@ canaries so a fallback can be detected without exposing a real account.
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import time
+
+
+def windows_shared_directory(folder):
+    """Create one empty test-only directory with a non-inherited Everyone read grant."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Attributes(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("descriptor", wintypes.LPVOID), ("inherit", wintypes.BOOL)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    convert = ctypes.WinDLL("advapi32", use_last_error=True).ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID), wintypes.LPDWORD)
+    convert.restype = wintypes.BOOL
+    create = kernel.CreateDirectoryW
+    create.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(Attributes))
+    create.restype = wintypes.BOOL
+    kernel.LocalFree.argtypes = (wintypes.LPVOID,)
+    kernel.LocalFree.restype = wintypes.LPVOID
+    # Match Python's private mkdir ACL except for the final directory-only
+    # read permission. No existing file or parent permissions are modified.
+    acl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;;FR;;;WD)"
+    descriptor = wintypes.LPVOID()
+    if not convert(acl, 1, ctypes.byref(descriptor), None):
+        raise AssertionError(f"Test permission descriptor failed with code {ctypes.get_last_error()}")
+    try:
+        attributes = Attributes(ctypes.sizeof(Attributes), descriptor, False)
+        if not create(str(folder), ctypes.byref(attributes)):
+            raise AssertionError(f"Test directory creation failed with code {ctypes.get_last_error()}")
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def diagnostic(log):
+    # Surface only fixed failure labels and line numbers, never paths or plugin output.
+    match = re.search(r"Isolated dashboard (?:assertion failed at InteractiveDesktop\.h line \d+, step \d+"
+                      r"|startup failed at (?:profile-validation|offscreen-request|offscreen-plugin|"
+                      r"engine-profile|instance-reopen|instance-lock))", log.decode(errors="replace"))
+    return match.group() if match else ""
 
 
 def seed(folder, name, tokens):
@@ -30,7 +70,8 @@ def child(binary, args, env, expected=0):
     result = subprocess.run([str(binary), *args], env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=10)
     if result.returncode != expected:
-        raise AssertionError(f"Expected exit {expected}, got {result.returncode} from {binary.name}")
+        raise AssertionError(f"Expected exit {expected}, got {result.returncode} from {binary.name}. "
+                             f"{diagnostic(result.stderr)}")
     if any(x in result.stdout for x in (b"provider-sentinel", b"fallback-workload", b"fallback-data")):
         raise AssertionError("Fallback data appeared in output")
     return result.stdout
@@ -42,8 +83,7 @@ def await_hidden(process, root):
     while time.monotonic() < deadline:
         code = process.poll()
         if code is not None:
-            log = process.stderr.read().decode(errors="replace")
-            issue = next((line for line in log.splitlines() if "Isolated dashboard assertion" in line), "")
+            issue = diagnostic(process.stderr.read())
             raise AssertionError(f"Window quit before handshake with exit {code}. {issue}")
         if signal.exists() and signal.read_bytes() == b"ready":
             return
@@ -81,7 +121,13 @@ def verify(desktop, cli):
             child(desktop, [], env, 2)
             marker.unlink()
         marker.touch()
-        if os.name != "nt":
+        if os.name == "nt":
+            shared = base / "Nonprivate fixture"
+            windows_shared_directory(shared)
+            (shared / ".agentmeter-test").touch()
+            child(desktop, ["--test-dashboard"], profile_env(shared, outer), 2)
+            assert not (shared / "data").exists()
+        else:
             first.chmod(0o755)
             child(desktop, [], env, 2)
             first.chmod(0o700)

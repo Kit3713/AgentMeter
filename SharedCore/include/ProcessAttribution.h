@@ -32,6 +32,12 @@ static inline bool am_process_monitor(const char *name) {
         const char c = name[i];
         base[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
     }
+#if defined(__linux__)
+    // Both Linux collectors read comm from /proc/<pid>/stat. A second
+    // dashboard's PID is not this collector's PID, and its name can be
+    // truncated to TASK_COMM_LEN - 1 bytes. Exclude its probe tree too.
+    if (!strcmp(base, "agentmeterdeskt")) return true;
+#endif
     if (n > 4 && !strcmp(base + n - 4, ".exe")) base[n - 4] = 0;
     return !strcmp(base, "agentmeter") || !strcmp(base, "agentmeterdesktop");
 }

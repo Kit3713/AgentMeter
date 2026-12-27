@@ -16,6 +16,7 @@ enum EngineRouter {
   static let help = [
     "index": IndexCommand.help,
     "accounts": AccountCommand.help,
+    "local": LocalCommand.help,
     "helpers": AccountCommand.helperHelp,
     "discover": DiscoveryCommand.help,
     "prices": "agentmeter prices [--json]   Effective USD rates per million tokens and dated revisions.",
@@ -71,6 +72,8 @@ enum EngineRouter {
       return try PriceBook.pricesJSON(at:now)
     case "discover": return try DiscoveryCommand.run(flags, now:now)
     case "accounts": return try AccountCommand.run(flags,now:now)
+    case "local": return try LocalCommand.run(flags)
+    case "local-config": return try LocalCommand.run(flags,preview:true)
     case "helpers": return try AccountCommand.helpers(flags,now:now)
     case "account-catalog":
       guard let directory = EngineContext.active?.quotaStorage else { throw ProfileSettings.invalid }
