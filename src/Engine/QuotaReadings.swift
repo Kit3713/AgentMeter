@@ -60,6 +60,6 @@ struct QuotaReadings {
     if let catalog = document["profileKeys"] {
       guard catalog as? [String] == expected else { return [] }
     } else if expected.count != 4 { return [] }
-    return QuotaBridge.samples(rows,now:now)
+    return QuotaBridge.observations(rows)
   }
 }

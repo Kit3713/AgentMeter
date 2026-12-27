@@ -82,8 +82,7 @@ enum MonitorCommand {
       _ = try DesktopSession.applySignals(h,db:db,signals:[],impact:nil)
       let samples = try db.quotaSamples(now-86400,now+1)
       for q in samples { h.observe(q) }
-      let current = try QuotaBridge.local([:],now:now,samples:samples)
-      for q in QuotaBridge.samples(current,now:now) { h.observe(q) }
+      _ = try QuotaBridge.local([:],now:now,samples:samples,history:h)
       if update.partial { h.issues.insert("Usage index is incomplete.") }
       return h.snapshot()
     }

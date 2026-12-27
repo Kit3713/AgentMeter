@@ -10,8 +10,8 @@ extension QuotaBridge {
 
   static func receiptSamples(_ map: ObjectMap, provider: Int, now: Int) -> [Sample] {
     if map["binding"] != nil && map["binding"] as? String != binding(provider) { return [] }
-    return samples(map, now:now).compactMap { value in
-      guard value.provider == provider else { return nil }
+    return observations(map).compactMap { value in
+      guard value.provider == provider, value.time <= now + 5 else { return nil }
       return Sample(provider:provider, minutes:value.minutes, used:value.used, reset:value.reset,
                     time:value.time, profileKey:keys[provider])
     }
@@ -25,7 +25,7 @@ extension QuotaBridge {
     let input = payload["windows"] as? ObjectMap ?? [:]
     let date = QuotaPolicy.number(payload["now"]) as? Int ?? now
     guard date > 0 && date < 32_503_680_000 else { throw invalid }
-    let previous = samples(input, now:date)
+    let previous = observations(input)
     let index = (payload["account"] as? String).flatMap { keys.firstIndex(of:$0) }
     func checked(_ kind: Int) throws -> Int {
       guard let i = index, QuotaPolicy.supported(i), sources[i].kind == kind else { throw invalid }
@@ -35,10 +35,16 @@ extension QuotaBridge {
       ["windows":windows(previous + incoming, now:at)]
     }
     switch action {
+    case "select-profile":
+      let args:[String]
+      if let label = payload["account"] as? String { args = ["--account",label] }
+      else { args = [] }
+      let i = try ClaudeFeed.profile(args,config:payload["config"] as? String)
+      return ["key":keys[i]]
     case "fresh": return merge([],at:date)
     case "merge":
       guard let updates = payload["updates"] as? ObjectMap else { throw invalid }
-      return merge(samples(updates,now:date),at:date)
+      return merge(observations(updates),at:date)
     case "local":
       var values = [Sample]()
       #if os(macOS)

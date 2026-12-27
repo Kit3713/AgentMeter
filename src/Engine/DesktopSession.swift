@@ -138,9 +138,8 @@ final class DesktopSession {
           h.issues.removeAll()
           if update.partial { h.issues.insert("Usage index is incomplete.") }
           if truncated { h.issues.insert("Display limit reached. Narrow the requested period.") }
-          let windows = try QuotaBridge.local(input["quotas"] as? ObjectMap ?? [:],now:now,samples:limits)
-          response["quotas"] = windows
-          for sample in QuotaBridge.samples(windows,now:now) { h.observe(sample) }
+          response["quotas"] = try QuotaBridge.local(input["quotas"] as? ObjectMap ?? [:],now:now,
+                                                     samples:limits,history:h)
           let waiting = try Self.applySignals(h, db:db, signals:input["signals"] as? [ObjectMap] ?? [], impact:impact)
           let view = h.snapshot(reuseTimeline:true,activityOnly:true)
           var meter = view.meter

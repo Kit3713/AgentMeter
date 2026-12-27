@@ -78,6 +78,24 @@ jobs:
       - run: cmake -S Desktop -B build-desktop -DCMAKE_BUILD_TYPE=Release
       - id: build_desktop
         run: cmake --build build-desktop --config Release --parallel 2
+      - name: Fetch matching Qt Base sources and notices
+        if: runner.os != 'macOS'
+        shell: bash
+        run: curl --fail --location --retry 3 https://codeload.github.com/qt/qtbase/tar.gz/refs/tags/v6.8.3 -o qtbase-6.8.3.tar.gz
+      - name: Install Windows Setup and compare all staged application files
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./Packaging/Qt/windows.ps1
+      # Portable, byte-checked QA copy only. This does not enter dist/ or
+      # the public release manifest and contains no Setup or uninstaller.
+      - name: Preserve the verified Windows QA files for isolated desktop tests
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgentMeter-Windows-QA
+          path: qt-stage/
+          if-no-files-found: error
+          retention-days: 2
       # Check the two isolated fixtures separately before publishing release
       # artifacts. A profile failure must not hide installer diagnostics.
       - run: ctest --test-dir build-desktop -C Release --output-on-failure -E '^(quota-terminal|isolated-desktop)$'
@@ -161,24 +179,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Fetch matching Qt Base sources and notices
-        if: runner.os != 'macOS'
-        shell: bash
-        run: curl --fail --location --retry 3 https://codeload.github.com/qt/qtbase/tar.gz/refs/tags/v6.8.3 -o qtbase-6.8.3.tar.gz
-      - name: Install and test the Windows setup executable
+      - name: Exercise the installed Windows CLI, GUI, status line and repair
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./Packaging/Qt/windows.ps1
-      # Portable, byte-checked QA copy only. This does not enter dist/ or
-      # the public release manifest and contains no Setup or uninstaller.
-      - name: Preserve the verified Windows QA files for isolated desktop tests
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: AgentMeter-Windows-QA
-          path: qt-stage/
-          if-no-files-found: error
-          retention-days: 2
+        run: ./Packaging/Qt/check-windows-install.ps1
       - name: Upgrade the previous Windows installation and recheck the packaged CLI
         if: runner.os == 'Windows'
         shell: pwsh

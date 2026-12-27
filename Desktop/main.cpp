@@ -2660,7 +2660,28 @@ int selfTest()
         +head+R"("type":"event_msg","payload":{"type":"task_started","turn_id":"t"}})"+"\n"
         +head+R"("type":"event_msg","payload":{"type":"task_complete","turn_id":"older"}})"+"\n")) return 10;
     s = scan();
-    if (s.all.total()!=179 || s.busy.size()!=1 || s.models.size()!=5 || s.all.cached!=125) return 11;
+    if (s.all.total()!=179 || s.busy.size()!=1 || s.models.size()!=5 || s.all.cached!=125) {
+        // Only synthetic counters. Never log profile paths, sessions or error text.
+        QJsonObject counters{{"exit",11},{"total",s.all.total()},{"cached",s.all.cached},
+            {"records",s.all.records},{"models",int(s.models.size())},{"busy",int(s.busy.size())},
+            {"files",s.files},{"unreadable",s.unreadable},{"partial",s.partial},
+            {"collectionFailed",!s.collectionError.isEmpty()},
+            {"grokTokens",s.providers.value("Grok").total()},
+            {"codexTokens",s.providers.value("Codex").total()},
+            {"feedTokens",s.providers.value("API / DeepSeek").total()}};
+        for (const auto *field : {"bytes","events","offline","unfinished","oversized"})
+            counters.insert(field,s.coverage.value(field));
+        for (const auto *field : {"busy","budgetExhausted","truncated","cacheError"})
+            counters.insert(QString("index-")+field,s.coverage.value(field));
+        const auto bytes=QJsonDocument(counters).toJson(QJsonDocument::Compact);
+        qWarning().noquote() << bytes;
+        const auto preview=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
+        if (!preview.isEmpty()) {
+            QFile report(preview+"-collection.txt");
+            if (report.open(QIODevice::WriteOnly)) report.write(bytes);
+        }
+        return 11;
+    }
     if (!write(".codex/sessions/a.jsonl",head+R"("type":"event_msg","payload":{"type":"task_complete","turn_id":"t","duration_ms":550}})"+"\n")) return 12;
     s = scan();
     if (!s.busy.isEmpty() || s.all.metric(16)!=550) return 13;

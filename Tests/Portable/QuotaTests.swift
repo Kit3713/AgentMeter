@@ -180,6 +180,49 @@ final class QuotaTests: XCTestCase {
     }
   }
 
+  func testNewerResetSuppressesOlderPercentAcrossBothReceiptFormats() throws {
+    for native in [false, true] {
+      try isolated { root in
+        let url = QuotaBridge.receiptFile(5,directory:root.appendingPathComponent("receipts"))
+        var receipt: ObjectMap = [:]
+        func deliver(_ name: String, _ used: Double, at: Int, reset: Int) throws {
+          let rates: ObjectMap = [name:["used_percentage":used, "resets_at":reset] as ObjectMap]
+          let reply = try ClaudeFeed.accept(rates:rates, index:5, now:at, legacy:native ? nil : receipt)
+          if !native {
+            receipt = try object(reply["receipt"])
+            try JSONSerialization.data(withJSONObject:receipt).write(to:url)
+          }
+        }
+        let initial = sample(5,300,12,now-60)
+        let history = History()
+        history.tick(now-20)
+        history.observe(initial)
+        try JSONEncoder().encode(history.snapshot().meter).write(to:cache)
+        history.tick(now)
+        let wait = ["P01","--window","5h","--below","20","--timeout","0"]
+        try deliver("five_hour",95,at:now-10,reset:now-1)
+        // The ordinary command still represents the original immutable snapshot.
+        XCTAssertEqual(try windows(["--account","P01"]).first?["usedPct"] as? Double,12)
+        for partial in [false, true] {
+          if partial { try deliver("seven_day",42,at:now,reset:now+1000) }
+          let current = try windows(["--account","P01","--latest"])
+          XCTAssertEqual(current.first?["state"] as? String,"reset passed")
+          XCTAssertNil(current.first?["usedPct"])
+          XCTAssertEqual(current.first?["observed"] as? Int,now-10)
+          if partial { XCTAssertEqual(current.last?["usedPct"] as? Double,42) }
+          XCTAssertThrowsError(try QuotaWait.run(wait,now:now)) {
+            XCTAssertEqual(($0 as? EngineFailure)?.code,3)
+          }
+          let display = try QuotaBridge.local(QuotaBridge.windows([initial],now:now),now:now,history:history)
+          XCTAssertNil(display["P01/300"])
+          XCTAssertEqual(history.snapshot().meter.limit(5,300)?.state(now),"reset passed")
+        }
+        try deliver("five_hour",4,at:now,reset:now+900)
+        XCTAssertEqual(try QuotaWait.run(wait,now:now)["usedPct"] as? Double,4)
+      }
+    }
+  }
+
   func testNativeCallbackPreservesItsOwnWindowsOnly() throws {
     try isolated { root in
       let file = root.appendingPathComponent("input")

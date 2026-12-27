@@ -146,7 +146,8 @@ bool TestProfile::allowCommand(const QStringList &args)
     auto query = args;
     query.removeAll("--json");
     const auto verb = query.value(0);
-    if (verb == "fleet" || verb == "local" || verb == "report") return false;
+    if (verb == "fleet" || verb == "phone" || verb == "machines" || verb == "local" || verb == "report")
+        return false;
     if (verb == "accounts" && QStringList{"add","remove","link","unlink"}.contains(query.value(1))) return false;
     for (const auto &arg : query)
         if (QStringList{"--report","--machines","--folder","--file","--claude-connection"}.contains(arg.section('=',0,0)))

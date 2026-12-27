@@ -59,7 +59,9 @@ enum QuotaBridge {
     i < 4 ? providers[i] : (sources[i].kind == 1 ? "Claude Code / " : "Codex / ") + providers[i]
   }
 
-  static func samples(_ input: [String: Any], now: Int) -> [Sample] {
+  // Comparisons across sources need the reset time even after it passes. An
+  // older source may still claim that the same window has time remaining.
+  static func observations(_ input: [String: Any]) -> [Sample] {
     var result = [Sample]()
     for i in sources.indices where QuotaPolicy.supported(i) {
       for m in QuotaPolicy.windows {
@@ -73,10 +75,14 @@ enum QuotaBridge {
         let sample = Sample(provider:i, minutes:m, used:used, reset:reset, time:at,
             feed:allowed.contains(source) ? source : nil, weeklyOnlyPlan:m == 10080 ? tier : nil,
             profileKey:keys[i])
-        if QuotaPolicy.valid(sample), sample.valid(now) { result.append(sample) }
+        if QuotaPolicy.valid(sample) { result.append(sample) }
       }
     }
     return result
+  }
+
+  static func samples(_ input: [String: Any], now: Int) -> [Sample] {
+    observations(input).filter { $0.valid(now) }
   }
 
   static func windows(_ values: [Sample], now: Int) -> [String: Any] {
@@ -135,11 +141,15 @@ enum QuotaBridge {
     return values
   }
 
-  static func local(_ input: [String: Any], now: Int, samples incoming: [Sample] = []) throws -> [String: Any] {
-    var values = samples(input, now:now) + incoming
+  static func local(_ input: [String: Any], now: Int, samples incoming: [Sample] = [],
+                    history: History? = nil) throws -> [String: Any] {
+    var values = observations(input) + incoming
     for i in sources.indices where sources[i].kind == 1 && sources[i].enabled {
       values += receipts(i, now:now)
     }
-    return windows(values, now:now)
+    let selected = QuotaPolicy.latest(values, now:now, allowStale:true).values.filter { $0.time <= now+5 }
+    // Persist expired corrections in the snapshot, never as live percentages.
+    if let history { for sample in selected { history.observe(sample) } }
+    return windows(selected, now:now)
   }
 }

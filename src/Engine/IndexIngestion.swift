@@ -50,13 +50,21 @@ enum UsageIndex {
     }
 
     fileprivate func remember(_ path:String, _ info:IndexMetadata, _ children:[String]) {
-      guard folders.count < 1024, names + children.count <= 32768 else { return }
-      let bytes = children.reduce(path.utf8.count) { $0 + $1.utf8.count }
-      guard used + bytes <= maxBytes else { return }
-      if let old = folders[path] {
+      if let old = folders.removeValue(forKey:path) {
         used -= old.names.reduce(path.utf8.count) { $0 + $1.utf8.count }
         names -= old.names.count
       }
+      // A new profile's first log may arrive before its directory timestamp
+      // changes. Never use an empty listing to rule out new activity.
+      guard !children.isEmpty, folders.count < 1024, names + children.count <= 32768 else { return }
+      #if os(Windows)
+      // Some Windows filesystems expose no file ID, a coarse timestamp or a
+      // delayed close-time update. Re-enumerate until the directory settles.
+      guard info.inode != 0, info.mtime > 0, info.mtime % 1_000_000_000 != 0,
+            Date().timeIntervalSince1970 - Double(info.mtime) / 1_000_000_000 >= 2 else { return }
+      #endif
+      let bytes = children.reduce(path.utf8.count) { $0 + $1.utf8.count }
+      guard used + bytes <= maxBytes else { return }
       folders[path] = (info,children)
       used += bytes
       names += children.count

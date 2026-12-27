@@ -3,6 +3,33 @@ import XCTest
 @testable import AgentMeterEngine
 
 final class ProfileSettingsTests: IndexFixture {
+  func testStatusLineSelectionByDirectoryWithMissingProjectsAndConflictingProfiles() throws {
+    try isolated { root in
+      let folder = root.appendingPathComponent("Second Profile")
+      try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+      let account = Source(label:"Other", key:"P0123456789AB", kind:1,
+                           path:folder.appendingPathComponent("projects").path,enabled:true)
+      let context = EngineContext(home:root,support:support,sources:Source.defaults+[account])
+      try EngineContext.$active.withValue(context) {
+        XCTAssertEqual(try ClaudeFeed.profile([],config:nil),1)
+        XCTAssertEqual(try ClaudeFeed.profile([],config:folder.path+"/."),5)
+        let selected = try QuotaBridge.run(["select-profile"],now:now,payload:["config":folder.path])
+        XCTAssertEqual(selected["key"] as? String,account.key)
+        XCTAssertEqual(selected.count,1)
+        XCTAssertEqual(try ClaudeFeed.profile(["--account","CC"],config:folder.path),1)
+        for name in ["", "relative", root.appendingPathComponent("unknown").path] {
+          XCTAssertThrowsError(try ClaudeFeed.profile([],config:name))
+        }
+        var duplicate = account
+        duplicate.key = "PFFEEDDCCBBAA"
+        let invalid = EngineContext(home:root,support:support,sources:sources+[duplicate])
+        try EngineContext.$active.withValue(invalid) {
+          XCTAssertThrowsError(try ClaudeFeed.profile([],config:folder.path))
+        }
+      }
+    }
+  }
+
   func testLegacyMigrationRoundTripAndIdentityChanges() throws {
     try isolated { root in
       let folder = root.appendingPathComponent("Second Account/projects")

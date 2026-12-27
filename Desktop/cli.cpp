@@ -95,23 +95,21 @@ int runQuery(int argc, char **argv)
     int profile=1;
     if (parser.isSet("account") && !parser.isSet("claude-connection") && !parser.isSet("statusline")) return printHelp(1);
     if (parser.isSet("claude-connection") || parser.isSet("statusline")) {
-        const auto list=Accounts::load();
-        if (list.isEmpty()) return 1;
-        if (parser.isSet("account")) profile=Accounts::find(list,parser.value("account"));
-        else if (qEnvironmentVariableIsSet("CLAUDE_CONFIG_DIR")) {
-            profile=-1;
-            const auto root=QDir::fromNativeSeparators(qEnvironmentVariable("CLAUDE_CONFIG_DIR"));
-            if (!QDir::isAbsolutePath(root)) return 1;
-            const QFileInfo path(QDir(root).filePath("projects"));
-            const auto canonical=path.canonicalFilePath();
-            for (int i=1;i<list.size();++i) {
-                if (list[i].kind!=1) continue;
-                const auto folder=QDir::cleanPath(list[i].folder);
-                if (folder==QDir::cleanPath(path.filePath()) ||
-                    (!canonical.isEmpty() && QFileInfo(folder).canonicalFilePath()==canonical)) profile=i;
-            }
+        if (!Accounts::available()) {
+            QTextStream(stderr)<<"Unable to read the account catalog."<<Qt::endl;
+            return 1;
         }
-        if (profile<0 || list[profile].kind!=1) return 1;
+        QJsonObject selection;
+        if (parser.isSet("account")) selection["account"]=parser.value("account");
+        else if (qEnvironmentVariableIsSet("CLAUDE_CONFIG_DIR"))
+            selection["config"]=qEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        const auto match=Limits::adapt("select-profile",selection);
+        const auto &list=Accounts::all();
+        profile=Accounts::find(list,match.value("key").toString());
+        if (profile<0 || list[profile].kind!=1 || match.contains("error")) {
+            QTextStream(stderr)<<match.value("error").toString("Unknown Claude profile. Use --account KEY.")<<Qt::endl;
+            return 1;
+        }
     }
     if (parser.isSet("claude-connection")) {
         const auto action=parser.value("claude-connection");

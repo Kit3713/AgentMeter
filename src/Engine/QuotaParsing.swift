@@ -39,18 +39,45 @@ enum ClaudeFeed {
     return bytes
   }
 
-  static func accept(_ args:[String], input:FileHandle, config:String?, now:Int) throws -> String? {
+  /// Compare the account's configuration directory, not two spellings of
+  /// its projects subfolder. A status callback can arrive before that
+  /// subfolder exists. The same private lookup is used by the Qt adapter.
+  static func profile(_ args:[String], config:String?) throws -> Int {
     let target:Int?
     if args.count == 2, args.first == "--account" {
       target = QuotaPolicy.index(args[1])
     } else if args.isEmpty {
-      if let config, !config.isEmpty {
-        guard (config as NSString).isAbsolutePath else {
+      if let config {
+        guard !config.isEmpty, !config.utf8.contains(0), (config as NSString).isAbsolutePath else {
           throw EngineFailure("Use an absolute Claude profile folder or statusline --account KEY.")
         }
-        let folder = URL(fileURLWithPath:config).standardizedFileURL.resolvingSymlinksInPath().path
+        func identity(_ url:URL) -> String {
+          // Windows callbacks can use a short (8.3) path and settings a
+          // long one. Compare existing directories by volume and file ID.
+          // For an offline directory require the same nonempty path.
+          let path = url.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path
+          #if os(Windows)
+          let handle = path.withCString(encodedAs: UTF16.self) {
+            CreateFileW($0, 0, DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+                        nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS), nil)
+          }
+          if let handle, handle != INVALID_HANDLE_VALUE {
+            defer { CloseHandle(handle) }
+            var id = BY_HANDLE_FILE_INFORMATION()
+            if GetFileInformationByHandle(handle,&id),
+               id.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0,
+               id.nFileIndexHigh != 0 || id.nFileIndexLow != 0 {
+              return "id:\(id.dwVolumeSerialNumber):\(id.nFileIndexHigh):\(id.nFileIndexLow)"
+            }
+          }
+          return "path:" + path.replacingOccurrences(of:"\\",with:"/")
+          #else
+          return path
+          #endif
+        }
+        let folder = identity(URL(fileURLWithPath:config,isDirectory:true))
         let matches = sources.indices.filter {
-          sources[$0].kind == 1 && sources[$0].configRoot?.resolvingSymlinksInPath().path == folder
+          sources[$0].kind == 1 && sources[$0].configRoot.map(identity) == folder
         }
         target = matches.count == 1 ? matches.first : nil
       } else {
@@ -60,6 +87,11 @@ enum ClaudeFeed {
     guard let index = target, sources[index].kind == 1, sources[index].enabled else {
       throw EngineFailure("Unknown Claude profile. Use statusline --account KEY.")
     }
+    return index
+  }
+
+  static func accept(_ args:[String], input:FileHandle, config:String?, now:Int) throws -> String? {
+    let index = try profile(args,config:config)
     guard let data = try readInput(input), let rates = rateFields(data) else { return nil }
     let result = try accept(rates:rates, index:index, now:now)
     return result["summary"] as? String
@@ -89,6 +121,12 @@ enum ClaudeFeed {
       let previous = QuotaBridge.receiptSamples(legacy,provider:index,now:now)
       let update = mergeReceipt(previous, rows, index:index, now:now)
       var saved = QuotaBridge.windows(update.rows,now:now)
+      // These are private receipts, not display rows. Keep a corrected reset
+      // across updates to the other window until every older reading is stale.
+      for row in update.rows where row.reset <= now {
+        saved[QuotaBridge.key(index,row.minutes)] =
+          ["usedPct":row.used, "observed":row.time, "reset":row.reset] as ObjectMap
+      }
       saved["binding"] = QuotaBridge.binding(index)
       let summary = rows.map {
         $0.window + " " + $0.leftPct.formatted(.number.precision(.fractionLength(0...4))) + "% left"
@@ -136,6 +174,10 @@ enum ClaudeFeed {
     for i in next.indices {
       next[i].provider = index
       next[i].profileKey = keys[index]
+    }
+    for row in previous where row.reset <= now && row.time > now - 1800 && QuotaPolicy.valid(row) &&
+      !next.contains(where: { $0.minutes == row.minutes }) {
+      next.append(row)
     }
     let unchanged = previous.count == next.count && previous.allSatisfy { a in
       next.contains { b in

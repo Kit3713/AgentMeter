@@ -151,6 +151,44 @@ def check_monitor(call, root):
         snapshot.unlink()
 
 
+def check_profile_dispatch(binary, root, env):
+    """Host-only commands must not silently fall back to the user's profile."""
+    with tempfile.TemporaryDirectory(prefix="agentmeter callback ") as tmp:
+        profile = Path(tmp).resolve()
+        # Keep the fallback login, configuration and override all disposable
+        # and distinct. An inherited Claude folder must not select an account.
+        isolated = dict(env, AGENTMETER_TEST_HOME=str(profile),
+                        CLAUDE_CONFIG_DIR=str(root / "other-claude"))
+
+        def run(*options, payload=b"", status=2):
+            result = subprocess.run([binary, *options], env=isolated, input=payload,
+                                    capture_output=True, timeout=30)
+            assert result.returncode == status, (options, result.returncode, result.stderr[:200])
+            if status:
+                assert not result.stdout and b"isolated test profile" in result.stderr.lower(), options
+            return result.stdout
+
+        # Even host commands that need no history must validate the marker.
+        run("--version", "--json")
+        run("fleet", "list", "--json")
+        assert not any(profile.iterdir())
+        (profile / ".agentmeter-test").touch()
+        assert json.loads(run("index", "status", "--json", status=0))["testProfile"]
+        for args in (("fleet", "list", "--json"), ("phone", "--json"), ("machines", "--json"),
+                     ("report", "--name", "synthetic"), ("accounts", "--json", "unlink", "CC"),
+                     ("local", "--status"), ("manage", "--json", "sync", "synthetic"),
+                     ("manage", "preview", "@local", "activate", "1.0.0")):
+            run(*args)
+        assert not (profile / "data/activity.sqlite").exists()
+        assert not (profile / "data/qt/accounts.json").exists()
+        payload = {"rate_limits": {"five_hour": {"used_percentage": 7.5, "resets_at": NOW + 3600}}}
+        run("statusline", payload=json.dumps(payload).encode(), status=0)
+        row = json.loads(run("quotas", "--account", "CC", "--latest", "--json", status=0))["windows"][0]
+        assert row["account"] == "CC" and row["usedPct"] == 7.5, row
+        assert not list(root.rglob("claude-*.json")), "receipt escaped the fixture"
+        assert not list(root.rglob("activity.sqlite")), "report used the fallback home"
+
+
 def check(binary, root):
     env = {**os.environ, "AGENTMETER_TEST_HOME": str(root),
            "HOME": str(root), "CFFIXED_USER_HOME": str(root),
@@ -173,6 +211,7 @@ def check(binary, root):
     (root / ".agentmeter-test").touch()
     info = call("index", "status", "--json")
     assert info["testProfile"] and not info["exists"], info
+    check_profile_dispatch(binary, root, env)
     for topic in ("index", "query", "tree", "lab", "analytics", "incidents", "finance", "manage"):
         assert "agentmeter" in call(topic, "--help", raw=True)
     stopped = call("discover", "--json")
