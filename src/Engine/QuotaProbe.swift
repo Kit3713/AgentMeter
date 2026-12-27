@@ -59,6 +59,30 @@ enum PlanProbe {
     return paths.map { $0 + "/" + name }.first(where:fm.isExecutableFile(atPath:))
   }
 
+  private static var userFolder: URL { home }
+  /// Claude Code scans its working folder at startup. In a synced Documents
+  /// folder that can make iCloud download large packages on every check, so
+  /// prefer a folder the user has already trusted elsewhere. Read only.
+  static func trustedFolder(root: URL? = nil, userHome: URL? = nil) -> URL? {
+    let home = userHome ?? Self.userFolder
+    let config = (root ?? home).appendingPathComponent(".claude.json")
+    guard let data = try? Data(contentsOf:config),
+          let json = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+          let projects = json["projects"] as? [String:Any] else { return nil }
+    let base = home.resolvingSymlinksInPath().path
+    let synced = ["Documents","Desktop","Library"].map { base+"/"+$0 }
+    return projects.compactMap { path, value -> String? in
+      guard path.hasPrefix("/"), (value as? [String:Any])?["hasTrustDialogAccepted"] as? Bool == true
+      else { return nil }
+      let real = URL(fileURLWithPath:path).resolvingSymlinksInPath().path
+      var directory: ObjCBool = false
+      guard real != base, !synced.contains(where:{ real == $0 || real.hasPrefix($0+"/") }),
+            fm.fileExists(atPath:path,isDirectory:&directory), directory.boolValue,
+            fm.isExecutableFile(atPath:path) else { return nil }
+      return path
+    }.min { ($0.count,$0) < ($1.count,$1) }.map { URL(fileURLWithPath:$0) }
+  }
+
   static func run(_ claude: Bool, root: URL? = nil) -> ([Sample],String?) {
     read(claude ? .claude : .codex, root:root)
   }
@@ -74,8 +98,9 @@ enum PlanProbe {
     let p = Process()
     p.executableURL = URL(fileURLWithPath:path)
     let documents = home.appendingPathComponent("Documents")
-    p.currentDirectoryURL = tool == .claude && fm.isExecutableFile(atPath:documents.path) ? documents :
-      (fm.isExecutableFile(atPath:support.path) ? support : home)
+    let fallback = fm.isExecutableFile(atPath:support.path) ? support : home
+    p.currentDirectoryURL = tool != .claude ? fallback : trustedFolder(root:root) ??
+      (fm.isExecutableFile(atPath:documents.path) ? documents : fallback)
     var env = ProcessInfo.processInfo.environment
     if tool != .agy {
       let name = tool == .claude ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"

@@ -331,6 +331,29 @@ final class QuotaTests: XCTestCase {
 }
 
 extension QuotaTests {
+  #if os(macOS) || os(Linux)
+  func testClaudeCheckUsesATrustedFolderOutsideSyncedOnes() throws {
+    try isolated { root in
+      for name in ["Documents/app","Developer/untrusted","Developer/trusted-app"] {
+        try fm.createDirectory(at:root.appendingPathComponent(name),withIntermediateDirectories:true)
+      }
+      try fm.createSymbolicLink(at:root.appendingPathComponent("link"),
+                                withDestinationURL:root.appendingPathComponent("Documents/app"))
+      let config = root.appendingPathComponent(".claude.json")
+      func write(_ trusted:[String]) throws {
+        var projects: ObjectMap = [root.path+"/Developer/untrusted":["hasTrustDialogAccepted":false]]
+        for path in trusted { projects[path.isEmpty ? root.path : root.path+"/"+path] = ["hasTrustDialogAccepted":true] }
+        try JSONSerialization.data(withJSONObject:["projects":projects]).write(to:config)
+      }
+      XCTAssertNil(PlanProbe.trustedFolder(userHome:root))
+      try write(["","Documents","Documents/app","link","Developer/missing"])
+      XCTAssertNil(PlanProbe.trustedFolder(userHome:root))
+      try write(["Documents","link","Developer/trusted-app"])
+      XCTAssertEqual(PlanProbe.trustedFolder(userHome:root)?.path,root.path+"/Developer/trusted-app")
+    }
+  }
+  #endif
+
   func testWaitUsesStrictThresholdAndIndependentProfiles() throws {
     try isolated { root in
       let qt = root.appendingPathComponent("receipts")
