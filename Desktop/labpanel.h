@@ -423,8 +423,11 @@ class LabPanel final : public QWidget {
             }
         }
         group->setVisible(!rows.isEmpty());
-        if (!devices()) count->setText(comparing() ? tr("%1 matched").arg(LabDisplay::number(reply.value("matches")))
-                                                   : tr("%1 builds").arg(LabDisplay::number(reply.value("matches"))));
+        if (!devices()) {
+            const int matches = reply.value("matches").toInt();
+            const QString unit = comparing() ? tr("%1 matched") : matches == 1 ? tr("%1 build") : tr("%1 builds");
+            count->setText(unit.arg(QLocale().toString(matches)));
+        }
         group->setCurrentIndex(qMax(0, group->findText(selected)));
         if (!devices() && rows.isEmpty()) {
             clear(comparing() || reply.value("state") == "no-source" ? reply.value("note").toString()

@@ -27,6 +27,7 @@ int am_quota_terminal(int *master, int *slave) {
 #include <windows.h>
 #include <stdint.h>
 #include <limits.h>
+#include <wchar.h>
 #include "AgentMeterCore.h"
 
 // Only the child created here owns this private pseudoconsole. There is no
@@ -44,10 +45,21 @@ int am_quota_claude_windows(const uint16_t *path, const uint16_t *directory,
     SIZE_T size = 0;
     COORD screen = {140, 48};
     int initialized = 0, result = -1, n = 0, parsed = 0;
+    DWORD status = ERROR_SUCCESS;
+    HRESULT hr;
     ULONGLONG started, last;
-    wchar_t command[] = L"claude.exe --safe-mode --strict-mcp-config --no-chrome --tools \"\" -- /usage";
+    // argv[0] must name the executable that was actually resolved. Keep all
+    // arguments literal, including the empty allowlist argument to --tools.
+    const wchar_t arguments[] = L"\" --safe-mode --strict-mcp-config --no-chrome --tools \"\" -- /usage";
+    const size_t length = wcslen((LPCWSTR)path);
+    if (length + 1 + ARRAYSIZE(arguments) > 32767 || wcschr((LPCWSTR)path, L'"')) return -1;
+    wchar_t command[32768];
+    command[0] = L'"';
+    memcpy(command + 1, path, length * sizeof(wchar_t));
+    memcpy(command + 1 + length, arguments, sizeof(arguments));
     if (!CreatePipe(&input, &writer, NULL, 0) || !CreatePipe(&reader, &output, NULL, 0)) goto done;
-    if (FAILED(CreatePseudoConsole(screen, input, output, 0, &terminal))) goto done;
+    hr = CreatePseudoConsole(screen, input, output, 0, &terminal);
+    if (FAILED(hr)) { SetLastError((DWORD)hr); goto done; }
     InitializeProcThreadAttributeList(NULL, 1, 0, &size);
     if (!size) goto done;
     startup.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, size);
@@ -68,7 +80,7 @@ int am_quota_claude_windows(const uint16_t *path, const uint16_t *directory,
         DWORD available = 0, read = 0;
         if (!PeekNamedPipe(reader, NULL, 0, NULL, &available, NULL)) break;
         if (available > 0) {
-            if (available > (DWORD)(capacity - n)) goto done;
+            if (available > (DWORD)(capacity - n)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); goto done; }
             if (!ReadFile(reader, out + n, available, &read, NULL) || !read) break;
             n += (int)read;
             last = GetTickCount64();
@@ -87,6 +99,16 @@ int am_quota_claude_windows(const uint16_t *path, const uint16_t *directory,
     result = n;
 
 done:
+    // Preserve failures across cleanup. A client that rejected its arguments
+    // may exit before conhost has delivered even the first full screen.
+    if (result < 0) status = GetLastError();
+    else if (child.hProcess && WaitForSingleObject(child.hProcess, 0) == WAIT_OBJECT_0) {
+        DWORD code;
+        if (GetExitCodeProcess(child.hProcess, &code) && code != 0) {
+            status = code;
+            result = -1;
+        }
+    }
     // Pre-24H2 ClosePseudoConsole waits for output to drain. Closing our read
     // side first prevents a final frame from blocking shutdown.
     if (reader) CloseHandle(reader);
@@ -102,6 +124,7 @@ done:
     if (terminal) ClosePseudoConsole(terminal);
     if (initialized) DeleteProcThreadAttributeList(startup.lpAttributeList);
     if (startup.lpAttributeList) HeapFree(GetProcessHeap(), 0, startup.lpAttributeList);
+    SetLastError(status);
     return result;
 }
 #endif

@@ -3,12 +3,16 @@ import Foundation
 extension FleetControlCommand {
   /// Enrollment is explicit and local to each endpoint. Only the operator
   /// on the managed host can grant an authenticated controller a capability.
-  static func administer(_ options: Options, now: Int) throws -> [String:Any] {
+  static func administer(_ original: Options, now: Int) throws -> [String:Any] {
+    var options = original
+    let expected = options.values.removeValue(forKey:"--expected")
+    guard expected == nil || options.apply else { throw EngineFailure(help) }
     try ensureSupport()
     return try IndexLease.withLock(FleetPolicy.file) {
       guard var policy = try FleetPolicy.load() else {
         throw EngineFailure("Enable this profile with manage identity --apply first.", 2)
       }
+      if let expected, policy.revision != expected { throw FleetOperator.changed }
       let before = policy
       var actor = policy.machineID
       var target = policy.machineID
@@ -16,10 +20,19 @@ extension FleetControlCommand {
       let id = FleetID.make()
       let flags = options.values
       let action = options.action
-      guard let key = options.positional.first else { throw EngineFailure(help) }
+      guard policy.enabled != false || action == "forget" || action == "withdraw-update" else {
+        throw EngineFailure("Identity sharing is disabled. Use manage identity --apply before granting access.",2)
+      }
+      let key = options.positional.first ?? ""
       let alias = key.lowercased()
 
       switch action {
+      case "disable":
+        try options.check(0,change:true)
+        policy.enabled = false
+        policy.grants.removeAll()
+        for id in policy.devices.keys { policy.devices[id]?.revoked = true }
+        preview = ["effect":"Stop sharing this ID in future reports, remove all local grants and revoke every enrolled device. Existing phone or SSH exports stay configured."]
       case "enroll", "label":
         var allowed: Set<String> = ["--group", "--tags"]
         if action == "enroll" { allowed.formUnion(["--id", "--role", "--channel", "--sync"]) }
@@ -35,6 +48,9 @@ extension FleetControlCommand {
         }
         var device: FleetDevice
         if action == "enroll" {
+          guard old?.revoked != true else {
+            throw EngineFailure("Remove this registration and clear its block before re-enrolling.",2)
+          }
           guard let pin = flags["--id"], FleetID.valid(pin), pin != policy.machineID,
                 let role = FleetRole(rawValue: flags["--role"] ?? "observer"),
                 let channel = flags["--channel"], FleetPeer(host:channel, windows:false, models:false).valid,
@@ -71,6 +87,15 @@ extension FleetControlCommand {
         device.revoked = true
         policy.devices[alias] = device
         preview = ["host":alias, "effect":"Stop this controller's synchronization, polling and management of the device."]
+      case "forget":
+        try options.check(1,change:true)
+        guard let device = policy.devices[alias], device.revoked,
+              !FleetHub.list().contains(where: { $0.id == alias }) else {
+          throw EngineFailure("Revoke this enrollment and remove its Fleet connection before clearing the block.",2)
+        }
+        target = device.machineID
+        policy.devices.removeValue(forKey:alias)
+        preview = ["host":alias,"effect":"Remove this block. Folder and linked observations can appear again. A new direct registration and enrollment are still required for control."]
       case "grant", "deny":
         actor = alias == "self" ? policy.machineID : alias
         guard FleetID.valid(actor) else { throw EngineFailure(help) }
@@ -98,10 +123,18 @@ extension FleetControlCommand {
           preview = ["effect":"Immediately reject new requests and invalidate pending previews from this controller."]
         }
         preview["controller"] = actor
-        target = actor
+      case "withdraw-update":
+        try options.check(1,change:true)
+        guard policy.approvedSlots.removeValue(forKey:key) != nil else {
+          throw EngineFailure("No such approved version.",2)
+        }
+        preview = ["version":key,"effect":"Remove this version from the approval list. The current launcher stays unchanged."]
       case "approve-update":
-        try options.check(1, change:true)
+        try options.check(1, ["--manifest"], change:true)
         let approval = try FleetUpdate.approval(key)
+        guard !options.apply || flags["--manifest"] == approval else {
+          throw EngineFailure("The staged package must match the reviewed --manifest digest.",2)
+        }
         policy.approvedSlots[key] = approval
         preview = ["version":key, "manifest":approval, "effect":"Approve this staged CLI package. No process will be restarted."]
       default: throw EngineFailure(help)
@@ -109,18 +142,20 @@ extension FleetControlCommand {
       guard policy.valid else { throw EngineFailure("Fleet policy capacity reached or settings invalid.", 2) }
       preview["target"] = target
       preview["applied"] = false
+      preview["revision"] = before.revision
       guard options.apply else { return preview }
       let journal = try FleetJournal()
-      try journal.audit(action, "started", actor:before.machineID, target:target, request:id, now:now)
+      let subject = action == "grant" || action == "deny" ? actor : nil
+      try journal.audit(action, "started", actor:before.machineID, target:target, request:id, now:now, subject:subject)
       do {
         policy.revision = FleetID.make()
         try policy.save()
-        if action == "revoke" {
+        if action == "revoke" || action == "enroll" || action == "forget" {
           FleetRetry.clear(FleetPeer(host:alias,windows:false,models:false))
         }
-        try journal.audit(action, "verified", actor:before.machineID, target:target, request:id, now:now)
+        try journal.audit(action, "verified", actor:before.machineID, target:target, request:id, now:now, subject:subject)
       } catch {
-        try? journal.audit(action, "unknown", actor:before.machineID, target:target, request:id, now:now)
+        try? journal.audit(action, "unknown", actor:before.machineID, target:target, request:id, now:now, subject:subject)
         throw EngineFailure("Could not verify fleet settings. Inspect local grants and audit before retrying.", 2)
       }
       preview["request"] = id

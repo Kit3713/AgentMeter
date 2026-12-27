@@ -239,7 +239,7 @@ class Window : public QWidget {
     QWidget *fleetPage=new QWidget;
     AnalysisWorkspace *analysis = new AnalysisWorkspace;
     QComboBox *costHost=new QComboBox;
-    QMap<QString,QJsonArray> comparisons;
+    QMap<QString,QJsonObject> comparisons;
     CostComparison *costTable=new CostComparison;
     QLabel *folderState=new QLabel;
     QPushButton *disconnectFolder=new QPushButton("Disconnect folder");
@@ -455,7 +455,7 @@ class Window : public QWidget {
         const QStringList titles{"Remote AI CPU","AI memory","AI writes / sec","API estimate"};
         const QStringList values{f["aiCPUPercent"].isDouble()?QString::number(f["aiCPUPercent"].toDouble(),'f',1)+"%":QString("—"),
             byteLabel(f["memoryBytes"]),byteLabel(f["writeBps"],true),
-            f["estimatedUSD"].isDouble()?Savings::dollars(f["estimatedUSD"].toDouble()):QString("—")};
+            f["estimatedLabel"].toString("—")};
         const QStringList notes{"Weighted by cores",QString("%1 live machines").arg(live),
             QString("%1 shell jobs").arg(f["jobs"].toInteger()),QString("%1 / %2 priced").arg(f["priced"].toInteger()).arg(f["records"].toInteger())};
         const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
@@ -517,21 +517,24 @@ class Window : public QWidget {
         costHost->addItem("Compare local AI savings by machine…",QString());
         if (f["savingsHosts"].toInt()) {
             costHost->addItem(QString("Remote fleet · %1/%2 live hosts").arg(f["savingsHosts"].toInt()).arg(f["hosts"].toInt()),"@remote");
-            comparisons["@remote"]=f["localUsage"].toArray();
+            comparisons["@remote"]=f["localComparison"].toObject();
         }
         if (data.now) {
             auto local=Fleet::report(data,"local",data.sampleSeconds,true,true);
             if (!local.isEmpty()) {
                 local["connection"]="local"; local["fresh"]=true; local["ageSeconds"]=0;
+                // Keep render-only prices out of the versioned machine report.
+                if (local.value("localUsage").isArray() && !data.localComparison.isEmpty())
+                    local.insert("localComparison", data.localComparison);
                 machines.prepend(local);
             }
         }
         for (QJsonValue r : machines) {
             const bool here=r["connection"]=="local";
             const auto id=here ? QString("This computer") : r["id"].toString();
-            if (r["fresh"].toBool() && r["localUsage"].isArray()) {
+            if (r["fresh"].toBool() && r["localComparison"].isObject()) {
                 costHost->addItem(id,id);
-                comparisons[id]=r["localUsage"].toArray();
+                comparisons[id]=r["localComparison"].toObject();
             }
             if (r["history"].isArray()) {
                 histories[id]=r["history"];
@@ -686,27 +689,25 @@ class Window : public QWidget {
     QWidget panel;
     QLabel *panelCosts = new QLabel;
     void updatePanelCosts() {
-        const bool visible=prefs.value("panelSavings",true).toBool() &&
-            data.localUsage.size()==3 && data.calendarUsage.size()==2;
+        const auto periods = data.widgetComparison.value("periods").toArray();
+        const auto totals = data.widgetComparison.value("totals").toArray();
+        const auto models = data.widgetComparison.value("rows").toArray();
+        const bool visible = prefs.value("panelSavings",true).toBool() && periods.size() == 4 &&
+                             totals.size() == periods.size() && !models.isEmpty();
         panelCosts->setVisible(visible);
         if (!visible) return;
-        const auto rolling=Savings::estimate(data.localUsage).value("periods").toArray();
-        const auto calendar=Savings::estimate(data.calendarUsage).value("periods").toArray();
-        const QJsonArray columns{rolling.at(0),calendar.at(0),calendar.at(1),rolling.at(2)};
-        QString text="<b>Local AI · API equivalent</b>";
-        if (data.partial || data.unreadable) text+=" · partial";
-        text+="<table cellspacing='4'><tr><td>USD</td>";
-        for (auto label : {"Today","Week","Month","All"}) text+="<td align='right'>"+QString(label)+"</td>";
-        for (const auto &model:Savings::models) {
-            text+="</tr><tr><td>"+model.mid(7)+"</td>";
-            for (QJsonValue col:columns) {
-                auto usd=col["cost"][model].toDouble();
-                auto display=usd>=100 ? "$"+QString::number(usd,'f',0) : Savings::dollars(usd);
-                text+="<td align='right'>"+display.toHtmlEscaped()+"</td>";
-            }
+        QString text = "<b>Local AI · API equivalent</b>";
+        if (data.partial || data.unreadable) text += " · partial";
+        text += "<table cellspacing='4'><tr><td>USD</td>";
+        const auto cell = [](const QString &label) { return "<td align='right'>" + label.toHtmlEscaped() + "</td>"; };
+        for (const auto &label : periods) text += cell(label.toString());
+        for (const QJsonValue model : models) {
+            text += "</tr><tr><td>" + model["model"].toString().toHtmlEscaped() + "</td>";
+            const auto labels = model["labels"].toArray();
+            for (const auto &amount : labels) text += cell(amount.toString("—"));
         }
-        text+="</tr><tr><td>Tokens</td>";
-        for (QJsonValue col:columns) text+="<td align='right'>"+compact(col["total"].toInteger())+"</td>";
+        text += "</tr><tr><td>Tokens</td>";
+        for (const auto &total : totals) text += cell(total.isDouble() ? compact(total.toInteger()) : QString("—"));
         panelCosts->setText(text+"</tr></table>");
         panelCosts->setToolTip("Week starts Monday. Month starts on the first. Estimates exclude electricity, hardware and subscriptions.");
     }
@@ -2381,7 +2382,7 @@ int selfTest()
     auto cx = head + R"("type":"token_usage_record","payload":{"model":"gpt","turn_id":"t","response_id":"r","usage":{"input_tokens":20,"cached_input_tokens":10,"output_tokens":4,"reasoning_output_tokens":2}}})";
     if (!write(".claude/projects/a.jsonl",cc+cc) || !write(".codex/sessions/a.jsonl",cx)
         || !write("local/a.jsonl",head+R"("id":"l","model":"small","done":true,"prompt_eval_count":6,"eval_count":7})"+"\n")) return 2;
-    Reader r;
+    auto r = Reader::usageFixture();
     auto scan = [&]{return r.scan(dir.path(),dir.filePath("local"));};
     if (scan().all.total()!=121 || !write(".codex/sessions/a.jsonl","\n")) return 3;
     auto s = scan();
@@ -2413,9 +2414,7 @@ int selfTest()
     if (!write(".codex/sessions/a.jsonl",head+R"("type":"event_msg","payload":{"type":"task_complete","turn_id":"t","duration_ms":550}})"+"\n")) return 12;
     s = scan();
     if (!s.busy.isEmpty() || s.all.metric(16)!=550) return 13;
-    auto logged=s;
-    logged.impact={}; // The machine running the test may itself have live nested agents.
-    const auto estimates=logged.estimates();
+    const auto estimates=s.estimates();
     if (estimates.contains("Codex") || estimates.contains("Local AI") || estimates.contains("API / DeepSeek")) return 31;
     if (nestedRunner("ChatGPT","Codex",0) || !nestedRunner("Claude","Codex",0) || !nestedRunner("ChatGPT","Codex",1)) return 51;
     if (byteLabel(3240000000.)!="3.24 GB" || byteLabel(1500000000.,true)!="1.50 GB/s" ||
@@ -2463,7 +2462,7 @@ int selfTest()
     auto old = cc;
     old.replace(ts,prior).replace("\"m\"","\"older\"");
     if (!write(".claude/projects/a.jsonl",old)) return 21;
-    const auto archive = Reader(prev,prev).scan(dir.path(),dir.filePath("local"),true);
+    const auto archive = Reader::usageFixture(prev,prev).scan(dir.path(),dir.filePath("local"),true);
     if (archive.all.total()!=108 || archive.models.size()!=1) return 22;
     const auto fallback = dir.filePath("test-summary.json");
     if (!saveSummary(s,fallback)) return 16;

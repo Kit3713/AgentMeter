@@ -121,15 +121,17 @@ enum IndexCommand {
     try IndexDatabase.ensureDirectory(url.deletingLastPathComponent())
     try IndexLease.withWriter(url) {
       let db = try Archive(write:true,url:url,resolveSessions:false)
+      let cache = UsageIndex.Cache()
       for sample in 0..<count {
         if sample > 0 { Thread.sleep(forTimeInterval:TimeInterval(interval)) }
         let at = now + Int(ProcessInfo.processInfo.systemUptime - start)
-        let update = try UsageIndex.update(db,now:at)
+        let update = try UsageIndex.update(db,now:at,cache:cache)
         total.now = at
         total.files += update.files
         total.events += update.events
         total.bytes += update.bytes
         total.unreadable += update.unreadable
+        total.offline += update.offline
         total.unfinished += update.unfinished
         total.oversized += update.oversized
         total.exhausted = total.exhausted || update.exhausted

@@ -1,5 +1,8 @@
 $ErrorActionPreference = 'Stop'
-$version = python -c "import plistlib;print(plistlib.load(open('Info.plist','rb'))['CFBundleShortVersionString'])"
+$version = python Packaging/Qt/release_version.py
+if ($LASTEXITCODE -or !$version) { throw 'Invalid release label' }
+$compiled = & ./build-desktop/Release/agentmeter.exe --version --json | ConvertFrom-Json
+if ($LASTEXITCODE -or $compiled.version -ne $version) { throw 'CLI version and release label differ' }
 $stage = New-Item -ItemType Directory qt-stage
 New-Item -ItemType Directory dist | Out-Null
 Copy-Item build-desktop/Release/AgentMeterDesktop.exe,build-desktop/Release/agentmeter.exe $stage

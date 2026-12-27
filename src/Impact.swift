@@ -95,82 +95,86 @@ func diffCounter(_ a: Int?, _ b: Int?) -> Int? {
   return a - b
 }
 struct ProcessTracker {
+  // PID and the OS's raw birth stamp identify one lifetime. A child can
+  // outlive its owner, so keep that lifetime as well for interval accounting.
+  private struct Owner {
+    let pid: Int, born: UInt64, provider: String
+  }
   var last = [Int: Counter]()
+  private var priorOwners = [Int:Owner]()
+
   static func brand(_ name: String) -> String? {
-    guard let provider = am_client(name).provider else { return nil }
+    guard !name.utf8.contains(0), let provider = am_client(name).provider else { return nil }
     return String(cString:provider)
   }
+
   mutating func update(
     _ records: [Int: Counter], load: Load, monitor: Int, children: Bool, extra: Set<String> = []
   ) -> Impact {
     var l = load
     var rows = [ImpactRow]()
     var notes = [String]()
-    // Exclude even named quota helpers launched by the monitor itself.
-    func belongsToMonitor(_ item: Counter) -> Bool {
-      var cursor = item
-      for _ in 0..<48 {
-        if cursor.pid == monitor || cursor.name.lowercased() == "agentmeter" { return true }
-        guard let p = records[cursor.parent], p.pid != cursor.pid, p.born <= cursor.born else { break }
-        cursor = p
-      }
-      return false
-    }
-    func origin(_ item: Counter) -> (String, Int, Bool)? {
-      var cursor = item
-      for depth in 0..<48 {
-        if cursor.pid == monitor || cursor.name.lowercased() == "agentmeter" { return nil }
-        if let label = Self.brand(cursor.name)
-          ?? (extra.contains(cursor.name.lowercased()) ? cursor.name : nil)
-        {
-          return belongsToMonitor(cursor) ? nil : (label, cursor.pid, depth != 0)
-        }
-        guard children, let p = records[cursor.parent], p.born <= cursor.born, p.pid != cursor.pid
-        else { break }
-        cursor = p
-      }
-      return nil
-    }
     var others = [Int?]()
-    for r in records.values {
-      var old = last[r.pid]
-      if l.seconds <= 0 || l.seconds > 95 || old?.born != r.born || old?.name != r.name {
-        old = nil
-      }
-      let writes = diffCounter(r.written, old?.written)
-      if writes != nil { l.sampled += 1 }
-      var percent: Double?
-      if let a = r.cpu, let b = old?.cpu, a >= b { percent = (a - b) * 100 / l.seconds }
-      if r.pid == monitor {
-        l.monitorMemory = r.memory
-        l.monitorCPU = percent
-        l.monitorWrites = writes
-      }
-      guard let (brand, root, child) = origin(r) else {
-        others.append(writes)
-        continue
-      }
-      rows.append(
-        ImpactRow(
-          born: r.born, id: r.pid, parent: r.parent, root: root, name: r.name, provider: brand, child: child,
-          cpu: percent, memory: r.memory, read: diffCounter(r.read, old?.read), written: writes))
+    var owners = [Int:Owner]()
+    // One index and one catalog lookup per observed process. The shared C
+    // walker owns ancestry, wrapper and monitor exclusion rules for both UIs.
+    let sample: [Counter] = records.compactMap { pid, item in
+      pid > 0 && pid == item.pid ? item : nil
     }
-    for i in rows.indices where !rows[i].child && am_runner(rows[i].name) {
-      guard var child = records[rows[i].id] else { continue }
-      var between = 0
-      for _ in 0..<48 {
-        guard let parent = records[child.parent], parent.pid != child.pid, parent.born <= child.born else { break }
-        if let origin = Self.brand(parent.name) {
-          // ChatGPT starts resident Codex helpers even without an active turn.
-          if between > 0 || (origin != rows[i].provider && !(origin=="ChatGPT" && rows[i].provider=="Codex")) {
-            rows[i].launchedBy = origin
-          }
-          break
+    var indices = [Int:Int32](minimumCapacity: sample.count)
+    for (index, item) in sample.enumerated() { indices[item.pid] = Int32(exactly:index) }
+    let nodes = sample.map { item in
+      let name = item.name.utf8.contains(0) ? "" : item.name
+      return am_process_node(Int64(item.pid), indices[item.parent] ?? -1, item.born, name,
+                             !extra.isEmpty && !name.isEmpty && extra.contains(name.lowercased()))
+    }
+    func delta(_ current: Int?, _ prior: Int?) -> Int? {
+      guard let current, let prior else { return nil }
+      let n = am_process_bytes(Int64(prior),Int64(current))
+      return n >= 0 ? Int(n) : nil
+    }
+    nodes.withUnsafeBufferPointer { graph in
+      for (i,r) in sample.enumerated() {
+        guard let index = Int32(exactly:i) else { continue }
+        let route = am_process_route(graph.baseAddress,graph.count,index,Int64(monitor),children)
+        let child = route.owner >= 0 && route.owner != index
+        var owner: Owner?
+        if child {
+          let origin = sample[Int(route.owner)]
+          let label = graph[Int(route.owner)].provider.map { String(cString:$0) } ?? origin.name
+          owner = Owner(pid:origin.pid,born:origin.born,provider:label)
+          owners[r.pid] = owner
         }
-        if !am_launch_wrapper(parent.name) { between += 1 }
-        child = parent
+        let previous = priorOwners[r.pid]
+        let old = last[r.pid]
+        let paired = am_process_pair(l.seconds,old?.born ?? 0,r.born,old?.name == r.name,
+          Int64(previous?.pid ?? 0),Int64(owner?.pid ?? 0),previous?.born ?? 0,owner?.born ?? 0,
+          previous?.provider == owner?.provider)
+        let writes = paired ? delta(r.written,old?.written) : nil
+        if writes != nil { l.sampled += 1 }
+        var percent: Double?
+        if paired, let current = r.cpu, let prior = old?.cpu {
+          let value = am_process_cpu(prior,current,l.seconds)
+          if value >= 0 { percent = value }
+        }
+        if r.pid == monitor {
+          l.monitorMemory = r.memory
+          l.monitorCPU = percent
+          l.monitorWrites = writes
+        }
+        guard route.owner >= 0 else {
+          others.append(writes)
+          continue
+        }
+        let brand = owner?.provider ?? graph[i].provider.map { String(cString:$0) } ?? r.name
+        let launcher = route.nested ? graph[Int(route.ancestor)].provider.map { String(cString:$0) } : nil
+        rows.append(ImpactRow(
+          born:r.born == 0 ? nil : r.born, launchedBy:launcher, id:r.pid, parent:r.parent,
+          root:owner?.pid ?? r.pid, name:r.name, provider:brand, child:child, cpu:percent,
+          memory:r.memory, read:paired ? delta(r.read,old?.read) : nil, written:writes))
       }
     }
+    priorOwners = owners
     last = records
     let pc = rows.compactMap { $0.cpu }
     if !pc.isEmpty { l.cpu = pc.reduce(0, +) }

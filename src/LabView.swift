@@ -404,28 +404,7 @@ private struct LabHardware: View {
         Label("No supported device counters are available.",systemImage:"questionmark.circle").foregroundStyle(.secondary)
       }
       ForEach(devices.indices, id: \.self) { i in
-        let d = devices[i]
-        VStack(alignment: .leading, spacing: 8) {
-          Text([d["id"], d["source"], d["state"]].compactMap { $0 as? String }.joined(separator: "   ·   ")).bold()
-          LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
-            Stat("Device busy", LabFormat.number(d["busyPct"], suffix: "%"), "Whole device")
-            Stat("VRAM used", bytes(d["vramUsedBytes"] as? Int), "Total " + bytes(d["vramTotalBytes"] as? Int))
-            Stat("Temperature", LabFormat.number(d["temperatureC"], suffix: " °C"), "GPU sensor")
-            Stat("Power", LabFormat.number(d["powerW"], suffix: " W"), "Sensor reading")
-          }
-          if let scope = d["powerScope"] as? String { Text(scope).foregroundStyle(.secondary) }
-          if let memory = d["workerMemory"] as? LabRow {
-            let coverage = LabFormat.number(memory["measured"]) + " / " + LabFormat.number(memory["eligible"])
-            let amount = (memory["bytes"] as? NSNumber)?.intValue
-            Text("Worker VRAM  " + bytes(amount) + "   ·   " + coverage + " measured   ·   " +
-                 (memory["state"] as? String ?? "unavailable"))
-              .monospacedDigit()
-              .help("Only verified local model workers with measured compute contexts. This does not identify a request.")
-          }
-          if let denied = d["denied"] as? [String], !denied.isEmpty {
-            Text("Access denied for " + denied.joined(separator: ", ")).foregroundStyle(.orange)
-          }
-        }
+        LabDeviceRow(d: devices[i])
       }
       if reply["truncated"] as? Bool == true {
         Label("The device or process sample limit was reached.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -442,6 +421,40 @@ private struct LabHardware: View {
         Text("Process sample  " + LabFormat.time(process["sampledAt"])).foregroundStyle(.secondary)
       }
       Text(reply["note"] as? String ?? "").font(.callout).foregroundStyle(.secondary)
+    }
+  }
+}
+
+
+private struct LabDeviceRow: View {
+  let d: LabRow
+
+  private func workerLabel(_ memory: LabRow) -> String {
+    let measured = LabFormat.number(memory["measured"])
+    let eligible = LabFormat.number(memory["eligible"])
+    let amount = bytes((memory["bytes"] as? NSNumber)?.intValue)
+    let state = memory["state"] as? String ?? "unavailable"
+    return "Worker VRAM  \(amount)   ·   \(measured) / \(eligible) measured   ·   \(state)"
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text([d["id"], d["source"], d["state"]].compactMap { $0 as? String }.joined(separator: "   ·   ")).bold()
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
+        Stat("Device busy", LabFormat.number(d["busyPct"], suffix: "%"), "Whole device")
+        Stat("VRAM used", bytes(d["vramUsedBytes"] as? Int), "Total " + bytes(d["vramTotalBytes"] as? Int))
+        Stat("Temperature", LabFormat.number(d["temperatureC"], suffix: " °C"), "GPU sensor")
+        Stat("Power", LabFormat.number(d["powerW"], suffix: " W"), "Sensor reading")
+      }
+      if let scope = d["powerScope"] as? String { Text(scope).foregroundStyle(.secondary) }
+      if let memory = d["workerMemory"] as? LabRow {
+        Text(verbatim: workerLabel(memory))
+          .monospacedDigit()
+          .help("Only verified local model workers with measured compute contexts. This does not identify a request.")
+      }
+      if let denied = d["denied"] as? [String], !denied.isEmpty {
+        Text("Access denied for " + denied.joined(separator: ", ")).foregroundStyle(.orange)
+      }
     }
   }
 }

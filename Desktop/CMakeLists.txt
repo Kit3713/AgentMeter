@@ -126,5 +126,7 @@ qt_add_resources(AgentMeterDesktop "brand" PREFIX "/" BASE "../Packaging" FILES 
 
 # Test-only probe. It is never installed or included in desktop packages.
 qt_add_executable(resource_tests resource_tests.cpp)
+target_compile_definitions(resource_tests
+    PRIVATE PROCESS_ATTRIBUTION_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../Tests/process-attribution.tsv")
 target_link_libraries(resource_tests PRIVATE MeterEngine)
 add_test(NAME resources COMMAND resource_tests)

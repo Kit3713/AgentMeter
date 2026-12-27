@@ -10,12 +10,15 @@ import CSQLite
 final class FleetJournal: IndexDatabase {
   static var file: URL { support.appendingPathComponent("fleet-control.sqlite") }
 
+  private var hasSubject = false
+
   init(write: Bool = true) throws {
     if write { try ensureSupport() }
     try super.init(url: Self.file, write: write, create: write)
     let schema = try scalar("PRAGMA user_version")
     if schema == 0 && write {
       try withTransaction {
+        guard try scalar("PRAGMA user_version") == 0 else { return }
         try run("""
           CREATE TABLE IF NOT EXISTS plans (
             id TEXT PRIMARY KEY, issued INTEGER NOT NULL, phase TEXT NOT NULL,
@@ -24,23 +27,33 @@ final class FleetJournal: IndexDatabase {
           CREATE TABLE IF NOT EXISTS audit (
             seq INTEGER PRIMARY KEY AUTOINCREMENT, observed INTEGER NOT NULL,
             actor TEXT NOT NULL, target TEXT NOT NULL, request TEXT NOT NULL,
-            operation TEXT NOT NULL, outcome TEXT NOT NULL
+            operation TEXT NOT NULL, outcome TEXT NOT NULL, subject TEXT
           );
-          PRAGMA user_version=1;
+          PRAGMA user_version=2;
           """)
       }
-    } else if schema != 1 { throw Failure.incompatible }
+    } else if schema != 1 && schema != 2 { throw Failure.incompatible }
+    if write && schema != 2 {
+      try withTransaction {
+        if try scalar("PRAGMA user_version") == 1 {
+          try run("ALTER TABLE audit ADD COLUMN subject TEXT; PRAGMA user_version=2;")
+        }
+      }
+    }
+    hasSubject = try scalar("PRAGMA user_version") == 2
   }
 
-  func audit(_ operation: String, _ outcome: String, actor: String, target: String, request: String, now: Int) throws {
-    guard FleetID.valid(actor), FleetID.valid(target), FleetID.valid(request),
+  func audit(_ operation: String, _ outcome: String, actor: String, target: String, request: String,
+             now: Int, subject: String? = nil) throws {
+    guard FleetID.valid(actor), FleetID.valid(target), FleetID.valid(request), subject.map(FleetID.valid) != false,
           MachineReport.validName(operation), MachineReport.validName(outcome) else { throw Failure.database }
-    let statement = try prepare("INSERT INTO audit(observed,actor,target,request,operation,outcome) VALUES(?,?,?,?,?,?)")
+    let statement = try prepare("INSERT INTO audit(observed,actor,target,request,operation,outcome,subject) VALUES(?,?,?,?,?,?,?)")
     defer { sqlite3_finalize(statement) }
     try check(bind(statement, 1, now))
     for (i, value) in [actor, target, request, operation, outcome].enumerated() {
       try check(bind(statement, Int32(i + 2), value))
     }
+    try check(bind(statement,7,subject ?? ""))
     try step(statement)
     try run("DELETE FROM audit WHERE seq <= (SELECT max(seq)-4096 FROM audit)")
   }
@@ -48,17 +61,21 @@ final class FleetJournal: IndexDatabase {
   func entries(limit: Int, request: String? = nil) throws -> [[String: Any]] {
     guard (1...4096).contains(limit) else { throw Failure.database }
     let condition = request == nil ? "" : "WHERE request=?1"
+    let subject = hasSubject ? "subject" : "NULL"
     let statement = try prepare("""
-      SELECT seq,observed,actor,target,request,operation,outcome FROM audit
+      SELECT seq,observed,actor,target,request,operation,outcome,\(subject) FROM audit
       \(condition) ORDER BY seq DESC LIMIT \(limit)
       """)
     defer { sqlite3_finalize(statement) }
     if let request { try check(bind(statement, 1, request)) }
     var result = [[String:Any]]()
     try rows(statement) { row in
-      result.append(["sequence": int(row,0), "timestamp": int(row,1), "actor": string(row,2),
-                     "target": string(row,3), "request": string(row,4), "operation": string(row,5),
-                     "outcome": string(row,6)])
+      var item: [String:Any] = ["sequence": int(row,0), "timestamp": int(row,1), "actor": string(row,2),
+                                "target": string(row,3), "request": string(row,4), "operation": string(row,5),
+                                "outcome": string(row,6)]
+      let device = string(row,7)
+      if FleetID.valid(device) { item["subject"] = device }
+      result.append(item)
     }
     return result
   }

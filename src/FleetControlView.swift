@@ -16,7 +16,9 @@ private final class FleetPanelModel: ObservableObject {
     queue.async { [weak self] in
       let result = Result {
         let context = try current ?? EngineContext.fixture()
-        return try EngineContext.$active.withValue(context) { try EngineRouter.query(["manage"] + args) }
+        return try EngineContext.$active.withValue(context) {
+          try EngineRouter.query(["manage"] + args,payload:["display":true])
+        }
       }
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
@@ -39,6 +41,34 @@ private final class FleetPanelModel: ObservableObject {
   }
 }
 
+private struct FleetMinuteChart: View {
+  let series: ObjectMap
+  var body: some View {
+    let values = series["values"] as? [Any] ?? []
+    let label = series["label"] as? String ?? ""
+    let start = series["from"] as? Int ?? 0
+    VStack(alignment:.leading,spacing:6) {
+      Text(label).font(.callout.monospacedDigit())
+        .help(series["tooltip"] as? String ?? "")
+      HStack(alignment:.bottom,spacing:2) {
+        ForEach(values.indices,id:\.self) { i in
+          let value = values[i] as? Double
+          let text = value.map { String(format:"%.1f%%",$0) } ?? "No reading"
+          let time = dateAt(start+i*60).formatted(date:.omitted,time:.shortened)
+          Rectangle()
+            .fill(value == nil ? Color.secondary : accent)
+            .frame(height:value.map { max(3,min(58,$0*0.58)) } ?? 1)
+            .frame(maxHeight:.infinity,alignment:.bottom)
+            .contentShape(Rectangle())
+            .help(time + "  ·  " + text)
+        }
+      }.frame(height:58)
+    }
+    .accessibilityElement(children:.ignore)
+    .accessibilityLabel(label)
+  }
+}
+
 /// Opening this page only reads cached data. Local enrollment and actions
 /// against a selected target each require a separate deliberate confirmation.
 struct FleetControlView: View {
@@ -46,7 +76,7 @@ struct FleetControlView: View {
   @State private var tab = 0
   @State private var selection = ""
   @State private var action = 0
-  @State private var confirming = false
+  @State private var draft: FleetReview?
 
   private var section: ObjectMap { model.sections.indices.contains(tab) ? model.sections[tab] : [:] }
   private var rows: [ObjectMap] { section["rows"] as? [ObjectMap] ?? [] }
@@ -57,13 +87,13 @@ struct FleetControlView: View {
   private var form: ObjectMap { forms.indices.contains(action) ? forms[action] : [:] }
 
   private func review() {
-    guard let args = form["arguments"] as? [String] else { return }
-    if form["readOnly"] as? Bool == true {
-      model.request(args) { result in
-        let count = (result["rows"] as? [ObjectMap])?.count ?? 0
-        model.message = "\(count) sampled minutes on this page. Open Analytics for comparisons."
-      }
-    } else if args == ["identity"] { confirming = true }
+    guard let args = form["arguments"] as? [String], let verb = args.first else { return }
+    model.message = ""
+    if verb == "history" {
+      model.request(args) { result in model.message = result["description"] as? String ?? "" }
+    } else {
+      draft = FleetReview(form:form)
+    }
   }
 
   private func cells(_ items: [String]) -> some View {
@@ -114,7 +144,10 @@ struct FleetControlView: View {
           }
         }
       }
-      Text(selected["detail"] as? String ?? "No entries here yet.")
+      if let timeline = selected["timeline"] as? ObjectMap {
+        FleetMinuteChart(series:timeline)
+      }
+      Text(selected["detail"] as? String ?? section["empty"] as? String ?? "No entries here yet.")
         .font(.callout.monospacedDigit()).textSelection(.enabled)
         .padding(12).frame(maxWidth:.infinity,alignment:.leading)
         .background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:9))
@@ -131,10 +164,119 @@ struct FleetControlView: View {
     .padding(14)
     .onAppear { model.reload() }
     .onChange(of:tab) { _,_ in selection = ""; action = 0; model.message = "" }
-    .alert("Enable identity?", isPresented:$confirming) {
-      Button("Enable") { model.request(["identity","--apply"]) { _ in model.reload() } }
-      Button("Cancel",role:.cancel) {}
-    } message: { Text(form["effect"] as? String ?? "") }
+    .sheet(item:$draft) { item in
+      FleetReviewSheet(model:model,review:item)
+    }
+  }
+}
+
+private struct FleetReview: Identifiable {
+  let id = UUID()
+  let form: ObjectMap
+  var arguments: [String] { form["arguments"] as? [String] ?? [] }
+  var fields: [ObjectMap] { form["fields"] as? [ObjectMap] ?? [] }
+}
+
+private struct FleetReviewSheet: View {
+  @ObservedObject var model: FleetPanelModel
+  let review: FleetReview
+  @Environment(\.dismiss) private var dismiss
+  @State private var input: [String]
+  @State private var prepared: [String]?
+  @State private var description: String
+
+  init(model: FleetPanelModel, review: FleetReview) {
+    self.model = model
+    self.review = review
+    _input = State(initialValue:review.fields.map { $0["value"] as? String ?? "" })
+    _description = State(initialValue:review.form["effect"] as? String ?? "")
+    _prepared = State(initialValue:review.arguments == ["identity"] ? ["identity","--apply"] : nil)
+  }
+
+  private func finish(_ result: ObjectMap) {
+    model.message = result["description"] as? String ?? "Operation complete."
+    dismiss()
+    model.reload()
+  }
+
+  private func submit() {
+    model.message = ""
+    if let prepared {
+      model.request(prepared,reply:finish)
+      return
+    }
+    var args = review.arguments
+    guard let verb = args.first else { return }
+    for (i,field) in review.fields.enumerated() {
+      let value = input[i].trimmingCharacters(in:.whitespacesAndNewlines)
+      if value.isEmpty && field["optional"] as? Bool == true { continue }
+      guard !value.isEmpty, !value.hasPrefix("--"), !value.utf8.contains(0) else {
+        model.message = "Check the value for " + (field["label"] as? String ?? "this field")
+        return
+      }
+      if let option = field["flag"] as? String, !option.isEmpty { args.append(option) }
+      args.append(value)
+    }
+    model.request(args) { response in
+      if ["sync","status"].contains(verb) { finish(response); return }
+      guard let summary = response["description"] as? String, !summary.isEmpty else {
+        model.message = "Review unavailable."
+        return
+      }
+      if verb == "preview" || verb == "recover" {
+        guard args.count > 1, let request = response["request"] as? String,
+              response["phase"] as? String == "prepared" else { return }
+        prepared = ["apply",args[1],request,"--apply"]
+      } else {
+        guard let revision = response["revision"] as? String else { return }
+        var next = args + ["--expected",revision,"--apply"]
+        if verb == "approve-update", let digest = response["manifest"] as? String {
+          next += ["--manifest",digest]
+        }
+        prepared = next
+      }
+      description = summary
+    }
+  }
+
+  var body: some View {
+    VStack(alignment:.leading,spacing:16) {
+      Text(review.form["title"] as? String ?? "Fleet").font(.title2.bold())
+      Text(description).lineLimit(nil).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+      if prepared == nil {
+        Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:10) {
+          ForEach(review.fields.indices,id:\.self) { index in
+            let field = review.fields[index]
+            let label = field["label"] as? String ?? ""
+            let choices = field["choices"] as? [String] ?? []
+            GridRow {
+              Text(label)
+              if choices.isEmpty { TextField(label,text:$input[index]).textFieldStyle(.roundedBorder) }
+              else {
+                Picker(label,selection:$input[index]) {
+                  ForEach(choices,id:\.self) { value in Text(value).tag(value) }
+                }.labelsHidden()
+              }
+            }
+          }
+        }
+        .disabled(model.busy)
+      }
+      if !model.message.isEmpty {
+        Text(model.message).foregroundStyle(.orange).textSelection(.enabled)
+      }
+      HStack {
+        if model.busy { ProgressView().controlSize(.small) }
+        Spacer()
+        Button("Cancel",role:.cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(prepared != nil ? "Apply" : review.arguments.first == "sync" ? "Synchronize" : "Review") {
+          submit()
+        }.buttonStyle(.borderedProminent)
+      }.disabled(model.busy)
+    }
+    .padding(24)
+    .frame(width:500)
+    .interactiveDismissDisabled(model.busy)
   }
 }
 #endif

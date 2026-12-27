@@ -12,8 +12,8 @@ enum FleetID {
   }
 
   static func validVersion(_ s: String) -> Bool {
-    s.utf8.count <= 17 && s.range(of: #"\A[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z"#,
-                                  options: .regularExpression) != nil
+    let release = #"\A[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?(?:\+[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?\z"#
+    return s.utf8.count <= 64 && s.range(of:release,options:.regularExpression) != nil
   }
 }
 
@@ -78,6 +78,8 @@ struct FleetPolicy: Codable, Equatable {
   var devices = [String: FleetDevice]()
   var grants = [String: FleetGrant]()
   var pollSeconds = 60
+  var enabled: Bool?
+  var publicID: String? { enabled == false ? nil : machineID }
   var suspended = false
   var revision = FleetID.make()
   var approvedSlots = [String: String]()
@@ -92,6 +94,7 @@ struct FleetPolicy: Codable, Equatable {
 
   var valid: Bool {
     schema == 1 && FleetID.valid(machineID) && FleetID.valid(revision) &&
+      (enabled != false || (grants.isEmpty && devices.values.allSatisfy(\.revoked))) &&
       (60...900).contains(pollSeconds) && pollSeconds % 60 == 0 &&
       devices.count <= 64 && devices.allSatisfy { alias, device in
         MachineReport.validName(alias) && alias == alias.lowercased() && device.valid && device.machineID != machineID
@@ -102,10 +105,11 @@ struct FleetPolicy: Codable, Equatable {
   }
 
   static func load(_ file: URL = file) throws -> Self? {
-    guard let attrs = try? fm.attributesOfItem(atPath: file.path) else {
-      if fm.fileExists(atPath: file.path) { throw invalid }
+    let attrs: [FileAttributeKey:Any]
+    do { attrs = try fm.attributesOfItem(atPath:file.path) }
+    catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
       return nil
-    }
+    } catch { throw invalid }
     guard attrs[.type] as? FileAttributeType == .typeRegular,
           let data = HubRole.limited(file, 131_072),
           let policy = try? JSONDecoder().decode(Self.self, from: data), policy.valid else { throw invalid }
@@ -139,12 +143,12 @@ struct FleetRetry: Codable, Equatable {
   let failures: Int
   let next: Int
 
-  static func file(_ peer: FleetPeer) -> URL {
-    FleetHub.root.appendingPathComponent(peer.id + ".retry")
+  static func file(_ peer: FleetPeer, sync: Bool = false) -> URL {
+    FleetHub.root.appendingPathComponent(peer.id + (sync ? ".sync-retry" : ".retry"))
   }
 
-  static func load(_ peer: FleetPeer) -> Self? {
-    guard let data = HubRole.limited(file(peer), 256),
+  static func load(_ peer: FleetPeer, sync: Bool = false) -> Self? {
+    guard let data = HubRole.limited(file(peer, sync:sync), 256),
           let item = try? JSONDecoder().decode(Self.self, from: data),
           (0...6).contains(item.failures), (0...4_102_444_800).contains(item.attempted),
           item.next >= item.attempted, item.next - item.attempted <= 900 else { return nil }
@@ -161,15 +165,17 @@ struct FleetRetry: Codable, Equatable {
     now >= attempted - 10 && now < next
   }
 
-  static func clear(_ peer: FleetPeer) {
-    let path = file(peer)
-    if fm.fileExists(atPath: path.path) { try? fm.removeItem(at: path) }
+  static func clear(_ peer: FleetPeer, sync: Bool? = nil) {
+    for field in sync.map({ [$0] }) ?? [false,true] {
+      let path = file(peer,sync:field)
+      if fm.fileExists(atPath:path.path) { try? fm.removeItem(at:path) }
+    }
   }
 
-  static func record(_ peer: FleetPeer, success: Bool, now: Int, cadence: Int) throws {
+  static func record(_ peer: FleetPeer, success: Bool, now: Int, cadence: Int, sync: Bool = false) throws {
     guard peer.valid, FleetHub.list().contains(peer) else { return }
-    if success && cadence == 60 { clear(peer); return }
-    let state = next(previous: load(peer), success: success, now: now, cadence: cadence)
-    try HubRole.write(JSONEncoder().encode(state), file(peer))
+    if success && cadence == 60 { clear(peer,sync:sync); return }
+    let state = next(previous:load(peer,sync:sync),success:success,now:now,cadence:cadence)
+    try HubRole.write(JSONEncoder().encode(state),file(peer,sync:sync))
   }
 }

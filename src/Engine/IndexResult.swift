@@ -13,11 +13,12 @@ struct IndexResult {
   var events = 0
   var bytes = 0
   var unreadable = 0
+  var offline = 0
   var unfinished = 0
   var exhausted = false
-  var partial: Bool { busy || exhausted || oversized > 0 || unreadable > 0 || unfinished > 0 }
+  var partial: Bool { busy || offline > 0 || exhausted || oversized > 0 || unreadable > 0 || unfinished > 0 }
   var json: [String:Any] {
-    ["at":now,"localOnly":localOnly,"oversized":oversized, "generation":generation, "busy":busy, "files":files, "events":events, "bytes":bytes, "unreadable":unreadable,
+    ["at":now,"localOnly":localOnly,"oversized":oversized, "generation":generation, "busy":busy, "files":files, "events":events, "bytes":bytes, "unreadable":unreadable,"offline":offline,
      "unfinished":unfinished, "budgetExhausted":exhausted, "partial":partial]
   }
 }
@@ -31,4 +32,5 @@ struct IndexBookmark: Codable {
   var unfinished: Int
   var unreadable: Int
   var oversized: Int
+  var offline: Int?
 }

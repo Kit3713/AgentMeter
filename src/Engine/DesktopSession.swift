@@ -5,6 +5,7 @@ import AgentMeterCore
 /// queries free to read their own consistent SQLite snapshot.
 final class DesktopSession {
   private let lock = NSLock()
+  private let indexCache = UsageIndex.Cache()
   private var history: History?
   private var prior: EngineContext?
   private var generation: Int?
@@ -15,6 +16,8 @@ final class DesktopSession {
   private var firstLocal: Int?
   private var localUsage = [[String:Int]]()
   private var calendarUsage = [[String:Int]]()
+  private var localComparison = ObjectMap()
+  private var widgetComparison = ObjectMap()
   private var names = [String:String]()
   private var limits = [Sample]()
   private var truncated = false
@@ -46,7 +49,7 @@ final class DesktopSession {
     }
     let sample = collecting && now >= nextMinute && impact.load.seconds > 0
     let update = try UsageIndex.update(now:now, budgetMS:input["unlimited"] as? Bool == true ? 0 : 400,
-                                       localOnly:localOnly, samples:sample ? [impact.load] : [])
+                                       localOnly:localOnly, samples:sample ? [impact.load] : [], cache:indexCache)
     if sample && !update.busy { nextMinute = now - now%60 + 60 }
     let db = try Archive(resolveSessions:!localOnly)
     var response: ObjectMap = ["index":update.json, "impact":try object(impact)]
@@ -96,14 +99,19 @@ final class DesktopSession {
             truncated = truncated || buckets.truncated
           }
           if current && !Savings.indices.isEmpty {
-            let usage = try Savings.load(db,now)
+            let estimates = try Savings.views(db, now)
+            let usage = estimates.rolling
             firstLocal = usage.first
             localUsage = usage.first == nil ? [] : usage.numeric
-            calendarUsage = usage.first == nil ? [] : Array(try Savings.calendar(db,now).numeric[1...2])
+            calendarUsage = usage.first == nil ? [] : Array(estimates.calendar.numeric[1...2])
+            localComparison = usage.first == nil ? [:] : usage.comparison(display: true)
+            widgetComparison = usage.first == nil ? [:] : estimates.calendar.widget
           } else {
             firstLocal = nil
             localUsage = []
             calendarUsage = []
+            localComparison = [:]
+            widgetComparison = [:]
           }
         }
         if current && !localOnly, let h = history {
@@ -148,6 +156,8 @@ final class DesktopSession {
     response["truncated"] = truncated
     response["localUsage"] = localUsage
     response["calendarUsage"] = calendarUsage
+    response["localComparison"] = localComparison
+    response["widgetComparison"] = widgetComparison
     response["firstLocal"] = firstLocal
     return response
   }

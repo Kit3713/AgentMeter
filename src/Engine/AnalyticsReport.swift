@@ -186,6 +186,10 @@ final class AnalyticsReport {
     self.query = query
     current = AnalyticsPeriod(query, query.period)
     previous = query.comparison.map { AnalyticsPeriod(query, $0) }
+    if let prior = query.comparison {
+      if prior.count != query.period.count { current.warnings.append("The intervals differ in length. Totals are unadjusted.") }
+      if prior.overlaps(query.period) { current.warnings.append("The intervals overlap. Some records can appear in both.") }
+    }
   }
 
   private static func family(_ i: Int) -> String {

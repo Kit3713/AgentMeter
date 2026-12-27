@@ -216,3 +216,84 @@ final class IndexIngestionTests: IndexFixture {
     }
   }
 }
+
+extension IndexIngestionTests {
+  func testCachedReaderTracksAppendsNewFilesRotationAndOfflineRoots() throws {
+    try isolated { _ in
+      let cache = UsageIndex.Cache()
+      func scan() throws -> IndexResult { try UsageIndex.update(now:now,budgetMS:0,cache:cache) }
+      let one = try log(0,"group/first.jsonl")
+      try record("a").write(to:one)
+      let first = try scan()
+      XCTAssertEqual(first.events,1)
+      let warm = try scan()
+      XCTAssertEqual(warm.bytes,0)
+      XCTAssertEqual(warm.generation,first.generation)
+      try append(record("b").dropLast(),to:one)
+      XCTAssertEqual(try scan().unfinished,1)
+      XCTAssertEqual(try scan().unfinished,1)
+      try append(Data([10]),to:one)
+      let finished = try scan()
+      XCTAssertEqual(finished.events,1)
+      XCTAssertFalse(finished.partial)
+      let new = try log(0,"group/second.jsonl")
+      try record("c").write(to:new)
+      try fm.setAttributes([.modificationDate:dateAt(now-300)],ofItemAtPath:new.deletingLastPathComponent().path)
+      XCTAssertEqual(try scan().events,1)
+      try record("d").write(to:one,options:.atomic)
+      XCTAssertEqual(try scan().events,1)
+      let source = sources[0].url
+      let backup = source.appendingPathExtension("offline")
+      try fm.moveItem(at:source,to:backup)
+      let missing = try scan()
+      XCTAssertTrue(missing.partial)
+      XCTAssertEqual(missing.offline,1)
+      XCTAssertEqual(try Archive().coverage()["offline"] as? Int,1)
+      XCTAssertEqual(try facts(Archive()).count,4)
+      try fm.moveItem(at:backup,to:source)
+      let back = try scan()
+      XCTAssertFalse(back.partial)
+      XCTAssertEqual(back.events,0)
+      XCTAssertEqual(try facts(Archive()).count,4)
+    }
+  }
+
+  func testCacheCannotConcealRestoredCursorsOrChangeOfProfile() throws {
+    try isolated { _ in
+      let cache = UsageIndex.Cache()
+      let one = try log(0,"first.jsonl")
+      try record("a").write(to:one)
+      _ = try UsageIndex.update(now:now,budgetMS:0,cache:cache)
+      let backup = try XCTUnwrap(try invoke("backup")["backup"] as? String)
+      try append(record("b"),to:one)
+      XCTAssertEqual(try UsageIndex.update(now:now,budgetMS:0,cache:cache).events,1)
+      _ = try invoke("restore","--backup",backup,"--apply")
+      XCTAssertEqual(try UsageIndex.update(now:now,budgetMS:0,cache:cache).events,1)
+      try isolated { _ in
+        let other = try log(0,"first.jsonl")
+        try record("c").write(to:other)
+        XCTAssertEqual(try UsageIndex.update(now:now,budgetMS:0,cache:cache).events,1)
+        XCTAssertEqual(try facts(Archive()).count,1)
+      }
+      XCTAssertEqual(try UsageIndex.update(now:now,budgetMS:0,cache:cache).events,0)
+      XCTAssertEqual(try facts(Archive()).count,2)
+    }
+  }
+
+  #if !os(Windows)
+  func testSymlinkedFilesAndNestedDirectoriesAreIgnored() throws {
+    try isolated { root in
+      let source = try log(0,"real.jsonl")
+      let external = root.appendingPathComponent("private",isDirectory:true)
+      try fm.createDirectory(at:external,withIntermediateDirectories:true)
+      let ignored = external.appendingPathComponent("secret.jsonl")
+      try record("unrelated").write(to:ignored)
+      try record("visible").write(to:source)
+      try fm.createSymbolicLink(at:try log(0,"link.jsonl"),withDestinationURL:ignored)
+      try fm.createSymbolicLink(at:try log(0,"link-dir"),withDestinationURL:external)
+      XCTAssertEqual(try reindex().events,1)
+      XCTAssertEqual(try facts(Archive()).count,1)
+    }
+  }
+  #endif
+}

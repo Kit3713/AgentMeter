@@ -25,14 +25,17 @@ def find_runtime():
     raise RuntimeError("No Swift runtime on PATH")
 
 
-def stage_engine(stage, dumpbin):
+def stage_engine(stage, dumpbin, source=Path("build-desktop/Release/AgentMeterEngine.dll")):
     runtime = find_runtime()
     libraries = {file.name.lower(): file for file in runtime.glob("*.dll")}
     target = stage / "AgentMeterEngine.dll"
-    shutil.copy2("build-desktop/Release/AgentMeterEngine.dll", target)
+    shutil.copy2(source, target)
     for app in ("AgentMeterDesktop.exe", "agentmeter.exe"):
-        if target.name.lower() not in imported_dlls(dumpbin, stage / app):
+        imports = imported_dlls(dumpbin, stage / app)
+        if target.name.lower() not in imports:
             raise RuntimeError(f"{app} is not linked to the Swift engine")
+        if app == "agentmeter.exe" and imports.intersection({"qt6gui.dll", "qt6widgets.dll"}):
+            raise RuntimeError("The headless CLI unexpectedly imports Qt GUI libraries")
     copied = {target.name.lower(): target}
     pending = [target]
     while pending:

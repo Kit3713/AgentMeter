@@ -13,14 +13,69 @@ import Glibc
 /// The CLI and the Qt host share this bounded importer. A second writer never
 /// advances the same file cursors concurrently. Cached reads remain available.
 enum UsageIndex {
+  /// Scope to one live reader. Cache only successfully completed JSONL file
+  /// metadata and sorted directory entries. Re-stat on every poll, including
+  /// files in an unchanged directory. Never retain event bodies.
+  final class Cache {
+    fileprivate let lock = NSLock()
+    fileprivate var version:Int?
+    fileprivate var rootKey:Int?
+    fileprivate var database:URL?
+    fileprivate var entries = [String:IndexMetadata]()
+    private var folders = [String:(info:IndexMetadata, names:[String])]()
+    private var nextSweep = 0.0
+    private var used = 0
+    private var names = 0
+    private let maxBytes = 4 * 1024 * 1024
+
+    fileprivate func start(url:URL, generation:Int, scope:Int) {
+      let uptime = ProcessInfo.processInfo.systemUptime
+      if version != generation || rootKey != scope || database != url || uptime >= nextSweep {
+        entries.removeAll()
+        folders.removeAll()
+        used = 0
+        names = 0
+        nextSweep = uptime + 60
+        database = url
+        rootKey = scope
+      }
+      // Mark invalid until the importer successfully commits every chunk.
+      version = nil
+    }
+
+    fileprivate func remember(_ path:String, _ info:IndexMetadata) {
+      let bytes = path.utf8.count
+      guard entries.count < 16384, used + bytes <= maxBytes else { return }
+      if entries.updateValue(info,forKey:path) == nil { used += bytes }
+    }
+
+    fileprivate func children(_ path:String, _ info:IndexMetadata) -> [String]? {
+      guard let prior = folders[path], prior.info == info else { return nil }
+      return prior.names
+    }
+
+    fileprivate func remember(_ path:String, _ info:IndexMetadata, _ children:[String]) {
+      guard folders.count < 1024, names + children.count <= 32768 else { return }
+      let bytes = children.reduce(path.utf8.count) { $0 + $1.utf8.count }
+      guard used + bytes <= maxBytes else { return }
+      if let old = folders[path] {
+        used -= old.names.reduce(path.utf8.count) { $0 + $1.utf8.count }
+        names -= old.names.count
+      }
+      folders[path] = (info,children)
+      used += bytes
+      names += children.count
+    }
+  }
+
   static func update(now:Int, budgetMS:Int = 1000, url:URL = Archive.file, localOnly:Bool = false,
-                     samples:[Load] = [], roots:[Int:[URL]]? = nil) throws -> IndexResult {
+                     samples:[Load] = [], roots:[Int:[URL]]? = nil, cache:Cache? = nil) throws -> IndexResult {
     guard (0...600_000).contains(budgetMS) else { throw EngineFailure("Invalid index time budget.") }
     try IndexDatabase.ensureDirectory(url.deletingLastPathComponent())
     do {
       return try IndexLease.withWriter(url) {
         let db = try Archive(write:true,url:url,resolveSessions:false)
-        return try update(db,now:now,budgetMS:budgetMS,localOnly:localOnly,samples:samples,roots:roots)
+        return try update(db,now:now,budgetMS:budgetMS,localOnly:localOnly,samples:samples,roots:roots,cache:cache)
       }
     } catch IndexDatabase.Failure.busy {
       let reader = try Archive(url:url,resolveSessions:false)
@@ -28,21 +83,32 @@ enum UsageIndex {
     }
   }
   static func update(_ db:Archive, now:Int, budgetMS:Int = 1000, localOnly:Bool = false,
-                     samples:[Load] = [], roots:[Int:[URL]]? = nil) throws -> IndexResult {
-    let scan = try IndexScan(db,now:now,budgetMS:budgetMS,localOnly:localOnly,roots:roots)
-    return try scan.run(samples:samples)
+                     samples:[Load] = [], roots:[Int:[URL]]? = nil, cache:Cache? = nil) throws -> IndexResult {
+    cache?.lock.lock()
+    defer { cache?.lock.unlock() }
+    let scan = try IndexScan(db,now:now,budgetMS:budgetMS,localOnly:localOnly,roots:roots,cache:cache)
+    let result = try scan.run(samples:samples)
+    cache?.version = result.generation
+    return result
   }
 }
 
-private struct IndexMetadata {
+fileprivate struct IndexMetadata: Equatable {
+  enum Kind { case file, directory, ignored }
+  var kind:Kind
   var length: Int
   var mtime: Int
   var inode: Int
 
-  init?(_ file:URL) {
+  init?(_ path:String) {
     #if os(macOS) || os(Linux)
     var info = stat()
-    guard lstat(file.path,&info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+    guard lstat(path,&info) == 0 else { return nil }
+    switch info.st_mode & S_IFMT {
+    case S_IFREG: kind = .file
+    case S_IFDIR: kind = .directory
+    default: kind = .ignored
+    }
     length = Int(clamping:info.st_size)
     inode = Int(truncatingIfNeeded:info.st_ino)
     #if os(macOS)
@@ -52,12 +118,18 @@ private struct IndexMetadata {
     #endif
     mtime = Int(time.tv_sec) &* 1_000_000_000 &+ Int(time.tv_nsec)
     #else
-    guard let attrs = try? fm.attributesOfItem(atPath:file.path),
-      attrs[.type] as? FileAttributeType == .typeRegular,
-      let size = attrs[.size] as? NSNumber, let modified = attrs[.modificationDate] as? Date else { return nil }
-    length = size.intValue
+    guard let attrs = try? fm.attributesOfItem(atPath:path),
+          let type = attrs[.type] as? FileAttributeType else { return nil }
+    switch type {
+    case .typeRegular: kind = .file
+    case .typeDirectory: kind = .directory
+    default: kind = .ignored
+    }
+    let size = attrs[.size] as? NSNumber, modified = attrs[.modificationDate] as? Date
+    if kind == .file && (size == nil || modified == nil) { return nil }
+    length = size?.intValue ?? 0
     inode = (attrs[.systemFileNumber] as? NSNumber)?.intValue ?? 0
-    mtime = Int(exactly:(modified.timeIntervalSince1970 * 1_000_000_000).rounded()) ?? 0
+    mtime = Int(exactly:((modified?.timeIntervalSince1970 ?? 0) * 1_000_000_000).rounded()) ?? 0
     #endif
   }
 }
@@ -68,6 +140,7 @@ private final class IndexScan {
   private let deadline:TimeInterval
   private let folders:[(profile:Int, root:URL)]
   private let signature:Int
+  private let cache:UsageIndex.Cache?
   private var bookmark:IndexBookmark?
   private var result:IndexResult
   private var h = History()
@@ -76,8 +149,9 @@ private final class IndexScan {
   private var bytesSinceCommit = 0
   private var writePending = false
 
-  init(_ archive:Archive, now:Int, budgetMS:Int, localOnly:Bool, roots:[Int:[URL]]?) throws {
+  init(_ archive:Archive, now:Int, budgetMS:Int, localOnly:Bool, roots:[Int:[URL]]?, cache:UsageIndex.Cache?) throws {
     db = archive
+    self.cache = cache
     result = IndexResult(now:now,localOnly:localOnly)
     deadline = budgetMS == 0 ? .infinity : ProcessInfo.processInfo.systemUptime + Double(budgetMS)/1000
     let profiles = sources
@@ -134,6 +208,7 @@ private final class IndexScan {
     // read lock for every metadata comparison on a large unchanged tree.
     try db.run("BEGIN")
     defer { if sqlite3_get_autocommit(db.db) == 0 { try? db.run("ROLLBACK") } }
+    try cache?.start(url:db.url,generation:db.generation(),scope:signature)
     try db.rows("SELECT bookmark FROM index_scan WHERE scope=\(result.localOnly ? 1 : 0)") { row in
       if let saved = try? JSONDecoder().decode(IndexBookmark.self,from:Data(db.string(row,0).utf8)),
          saved.roots == signature, folders.indices.contains(saved.root) {
@@ -141,18 +216,26 @@ private final class IndexScan {
         result.unreadable = saved.unreadable
         result.unfinished = saved.unfinished
         result.oversized = saved.oversized
+        result.offline = saved.offline ?? 0
       }
     }
     for i in folders.indices where i >= (bookmark?.root ?? 0) {
       let directory = folders[i].root
-      // An uninstalled default provider is normal. Never follow a directory
-      // symlink into an unrelated profile when enumerating user log files.
-      guard fm.fileExists(atPath:directory.path) else { continue }
-      guard (try? fm.attributesOfItem(atPath:directory.path)[.type] as? FileAttributeType) == .typeDirectory else {
-        result.unreadable += 1
+      let folder = directory.path
+      // An absent default source is normal. Keep previous usage visible when
+      // an indexed profile goes offline and mark its current coverage partial.
+      guard let metadata = IndexMetadata(folder) else {
+        let index = folders[i].profile
+        if let id = db.profileID(index),
+           !folders.contains(where:{ $0.profile == index && fm.fileExists(atPath:$0.root.path) }),
+           try db.scalar("SELECT 1 FROM events WHERE src=\(id) LIMIT 1") != nil {
+          result.offline += 1
+        }
         continue
       }
-      try walk(directory, root:i, path:[])
+      guard metadata.kind == .directory else { result.unreadable += 1; continue }
+      if folders[..<i].contains(where:{ folder.hasPrefix($0.root.path + "/") }) { continue }
+      try walk(folder,info:metadata,root:i,path:[])
       if result.exhausted { break }
     }
     if !result.exhausted { result.resume = nil }
@@ -161,49 +244,66 @@ private final class IndexScan {
     return result
   }
 
-  /// A completed directory is never held in memory. Sorting siblings gives
-  /// deterministic ownership and lets a process restart from its saved path.
-  private func walk(_ directory:URL, root:Int, path:[String]) throws {
-    guard path.count < 128, let entries = try? fm.contentsOfDirectory(at:directory,
-       includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isRegularFileKey],options:.skipsHiddenFiles) else {
-      result.unreadable += 1
-      return
+  /// Sorted siblings give a stable resume point across process restarts.
+  /// Never follow a directory symlink into another profile.
+  private func walk(_ directory:String, info:IndexMetadata, root:Int, path:[String]) throws {
+    guard path.count < 128 else { result.unreadable += 1; return }
+    let names:[String]
+    if let cached = cache?.children(directory,info) {
+      names = cached
+    } else {
+      let folder = URL(fileURLWithPath:directory,isDirectory:true)
+      guard let entries = try? fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:[],options:.skipsHiddenFiles)
+      else { result.unreadable += 1; return }
+      names = entries.map(\.lastPathComponent).sorted()
+      cache?.remember(directory,info,names)
     }
-    let profile = folders[root].profile
-    let kind = sources[profile].kind
+    let profile = folders[root].profile, kind = sources[profile].kind
     let database = [2,3].contains(kind)
-    for (name,file) in entries.map({ ($0.lastPathComponent,$0) }).sorted(by:{ $0.0 < $1.0 }) {
-      let item = path + [name]
-      if let saved = bookmark, saved.root == root, item.lexicographicallyPrecedes(saved.path),
-         !saved.path.starts(with:item) { continue }
-      guard let info = try? file.resourceValues(forKeys:[.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey]) else {
-        result.unreadable += 1
-        continue
+    let prefix = directory.hasSuffix("/") ? directory : directory+"/"
+    for name in names {
+      if let saved = bookmark, saved.root == root {
+        let item = path + [name]
+        if item.lexicographicallyPrecedes(saved.path), !saved.path.starts(with:item) { continue }
       }
-      if info.isSymbolicLink == true { continue }
-      if info.isDirectory == true {
-        try walk(file,root:root,path:item)
+      // One non-following stat supplies both file type and cursor metadata.
+      let full = prefix + name
+      guard let node = IndexMetadata(full) else { result.unreadable += 1; continue }
+      if node.kind == .directory {
+        if folders[..<root].contains(where:{ full == $0.root.path }) { continue }
+        try walk(full,info:node,root:root,path:path+[name])
         if result.exhausted { return }
         continue
       }
-      guard info.isRegularFile == true, file.pathExtension == (database ? "db" : "jsonl"),
-            kind != 4 || file.lastPathComponent == "updates.jsonl" else { continue }
-      // An earlier source owns an overlapping subtree, even across a restart.
-      if folders[..<root].contains(where:{ file.path.hasPrefix($0.root.path + "/") }) { continue }
+      guard node.kind == .file, name.hasSuffix(database ? ".db" : ".jsonl"),
+            kind != 4 || name == "updates.jsonl" else { continue }
+      let prior = result
       var more = false
       repeat {
-        result.resume = IndexBookmark(roots:signature,root:root,path:item,unfinished:result.unfinished,
-                                      unreadable:result.unreadable,oversized:result.oversized)
-        if visited > 0 && ProcessInfo.processInfo.systemUptime >= deadline {
-          result.exhausted = true
-          return
+        let timedOut = visited > 0 && ProcessInfo.processInfo.systemUptime >= deadline
+        if timedOut || writePending {
+          result.resume = IndexBookmark(roots:signature,root:root,path:path+[name],unfinished:result.unfinished,
+                                        unreadable:result.unreadable,oversized:result.oversized,offline:result.offline)
+          if timedOut {
+            result.exhausted = true
+            return
+          }
+          try flush()
         }
-        if writePending { try flush() }
         visited += 1
         if !more { result.files += 1 }
-        guard let metadata = IndexMetadata(file) else { result.unreadable += 1; break }
+        if !database && !more && cache?.entries[full] == node { break }
+        guard let metadata = more ? IndexMetadata(full) : node, metadata.kind == .file else {
+          result.unreadable += 1
+          break
+        }
+        let file = URL(fileURLWithPath:full,isDirectory:false)
         if database { more = try readDatabase(file,profile:profile,info:metadata) }
         else { more = try readLog(file,profile:profile,info:metadata) }
+        if !database && !more && result.unreadable == prior.unreadable &&
+            result.unfinished == prior.unfinished && result.oversized == prior.oversized {
+          cache?.remember(full,metadata)
+        }
         writePending = h.pending.count + h.turns.count + h.labEvents.count >= 2000 ||
           changes.count >= 500 || bytesSinceCommit >= 4 * 1024 * 1024
       } while more
@@ -234,7 +334,7 @@ private final class IndexScan {
     if start > 0 { reader.checkpoints[path] = try cursor("check:"+path) }
     if skipping { reader.discarding.insert(path) }
     if kind == 0 { try reader.resumeResponse(file,profile,from:db) }
-    guard let progress = reader.readProgress(file,kind == 1,profile:profile) else {
+    guard let progress = reader.readProgress(file,kind == 1,profile:profile,recoverHeader:owner == nil) else {
       result.unreadable += 1
       return false
     }
@@ -254,7 +354,9 @@ private final class IndexScan {
     if discarding || skipping || rotated { try set("discard:"+path,discarding ? 1 : 0) }
     let skipped = (progress.start == 0 ? 0 : priorSkips) + progress.skipped
     if skipped > 0 || priorSkips > 0 || rotated { try set("oversized:"+path,skipped) }
-    if !more {
+    if more {
+      if try cursor("partial:"+path) != nil { try set("partial:"+path,-1) }
+    } else {
       result.oversized += skipped
       if position < progress.length || discarding {
         result.unfinished += 1

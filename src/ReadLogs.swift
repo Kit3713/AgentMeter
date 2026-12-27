@@ -144,7 +144,7 @@ final class LogReader {
   func read(_ url: URL, _ claude: Bool, profile: Int? = nil) {
     _ = readProgress(url, claude, profile:profile)
   }
-  func readProgress(_ url: URL, _ claude: Bool, profile: Int? = nil) -> Progress? {
+  func readProgress(_ url: URL, _ claude: Bool, profile: Int? = nil, recoverHeader:Bool = true) -> Progress? {
     let index = profile ?? (claude ? 1 : 0)
     let kind = sources[index].kind
     let path = url.path
@@ -169,7 +169,7 @@ final class LogReader {
     defer { checkpoints[path] = checkpoint(offsets[path] ?? 0) }
     var progress = Progress(start:offset,length:length)
     if offset == 0 { discarding.remove(path); latestResponse[s] = nil }
-    if kind == 0, offset > 0, h.names[s] == nil, !checkedHeader.contains(path) {
+    if recoverHeader, kind == 0, offset > 0, h.names[s] == nil, !checkedHeader.contains(path) {
       checkedHeader.insert(path)
       if (try? handle.seek(toOffset:0)) != nil, let head = try? handle.read(upToCount:262144),
          let end = head.firstIndex(of:10),

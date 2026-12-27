@@ -38,6 +38,43 @@ enum ClaudeFeed {
     }
     return bytes
   }
+
+  static func accept(_ args:[String], input:FileHandle, config:String?, now:Int) throws -> String? {
+    let target:Int?
+    if args.count == 2, args.first == "--account" {
+      target = QuotaPolicy.index(args[1])
+    } else if args.isEmpty {
+      if let config, !config.isEmpty {
+        guard (config as NSString).isAbsolutePath else {
+          throw EngineFailure("Use an absolute Claude profile folder or statusline --account KEY.")
+        }
+        let folder = URL(fileURLWithPath:config).standardizedFileURL.resolvingSymlinksInPath().path
+        let matches = sources.indices.filter {
+          sources[$0].kind == 1 && sources[$0].configRoot?.resolvingSymlinksInPath().path == folder
+        }
+        target = matches.count == 1 ? matches.first : nil
+      } else {
+        target = 1
+      }
+    } else { target = nil }
+    guard let index = target, sources[index].kind == 1, sources[index].enabled else {
+      throw EngineFailure("Unknown Claude profile. Use statusline --account KEY.")
+    }
+    guard let data = try readInput(input), let rows = parse(data,now:now) else { return nil }
+    try ensureSupport()
+    if rows.isEmpty {
+      // Reduce disk writes during frequent refreshes without extending either window.
+      guard index == 1 else { return nil }
+      let last = lastEmpty() ?? 0
+      if last < 0 || last > now || now - last >= 300 {
+        try Data(String(now).utf8).write(to:heartbeat,options:.atomic)
+      }
+      return nil
+    }
+    try save(rows,now:now,index:index)
+    return rows.map { "\(keys[index]) \($0.window) \($0.remaining)% left" }.joined(separator:"  ")
+  }
+
   static func parse(_ data: Data, now: Int) -> [Sample]? {
     guard data.count <= 1_048_576, let root = try? JSONSerialization.jsonObject(with:data) as? ObjectMap else { return nil }
     return parseRates(root["rate_limits"] as? ObjectMap ?? [:], now: now)
@@ -73,15 +110,17 @@ enum ClaudeFeed {
     guard let handle, handle != INVALID_HANDLE_VALUE else { throw CocoaError(.fileWriteUnknown) }
     defer { CloseHandle(handle) }
     #else
-    let fd = open(lock.path, O_CREAT | O_RDWR, 0o600)
+    let fd = open(lock.path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
     guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
     defer { _ = close(fd) }
     guard lockf(fd, F_LOCK, 0) == 0 else { throw CocoaError(.fileWriteUnknown) }
     #endif
-    let previous = (try? Data(contentsOf: file)).flatMap {
-      try? JSONDecoder().decode([Sample].self, from: $0)
-    } ?? []
-    let next = merged(previous, incoming, now: now)
+    var previous = readings(index)
+    for i in previous.indices { previous[i].provider = 1 }
+    var next = merged(previous, incoming, now: now)
+    // The native callback format has always used provider 1 in each
+    // profile's own file. The immutable profile key records the binding.
+    for i in next.indices { next[i].profileKey = keys[index] }
     let unchanged = previous.count == next.count && zip(previous, next).allSatisfy { a, b in
       a.provider == b.provider && a.minutes == b.minutes && a.reset == b.reset &&
       a.used == b.used && b.time >= a.time && b.time - a.time < 60
@@ -188,7 +227,9 @@ enum PlanParser {
   /// Session logs use snake_case and the signed-in CLI uses camelCase. Both
   /// describe the same provider limits. Neither exposes them in token counts.
   static func codexWindows(_ plan:ObjectMap, account:Bool, index:Int, at:Int) -> [Sample] {
-    guard QuotaPolicy.supported(index), sources[index].kind == 0,
+    // A signed-in check can target a secondary Codex profile even when the
+    // default account is disabled. The adapter binds the result to its owner.
+    guard sources.indices.contains(index), sources[index].kind == 0, account || sources[index].enabled,
           ["limit_id","limitId"].allSatisfy({ plan[$0] == nil || plan[$0] as? String == "codex" }) else {
       return []
     }

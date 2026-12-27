@@ -36,32 +36,12 @@ enum QuotaCommand {
       windows = [name == "5h" ? 300 : 10080]
     }
 
-    let cached = ExecutionSnapshot.read(Meter.self, cache)
-    let snapshot = cached.flatMap { $0.matchesProfiles ? $0 : nil }
-    let status = ExecutionSnapshot.state(snapshot?.updated, now: now)
-    let active = status == "fresh" ? snapshot : nil
-    let latest = options["--latest"] != nil || active == nil
-    var values = active?.limits ?? []
-    var warnings = active?.problems ?? []
-    var indexed = false
-    if latest {
-      for index in profiles where sources[index].kind == 1 {
-        values += QuotaBridge.receipts(index, now: now)
-      }
-      if let db = try? Archive(resolveSessions:false) {
-        do {
-          values += try db.quotaSamples(now-1800, now+6)
-          indexed = true
-        } catch { warnings.append("Could not read indexed plan windows.") }
-      }
-    }
-    if cached != nil && snapshot == nil {
-      warnings.append("Ignoring a snapshot from another profile configuration.")
-    }
-    guard snapshot != nil || indexed || !values.isEmpty else {
+    let read = QuotaReadings(profiles,now:now,latest:options["--latest"] != nil)
+    let snapshot = read.snapshot, active = read.active
+    guard snapshot != nil || read.indexed || !read.values.isEmpty else {
       throw EngineFailure("No quota information yet. Start a collector or run agentmeter index update.", 2)
     }
-    let observed = QuotaPolicy.latest(values, now:now, allowStale:true)
+    let observed = read.values
     var rows = [ObjectMap]()
     for p in profiles {
       let weekly = observed[QuotaBridge.key(p,10080)]
@@ -99,7 +79,7 @@ enum QuotaCommand {
     let asOf = max(active?.updated ?? 0, fresh ?? 0)
     return ["schema":1, "asOf":asOf > 0 ? asOf as Any : snapshot?.updated as Any? ?? NSNull(),
             "stale":active == nil && fresh == nil && snapshot != nil,
-            "snapshot":status, "windows":rows, "warnings":warnings]
+            "snapshot":read.status, "windows":rows, "warnings":read.warnings]
   }
 
   static func table(_ result: ObjectMap) -> String {

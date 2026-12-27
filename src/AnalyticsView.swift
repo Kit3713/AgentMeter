@@ -114,7 +114,9 @@ struct AnalyticsView: View {
 
   @StateObject private var model = AnalyticsController()
   @State private var editor = false
+  @State private var filtering = false
   @State private var saving = false
+  @State private var retention = false
   @State private var newName = ""
   @State private var exporting = false
   @State private var format = UTType.json
@@ -123,6 +125,7 @@ struct AnalyticsView: View {
   private var report: AnalyticsRow { snapshot.result }
   private var controls: AnalyticsRow { snapshot.workspace }
   private var options: AnalyticsOptions { snapshot.selection }
+  private var policy: AnalyticsOptions? { controls["retention"] as? AnalyticsOptions }
 
   private func select(_ key: String, name: String, choices: String) -> some View {
     let choices = controls[choices] as? [AnalyticsOptions] ?? []
@@ -153,11 +156,15 @@ struct AnalyticsView: View {
       select("--by", name: "Breakdown", choices: "groups").frame(maxWidth: 145)
       select("--metric", name: "Measurement", choices: "metrics").frame(maxWidth: 182)
       Spacer(minLength: 0)
-      Menu("Saved") {
+      Menu("Views") {
         Button("Save as…") { newName = ""; saving = true }
         if !snapshot.saved.isEmpty {
           Divider()
           ForEach(snapshot.saved, id: \.self) { name in Button(name) { model.navigate([:], open: name) } }
+        }
+        if policy != nil {
+          Divider()
+          Button("History retention…") { retention = true }
         }
       }.fixedSize().help("Save the selection and filters on this computer")
       Menu("Export") {
@@ -193,6 +200,9 @@ struct AnalyticsView: View {
           Divider()
           Button("Custom dates and comparison…") { editor = true }
         }.fixedSize()
+        Button { filtering = true } label: {
+          Label("Filter", systemImage: "line.3.horizontal.decrease.circle")
+        }.help("Filter this selection by account, model, time or another recorded field")
         Button { editor = true } label: {
           Text(controls["range"] as? String ?? "").monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
         }.buttonStyle(.plain).foregroundStyle(accent).help("Edit the interval. End time is exclusive.")
@@ -322,6 +332,13 @@ struct AnalyticsView: View {
                 Text(snapshot.warnings.joined(separator: " ")).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
               }
               ranking
+              if let policy {
+                HStack {
+                  Text("Local history · " + (policy["summary"] ?? "")).foregroundStyle(soft)
+                  Spacer()
+                  Button("Review retention…") { retention = true }
+                }.font(.callout)
+              }
               if let timings = controls["timings"] as? [AnalyticsOptions], !timings.isEmpty {
                 AnalyticsTimingTable(rows: timings)
               }
@@ -334,6 +351,14 @@ struct AnalyticsView: View {
     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .overlay { if model.loading { ProgressView("Reading history…").padding().modifier(Panel()) } }
       .onAppear { model.navigate(options) }.onDisappear { model.stop() }
+      .sheet(isPresented: $filtering) {
+        AnalyticsFilterEditor(choices: controls["refinements"] as? [AnalyticsRow] ?? []) { model.navigate($0) }
+      }
+      .sheet(isPresented: $retention) {
+        if let policy {
+          AnalyticsRetentionEditor(collector: collector, policy: policy) { model.navigate(options) }
+        }
+      }
       .sheet(isPresented: $editor) { AnalyticsDateEditor(snapshot: snapshot) { model.navigate($0) } }
       .alert("Save dashboard", isPresented: $saving) {
         TextField("weekly-report", text: $newName)
@@ -413,6 +438,39 @@ private struct AnalyticsTimingTable: View {
   }
 }
 
+private struct AnalyticsFilterEditor: View {
+  let choices: [AnalyticsRow]
+  let apply: (AnalyticsOptions) -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var field = 0
+  @State private var value = ""
+  private var selected: AnalyticsRow { choices.indices.contains(field) ? choices[field] : [:] }
+  private var clean: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Text("Filter recorded activity").font(.title2.bold())
+      Picker("Field", selection: $field) {
+        ForEach(choices.indices, id: \.self) { i in Text(choices[i]["title"] as? String ?? "").tag(i) }
+      }
+      TextField("Value", text: $value)
+      Text(selected["hint"] as? String ?? "").font(.callout).foregroundStyle(.secondary)
+      HStack {
+        Spacer()
+        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Apply") {
+          if let key = selected["id"] as? String, var next = selected["options"] as? AnalyticsOptions {
+            next[key] = clean
+            apply(next)
+          }
+          dismiss()
+        }.keyboardShortcut(.defaultAction)
+          .disabled(clean.isEmpty || clean.hasPrefix("--") || clean == "-h" || choices.isEmpty)
+      }
+    }.frame(width: 370, alignment: .leading).padding(24)
+      .onChange(of: field, initial: true) { _, _ in value = selected["value"] as? String ?? "" }
+  }
+}
+
 private struct AnalyticsDateEditor: View {
   let snapshot: AnalyticsSnapshot
   let apply: (AnalyticsOptions) -> Void
@@ -464,6 +522,111 @@ private struct AnalyticsDateEditor: View {
         earlierEnd = dateAt(prior?["until"] as? Int ?? stamp(start))
         comparison = snapshot.prior
         zone = snapshot.result["timezone"] as? String ?? TimeZone.current.identifier
+      }
+  }
+}
+
+private struct AnalyticsRetentionEditor: View {
+  let collector: Collector?
+  let policy: AnalyticsOptions
+  let refresh: () -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var period = ""
+  @State private var pending = false
+  @State private var confirm = false
+  @State private var preview: AnalyticsRow?
+  @State private var error = ""
+  @State private var backup = ""
+
+  private var valid: Bool {
+    period == "all" || (Int(period).map { (1...36500).contains($0) && String($0) == period } == true)
+  }
+
+  private func request(revision: String? = nil) {
+    guard valid && !pending else { return }
+    pending = true
+    error = ""
+    let selected = period
+    let context = EngineContext.active
+    let worker = (revision != nil ? collector?.queue : nil) ?? DispatchQueue.global(qos: .userInitiated)
+    worker.async {
+      let outcome = Result {
+        try EngineContext.$active.withValue(context) { () throws -> AnalyticsRow in
+          var command = ["index", "retention", "--days", selected]
+          if let revision {
+            if let collector {
+              return try collector.applyRetention(Int(selected), revision: revision)
+            }
+            command += ["--backup-first", "--revision", revision, "--apply"]
+          }
+          return try EngineRouter.query(command)
+        }
+      }
+      DispatchQueue.main.async {
+        pending = false
+        preview = nil
+        switch outcome {
+        case .success(let result):
+          if revision == nil { preview = result }
+          else if result["applied"] as? Bool == true, let name = result["backup"] as? String {
+            backup = name
+            refresh()
+          } else { error = "Could not verify the outcome. Check index status before retrying." }
+        case .failure(let failure):
+          error = (failure as? EngineFailure)?.message ??
+            "Could not verify the backup or change retention. Check local storage and preview again."
+        }
+      }
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Text("Local history retention").font(.title2.bold())
+      if !backup.isEmpty {
+        Text("Policy saved. Live readings refresh at the next sample.")
+        Text("Verified backup").font(.headline)
+        Text(verbatim: backup).font(.callout.monospaced()).textSelection(.enabled)
+        Text("Use agentmeter index restore with this backup to preview recovery.")
+        HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
+      } else {
+        Text("Current policy · " + (policy["summary"] ?? ""))
+        Text("This applies to every local profile, including disabled profiles. Source files, other backups and exports are unchanged.")
+        HStack {
+          TextField("Days to keep, or all", text: $period)
+            .onChange(of: period) { _, _ in preview = nil; error = "" }
+          Button("Preview") { request() }.disabled(!valid || period == policy["days"])
+        }.disabled(pending)
+        Text("Use 1–36,500 calendar days including today, or all. Dates follow this computer's local time. Extending retention cannot recover expired history.")
+          .font(.callout).foregroundStyle(.secondary)
+        if let preview, let events = preview["eventsToExpire"] as? Int, let samples = preview["samplesToExpire"] as? Int {
+          if let cutoff = preview["cutoff"] as? Int {
+            Text("Expire records before " + dateAt(cutoff).formatted(date: .abbreviated, time: .shortened))
+          } else { Text("Keep all future records.") }
+          VStack(alignment: .leading) {
+            Text("Usage records to expire  " + events.formatted())
+            Text("Machine samples to expire  " + samples.formatted())
+          }.font(.headline).monospacedDigit()
+          Text("A verified local backup will be created first. Expiration also removes associated timings, quota history and execution links.")
+        }
+        if !error.isEmpty { Text(verbatim: error).foregroundStyle(.orange).textSelection(.enabled) }
+        HStack {
+          if pending { ProgressView().controlSize(.small) }
+          Spacer()
+          Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+          Button("Back up and apply…") { confirm = true }.disabled(preview?["revision"] as? String == nil)
+        }.disabled(pending)
+      }
+    }.frame(width: 445, alignment: .leading).padding(24)
+      .onAppear { period = policy["days"] ?? "all" }
+      .interactiveDismissDisabled(pending)
+      .alert("Change retention for all local profiles?", isPresented: $confirm) {
+        Button("Back up and apply", role: .destructive) {
+          if let revision = preview?["revision"] as? String { request(revision: revision) }
+        }
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        Text("The displayed records will expire after the backup succeeds. Future collection follows this policy.")
       }
   }
 }

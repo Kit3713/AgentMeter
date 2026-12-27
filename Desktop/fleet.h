@@ -2,7 +2,6 @@
 #include "engine.h"
 #include "limits.h"
 #include "meter.h"
-#include "savings.h"
 
 // Platform sampler and file adapters only. Report contents, validation,
 // aggregation, diagnostics and freshness use the same Swift engine as macOS.

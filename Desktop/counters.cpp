@@ -23,57 +23,45 @@ static QByteArray ownerSid(HANDLE process)
     return sid;
 }
 #elif defined(Q_OS_LINUX)
+#include <sys/stat.h>
 #include <unistd.h>
 #elif defined(Q_OS_MACOS)
 #include <libproc.h>
+#include <sys/proc.h>
 #include <IOKit/IOKitLib.h>
 #include <CoreFoundation/CFNumber.h>
 #include <mach/mach_time.h>
 #include <unistd.h>
 #endif
 
-// Only named executables. A generic shell, Python or Node is never evidence.
-static bool match(QString name)
-{
-    return am_client(name.toUtf8().constData()).provider != nullptr;
-}
-
-// Keep only proven same-account ancestry. A recognized nested runner owns its
-// own work. Generic tools never become additional agents.
+// Build an adapter-local PID index. Swift's native sampler and this adapter
+// use the same bounded walk, including the rules for idle desktop helpers.
 Processes attributeProcesses(const Processes &all,qint64 monitor,bool children)
 {
     Processes result;
-    for (auto [pid,p] : all.asKeyValueRange()) {
-        const bool direct=match(p.name);
-        if (!direct && !children) continue;
-        Sample row=p;
-        bool blocked=false;
-        auto cursor=all.constFind(pid);
-        int wrappers=0;
-        for (int depth=0;depth<=48;++depth) {
-            auto lower=cursor->name.toLower();
-            if (lower.endsWith(".exe")) lower.chop(4);
-            if (cursor.key()==monitor || lower=="agentmeter" || lower=="agentmeterdesktop") {
-                blocked=true; break;
-            }
-            if (depth && !row.parentAI) {
-                auto origin=am_client(cursor->name.toUtf8().constData()).provider;
-                if (origin) {
-                    row.parentAI=cursor.key();
-                    if (!direct) row.inherited=QString::fromUtf8(origin);
-                    else if (am_runner(p.name.toUtf8().constData())) {
-                        auto tool=QString::fromUtf8(am_client(p.name.toUtf8().constData()).provider);
-                        if (nestedRunner(QString::fromUtf8(origin),tool,depth-1-wrappers)) row.launchedBy=QString::fromUtf8(origin);
-                    }
-                }
-            }
-            if (depth && am_launch_wrapper(cursor->name.toUtf8().constData())) ++wrappers;
-            const auto parent=all.constFind(cursor->parent);
-            if (parent==all.cend() || !parent->born || parent->born>cursor->born) break;
-            if (parent.key()==pid || parent.key()==cursor.key() || depth==48) { blocked=true; break; }
-            cursor=parent;
-        }
-        if (!blocked && (direct || row.parentAI)) result.insert(pid,row);
+    if (all.isEmpty() || all.size() > INT32_MAX) return result;
+    const auto ids = all.keys();
+    QHash<qint64,int32_t> indices;
+    indices.reserve(ids.size());
+    for (int32_t i = 0; i < ids.size(); ++i) indices.insert(ids.at(i), i);
+    QVector<AMProcessNode> nodes;
+    nodes.reserve(ids.size());
+    for (const auto pid : ids) {
+        const auto &sample = *all.constFind(pid);
+        const auto name = sample.name.toUtf8();
+        nodes.append(am_process_node(pid, indices.value(sample.parent, -1), sample.born,
+                                     name.contains(char(0)) ? "" : name.constData(), false));
+    }
+    for (int32_t i = 0; i < ids.size(); ++i) {
+        const auto route = am_process_route(nodes.constData(), size_t(nodes.size()), i, monitor, children);
+        if (route.owner < 0) continue;
+        const auto pid = ids.at(i);
+        Sample row = all.value(pid);
+        row.parentAI = route.ancestor < 0 ? 0 : ids.at(route.ancestor);
+        row.inherited = route.owner == i ? QString{} : QString::fromUtf8(nodes.at(route.owner).provider);
+        row.ownerBirth = route.owner == i ? 0 : nodes.at(route.owner).born;
+        row.launchedBy = route.nested ? QString::fromUtf8(nodes.at(route.ancestor).provider) : QString{};
+        result.insert(pid,row);
     }
     return result;
 }
@@ -84,15 +72,30 @@ Processes processes(Sample *self,bool children)
     const auto me=QCoreApplication::applicationPid();
     QHash<qint64,qint64> parents;
     QHash<qint64,QString> names;
-    auto candidate=[&](qint64 pid) {
-        if (pid==me) return true;
-        for (int i=0;i<49 && pid>0;++i) {
-            if (match(names.value(pid))) return true;
-            pid=parents.value(pid);
+    QSet<qint64> roots{me};
+    const auto remember = [&](qint64 pid, qint64 parent, const QString &name) {
+        parents.insert(pid, parent);
+        names.insert(pid, name);
+        const auto raw = name.toUtf8();
+        // Keep generic ancestors of the monitor's helpers so attribution can
+        // follow the complete exclusion chain during an independent check.
+        if (am_process_monitor(raw.constData()) || am_client(raw.constData()).provider)
+            roots.insert(pid);
+    };
+    const auto candidate = [&](qint64 pid) {
+        for (int i = 0; i <= AM_PROCESS_MAX_ANCESTORS && pid > 0; ++i) {
+            if (roots.contains(pid)) return true;
+            pid = parents.value(pid);
         }
         return false;
     };
 #if defined(Q_OS_WIN)
+    // A name or parent sampled in the Toolhelp snapshot belongs to the
+    // process present then. Do not attach it to a PID already reused by the
+    // time its handle opens. FILETIME is in 100 ns units since 1601 UTC.
+    const auto ticks = [](FILETIME t) { return (quint64(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+    FILETIME captured{};
+    GetSystemTimeAsFileTime(&captured);
     auto list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
     if (list == INVALID_HANDLE_VALUE) return found;
     PROCESSENTRY32W info{};
@@ -100,28 +103,29 @@ Processes processes(Sample *self,bool children)
     const auto owner=ownerSid(GetCurrentProcess());
     if (!owner.isEmpty() && Process32FirstW(list,&info)) {
         do {
-            const auto name = QString::fromWCharArray(info.szExeFile);
-
-            parents[info.th32ProcessID]=info.th32ParentProcessID;
-            names[info.th32ProcessID]=name;
+            remember(info.th32ProcessID, info.th32ParentProcessID, QString::fromWCharArray(info.szExeFile));
         } while (Process32NextW(list,&info));
-        for (auto [pid,name] : names.asKeyValueRange()) {
+        for (auto [pid,name] : std::as_const(names).asKeyValueRange()) {
             if (!candidate(pid)) continue;
             auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,DWORD(pid));
             if (!handle) continue;
             if (ownerSid(handle)!=owner) { CloseHandle(handle); continue; }
             FILETIME start,exit,kernel,user;
-            if (GetProcessTimes(handle,&start,&exit,&kernel,&user)) {
-                auto ticks = [](FILETIME t){ return (quint64(t.dwHighDateTime)<<32) | t.dwLowDateTime; };
-                Sample p{name,ticks(start),(ticks(kernel)+ticks(user))/1e7};
-                p.started=qint64(p.born/10000000)-11644473600LL;
+            DWORD exitCode = 0;
+            if (GetProcessTimes(handle,&start,&exit,&kernel,&user) && ticks(start) > 0 &&
+                ticks(start) <= ticks(captured) && GetExitCodeProcess(handle,&exitCode) && exitCode == STILL_ACTIVE) {
+                Sample p;
+                p.name = name;
+                p.born = ticks(start);
+                p.started = am_windows_started(p.born);
+                p.seconds = (double(ticks(kernel)) + double(ticks(user))) / 1e7;
                 PROCESS_MEMORY_COUNTERS memory{};
                 if (GetProcessMemoryInfo(handle,&memory,sizeof(memory)))
                     p.memory = qint64(memory.WorkingSetSize);
                 IO_COUNTERS io{};
                 if (GetProcessIoCounters(handle,&io)) {
-                    p.read = qint64(io.ReadTransferCount);
-                    p.written = qint64(io.WriteTransferCount);
+                    if (io.ReadTransferCount <= INT64_MAX) p.read = qint64(io.ReadTransferCount);
+                    if (io.WriteTransferCount <= INT64_MAX) p.written = qint64(io.WriteTransferCount);
                 }
                 found.insert(pid,p);
             }
@@ -132,6 +136,12 @@ Processes processes(Sample *self,bool children)
 #elif defined(Q_OS_LINUX)
     const auto ticks = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
     if (ticks <= 0 || page <= 0) return found;
+    // Validate the owner of the opened file, not an earlier path lookup.
+    const auto owned = [](QFile &file) {
+        struct stat metadata{};
+        return file.open(QIODevice::ReadOnly) && fstat(file.handle(), &metadata) == 0 &&
+               metadata.st_uid == geteuid();
+    };
     qint64 boot=0;
     QFile kernel("/proc/stat");
     if (kernel.open(QIODevice::ReadOnly)) {
@@ -142,63 +152,102 @@ Processes processes(Sample *self,bool children)
         if (id.toInt() <= 0) continue;
         const auto base = "/proc/" + id;
         QFile f(base + "/stat");
-        if (QFileInfo(f).ownerId() != geteuid() || !f.open(QIODevice::ReadOnly)) continue;
+        if (!owned(f)) continue;
         const auto stat = f.read(4096);
         const auto start = stat.indexOf('('), end = stat.lastIndexOf(')');
         if (start < 0 || end <= start) continue;
         const auto name = QString::fromLocal8Bit(stat.mid(start+1,end-start-1));
         const auto fields = stat.mid(end+2).split(' ');
-        if (fields.size() < 22 || fields[0] == "Z") continue;
-        parents[id.toLongLong()]=fields[1].toLongLong();
-        names[id.toLongLong()]=name;
-        found.insert(id.toLongLong(),{name,fields[19].toULongLong(),(fields[11].toDouble()+fields[12].toDouble())/ticks,
-                 fields[21].toLongLong()*page});
+        if (fields.size() < 22 || fields[0] == "Z" || fields[0] == "X") continue;
+        // /proc/PID/stat field 22 is the raw start time in clock ticks since
+        // boot. Preserve that value even when the wall clock is unavailable.
+        Sample p;
+        p.name = name;
+        p.born = fields[19].toULongLong();
+        p.started = am_linux_started(boot, p.born, ticks);
+        bool userOK = false, kernelOK = false, rssOK = false;
+        const auto user = fields[11].toULongLong(&userOK);
+        const auto system = fields[12].toULongLong(&kernelOK);
+        if (userOK && kernelOK) p.seconds = (double(user) + double(system)) / ticks;
+        const auto rss = fields[21].toLongLong(&rssOK);
+        if (rssOK && rss >= 0 && rss <= INT64_MAX / page) p.memory = rss * page;
+        remember(id.toLongLong(),fields[1].toLongLong(),name);
+        found.insert(id.toLongLong(),p);
     }
-    for (auto it=found.begin();it!=found.end();++it) {
-        if (!candidate(it.key())) continue;
+    for (auto it=found.begin();it!=found.end();) {
+        if (!candidate(it.key())) { ++it; continue; }
         auto &p=it.value();
-        if (boot>0) p.started=boot+qint64(p.born/quint64(ticks));
         const auto base="/proc/"+QString::number(it.key());
         QFile io(base + "/io");
-        if (io.open(QIODevice::ReadOnly)) {
+        if (owned(io)) {
             for (const auto &line : io.read(2048).split('\n')) {
-                if (line.startsWith("read_bytes:")) p.read = line.mid(11).trimmed().toLongLong();
-                if (line.startsWith("write_bytes:")) p.written = line.mid(12).trimmed().toLongLong();
+                bool ok = false;
+                if (line.startsWith("read_bytes:")) {
+                    const auto count = line.mid(11).trimmed().toLongLong(&ok);
+                    if (ok && count >= 0) p.read = count;
+                }
+                if (line.startsWith("write_bytes:")) {
+                    const auto count = line.mid(12).trimmed().toLongLong(&ok);
+                    if (ok && count >= 0) p.written = count;
+                }
             }
         }
-        // A process may exit between opening stat and io.
+        // A PID can exit, be reused, be reparented or exec another program
+        // between stat and io. Do not expose a mixed-lifetime row.
         QFile check(base+"/stat");
-        if (!check.open(QIODevice::ReadOnly)) { p.read=p.written=-1; continue; }
-        auto stat=check.read(4096);
-        if (stat.mid(stat.lastIndexOf(')')+2).split(' ').value(19).toULongLong()!=p.born)
-            p.read=p.written=-1;
+        const auto raw = owned(check) ? check.read(4096) : QByteArray{};
+        const auto start = raw.indexOf('('), end = raw.lastIndexOf(')');
+        const auto fields = raw.mid(end+2).split(' ');
+        if (start < 0 || end <= start || fields.size() < 22 || fields[0] == "Z" || fields[0] == "X" ||
+            fields[19].toULongLong()!=p.born || fields[1].toLongLong()!=parents.value(it.key()) ||
+            QString::fromLocal8Bit(raw.mid(start+1,end-start-1)) != p.name) {
+            it = found.erase(it);
+            continue;
+        }
+        ++it;
     }
 #elif defined(Q_OS_MACOS)
     mach_timebase_info_data_t scale{};
     mach_timebase_info(&scale);
     QVector<int> ids(qMax(2048,proc_listallpids(nullptr,0)+512));
+    QHash<qint64,quint64> births;
+    // Match MacProbe's raw microsecond birth stamp. The unrounded value is
+    // also the process identity supplied to GPU and terminal-job adapters.
+    const auto birth = [](const proc_bsdinfo &info) {
+        return quint64(info.pbi_start_tvsec) * 1000000 + info.pbi_start_tvusec;
+    };
+    const auto basename = [](const proc_bsdinfo &info) {
+        if (info.pbi_name[0]) return QString::fromUtf8(info.pbi_name, strnlen(info.pbi_name, sizeof info.pbi_name));
+        return QString::fromUtf8(info.pbi_comm, strnlen(info.pbi_comm, sizeof info.pbi_comm));
+    };
     int n = proc_listallpids(ids.data(),int(ids.size()*sizeof(int)));
     for (int i = 0; i < n && i < ids.size(); ++i) {
         const auto pid = ids[i];
         proc_bsdinfo info{};
         if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof(info)) != sizeof(info) ||
-            info.pbi_uid != geteuid()) continue;
-        parents[pid]=info.pbi_ppid;
-
-        const auto name = QString::fromUtf8(info.pbi_name[0] ? info.pbi_name : info.pbi_comm);
-        names[pid]=name;
+            info.pbi_uid != geteuid() || info.pbi_status == SZOMB) continue;
+        births.insert(pid, birth(info));
+        remember(pid,info.pbi_ppid,basename(info));
     }
-    for (auto [pid,name] : names.asKeyValueRange()) {
+    for (auto [pid,name] : std::as_const(names).asKeyValueRange()) {
         if (!candidate(pid)) continue;
         rusage_info_v2 usage{};
         if (proc_pid_rusage(pid,RUSAGE_INFO_V2,reinterpret_cast<rusage_info_t*>(&usage))) continue;
         proc_bsdinfo identity{};
         if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&identity,sizeof(identity)) != sizeof(identity) ||
-            identity.pbi_uid != geteuid()) continue;
-        found.insert(pid,{name,identity.pbi_start_tvsec*1000000+identity.pbi_start_tvusec,
-            (usage.ri_user_time + usage.ri_system_time)*double(scale.numer)/scale.denom/1e9,
-            qint64(usage.ri_phys_footprint),qint64(usage.ri_diskio_bytesread),qint64(usage.ri_diskio_byteswritten)});
-        found[pid].started=qint64(identity.pbi_start_tvsec);
+            identity.pbi_uid != geteuid() || identity.pbi_status == SZOMB ||
+            birth(identity) != births.value(pid) || basename(identity) != name ||
+            parents.value(pid) != identity.pbi_ppid) continue;
+        Sample p;
+        p.name = name;
+        p.born = birth(identity);
+        p.started = qint64(identity.pbi_start_tvsec);
+        if (scale.denom) p.seconds = (double(usage.ri_user_time) + double(usage.ri_system_time)) *
+                                     scale.numer / scale.denom / 1e9;
+        p.memory = qint64(usage.ri_phys_footprint);
+        p.read = qint64(usage.ri_diskio_bytesread);
+        p.written = qint64(usage.ri_diskio_byteswritten);
+        found.insert(pid,p);
     }
 #endif
     for (auto it=found.begin();it!=found.end();++it) it->parent=parents.value(it.key());
@@ -218,15 +267,15 @@ QJsonObject rates(const Processes &before, const Processes &now, double seconds,
         if (child) ++children;
         if (p.memory >= 0) { ram += p.memory; ++nRam; }
         const auto it = before.constFind(pid);
-        if (it == before.cend() || it->born != p.born || it->name != p.name || it->inherited!=p.inherited || (child && it->parentAI!=p.parentAI)
-            || seconds < 0.1 || seconds > 95) continue;
-        if (cores > 0 && it->seconds >= 0 && p.seconds >= it->seconds) {
-            cpu += (p.seconds - it->seconds) * 100 / seconds / cores;
-            ++nCpu;
-        }
-        if (it->read >= 0 && p.read >= it->read) { read += p.read - it->read; ++nRead; }
-        if (it->written >= 0 && p.written >= it->written) {
-            auto delta=p.written-it->written;
+        if (it == before.cend() || !am_process_pair(seconds, it->born, p.born, it->name == p.name,
+            it->inherited.isEmpty() ? 0 : it->parentAI, child ? p.parentAI : 0,
+            it->ownerBirth, p.ownerBirth, it->inherited == p.inherited)) continue;
+        const auto corePercent = am_process_cpu(it->seconds, p.seconds, seconds);
+        if (cores > 0 && corePercent >= 0) { cpu += corePercent / cores; ++nCpu; }
+        const auto reads = am_process_bytes(it->read, p.read);
+        if (reads >= 0) { read += reads; ++nRead; }
+        const auto delta = am_process_bytes(it->written, p.written);
+        if (delta >= 0) {
             write+=delta; ++nWrite;
             if (child) { childWrite+=delta; ++childSamples; }
             else { directWrite+=delta; ++directSamples; }

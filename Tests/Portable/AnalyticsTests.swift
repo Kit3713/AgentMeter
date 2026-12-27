@@ -4,7 +4,7 @@ import XCTest
 
 final class AnalyticsTests: XCTestCase {
   private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-  private var archive: URL { directory.appendingPathComponent("archive.sqlite") }
+  private var archive: URL { directory.appendingPathComponent("activity.sqlite") }
   private var context: EngineContext {
     EngineContext(home: directory, support: directory, sources: Source.defaults)
   }
@@ -376,5 +376,101 @@ extension AnalyticsTests {
     let report = AnalyticsReport(try AnalyticsQuery(args, now: end))
     try report.readFleet(now: end, hosts: { _, _, _ in [alias, selected] })
     XCTAssertEqual(try overall(report.result())["value"] as? Double, 27)
+  }
+}
+
+extension AnalyticsTests {
+  func testHorizonFollowsLocalMidnightWithoutEndingLiveSessions() {
+    EngineContext.$active.withValue(context) {
+      let history = History()
+      let day = midnight(start)
+      history.tick(day + 20)
+      history.record("old", 0, "demo", "CX-a", day - 10, Counts(fresh: 10))
+      history.record("new", 0, "demo", "CX-b", day + 10, Counts(fresh: 2))
+      history.turn("CX-a", 0, day - 5, true)
+      _ = history.snapshot()
+      history.setRetention(1)
+      history.observe(Sample(provider: 0, minutes: 300, used: 25, reset: day + 1800, time: day - 20))
+      let current = history.snapshot(reuseTimeline: true)
+      XCTAssertEqual(current.meter.week[0].total, 2)
+      XCTAssertEqual(current.meter.totalToday, 2)
+      XCTAssertTrue(current.meter.recent.contains { $0.id == "CX-a" && $0.running })
+      XCTAssertTrue(current.meter.limit(0, 300)?.valid(day + 20) == true)
+      history.tick(midnight(day, 1) + 2)
+      XCTAssertEqual(history.snapshot(reuseTimeline: true).meter.week[0].total, 0)
+      history.setRetention(nil)
+      history.record("fresh-backfill", 0, "demo", "CX-a", day + 100, Counts(fresh: 15))
+      XCTAssertEqual(history.snapshot().meter.week[0].total, 15)
+    }
+  }
+
+  func testWorkspaceRetentionPreviewAndGuardedApply() throws {
+    try EngineContext.$active.withValue(context) {
+      try seed()
+      let before = try EngineRouter.query(["analytics", "workspace", "--labels"], now: end)
+      let controls = try XCTUnwrap(before["workspace"] as? [String: Any])
+      XCTAssertEqual((controls["retention"] as? [String: String])?["days"], "all")
+      let cutoff = midnight(end, 1)
+      let preview = try EngineRouter.query(["index", "retention", "--days", "1"], now: cutoff)
+      XCTAssertEqual(preview["eventsToExpire"] as? Int, 6)
+      let token = try XCTUnwrap(preview["revision"] as? String)
+      XCTAssertEqual(try Archive().eventCount(0, cutoff, limit: 10), 6)
+      let apply = ["index", "retention", "--days", "1", "--backup-first", "--revision", token, "--apply"]
+      let outcome = try EngineRouter.query(apply, now: cutoff)
+      let backup = try XCTUnwrap(outcome["backup"] as? String)
+      XCTAssertTrue(IndexBackup.list(Archive.file).contains(backup))
+      XCTAssertThrowsError(try EngineRouter.query(apply, now: cutoff))
+      let after = try EngineRouter.query(["analytics", "workspace", "--labels"], now: cutoff)
+      let updated = try XCTUnwrap(after["workspace"] as? [String: Any])
+      XCTAssertEqual((updated["retention"] as? [String: String])?["days"], "1")
+      XCTAssertEqual(try overall(after)["records"] as? Int, 0)
+    }
+  }
+}
+
+extension AnalyticsTests {
+  func testFilterEditorKeepsOtherScopesAndClearsIncompatibleSelectors() throws {
+    try populate()
+    let selected = try run(["workspace", "--labels", "--provider", "codex", "--offset", "1",
+                            "--model", "gpt", "--by", "model"] + arguments)
+    let panel = try XCTUnwrap(selected["workspace"] as? [String: Any])
+    let choices = try XCTUnwrap(panel["refinements"] as? [[String: Any]])
+    let exact = try XCTUnwrap(choices.first { $0["id"] as? String == "--exact-model" })
+    var updated = try XCTUnwrap(exact["options"] as? [String: String])
+    XCTAssertNil(updated["--offset"])
+    XCTAssertNil(updated["--model"])
+    XCTAssertEqual(updated["--provider"], "codex")
+    updated["--exact-model"] = "gpt-4.1"
+    let args = updated.flatMap { key, value in value.isEmpty ? [key] : [key, value] }
+    XCTAssertEqual(try overall(run(args))["total"] as? Int, 40)
+    let overlap = try run(arguments + ["--compare-since", String(start - 20), "--compare-until", String(start + 40)])
+    let notices = try XCTUnwrap(overlap["warnings"] as? [String])
+    XCTAssertTrue(notices.contains { $0.contains("overlap") })
+    XCTAssertTrue(notices.contains { $0.contains("length") })
+  }
+
+  func testSavedViewFilesDoNotExposeFiltersWithoutConsent() throws {
+    try populate()
+    _ = try run(["save", "sensitive-dashboard", "--by", "session", "--session", "CX-one", "--labels"] + arguments)
+    let masked = try run(["open", "sensitive-dashboard", "--json"])
+    XCTAssertNil(masked["dashboard"])
+    XCTAssertNil(masked["options"])
+    let encoded = String(decoding: try JSONSerialization.data(withJSONObject: masked), as: UTF8.self)
+    XCTAssertFalse(encoded.contains("CX-one"))
+    XCTAssertFalse(encoded.contains("sensitive-dashboard"))
+    let url = views.appendingPathComponent("view-sensitive-dashboard.json")
+    #if !os(Windows)
+    let attributes = try fm.attributesOfItem(atPath: url.path)
+    XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+    let link = views.appendingPathComponent("view-link.json")
+    try fm.createSymbolicLink(at: link, withDestinationURL: url)
+    XCTAssertThrowsError(try run(["open", "link"]))
+    XCTAssertThrowsError(try run(["save", "link", "--replace"]))
+    XCTAssertThrowsError(try run(["remove", "link", "--apply"]))
+    #endif
+    let bad = views.appendingPathComponent("view-oversized.json")
+    try Data(repeating: 32, count: 32_769).write(to: bad)
+    XCTAssertThrowsError(try run(["open", "oversized"]))
+    XCTAssertTrue(fm.fileExists(atPath: url.path))
   }
 }

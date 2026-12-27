@@ -268,26 +268,48 @@ if sys.argv[2]:
     assert all(x["pricedRecords"]==1 for x in qtrows.values())
     assert run(qt,"--scan","--by","agents","--filter","Orchard")["matches"]==1
     assert "private" not in json.dumps(run(qt,"--scan","--by","sessions"))
-for exe in filter(None,sys.argv[1:]):
+clients=list(filter(None,sys.argv[1:]))
+def wait(exe,below,status=3,window="7d",expected=None):
+    p=subprocess.run([exe,"wait","claude","--window",window,"--below",str(below),"--timeout","0","--json"],
+                     timeout=4,capture_output=True)
+    assert p.returncode==status,(exe,window,below,p.stderr,p.stdout)
+    if status:
+        assert p.stdout==b""
+    else:
+        reading=json.loads(p.stdout)
+        assert reading["account"]=="CC" and reading["minutes"]==(300 if window=="5h" else 10080),reading
+        assert reading["usedPct"]==expected and reading["remainingPct"]==100-expected,reading
+
+def deliver(exe,window,used):
+    feed="statusline" if exe==swift else "--statusline"
+    data={"rate_limits":{window:{"used_percentage":used,"resets_at":int(time.time())+600}}}
+    subprocess.run([exe,feed],input=json.dumps(data).encode(),check=True,stdout=subprocess.DEVNULL)
+
+for exe in clients:
     scan=[] if exe==swift else ["--scan"]
     short=run(exe,"helpers","--limit","2",*scan)
     assert short["total"]==57 and short["matches"]==3 and [r["total"] for r in short["rows"]]==[20,19]
     assert run(exe,"helpers","--session","missing",*scan)["total"]==0
-    def wait(below, status=3, window="7d"):
-        p=subprocess.run([exe,"wait","claude","--window",window,"--below",str(below),"--timeout","0","--json"],
-                         timeout=4,capture_output=True)
-        assert p.returncode==status,(p.stderr,p.stdout)
-        if status: assert p.stdout==b""
-        else: assert json.loads(p.stdout)["usedPct"]==12.5
-    wait(100)
-    feed="statusline" if exe==swift else "--statusline"
-    data={"rate_limits":{"seven_day":{"used_percentage":12.5,"resets_at":int(time.time())+600}}}
-    subprocess.run([exe,feed],input=json.dumps(data).encode(),check=True,stdout=subprocess.DEVNULL)
-    wait(13,0)
-    wait(12.5)
-    wait(20,3,"5h")
-    wait(0,1)
-    wait(101,1)
-    wait(100,1,"1h")
+    # Verify both consumers are empty before either producer writes a receipt.
+    wait(exe,100)
+    wait(exe,100,3,"5h")
+    wait(exe,0,1)
+    wait(exe,101,1)
+    wait(exe,100,1,"1h")
+
+deliver(swift,"seven_day",12.5)
+for exe in clients:
+    wait(exe,13,0,"7d",12.5)
+    wait(exe,12.5)
+    wait(exe,20,3,"5h")
+
+# The other client adds its own independent window. Neither check depends on
+# clock granularity or on two writes in the same second winning a tie.
+deliver(clients[-1],"five_hour",37.5)
+for exe in clients:
+    wait(exe,38,0,"5h",37.5)
+    wait(exe,37.5,3,"5h")
+    wait(exe,13,0,"7d",12.5)
+    wait(exe,12.5)
 print("PASS • helper reindex, parent reconciliation, duplicate blocks, Codex folder recovery and strict quota waits")
 HELPERS

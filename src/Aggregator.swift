@@ -54,9 +54,18 @@ struct HubRole: Codable, Equatable {
     guard let data=try? f.read(upToCount:max+1),data.count<=max else { return nil }
     return data
   }
+  static func privateDirectory(_ path: URL) throws {
+    #if os(Windows)
+    try fm.createDirectory(at:path,withIntermediateDirectories:true)
+    #else
+    try fm.createDirectory(at:path,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+    #endif
+    let attrs = try fm.attributesOfItem(atPath:path.path)
+    guard attrs[.type] as? FileAttributeType == .typeDirectory else { throw FleetPeer.Failure.storage }
+  }
   static func write(_ data:Data,_ url:URL) throws {
     let parent = url.deletingLastPathComponent()
-    try fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try privateDirectory(parent)
     if let info = try? fm.attributesOfItem(atPath: url.path), info[.type] as? FileAttributeType != .typeRegular {
       throw FleetPeer.Failure.storage
     }
@@ -86,7 +95,7 @@ struct HubRole: Codable, Equatable {
       let b=FleetBundle.read(data,now:epoch(),live:true,models:peer.models) else { throw FleetPeer.Failure.rejected }
     let path=bundle(peer)
     if let old=limited(path,FleetBundle.limit), let previous=FleetBundle.read(old,now:epoch(),live:false),previous.generated>b.generated { return }
-    try fm.createDirectory(at:MachineReport.direct,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+    try privateDirectory(MachineReport.direct)
     let clean=try JSONEncoder().encode(b)
     guard clean.count<=FleetBundle.limit else { throw FleetPeer.Failure.rejected }
     try write(clean,path)

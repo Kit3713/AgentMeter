@@ -219,12 +219,12 @@ enum FleetSync {
     let earliest = end - FleetTimeline.retention
     var start = max(earliest, (prior ?? (end - 86_400)) - (prior == nil ? 0 : 300))
     if let raw = options.values["--since"] {
-      guard let t = Report.moment(raw,now), t >= 0, t <= end else { throw EngineFailure(FleetControlCommand.help) }
+      guard let t = FleetControlCommand.moment(raw,now:now), t >= 0, t <= end else { throw EngineFailure(FleetControlCommand.help) }
       start = max(earliest,(t + 59) / 60 * 60)
     }
     var until = end
     if let raw = options.values["--until"] {
-      guard let t = Report.moment(raw,now), t >= 0, t <= now + 1 else { throw EngineFailure(FleetControlCommand.help) }
+      guard let t = FleetControlCommand.moment(raw,now:now), t >= 0, t <= now + 1 else { throw EngineFailure(FleetControlCommand.help) }
       until = min(end, t / 60 * 60)
     }
     guard until > start else { throw EngineFailure("Select at least one complete minute.") }

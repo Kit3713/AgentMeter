@@ -7,10 +7,7 @@ enum QuotaPolicy {
   static let windows = [300, 10080]
 
   static func index(_ value: String) -> Int? {
-    let alias = ["claude":"CC", "codex":"CX", "gemini":"AGG"][value.lowercased()] ?? value
-    if let i = keys.firstIndex(where: { $0.caseInsensitiveCompare(alias) == .orderedSame }) { return i }
-    let hits = providers.indices.filter { providers[$0].caseInsensitiveCompare(value) == .orderedSame }
-    return hits.count == 1 ? hits[0] : nil
+    ProfileSettings.resolve(value,in:sources)
   }
 
   static func supported(_ i: Int) -> Bool {
@@ -30,17 +27,18 @@ enum QuotaPolicy {
 
   static func latest(_ values: [Sample], now: Int, allowStale: Bool = false) -> [String: Sample] {
     var rows = [String: Sample]()
-    for row in values where valid(row) && (allowStale || row.valid(now)) {
+    for row in values where valid(row) {
       let name = QuotaBridge.key(row.provider, row.minutes)
       if let prior = rows[name] {
-        // Prefer a usable receipt over future-dated or expired evidence.
-        if prior.valid(now) != row.valid(now) {
-          if prior.valid(now) { continue }
+        // A corrected, earlier reset can invalidate an older reading that
+        // still looks usable. Never revive it after the newer reset passes.
+        if (prior.time > now+5) != (row.time > now+5) {
+          if prior.time <= now+5 { continue }
         } else if prior.time > row.time { continue }
       }
       rows[name] = row
     }
-    return rows
+    return allowStale ? rows : rows.filter { $0.value.valid(now) }
   }
 
   static func noFiveHourCap(_ index: Int, five: Sample?, week: Sample?, now: Int) -> String? {
@@ -105,6 +103,20 @@ enum QuotaBridge {
     return directory.appendingPathComponent("claude-windows" + suffix + ".json")
   }
 
+  // Native and Qt clients can coexist on one host. Qt supplies its exact
+  // storage location when present. Standalone readers use the previous
+  // installation's standard application directory without creating it.
+  static var receiptDirectory: URL {
+    if let folder = EngineContext.active?.quotaStorage { return folder }
+    #if os(Linux)
+    if EngineContext.active == nil, let path = ProcessInfo.processInfo.environment["XDG_DATA_HOME"],
+       path.hasPrefix("/") {
+      return URL(fileURLWithPath:path, isDirectory:true).appendingPathComponent("AgentMeter/AgentMeterDesktop")
+    }
+    #endif
+    return support.appendingPathComponent("AgentMeterDesktop")
+  }
+
   static func receipts(_ i: Int, now: Int) -> [Sample] {
     guard QuotaPolicy.supported(i), sources[i].kind == 1 else { return [] }
     var values = [Sample]()
@@ -113,14 +125,12 @@ enum QuotaBridge {
     if i != 1 || sources[i].path == Source.defaults[1].path || EngineContext.active?.quotaStorage == nil {
       values = ClaudeFeed.readings(i)
     }
-    if let directory = EngineContext.active?.quotaStorage {
-      let file = receiptFile(i, directory: directory)
-      if let info = try? file.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey]),
-         info.isRegularFile == true, info.isSymbolicLink == false, (info.fileSize ?? Int.max) <= 8192,
-         let bytes = try? Data(contentsOf:file), bytes.count <= 8192,
-         let map = try? JSONSerialization.jsonObject(with:bytes) as? ObjectMap {
-        values += receiptSamples(map, provider:i, now:now)
-      }
+    let file = receiptFile(i, directory:receiptDirectory)
+    if let info = try? file.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey]),
+       info.isRegularFile == true, info.isSymbolicLink == false, (info.fileSize ?? Int.max) <= 8192,
+       let bytes = try? Data(contentsOf:file), bytes.count <= 8192,
+       let map = try? JSONSerialization.jsonObject(with:bytes) as? ObjectMap {
+      values += receiptSamples(map, provider:i, now:now)
     }
     return values
   }

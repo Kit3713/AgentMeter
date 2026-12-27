@@ -59,14 +59,15 @@ struct Sample {
     qint64 parentAI = 0;
     QString inherited;
     qint64 parent = 0;
-    qint64 started = 0;
+    qint64 started = 0; // Unix seconds for wall-clock comparisons only.
+    quint64 ownerBirth = 0; // Unrounded counter identity of an inherited owner.
 };
 using Processes = QHash<qint64, Sample>;
 QJsonArray processTree(const QJsonArray &rows, const QString &rank = "cpuPct", qint64 root = 0);
 // Direct ChatGPT -> Codex children are also present when the desktop is idle.
 // Their CPU/RAM still counts. Actual sessions and shell launches count separately.
 inline bool nestedRunner(const QString &origin,const QString &tool,int depth) {
-    return depth>0 || (origin!=tool && !(origin=="ChatGPT" && tool=="Codex"));
+    return am_nested_runner(origin.toUtf8().constData(),tool.toUtf8().constData(),depth);
 }
 struct HostCounters {
     qint64 read=-1, written=-1, physical=-1, available=-1;
@@ -90,7 +91,8 @@ struct Snapshot {
     QJsonObject engineContext, engineMeter, engineImpact, estimated;
     QMap<QString,QJsonObject> activity;
     QString collectionError;
-    QJsonArray localUsage, calendarUsage;
+    QJsonArray localUsage;
+    QJsonObject localComparison, widgetComparison;
     qint64 firstLocal=0;
     double sampleSeconds = 0;
     QStringList detected;
@@ -114,6 +116,7 @@ struct Snapshot {
 
 class Reader {
     QDate since, until;
+    bool sampleHost = true;
     std::unique_ptr<void,decltype(&am_engine_v1_close)> session{am_engine_v1_reader(),am_engine_v1_close};
     Snapshot result;
     Processes previous;
@@ -125,6 +128,13 @@ class Reader {
     QElapsedTimer clock;
 public:
     explicit Reader(QDate from = {}, QDate through = {}) : since(from), until(through) {}
+    // Synthetic provider fixtures have no relationship to processes on
+    // this machine. Exclude those inputs before the engine does attribution.
+    static Reader usageFixture(QDate from = {}, QDate through = {}) {
+        Reader reader(from,through);
+        reader.sampleHost = false;
+        return reader;
+    }
     void warmUp();
     void setQuotaObservations(const QJsonObject &windows) { result.quotas=windows; }
     Snapshot scan(const QString &home, const QString &local = {}, bool unlimited = false,bool resourcesOnly=false,bool localOnly=false,bool collect=false);

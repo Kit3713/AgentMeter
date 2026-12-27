@@ -14,6 +14,7 @@ jobs:
       - run: bash Tests/dashboard.sh
       - run: AgentMeter.app/Contents/Helpers/agentmeter --help
       - run: python3 Tests/engine.py AgentMeter.app/Contents/Helpers/agentmeter
+      - run: python3 Tests/fleet_management.py AgentMeter.app/Contents/Helpers/agentmeter
       - name: Upgrade from the published Mac helper with a disposable profile
         if: runner.arch == 'ARM64'
         run: python3 Tests/package_upgrade.py AgentMeter.app/Contents/Helpers/agentmeter
@@ -27,6 +28,7 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
       - run: python3 -B Tests/benchmark_test.py
+      - run: python3 -B Tests/packaging_test.py
       - run: swift test
       - run: swift run agentmeter help --json
       - name: Verify a headless server round trip
@@ -70,12 +72,15 @@ jobs:
           python Tests/accounts.py build-desktop/Release/agentmeter.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python Tests/engine.py build-desktop/Release/agentmeter.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/fleet_management.py build-desktop/Release/agentmeter.exe
       - if: runner.os == 'Linux'
         run: |
           python3 Tests/accounts.py build-desktop/agentmeter
           python3 Tests/aggregator.py build-desktop/agentmeter
           swift build -c release --product agentmeter
           python3 Tests/engine.py .build/release/agentmeter build-desktop/agentmeter
+          python3 Tests/fleet_management.py .build/release/agentmeter build-desktop/agentmeter
       # The Windows offscreen plugin has no system fonts. Capture the native
       # window with synthetic records at laptop display scales as well.
       - if: runner.os == 'Windows'
@@ -116,6 +121,7 @@ jobs:
         run: |
           swift build -c release
           python3 Tests/engine.py .build/release/agentmeter build-desktop/agentmeter
+          python3 Tests/fleet_management.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/accounts.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/aggregator.py .build/release/agentmeter build-desktop/agentmeter
           bash Tests/fresh.sh .build/release/agentmeter build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
@@ -160,6 +166,8 @@ jobs:
           $env:QT_PLUGIN_PATH = $null
           $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
           & $python Tests/engine.py "$target/AgentMeter-CLI/agentmeter.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python Tests/fleet_management.py "$target/AgentMeter-CLI/agentmeter.exe"
       - name: Build and test the Linux AppImage
         if: runner.os == 'Linux'
         run: bash Packaging/Qt/linux.sh
@@ -172,6 +180,7 @@ jobs:
           unset LD_LIBRARY_PATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH DISPLAY WAYLAND_DISPLAY
           python3 Tests/package_upgrade.py "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/engine.py "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/fleet_management.py "$workspace/AgentMeter-CLI/agentmeter"
       - uses: actions/upload-artifact@v4
         if: runner.os != 'macOS'
         with:

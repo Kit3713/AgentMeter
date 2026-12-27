@@ -108,13 +108,8 @@ struct Setup: View {
   }
   func pick() {
     let name = store.label.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard name.range(of: "^[A-Za-z0-9 ._-]{1,32}$", options: .regularExpression) != nil,
-      !store.draft.contains(where: { $0.label.lowercased()==name.lowercased() || $0.key==name.uppercased() }),
-      !["claude","gemini"].contains(name.lowercased()),
-      store.draft.count < 32
-    else {
-      store.note =
-        "Use a unique account label of 1–32 letters, digits, spaces, dots, _ or -. Up to 32 sources."
+    guard ProfileSettings.validLabel(name,in:store.draft) else {
+      store.note = "Choose a unique label starting with a letter or number, up to 32 characters."
       return
     }
     let panel = NSOpenPanel()
@@ -123,39 +118,20 @@ struct Setup: View {
     panel.showsHiddenFiles = true
     panel.message = "Select only this account’s usage log folder."
     guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
-    if (store.sourceKind==1 && url.lastPathComponent != "projects") || (store.sourceKind==0 && url.lastPathComponent != "sessions") {
-      store.note="Choose the Claude projects folder or Codex sessions folder for this login."; return
-    }
-    let path = url.path + "/"
-    guard url.pathComponents.count >= 4,
-      !store.draft.contains(where: { item in
-        let p = item.url.resolvingSymlinksInPath().path + "/"
-        return p.hasPrefix(path) || path.hasPrefix(p)
-      })
-    else {
-      store.note = "Use a dedicated folder that does not overlap another source."
-      return
-    }
-    let key = Source.newKey()
-    store.draft.append(
-      Source(label: name, key: key, kind: store.sourceKind, path: url.path, enabled: true))
+    do {
+      let next = try ProfileSettings.newProfile(kind:store.sourceKind,label:name,url:url,list:store.draft)
+      store.draft.append(next)
+    } catch { store.note = error.localizedDescription; return }
     store.label = ""
     store.note = ""
   }
   func save() {
     do {
-      try ensureSupport()
-      let fd=open(support.appendingPathComponent("sources.lock").path,O_CREAT|O_RDWR|O_NOFOLLOW,0o600)
-      guard fd>=0 else { throw CocoaError(.fileWriteUnknown) }
-      defer { _=close(fd) }
-      guard lockf(fd,F_TLOCK,0)==0 else { store.note="Account settings busy. Try again."; return }
-      if fm.fileExists(atPath:Source.file.path) {
-        guard (try? Source.file.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink)==false,
-          let original=try? JSONDecoder().decode([Source].self,from:Data(contentsOf:Source.file)),original==sources else {
-          store.note="Account list changed or unreadable. Reopen AgentMeter first."; return
-        }
+      _ = try ProfileSettings.update { current in
+        guard current == sources else { throw ProfileSettings.busy }
+        current = store.draft
+        return [:]
       }
-      try JSONEncoder().encode(store.draft).write(to: Source.file, options: .atomic)
       store.settings.set(store.setupClaude, forKey:"checkClaude")
       store.settings.set(store.setupCodex, forKey:"checkCodex")
       store.settings.set(store.setupPoll, forKey:"poll")

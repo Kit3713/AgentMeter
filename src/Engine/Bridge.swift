@@ -15,7 +15,7 @@ enum EngineBridge {
           let payload = (request["payload"] ?? [String:Any]()) as? [String:Any] else {
       throw EngineFailure("Invalid request for AgentMeter engine v1.")
     }
-    let context = try EngineContext.fixture() ?? EngineContext(desktop:spec, quotasOnly:args.first == "quota-bridge")
+    let context = try EngineContext.fixture() ?? EngineContext(desktop:spec, quotasOnly:args.first == "quota-bridge" || args.first == "account-catalog")
     return try EngineContext.$active.withValue(context) {
       let command = request["cli"] as? Bool == true
       if command && (!payload.isEmpty || !EngineRouter.handles(args)) {

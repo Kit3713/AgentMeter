@@ -225,3 +225,57 @@ extension IndexArchiveTests {
     }
   }
 }
+
+extension IndexArchiveTests {
+  func testMixedProfilesStreamTimeIndexWithoutTemporarySort() throws {
+    try isolated { _ in
+      let db = try Archive(write:true)
+      try db.save([("earlier",event(now-10,source:1,session:"CC-early")),
+                   ("later",event(now-1))],changes:[:],samples:[])
+      let query = try XCTUnwrap(db.eventQuery(now-50,now,only:[0,1],helpers:true,lab:true))
+      var plan = [String]()
+      try db.rows("EXPLAIN QUERY PLAN " + query) { plan.append(db.string($0,3)) }
+      XCTAssertTrue(plan.contains { $0.contains("eventTime") }, plan.joined(separator:"\n"))
+      XCTAssertFalse(plan.contains { $0.uppercased().contains("TEMP B-TREE") }, plan.joined(separator:"\n"))
+      XCTAssertEqual(try facts(db).map(\.time),[now-10,now-1])
+      XCTAssertNil(db.eventQuery(0,now,only:[],helpers:false,lab:false))
+    }
+  }
+
+  func testMachineSamplesStreamAndStopEarly() throws {
+    enum End:Error { case requested }
+    try isolated { _ in
+      let db = try Archive(write:true)
+      let samples = [now-1,now-2,now-3].map {
+        Load(t:$0,seconds:1,cores:8,physical:1024,systemCPU:nil,swap:nil,thermal:"Unknown",
+             diskRead:nil,diskWrite:nil,direct:nil,children:nil,other:nil,visible:3,sampled:2)
+      }
+      try db.save([],changes:[:],samples:samples)
+      var times = [Int]()
+      XCTAssertThrowsError(try db.visitLoads(now-5,now) { item in
+        times.append(item.t)
+        throw End.requested
+      }) { XCTAssertTrue($0 is End) }
+      XCTAssertEqual(times,[now-3])
+      XCTAssertEqual(try db.loads(now-3,now-1).map(\.t),[now-3,now-2])
+    }
+  }
+}
+
+extension IndexArchiveTests {
+  func testEmptyLeaseExcludesOtherOwnersAndKeepsHistoryWAL() throws {
+    try isolated { _ in
+      let url = Archive.file
+      let db = try Archive(write:true)
+      try IndexLease.withLock(url) {
+        XCTAssertThrowsError(try IndexLease.withLock(url) { XCTFail("Second owner acquired the same lease") }) {
+          guard case IndexDatabase.Failure.busy = $0 else { return XCTFail("Expected busy") }
+        }
+        var mode = ""
+        try db.rows("PRAGMA journal_mode") { mode = db.string($0,0) }
+        XCTAssertEqual(mode.lowercased(),"wal")
+      }
+      XCTAssertNoThrow(try IndexLease.withLock(url) {})
+    }
+  }
+}

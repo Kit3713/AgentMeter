@@ -15,6 +15,8 @@ struct EngineFailure: LocalizedError {
 enum EngineRouter {
   static let help = [
     "index": IndexCommand.help,
+    "accounts": AccountCommand.help,
+    "helpers": AccountCommand.helperHelp,
     "discover": DiscoveryCommand.help,
     "prices": "agentmeter prices [--json]   Effective USD rates per million tokens and dated revisions.",
     "manage": FleetControlCommand.help,
@@ -24,9 +26,11 @@ enum EngineRouter {
     "tps": "agentmeter tps [--json]   Last completed clock minute, with measured throughput where available.",
     "tree": ExecutionCommand.help,
     "quotas": QuotaCommand.help,
+    "wait": Report.waitGuide,
     "incidents": DiagnosticsCommand.help,
     "lab": LabCommand.help,
     "finance": FinanceCommand.help,
+    "savings": SavingsCommand.help,
   ]
 
   static func handles(_ args:[String]) -> Bool {
@@ -51,6 +55,12 @@ enum EngineRouter {
       guard flags.isEmpty || flags == ["--json"] else { throw EngineFailure("Use agentmeter prices [--json]") }
       return try PriceBook.pricesJSON(at:now)
     case "discover": return try DiscoveryCommand.run(flags, now:now)
+    case "accounts": return try AccountCommand.run(flags,now:now)
+    case "helpers": return try AccountCommand.helpers(flags,now:now)
+    case "account-catalog":
+      guard let directory = EngineContext.active?.quotaStorage else { throw ProfileSettings.invalid }
+      if flags.isEmpty { return try ProfileSettings.desktopRows(directory) }
+      return try ProfileSettings.edit(flags)
     case "index":
       var result = try IndexCommand.run(flags, now:now)
       if ProcessInfo.processInfo.environment["AGENTMETER_TEST_HOME"] != nil, EngineContext.active != nil {
@@ -61,9 +71,11 @@ enum EngineRouter {
     case "analytics": return try AnalyticsCommand.run(flags, now:now)
     case "tree": return try ExecutionCommand.run(flags, now:now)
     case "quotas": return try QuotaCommand.run(flags, now:now)
+    case "wait": return try QuotaWait.run(flags, now:now)
     case "quota-bridge": return try QuotaBridge.run(flags, now:now, payload:payload)
     case "incidents": return try DiagnosticsCommand.run(flags, now:now)
     case "finance": return try FinanceCommand.run(flags, now:now)
+    case "savings": return try SavingsCommand.run(flags, now:now)
     case "lab": return try LabCommand.run(flags, now:now)
     case "query", "models", "tps":
       if name != "query" && !flags.isEmpty && flags != ["--json"] {
@@ -122,6 +134,7 @@ enum EngineRouter {
     if !args.contains("--json") {
       if let guide = result["help"] as? String { return guide }
       if args.contains("--csv"), let csv = result["csv"] as? String { return csv }
+      if name == "savings" { return SavingsCommand.table(result) }
       if name == "prices", let catalog = result["rates"] as? [String:[Double]] {
         let head = (["Model"] + PriceBook.fields).joined(separator:"\t")
         let rows = catalog.keys.sorted().map { key in
@@ -133,6 +146,7 @@ enum EngineRouter {
       if name == "tree" { return ExecutionCommand.table(result) }
       if name == "lab" { return LabCommand.table(result) }
       if name == "quotas" { return QuotaCommand.table(result) }
+      if name == "wait" { return QuotaWait.table(result) }
       if name == "incidents" { return DiagnosticsCommand.text(result) }
       if name == "query" { return Report.table(result, compare:args.contains("--compare")) }
       if name == "models" {

@@ -35,12 +35,10 @@ struct ExecutionOptions {
     state = options["--state"]
     if let state, !["busy", "recent", "waiting", "finished", "unknown"].contains(state) { throw bad }
     if let value = options["--account"] {
-      let matches = sources.indices.filter {
-        sources[$0].enabled && (keys[$0].caseInsensitiveCompare(value) == .orderedSame ||
-          providers[$0].caseInsensitiveCompare(value) == .orderedSame)
+      guard let index = ProfileSettings.resolve(value, in:sources), sources[index].enabled else {
+        throw EngineFailure("Use one enabled account key from agentmeter sources.")
       }
-      guard matches.count == 1 else { throw EngineFailure("Use one enabled account key from agentmeter sources.") }
-      account = matches[0]
+      account = index
     } else {
       account = nil
     }
@@ -71,7 +69,7 @@ enum ExecutionCommand {
     let snapshot = options.live ? ExecutionSnapshot.load(now: now) : ExecutionSnapshot(now: now)
     let db = try? Archive()
     guard db != nil || snapshot.meter != nil || snapshot.impact != nil else {
-      throw EngineFailure("No indexed usage or fresh activity. Start the collector or run agentmeter index.", 2)
+      throw EngineFailure("No indexed usage or fresh activity. Start the collector or run agentmeter index update.", 2)
     }
     do {
       return try ExecutionTree(options, archive: db, snapshot: snapshot).report()

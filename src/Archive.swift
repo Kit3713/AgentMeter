@@ -347,10 +347,9 @@ final class Archive: IndexDatabase {
     }
     return result
   }
-  func visit(_ start: Int, _ end: Int, only: Set<Int>? = nil, helpers: Bool = false, lab: Bool = false,
-             _ block: (String, Fact) throws -> Void) throws {
+  func eventQuery(_ start:Int, _ end:Int, only:Set<Int>?, helpers:Bool, lab:Bool) -> String? {
     let selected = only.map { $0.compactMap { ids[$0] }.map(String.init).joined(separator:",") } ?? visible
-    if selected.isEmpty { return }
+    if selected.isEmpty { return nil }
     // A profile-first scan across several profiles must sort all selected
     // rows by time. Stream the time index instead to avoid temp-file writes.
     let order = version > 0 && selected.contains(",") ? " INDEXED BY eventTime" : ""
@@ -368,10 +367,17 @@ final class Archive: IndexDatabase {
       join += " LEFT JOIN lab_events USING(src,eid,t,model)"
       field += ",lab_events.data"
     } else { field += ",NULL" }
+    return """
+      SELECT src,eid,t,model,session,fresh,cached,output,w,r,\(field) FROM events\(order)\(join)
+      WHERE t>=\(start) AND t<\(end) AND src IN (\(selected)) ORDER BY t
+      """
+  }
+
+  func visit(_ start: Int, _ end: Int, only: Set<Int>? = nil, helpers: Bool = false, lab: Bool = false,
+             _ block: (String, Fact) throws -> Void) throws {
+    guard let sql = eventQuery(start,end,only:only,helpers:helpers,lab:lab) else { return }
     let decoder = JSONDecoder()
-    try rows(
-      "SELECT src,eid,t,model,session,fresh,cached,output,w,r,\(field) FROM events\(order)\(join) WHERE t>=\(start) AND t<\(end) AND src IN (\(selected)) ORDER BY t"
-    ) { s in
+    try rows(sql) { s in
       guard let i = lookup[int(s, 0)] else { return }
       var c = Counts(fresh:int(s,5),cached:int(s,6),output:int(s,7),write:optionalInt(s,8),reasoning:optionalInt(s,9))
       if sqlite3_column_type(s,10) != SQLITE_NULL {
@@ -475,34 +481,51 @@ final class Archive: IndexDatabase {
       result[key] = value as Any? ?? NSNull()
     }
     let meta = try settings()
-    for key in ["retentionDays","retentionCutoff","lastIndexed","unreadable","unfinished","oversized"] {
+    for key in ["retentionDays","retentionCutoff","lastIndexed","unreadable","unfinished","oversized","offline"] {
       result[key] = meta[key] as Any? ?? NSNull()
     }
     result["partial"] = meta["partial"].map { $0 != 0 } as Any? ?? NSNull()
     return result
   }
-  func loads(_ start: Int, _ end: Int) throws -> [Load] {
-    var result = [Load]()
+  func visitLoads(_ start:Int, _ end:Int, _ visit:(Load) throws -> Void) throws {
     let decoder = JSONDecoder()
     try rows("SELECT data FROM machine WHERE t>=\(start) AND t<\(end) ORDER BY t") { s in
       if let item = try? decoder.decode(Load.self, from: Data(string(s, 0).utf8)) {
-        result.append(item)
+        try visit(item)
       }
     }
+  }
+  func loads(_ start: Int, _ end: Int) throws -> [Load] {
+    var result = [Load]()
+    try visitLoads(start,end) { result.append($0) }
     return result
   }
-  // Bucket each event once so all periods use the same SQLite snapshot.
-  func costBuckets(_ indices: [Int], today: Int, week: Int, now: Int,
-                   threshold: Int, visit: (Int, Bool, Counts, Int, Int) -> Void) throws {
-    let list = indices.compactMap { ids[$0] }.map(String.init).joined(separator: ",")
+  // One indexed query for rolling and calendar views. Disjoint time ranges
+  // count each event once without a GROUP BY sort or per-record Swift objects.
+  func costBuckets(_ indices: [Int], boundaries: [Int], now: Int, threshold: Int,
+                   visit: (Savings.Period, Int) -> Void) throws {
+    let list = Set(indices.compactMap { ids[$0] }).sorted().map(String.init).joined(separator: ",")
     guard !list.isEmpty else { return }
-    try rows("""
-      SELECT CASE WHEN t >= \(today) THEN 0 WHEN t >= \(week) THEN 1 ELSE 2 END,
-             (fresh + cached > \(threshold)), SUM(fresh), SUM(cached), SUM(output), MIN(t), COUNT(*)
-      FROM events WHERE src IN (\(list)) AND t >= 0 AND t <= \(now)
-      GROUP BY 1, 2
-      """) { s in
-        visit(int(s,0), int(s,1) != 0, Counts(fresh:int(s,2),cached:int(s,3),output:int(s,4)), int(s,5), int(s,6))
+    guard (0...253_402_300_799).contains(now), (1...5).contains(boundaries.count) else { throw Failure.database }
+    let edges = Set(boundaries.filter { $0 > 0 && $0 <= now } + [0, now + 1]).sorted()
+    let long = "(fresh + cached > \(threshold))"
+    let ranges = zip(edges, edges.dropFirst()).map { start, end in
+      """
+      SELECT MIN(t), COUNT(*), SUM(fresh), SUM(cached), SUM(output),
+             SUM(CASE WHEN \(long) THEN fresh ELSE 0 END),
+             SUM(CASE WHEN \(long) THEN cached ELSE 0 END),
+             SUM(CASE WHEN \(long) THEN output ELSE 0 END), SUM(\(long))
+      FROM events WHERE src IN (\(list)) AND t>=\(start) AND t<\(end)
+      """
+    }
+    try rows(ranges.joined(separator:" UNION ALL ")) { s in
+      guard let first = optionalInt(s, 0) else { return }
+      for i in Int32(1)...Int32(8) {
+        guard let n = optionalInt(s, i), (0...1_000_000_000_000_000).contains(n) else { throw Failure.database }
+      }
+      let counts = Counts(fresh:int(s,2), cached:int(s,3), output:int(s,4))
+      let higher = Counts(fresh:int(s,5), cached:int(s,6), output:int(s,7))
+      visit(Savings.Period(id:"", counts:counts, longCounts:higher, records:int(s,1), longRecords:int(s,8)), first)
     }
   }
 }

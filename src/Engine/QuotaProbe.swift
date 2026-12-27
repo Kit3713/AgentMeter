@@ -157,7 +157,14 @@ enum PlanProbe {
         if !result.0.isEmpty { return result }
       }
     }
-    if tool == .agy && p.isRunning { return ([],failure) }
+    if tool == .agy {
+      // Pipe EOF can precede Foundation's child exit notification.
+      let grace = min(deadline, ProcessInfo.processInfo.systemUptime + 0.5)
+      while p.isRunning && ProcessInfo.processInfo.systemUptime < grace {
+        Thread.sleep(forTimeInterval:0.01)
+      }
+      guard !p.isRunning, p.terminationStatus == 0 else { return ([],failure) }
+    }
     return parse(tool,bytes:buffer,now:epoch())
   }
   #endif

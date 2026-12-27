@@ -22,6 +22,42 @@ enum AnalyticsWorkspace {
   private static func choices(_ values: [String]) -> [[String: String]] {
     values.map { ["id": $0, "title": title($0)] }
   }
+  /// Each field supplies a query with incompatible selectors removed.
+  /// The front ends append only the single value entered by the user.
+  private static func refinements(_ query: AnalyticsQuery, selection: [String: String]) -> [[String: Any]] {
+    var fields = [(String, String, String)]()
+    if query.fleet { fields.append(("machine", "Machine", "Alias or stable machine ID")) }
+    if !query.hostMetric {
+      fields += [
+        ("provider", "Provider", "Provider family, e.g. Codex or Claude"),
+        ("account", "Account", query.fleet ? "Synchronized account key" : "Account key or label")
+      ]
+    }
+    if !query.fleet {
+      fields += [
+        ("model", "Model contains", "Part of the recorded model name"),
+        ("exact-model", "Exact model", "Complete recorded model name"),
+        ("project", "Project", "Project alias in Finance"),
+        ("task", "Task", "Task alias in Finance"),
+        ("session", "Session", "Short session key including its profile"),
+        ("helper", "Helper", "Session key followed by / and the helper ID")
+      ]
+    }
+    fields += [("weekday", "Weekday", "Monday = 1, Sunday = 7"), ("hour", "Hour", "Clock hour from 0 through 23")]
+    return fields.map { id, label, hint in
+      let key = "--" + id
+      var base = selection
+      base["--offset"] = nil
+      base["--unassigned-" + id] = nil
+      base[key] = nil
+      if id == "model" || id == "exact-model" {
+        base["--model"] = nil
+        base["--exact-model"] = nil
+      }
+      return ["id": key, "title": label, "hint": hint, "value": selection[key] ?? "", "options": base]
+    }
+  }
+
   private static func dateRange(_ range: Range<Int>, _ zone: TimeZone) -> String {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -147,6 +183,7 @@ enum AnalyticsWorkspace {
     }
     var workspace: [String: Any] = [
       "selection": selection, "groups": choices(groups), "metrics": choices(metrics), "filters": chips,
+      "refinements": refinements(query, selection: selection),
       "mode": dimension, "modes": modes, "saved": saved,
       "range": dateRange(query.period, query.zone), "timings": timings(result["overall"] as? [String: Any] ?? [:])
     ]

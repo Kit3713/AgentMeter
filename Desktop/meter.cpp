@@ -418,8 +418,8 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
     Sample self;
     QSettings prefs;
     const bool children=prefs.value("includeChildren",true).toBool();
-    const auto current = processes(&self,children);
-    const auto host=hostCounters();
+    const auto current = sampleHost ? processes(&self,children) : Processes{};
+    const auto host = sampleHost ? hostCounters() : HostCounters{};
     const auto elapsed = clock.isValid() ? clock.elapsed()/1000.0 : 0;
     result.sampleSeconds = elapsed;
     result.impact = rates(previous,current,elapsed,QThread::idealThreadCount());
@@ -441,7 +441,7 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
     QVector<AMGPUProcess> gpuRows;
     gpuRows.reserve(ids.size());
     for (auto pid : ids) gpuRows.append({qint32(pid),current.value(pid).born,-1});
-    const auto busy = am_gpu_sample(gpu.get(),gpuRows.data(),size_t(gpuRows.size()),elapsed);
+    const auto busy = sampleHost ? am_gpu_sample(gpu.get(),gpuRows.data(),size_t(gpuRows.size()),elapsed) : -1;
     if (busy>=0) result.impact["systemGPUPercent"] = busy;
 #endif
     for (qsizetype i=0; i<ids.size(); ++i) {
@@ -496,7 +496,8 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
         result.quotas={};
         result.estimated={};
         result.localUsage={};
-        result.calendarUsage={};
+        result.localComparison = {};
+        result.widgetComparison = {};
         result.localRates={};
         mergeBuckets(result,Snapshot{},0);
         refreshActivity(result,{});
@@ -512,7 +513,8 @@ Snapshot Reader::scan(const QString &home, const QString &local, bool unlimited,
                    answer.value("cacheError").toBool();
     result.localUsage=answer.value("localUsage").toArray();
     result.firstLocal=answer.value("firstLocal").toInteger();
-    result.calendarUsage=answer.value("calendarUsage").toArray();
+    result.localComparison = answer.value("localComparison").toObject();
+    result.widgetComparison = answer.value("widgetComparison").toObject();
     if (localOnly) return result;
     if (answer.contains("replaceFrom")) mergeBuckets(result,std::move(changed),answer.value("replaceFrom").toInteger());
     result.engineMeter=answer.value("meter").toObject();

@@ -97,42 +97,19 @@ struct MachineReport: Identifiable, Codable {
             writeBytesPerSecond ?? -1, tenths(runtimeCPUPercent)]
   }
   var localUsage:[[String:Int]]?
-  var savings:Savings? {
-    guard let localUsage,localUsage.count==3 else { return nil }
-    var result=Savings()
-    let fields=["input","cached","output","records","longInput","longCached","longOutput","longPrompts"]
-    for (i,r) in localUsage.enumerated() {
-      guard r.count==fields.count else { return nil }
-      for (j,key) in fields.enumerated() {
-        guard let n=r[key], (0...1000000000000000).contains(n),
-              j<4 || n<=r[fields[j-4],default:0], i==0 || n>=localUsage[i-1][key,default:0] else { return nil }
-      }
-      result.periods[i].counts=Counts(fresh:r["input"]!,cached:r["cached"]!,output:r["output"]!)
-      result.periods[i].longCounts=Counts(fresh:r["longInput"]!,cached:r["longCached"]!,output:r["longOutput"]!)
-      result.periods[i].records=r["records"]!
-      result.periods[i].longRecords=r["longPrompts"]!
-    }
-    return result
+  var savings: Savings? {
+    guard tokensPartial != true, let localUsage, (localUsage.last?["records"] ?? 0) > 0 else { return nil }
+    return Savings(reported: localUsage)
   }
-  static func comparison(_ reports:[MachineReport],_ now:Int) -> (Savings,Int,Int) {
-    let live=reports.filter{$0.fresh(now)}
-    let measured=live.compactMap{$0.savings}
-    var total=Savings()
-    for s in measured {
-      for i in total.periods.indices {
-        total.periods[i].counts += s.periods[i].counts
-        total.periods[i].longCounts += s.periods[i].longCounts
-        total.periods[i].records += s.periods[i].records
-        total.periods[i].longRecords += s.periods[i].longRecords
-      }
+  static func comparison(_ reports: [MachineReport], _ now: Int) -> (Savings, Int, Int) {
+    var total = Savings(), covered = 0, live = 0
+    for report in reports where report.fresh(now) {
+      live += 1
+      guard let estimate = report.savings else { continue }
+      for i in total.periods.indices { total.periods[i].add(estimate.periods[i]) }
+      covered += 1
     }
-    return (total,measured.count,live.count)
-  }
-  static func fleetSavings(_ args:[String]) {
-    guard args.count<=3 && args.dropFirst().allSatisfy({["--fleet","--json"].contains($0)}) else { Report.fail("agentmeter savings --fleet [--json]") }
-    let (result,count,hosts)=comparison(combined(folder).items,epoch())
-    guard count>0 else { Report.fail("No fresh hosts reported local savings.",2) }
-    result.printComparison(json:args.contains("--json"),reporting:count,hosts:hosts)
+    return (total, covered, live)
   }
   var history:[[Int]]?
   mutating func includeHistory(_ prior:inout [[Int]]) {
@@ -234,7 +211,7 @@ struct MachineReport: Identifiable, Codable {
   init(name: String, platform: String, sample: Impact) {
     let l = sample.load
     id = name
-    machineID = (try? FleetPolicy.load())?.machineID
+    machineID = (try? FleetPolicy.load())?.publicID
     agentMeterVersion = AM_VERSION
     self.platform = platform
     timestamp = l.t
@@ -258,7 +235,7 @@ struct MachineReport: Identifiable, Codable {
   func fresh(_ now: Int) -> Bool { (now - 150...now + 10).contains(timestamp) }
   var valid: Bool {
     guard machineID.map(FleetID.valid) ?? true, agentMeterVersion.map(FleetID.validVersion) ?? true,
-      localUsage==nil || savings != nil, version == 1, Self.validName(id), ["macOS","Linux","Windows"].contains(platform),
+      localUsage.map({ Savings(reported: $0) != nil }) ?? true, version == 1, Self.validName(id), ["macOS","Linux","Windows"].contains(platform),
       (1...65536).contains(cores), (1...4102444800).contains(timestamp),
       sampleSeconds.isFinite, sampleSeconds > 0, sampleSeconds <= 95,
       (0...10000000).contains(linked), (0...linked).contains(measured),
@@ -312,12 +289,16 @@ struct MachineReport: Identifiable, Codable {
     var connections = [String:String]()
     var ignored = 0
     var unavailable = false
+    // A valid SSH registration can share its installation with another alias.
+    // Its connection still exists even though only one row contributes totals.
+    var directAliases = [String:String]()
 
     /// Both identity and label are unique in a visible fleet. An identity
     /// collision never upgrades a folder or hub into an SSH target.
     mutating func insert(_ item: MachineReport, via route: String, now: Int, policy: FleetPolicy? = nil) {
       let alias = item.id.lowercased()
       guard policy?.accepts(item) != false else { ignored += 1; return }
+      if route == "ssh", let machineID = item.machineID { directAliases[alias] = machineID }
       let matches = items.indices.filter { i in
         items[i].id.lowercased() == alias || (item.machineID != nil && items[i].machineID == item.machineID)
       }

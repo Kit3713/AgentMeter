@@ -1,0 +1,96 @@
+"""Run the installed CLI against two synthetic Fleet routes and a local role.
+
+No SSH, runtime, installer or personal settings. Require the engine's explicit
+test-profile acknowledgement before issuing even a local configuration change.
+"""
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def check(binary: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="AgentMeter control ") as folder:
+        home = Path(folder)
+        env = dict(os.environ, HOME=folder, CFFIXED_USER_HOME=folder,
+                   XDG_CONFIG_HOME=folder, XDG_DATA_HOME=folder, AGENTMETER_TEST_HOME=folder)
+        for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "SSH_CONNECTION", "SSH_ORIGINAL_COMMAND"):
+            env.pop(key, None)
+        (home / ".agentmeter-test").touch()
+
+        def invoke(*args, fail=False):
+            result = subprocess.run([str(binary), *args, "--json"], env=env, timeout=20,
+                                    stdin=subprocess.DEVNULL, capture_output=True)
+            if fail:
+                assert result.returncode in (1, 2) and not result.stdout, (args[0], args[1])
+                return None
+            assert result.returncode == 0, (args[0], args[1], result.returncode, result.stderr[:100])
+            return json.loads(result.stdout)
+
+        if invoke("index", "status").get("testProfile") is not True:
+            raise RuntimeError("This build does not acknowledge an isolated test profile")
+        data = home / "data"
+        assert invoke("manage", "identity")["machineID"] is None
+        assert not (data / "fleet-policy.json").exists()
+        invoke("manage", "preview", "@local", "suspend", fail=True)
+        machine = invoke("manage", "identity", "--apply")["machineID"]
+        assert re.fullmatch("[0-9a-f]{32}", machine)
+        assert invoke("manage", "identity")["machineID"] == machine
+        assert (data / "fleet-policy.json").is_file()
+        invoke("manage", "grant", "self", "--role", "observer", "--allow", "maintenance", "--apply", fail=True)
+        role = ("manage", "grant", "self", "--role", "operator", "--allow", "configuration,maintenance")
+        assert not invoke(*role)["applied"]
+        assert not invoke("manage", "grants")["rows"]
+        assert invoke(*role, "--apply")["applied"]
+        first = invoke("manage", "preview", "@local", "interval", "120")
+        assert first["phase"] == "prepared" and first["before"] == "60" and first["after"] == "120"
+        assert invoke("manage", "identity")["intervalSeconds"] == 60
+        apply = ("manage", "apply", "@local", first["request"])
+        invoke(*apply, fail=True)
+        assert invoke(*apply, "--apply")["phase"] == "verified"
+        assert invoke("manage", "identity")["intervalSeconds"] == 120
+        invoke(*apply, "--apply", fail=True)
+        recovery = invoke("manage", "recover", "@local", first["request"])
+        assert recovery["phase"] == "prepared" and recovery["after"] == "60"
+        assert invoke("manage", "apply", "@local", recovery["request"], "--apply")["applied"]
+        assert invoke("manage", "identity")["intervalSeconds"] == 60
+        pending = invoke("manage", "preview", "@local", "suspend")
+        assert invoke("manage", "deny", "self", "--apply")["applied"]
+        invoke("manage", "apply", "@local", pending["request"], "--apply", fail=True)
+        assert not invoke("manage", "identity")["suspended"]
+        rows = invoke("manage", "audit", "--request", recovery["request"])["rows"]
+        assert [r["outcome"] for r in rows] == ["verified", "executing", "prepared"]
+
+        # The same installation arrives through two older-style alias files.
+        # Today's cumulative counters must not become synthetic minute events.
+        direct = data / "DirectFleet"
+        direct.mkdir()
+        now = int(time.time())
+        sample = dict(version=1, id="bench", timestamp=now, cores=8, platform="Linux",
+                      linked=1, measured=1, sampleSeconds=5, runtimes=[], machineID="1"*32,
+                      agentMeterVersion="0.6.2", aiCPUPercent=24, aiMemoryBytes=100,
+                      tools=[], history=[[now-60, 0, -1, 0, -1], [now, 240, 100, -1, -1]])
+        for name in ("bench", "alias"):
+            old = dict(sample, id=name, privateTitle="private-value")
+            (direct / (name + ".agentmeter.json")).write_text(json.dumps(old), encoding="utf-8")
+        hosts = invoke("manage", "list")["rows"]
+        assert len(hosts) == 1 and hosts[0]["state"] == "fresh" and not hosts[0]["controlRoute"]
+        history = invoke("manage", "history", hosts[0]["host"])["rows"]
+        assert len(history) == 2 and history[0]["cpuPct"] == 0 and history[0]["memoryBytes"] is None
+        assert history[1]["cpuPct"] == 24 and history[1]["writeBps"] is None
+        panel = invoke("manage", "panel")
+        assert len(panel["sections"]) == 3 and "private-value" not in json.dumps(panel)
+        assert home.as_posix() not in json.dumps(panel)
+        print("PASS", binary.name, "isolated Fleet policy, preview, recovery, revocation and identity deduplication")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit("Usage: python3 Tests/fleet_management.py CLI [CLI ...]")
+    for name in sys.argv[1:]:
+        check(Path(name).resolve())

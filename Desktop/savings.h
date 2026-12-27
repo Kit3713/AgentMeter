@@ -1,78 +1,75 @@
 #pragma once
-#include <QtCore>
-#include <AgentMeterCore.h>
+#include <QtWidgets>
 
-namespace Savings {
-// Report numeric buckets only. The receiving app recomputes prices using the
-// same catalog as the sender. Never apply a long tier to a whole day's tokens.
-inline const QStringList periods{"Today","7 days","All recorded"};
-inline const QStringList models{"Claude Opus 5.6","Claude Sonnet 5.6","Claude Haiku 5.5"};
-inline const QStringList fields{"input","cached","output","records","longInput","longCached","longOutput","longPrompts"};
-inline AMRate rate(int i) {
-    const char *ids[]={"claude-opus-5-6","claude-sonnet-5-6","claude-haiku-5-5"};
-    return am_find_rate(ids[i]);
-}
-inline QJsonArray combine(QJsonArray total,const QJsonArray &usage) {
-    if (usage.size()!=3) return total;
-    for (int i=0;i<3;++i) {
-        auto entry=total.size()>i ? total[i].toObject() : QJsonObject{};
-        for (auto key:fields) entry[key]=entry.value(key).toInteger()+usage[i][key].toInteger();
-        if (total.size()>i) total[i]=entry; else total.append(entry);
+// Comparison and widget values arrive with the background Swift projection.
+// Rendering this table never opens an archive or reprices a host's usage.
+class CostComparison final : public QTableWidget {
+    Q_DISABLE_COPY_MOVE(CostComparison)
+    QJsonObject displayed;
+
+public:
+    CostComparison() {
+        horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        horizontalHeader()->setMinimumSectionSize(95);
+        verticalHeader()->hide();
+        verticalHeader()->setDefaultSectionSize(26);
+        setEditTriggers(QAbstractItemView::NoEditTriggers);
+        setAlternatingRowColors(true);
+        setMinimumHeight(160);
+        setMaximumHeight(265);
+        setAccessibleName("Local usage at Claude API prices in USD");
+        hide();
     }
-    return total;
-}
-inline bool valid(const QJsonArray &a) {
-    if (a.size()!=3) return false;
-    for (int i=0;i<3;++i) {
-        const auto r=a[i].toObject();
-        if (r.size()!=fields.size()) return false;
-        for (int k=0;k<fields.size();++k) {
-            auto n=r.value(fields[k]).toInteger(-1);
-            if (n<0 || n>1000000000000000LL || (k>=4 && n>r.value(fields[k-4]).toInteger()) ||
-                (i && n<a[i-1][fields[k]].toInteger())) return false;
+
+    void load(const QJsonObject &comparison) {
+        const auto periods = comparison.value("periods").toArray();
+        const auto rates = comparison.value("ratesPerMillion").toArray();
+        if (periods.isEmpty() || rates.isEmpty()) { hide(); return; }
+        if (displayed == comparison) { show(); return; }
+        displayed = comparison;
+        clearContents();
+        QStringList headings = {"Claude API equivalent"};
+        for (const QJsonValue period : periods) headings.append(period["period"].toString());
+        setColumnCount(int(headings.size()));
+        setHorizontalHeaderLabels(headings);
+        horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);
+        static const QStringList keys = {"total","input","cached","output","records","longPrompts",
+                                         "longInput","longCached","longOutput"};
+        static const QStringList titles = {"Total tokens","Fresh input","Cache reads","Output","Requests",
+                                           "Long prompts","Long · fresh input","Long · cache reads","Long · output"};
+        const int count = int(rates.size());
+        setRowCount(count + int(keys.size()));
+        for (int i = 0; i < rowCount(); ++i) {
+            const auto title = i < count ? rates.at(i)["model"].toString() : titles.at(i-count);
+            auto *label = new QTableWidgetItem(title);
+            setItem(i,0,label);
+            if (i < count) {
+                const auto rate = rates.at(i);
+                label->setToolTip(QString("USD per million   ·   Input %1   ·   Cache %2   ·   Output %3")
+                    .arg(rate["input"].toDouble()).arg(rate["cached"].toDouble()).arg(rate["output"].toDouble()));
+            }
+            for (int j = 0; j < periods.size(); ++j) {
+                const auto row = periods.at(j);
+                auto *cell = new QTableWidgetItem;
+                cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                if (i < count) {
+                    cell->setText(row["labels"][title].toString("—"));
+                    const auto parts = row["components"][title];
+                    if (parts.isObject()) {
+                        cell->setToolTip(QString("USD   ·   Input %1   ·   Cache %2   ·   Output %3")
+                            .arg(parts["input"].toDouble(),0,'f',6).arg(parts["cached"].toDouble(),0,'f',6)
+                            .arg(parts["output"].toDouble(),0,'f',6));
+                    }
+                    cell->setForeground(QColor("#62d7c3"));
+                } else {
+                    const auto n = row[keys.at(i-count)];
+                    cell->setText(n.isDouble() ? QLocale().toString(n.toInteger()) : QString("—"));
+                }
+                setItem(i,j+1,cell);
+            }
         }
+        setToolTip("Rates dated " + comparison.value("pricesChecked").toString() +
+                   " · " + comparison.value("assumptions").toString());
+        show();
     }
-    return true;
-}
-inline QJsonObject estimate(const QJsonArray &usage) {
-    QJsonArray rows,prices;
-    for (int j=0;j<models.size();++j) {
-        auto r=rate(j);
-        prices.append(QJsonObject{{"model",models[j]},{"input",r.input},{"cached",r.read},{"output",r.output},
-            {"threshold",r.threshold},{"inputMultiplier",r.longInput},{"outputMultiplier",r.longOutput}});
-    }
-    for (int i=0;i<usage.size() && i<3;++i) {
-        auto row=usage[i].toObject();
-        QJsonObject cost,components;
-        for (int j=0;j<models.size();++j) {
-            auto r=rate(j);
-            auto part=[&](int index,double price,double multiplier) {
-                return (row.value(fields[index]).toDouble()+(multiplier-1)*row.value(fields[index+4]).toDouble())*price/1e6;
-            };
-            const double input=part(0,r.input,r.longInput),cached=part(1,r.read,r.longInput),output=part(2,r.output,r.longOutput);
-            cost[models[j]]=input+cached+output;
-            components[models[j]]=QJsonObject{{"input",input},{"cached",cached},{"output",output}};
-        }
-        row["total"]=row.value("input").toInteger()+row.value("cached").toInteger()+row.value("output").toInteger();
-        row["period"]=periods[i]; row["cost"]=cost; row["components"]=components; rows.append(row);
-    }
-    return {{"currency","USD"},{"estimate",true},{"basis","Claude API list prices"},{"pricesChecked","2026-12-23"},
-        {"assumptions","Cache writes count as fresh input. Haiku uses 5x above 100,000 input tokens including cache reads. Excludes hardware, power and subscriptions."},
-        {"ratesPerMillion",prices},{"periods",rows}};
-}
-inline QString dollars(double usd) {
-    return usd>0 && usd<.01 ? "<$0.01" : "$"+QString::number(usd,'f',2);
-}
-inline QString text(const QJsonArray &usage) {
-    QStringList lines;
-    for (QJsonValue p:estimate(usage).value("periods").toArray()) {
-        QStringList costs;
-        for (auto model:models) costs<<model+" "+dollars(p["cost"][model].toDouble());
-        lines<<p["period"].toString()+"   "+costs.join("   ·   ");
-        lines<<QString("  %1 tokens · %2 input · %3 cached · %4 output · %5 requests · %6 long")
-            .arg(p["total"].toInteger()).arg(p["input"].toInteger()).arg(p["cached"].toInteger())
-            .arg(p["output"].toInteger()).arg(p["records"].toInteger()).arg(p["longPrompts"].toInteger());
-    }
-    return lines.join("\n");
-}
-}
+};

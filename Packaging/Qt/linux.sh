@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-version=$(python3 -c "import plistlib;print(plistlib.load(open('Info.plist','rb'))['CFBundleShortVersionString'])")
+version=$(python3 Packaging/Qt/release_version.py)
 qt=$(qtpaths6 --query QT_INSTALL_PREFIX || qtpaths --query QT_INSTALL_PREFIX)
 engine="$(swift build --scratch-path build-desktop/swift -c release --show-bin-path)/libAgentMeterEngine.so"
 runtime=$(swiftc -print-target-info | python3 -c 'import json,sys; print(":".join(json.load(sys.stdin)["paths"]["runtimeLibraryPaths"]))')

@@ -82,57 +82,6 @@ public:
     }
 };
 
-class CostComparison : public QTableWidget {
-public:
-    CostComparison() {
-        setColumnCount(4);
-        setHorizontalHeaderLabels(QStringList{"Claude API equivalent"}+Savings::periods);
-        horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-        horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);
-        horizontalHeader()->setMinimumSectionSize(95);
-        verticalHeader()->hide();
-        verticalHeader()->setDefaultSectionSize(26);
-        setEditTriggers(QAbstractItemView::NoEditTriggers);
-        setAlternatingRowColors(true);
-        setMinimumHeight(160);
-        setMaximumHeight(265);
-        setAccessibleName("Local usage at Claude API prices in USD");
-        hide();
-    }
-    void load(const QJsonArray &usage) {
-        if (usage.isEmpty()) { hide(); return; }
-        show();
-        auto amounts=Savings::estimate(usage);
-        const auto periods=amounts.value("periods").toArray();
-        const QStringList names=Savings::models+QStringList{"Total tokens","Fresh input","Cache reads","Output","Requests","Long prompts",
-            "Long · fresh input","Long · cache reads","Long · output"};
-        setRowCount(int(names.size()));
-        for (int i=0;i<names.size();++i) {
-            auto label=new QTableWidgetItem(names[i]);
-            setItem(i,0,label);
-            if (i<3) {
-                auto rate=Savings::rate(i);
-                label->setToolTip(QString("USD per million   ·   Input %1   ·   Cache %2   ·   Output %3").arg(rate.input).arg(rate.read).arg(rate.output));
-            }
-            for (int j=0;j<periods.size();++j) {
-                const auto r=periods.at(j);
-                const QStringList keys{"total","input","cached","output","records","longPrompts","longInput","longCached","longOutput"};
-                auto item=new QTableWidgetItem(i<3 ? Savings::dollars(r["cost"][names[i]].toDouble()) :
-                    QLocale().toString(r[keys[i-3]].toInteger()));
-                item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
-                if (i<3) {
-                    auto c=r["components"][names[i]];
-                    item->setToolTip(QString("USD   ·   Input %1   ·   Cache %2   ·   Output %3").arg(c["input"].toDouble(),0,'f',6)
-                        .arg(c["cached"].toDouble(),0,'f',6).arg(c["output"].toDouble(),0,'f',6));
-                    item->setForeground(QColor("#62d7c3"));
-                }
-                setItem(i,j+1,item);
-            }
-        }
-        setToolTip("Rates dated "+amounts.value("pricesChecked").toString()+" · "+amounts.value("assumptions").toString());
-    }
-};
-
 class RateCell final : public QTableWidgetItem {
 public:
     explicit RateCell(const QJsonValue &n) : QTableWidgetItem(byteLabel(n,true)) {
@@ -350,7 +299,7 @@ class Insights : public QWidget {
         bool local = page==3;
         if (local) {
             fillInference();
-            savings->load(last.localUsage);
+            savings->load(last.localComparison);
             context->setText(last.localUsage.isEmpty() ? "Connect a completed local usage log in Settings to compare Claude API costs." :
                 (last.partial || last.unreadable ? QString("Partial coverage · ") : QString())+
                 "Local usage since "+QDateTime::fromSecsSinceEpoch(last.firstLocal).date().toString(Qt::ISODate)+

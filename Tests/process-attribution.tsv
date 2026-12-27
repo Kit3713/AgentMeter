@@ -1,0 +1,45 @@
+pid	parent	born	name	provider	owner	ancestor	launchedBy
+1	0	1	terminal	-	0	0	-
+10	1	20	ChatGPT.exe	ChatGPT	10	0	-
+11	10	21	codex.exe	Codex	11	10	-
+12	10	22	codex.exe	Codex	12	10	-
+13	10	23	pwsh.exe	ChatGPT	10	10	-
+14	13	24	codex.EXE	Codex	14	10	ChatGPT
+15	14	25	clang	Codex	14	14	-
+16	14	26	claude	Claude	16	14	Codex
+17	16	26	claude helper	Claude	17	16	-
+18	16	27	node	Claude	16	16	-
+19	18	29	agy	Antigravity	19	16	Claude
+20	19	30	grok-cli	Grok	20	19	Antigravity
+21	1	35	Claude	Claude	21	0	-
+22	21	36	disclaimer	Claude	21	21	-
+23	22	38	claude-code	Claude	23	21	-
+24	23	38	zsh	Claude	23	23	-
+25	24	41	claude	Claude	25	23	Claude
+26	25	45	codex-app-server	Codex	26	25	-
+27	26	47	swift-frontend	Codex	26	26	-
+28	1	55	ollama	Ollama	28	0	-
+29	28	56	llama-server	llama.cpp	29	28	-
+30	29	57	python	llama.cpp	29	29	-
+31	28	51	compiler	-	0	0	-
+32	28	54	codex	Codex	32	0	-
+33	0	0	claude	Claude	33	0	-
+34	33	77	compiler	-	0	0	-
+35	33	78	codex	Codex	35	0	-
+36	37	100	codex	-	0	0	-
+37	36	100	sh	-	0	0	-
+38	37	101	compiler	-	0	0	-
+39	39	100	claude	-	0	0	-
+40	1	80	AgentMeterDesktop.exe	-	0	0	-
+41	40	81	cmd	-	0	0	-
+42	41	82	claude.exe	-	0	0	-
+43	42	83	grep	-	0	0	-
+44	0	80	AGENTMETER	-	0	0	-
+45	44	82	CODEX	-	0	0	-
+46	47	90	not-ollama	-	0	0	-
+48	900	93	bash	-	0	0	-
+49	48	94	grok	-	0	0	-
+50	0	95	LM Studio	LM Studio	50	0	-
+51	50	96	LM Studio Helper (GPU)	LM Studio	51	50	-
+52	50	97	model-server	LM Studio	50	50	-
+900	16	92	observer	-	0	0	-

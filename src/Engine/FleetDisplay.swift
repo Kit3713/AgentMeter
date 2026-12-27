@@ -1,60 +1,270 @@
 import Foundation
 import AgentMeterCore
 
-/// One read-only, cached view model for SwiftUI and Qt. Display strings and
-/// action forms are created locally. A peer cannot send executable controls.
+/// Both dashboards render this read-only view model. Form definitions are
+/// created locally, never deserialized from a phone, folder or SSH response.
 enum FleetDisplay {
-  typealias Fields = [String: Any]
+  typealias Fields = [String:Any]
+
+  private static func moment(_ t: Int) -> String {
+    dateAt(t).formatted(date:.abbreviated,time:.shortened)
+  }
+
+  private static func field(_ label: String, _ flag: String = "", default value: String = "",
+                            choices: [String] = [], optional: Bool = false) -> Fields {
+    ["label":label,"flag":flag,"value":value,"choices":choices,"optional":optional]
+  }
+
+  private static func form(_ title: String, _ args: [String], _ message: String,
+                           _ fields: [Fields] = []) -> Fields {
+    ["title":title,"arguments":args,"effect":message,"fields":fields]
+  }
+
+  private static func controls(_ alias: String, capabilities: Set<FleetCapability>,
+                               linux: Bool, suspended: Bool? = nil) -> [Fields] {
+    let remote = alias != "@local"
+    let condition = remote ? "This review contacts the selected target over its restricted SSH channel."
+      : "Only this computer’s configuration is affected."
+    var forms = [Fields]()
+    if capabilities.contains(.configuration) {
+      forms.append(form("Change polling interval",["preview",alias,"interval"],condition,
+                        [field("Seconds",default:"60",choices:(1...15).map { String($0*60) })]))
+    }
+    if capabilities.contains(.maintenance) {
+      if suspended != true { forms.append(form("Suspend automatic polling",["preview",alias,"suspend"],condition)) }
+      if suspended != false { forms.append(form("Resume automatic polling",["preview",alias,"resume"],condition)) }
+    }
+    if capabilities.contains(.runtime) {
+      let warning = condition + " LM Studio requires a fresh maintenance interlock on the target."
+      forms.append(form("Load model in LM Studio",["preview",alias,"load"],warning,[field("Installed model key")]))
+      forms.append(form("Unload LM Studio instance",["preview",alias,"unload"],warning,[field("Exact instance ID")]))
+    }
+    if linux && capabilities.contains(.update) {
+      forms.append(form("Switch staged CLI version",["preview",alias,"activate"],
+                        condition + " Both Linux packages must have local approval.",[field("Approved version")]))
+    }
+    return forms
+  }
+
+  private static func timeline(_ points: [[Int]], start: Int) -> Fields {
+    var series = [Double?](repeating:nil, count:60)
+    for point in points where point.count >= 2 && point[0] >= start && point[0] < start+3600 {
+      if (0...1010).contains(point[1]) { series[(point[0]-start)/60] = Double(point[1])/10 }
+    }
+    let measured = series.compactMap { $0 }
+    let peak = measured.max().map { String(format:"%.1f%%",$0) } ?? "—"
+    let label = "AI CPU  ·  Last hour  ·  \(measured.count)/60 minutes measured  ·  Peak \(peak)"
+    let tooltip = "Share of host CPU in complete clock minutes. Dashes mean no sample. A short green bar can be a measured zero."
+    return ["label":label, "tooltip":tooltip, "from":start,
+            "values":series.map { $0 as Any? ?? NSNull() }]
+  }
 
   static func panel(now: Int) throws -> Fields {
-    let list = try FleetControlCommand.run(["list"], now: now)
+    let list = try FleetControlCommand.list(.init([]),now:now,timeline:true)
     let hosts = list["rows"] as? [Fields] ?? []
-    let policy = try FleetPolicy.load()
-    let label = policy?.machineID ?? "Identity sharing is off"
+    let stored = try FleetPolicy.load()
+    let policy = stored?.enabled == false ? nil : stored
+    let label = policy?.publicID ?? "Identity sharing is off"
     let summary = policy.map { $0.suspended ? "Automatic polling suspended" : "Automatic polling every \($0.pollSeconds)s" }
       ?? "Observation only"
     var machines = [Fields]()
     let owner = policy?.grants[policy?.machineID ?? ""]
     let role = owner.flatMap { $0.expires > now ? $0.role.rawValue : nil } ?? "observer"
+    let start = now/60*60 - 3600
+    let local = (try? Archive(resolveSessions:false).loads(start,now/60*60)) ?? []
+    let points = local.compactMap { load -> [Int]? in
+      guard let cpu = load.machineShare, let value = Int(exactly:(cpu*10).rounded()) else { return nil }
+      return [load.t,value]
+    }
     machines.append([
-      "id": "@local", "cells": ["This computer", "Local", "Here", AM_VERSION, role],
-      "detail": label + "  ·  " + summary + "\nAccess grants apply only to this profile.",
-      "actions": localActions(policy, now: now)
+      "timeline":timeline(points, start:start), "id":"@local", "cells":["This computer","Local","Here",AM_VERSION,role.capitalized],
+      "detail":label + "  ·  " + summary + "\nAccess grants apply only to this profile.",
+      "actions":localActions(policy, now:now)
     ])
     for host in hosts {
       guard let alias = host["host"] as? String else { continue }
       let state = host["state"] as? String ?? "missing"
       let path = host["connection"] as? String ?? "—"
-      let seen = (host["timestamp"] as? Int).map { duration(max(0, now - $0)) + " ago" } ?? "No sample"
+      let route = path == "ssh" ? "SSH" : path.hasPrefix("hub:") ? "Via " + String(path.dropFirst(4)) : path.capitalized
+      let seen = (host["timestamp"] as? Int).map { duration(max(0,now-$0)) + " ago" } ?? "No sample"
       let installed = host["version"] as? String ?? "—"
       let group = host["group"] as? String ?? "No group"
-      let tags = (host["tags"] as? [String] ?? []).joined(separator: ", ")
-      let origin = [host["platform"] as? String ?? "Unknown platform", seen, group, tags]
+      let tags = (host["tags"] as? [String] ?? []).joined(separator:", ")
+      let origin = [host["platform"] as? String ?? "Unknown platform",seen,group,tags]
         .filter { !$0.isEmpty }.joined(separator:"  ·  ")
       let identity = host["machineID"] as? String ?? "No installation ID"
-      let access = host["controlRoute"] as? Bool == true ? "Live review required" : "Read only"
+      var access = host["controlRoute"] as? Bool == true ? "Live review required" : "Read only"
+      if let retry = host["retryAt"] as? Int, retry > now { access += "  ·  Retry in " + duration(retry - now) }
       machines.append([
-        "id":alias, "cells":[alias, state, path, installed, host["role"] as? String ?? "observer"],
+        "timeline":timeline(host["timeline"] as? [[Int]] ?? [],start:start),
+        "id":alias, "cells":[alias,state.replacingOccurrences(of:"-",with:" ").capitalized,route,installed,
+                         (host["role"] as? String ?? "observer").capitalized],
         "detail":origin + "\n" + identity + "  ·  " + access, "actions":hostActions(host, policy:policy)
       ])
     }
+    var grants = [Fields]()
+    for id in (policy?.grants ?? [:]).keys.sorted() {
+      guard let grant = policy?.grants[id] else { continue }
+      let name = id == policy?.machineID ? "This profile" : String(id.prefix(10))
+      let status = grant.expires > now ? "active" : "expired"
+      let scope = grant.allow.map(\.rawValue).sorted().joined(separator:", ")
+      let actions = [form("Revoke this grant",["deny",id],
+                          "Deny new requests and invalidate pending changes from controller " + id + ".")]
+      grants.append(["id":id, "cells":[name,status.capitalized,grant.role.rawValue.capitalized,scope,moment(grant.expires)],
+                     "detail":id + "\n" + scope, "actions":actions])
+    }
+    let events = try FleetControlCommand.run(["audit","--limit","100"],now:now)["rows"] as? [Fields] ?? []
+    var audit = [Fields]()
+    for event in events {
+      guard let request = event["request"] as? String, let target = event["target"] as? String,
+            let actor = event["actor"] as? String, let outcome = event["outcome"] as? String,
+            let operation = event["operation"] as? String, let t = event["timestamp"] as? Int else { continue }
+      let name = target == policy?.machineID ? "@local" : policy?.devices.first(where: { $0.value.machineID == target })?.key
+      var actions = [Fields]()
+      if let name, actor == policy?.machineID, FleetChange.Operation(rawValue:operation) != nil {
+        actions.append(form("Check request status",["status",name,request],
+                            "Read the current state of this request from " + name + "."))
+        if outcome == "verified" {
+          actions.append(form("Review recovery",["recover",name,request],
+                              "Request a new preview to reverse this verified operation on " + name + "."))
+        }
+      }
+      let short = name ?? String(target.prefix(8))
+      let cells = [moment(t),outcome.capitalized,operation.capitalized,short,String(request.prefix(10))]
+      var detail = "Request  \(request)\nController  \(actor)  ·  Target  \(target)"
+      if let subject = event["subject"] as? String { detail += "\nAccess for  " + subject }
+      audit.append(["id":"\(event["sequence"] ?? "")","cells":cells,"detail":detail,"actions":actions])
+    }
     let sections: [Fields] = [
-      ["title":"Machines", "headers":["Machine","Status","Route","Version","Role"], "rows":machines]
+      ["title":"Machines","headers":["Machine","Status","Route","Version","Role"],"rows":machines],
+      ["title":"Access","headers":["Controller","Status","Role","Permissions","Expires"],"rows":grants,
+       "empty":"No access grants. Select This computer to authorize a controller."],
+      ["title":"Audit","headers":["Time","Outcome","Operation","Target","Request"],"rows":audit,
+       "empty":"No management events. The local audit records actions and outcomes."]
     ]
     return ["summary":summary, "identity":label, "sections":sections,
             "note":"Cached reports only. Direct SSH changes require a fresh review and permission on the target."]
   }
 
-  static func localActions(_ policy: FleetPolicy?, now: Int) -> [Fields] {
-    if policy == nil {
-      return [["title":"Enable identity…", "arguments":["identity"], "fields":[],
-               "effect":"Include one random installation ID in this profile’s future Fleet reports. No control permissions are granted."]]
+  private static let roles = ["observer","operator","administrator"]
+
+  private static func localActions(_ policy: FleetPolicy?, now: Int) -> [Fields] {
+    guard let policy else {
+      return [form("Enable identity",["identity"],
+                   "Include one random installation ID in this profile’s future Fleet reports. No control permissions are granted.")]
     }
-    return []
+    #if os(Linux) && arch(x86_64)
+    let linux = true
+    #else
+    let linux = false
+    #endif
+    var forms = [Fields]()
+    if let grant = policy.grants[policy.machineID], grant.expires > now {
+      forms += controls("@local",capabilities:grant.allow,linux:linux,suspended:policy.suspended)
+    }
+    forms.append(form("Grant controller access",["grant"],
+                      "Enter this operator’s controller ID or self for local changes. Use comma-separated permissions from history, usage, configuration, maintenance, runtime and update. Remote access requires a separately restricted SSH key.",
+                      [field("Controller ID",default:"self"),
+                       field("Maximum role","--role",default:"observer",choices:roles),
+                       field("Permissions","--allow",default:"history"),
+                       field("Hours","--hours",default:"24",choices:["1","4","24","72","168","720"])]))
+    #if os(Linux) && arch(x86_64)
+    forms.append(form("Approve staged package",["approve-update"],
+                      "Review and verify the complete local release before approving it. The launcher stays unchanged.",
+                      [field("Staged version")]))
+    let approved = policy.approvedSlots.keys.sorted()
+    if let first = approved.first {
+      forms.append(form("Withdraw release approval",["withdraw-update"],
+                        "This invalidates pending previews for the release.",
+                        [field("Approved version",default:first,choices:approved)]))
+    }
+    #endif
+    forms.append(form("Disable management",["disable"],
+                      "Stop publishing this ID and remove local grants and enrollments. Review the full effect before applying."))
+    return forms
   }
 
-  static func hostActions(_ host: Fields, policy: FleetPolicy?) -> [Fields] {
+  private static func hostActions(_ host: Fields, policy: FleetPolicy?) -> [Fields] {
     guard let alias = host["host"] as? String else { return [] }
-    return [["title":"Show history", "arguments":["history",alias], "fields":[], "readOnly":true]]
+    let device = policy?.devices[alias.lowercased()]
+    var forms = [Fields]()
+    if let device, host["controlRoute"] as? Bool == true {
+      forms += controls(alias,capabilities:device.role.maximum,linux:host["platform"] as? String == "Linux")
+      forms.append(form("Synchronize history",["sync",alias],
+                        "Contact this host to copy recent minute samples. Usage also includes provider and opaque account totals.",
+                        [field("Data","--sync",default:"history",choices:["history","usage"])]))
+    }
+    if host["enrollable"] as? Bool == true, let id = host["machineID"] as? String {
+      let title = device?.revoked == false ? "Edit enrollment" : "Enroll this machine"
+      forms.append(form(title,["enroll",alias,"--id",id],
+                        "Verify installation ID \(id) independently. Enter the SSH alias bound to a dedicated restricted key. The target must grant each permission.",
+                        [field("Restricted alias","--channel",default:device?.channel ?? ""),
+                         field("Maximum role","--role",default:device?.role.rawValue ?? "observer",choices:roles),
+                         field("Automatic sync","--sync",default:device?.synchronization.rawValue ?? "off",choices:["off","history","usage"])]))
+    }
+    if device?.revoked == true {
+      forms.append(form("Clear enrollment block",["forget",alias],
+                        "Remove the old Fleet connection before clearing this block. Re-enrollment requires a fresh direct report."))
+    }
+    if let device, !device.revoked {
+      forms.append(form("Edit group and tags",["label",alias],"Use a short group and comma-separated tags. Enter - to clear.",
+                        [field("Group","--group",default:device.group ?? "-"),
+                         field("Tags","--tags",default:device.tags.isEmpty ? "-" : device.tags.joined(separator:","))]))
+      forms.append(form("Revoke enrollment",["revoke",alias],
+                        "Block observation and control on this controller. Remove any grants on the managed host independently."))
+    }
+    if host["timestamp"] is Int {
+      forms.append(form("Show recent history",["history",alias],"Read retained samples for this host."))
+    }
+    return forms
+  }
+
+  static func description(_ value: Fields, action: String) -> String {
+    switch action {
+    case "grant", "enroll", "deny", "label", "revoke", "forget", "approve-update", "withdraw-update", "disable":
+      var lines = [String]()
+      for (key,label) in [("host","Machine"),("target","Installation"),("controller","Controller"),
+                          ("version","Version"),("role","Role"),("channel","SSH alias"),("sync","Automatic sync"),
+                          ("group","Group"),("manifest","Manifest")] {
+        if let text = value[key] as? String { lines.append(label + "  " + text) }
+      }
+      for key in ["allow","tags"] {
+        if let labels = value[key] as? [String] { lines.append((key == "allow" ? "Permissions" : "Tags") + "  " + labels.joined(separator:", ")) }
+      }
+      if let expires = value["expires"] as? Int { lines.append("Expires  " + moment(expires)) }
+      if let effect = value["effect"] as? String { lines.append(effect) }
+      return lines.joined(separator:"\n")
+    case "preview", "recover", "status", "apply":
+      var lines = [value["effect"] as? String ?? ""]
+      let host = value["host"] as? String ?? ""
+      let id = value["target"] as? String ?? ""
+      let phase = value["phase"] as? String ?? ""
+      lines.append("Target  " + host + "  ·  " + id)
+      if let before = value["before"] as? String, let after = value["after"] as? String {
+        lines.append(before + "  →  " + after + "  ·  " + phase)
+      }
+      if let workload = value["workload"] as? Fields {
+        let clients = (workload["affected"] as? [String] ?? []).joined(separator:", ")
+        lines.append("Model  " + (workload["model"] as? String ?? "—"))
+        if let instance = workload["instance"] as? String { lines.append("Instance  " + instance) }
+        lines.append("No admitted or queued requests  ·  Affected clients  " + (clients.isEmpty ? "None" : clients))
+        if let n = workload["requiredBytes"] as? Int { lines.append("Expected memory  " + bytes(n)) }
+      }
+      if let request = value["request"] as? String { lines.append("Request  " + request) }
+      if phase == "prepared", let expires = value["expires"] as? Int { lines.append("Expires  " + moment(expires)) }
+      if let warning = value["warning"] as? String { lines.append(warning) }
+      else { lines.append("Review recovery in Audit. A new preview and approval are required.") }
+      return lines.joined(separator:"\n")
+    case "history":
+      let rows = value["rows"] as? [Fields] ?? []
+      guard let last = rows.last, let time = last["timestamp"] as? Int else { return "No retained samples for this interval." }
+      let cpu = (last["cpuPct"] as? Double).map { String(format:"%.1f%%",$0) } ?? "—"
+      return "\(rows.count) sampled minutes  ·  Latest \(moment(time))  ·  AI CPU \(cpu)\nOpen Analytics to compare longer periods."
+    case "sync":
+      let state = value["partial"] as? Bool == true ? "Partial coverage" : "Synchronized"
+      return "\(state)  ·  \(value["points"] ?? 0) sampled minutes  ·  \(value["usageRows"] ?? 0) usage rows"
+        + ((value["hasMore"] as? Bool) == true ? "\nMore history is available. Synchronize again to continue." : "")
+    default: return "Local settings verified."
+    }
   }
 }

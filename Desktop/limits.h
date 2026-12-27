@@ -139,7 +139,8 @@ inline QByteArray readPipe(const QString &tool, int provider) {
         bytes += child.read(maximum + 1 - bytes.size());
         if (codex && bytes.contains("\"rateLimits") && bytes.endsWith('\n')) break;
     }
-    const bool complete = codex || child.state() == QProcess::NotRunning;
+    const bool complete = codex || (child.state() == QProcess::NotRunning &&
+                                    child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0);
     if (child.state()!=QProcess::NotRunning) {
         child.terminate();
         if (!child.waitForFinished(500)) { child.kill(); child.waitForFinished(500); }

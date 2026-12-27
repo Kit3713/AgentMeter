@@ -7,16 +7,19 @@ enum FleetControlCommand {
   static let help = """
     agentmeter manage [list] [--host HOST] [--group NAME] [--tag TAG] [--limit 1..64] [--json]
     agentmeter manage identity [--apply]
+    agentmeter manage disable [--apply]    Stop publishing the ID and revoke this profile's management rights
     agentmeter manage history HOST [--since TIME] [--until TIME] [--limit 1..43200]
     agentmeter manage panel | grants | audit [--request ID] [--limit 1..4096]
     agentmeter manage enroll HOST --id MACHINE --channel SSH_ALIAS [--role ROLE]
       [--group GROUP] [--tags first,second] [--sync off|history|usage] [--apply]
     agentmeter manage label HOST [--group NAME|-] [--tags first,second|-] [--apply]
     agentmeter manage revoke HOST [--apply]
+    agentmeter manage forget HOST [--apply]   Clear a block after removing its Fleet registration
     agentmeter manage grant self|CONTROLLER --role ROLE --allow OP[,OP] [--hours 1..720] [--apply]
     agentmeter manage deny self|CONTROLLER [--apply]
     agentmeter manage sync HOST [--since TIME] [--until TIME] [--sync history|usage]
-    agentmeter manage approve-update VERSION [--apply]   Review a staged Linux CLI slot
+    agentmeter manage approve-update VERSION [--manifest DIGEST --apply]   Review a staged Linux CLI slot
+    agentmeter manage withdraw-update VERSION [--apply]  Withdraw local package approval
     agentmeter manage preview HOST interval 60..900 | suspend | resume | activate VERSION
     agentmeter manage preview HOST load MODEL | unload INSTANCE    LM Studio maintenance only
     agentmeter manage apply HOST REQUEST --apply
@@ -29,11 +32,17 @@ enum FleetControlCommand {
     Observer permits history and usage. Operator adds configuration, maintenance and
     runtime. Administrator adds update. Grant only explicit operations. Sync usage
     requires both history and usage. Grant duration defaults to 24 hours.
-    List, identity, grants, history and audit are local. Sync, preview, apply, status
+    Times accept Unix seconds, ISO dates or durations such as 1d. List, identity,
+    grants, history and audit read only local data. Sync, preview, apply, status
     and recover contact the selected target. Preview expires in two minutes or less.
     No runtime changes without a local request-admission interlock.
     See docs/fleet-management.md before configuring any restricted channel.
     """
+
+  static func moment(_ text: String, now: Int) -> Int? {
+    if let value = Int(text), (0...4_102_444_800).contains(value) { return value }
+    return Report.moment(text,now)
+  }
 
   struct Options {
     let action: String
@@ -90,8 +99,12 @@ enum FleetControlCommand {
       if options.apply {
         try ensureSupport()
         try IndexLease.withLock(FleetPolicy.file) {
-          if try FleetPolicy.load() == nil {
-            let journal = try FleetJournal(), policy = FleetPolicy(), id = FleetID.make()
+          let prior = try FleetPolicy.load()
+          if prior?.publicID == nil {
+            var policy = prior ?? FleetPolicy()
+            policy.enabled = true
+            policy.revision = FleetID.make()
+            let journal = try FleetJournal(), id = FleetID.make()
             try journal.audit("identity","started",actor:policy.machineID,target:policy.machineID,request:id,now:now)
             try policy.save()
             try journal.audit("identity","verified",actor:policy.machineID,target:policy.machineID,request:id,now:now)
@@ -99,8 +112,8 @@ enum FleetControlCommand {
         }
       }
       let policy = try FleetPolicy.load()
-      result = ["machineID": policy?.machineID as Any? ?? NSNull(), "version": AM_VERSION,
-                "enrolled": policy != nil, "grants": policy?.grants.count ?? 0,
+      result = ["machineID": policy?.publicID as Any? ?? NSNull(), "version": AM_VERSION,
+                "enrolled": policy?.publicID != nil, "grants": policy?.grants.count ?? 0,
                 "intervalSeconds": policy?.pollSeconds ?? 60, "suspended": policy?.suspended ?? false]
     case "history":
       result = try history(options, now: now)
@@ -122,7 +135,7 @@ enum FleetControlCommand {
                 "allow":grant.allow.map(\.rawValue).sorted(), "active":grant.expires > now, "expires":grant.expires]
       }
       result = ["rows":rows,"approvedVersions":(policy?.approvedSlots ?? [:]).keys.sorted()]
-    case "grant","deny","enroll","revoke","label","approve-update":
+    case "grant","deny","enroll","revoke","forget","label","approve-update","withdraw-update","disable":
       result = try administer(options,now:now)
     case "serve": return try FleetExchange.serve(options,now:now)
     case "preview","apply","status","recover":
@@ -131,15 +144,26 @@ enum FleetControlCommand {
     case "sync": result = try FleetSync.run(options,now:now)
     default: throw EngineFailure(help)
     }
-    return result.merging(["schema": 1, "command": "manage", "action": options.action]) { old, _ in old }
+    var output = result.merging(["schema": 1, "command": "manage", "action": options.action]) { old, _ in old }
+    if payload["display"] as? Bool == true && options.action != "panel" {
+      output["description"] = FleetDisplay.description(result,action:options.action)
+    }
+    return output
   }
 
-  private static func list(_ options: Options, now: Int) throws -> [String: Any] {
+  static func list(_ options: Options, now: Int, timeline: Bool = false) throws -> [String: Any] {
     try options.check(0, ["--host","--group","--tag","--limit"])
     let policy = try FleetPolicy.load()
     let limit = try options.limit(64, default: 64)
     let peers = FleetHub.list()
-    let entries = try FleetTimeline.hosts(now: now, since: now - 151, until: now + 1)
+    var entries = try FleetTimeline.hosts(now: now, since: timeline ? now/60*60-3600 : now-151, until: now+1)
+    if let policy {
+      for (alias,device) in policy.devices.sorted(by: { $0.key < $1.key }) where device.revoked {
+        if !entries.contains(where:{ $0.id.lowercased() == alias }) {
+          entries.append(.init(id:alias,machineID:device.machineID,state:"revoked",route:"blocked"))
+        }
+      }
+    }
     let rows = entries.compactMap { host -> [String: Any]? in
       let alias = host.id.lowercased()
       let device = policy?.devices[alias]
@@ -155,14 +179,22 @@ enum FleetControlCommand {
         "timestamp": host.timestamp as Any? ?? NSNull(), "group": device?.group as Any? ?? NSNull(),
         "role": device?.role.rawValue ?? "observer", "enrolled": device?.revoked == false,
         "sync": device?.synchronization.rawValue ?? "off",
+        "enrollable": policy?.publicID != nil && direct && host.machineID != nil && host.state == "fresh" && peer.map(FleetHub.paused) != true,
         "controlRoute": direct && device?.machineID == host.machineID && device?.revoked == false &&
           host.state == "fresh" && peer.map(FleetHub.paused) != true
       ]
+      if timeline {
+        row["timeline"] = host.history
+      }
       if let peer {
         row["paused"] = FleetHub.paused(peer)
         if let retry = FleetRetry.load(peer) {
           row["failures"] = retry.failures
           row["retryAt"] = retry.next
+        }
+        if let retry = FleetRetry.load(peer,sync:true) {
+          row["syncFailures"] = retry.failures
+          row["syncRetryAt"] = retry.next
         }
       }
       return row
@@ -173,12 +205,12 @@ enum FleetControlCommand {
   private static func history(_ options: Options, now: Int) throws -> [String: Any] {
     try options.check(1, ["--since", "--until", "--limit"])
     let limit = try options.limit(43_200, default: 60)
-    guard let from = Report.moment(options.values["--since"] ?? "1d", now),
-          let until = options.values["--until"].map({ Report.moment($0, now) }) ?? (now + 1),
+    guard let from = moment(options.values["--since"] ?? "1d", now:now),
+          let until = options.values["--until"].map({ moment($0,now:now) }) ?? (now + 1),
           from >= 0, from < until, until <= now + 1 else { throw EngineFailure("Invalid time interval.") }
     let alias = options.positional[0].lowercased()
     let hosts = try FleetTimeline.hosts(now: now, since: from, until: until)
-    guard let host = hosts.first(where: { $0.id.lowercased() == alias || $0.machineID == alias }) else {
+    guard let host = hosts.first(where: { $0.machineID == alias }) ?? hosts.first(where: { $0.id.lowercased() == alias }) else {
       throw EngineFailure("No matching cached fleet host.", 2)
     }
     let rows = host.history.suffix(limit).map { point -> [String: Any] in

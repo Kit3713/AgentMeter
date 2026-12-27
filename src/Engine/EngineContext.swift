@@ -70,6 +70,7 @@ struct EngineContext: Sendable {
             (path as NSString).isAbsolutePath else { throw EngineFailure("Invalid profile directory.") }
       return URL(fileURLWithPath:path, isDirectory:true).standardizedFileURL
     }
+    guard spec["invalidAccounts"] as? Bool != true else { throw ProfileSettings.invalid }
     let root = try directory(spec["home"])
     let location = try spec["storage"].map(directory) ?? Self.location(root)
     var list = Source.defaults

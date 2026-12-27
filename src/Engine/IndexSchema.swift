@@ -227,7 +227,7 @@ extension Archive {
     if index.localOnly { return }
     let previous = try settings()
     let fields = ["partial":index.partial ? 1 : 0, "unreadable":index.unreadable,
-                  "unfinished":index.unfinished, "oversized":index.oversized]
+                  "unfinished":index.unfinished, "oversized":index.oversized, "offline":index.offline]
     var updated = changed
     for (key,value) in fields where previous[key] != value {
       try set(key,value)

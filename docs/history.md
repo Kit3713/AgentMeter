@@ -56,9 +56,11 @@ Snapshots are stored beside the database in `activity.sqlite.snapshots`. A compl
 
 ```sh
 agentmeter index retention --days 30 --json
-agentmeter index retention --days 30 --apply --json
+agentmeter index retention --days 30 --backup-first --revision "$revision" --apply --json
 agentmeter index retention --days all --apply --json
 ```
+
+Use the preview's `revision` value for `$revision`. A guarded apply first verifies that the policy, cutoff and affected records still match. A recent append can proceed when the change journal proves that it falls outside the removal period. If evidence is missing or the selection changed, run the preview again. The command creates and verifies a recovery snapshot before deleting any records. If the snapshot fails, retention stays unchanged. A bare `--apply` without `--backup-first` and `--revision` skips these safeguards.
 
 The default is to keep all recorded history. A finite policy keeps 1 through 36,500 local calendar days including today. Preview shows the Unix cutoff and counts of affected usage and machine rows across all profiles. Apply expires older events and associated measurements. Subsequent writes advance the cutoff as the local day changes. File positions remain, so expiring history does not cause a full reimport. Extending the policy does not recover rows that have already expired.
 

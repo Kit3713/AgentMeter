@@ -69,6 +69,8 @@ class AnalyticsPanel final : public QWidget
     QToolButton *filter = new QToolButton(this);
     QPushButton *refresh = new QPushButton(tr("Refresh"), this);
     QLabel *dates = new QLabel(this);
+    QLabel *policy = new QLabel(this);
+    QToolButton *retention = new QToolButton(this);
     QGridLayout *cards = new QGridLayout;
     QList<QLabel *> tiles;
     int tileCount = 0;
@@ -185,6 +187,148 @@ class AnalyticsPanel final : public QWidget
         }
     }
 
+    void editFilter()
+    {
+        const auto fields = workspace.value("refinements").toArray();
+        if (fields.isEmpty()) return;
+        auto *dialog = new QDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(tr("Filter recorded activity"));
+        auto *form = new QFormLayout(dialog);
+        auto *picker = new QComboBox(dialog);
+        auto *input = new QLineEdit(dialog);
+        auto *hint = new QLabel(dialog);
+        hint->setTextFormat(Qt::PlainText);
+        input->setMaxLength(512);
+        for (const QJsonValue option : fields) picker->addItem(option["title"].toString());
+        auto *actions = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+        form->addRow(tr("Field"), picker);
+        form->addRow(tr("Value"), input);
+        form->addRow(hint);
+        form->addRow(actions);
+        const auto update = [fields, picker, input, hint, actions] {
+            const auto selected = fields.at(picker->currentIndex()).toObject();
+            hint->setText(selected.value("hint").toString());
+            input->setText(selected.value("value").toString());
+            actions->button(QDialogButtonBox::Ok)->setEnabled(!input->text().isEmpty());
+        };
+        update();
+        connect(picker, &QComboBox::currentIndexChanged, dialog, update);
+        connect(input, &QLineEdit::textChanged, dialog, [actions](const QString &text) {
+            const auto value = text.trimmed();
+            actions->button(QDialogButtonBox::Ok)->setEnabled(!value.isEmpty() && value != "-h" && !value.startsWith("--"));
+        });
+        connect(actions, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+        connect(actions, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+        connect(dialog, &QDialog::accepted, this, [this, fields, picker, input] {
+            const auto selected = fields.at(picker->currentIndex()).toObject();
+            auto next = selected.value("options").toObject();
+            next[selected.value("id").toString()] = input->text().trimmed();
+            select(next);
+        });
+        dialog->open();
+    }
+
+    void reviewRetention()
+    {
+        if (!workspace.contains("retention")) return;
+        const auto current = workspace.value("retention").toObject().value("days").toString();
+        auto *dialog = new QInputDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(tr("Local history retention"));
+        dialog->setLabelText(tr("Keep 1–36,500 local calendar days including today, or all.\n"
+                                "The change affects all local profiles, including disabled profiles."));
+        dialog->setTextValue(current);
+        dialog->setOkButtonText(tr("Preview"));
+        const auto preview = [this, current](const QString &value) {
+            const auto days = value.trimmed().toLower();
+            bool ok = false;
+            const int count = days.toInt(&ok);
+            if (days != "all" && (!ok || count < 1 || count > 36500 || QString::number(count) != days)) {
+                message->setText(tr("Enter a day count from 1 through 36,500 or all."));
+                message->show();
+            } else if (days != current) {
+                requestRetention(days);
+            }
+        };
+        connect(dialog, &QInputDialog::textValueSelected, this, preview);
+        dialog->open();
+    }
+
+    void requestRetention(const QString &days, const QString &checked = {})
+    {
+        if (loading || !isVisible()) return;
+        loading = true;
+        setEnabled(false);
+        message->setText(checked.isEmpty() ? tr("Checking affected history…") : tr("Verifying backup and updating retention…"));
+        message->show();
+        QStringList args = {"index", "retention", "--days", days};
+        if (!checked.isEmpty()) args << "--backup-first" << "--revision" << checked << "--apply";
+        auto *watcher = new QFutureWatcher<QJsonObject>(this);
+        const auto ready = [this, watcher, days, checked, ticket = ++revision] {
+            const auto result = watcher->result();
+            watcher->deleteLater();
+            loading = false;
+            setEnabled(true);
+            if (!isVisible()) return;
+            if (ticket != revision) { select(options); return; }
+            render();
+            if (result.contains("error")) {
+                message->setText(result.value("error").toString());
+                message->show();
+                return;
+            }
+            if (!checked.isEmpty()) {
+                const auto backup = result.value("backup").toString();
+                if (result.value("applied").toBool() && !backup.isEmpty()) {
+                    select(options);
+                    auto *notice = new QMessageBox(QMessageBox::Information, tr("Retention updated"), {},
+                                                   QMessageBox::Ok, this);
+                    notice->setAttribute(Qt::WA_DeleteOnClose);
+                    notice->setTextFormat(Qt::PlainText);
+                    notice->setText(tr("Verified backup\n%1\n\nUse agentmeter index restore with this backup to preview recovery.").arg(backup));
+                    notice->open();
+                } else {
+                    message->setText(tr("Could not verify the outcome. Check index status before retrying."));
+                    message->show();
+                }
+                return;
+            }
+            const auto token = result.value("revision").toString();
+            if (token.isEmpty() || result.value("applied").toBool(true) || !result.value("eventsToExpire").isDouble() ||
+                !result.value("samplesToExpire").isDouble() || (days != "all" && !result.value("cutoff").isDouble())) {
+                message->setText(tr("The selected policy could not be previewed."));
+                message->show();
+                return;
+            }
+            const auto cutoff = QDateTime::fromSecsSinceEpoch(result.value("cutoff").toInteger());
+            auto choice = tr("Keep all future records.");
+            if (days != "all") {
+                choice = days == "1" ? tr("Keep today's records.") : tr("Keep %1 local calendar days.").arg(days);
+                choice += tr(" Expire records before %1.").arg(QLocale().toString(cutoff, QLocale::ShortFormat));
+            }
+            auto *confirm = new QMessageBox(QMessageBox::Warning, tr("Change retention for all local profiles?"), {},
+                                             QMessageBox::Cancel, this);
+            confirm->setAttribute(Qt::WA_DeleteOnClose);
+            confirm->setTextFormat(Qt::PlainText);
+            confirm->setText(choice + tr("\nUsage records to expire  %1\nMachine samples to expire  %2")
+                .arg(QLocale().toString(result.value("eventsToExpire").toInteger()),
+                     QLocale().toString(result.value("samplesToExpire").toInteger())));
+            confirm->setInformativeText(tr("A verified local backup will be created first. Expiration also removes "
+                "related timing, quota and execution history. Source files and existing backups are unchanged. "
+                "Extending retention cannot recover expired records."));
+            auto *apply = confirm->addButton(tr("Back up and apply"), QMessageBox::DestructiveRole);
+            confirm->setDefaultButton(QMessageBox::Cancel);
+            const auto confirmed = [this, apply, days, ticket, token](QAbstractButton *button) {
+                if (button == apply && ticket == revision) requestRetention(days, token);
+            };
+            connect(confirm, &QMessageBox::buttonClicked, this, confirmed);
+            confirm->open();
+        };
+        connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, ready);
+        watcher->setFuture(QtConcurrent::run([args] { return Engine::query(args); }));
+    }
+
     void editDates()
     {
         auto *dialog = new QDialog(this);
@@ -281,14 +425,18 @@ class AnalyticsPanel final : public QWidget
                 open->addAction(name, this, [this, name] { select({}, false, name); });
             }
         }
+        if (workspace.contains("retention"))
+            menu->addAction(tr("History retention…"), this, &AnalyticsPanel::reviewRetention);
         menu->addSeparator();
         menu->addAction(tr("Export CSV without names…"), this, [this] { exportSnapshot("csv"); });
         menu->addAction(tr("Export JSON without names…"), this, [this] { exportSnapshot("json"); });
         auto *remove = filter->menu();
         remove->clear();
         const auto chips = workspace.value("filters").toArray();
-        filter->setVisible(!chips.isEmpty());
-        filter->setText(tr("Filters %1").arg(chips.size()));
+        filter->setVisible(!workspace.value("refinements").toArray().isEmpty());
+        filter->setText(chips.isEmpty() ? tr("Filter") : tr("Filters %1").arg(chips.size()));
+        remove->addAction(tr("Add or edit filter…"), this, &AnalyticsPanel::editFilter);
+        if (!chips.isEmpty()) remove->addSeparator();
         QStringList labels;
         for (const QJsonValue chip : chips) {
             const auto label = chip["title"].toString();
@@ -448,6 +596,10 @@ class AnalyticsPanel final : public QWidget
         compare->setEnabled(options.value("--since").toString() != "all" || compare->isChecked());
         displayMenus();
         displayCards();
+        const auto summary = workspace.value("retention").toObject().value("summary").toString();
+        policy->setText(tr("Local history · %1").arg(summary));
+        policy->setVisible(!summary.isEmpty());
+        retention->setVisible(!summary.isEmpty());
         QStringList warnings;
         for (const auto &source : {report, report.value("comparison").toObject()}) {
             const auto notices = source.value("warnings").toArray();
@@ -528,6 +680,7 @@ public:
         period->setText(tr("Period"));
         saved->setText(tr("Views"));
         saved->setToolTip(tr("Save, open and export dashboards"));
+        filter->setObjectName("analyticsFilter");
         filter->hide();
         compare->setObjectName("analyticsCompare");
         compare->setToolTip(tr("Compare with the preceding interval of equal duration"));
@@ -551,7 +704,7 @@ public:
         charts->setContentsMargins(0, 0, 4, 0);
         charts->setSpacing(8);
         scroll->setWidget(body);
-        for (auto *label : {dates, message, activity, breakdown, timingTitle}) {
+        for (auto *label : {dates, message, activity, breakdown, timingTitle, policy}) {
             label->setTextFormat(Qt::PlainText);
             label->setWordWrap(true);
             label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -630,6 +783,15 @@ public:
                                          tr("Reporting"), tr("Detail")});
         rank->setMinimumHeight(125);
         charts->addWidget(rank, 2);
+        auto *retentionRow = new QHBoxLayout;
+        retention->setObjectName("analyticsRetention");
+        retention->setText(tr("Review retention…"));
+        connect(retention, &QToolButton::clicked, this, &AnalyticsPanel::reviewRetention);
+        policy->hide();
+        retention->hide();
+        retentionRow->addWidget(policy, 1);
+        retentionRow->addWidget(retention);
+        charts->addLayout(retentionRow);
         timingTitle->setText(tr("Timing distributions  ·  Each range contains the ranked observation."));
         charts->addWidget(timingTitle);
         timings->setHorizontalHeaderLabels({tr("Measurement"), tr("Samples"), "P50", "P90", "P95", "P99"});

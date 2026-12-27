@@ -89,11 +89,16 @@ enum AnalyticsCommand {
     }
     var result = report.result()
     if interactive {
-      try AnalyticsWorkspace.attach(to: &result, report: report, saved: views.names())
+      let saved = try? views.names()
+      if saved == nil {
+        let warnings = (result["warnings"] as? [String] ?? []) + ["Saved dashboards are unavailable."]
+        result["warnings"] = warnings
+      }
+      try AnalyticsWorkspace.attach(to: &result, report: report, saved: saved ?? [])
     }
-    if let opened {
+    if let opened, query.labels {
       result["dashboard"] = opened
-      if query.labels { result["options"] = options.filter { !["--json", "--csv", "--labels"].contains($0) } }
+      result["options"] = options.filter { !["--json", "--csv", "--labels"].contains($0) }
     }
     if query.csv { return ["csv": AnalyticsExport.csv(result)] }
     return result
@@ -247,18 +252,9 @@ private struct AnalyticsViews {
     directory.appendingPathComponent("view-" + name + ".json")
   }
   private func validDirectory(create: Bool = false) throws -> Bool {
-    if create && !fm.fileExists(atPath: directory.path) {
-      #if os(Windows)
-      try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-      #else
-      try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      #endif
-    }
-    guard fm.fileExists(atPath: directory.path) else { return false }
-    let info = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-    guard info.isDirectory == true, info.isSymbolicLink != true else {
-      throw EngineFailure("The dashboard directory is unavailable.", 2)
-    }
+    guard create || fm.fileExists(atPath: directory.path) else { return false }
+    do { try IndexDatabase.ensureDirectory(directory) }
+    catch { throw EngineFailure("The dashboard directory is unavailable.", 2) }
     return true
   }
   func names() throws -> [String] {
@@ -270,12 +266,18 @@ private struct AnalyticsViews {
     }
     return names.sorted()
   }
+  private static let maxBytes = 32_768
+  private func contents(_ url: URL) -> Data? {
+    guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+    defer { try? handle.close() }
+    return try? handle.read(upToCount: Self.maxBytes + 1)
+  }
   func read(_ name: String) throws -> [String] {
     let url = file(name)
     guard try validDirectory(),
-          let fields = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-          fields.isRegularFile == true, fields.isSymbolicLink != true, (fields.fileSize ?? Int.max) <= 32_768,
-          let data = try? Data(contentsOf: url), data.count <= 32_768,
+          let fields = try? fm.attributesOfItem(atPath: url.path),
+          fields[.type] as? FileAttributeType == .typeRegular,
+          let data = contents(url), data.count <= Self.maxBytes,
           let document = try? JSONDecoder().decode(Document.self, from: data), document.schema == 1,
           !document.options.contains(where: { ["--labels", "--csv", "--json"].contains($0) }) else {
       throw EngineFailure("This dashboard is missing or incompatible.", 2)
@@ -285,17 +287,23 @@ private struct AnalyticsViews {
   func save(_ name: String, args: [String], replace: Bool) throws {
     guard try validDirectory(create: true) else { throw EngineFailure("Cannot create the dashboard directory.", 2) }
     let url = file(name)
-    if fm.fileExists(atPath: url.path) {
+    let existing = fm.fileExists(atPath: url.path)
+    if existing {
       guard replace else { throw EngineFailure("Dashboard exists. Use --replace to update it.") }
       _ = try read(name)
     }
     let data = try JSONEncoder().encode(Document(schema: 1, options: args))
-    guard data.count <= 32_768 else { throw EngineFailure("This dashboard has too many options.") }
+    guard data.count <= Self.maxBytes else { throw EngineFailure("This dashboard has too many options.") }
     do {
-      try data.write(to: url, options: replace ? .atomic : .withoutOverwriting)
+      // Replacement is explicit. For a new view publish only a completed file,
+      // leaving an existing name untouched if another writer won the race.
+      let staged = existing ? url : directory.appendingPathComponent("." + UUID().uuidString + ".partial")
+      defer { if !existing { try? fm.removeItem(at: staged) } }
+      try data.write(to: staged, options: existing ? .atomic : .withoutOverwriting)
       #if !os(Windows)
-      try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+      try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
       #endif
+      if !existing { try fm.moveItem(at: staged, to: url) }
     } catch { throw EngineFailure("Could not save the dashboard.", 2) }
   }
   func remove(_ name: String) throws {

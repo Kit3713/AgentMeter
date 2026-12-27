@@ -1,0 +1,135 @@
+# Fleet history and controlled management
+
+These commands describe the development branch. Start with [ordinary Fleet setup](../FLEET.md) to read an existing computer, private shared folder or linked aggregator. **Observation is the default.** An existing Fleet link, phone URL, machine ID or tag grants no control rights.
+
+Open **Management** in the desktop analysis workspace. **Machines** shows the local installation and cached computers. Select a row to inspect its route, version, age and AI CPU over the last hour. A dash marks a missing reading. A short colored bar can represent a measured zero. **Access** lists grants on this computer. **Audit** lists recent requests and outcomes. Refreshing this panel reads the local cache. Operations that contact a machine name that machine during review.
+
+## Inspect the cache
+
+~~~sh
+agentmeter manage list --json
+agentmeter manage list --group lab --tag gpu --json
+agentmeter manage history studio --since 1d --limit 120 --json
+agentmeter analytics --fleet --by machine --metric cpu-pct --since 7d --json
+agentmeter manage grants --json
+agentmeter manage audit --limit 20 --json
+~~~
+
+Use the host label shown in `manage list`. SSH aliases containing periods have hyphens in their report labels. Older reporters may have neither a version nor an installation ID. New reporters include the AgentMeter version and add the random 32-character installation ID after the owner enables it. This identifier is shared across reports from that user profile. Keep each installation’s profile separate.
+
+- A direct, fresh SSH sample takes priority over a fresh folder sample, then a linked hub. With equal priority, the more recent sample wins. A stale direct connection can fall back to a fresh route. Older reports use a case-insensitive label. Matching installation IDs also collapse different aliases. Conflicting IDs at one label mark the result incomplete. The controller excludes its own known installation ID.
+- After 150 seconds the report is stale. A clock more than 10 seconds ahead is out of range. Neither contributes to live totals. Closing a laptop can leave a historical trace and a stale row. An empty graph means there are no measured samples for that interval.
+- Automatic polling defaults to 60 seconds. After a failure it backs off exponentially up to 15 minutes. A manual `fleet refresh studio` can test recovery immediately. A paused connection or revoked enrollment remains blocked. A successful poll resets the failure count. Cache freshness is independent of the configured cadence.
+- The controller retains up to 30 days of received resource samples, one per installation and UTC minute. Each sample contains AI CPU and runtime CPU as percentages of host capacity, AI memory in bytes and process writes in bytes per second. Windows process transfers can include device and network traffic. Missing values are null in the history command. Current-day token totals never become synthetic events.
+- Reads use inclusive starts and exclusive ends. A broad query can be truncated to a share of 262,144 samples across up to 64 hosts. Inspect `truncated` or select a narrower range. Analytics can read longer histories in chunks.
+
+## First try a reversible change locally
+
+The local profile owner can enable identity. A separate, expiring grant is required even for local management. In the GUI, select **This computer**, enable identity, then grant this profile only the permissions needed. In the CLI, omit `--apply` to inspect a grant first.
+
+~~~sh
+agentmeter manage identity --apply
+agentmeter manage grant self --role operator --allow configuration,maintenance --hours 1
+agentmeter manage grant self --role operator --allow configuration,maintenance --hours 1 --apply
+agentmeter manage preview @local interval 120 --json
+~~~
+
+Review the target ID, before and after values, required permission, expiration and recovery action. Replace `REQUEST` below with the returned ID. A preview expires in at most two minutes. It performs no requested change.
+
+~~~sh
+agentmeter manage apply @local REQUEST --apply
+agentmeter manage status @local REQUEST
+agentmeter manage recover @local REQUEST
+agentmeter manage apply @local RECOVERY_REQUEST --apply
+agentmeter manage deny self --apply
+~~~
+
+Recovery creates a **new** preview. It requires a fresh approval and a still-valid permission. If another operator changed the configuration, the old preview or recovery is rejected. A polling interval must be a multiple of 60 from 60 to 900 seconds. Above 150 seconds, readings can expire between polls. The `suspend` and `resume` operations affect automatic SSH collection on the selected controller. They leave running workloads, manual polls, shared folders and phone publication alone.
+
+## Connect an authorized controller
+
+Management requires both a regular **direct** reporting registration and a separate, restricted SSH channel to the same installation. Use only computers you administer. The controller and target must have compatible builds and synchronized clocks.
+
+1. On both computers, run `agentmeter manage identity --apply`. Compare the two IDs independently. The target ID identifies the managed installation. The controller ID identifies the operator’s profile.
+2. Have the target's SSH administrator bind a dedicated controller key to the forced command `agentmeter manage serve CONTROLLER_ID`, using the installed executable's absolute path and the actual controller ID as a fixed argument. Disable terminal access, forwarding and arbitrary shell commands for that key. Set up a distinct trusted alias for it, such as `studio-control`. This requires an SSH server that preserves `SSH_ORIGINAL_COMMAND` and `SSH_CONNECTION`. See the [OpenSSH authorized keys reference](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT).
+3. On the target, approve explicit permissions using `manage grant CONTROLLER_ID`. The target checks both the SSH-bound controller and its current local grant for each operation. A grant does not limit the rights of someone who already has unrestricted shell access to this account.
+4. On the controller, refresh the direct reporting registration. Review the target ID, restricted alias, role and optional history settings before adding `--apply` to the enrollment command. No keys are copied and no management listener is opened.
+
+~~~sh
+# Target
+agentmeter manage grant CONTROLLER_ID --role operator --allow history,usage,configuration --hours 24 --apply
+
+# Controller
+agentmeter fleet refresh studio
+agentmeter manage enroll studio --id TARGET_ID --channel studio-control --role operator --group lab --tags gpu,east --sync off
+agentmeter manage enroll studio --id TARGET_ID --channel studio-control --role operator --group lab --tags gpu,east --sync off --apply
+agentmeter manage preview studio interval 120
+~~~
+
+| Role ceiling | Possible permissions |
+|---|---|
+| `observer` | `history` for resource samples, `usage` for aggregate traffic |
+| `operator` | Observer permissions plus `configuration` for polling interval, `maintenance` for suspend and resume, `runtime` for guarded model residency |
+| `administrator` | Operator permissions plus `update` for approved CLI slots |
+
+The local enrollment limits the controller. The target grant further narrows permissions and expires after 1–720 hours, default 24. Use `manage label studio --group lab --tags gpu,east --apply` to organize machines. A dash clears a group or tags. Groups can filter the view. They cannot broadcast a command. Each preview addresses exactly one installation.
+
+The remote control request uses a fixed SSH command prefix and a bounded encoded data record. The forced command checks the actor, operation, request age and target. Unknown operations fail closed. No credentials, arbitrary shell commands, session titles or prompt data belong in these records. The requested model or version and opaque IDs may be visible in local process listings and SSH logs.
+
+### Retire a controller or machine
+
+- On the target, `manage deny CONTROLLER_ID --apply` removes the grant. Have the administrator remove the dedicated SSH key as well. An in-flight operation may finish.
+- On the controller, `manage revoke studio --apply` blocks monitoring and control for that enrollment, including alternate routes carrying the same ID. Cached history stays on disk under its retention policy. Removing an enrolled Fleet registration also revokes the local enrollment.
+- To remove a block, first disconnect with `fleet remove studio`, then run `manage forget studio --apply`. Folder and linked observations may become visible again. A fresh direct registration and explicit enrollment are required to resume control.
+- To stop sharing the installation ID in new reports and withdraw all local grants and enrollments, review `manage disable` and add `--apply`. Older reports can retain the ID. Re-enabling identity reuses the existing ID without restoring grants.
+- A revoked grant is separate from the owner's regular SSH login, SSH export and phone feed. Rotate or disable those separately if needed.
+
+## Recover missing history
+
+~~~sh
+agentmeter manage sync studio --sync history
+agentmeter manage sync studio --sync usage --since 12h
+agentmeter analytics --fleet --machine studio --by provider --since 12h --json
+~~~
+
+Sync contacts only the selected, enrolled target. It reads that host’s own archive. A request for `usage` requires both history and usage permissions. It adds aggregate input, cached input, output and record counts by complete minute, provider and opaque account key when available. It excludes model and session names, prompts, tool arguments, filenames and linked machines. Use local analysis on the reporter for finer detail.
+
+The first sync starts with the previous day unless given a narrower interval. Pages are limited to one day, 1,440 resource samples, 12,000 usage rows and a bounded SSH response. Large profiles can produce shorter pages. Check `hasMore` and use the returned `until` as the next Unix-second start if requesting a custom range. A normal sync resumes from its saved cursor with a short overlap to catch late events. Complete pages replace the same interval transactionally. Partial pages preserve existing complete observations and leave the cursor available for retry.
+
+Automatic history sync is off by default. Enroll with `--sync history` or `--sync usage` to opt in to catch-up after automatic polls. Up-to-date peers are checked about every 15 minutes. After sleep, expired grants or a missing archive, verify the direct route, clock, source coverage and grant before retrying. The phone and federated exports never forward this history.
+
+## Controlled runtime changes
+
+Only the LM Studio v1 loopback adapter is implemented. Other runtimes remain observation-only. The managed host must independently drain requests and prevent admission of new work. An idle process, the absence of recent tokens and a loaded model list cannot establish that condition.
+
+The target’s trusted request broker must maintain `fleet-runtime.json` in the local AgentMeter support directory, readable only by the service owner. Give it mode 0600 on Unix. The broker must hold exclusive admission through completion and reconciliation and publish a fresh single-use lease for each operation. If a broker cannot enforce this, leave runtime access disabled. AgentMeter does not generate or certify a broker lease.
+
+| Required field | Meaning |
+|---|---|
+| `schema`, `runtime`, `machineID`, `lease` | Schema 1, `lmstudio`, exact installation ID, unique 32-character lowercase hex lease ID |
+| `issued`, `expires` | Unix seconds, at most 180 seconds apart, over 35 seconds left at preflight |
+| `operation`, `model`, `instance`, `context` | `load` or `unload`, installed model key, exact instance ID for unload only, context in tokens |
+| `admissionClosed`, `inFlight`, `queued`, `affected` | Admission closed, both counts zero, up to 16 neutral application aliases |
+| `requiredBytes`, `availableBytes` | Broker estimates for memory and free capacity. The requirement must cover the model file. Loading requires enough available memory. |
+
+Use `manage preview studio load MODEL` or `manage preview studio unload INSTANCE` and review the workload evidence. The adapter checks the [model inventory](https://lmstudio.ai/docs/developer/rest/list), calls the specific [load](https://lmstudio.ai/docs/developer/rest/load) or [unload](https://lmstudio.ai/docs/developer/rest/unload) operation only after approval, then reads back the exact instance and context. It refuses competing resident models. Recovery after unloading requests a new instance and requires a fresh broker lease. It does not restore a client's conversation or guarantee the same instance ID.
+
+The fixed address is `127.0.0.1:1234`. This adapter supports a dedicated local service with no authentication challenge. Keep the service isolated and retain existing authentication requirements. If it needs credentials, redirects, a different address or another API version, this operation is unavailable. No provider credential is forwarded.
+
+## Approved Linux headless updates
+
+Activation is limited to Linux x86-64 CLI packages installed side by side under `~/.local/opt/agentmeter-VERSION`. The existing `~/.local/bin/agentmeter` launcher must be an absolute symlink into the active slot. Each complete package needs a matching `release.json` with schema 1, product AgentMeter, platform `linux-x86_64`, exact version and control protocol 1. Use ordinary release and signature verification before staging. The manifest comparison detects local changes after approval. It cannot establish publisher identity.
+
+1. On the target, review the current and candidate packages separately with `manage approve-update VERSION`. Verify the manifest of each. Repeat with `--manifest DIGEST --apply`. Up to eight locally approved slots are retained.
+2. An administrator with a live `update` grant can request `manage preview studio activate VERSION`. Both slots must still match their receipts and reviewed file digests. No network download, shell script, service restart or elevated privilege is part of activation.
+3. Approval atomically switches the managed symlink and verifies its destination. Existing processes keep running. Verify the active version on the next launch. Keep the prior slot installed and approved for recovery. `manage withdraw-update VERSION --apply` removes local approval without changing the launcher.
+
+Windows, macOS, desktop bundles and older packages use their existing installer workflows. The control channel has no general software deployment or command execution API.
+
+## Failure and recovery
+
+A change records a durable intent before execution and a verified outcome after readback. An approval is single-use. For a timeout, interrupted process or unverified result, inspect `manage audit --request REQUEST` and `manage status HOST REQUEST`. Never automatically retry a change. A controller that missed a successful response can reconcile it against a verified target record. If the target only has an executing or uncertain record, inspect its settings, broker and active installation locally. Use a fresh preview once the actual state is known.
+
+The profile stores `fleet-policy.json`, `fleet-history.sqlite` and `fleet-control.sqlite`. Local audit entries contain operation names, request IDs, opaque participants, timestamps and outcomes. Up to 4,096 audit events and 4,096 private request plans are retained. Old plans are pruned after 30 days on subsequent previews. A private plan may include approved model or instance IDs and the broker's numeric preconditions. Protect the profile as local operational data. The audit is an operator record under the local account’s control.
+
+The portable tests cover isolated profiles, alias collisions, stale and missing data, transaction replay, revocation, interrupted acknowledgments, concurrent previews, explicit recovery and a simulated LM Studio broker. `Tests/fleet_management.py` exercises built CLIs in a disposable profile. Actual SSH key binding, deployed upgrade rollback and broker-enforced runtime changes require separate verification on the intended target. No such deployment is implied by fixture success.

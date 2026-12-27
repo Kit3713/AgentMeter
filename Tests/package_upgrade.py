@@ -4,12 +4,13 @@ The Windows installers may run only on a disposable GitHub-hosted runner.
 macOS uses the ZIP's embedded helper. Linux uses the extracted CLI launcher.
 """
 import argparse
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,44 @@ def prior_binary(directory):
     return directory / "AgentMeter-CLI/agentmeter"
 
 
+@contextmanager
+def previous_archive(home, account):
+    """A v0.6.1 Mac usage row with no remaining source log and a live snapshot."""
+    root = home / "Library/Application Support/AgentMeter"
+    sources = json.loads((root / "sources.json").read_bytes())
+    profile = next(row for row in sources if row["key"] == account)
+    db = root / "activity.sqlite"
+    if db.exists():
+        raise RuntimeError("Expected an empty synthetic archive directory")
+    now = int(time.time())
+    counts = [{"fresh": 0, "cached": 0, "output": 0}] * len(sources)
+    snapshot = dict(updated=now, today=counts, week=counts, recent=[], perMinute=0,
+                    projectedHour=0, limits=[], exhaust={}, days={}, models={}, problems=[],
+                    profileKeys=[row["key"] for row in sources])
+    (root / "snapshot.json").write_text(json.dumps(snapshot), encoding="utf-8")
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE profiles(id INTEGER PRIMARY KEY,identity TEXT UNIQUE);
+            CREATE TABLE events(src INTEGER,eid TEXT,t INTEGER,model TEXT,session TEXT,
+                                fresh INTEGER,cached INTEGER,output INTEGER,w INTEGER,r INTEGER,UNIQUE(src,eid));
+            CREATE INDEX eventTime ON events(t);
+            CREATE TABLE cursors(key TEXT PRIMARY KEY,pos INTEGER);
+            CREATE TABLE names(src INTEGER,session TEXT,title TEXT,UNIQUE(src,session));
+            CREATE TABLE telemetry(src INTEGER,eid TEXT,data TEXT,PRIMARY KEY(src,eid)) WITHOUT ROWID;
+            CREATE TABLE helper_links(src INTEGER,eid TEXT,parent TEXT,helper TEXT,PRIMARY KEY(src,eid)) WITHOUT ROWID;
+            CREATE TABLE tool_calls(src INTEGER,eid TEXT,call INTEGER,PRIMARY KEY(src,eid,call)) WITHOUT ROWID;
+            CREATE TABLE machine(t INTEGER PRIMARY KEY,data BLOB);
+        """)
+        conn.execute("INSERT INTO profiles VALUES(27, ?)", ("1|" + profile["path"],))
+        conn.execute("INSERT INTO events VALUES(27,'prior',?,'claude-opus-5-6','old',3,1,2,NULL,NULL)",
+                     (now - 86400,))
+        conn.commit()
+        # v0.6.1 expects its collector to keep the WAL companions open. Quit
+        # that writer before the candidate inspects the checkpointed archive.
+        yield
+
+
 def check(directory, current, version):
     old = prior_binary(directory)
     home = directory / "Isolated user"
@@ -80,7 +119,8 @@ def check(directory, current, version):
         if payload is None:
             return json.loads(result.stdout)
 
-    if call(old, "--version", "--json")["version"] != "0.6.1":
+    prior = call(old, "--version", "--json")
+    if prior["version"] != "0.6.1":
         raise RuntimeError("Unexpected prior version")
     account = call(old, "accounts", "add", "claude", "Upgrade", profile)["account"]
     call(old, "accounts", "link", account)
@@ -100,21 +140,43 @@ def check(directory, current, version):
         if windows[300].get("usedPct") != 0 or windows[10080].get("usedPct") is not None:
             raise RuntimeError("A missing weekly quota or explicit five-hour zero changed")
 
+    def totals(binary):
+        usage = call(binary, "query", "--account", account, "--since", "all", "--details", "--json")["overall"]
+        return usage["records"], usage["total"], usage["cached"]
+
     check_settings(old)
+    native_archive = sys.platform == "darwin" and prior["client"] == "native"
+    if native_archive:
+        with previous_archive(home, account):
+            if totals(old) != (1, 6, 1):
+                raise RuntimeError("The signed previous helper did not recognize the archive fixture")
     if sys.platform == "win32":
         current = setup(current, old.parent)
     if call(current, "--version", "--json")["version"] != version:
         raise RuntimeError("Unexpected version after upgrade")
     check_settings(current)
+    if native_archive:
+        preview = call(current, "index", "preview", "--json")
+        if preview["currentVersion"] != 0 or not preview["backupBeforeMigration"] or preview["backups"]:
+            raise RuntimeError("The old archive was changed before an explicit import")
     call(current, "index", "update", "--json")
+    if native_archive:
+        status = call(current, "index", "verify", "--json")
+        if status["integrity"] != "ok" or status["migrationRequired"] or len(status["backups"]) != 1:
+            raise RuntimeError("Missing automatic backup after migration")
+        name = status["backups"][0]
+        backup = call(current, "index", "restore", "--backup", name, "--json")
+        if not name.startswith("migration-") or backup["events"] != 1 or backup["applied"]:
+            raise RuntimeError("Migration backup did not preserve the original archive")
     for _ in range(2):
-        usage = call(current, "query", "--account", account, "--since", "all", "--details", "--json")["overall"]
-        if usage["records"] != 1 or usage["total"] != 29 or usage["cached"] != 8:
+        if totals(current) != ((2, 35, 9) if native_archive else (1, 29, 8)):
             raise RuntimeError("Imported usage failed to reconcile")
         if path.exists():
             path.rename(path.with_suffix(".offline"))
             call(current, "index", "update", "--json")
-    print(f"PASS v0.6.1 to {version}: account, plan, quota windows, duplicate usage and offline restart")
+    if native_archive:
+        print("PASS v0.6.1 archive, migration preview, automatic backup and preserved history")
+    print(f"PASS v0.6.1 to {version} with account, plan, quota windows, duplicate usage and offline restart")
 
 
 if __name__ == "__main__":
@@ -123,7 +185,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if sys.platform == "win32" and not approved_host():
         parser.error("Windows setup tests are only supported on disposable GitHub-hosted runners")
-    info = Path(__file__).resolve().parent.parent / "Info.plist"
-    version = plistlib.loads(info.read_bytes())["CFBundleShortVersionString"]
+    helper = Path(__file__).resolve().parent.parent / "Packaging/Qt/release_version.py"
+    version = subprocess.check_output([sys.executable, helper], text=True).strip()
     with tempfile.TemporaryDirectory(prefix="AgentMeter upgrade ") as tmp:
         check(Path(tmp).resolve(), args.candidate.resolve(strict=True), version)

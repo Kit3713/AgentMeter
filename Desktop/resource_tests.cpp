@@ -3,11 +3,93 @@
 
 #define CHECK(expr) do { if (!(expr)) { qCritical()<<"Resource check failed on line"<<__LINE__<<#expr; return 1; } } while(false)
 
+static int processAttribution()
+{
+    // Feed the same platform-independent snapshot and expectations to both
+    // adapters. See Tests/Portable/ProcessAttributionTests.swift.
+#ifdef PROCESS_ATTRIBUTION_FIXTURE
+    QFile fixture(QString::fromUtf8(PROCESS_ATTRIBUTION_FIXTURE));
+#else
+    QFile fixture(QFileInfo(QString::fromUtf8(__FILE__)).dir().absoluteFilePath("../Tests/process-attribution.tsv"));
+#endif
+    CHECK(fixture.open(QIODevice::ReadOnly));
+    CHECK(fixture.readLine().startsWith("pid\tparent\tborn\tname"));
+    Processes raw;
+    QHash<qint64,QList<QByteArray>> expected;
+    while (!fixture.atEnd()) {
+        const auto columns = fixture.readLine().trimmed().split('\t');
+        CHECK(columns.size() == 8);
+        const auto pid = columns[0].toLongLong();
+        CHECK(pid > 0 && !raw.contains(pid));
+        Sample row;
+        row.parent = columns[1].toLongLong();
+        row.born = columns[2].toULongLong();
+        row.name = QString::fromUtf8(columns[3]);
+        row.seconds = 1;
+        row.memory = 500;
+        row.read = 20;
+        row.written = 30;
+        raw.insert(pid,row);
+        expected.insert(pid,columns);
+    }
+    CHECK(raw.size() > 35);
+    for (bool children : {true,false}) {
+        const auto observed = attributeProcesses(raw,900,children);
+        for (auto [pid,columns] : std::as_const(expected).asKeyValueRange()) {
+            const auto owner = columns[5].toLongLong();
+            const bool included = columns[4] != "-" && (children || pid == owner);
+            CHECK(observed.contains(pid) == included);
+            if (!included) continue;
+            const auto row = observed.value(pid);
+            const auto provider = row.inherited.isEmpty()
+                ? QString::fromUtf8(am_client(row.name.toUtf8().constData()).provider) : row.inherited;
+            CHECK(provider == QString::fromUtf8(columns[4]));
+            CHECK((row.inherited.isEmpty() ? pid : row.parentAI) == owner);
+            CHECK(row.ownerBirth == (owner == pid ? 0 : raw.value(owner).born));
+            CHECK(row.parentAI == columns[6].toLongLong());
+            CHECK(row.launchedBy == (columns[7] == "-" ? QString{} : QString::fromUtf8(columns[7])));
+        }
+        const Processes unknown{{33,observed.value(33)}};
+        const auto stale = rates(unknown,unknown,2,4);
+        CHECK(stale["cpuPct"].isNull() && stale["writeBps"].isNull() && stale["memoryBytes"] == 500);
+    }
+
+    // A tool can outlive its original owner. Even if both belong to the
+    // same provider, the interval crossing that change is unavailable.
+    Processes graph{{1,{"codex",10}},{2,{"codex",12}},{3,{"builder",30,1,500,20,30}}};
+    graph[3].parent = 1;
+    auto from = attributeProcesses(graph,900,true);
+    graph[3].written = 40;
+    auto to = attributeProcesses(graph,900,true);
+    CHECK(rates(from,to,2,4)["childWriteBps"] == 5);
+    from = to;
+    graph[1].born = 21;
+    graph[3].written = 45;
+    to = attributeProcesses(graph,900,true);
+    auto changed = rates(from,to,2,4);
+    CHECK(changed["childWriteBps"].isNull() && changed["memoryBytes"] == 500);
+    CHECK(changed["cpuPct"].isNull() && changed["readBps"].isNull());
+    CHECK(rates(to,to,2,4)["childWriteBps"] == 0);
+    from = to;
+    graph[3].parent = 2;
+    to = attributeProcesses(graph,900,true);
+    CHECK(rates(from,to,2,4)["childWriteBps"].isNull());
+    from = to;
+    graph[2].name = "claude";
+    to = attributeProcesses(graph,900,true);
+    CHECK(to[3].inherited == "Claude" && rates(from,to,2,4)["childWriteBps"].isNull());
+    CHECK(am_windows_started(116444736010000001ULL) == 1 && am_windows_started(0) == 0);
+    CHECK(am_linux_started(100,299,100) == 102 && am_linux_started(100,299,0) == 0);
+    CHECK(am_linux_started(INT64_MAX,299,100) == 0);
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
     QCoreApplication app(argc,argv);
     QTemporaryDir dir;
     CHECK(dir.isValid());
+    CHECK(processAttribution() == 0);
     // Exercise the real process counters on each CI runner. No secrets, AI
     // credentials, shell commands or user logs are needed to test attribution.
     Sample first,last;
@@ -21,6 +103,8 @@ int main(int argc,char **argv)
     processes(&last);
     auto h1=hostCounters();
     CHECK(first.born && first.born==last.born);
+    CHECK(first.started > 0 && first.started == last.started &&
+          first.started <= QDateTime::currentSecsSinceEpoch() + 5);
 #if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
     CHECK(first.written>=0 && last.written>first.written);
     CHECK(h0.read>=0 && h0.written>=0 && h1.read>=h0.read && h1.written>=h0.written);
@@ -94,9 +178,10 @@ int main(int argc,char **argv)
     Reader reader;
     auto snapshot=reader.scan(dir.path(),dir.path(),true,false,false);
     CHECK(snapshot.all.records==2 && snapshot.localUsage.at(2)["records"]==3);
-    CHECK(Savings::valid(snapshot.localUsage) && snapshot.localUsage.at(0)["longPrompts"]==1);
-    auto summary=Savings::estimate(snapshot.localUsage);
-    CHECK(snapshot.calendarUsage.size()==2 && snapshot.calendarUsage.at(0)["records"]==2);
+    CHECK(snapshot.localUsage.size()==3 && snapshot.localUsage.at(0)["longPrompts"]==1);
+    const auto summary = snapshot.localComparison;
+    CHECK(snapshot.widgetComparison["periods"].toArray().size()==4 && snapshot.widgetComparison["totals"][1]==202001);
+    CHECK(snapshot.widgetComparison["rows"][2]["labels"][0]=="$0.06");
     CHECK(summary.value("periods")[0]["total"]==202001);
     CHECK(qAbs(summary.value("periods")[0]["cost"]["Claude Haiku 5.5"].toDouble()-.05760005)<1e-10);
     auto report=Fleet::report(snapshot,"lab",1.0);
@@ -116,6 +201,10 @@ int main(int argc,char **argv)
     CHECK(Fleet::write(dir.filePath("share"),report));
     rollup=Fleet::read(dir.filePath("share"),dir.filePath("ssh"));
     CHECK(rollup["savingsHosts"]==2 && rollup.value("localUsage")[0]["records"]==4);
-    CHECK(qAbs(Savings::estimate(rollup.value("localUsage").toArray()).value("periods")[0]["cost"]["Claude Haiku 5.5"].toDouble()-.1152001)<1e-10);
+    CHECK(!rollup.contains("localComparison"));
+    const auto view = Engine::query({"manage"}, {{"fleetAction","read"}, {"decorated",true},
+        {"folder",dir.filePath("share")}, {"direct",dir.filePath("ssh")}});
+    CHECK(qAbs(view["localComparison"]["periods"][0]["cost"]["Claude Haiku 5.5"].toDouble()-.1152001)<1e-10);
+    CHECK(view["machines"][0]["localComparison"]["periods"][0]["labels"]["Claude Haiku 5.5"]=="$0.06");
     qInfo()<<"PASS native counters, child attribution, coverage, warnings, local costs, SSH and folder fallback";
 }

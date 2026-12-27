@@ -55,7 +55,7 @@ struct FleetPeer: Codable, Identifiable, Equatable {
         if (!$cli) { exit 41 }
       }
       $v=& $cli --version --json | ConvertFrom-Json
-      if ($v.version -and [version]$v.version -ge [version]'0.4.7') {
+      if ($v.version -match '^([0-9]+[.][0-9]+[.][0-9]+)' -and [version]$Matches[1] -ge [version]'0.4.7') {
         & $cli report --name \(id) --details --snapshot\(flags)
         exit $LASTEXITCODE
       }
@@ -332,7 +332,7 @@ enum FleetHub {
   static func add(_ peer:FleetPeer) throws {
     guard peer.valid, peer.hub==true || peer.id != HubRole.load()?.name, list().count<16 else { throw FleetPeer.Failure.rejected }
     try ensureSupport()
-    try fm.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+    try HubRole.privateDirectory(root)
     try JSONEncoder().encode(peer).write(to:config(peer),options:.withoutOverwriting)
   }
   // Keep the pause marker independent of the registration and cached readings.
@@ -347,6 +347,9 @@ enum FleetHub {
   }
   static func remove(_ peer:FleetPeer) throws {
     guard list().contains(peer) else { throw FleetPeer.Failure.rejected }
+    if let policy = try? FleetPolicy.load(), policy.devices[peer.id]?.revoked == false {
+      _ = try FleetControlCommand.run(["revoke",peer.id,"--expected",policy.revision,"--apply"],now:epoch())
+    }
     try fm.removeItem(at:config(peer))
     FleetRetry.clear(peer)
     if paused(peer) { try fm.removeItem(at:marker(peer)) }
@@ -355,7 +358,7 @@ enum FleetHub {
   }
   static func save(_ received:MachineReport,for peer:FleetPeer) throws {
     guard list().contains(peer),received.id==peer.id,received.valid else { throw FleetPeer.Failure.rejected }
-    try fm.createDirectory(at:MachineReport.direct,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+    try HubRole.privateDirectory(MachineReport.direct)
     let dest=file(peer)
     let last=MachineReport.read(dest)
     if let last, last.timestamp>received.timestamp && last.fresh(epoch()) { return }
@@ -377,18 +380,23 @@ enum FleetHub {
     if automatic && (policy?.suspended == true || FleetRetry.load(peer)?.delayed(at: epoch()) == true) {
       return .failure(.deferred)
     }
-    var result = retrieve(peer)
-    if case .success = result, automatic, peer.hub != true,
-       let device = policy?.devices[peer.id], device.synchronization != .off {
+    let result = retrieve(peer)
+    let received: Bool
+    switch result { case .success: received = true; case .failure: received = false }
+    do { try FleetRetry.record(peer,success:received,now:epoch(),cadence:policy?.pollSeconds ?? 60) }
+    catch { return .failure(.storage) }
+    // A failed or denied history channel cannot slow down live observation.
+    if received, automatic, peer.hub != true, let device = policy?.devices[peer.id], device.synchronization != .off,
+       FleetRetry.load(peer,sync:true)?.delayed(at:epoch()) != true {
       do {
         let options = try FleetControlCommand.Options(["sync", peer.id, "--sync", device.synchronization.rawValue])
         _ = try FleetSync.run(options, now:epoch(), automatic:true)
-      } catch { result = .failure(.sync) }
+        FleetRetry.clear(peer,sync:true)
+      } catch {
+        try? FleetRetry.record(peer,success:false,now:epoch(),cadence:60,sync:true)
+        return .failure(.sync)
+      }
     }
-    let success: Bool
-    switch result { case .success: success = true; case .failure: success = false }
-    do { try FleetRetry.record(peer, success: success, now: epoch(), cadence: policy?.pollSeconds ?? 60) }
-    catch { return .failure(.storage) }
     return result
   }
   private static func retrieve(_ peer: FleetPeer) -> Result<Void, FleetPeer.Failure> {
@@ -524,6 +532,10 @@ enum FleetHub {
           entry["failures"] = retry.failures
           entry["retryAt"] = retry.next
         }
+        if let retry = FleetRetry.load(peer,sync:true) {
+          entry["syncFailures"] = retry.failures
+          entry["syncRetryAt"] = retry.next
+        }
         return entry
       }]
     case "pause","resume":
@@ -547,10 +559,16 @@ enum FleetHub {
       let host=opts["--host"].map{match($0)?.id ?? $0}
       guard groups.contains(group),let limit=Int(opts["--limit"] ?? "10"),(1...100).contains(limit) else { throw EngineFailure(guide) }
       let inventory=MachineReport.combined(folder, now:now)
-      let reports=inventory.items.filter{host==nil || $0.id==host}
+      let requestedID = host.flatMap { inventory.directAliases[$0.lowercased()] }
+      let reports=inventory.items.filter {
+        host == nil || $0.id.lowercased() == host?.lowercased() ||
+          (requestedID != nil && requestedID == $0.machineID)
+      }
       let total=FleetSummary(reports,now:now)
       var out:[String:Any]=["fresh":total.hosts,"stale":total.stale,"partial":total.partialHosts,
-        "missing":peers.filter{p in (host==nil || host==p.id) && (p.hub==true ? !fm.fileExists(atPath:HubRole.bundle(p).path) : !reports.contains{$0.id==p.id})}.map(\.id)]
+        "missing":peers.filter{p in (host==nil || host==p.id) && (p.hub==true ? !fm.fileExists(atPath:HubRole.bundle(p).path) : !reports.contains {
+          $0.id.lowercased() == p.id || ($0.machineID != nil && $0.machineID == inventory.directAliases[p.id])
+        })}.map(\.id)]
       if inventory.unavailable || inventory.ignored>0 { out["incomplete"]=true }
       if group=="hosts" {
         out["tokens"]=total.tokens; out["estimatedAgents"]=total.estimatedAgents; out["estimatedUSD"]=total.estimatedUSD

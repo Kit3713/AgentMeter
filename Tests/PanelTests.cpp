@@ -211,6 +211,56 @@ bool laboratory()
     return preview(panel, "laboratory");
 }
 
+// Last test only, after all read-only views have inspected the original fixture.
+// Exercise both cancellation and confirmation without interacting with a real login.
+bool retention()
+{
+    const auto original = Engine::query({"index", "status"});
+    if (!original.value("testProfile").toBool() || !original.value("backups").toArray().isEmpty()) return false;
+    const auto count = [] {
+        return Engine::query({"analytics", "--since", "all"}).value("overall").toObject().value("records").toInt(-1);
+    };
+    const auto before = count();
+    if (before < 1) return false;
+    AnalyticsPanel panel;
+    auto *review = panel.findChild<QToolButton *>("analyticsRetention");
+    if (!review) return false;
+    panel.show();
+    const auto ready = [review] { return review->isVisible() && review->isEnabled(); };
+    if (!waitFor(ready)) return false;
+    for (const bool apply : {false, true}) {
+        review->click();
+        const auto editor = [] { return qobject_cast<QInputDialog *>(QApplication::activeModalWidget()); };
+        if (!waitFor(editor)) return false;
+        editor()->setTextValue("2");
+        editor()->accept();
+        const auto prompt = [] { return qobject_cast<QMessageBox *>(QApplication::activeModalWidget()); };
+        if (!waitFor(prompt)) return false;
+        auto *dialog = prompt();
+        auto *cancel = dialog->button(QMessageBox::Cancel);
+        if (!cancel || dialog->defaultButton() != cancel) return false;
+        if (count() != before || !Engine::query({"index", "status"}).value("backups").toArray().isEmpty()) return false;
+        if (!apply) { cancel->click(); continue; }
+
+        const auto preview = Engine::query({"index", "retention", "--days", "2"});
+        const int expiring = preview.value("eventsToExpire").toInt();
+        if (expiring <= 0 || expiring >= before) return false;
+        QAbstractButton *confirm = nullptr;
+        const auto actions = dialog->buttons();
+        for (auto *button : actions)
+            if (dialog->buttonRole(button) == QMessageBox::DestructiveRole) confirm = button;
+        if (!confirm) return false;
+        confirm->click();
+        if (!waitFor([&] { return ready() && prompt() && prompt()->button(QMessageBox::Ok); })) return false;
+        prompt()->button(QMessageBox::Ok)->click();
+        const auto result = Engine::query({"index", "status"});
+        if (result.value("backups").toArray().size() != 1 ||
+            result.value("coverage").toObject().value("retentionDays").toInt() != 2 ||
+            count() != before - expiring) return false;
+    }
+    return true;
+}
+
 int run()
 {
     const auto status = Engine::query({"index", "status"});
@@ -227,6 +277,7 @@ int run()
     if (!analytics()) return 8;
     if (!fleet()) return 9;
     if (!discovery()) return 10;
+    if (!retention()) return 11;
     return 0;
 }
 } // namespace
@@ -238,6 +289,7 @@ int main(int argc, char **argv)
         if (home.isEmpty() || !QFileInfo::exists(home + "/.agentmeter-test")) return 1;
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home);
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
         QApplication app(argc, argv);
         app.setStyle(new DashboardStyle);
         app.setStyleSheet(dashboardTheme());

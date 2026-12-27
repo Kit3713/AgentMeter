@@ -76,8 +76,36 @@ final class QuotaTests: XCTestCase {
       XCTAssertFalse(stale.valid(now))
       let accepted = QuotaPolicy.latest([five,stale,sample(1,300,42,now+6)],now:now,allowStale:true)
       XCTAssertEqual(accepted["1/300"]?.used,0)
+      var reset = sample(1,300,99,now-70)
+      reset.reset = now-2
+      for records in [[five,reset],[reset,five]] {
+        XCTAssertNil(QuotaPolicy.latest(records,now:now)["1/300"])
+        XCTAssertEqual(QuotaPolicy.latest(records,now:now,allowStale:true)["1/300"]?.state(now),"reset passed")
+      }
       let unrelated = sample(1,10080,17,now,plan:"Pro Max")
       XCTAssertNil(QuotaPolicy.noFiveHourCap(1,five:nil,week:unrelated,now:now))
+    }
+  }
+
+  func testSecondaryAccountCheckWithDisabledPrimary() throws {
+    try isolated { root in
+      var list = Source.defaults
+      list[0].enabled = false
+      list.append(Source(label:"Second",key:"P02",kind:0,path:root.path + "/sessions",enabled:true))
+      let context = EngineContext(home:root,support:root,sources:list)
+      try EngineContext.$active.withValue(context) {
+        let row: ObjectMap = ["windowDurationMins":300,"usedPercent":12.5,"resetsAt":now+300]
+        let reply: ObjectMap = ["id":2,"result":["rateLimits":["primary":row]]]
+        let bytes = try JSONSerialization.data(withJSONObject:reply).base64EncodedString()
+        let payload: ObjectMap = ["tool":"codex","account":"P02","bytes":bytes]
+        let result = try QuotaBridge.run(["response"],now:now,payload:payload)
+        let records = try object(result["windows"])
+        XCTAssertEqual(try object(records["P02/300"])["usedPct"] as? Double,12.5)
+        XCTAssertNil(records["0/300"])
+        var disabled = payload
+        disabled["account"] = "CX"
+        XCTAssertThrowsError(try QuotaBridge.run(["response"],now:now,payload:disabled))
+      }
     }
   }
 
@@ -147,6 +175,39 @@ final class QuotaTests: XCTestCase {
     }
   }
 
+  func testNativeCallbackPreservesItsOwnWindowsOnly() throws {
+    try isolated { root in
+      let file = root.appendingPathComponent("input")
+      func callback(_ input:Data, args:[String] = [], config:String? = nil) throws -> String? {
+        try input.write(to:file)
+        let handle = try FileHandle(forReadingFrom:file)
+        defer { try? handle.close() }
+        return try ClaudeFeed.accept(args,input:handle,config:config,now:now)
+      }
+      func rates(_ window:String, _ used:Int) throws -> Data {
+        let row:ObjectMap = ["used_percentage":used,"resets_at":now+300]
+        let data:ObjectMap = ["rate_limits":[window:row],"private":"do-not-copy"]
+        return try JSONSerialization.data(withJSONObject:data)
+      }
+      let five = try rates("five_hour", 10), week = try rates("seven_day", 0)
+      let other = root.appendingPathComponent("profile").path
+      XCTAssertEqual(try callback(five, args:["--account","Additional"]), "P01 5h 90% left")
+      XCTAssertEqual(try callback(week, config:other), "P01 7d 100% left")
+      XCTAssertEqual(ClaudeFeed.readings(5).map(\.minutes),[300,10080])
+      XCTAssertTrue(ClaudeFeed.readings(1).isEmpty)
+      XCTAssertThrowsError(try callback(five, config:"relative-folder"))
+      XCTAssertThrowsError(try callback(five, args:["--account","CX"]))
+      XCTAssertNil(try callback(Data(repeating:32,count:1_048_577)))
+      XCTAssertTrue(ClaudeFeed.readings(1).isEmpty)
+      let data = try Data(contentsOf:ClaudeFeed.path(5))
+      XCTAssertFalse(String(decoding:data,as:UTF8.self).contains("do-not-copy"))
+      try data.write(to:ClaudeFeed.path(1))
+      XCTAssertTrue(ClaudeFeed.readings(1).isEmpty)
+      XCTAssertEqual(try callback(week), "CC 7d 100% left")
+      XCTAssertEqual(ClaudeFeed.readings(1).map(\.minutes),[10080])
+    }
+  }
+
   func testBoundedTerminalAndTabularResponseParsing() throws {
     try isolated { _ in
       let screen = "Claude Ultra\r\nCurrent week (all models)\r\n0% used\r\nResets Dec 28 at 9pm (America/Chicago)"
@@ -179,7 +240,7 @@ final class QuotaTests: XCTestCase {
     try isolated { _ in
       XCTAssertFalse(EngineRouter.handles(["quota-bridge","check"]))
       for options in [["--check"],["--account","missing"],["--window","5d"],["--json"],["--latest","--latest"]] {
-      XCTAssertThrowsError(try EngineRouter.query(["quotas","--json"]+options,now:now))
+        XCTAssertThrowsError(try EngineRouter.query(["quotas","--json"]+options,now:now))
       }
       let empty: ObjectMap = ["account":"CC","tool":"claude"]
       XCTAssertThrowsError(try QuotaBridge.run(["check"],now:now,payload:empty))
@@ -192,3 +253,132 @@ final class QuotaTests: XCTestCase {
     }
   }
 }
+
+extension QuotaTests {
+  func testWaitUsesStrictThresholdAndIndependentProfiles() throws {
+    try isolated { root in
+      let qt = root.appendingPathComponent("receipts")
+      let url = QuotaBridge.receiptFile(5,directory:qt)
+      let row = sample(5,300,12.5,now-30)
+      try JSONSerialization.data(withJSONObject:QuotaBridge.windows([row],now:now)).write(to:url)
+      func waitFor(_ identity:[String], _ threshold:String, _ window:String = "5h") throws -> ObjectMap {
+        let args = ["wait"] + identity + ["--window",window,"--below",threshold,"--timeout","0","--json"]
+        return try EngineRouter.query(args,now:now)
+      }
+      let result = try waitFor(["--account","P01"],"12.51")
+      XCTAssertEqual(result["account"] as? String,"P01")
+      XCTAssertEqual(result["usedPct"] as? Double,12.5)
+      XCTAssertEqual(result["remainingPct"] as? Double,87.5)
+      XCTAssertTrue(try EngineRouter.output(["wait"],result:result).hasPrefix("P01 5h"))
+      XCTAssertEqual(try waitFor(["Additional"],"13")["minutes"] as? Int,300)
+      for test in [("P01","12.5","5h"),("P01","100","7d"),("CC","13","5h")] {
+        XCTAssertThrowsError(try waitFor([test.0],test.1,test.2)) { error in
+          XCTAssertEqual((error as? EngineFailure)?.code,3)
+        }
+      }
+      for raw in ["101","0","nan","inf","-1","1/2"] {
+        XCTAssertThrowsError(try waitFor(["P01"],raw)) { error in XCTAssertEqual((error as? EngineFailure)?.code,1) }
+      }
+      for invalid in [["--account"],["CX","--json","--json"],["CX","--below","2","--window","1h"],
+                      ["CX","--below","2","--window","5h","--timeout","604801"]] {
+        XCTAssertThrowsError(try QuotaWait.run(invalid,now:now)) { error in
+          XCTAssertEqual((error as? EngineFailure)?.code,1)
+        }
+      }
+    }
+  }
+
+  func testLongLivedWaitCannotWakeOnStaleOrUncappedEvidence() throws {
+    try isolated { root in
+      let at = now
+      func wait(_ window:String = "5h") throws -> ObjectMap {
+        try QuotaWait.run(["cx","--window",window,"--below","50","--timeout","0"],now:at)
+      }
+      var meter = History().snapshot().meter
+      meter.updated = now-100
+      meter.limits = [sample(0,300,0,now-20)]
+      try JSONEncoder().encode(meter).write(to:cache)
+      XCTAssertThrowsError(try wait())
+      meter.updated = now
+      meter.limits = [sample(0,10080,3,now-15,plan:"Pro Max")]
+      try JSONEncoder().encode(meter).write(to:cache)
+      XCTAssertThrowsError(try wait())
+      XCTAssertEqual(try wait("7d")["usedPct"] as? Double,3)
+      meter.profileKeys = ["irrelevant"]
+      try JSONEncoder().encode(meter).write(to:cache)
+      XCTAssertThrowsError(try wait("7d"))
+      let file = root.appendingPathComponent("receipts/desktop-summary.json")
+      let legacy: ObjectMap = ["asOf":now-20,"profileKeys":["CX","CC","AGG","AGC","P01"],
+         "quotas":QuotaBridge.windows([sample(0,300,10,now-20)],now:now)]
+      try JSONSerialization.data(withJSONObject:legacy).write(to:file)
+      XCTAssertEqual(try wait()["usedPct"] as? Double,10)
+      var mismatched = legacy
+      mismatched["profileKeys"] = ["CX","CC","AGG","AGC"]
+      try JSONSerialization.data(withJSONObject:mismatched).write(to:file)
+      XCTAssertThrowsError(try wait())
+      let db = try Archive(write:true)
+      try db.save([],changes:[:],samples:[],quotas:[sample(0,300,23,now-20)])
+      XCTAssertThrowsError(try wait())
+      try db.save([],changes:[:],samples:[],index:IndexResult(now:now))
+      XCTAssertEqual(try wait()["usedPct"] as? Double,23)
+    }
+  }
+}
+
+#if os(macOS) || os(Linux)
+extension QuotaTests {
+  func testIsolatedProviderTransportsUseOnlySyntheticPrograms() throws {
+    try isolated { root in
+      let bin = root.appendingPathComponent(".local/bin",isDirectory:true)
+      let profile = root.appendingPathComponent("isolated-profile",isDirectory:true)
+      try fm.createDirectory(at:bin,withIntermediateDirectories:true)
+      try fm.createDirectory(at:profile,withIntermediateDirectories:true)
+      try Data().write(to:profile.appendingPathComponent("test-marker"))
+      let stamp = epoch() + 3600
+      let reset = ISO8601DateFormatter().string(from:dateAt(stamp))
+      let f = DateFormatter()
+      f.locale = Locale(identifier:"en_US_POSIX")
+      f.timeZone = TimeZone(secondsFromGMT:0)
+      f.dateFormat = "h:mma"
+      let clock = f.string(from:dateAt(stamp))
+      let scripts: [(PlanProbe.Tool,String)] = [
+        (.claude, """
+        test "$#" = 7 && test "$1" = --safe-mode && test "$2" = --strict-mcp-config || exit 2
+        test "$3" = --no-chrome && test "$4" = --tools && test -z "$5" || exit 3
+        test "$6" = -- && test "$7" = /usage && test -t 0 && test -t 1 || exit 4
+        test -f "$CLAUDE_CONFIG_DIR/test-marker" || exit 5
+        printf 'Current session\\n20%% used\\nResets \(clock) (UTC)\\n'
+        """),
+        (.codex, """
+        test "$1" = app-server && test -f "$CODEX_HOME/test-marker" || exit 2
+        IFS= read -r one
+        IFS= read -r two
+        IFS= read -r three
+        case "$three" in *account/rateLimits/read*) ;; *) exit 3 ;; esac
+        printf '%s\\n' '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":20,"resetsAt":\(stamp)}}}}'
+        """),
+        (.agy, """
+        test "$1" = usage || exit 2
+        printf 'Gemini Models\\tFive Hour Limit Used\\t20%%\\t\(reset)\\n'
+        """)
+      ]
+      for (tool,script) in scripts {
+        let executable = bin.appendingPathComponent(tool.rawValue)
+        try ("#!/bin/sh\nset -eu\n" + script + "\n").write(to:executable,atomically:true,encoding:.utf8)
+        try fm.setAttributes([.posixPermissions:0o700],ofItemAtPath:executable.path)
+        // Never execute a real provider in a test, even if the host has one.
+        guard PlanProbe.executable(tool.rawValue) == executable.path,
+              home.path == root.path, home != EngineContext.defaultHome else {
+          XCTFail("Synthetic command did not resolve inside the isolated profile.")
+          return
+        }
+        let (readings,error) = PlanProbe.read(tool, root:tool == .agy ? nil : profile)
+        XCTAssertNil(error,tool.rawValue)
+        XCTAssertEqual(readings.count,1,tool.rawValue)
+        XCTAssertEqual(readings.first?.used,20,tool.rawValue)
+        XCTAssertEqual(readings.first?.minutes,300,tool.rawValue)
+      }
+    }
+  }
+}
+#endif

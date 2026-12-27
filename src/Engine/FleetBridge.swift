@@ -54,7 +54,8 @@ enum FleetBridge {
       if let p = payload["direct"] as? String, !p.isEmpty, !p.utf8.contains(0) {
         direct = MachineReport.scan(URL(fileURLWithPath: p, isDirectory: true))
       }
-      return try summary(MachineReport.merge(direct, shared, now: now, policy: try FleetPolicy.load()), now: now)
+      return try summary(MachineReport.merge(direct, shared, now: now, policy: try FleetPolicy.load()), now: now,
+                         decorated: payload["decorated"] as? Bool == true)
     case "report":
       return try object(capture(payload))
     case "decode":
@@ -136,7 +137,11 @@ enum FleetBridge {
     let (local, count, _) = MachineReport.comparison(reports, now)
     if count > 0 { document["localUsage"] = local.numeric }
     document["savingsHosts"] = count
-    if decorated { document["accounts"] = FleetAccount.rollup(reports, now).map(\.fields) }
+    if decorated {
+      document["accounts"] = FleetAccount.rollup(reports, now).map(\.fields)
+      document["estimatedLabel"] = total.estimatedUSD.map(APICost.usd)
+      if count > 0 { document["localComparison"] = local.comparison(display: true) }
+    }
     document["machines"] = try reports.map { r -> [String: Any] in
       var copy = r
       if let quotas = copy.readings?["quotas"] {
@@ -147,6 +152,7 @@ enum FleetBridge {
       fields["fresh"] = r.fresh(now)
       fields["ageSeconds"] = now - r.timestamp
       if decorated {
+        if r.fresh(now), let usage = r.savings { fields["localComparison"] = usage.comparison(display: true) }
         fields["diagnostics"] = r.diagnostics(at: now).map { diagnostic -> [String:Any] in
           var row = diagnostic.fields(true)
           row["rank"] = diagnostic.rank

@@ -3,6 +3,49 @@ import SwiftUI
 // Run the real dashboard state and background history reader with a temporary HOME.
 // No application delegate, provider login, polling or desktop windows are started.
 @main struct DashboardTests {
+  // Use the actual writer lease and collector queue with a disposable archive.
+  // Do not start monitoring, file watchers or provider checks.
+  static func retention(_ fixture: URL) throws {
+    let context = EngineContext(home: fixture, support: fixture.appendingPathComponent("retention"), sources: Source.defaults)
+    try EngineContext.$active.withValue(context) {
+      try ensureSupport()
+      let now = epoch()
+      let expired = midnight(now) - 10
+      let old = Fact(time: expired, source: 0, model: "demo", session: "CX-a", counts: Counts(fresh: 5))
+      let today = Fact(time: now, source: 0, model: "demo", session: "CX-b", counts: Counts(fresh: 2))
+      try Archive(write: true).save([("old", old), ("today", today)], changes: ["cursor": 10], samples: [])
+      let collector = Collector()
+      try collector.queue.sync {
+        try EngineContext.$active.withValue(context) {
+          guard try collector.claimWriter() else { fatalError("Missing test writer lease") }
+          try collector.restore()
+          precondition(collector.h.snapshot().meter.week[0].total == 7)
+          let command = ["retention", "--days", "1"]
+          let preview = try IndexCommand.run(command, now: now)
+          guard let revision = preview["revision"] as? String else { fatalError("Retention preview missing") }
+          precondition(preview["eventsToExpire"] as? Int == 1)
+          do {
+            _ = try IndexCommand.run(command + ["--backup-first", "--revision", revision, "--apply"], now: now)
+            fatalError("A competing retention writer acquired the native collector's lease")
+          } catch let error as EngineFailure { precondition(error.code == 2) }
+          let result = try collector.applyRetention(1, revision: revision)
+          guard let backup = result["backup"] as? String else { fatalError("Retention backup missing") }
+          precondition(IndexBackup.list(Archive.file).contains(backup))
+          let cached = collector.h.snapshot(reuseTimeline: true)
+          precondition(cached.meter.week[0].total == 2 && cached.meter.today[0].total == 2)
+          precondition(cached.time.days.dropLast().allSatisfy { $0.dropFirst().allSatisfy { $0 == 0 } })
+          collector.h.record("late", 0, "demo", "CX-a", expired, Counts(fresh: 13))
+          precondition(collector.h.pending.isEmpty)
+          let saved = try Archive()
+          let count = try saved.eventCount(0, now + 1, limit: 3)
+          let positions = try saved.positions()
+          precondition(count == 1 && positions["cursor"] == 10)
+        }
+      }
+    }
+    print("PASS • native collector retention, writer exclusion, backup and live history refresh")
+  }
+
   static func settle(_ state:Store) {
     let deadline = Date().addingTimeInterval(8)
     while state.loading && Date() < deadline { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
@@ -12,6 +55,7 @@ import SwiftUI
     let fixture = URL(fileURLWithPath:CommandLine.arguments[1]).resolvingSymlinksInPath()
     precondition(home.resolvingSymlinksInPath().path == fixture.path)
     try ensureSupport()
+    try retention(fixture)
     precondition(FleetPeer.aliases("Host lab msi *.company\n# Host blocked\nHost -V") == ["lab","msi"])
     for host in ["-v","name;exit","spaces here","@x","a/b","*.local","x\n",""] {
       precondition(FleetPeer(host:host,windows:true,models:false).arguments==nil)

@@ -51,8 +51,7 @@ enum FleetTimeline {
 
   static func database(_ file: URL, write: Bool) throws -> IndexDatabase? {
     if write {
-      try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-                             attributes: [.posixPermissions: 0o700])
+      try HubRole.privateDirectory(file.deletingLastPathComponent())
     } else if !fm.fileExists(atPath: file.path) { return nil }
     let db = try IndexDatabase(url: file, write: write, create: write)
     let version = try db.scalar("PRAGMA user_version")
@@ -161,7 +160,16 @@ enum FleetTimeline {
   static func hosts(now: Int, since: Int, until: Int, file: URL, inventory: MachineReport.Inventory,
                     peers: [FleetPeer], policy: FleetPolicy?) throws -> [Host] {
     guard now >= 0, now <= 4_102_444_800, since < until else { throw EngineFailure("Invalid fleet interval.") }
-    let db = try database(file, write: false)
+    if let db = try database(file,write:false) {
+      return try db.withSnapshot {
+        try project(now:now,since:since,until:until,db:db,inventory:inventory,peers:peers,policy:policy)
+      }
+    }
+    return try project(now:now,since:since,until:until,db:nil,inventory:inventory,peers:peers,policy:policy)
+  }
+
+  private static func project(now: Int, since: Int, until: Int, db: IndexDatabase?,
+                              inventory: MachineReport.Inventory, peers: [FleetPeer], policy: FleetPolicy?) throws -> [Host] {
     let end = min(now + 1, until)
     let start = max(0, since)
     var hosts = [String: Host]()
@@ -178,6 +186,7 @@ enum FleetTimeline {
       cached[alias] = report
     }
     for p in peers where hosts[p.id] == nil {
+      if let machineID = inventory.directAliases[p.id], keys.contains(machineID) { continue }
       if p.hub == true && inventory.connections.values.contains("hub:" + p.id) { continue }
       let pin = policy?.devices[p.id]
       if let pin, !keys.insert(pin.machineID).inserted { continue }

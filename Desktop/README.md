@@ -120,6 +120,17 @@ The [distribution scripts](../Packaging/Qt) stage the Swift engine and its runti
 
 The hosted Windows check installs into an empty path, exercises the client with the SDKs removed from PATH and repeats setup in place. The separate [upgrade test](../Tests/package_upgrade.py) checks the [v0.6.1](https://github.com/Kit3713/AgentMeter/releases/tag/v0.6.1) download against a pinned checksum before testing its settings with the new build. It exercises the Windows installers, extracted Linux CLI and Mac app helper with a synthetic account, linked plan, quota windows and offline replay. Live tray behavior and hardware counters require separate verification. See [how to measure overhead](../Tests/benchmark.md) for isolated indexing, launch and query comparisons.
 
+### Prerelease filenames
+
+The [version helper](../Packaging/Qt/release_version.py) reads `AgentMeterReleaseVersion` from `Info.plist` when present. Otherwise it uses the numeric `CFBundleShortVersionString`. Keep the compiled `AM_VERSION` in step with the selected label. For example, `0.7.0-alpha.1` produces the following filenames for a test build.
+
+- `AgentMeter-0.7.0-alpha.1-Windows-x64-Setup.exe`
+- `AgentMeter-0.7.0-alpha.1-Windows-x64-CLI.zip`
+- `AgentMeter-0.7.0-alpha.1-Linux-x86_64.AppImage`
+- `AgentMeter-0.7.0-alpha.1-Linux-x86_64-CLI.tar.gz`
+
+The leading `v` belongs on a Git tag only. Building a package does not publish it or change the stable downloads.
+
 ## First run
 
 1. Start AgentMeter. It reads existing Codex, Claude Code, Grok and Antigravity activity from the standard user directories. Open Diagnostics to check file count, errors, driver availability and field coverage. First readings may be partial until indexing catches up.

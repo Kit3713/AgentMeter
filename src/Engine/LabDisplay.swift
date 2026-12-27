@@ -18,7 +18,7 @@ extension LabCommand {
       for device in result["devices"] as? [Row] ?? [] {
         var fields = [text(device["id"]), text(device["source"]), text(device["state"]),
                       "busy " + number(device["busyPct"],"%"), "VRAM " + number(device["vramUsedBytes"]," B"),
-                      number(device["temperatureC"]," °C"), number(device["powerW"]," W")]
+                      "temperature " + number(device["temperatureC"]," °C"), "power " + number(device["powerW"]," W")]
         if let memory = device["workerMemory"] as? Row {
           fields.append("worker VRAM " + number(memory["bytes"]," B") + " (" + text(memory["state"]) + ")")
         }
@@ -42,7 +42,9 @@ extension LabCommand {
         lines.append(compare + " " + text(result["before"]) + " → " + text(result["after"]) +
                      " · " + number(result["matches"]) + " matched groups · " + number(result["unmatchedRequests"]) + " unmatched")
       } else if result["state"] as? String != "no-source" {
-        lines.append(number(result["observations"]) + " observations · " + number(result["matches"]) + " builds")
+        let samples = result["observations"] as? Int ?? 0, groups = result["matches"] as? Int ?? 0
+        lines.append("\(samples) " + (samples == 1 ? "observation" : "observations") + " · " +
+                     "\(groups) " + (groups == 1 ? "build" : "builds"))
       }
       for row in rows {
         var fields = [text(row["source"]), text(row["runtime"]), text(row["model"])]
@@ -56,8 +58,9 @@ extension LabCommand {
           let slower = row["slower"] as? [String] ?? []
           for key in slower { fields.append(key + " " + number(metrics[key]?["medianChangePct"],"%")) }
         } else {
-          fields += [number(row["requests"]," requests"), number(row["failures"]," failed"),
-                     number(row["restarts"]," restarts")]
+          fields += [number(row["requests"], row["requests"] as? Int == 1 ? " request" : " requests"),
+                     number(row["failures"]," failed"),
+                     number(row["restarts"], row["restarts"] as? Int == 1 ? " restart" : " restarts")]
           for (key, label) in [("weightedDecodeTPS", "decode"), ("weightedPrefillTPS", "prefill"), ("meanReportedTPS","mean reported")] {
             if row[key] is NSNumber { fields.append(label + " " + number(row[key]," tok/s")) }
           }

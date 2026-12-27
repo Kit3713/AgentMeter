@@ -162,7 +162,10 @@ enum IndexLease {
   static func withLock<T>(_ url: URL, _ body: () throws -> T) throws -> T {
     let lock = try IndexDatabase(url:url.appendingPathExtension("lock"), write:true, create:true)
     sqlite3_busy_timeout(lock.db, 0)
-    try lock.run("BEGIN EXCLUSIVE")
+    // This empty sidecar stores no records. SQLite's file lock is sufficient,
+    // and a transient journal avoids a disk write on every idle poll. The
+    // actual history database always retains its normal WAL durability.
+    try lock.run("PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE")
     defer { try? lock.run("ROLLBACK") }
     return try body()
   }
