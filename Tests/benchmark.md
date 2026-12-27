@@ -72,6 +72,20 @@ A separate local 50,000-event trial used seven warm repetitions. The original Qt
 
 The same Mac processed a 24-hour distribution of 100,000 synthetic events in a later integration build. Each client assessed six incident checks and returned no alerts. Across five repetitions, the median incident query took 161 ms in the native CLI and 202 ms in Qt. Both recorded 36 KiB of process writes per query. No live provider or inference workload was involved.
 
+### Cross-platform check on `13340e0`
+
+[Run 52037458219](https://github.com/Kit3713/AgentMeter/actions/runs/52037458219) repeated the 2,000-response workload with five warm repetitions and five unchanged polls one second apart. These results use the build-tree CLIs. Separate steps checked the installed packages. Idle reads and writes below are bytes for the entire watcher process. The Windows counters include non-storage transfers.
+
+| Hosted runner | Client | Warm launch ms | Warm query ms | Query peak MiB | Idle CPU ms | Idle reads B | Idle writes B |
+|---|---|---:|---:|---:|---:|---:|---:|
+| [macOS virtual M1, 3 CPUs](https://github.com/Kit3713/AgentMeter/actions/runs/52037458219/job/160898136687) | Swift | 8.7 | 15.7 | 10.8 | 18.0 | 4,096 | 4,096 |
+| macOS virtual M1, 3 CPUs | Qt | 12.9 | 20.9 | 17.0 | 24.9 | 4,096 | 36,864 |
+| [Linux Xeon 8573C, 4 CPUs](https://github.com/Kit3713/AgentMeter/actions/runs/52037458219/job/160898136611) | Swift | 9.3 | 27.0 | 28.5 | 14.3 | 0 | 28,672 |
+| Linux Xeon 8573C, 4 CPUs | Qt | 9.8 | 29.3 | 38.8 | 17.5 | 0 | 28,672 |
+| [Windows Server 2022 AMD x64, 4 CPUs](https://github.com/Kit3713/AgentMeter/actions/runs/52037458219/job/160898136613) | Qt | 28.8 | 60.2 | 21.2 | 78.1 | 90,632 | 295 |
+
+Compared with the earlier Windows runner, the 25% threshold flagged first launch, initial import, unchanged index CPU and idle CPU. Idle CPU rose from 31.25 to 78.13 ms over the five polls. Compared with `69824a6`, Mac Qt first-launch time and CPU increased above threshold. Neither comparison flagged a warm query. Linux used a different CPU and was excluded. These are follow-up measurements to repeat on dedicated hardware.
+
 ### Sustained polling and large imports
 
 On that M5 Max, two separate development builds reporting 0.6.2 each indexed 500,000 events in two logs. Timestamps wrapped every hour. Each watcher then polled 60 times with 60-second gaps. Both completed all polls, advanced the source cursors by zero bytes and inserted zero records. The following totals include process launch and exit. These runs preceded the later query optimization.
@@ -83,6 +97,8 @@ On that M5 Max, two separate development builds reporting 0.6.2 each indexed 500
 
 The full-history model query in those builds wrote 25.34 MiB per invocation. Across 15 warm repetitions its median elapsed time was 689 ms in Swift and 718 ms in Qt. A later Qt console build using the optimized archive query wrote 48 KiB per invocation, with a 708 ms median and 21.1 MiB median peak RSS over three repetitions. Its unchanged index update wrote 36 KiB. Initial import remained costly at about 888 MiB of process writes for 101.3 MiB of source logs and 181 MiB peak RSS. These numbers include SQLite bookkeeping. Process writes do not quantify physical SSD wear.
 
-The timestamp order matters for imports. With the same Qt executable, a second 500,000-event fixture spread timestamps forward through one hour. The two logs still contained exactly 106,205,558 bytes. Importing them in chronological order wrote 155 MiB and left a 62.3 MiB SQLite database. The 888 MiB result above came from stepping backward through that hour repeatedly. Reproduce each workload with `--records 500000 --hours 1 --repeat 3 --idle-count 0`, adding `--chronological` for the sequential case.
+The timestamp order matters for imports. With the same Qt executable, a second 500,000-event fixture spread timestamps forward through one hour. The two logs still contained exactly 106,205,558 bytes. Importing them in chronological order wrote 155 MiB and left a 62.3 MiB SQLite database. The 888 MiB result above came from stepping backward through that hour repeatedly. Both trials preceded [the larger import transactions](https://github.com/Kit3713/AgentMeter/commit/d4ace8858bb2fb14f9fc11b168a3f497491001aa). Reproduce each workload with `--records 500000 --hours 1 --repeat 3 --idle-count 0`, adding `--chronological` for the sequential case.
 
 The [Qt Reader experiment](index_reader.py) covers a different workload, including native sampling and projection. In an isolated local run, 40 polls of 2,500 files with five-second gaps took 206 seconds including waits. Every poll returned complete coverage. CPU totaled 2.11 seconds, or about 1.02% of one core and 0.057% of machine capacity. Median poll latency was 52 ms and p95 was 480 ms. Combined I/O was 12 KiB read and 440 KiB written even though the median poll wrote zero bytes. A separate 10,000-file trial stopped on a partial warm poll during concurrent builds. It did not establish sustained full coverage at that size.
+
+A diagnostic repeat retained the previous dashboard snapshot. After the initial 10,000-file import and two complete polls, the next poll exhausted the collection budget on eight consecutive attempts. The attempts examined 9,885 file entries in total while the one-minute host load ranged from 29.4 to 29.9. All 10,000 records remained visible, with no source read errors and no newly consumed bytes. The trial stopped before that poll completed.

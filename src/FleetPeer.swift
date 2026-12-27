@@ -248,11 +248,13 @@ extension MachineReport {
     var result=[String:[FleetReading]]()
     let families=["Codex","Claude","Antigravity","Antigravity","Grok","Other","Local AI"]
     func family(_ i:Int) -> String { families[sources[i].kind] }
-    func numbers(_ c:Counts) -> [String:Double] {
+    func numbers(_ c:Counts, cacheKnown:Int? = nil) -> [String:Double] {
       var row=["total":Double(c.total),"input":Double(c.fresh),"cached":Double(c.cached),"output":Double(c.output),"uncached":Double(c.uncached)]
       row["write"]=c.write.map(Double.init)
       row["thinking"]=c.reasoning.map(Double.init)
-      row["cachePct"]=c.cachePercent
+      // Old snapshots and model/session totals have no field coverage. Only
+      // positive reads establish a measurement for those aggregates.
+      if (cacheKnown ?? c.cached) > 0 { row["cachePct"]=c.cachePercent }
       return row
     }
     func add(_ group:String,_ tool:String,_ values:[String:Double],_ model:String?=nil,account:Int?=nil) {
@@ -263,7 +265,8 @@ extension MachineReport {
       if row.valid(group) { result[group,default:[]].append(row) }
     }
     for i in meter.today.indices where sources.indices.contains(i) && meter.today[i].total>0 {
-      var row=numbers(meter.today[i])
+      let known = meter.cacheKnownToday.flatMap { $0.count == meter.today.count ? $0[i] : nil }
+      var row=numbers(meter.today[i],cacheKnown:known)
       if let costs=meter.costs,costs.indices.contains(i) {
         row["records"]=Double(costs[i].records)
         row["pricedRecords"]=Double(costs[i].priced)

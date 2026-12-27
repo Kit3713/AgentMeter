@@ -24,6 +24,7 @@ final class DesktopSession {
   private var names = [String:String]()
   private var limits = [Sample]()
   private var truncated = false
+  private var reporting: (reporter: MachineCommand.Reporter, home: URL, support: URL, sources: [Source])?
 
   private func object<T:Encodable>(_ item:T) throws -> ObjectMap {
     let data = try JSONEncoder().encode(item)
@@ -33,9 +34,16 @@ final class DesktopSession {
     return result
   }
 
-  func project(_ input:ObjectMap, owner:UnsafeMutableRawPointer?, visitor:@escaping AMVisitBucketV1) throws -> ObjectMap {
+  func project(_ input:ObjectMap, owner:UnsafeMutableRawPointer?, visitor:@escaping AMVisitBucketV1,
+               report:MachineCommand.Options? = nil) throws -> ObjectMap {
     lock.lock()
     defer { lock.unlock() }
+    if let report, input["prepare"] as? Bool == true, let context = EngineContext.active {
+      guard !report.announce else { throw EngineFailure("Use the native macOS CLI for --announce.") }
+      let reporter = try MachineCommand.Reporter(report,now:epoch())
+      reporting = (reporter,context.home,context.support,context.sources)
+      return ["name":reporter.name, "interval":report.interval, "folder":report.folder?.path ?? ""]
+    }
     guard let context = EngineContext.active,
           let start = input["from"] as? Int, let end = input["until"] as? Int,
           let now = input["now"] as? Int, now > 0, now < 253_402_300_799,
@@ -47,6 +55,22 @@ final class DesktopSession {
     let collecting = current && input["collect"] as? Bool == true
     let localOnly = input["localOnly"] as? Bool == true
     let impact = Impact.desktop(input["impact"] as? ObjectMap ?? [:], at:now, cores:cores)
+    if report != nil || reporting != nil {
+      // Report sessions cannot fall through to ingestion, even on a malformed
+      // second request. Never reuse ephemeral cursors across profiles.
+      guard let reporting, reporting.reporter.options == report, input["resourcesOnly"] as? Bool == true,
+            reporting.home == context.home, reporting.support == context.support,
+            reporting.sources == context.sources else { throw EngineFailure("Report configuration changed.",2) }
+      #if os(Windows)
+      let platform = "Windows"
+      #elseif os(macOS)
+      let platform = "macOS"
+      #else
+      let platform = "Linux"
+      #endif
+      let data = try reporting.reporter.encode(impact,platform:platform)
+      return ["text":data.map { String(decoding:$0,as:UTF8.self) } ?? ""]
+    }
     if input["resourcesOnly"] as? Bool == true {
       return ["impact":try object(impact)]
     }

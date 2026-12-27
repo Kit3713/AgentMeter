@@ -51,7 +51,7 @@ enum Glance {
     case 4: return bytes(l?.memory)
     case 5: return bytes(l.flatMap { perSecond($0.written, $0.seconds) })
     case 6: return bytes(l.flatMap { perSecond($0.read, $0.seconds) })
-    case 7: return pct(c.cachePercent)
+    case 7: return m.cacheHitLabel()
     case 8: return compact(c.output)
     case 9: return compact(c.uncached)
     case 12: return gpuText(l?.runtimeGPUMsPerSecond)

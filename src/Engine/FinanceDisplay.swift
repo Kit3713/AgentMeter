@@ -47,11 +47,13 @@ struct FinanceDisplay {
     let alerts = (report["alerts"] as? [ObjectMap] ?? []).count
     let plans = subscriptions["plans"] as? [ObjectMap] ?? []
     let planNote = plans.isEmpty ? "No plans configured" : "\(plans.count) configured"
+    let minimum = local["minimumOperatingUSD"] as? Double
     let cards = [
       item("API equivalent", dollars(totals["estimatedUSD"]), count(totals,"pricedRecords") + " priced"),
       item("Bills entered", dollars(observed["billedUSD"]), quantity(observed, "entries", "ledger entry", "ledger entries")),
       item("Monthly fees", dollars(subscriptions["monthlyUSD"]), planNote),
-      item("Local costs", dollars(local["operatingUSD"]), "Power + hardware")
+      item("Local costs", minimum.map { "≥ " + dollars($0) } ?? dollars(local["operatingUSD"]),
+           minimum == nil ? "Power + hardware" : "Partial cost")
     ]
     let archive = coverage["archive"] as? ObjectMap ?? [:]
     var notes = [String]()
@@ -112,11 +114,18 @@ struct FinanceDisplay {
                   "below":"Below warning", "partial":"Incomplete estimate", "unknown":"No amount available"]
     return (report["budgets"] as? [ObjectMap] ?? []).map { row in
       let title = (labels[row["basis"] as? String ?? ""] ?? "") + ((row["project"] as? String).map { " · " + $0 } ?? "")
-      let total = dollars(row["usedUSD"]) + " / " + dollars(row["limitUSD"])
+      let minimum = row["minimumUSD"] as? Double
+      let used = minimum.map { "≥ " + dollars($0) } ?? dollars(row["usedUSD"])
+      let total = used + " / " + dollars(row["limitUSD"])
       let pct = row["usedPct"] as? Double
       let status = states[row["state"] as? String ?? ""] ?? "Unknown"
-      let detail = "Warning threshold " + ((row["warnPct"] as? Double)?.formatted() ?? "—") +
-        "%   ·   " + count(row, "unpricedRecords") + " unpriced"
+      var detail = "Warning threshold " + ((row["warnPct"] as? Double)?.formatted() ?? "—") + "%"
+      if let lower = row["minimumPct"] as? Double {
+        detail += "   ·   At least " + lower.formatted(.number.precision(.fractionLength(0...1))) +
+          "% used. The full operating cost is unknown."
+      } else if row["basis"] as? String == "api" {
+        detail += "   ·   " + count(row, "unpricedRecords") + " unpriced"
+      }
       return item(title, total, status + (pct.map { "   ·   " + $0.formatted(.number.precision(.fractionLength(0...1))) + "%" } ?? ""),
                   detail, fraction: pct.map { $0 / 100 })
     }
@@ -143,9 +152,16 @@ struct FinanceDisplay {
     var rows = [ObjectMap]()
     let energy = (local["kWh"] as? Double)?.formatted(.number.precision(.fractionLength(0...6))) ?? "—"
     let source = ["configured-month":"Monthly meter input", "recorded-requests":"Per-request measurements",
+                  "partial-requests":"Partial request measurements",
                   "unknown":"Energy unavailable"][local["energySource"] as? String ?? "unknown"] ?? "Unknown"
     let note = source + "   ·   " + count(local,"energyRecords") + " of " + count(local,"energyObservations") + " with energy"
-    let detail = "Electricity " + dollars(local["usdPerKWh"]) + " per kWh. Configure energy and hardware to compare costs."
+    var detail = "Electricity " + dollars(local["usdPerKWh"]) + " per kWh."
+    if let wh = local["recordedWh"] as? Double {
+      detail += " Recorded requests account for " + wh.formatted() + " Wh."
+    }
+    if local["incompleteHistory"] as? Bool == true {
+      detail += " History is incomplete. API comparisons cover retained requests only."
+    }
     rows.append(item("Energy", energy + " kWh", note, detail))
     for row in local["alternatives"] as? [ObjectMap] ?? [] {
       let basis = row["basis"] as? String == "built-in-list" ? "Built-in list" : "Effective catalog"

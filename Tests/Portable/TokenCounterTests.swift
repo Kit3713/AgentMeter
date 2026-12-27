@@ -75,6 +75,15 @@ final class TokenCounterTests: XCTestCase {
       XCTAssertEqual(counter.progress.bytes,0)
       XCTAssertFalse(fm.fileExists(atPath:support.path))
 
+      // A detail request includes enabled API usage in its meter. The
+      // legacy token-only payload and persistent archive are unchanged.
+      let detailed = TokenCounter(includeDetailedSources:true)
+      XCTAssertEqual(detailed.update(now),totals)
+      XCTAssertEqual(detailed.meter.today[7].total,16)
+      XCTAssertEqual(detailed.update(now),totals)
+      XCTAssertEqual(detailed.progress.bytes,0)
+      XCTAssertFalse(fm.fileExists(atPath:support.path))
+
       // An ephemeral report leaves all cursor positions to the real writer.
       let result = try UsageIndex.update(now:now,budgetMS:0)
       XCTAssertEqual(result.events,5)

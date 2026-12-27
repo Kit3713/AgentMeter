@@ -15,6 +15,8 @@ A new installation reports `exists: false` until the first write. Preview reads 
 
 The default update budget is 1,000 ms. Choose one through 600,000 ms. It is a work budget checked between files and chunks, so opening or migrating the database, traversing a directory, completing a large line and committing a transaction can extend elapsed time. If `budgetExhausted` is true, run update again to resume. A new file inserted earlier than the saved traversal position is discovered on the next complete pass.
 
+Each bounded pass resumes at a saved directory entry. If one growing log consumes the budget, later files and profiles get a turn before the reader returns to its unfinished cursor. Coverage stays partial while work remains. When this cycle lasts a minute or more, the next pass after reaching the end starts at the front so earlier appends can be found.
+
 | Field | Interpretation |
 |---|---|
 | `events` | New usage rows inserted after source-scoped deduplication. Quota updates and runtime restarts can arrive without a usage row. |
@@ -39,7 +41,7 @@ The native Mac collector and portable importer use the same file reader, profile
 
 Historical Codex quota readings commit with their file positions, including valid older measurements found after a newer reading. They do not replace the current quota display. The importer holds up to 2,048 observations at a time. When storage is unavailable during a commit it preserves that batch for retry or resumes at the last committed line on restart.
 
-The live Qt reader and the bounded watcher remember completed file metadata and directory listings. Each poll checks file identity, size and modification time. The cache expires after a minute, an external generation change or a profile change. Bounds are 16,384 file entries, 1,024 directory listings, 32,768 child names and 4 MiB for path and name text. Entries beyond these bounds are checked against SQLite directly. Incomplete and oversized records retain their coverage indicators.
+The live Qt reader and the bounded watcher remember completed file metadata and directory listings. Each visit checks file identity, size and modification time. A mismatch drops the previous entry even when the new log is incomplete. File entries expire after a minute without revalidation. Directory listings refresh at least once a minute during continuous use. Empty directories are always checked, and Windows also rechecks directories with missing or coarse metadata or a recent change. An external generation change or a profile change invalidates the cache. Bounds are 16,384 file entries, 1,024 directory listings, 32,768 child names and 4 MiB for path and name text. Entries beyond these bounds are checked against SQLite directly. Incomplete and oversized records retain their coverage indicators.
 
 The schema adds indexed model timings, quota samples, local runtime evidence and execution links to the established event format. Schema 2 records 64 recent change boundaries so a dashboard can refresh just the affected interval. It preserves missing counters and explicit zeros. Turn completion data requires a matching fingerprint on the final response. Conflicting helper evidence stays unattributed. A comparison can read multiple ranges in a single snapshot even while the collector appends.
 
@@ -87,6 +89,8 @@ python3 -B Tests/index_reader.py build-desktop/index_reader_benchmark --files 10
 For a multi-configuration Windows build, pass `build-desktop/Release/index_reader_benchmark.exe` to Python. The helper first verifies quiet session titles, late helper attribution, conflicting evidence, profile changes and out-of-order updates against fresh projections. It then starts a different process with a fresh, isolated profile for timing. Each initial file holds one synthetic usage record.
 
 The benchmark times the Qt reader, native OS counters, Swift import and display updates. It holds the previous snapshot during each scan as the dashboard does. Use `--append 12` to time twelve individual appends, or `--release-previous` to measure the same workload without a retained snapshot. The test also checks source disappearance, an offline process restart and reconnection. Only aggregate counters and timings are printed.
+
+To separate the cost of updating one session from that of walking many files, replace `--files 10000` with `--feed-sessions 25000`. This writes a single synthetic API usage log with one initial record per session. Only the first session receives appends. Neither workload makes API calls.
 
 The default warm samples run back to back. Add `--interval 3` to leave three seconds between samples or `--output report.json` to save a new report. When the collection time budget expires, the test records each partial attempt and resumes. It allows up to eight attempts per scheduled scan and 256 for backfill or reconnection. Other unexpected coverage gaps fail the test. Warm and offline scans must retain all committed records, including during retries.
 

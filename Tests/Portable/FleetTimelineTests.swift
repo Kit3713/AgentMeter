@@ -233,6 +233,68 @@ final class FleetTimelineTests: XCTestCase {
       XCTAssertEqual(filtered["tokens"] as? Int,20)
     }
   }
+
+  func testCachedAndQtReportsRequireCurrentProfileIdentities() throws {
+    try FleetFixtures.isolated {
+      let now = epoch()
+      func context(_ key:String) -> EngineContext {
+        let profile = Source(label:"Studio",key:key,kind:0,path:"~/studio/sessions",enabled:true)
+        return EngineContext(home:home,support:support,sources:Source.defaults + [profile])
+      }
+      let first=context("P1"), replacement=context("P2")
+      func snapshot() -> Meter {
+        let history=History()
+        history.tick(now)
+        history.record("private",5,"demo","session",now,Counts(fresh:30,output:12))
+        return history.snapshot().meter
+      }
+      let meter = EngineContext.$active.withValue(first) { snapshot() }
+      let impact = FleetFixtures.impact(now)
+      try JSONEncoder().encode(meter).write(to:cache)
+      try JSONEncoder().encode(impact).write(to:Impact.file)
+      func report(_ input: Meter, at:Int) throws -> MachineReport {
+        let payload:[String:Any] = ["fleetAction":"report","name":"test","timestamp":now,"snapshot":true,
+          "cores":8,"sampleSeconds":5.0,"platform":"Linux",
+          "impact":try JSONSerialization.jsonObject(with:JSONEncoder().encode(impact)),
+          "meter":try JSONSerialization.jsonObject(with:JSONEncoder().encode(input))]
+        let document = try FleetBridge.respond(payload,now:at)
+        return try JSONDecoder().decode(MachineReport.self,from:JSONSerialization.data(withJSONObject:document))
+      }
+      try EngineContext.$active.withValue(first) {
+        XCTAssertEqual(MachineReport.cachedMeter(now:now)?.profileKeys,keys)
+        XCTAssertEqual(try report(meter,at:now).readings?["usage"]?.first?.account,"P1")
+        XCTAssertThrowsError(try report(meter,at:now+91))
+        var malformed=meter
+        malformed.week.removeLast()
+        XCTAssertThrowsError(try report(malformed,at:now))
+        let noon = midnight(now) + 43_200
+        for delta in [-91,-90,5,6] {
+          var sample=meter
+          sample.updated=noon+delta
+          XCTAssertEqual(MachineReport.currentMeter(sample,now:noon),(-90...5).contains(delta))
+        }
+        var yesterday=meter
+        yesterday.updated=midnight(now)-1
+        XCTAssertFalse(MachineReport.currentMeter(yesterday,now:midnight(now)))
+      }
+      try EngineContext.$active.withValue(replacement) {
+        XCTAssertEqual(meter.today.count,sources.count)
+        XCTAssertNil(MachineReport.cachedMeter(now:now))
+        XCTAssertThrowsError(try report(meter,at:now))
+        #if os(macOS) || os(Linux)
+        try HubRole.set("station",phone:false,share:true)
+        let done = DispatchSemaphore(value:0)
+        Aggregator.shared.tick(gui:true) { state in
+          XCTAssertEqual(state,"Waiting for a local sample")
+          done.signal()
+        }
+        XCTAssertEqual(done.wait(timeout:.now()+5),.success)
+        XCTAssertFalse(fm.fileExists(atPath:HubRole.local.path))
+        #endif
+        XCTAssertEqual(try report(snapshot(),at:now).readings?["usage"]?.first?.account,"P2")
+      }
+    }
+  }
 }
 
 extension FleetTimelineTests {

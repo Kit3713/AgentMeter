@@ -85,7 +85,10 @@ public struct Command {
     case "statusline","--statusline":
       do {
         let config = isolated ? nil : ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
-        let summary = try ClaudeFeed.accept(Array(args.dropFirst()), input:.standardInput, config:config, now:epoch())
+        let profile = EngineContext.active ?? EngineContext.nativeCatalog(metadataOnly:true)
+        let summary = try EngineContext.$active.withValue(profile) {
+          try ClaudeFeed.accept(Array(args.dropFirst()), input:.standardInput, config:config, now:epoch())
+        }
         if let summary { print(summary) }
       } catch let failure as EngineFailure { Report.fail(failure.message, failure.code) }
       catch { Report.fail("Unable to save local quota counters.", 2) }

@@ -172,6 +172,8 @@ final class Aggregator {
   private let worker=DispatchQueue(label:"AgentMeter.aggregator",qos:.utility)
   private var serving=false
   private var counter:TokenCounter?
+  private var counterSources=[Source]()
+  private var counterHome:URL?
   #if os(macOS)
   private let probe=MacProbe()
   #else
@@ -190,25 +192,30 @@ final class Aggregator {
     #endif
     let impact:Impact
     if gui {
-      guard let data=try? Data(contentsOf:Impact.file),let sample=try? JSONDecoder().decode(Impact.self,from:data),
-            (epoch()-90...epoch()+10).contains(sample.load.t) else { return nil }
+      guard let sample=ExecutionSnapshot.read(Impact.self,Impact.file) else { return nil }
       impact=sample
     } else { impact = observed ?? measure() }
+    let now=epoch()
+    guard ExecutionSnapshot.state(impact.load.t,now:now) == "fresh",
+          midnight(impact.load.t)==midnight(now) else { return nil }
     var row=MachineReport(name:role.name,platform:osName,sample:impact)
     let meter:Meter
-    if let data=try? Data(contentsOf:cache),let m=try? JSONDecoder().decode(Meter.self,from:data),
-       m.today.count==sources.count, (epoch()-90...epoch()+10).contains(m.updated),midnight(m.updated)==midnight(epoch()) {
+    if let m=MachineReport.cachedMeter(now:now) {
       meter=m; row.tokensPartial = !m.problems.isEmpty
     } else {
       guard !gui else { return nil }
-      if counter==nil { counter=TokenCounter() }
+      if counter==nil || counterHome != home || counterSources != sources {
+        counter=TokenCounter(includeDetailedSources:true)
+        counterHome=home
+        counterSources=sources
+      }
       guard let c=counter else { return nil }
-      row.tokens=c.update(epoch(),budget:5); row.tokensSince=c.since; row.tokensPartial=c.partial; meter=c.meter
+      row.tokens=c.update(now,budget:5); row.tokensSince=c.since; row.tokensPartial=c.partial; meter=c.meter
     }
     row.enrich(impact,meter:meter)
     row.capture(impact,meter,false)
     if row.tokensPartial != true,!Savings.indices.isEmpty,let db=try? Archive(resolveSessions:false),
-       let s=try? Savings.load(db,epoch()),s.first != nil { row.localUsage=s.numeric }
+       let s=try? Savings.load(db,now),s.first != nil { row.localUsage=s.numeric }
     return row.valid ? row : nil
   }
   func tick(gui:Bool,history:(([String:Any])->Void)? = nil,completion:@escaping (String)->Void) {

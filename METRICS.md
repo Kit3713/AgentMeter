@@ -6,7 +6,7 @@ AgentMeter sums recorded usage events. A record may represent multiple calls. Co
 |---|---|
 | Total | Fresh input including any cache creation, plus cache reads and output |
 | Excluding reads | Fresh input plus output |
-| Cache hit | Cached tokens divided by all input tokens |
+| Cache hit | Recorded cache reads divided by all input tokens. An asterisk marks partial reporting. No cache observations or no input yields an unknown percentage |
 | Active minutes | Distinct clock minutes with at least one recorded event |
 | Peak minute | Largest total in a clock minute. Combined peaks are calculated after combining events |
 | Gap | Elapsed seconds between two consecutive events. A long gap can include work that produced no recorded usage |
@@ -21,6 +21,8 @@ AgentMeter sums recorded usage events. A record may represent multiple calls. Co
 | Agent activity | Direct Codex turns and matching Claude processes. Recent usage from other tools can appear without a busy signal. The 15-minute comparison uses adjacent rolling 900-second windows |
 
 The shared Swift engine keeps optional numeric event fields in a separate table so existing indexes stay readable. Both desktop clients can query retained usage when source logs are offline. Older records do not retroactively acquire information that was never indexed. Restarting mid-turn can leave a timing unpaired. No session timestamps are used to guess time to first token.
+
+An explicit zero cache count is an observation. An omitted field or a legacy zero without reporting evidence is unknown. With mixed coverage the percentage remains recorded reads divided by all input, so it can understate the true hit rate. Check `cacheKnown` against `records` in detailed queries, or `known` against `requests` with `--metric cache-rate`. Cache-drop alerts require cache observations on every record in both comparison windows.
 
 ## Compare two models
 
@@ -39,7 +41,7 @@ Each CLI returns `metrics` with `left`, `right`, `delta`, `leftSamples` and `rig
 |---|---|
 | Records | Indexed usage events. One task may span multiple events. |
 | Fresh input and output per record | Each total divided by the number of records. Fresh input includes reported cache creation. |
-| Input cached | Total reads as a percentage of total input including reads. Unavailable with zero input. |
+| Input cached | Total reported reads as a percentage of all input including reads. The sample count covers records with cache evidence. |
 | USD per priced record | Estimated API equivalent divided by the number of records with a matching rate. Subscription fees are excluded. |
 | First token and turn time | Average milliseconds over the records reporting that timing, including explicit zeros. |
 | Limit stops | Percentage of reported finish reasons indicating a length, context or token limit. This measures response endings and says nothing about subscription quota. |

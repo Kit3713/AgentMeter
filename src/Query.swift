@@ -130,7 +130,7 @@ struct Report {
       agentmeter manage --help        inventory and optional authorised actions
       agentmeter claude [--json]       Claude totals and primary quota feed status
       agentmeter brief [--json]        busiest tools, system and local runtime impact
-      agentmeter report --help         headless Mac/Linux aggregate reporter
+      agentmeter report --help         headless resource and optional usage reports
       agentmeter fleet --help          add SSH hosts, watch or query the local fleet cache
       agentmeter phone --help          send readings to your own phone feed, off by default
       agentmeter machines --help       inspect reports from a shared folder
@@ -187,7 +187,8 @@ struct Report {
     Default total includes cache reads. Input excludes reads. Thinking and writes
     are included subsets. For write and thinking, known/requests shows how many
     records reported the metric. Partial totals omit unreported values.
-    Cache rate is cached / (input + cached), in percent.
+    Cache rate is recorded reads / all input. Check cacheKnown in detailed
+    results. No cache observation or no input gives an unknown percentage.
     Average and peak uncached are per recorded usage event. A record may cover
     multiple requests. Share is percent of total tokens in the filtered range.
     peak-input includes cache reads. cache-reads counts records with reads.
@@ -258,8 +259,7 @@ struct Report {
         ], "exit": codes,
       ]
     if desktop {
-      result["report"] = "--name HOST [--details] [--snapshot] [--models] [--history] [--folder DIR [--every 15..60]]"
-      result["machines"] = "--machines [--folder DIR] [--compact]"
+      result["report"] = "--name HOST [--tokens] [--details] [--snapshot] [--models] [--history] [--folder DIR [--every 15..60]]"
     }
     return result
   }
@@ -353,12 +353,14 @@ struct Report {
     }
     func comparison(with other:Values) -> [ModelContrast] {
       let a=modelTotals, b=other.modelTotals
-      return (0..<Int32(AM_COMPARISON_COUNT)).map { ModelContrast(am_reading(a,$0),am_reading(b,$0)) }
+      return (0..<Int32(AM_COMPARISON_COUNT)).map {
+        ModelContrast(am_reading_with_cache(a,$0,Int64(cacheKnown)), am_reading_with_cache(b,$0,Int64(other.cacheKnown)))
+      }
     }
     var cost = APICost()
     var counts = Counts(), requests = 0
     var sums = [String:Int](), samples = [String:Int]()
-    var writesKnown = 0, thinkingKnown = 0, peakUncached = 0
+    var writesKnown = 0, thinkingKnown = 0, cacheKnown = 0, peakUncached = 0
     var peakInput = 0, peakOutput = 0, cacheReads = 0, longPrompts = 0
     var firstEvent:Int?, lastEvent:Int?, peakAt:Int?
     // Archive.visit streams events chronologically. One open bucket per group
@@ -377,7 +379,11 @@ struct Report {
     private func average(_ n: Int, _ d: Int) -> Int? {
       d > 0 ? Int((Double(n) / Double(d)).rounded()) : nil
     }
-    var cacheRate: Double? { counts.cachePercent }
+    // This is recorded cache traffic as a share of *all* input. Keep the
+    // weighted denominator, and expose how many requests reported the field.
+    var cacheRate: Double? { cacheKnown > 0 ? counts.cachePercent : nil }
+    var cachePartial: Bool { cacheKnown > 0 && cacheKnown < requests }
+    var cacheLabel: String { cacheRate.map { pct($0) + (cachePartial ? "*" : "") } ?? "—" }
     func share(of total: Int) -> Double? {
       total > 0 ? 100 * Double(counts.total) / Double(total) : nil
     }
@@ -385,7 +391,7 @@ struct Report {
       requests > 0 ? Int((Double(counts.uncached) / Double(requests)).rounded()) : nil
     }
     static let columns = ["key","total","sharePct","input","cached","output","uncached","records",
-                          "cachePct","avgUncached","peakUncached","write","writeKnown","thinking","thinkingKnown",
+                          "cachePct","cacheKnown","avgUncached","peakUncached","write","writeKnown","thinking","thinkingKnown",
                           "peakInput","peakOutput","cachedRecords","longPrompts","firstAt","lastAt","peakUncachedAt",
                           "activeMinutes","tokensPerActiveMinute","peakMinute","peakMinuteAt","peakRecordsMinute",
                           "longestGapSeconds","avgInput","avgOutput","longInput","outputSharePct",
@@ -397,7 +403,7 @@ struct Report {
       }
       var result: [String:Any] = ["key":key, "total":counts.total, "sharePct":percent(share(of:total)),
               "input":counts.fresh,"cached":counts.cached,"output":counts.output,
-              "uncached":counts.uncached,"records":requests,"cachePct":percent(cacheRate),
+              "uncached":counts.uncached,"records":requests,"cachePct":percent(cacheRate),"cacheKnown":cacheKnown,
               "avgUncached":averageUncached as Any? ?? NSNull(),
               "peakUncached":value("peak-uncached") as Any? ?? NSNull(),
               "write":counts.write as Any? ?? NSNull(),"writeKnown":writesKnown,
@@ -463,6 +469,7 @@ struct Report {
       peakOutput = max(c.output,peakOutput)
       if input > Int(AM_LONG_INPUT) { longPrompts += 1; longInput += input }
       if c.cached > 0 { cacheReads += 1 }
+      if c.cacheObserved { cacheKnown += 1 }
       if let fields = c.telemetry {
         for prefill in [true, false] {
           guard let timed = TimedTokens(prefill: prefill, counts: c) else { continue }
@@ -498,6 +505,7 @@ struct Report {
     func known(_ metric: String) -> Int {
       switch metric {
       case "api-microusd": return cost.priced
+      case "cache-rate": return cacheKnown
       case "write", "write-share": return writesKnown
       case "thinking", "thinking-share": return thinkingKnown
       default: return Report.extras.contains(metric) ? samples[metric,default:0] : requests
@@ -530,9 +538,7 @@ struct Report {
       case "cache-reads": return cacheReads
       case "long-prompts": return longPrompts
       case "peak-uncached": return requests > 0 ? peakUncached : nil
-      case "cache-rate":
-        let n = counts.fresh + counts.cached
-        return n > 0 ? Int((100 * Double(counts.cached) / Double(n)).rounded()) : nil
+      case "cache-rate": return cacheRate.map { Int($0.rounded()) }
       default:
         if Report.extras.contains(metric) {
           guard let n = sums[metric] else { return nil }
@@ -687,7 +693,7 @@ struct Report {
       return ["from":start, "until":end, "by":group, "rankMetric":metric,
               "matches":labels.count, "overall":total, "rows":entries, "warnings":warnings]
     }
-    let showCoverage = Report.extras.contains(metric) || ["api-microusd","write","thinking","write-share","thinking-share"].contains(metric)
+    let showCoverage = Report.extras.contains(metric) || ["api-microusd","cache-rate","write","thinking","write-share","thinking-share"].contains(metric)
     var rows = [[String: Any]]()
     for name in labels.prefix(limit) {
       let latest = current[name] ?? Values()

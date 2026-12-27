@@ -93,7 +93,8 @@ enum FinanceCommand {
         var compact = result.filter { ["schema","currency","month","from","until","asOf","alerts"].contains($0.key) }
         for (key, section) in [("estimatedUSD","overall"), ("records","overall"), ("pricedRecords","overall"),
                                ("unpricedRecords","overall"), ("localRecords","overall"), ("billedUSD","observed"),
-                               ("monthlyUSD","subscriptions"), ("projectedUSD","forecast"), ("operatingUSD","local")] {
+                               ("monthlyUSD","subscriptions"), ("projectedUSD","forecast"), ("operatingUSD","local"),
+                               ("minimumOperatingUSD","local")] {
           compact[key] = (result[section] as? ObjectMap)?[key]
         }
         compact["archive"] = (result["coverage"] as? ObjectMap)?["archive"]

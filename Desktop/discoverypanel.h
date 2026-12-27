@@ -10,6 +10,7 @@
 
 class DiscoveryPanel final : public QWidget {
     Q_DISABLE_COPY_MOVE(DiscoveryPanel)
+    Q_DECLARE_TR_FUNCTIONS(DiscoveryPanel)
 public:
     explicit DiscoveryPanel(QWidget *parent = nullptr) : QWidget(parent)
     {

@@ -78,6 +78,7 @@ Test the Pages preview URL first. When ready, retire the old hostname route and 
 
 ## Maintain the site
 
+- Keep the development preview separate from the stable installer catalog. The [preview guide](support.html#engine-preview) uses a read-only query from the [analytics documentation](../docs/analytics.md). The roadmap and guide links use the development branch set in [build.mjs](build.mjs). Run both build modes and their tests when updating these links.
 - Update [release.mjs](release.mjs) only when a public stable release has all listed files. Run `node website/check-release.mjs` with GitHub CLI to verify the published URLs. Check platform requirements and signing language in the homepage and support guide. Draft builds stay off the download page.
 - Edit [home.html](home.html), [layout.html](layout.html), [support.html](support.html) and [privacy.html](privacy.html). The build copies an explicit list of files. Add new assets to both the builder and Docker context allowlist. Keep real fleet information out of screenshots.
 - The workflow checks routes, downloads, caching, headers and the running image. It exercises keyboard and pointer controls in Chrome across six widths and saves screenshots. Browser testing is optional locally and uses Chrome with `playwright-core` as shown in the workflow.

@@ -13,14 +13,24 @@ struct EngineContext: Sendable {
     nonisolated let names: [String]
     init(database:URL, feeds:URL) throws {
       let db = try IndexDatabase(url:database)
-      let prefix = "5|" + feeds.path + "/"
+      let prefix = "5|" + Self.path(feeds.path) + "/"
+      let relative = "5|~/.agentmeter/feeds/"
       var found = [String]()
       try db.rows("SELECT identity FROM profiles WHERE identity LIKE '5|%' LIMIT 512") { stmt in
-        let id = db.string(stmt,0)
-        if id.hasPrefix(prefix) { found.append(String(id.dropFirst(prefix.count))) }
+        let id = Self.path(db.string(stmt,0))
+        for start in [prefix,relative] where id.hasPrefix(start) {
+          found.append(String(id.dropFirst(start.count)))
+        }
       }
       names = found
       connection = db
+    }
+    private static func path(_ text:String) -> String {
+      #if os(Windows)
+      return text.replacingOccurrences(of:"\\",with:"/")
+      #else
+      return text
+      #endif
     }
   }
   private var catalog: FeedCatalog?
@@ -64,7 +74,7 @@ struct EngineContext: Sendable {
 
   /// Qt keeps its existing settings file. Map profile labels and immutable keys
   /// here before the same LogReader and Archive used on the Mac touch a file.
-  init(desktop spec: [String: Any], quotasOnly: Bool = false) throws {
+  init(desktop spec: [String: Any], quotasOnly: Bool = false, skipUsageArchive: Bool = false) throws {
     func directory(_ raw: Any?) throws -> URL {
       guard let path = raw as? String, path.utf8.count <= 32768, !path.utf8.contains(0),
             (path as NSString).isAbsolutePath else { throw EngineFailure("Invalid profile directory.") }
@@ -106,10 +116,23 @@ struct EngineContext: Sendable {
                 quotasOnly:true)
       return
     }
-    // Keep an archived feed available after its folder has gone offline.
+    guard Set(list.map(\.key)).count == list.count else { throw EngineFailure("Duplicate source keys.") }
+    self.init(discoveringFeedsIn:root, support:location, configured:list, skipUsageArchive:skipUsageArchive,
+              fleetFolder:try spec["fleetFolder"].map(directory), quotaStorage:try spec["quotaStorage"].map(directory))
+  }
+
+  /// Both hosts accept the dedicated .agentmeter/feeds directory. Manually
+  /// configured sources, even those switched off, take precedence. Do not
+  /// persist discovered feeds in the settings file when an account is edited.
+  init(discoveringFeedsIn root:URL, support location:URL, configured:[Source],
+       skipUsageArchive:Bool = false, fleetFolder:URL? = nil, quotaStorage:URL? = nil) {
+    var list = configured
     let feeds = root.appendingPathComponent(".agentmeter/feeds")
+    let redirected = [feeds.deletingLastPathComponent(), feeds].contains {
+      (try? $0.resourceValues(forKeys:[.isSymbolicLinkKey]))?.isSymbolicLink == true
+    }
     var names = Set<String>()
-    if let folders = try? fm.contentsOfDirectory(at:feeds, includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey],
+    if !redirected, let folders = try? fm.contentsOfDirectory(at:feeds, includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey],
                                                 options:[.skipsHiddenFiles]) {
       for folder in folders {
         guard let info = try? folder.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]),
@@ -118,36 +141,47 @@ struct EngineContext: Sendable {
       }
     }
     let dbPath = location.appendingPathComponent("activity.sqlite")
-    let retained = fm.fileExists(atPath:dbPath.path) ? try? FeedCatalog(database:dbPath,feeds:feeds) : nil
+    let retained = !skipUsageArchive && !redirected && fm.fileExists(atPath:dbPath.path)
+      ? try? FeedCatalog(database:dbPath,feeds:feeds) : nil
     names.formUnion(retained?.names ?? [])
-    for name in names.sorted().prefix(256) {
-      guard !name.isEmpty, name.count <= 48, name != ".", name != "..", !name.contains(" · "),
+    let reserved = names.isEmpty ? [] : configured.flatMap { $0.folders(in:root) }.map(ProfileSettings.folderIdentity)
+    var used = Set(configured.map(\.key))
+    for name in names.sorted() {
+      guard list.count - configured.count < 256 else { break }
+      guard !name.isEmpty, name.count <= 48, !name.hasPrefix("."), !name.contains(" · "),
             name.rangeOfCharacter(from: .controlCharacters) == nil,
             !name.contains("/"), !name.contains("\\") else { continue }
       let path = feeds.appendingPathComponent(name)
       if (try? path.resourceValues(forKeys:[.isSymbolicLinkKey]))?.isSymbolicLink == true { continue }
+      let target = ProfileSettings.folderIdentity(path)
+      guard !reserved.contains(where:{ $0.hasPrefix(target) || target.hasPrefix($0) }) else { continue }
       let hash = UInt64(truncatingIfNeeded: LogReader.fingerprint(name.utf8))
-      list.append(Source(label:"API / " + name, key:"API" + String(hash, radix:16), kind:5,
-                         path:path.path, enabled:true))
+      let key = "API" + String(hash, radix:16)
+      guard used.insert(key).inserted else { continue }
+      list.append(Source(label:"API / " + name, key:key, kind:5, path:path.path, enabled:true))
     }
-    guard Set(list.map(\.key)).count == list.count else { throw EngineFailure("Duplicate source keys.") }
-    self.init(home:root, support:location, sources:list, fleetFolder:try spec["fleetFolder"].map(directory),
-              quotaStorage:try spec["quotaStorage"].map(directory))
-    catalog = retained
+    self.init(home:root, support:location, sources:list, fleetFolder:fleetFolder, quotaStorage:quotaStorage)
+    // Do not retain a read handle across a native app migration or restore.
+    if quotaStorage != nil { catalog = retained }
   }
 
-  static let native: EngineContext = {
+  static let native = nativeCatalog()
+  static func nativeCatalog(skipUsageArchive:Bool = false, metadataOnly:Bool = false) -> EngineContext {
     #if TESTING
       let profiles = Source.defaults + [
         Source(label:"Development", key:"P6", kind:0, path:"/fake/dev", enabled:true),
         Source(label:"Other", key:"P7", kind:5, path:"/fake/custom", enabled:true),
         Source(label:"Local test", key:"P8", kind:6, path:"/fake/runtime", enabled:true),
       ]
+      return EngineContext(home:defaultHome, support:location(defaultHome), sources:profiles)
     #else
-      let profiles = Source.load()
+      if metadataOnly {
+        return EngineContext(home:defaultHome, support:location(defaultHome), sources:Source.load(), quotasOnly:true)
+      }
+      return EngineContext(discoveringFeedsIn:defaultHome, support:location(defaultHome), configured:Source.load(),
+                           skipUsageArchive:skipUsageArchive)
     #endif
-    return EngineContext(home:defaultHome, support:location(defaultHome), sources:profiles)
-  }()
+  }
 }
 
 extension EngineContext {

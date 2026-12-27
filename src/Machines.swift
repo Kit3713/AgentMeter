@@ -89,6 +89,16 @@ struct MachineReport: Identifiable, Codable {
   var version = 1
   var machineID: String?
   var agentMeterVersion: String?
+  // A reordered account list can keep the same length. Never attach today's
+  // per-profile totals to a different identity, date or stale observation.
+  static func currentMeter(_ meter:Meter, now:Int) -> Bool {
+    MonitorCommand.valid(meter) && ExecutionSnapshot.state(meter.updated,now:now) == "fresh" &&
+      midnight(meter.updated) == midnight(now)
+  }
+  static func cachedMeter(now:Int) -> Meter? {
+    guard let meter = ExecutionSnapshot.read(Meter.self,cache), currentMeter(meter,now:now) else { return nil }
+    return meter
+  }
   /// Sampling windows can cross CPU accounting ticks. Keep the raw archive
   /// intact and suppress out-of-capacity observations only in shared reports.
   static func cpu(_ percentage: Double?) -> Double? {
@@ -379,7 +389,8 @@ enum MachineCommand {
   static let guide = """
   agentmeter report --name HOST [--tokens] [--details] [--snapshot] [--models] [--history] [--announce] [--folder DIR [--every 15..60]]
   agentmeter machines [--folder DIR] [--name HOST] [--json] [--compact]
-  report measures this machine independently for one second. Without --folder it prints JSON.
+  report samples this machine for one second. The default shares only resource counters.
+  Without --folder it prints JSON. Token counting keeps log cursors in memory only.
   A folder must already exist. Use a unique label per machine. With --every, keep updating a
   single HOST.agentmeter.json file until stopped. No network listener or automatic file transfer.
   --details includes per-tool CPU, memory, disk, available GPU, estimated activity and cost.
@@ -392,147 +403,211 @@ enum MachineCommand {
   machines reads the specified folder or the one selected in the desktop app. Results older than
   150 seconds or over 10 seconds in the future are marked stale. Linux memory is summed RSS.
   """
-  static func run(_ args: [String]) {
-    var options = [String:String]()
-    var it = args.dropFirst().makeIterator()
-    let send = args[0] == "report"
-    while let key = it.next() {
-      guard options[key] == nil else { Report.fail(guide) }
-      if (["--json","--compact"].contains(key) && !send) || (["--snapshot","--tokens","--details","--models","--history","--announce"].contains(key) && send) { options[key] = "yes"; continue }
-      guard key == "--name" || key == "--folder" || (send && key == "--every"),
-        let value = it.next(), !value.isEmpty, !value.hasPrefix("--") else { Report.fail(guide) }
-      options[key] = value
-    }
-    if let name = options["--name"], !MachineReport.validName(name) { Report.fail(guide) }
-    let folder = options["--folder"].map { URL(fileURLWithPath:$0,isDirectory:true) }
-    if !send {
-      let inventory: MachineReport.Inventory
-      if let folder {
-        do { inventory = MachineReport.merge(.init(), MachineReport.scan(folder), now: epoch(), policy: try FleetPolicy.load()) }
-        catch { Report.fail("Cannot read the fleet policy.", 2) }
-      } else { inventory = MachineReport.combined(MachineReport.folder) }
-      guard !inventory.unavailable || !inventory.items.isEmpty else { Report.fail("Reports folder unavailable",2) }
-      let now = epoch()
-      let reports = inventory.items.filter { options["--name"] == nil || $0.id == options["--name"] }
-      let fleet = FleetSummary(reports,now:now)
-      if options["--compact"] != nil {
-        let summary = try? JSONSerialization.jsonObject(with:JSONEncoder().encode(fleet))
-        Report.json(["fleet":summary ?? [:],"ignored":inventory.ignored])
-        return
+  /// Both command-line hosts validate the complete command before opening a
+  /// usage source or starting the one-second process sample.
+  struct Options: Equatable {
+    let reporting: Bool
+    let name: String?
+    let folder: URL?
+    let interval: Int
+    let snapshot, models, details, tokens, history, announce, json, compact: Bool
+
+    init(_ args: [String]) throws {
+      guard args.first == "report" || args.first == "machines" else { throw EngineFailure(guide) }
+      reporting = args.first == "report"
+      let switches = reporting ? ["--tokens","--details","--models","--snapshot","--history","--announce"]
+                               : ["--json","--compact"]
+      var values = [String:String]()
+      var it = args.dropFirst().makeIterator()
+      while let key = it.next() {
+        guard values[key] == nil else { throw EngineFailure(guide) }
+        if switches.contains(key) { values[key] = "yes"; continue }
+        guard key == "--name" || key == "--folder" || (reporting && key == "--every"),
+              let value = it.next(), !value.isEmpty, !value.hasPrefix("--"), !value.utf8.contains(0)
+        else { throw EngineFailure(guide) }
+        values[key] = value
       }
-      if options["--json"] != nil {
-        let data = reports.map { r -> [String:Any] in
-          var fields = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as? [String:Any]) ?? [:]
-          fields["connection"]=inventory.connections[r.id.lowercased()]
+      name = values["--name"]
+      guard name.map(MachineReport.validName) ?? !reporting else { throw EngineFailure(guide) }
+      folder = values["--folder"].map { URL(fileURLWithPath:$0,isDirectory:true) }
+      snapshot = values["--snapshot"] != nil
+      models = values["--models"] != nil
+      details = values["--details"] != nil || models || snapshot
+      tokens = values["--tokens"] != nil
+      history = values["--history"] != nil
+      announce = values["--announce"] != nil
+      json = values["--json"] != nil
+      compact = values["--compact"] != nil
+      if let raw = values["--every"] {
+        guard folder != nil, let n = Int(raw), (15...60).contains(n) else { throw EngineFailure(guide) }
+        interval = n
+      } else { interval = 0 }
+      guard !(snapshot && folder != nil), !announce || interval > 0 else { throw EngineFailure(guide) }
+      if reporting, let folder {
+        var directory: ObjCBool = false
+        guard fm.fileExists(atPath:folder.path,isDirectory:&directory), directory.boolValue else {
+          throw EngineFailure("Cannot write report. Check the selected directory.",2)
+        }
+      }
+    }
+  }
+
+  static func inventory(_ options: Options, now: Int) throws -> String {
+    guard !options.reporting else { throw EngineFailure(guide) }
+    let inventory: MachineReport.Inventory
+    if let folder = options.folder {
+      do {
+        inventory = MachineReport.merge(.init(), MachineReport.scan(folder), now:now, policy:try FleetPolicy.load())
+      } catch { throw EngineFailure("Cannot read the fleet policy.",2) }
+    } else { inventory = MachineReport.combined(MachineReport.folder, now:now) }
+    guard !inventory.unavailable || !inventory.items.isEmpty else { throw EngineFailure("Reports folder unavailable",2) }
+    let reports = inventory.items.filter { options.name == nil || $0.id == options.name }
+    let fleet = FleetSummary(reports,now:now)
+    if options.compact || options.json {
+      let summary = try JSONSerialization.jsonObject(with:JSONEncoder().encode(fleet))
+      var document: [String:Any] = ["fleet":summary, "ignored":inventory.ignored]
+      if !options.compact {
+        document["machines"] = try reports.map { r -> [String:Any] in
+          guard var fields = try JSONSerialization.jsonObject(with:JSONEncoder().encode(r)) as? [String:Any]
+          else { throw EngineFailure("Unable to encode machine report.",2) }
+          fields["connection"] = inventory.connections[r.id.lowercased()]
           fields["fresh"] = r.fresh(now)
           fields["ageSeconds"] = now - r.timestamp
           fields["memoryBasis"] = r.platform == "Linux" ? "rss" : r.platform == "Windows" ? "workingSet" : "footprint"
           return fields
         }
-        let rollup = try? JSONSerialization.jsonObject(with:JSONEncoder().encode(fleet))
-        Report.json(["machines":data,"ignored":inventory.ignored,"fleet":rollup ?? [:]])
-      } else {
-        print(fleet.label)
-        for r in reports {
-          let state = r.fresh(now) ? "current" : "STALE"
-          print(r.id,r.platform,state,"age=\(now-r.timestamp)s","AI",pct(r.aiCPUPercent),"runtimes",pct(r.runtimeCPUPercent),
-            "RAM",bytes(r.aiMemoryBytes),"writes",bytes(r.writeBytesPerSecond)+"/s",r.runtimes.joined(separator:","))
-          for tool in r.tools ?? [] {
-            print(" ",tool.id,"≈",tool.agents,"agents",pct(tool.cpuPercent),"CPU",bytes(tool.memoryBytes),tool.total,"tokens",tool.costText)
-          }
-          for model in r.models ?? [] { print(" ",model.line) }
-          if let history=r.history { print(" ",history.count,"resource samples · use --json for measurements") }
-          if let usage = r.tokenSummary { print("  tokens since host midnight ·",usage) }
-        }
-        if reports.isEmpty { print("No matching reports") }
-        if inventory.ignored > 0 { print("Ignored",inventory.ignored,"unreadable, invalid or excess reports") }
       }
-      return
+      return String(decoding:try JSONSerialization.data(withJSONObject:document,options:[.sortedKeys]),as:UTF8.self)
     }
-    guard let name = options["--name"] else { Report.fail(guide) }
-    var interval = 0
-    if let raw = options["--every"] {
-      guard folder != nil, let n = Int(raw), (15...60).contains(n) else { Report.fail(guide) }
-      interval = n
+    var lines = [fleet.label]
+    for r in reports {
+      let state = r.fresh(now) ? "current" : "STALE"
+      let text = [r.id,r.platform,state,"age=\(now-r.timestamp)s","AI",pct(r.aiCPUPercent),"runtimes",pct(r.runtimeCPUPercent),
+                  "RAM",bytes(r.aiMemoryBytes),"writes",bytes(r.writeBytesPerSecond)+"/s",r.runtimes.joined(separator:",")]
+      lines.append(text.joined(separator:" "))
+      for tool in r.tools ?? [] {
+        lines.append("  \(tool.id) ≈ \(tool.agents) agents \(pct(tool.cpuPercent)) CPU \(bytes(tool.memoryBytes)) RAM \(tool.total) tokens \(tool.costText)")
+      }
+      for model in r.models ?? [] { lines.append("  " + model.line) }
+      if let history = r.history { lines.append("  \(history.count) resource samples · use --json for measurements") }
+      if let usage = r.tokenSummary { lines.append("  tokens since host midnight · " + usage) }
+    }
+    if reports.isEmpty { lines.append("No matching reports") }
+    if inventory.ignored > 0 { lines.append("Ignored \(inventory.ignored) unreadable, invalid or excess reports") }
+    return lines.joined(separator:"\n")
+  }
+
+  /// One invocation owns one set of ephemeral log cursors and, if requested,
+  /// its minute history. A plain report never opens a meter or token reader.
+  final class Reporter {
+    let options: Options
+    let name: String
+    private var counter: TokenCounter?
+    private var history = [[Int]]()
+
+    init(_ options: Options, now: Int) throws {
+      guard options.reporting, let name = options.name else { throw EngineFailure(guide) }
+      self.options = options
+      self.name = name
+      // Import before the first process sample. Reuse these same cursors
+      // between intervals without starting an archive writer or collector.
+      if options.tokens || (options.details && MachineReport.cachedMeter(now:now) == nil) {
+        counter = TokenCounter(includeDetailedSources:options.details)
+        if options.interval == 0 { _ = counter?.update(now) }
+      }
+    }
+
+    func encode(_ sample: Impact, platform: String) throws -> Data? {
+      let load = sample.load
+      // Qt may have no recognized AI process on an otherwise readable host.
+      let observed = load.visible > 0 || load.monitorMemory != nil || load.monitorCPU != nil
+      guard observed, am_process_seconds(load.seconds) else {
+        if options.interval > 0 { return nil }
+        throw EngineFailure("No usable sample. Retry after wake.",2)
+      }
+      var report = MachineReport(name:name,platform:platform,sample:sample)
+      if options.details, !options.tokens, let live = MachineReport.cachedMeter(now:load.t) {
+        report.enrich(sample,meter:live,shareModels:options.models)
+        if options.snapshot { report.capture(sample,live,options.models) }
+        report.tokensPartial = !live.problems.isEmpty
+      } else if options.details || options.tokens {
+        let reader = counter ?? TokenCounter(includeDetailedSources:options.details)
+        counter = reader
+        report.tokens = reader.update(report.timestamp,budget:options.interval > 0 ? 5 : 0)
+        report.tokensSince = reader.since
+        report.tokensPartial = reader.partial
+        if options.snapshot { report.capture(sample,reader.meter,options.models) }
+        if options.details { report.enrich(sample,meter:reader.meter,shareModels:options.models) }
+      }
+      if options.details, report.tokensPartial != true, !Savings.indices.isEmpty, let archive = try? Archive(),
+         let local = try? Savings.load(archive,report.timestamp), local.first != nil {
+        report.localUsage = local.numeric
+      }
+      guard report.valid else {
+        if options.interval > 0 { return nil }
+        throw EngineFailure("No usable sample. Retry after wake.",2)
+      }
+      if options.history { report.includeHistory(&history) }
+      let limit = options.snapshot ? 524_288 : 16_384
+      var bytes = try JSONEncoder().encode(report)
+      while bytes.count > limit, (report.history?.count ?? 0) > 1 {
+        report.history?.removeFirst()
+        bytes = try JSONEncoder().encode(report)
+      }
+      guard bytes.count <= limit else { throw EngineFailure("Report too large. Try without --models.",2) }
+      return bytes
+    }
+  }
+
+  static func run(_ args: [String]) {
+    do {
+      let options = try Options(args)
+      let context = EngineContext.active ?? EngineContext.nativeCatalog(
+        skipUsageArchive:!options.details, metadataOnly:!options.details && !options.tokens)
+      try EngineContext.$active.withValue(context) { try perform(options) }
+    } catch let error as EngineFailure {
+      Report.fail(error.message,error.code)
+    } catch { Report.fail("Cannot write report. Check the selected directory.",2) }
+  }
+
+  private static func perform(_ options: Options) throws {
+    if !options.reporting {
+      print(try inventory(options, now:epoch()))
+      return
     }
     #if os(macOS)
     let probe = MacProbe()
     let platform = "macOS"
-    #elseif os(Linux)
-    let probe = LinuxProbe()
-    let platform = "Linux"
-    #else
-    Report.fail("This platform has no process sampler.",2)
-    #endif
-    #if os(macOS) || os(Linux)
-    let shareModels = options["--models"] != nil
-    let snapshot = options["--snapshot"] != nil
-    if snapshot && folder != nil { Report.fail(guide) }
-    let limit=snapshot ? 524288 : 16384
-    let detailed = options["--details"] != nil || shareModels || snapshot
-    #if os(macOS)
-    var announcement:NetService?
-    if options["--announce"] != nil {
-      guard interval > 0 else { Report.fail(guide) }
+    var announcement: NetService?
+    if options.announce, let name = options.name {
       announcement = NetService(domain:"local.",type:"_agentmeter._tcp.",name:name,port:9)
       announcement?.publish(options:.noAutoRename)
     }
     defer { announcement?.stop() }
+    #elseif os(Linux)
+    let probe = LinuxProbe()
+    let platform = "Linux"
+    if options.announce { throw EngineFailure("Use your platform's DNS-SD publisher or folder discovery.") }
     #else
-    if options["--announce"] != nil { Report.fail("Use your platform's DNS-SD publisher or folder discovery.") }
+    throw EngineFailure("This platform has no process sampler.",2)
     #endif
-    func recentMeter() -> Meter? {
-      guard detailed, let data = try? Data(contentsOf:cache), let m = try? JSONDecoder().decode(Meter.self,from:data),
-        (epoch()-90...epoch()+5).contains(m.updated), midnight(m.updated)==midnight(epoch()),
-        m.matchesProfiles else { return nil }
-      return m
-    }
-    var counter = options["--tokens"] == nil && (!detailed || recentMeter() != nil) ? nil : TokenCounter()
-    // Read existing logs first so that import work stays out of the process sample.
-    if interval == 0 { _ = counter?.update(epoch()) }
+    #if os(macOS) || os(Linux)
+    let reporter = try Reporter(options,now:epoch())
     _ = probe.sample(epoch(),children:true)
     Thread.sleep(forTimeInterval:1)
-    var history=[[Int]]()
     repeat {
       let sample = probe.sample(epoch(),children:true)
-      var report = MachineReport(name:name,platform:platform,sample:sample)
-      if let live = recentMeter(), options["--tokens"] == nil {
-        report.enrich(sample,meter:live,shareModels:shareModels)
-        if snapshot { report.capture(sample,live,shareModels) }
-        report.tokensPartial = !live.problems.isEmpty
-      } else if detailed || counter != nil {
-        if counter == nil { counter = TokenCounter() }
-        guard let counter else { return }
-        report.tokens = counter.update(report.timestamp,budget:interval > 0 ? 5 : 0)
-        report.tokensSince = counter.since
-        report.tokensPartial = counter.partial
-        if snapshot { report.capture(sample,counter.meter,shareModels) }
-        if detailed { report.enrich(sample,meter:counter.meter,shareModels:shareModels) }
-      }
-      if detailed, report.tokensPartial != true, !Savings.indices.isEmpty, let archive=try? Archive(),
-         let local=try? Savings.load(archive,report.timestamp), local.first != nil {
-        report.localUsage=local.numeric
-      }
-      if options["--history"] != nil && report.valid && sample.load.visible>0 { report.includeHistory(&history) }
-      if report.valid && sample.load.visible > 0 {
-        do {
-          var bytes = try JSONEncoder().encode(report)
-          while bytes.count>limit, (report.history?.count ?? 0)>1 {
-            report.history?.removeFirst()
-            bytes=try JSONEncoder().encode(report)
+      if let bytes = try reporter.encode(sample,platform:platform) {
+        if let folder = options.folder {
+          let url = folder.appendingPathComponent(reporter.name + MachineReport.suffix)
+          if fm.fileExists(atPath:url.path) && MachineReport.read(url)?.id != reporter.name {
+            throw EngineFailure("Destination is not a matching report.",2)
           }
-          guard bytes.count <= limit else { Report.fail("Report too large. Try without --models.",2) }
-          if let folder {
-            let url = folder.appendingPathComponent(name + MachineReport.suffix)
-            if fm.fileExists(atPath:url.path) && MachineReport.read(url)?.id != name {
-              Report.fail("Destination is not a matching report.",2)
-            }
-            try bytes.write(to:url,options:.atomic)
-          } else { print(String(decoding:bytes,as:UTF8.self)) }
-        } catch { Report.fail("Cannot write report. Check the selected directory.",2) }
-      } else if interval == 0 { Report.fail("No usable sample. Retry after wake.",2) }
-      if interval > 0 { RunLoop.current.run(until:Date().addingTimeInterval(Double(interval))) }
-    } while interval > 0
+          try bytes.write(to:url,options:.atomic)
+        } else { print(String(decoding:bytes,as:UTF8.self)) }
+      }
+      if options.interval > 0 { RunLoop.current.run(until:Date().addingTimeInterval(Double(options.interval))) }
+    } while options.interval > 0
     #endif
   }
 }

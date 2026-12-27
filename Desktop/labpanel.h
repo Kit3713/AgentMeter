@@ -41,6 +41,7 @@ inline QString title(const QJsonObject &definition)
 // baseline bar. The same caption updates on keyboard and pointer selection.
 class Timeline final : public QWidget {
     Q_DISABLE_COPY_MOVE(Timeline)
+    Q_DECLARE_TR_FUNCTIONS(LabDisplay::Timeline)
     QPointer<QLabel> caption;
     QList<QJsonObject> bins;
     QString key;
@@ -164,6 +165,7 @@ public:
 
 class LabPanel final : public QWidget {
     Q_DISABLE_COPY_MOVE(LabPanel)
+    Q_DECLARE_TR_FUNCTIONS(LabPanel)
     QComboBox *mode = new QComboBox(this);
     QComboBox *period = new QComboBox(this);
     QComboBox *runtime = new QComboBox(this);

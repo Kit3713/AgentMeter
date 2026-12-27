@@ -16,6 +16,7 @@
 class AnalyticsPanel final : public QWidget
 {
     Q_DISABLE_COPY_MOVE(AnalyticsPanel)
+    Q_DECLARE_TR_FUNCTIONS(AnalyticsPanel)
 
     class HeatCells final : public QStyledItemDelegate
     {

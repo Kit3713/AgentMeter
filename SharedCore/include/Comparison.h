@@ -41,6 +41,17 @@ static inline AMReading am_reading(AMModelTotals t, int index) {
     return r;
 }
 
+// Preserve the totals layout. The cache denominator is all input, but the
+// sample count must include only records which explicitly report cache use.
+static inline AMReading am_reading_with_cache(AMModelTotals t, int index, int64_t observed) {
+    AMReading r = am_reading(t,index);
+    if (index==3) {
+        r.samples=observed;
+        if (observed<=0) r.value=-1;
+    }
+    return r;
+}
+
 // A provider may display a request count in the same column as a percentage.
 // Accept only unsigned, explicitly suffixed decimal percentages.
 static inline double am_usage_percentage(const char *s) {

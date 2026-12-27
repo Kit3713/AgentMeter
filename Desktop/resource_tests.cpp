@@ -298,6 +298,15 @@ int main(int argc,char **argv)
     Reader reader;
     auto snapshot=reader.scan(dir.path(),dir.path(),true,false,false);
     CHECK(snapshot.all.records==2 && snapshot.localUsage.at(2)["records"]==3);
+    CHECK(snapshot.all.cacheKnown()==2 && snapshot.all.metric(10)==10);
+    CHECK(snapshot.all.json()["cacheKnown"]==2);
+    Metrics missing;
+    missing.records=1;
+    missing.fresh=20000;
+    CHECK(missing.metric(10)==-1 && missing.json()["cachePct"].isNull());
+    CHECK(missing.cacheLabel()=="—");
+    missing.combine(snapshot.all);
+    CHECK(missing.cacheKnown()==2 && missing.records==3 && missing.cacheLabel()=="9.1%*");
     CHECK(snapshot.localUsage.size()==3 && snapshot.localUsage.at(0)["longPrompts"]==1);
     const auto summary = snapshot.localComparison;
     CHECK(snapshot.widgetComparison["periods"].toArray().size()==4 && snapshot.widgetComparison["totals"][1]==202001);

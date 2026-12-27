@@ -15,7 +15,7 @@ struct TokenTotal: Codable, Equatable {
   }
 }
 
-/// Today's JSONL fallback for a one-off report or an active headless watcher.
+/// Today's fallback for a one-off report or an active headless watcher.
 /// The shared file reader retains cursors in this instance only. Never attach
 /// an archive, take the writer lease or create a second collector here.
 final class TokenCounter {
@@ -39,12 +39,13 @@ final class TokenCounter {
     return value
   }
 
-  init(_ roots: [Int:URL]? = nil) {
+  init(_ roots: [Int:URL]? = nil, includeDetailedSources:Bool = false) {
     let catalog = IndexCatalog(roots:roots?.mapValues { [$0] })
     self.catalog = catalog
-    // Other configured folders remain ownership boundaries. The privacy
-    // limited token report has always included only these JSONL families.
-    folders = catalog.folders.filter { TokenTotal.names[$0.kind] != nil }
+    // Plain --tokens retains its existing limited JSONL families. Only an
+    // explicit detailed snapshot can include API feeds and Antigravity.
+    // Unselected folders remain ownership boundaries in the catalog.
+    folders = catalog.folders.filter { includeDetailedSources || TokenTotal.names[$0.kind] != nil }
   }
 
   func update(_ now:Int, budget:TimeInterval = 0) -> [TokenTotal] {
@@ -124,8 +125,13 @@ final class TokenCounter {
         else if (entries?.level ?? 0) >= 128 { entries?.skipDescendants(); progress.unreadable += 1 }
         continue
       }
-      guard metadata.kind == .file, folder.accepts(file.lastPathComponent),
-            metadata.mtime / 1_000_000_000 >= history.today else { continue }
+      guard metadata.kind == .file, folder.accepts(file.lastPathComponent) else { continue }
+      if metadata.mtime / 1_000_000_000 < history.today {
+        // A writer can leave today's records in the WAL without touching
+        // the main file. The database reader opens the source read-only.
+        guard folder.database, let wal = IndexMetadata(file.path+"-wal"),
+              wal.kind == .file, wal.mtime / 1_000_000_000 >= history.today else { continue }
+      }
       if !resumed { progress.files += 1 }
       do {
         let chunk = try reader.readChunk(file, profile:folder.profile, info:metadata)
@@ -133,7 +139,7 @@ final class TokenCounter {
         if chunk.more { unfinishedFile = file }
         // Drop archive-only arrays at each chunk boundary. Without an attached
         // archive this keeps live evidence, response deduplication and offsets.
-        if chunk.bytes > 0 || chunk.unreadable {
+        if folder.database || chunk.bytes > 0 || chunk.unreadable {
           try reader.commit()
           history.names.removeAll()
         }

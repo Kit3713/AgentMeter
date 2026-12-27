@@ -148,14 +148,13 @@ class Insights : public QWidget {
         shares->setRowCount(names.size());
         for (int i=0;i<names.size();++i) {
             const auto m = last.providers.value(names[i]);
-            const auto percent = am_cache_percent(m.fresh,m.cached);
             const auto share = last.all.total() ? 100.0*m.total()/last.all.total() : -1;
             const bool known=last.providers.contains(names[i]);
             const bool comparable=known && last.providers.contains(reference->currentText());
             const auto delta = m.total()-baseline;
             QStringList cells{names[i],QLocale().toString(m.total()),QString(),
                 QLocale().toString(m.fresh+m.output),QLocale().toString(m.output),
-                percent>=0 ? QString::number(percent,'f',1)+"%" : "—",
+                m.cacheLabel(),
                 m.money(), names[i]==reference->currentText() ? "Reference" : (delta>0 ? "+" : "")+QLocale().toString(delta)};
             if (!known) { cells[1]="No logs"; cells[3]=cells[4]="—"; }
             if (!comparable) cells[7]="—";

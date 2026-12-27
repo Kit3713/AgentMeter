@@ -25,7 +25,7 @@ class ModelProfilePanel final : public QFrame {
     void renderPair(const Bucket &a,const Bucket &b) {
         auto left=totals(a),right=totals(b);
         for (int i=0;i<AM_COMPARISON_COUNT;i++) {
-            const auto x=am_reading(left,i), y=am_reading(right,i);
+            const auto x=am_reading_with_cache(left,i,a.cacheKnown()), y=am_reading_with_cache(right,i,b.cacheKnown());
             const double maximum=qMax(x.value,y.value);
             const bool visible=x.value>=0 || y.value>=0;
             names[i]->setVisible(visible);

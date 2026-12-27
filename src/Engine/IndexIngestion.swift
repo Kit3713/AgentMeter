@@ -8,29 +8,46 @@ import CSQLite
 /// The CLI and the Qt host share this bounded importer. A second writer never
 /// advances the same file cursors concurrently. Cached reads remain available.
 enum UsageIndex {
+  fileprivate static let refreshSeconds = 60
   /// Scope to one live reader. Cache only successfully completed JSONL file
   /// metadata and sorted directory entries. Re-stat on every poll, including
   /// files in an unchanged directory. Never retain event bodies.
   final class Cache {
+    fileprivate let uptime:() -> TimeInterval
     fileprivate let lock = NSLock()
+    private(set) var hits = 0
     fileprivate var version:Int?
     fileprivate var rootKey:Int?
     fileprivate var database:URL?
-    fileprivate var entries = [String:IndexMetadata]()
+    private var entries = [String:(info:IndexMetadata,checked:TimeInterval)]()
     private var folders = [String:(info:IndexMetadata, names:[String])]()
+    private var started = 0.0
     private var nextSweep = 0.0
     private var used = 0
     private var names = 0
     private let maxBytes = 4 * 1024 * 1024
 
+    init(uptime:@escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+      self.uptime = uptime
+    }
+
     fileprivate func start(url:URL, generation:Int, scope:Int) {
-      let uptime = ProcessInfo.processInfo.systemUptime
-      if version != generation || rootKey != scope || database != url || uptime >= nextSweep {
-        entries.removeAll()
+      started = uptime()
+      hits = 0
+      let changed = version != generation || rootKey != scope || database != url
+      if changed || started >= nextSweep {
+        // A directory needs a periodic fresh listing. A successfully
+        // re-statted file does not need its SQLite cursor looked up again
+        // solely because that listing expired.
+        if changed {
+          entries.removeAll()
+        } else {
+          entries = entries.filter { started - $0.value.checked < Double(UsageIndex.refreshSeconds) }
+        }
         folders.removeAll()
-        used = 0
+        used = entries.keys.reduce(0) { $0 + $1.utf8.count }
         names = 0
-        nextSweep = uptime + 60
+        nextSweep = started + Double(UsageIndex.refreshSeconds)
         database = url
         rootKey = scope
       }
@@ -38,10 +55,24 @@ enum UsageIndex {
       version = nil
     }
 
+    fileprivate func current(_ path:String, _ info:IndexMetadata) -> Bool {
+      guard let prior = entries[path] else { return false }
+      guard prior.info == info, started - prior.checked < Double(UsageIndex.refreshSeconds) else {
+        // If the new file is incomplete, an old successful entry must not
+        // hide its later completion at the old length and modification time.
+        entries.removeValue(forKey:path)
+        used -= path.utf8.count
+        return false
+      }
+      entries[path]?.checked = started
+      hits += 1
+      return true
+    }
+
     fileprivate func remember(_ path:String, _ info:IndexMetadata) {
       let bytes = path.utf8.count
       guard entries.count < 16384, used + bytes <= maxBytes else { return }
-      if entries.updateValue(info,forKey:path) == nil { used += bytes }
+      if entries.updateValue((info,started),forKey:path) == nil { used += bytes }
     }
 
     fileprivate func children(_ path:String, _ info:IndexMetadata) -> [String]? {
@@ -98,25 +129,31 @@ enum UsageIndex {
 
 private final class IndexScan {
   private let db:Archive
+  private let uptime:() -> TimeInterval
   private let deadline:TimeInterval
   private let catalog:IndexCatalog
   private var folders:[IndexCatalog.Folder] { catalog.folders }
   private var signature:Int { catalog.signature }
   private let cache:UsageIndex.Cache?
   private var bookmark:IndexBookmark?
+  private var deferred:IndexBookmark.Deferred?
+  private var sweepStarted:Int
   private var result:IndexResult
   private let files = IndexFileReader(History())
-  private var visited = 0
+  private var progressed = false
   private var committedBytes = 0
   private var chunks = 0
-  private var batchStart = ProcessInfo.processInfo.systemUptime
+  private var batchStart:TimeInterval
   private var previousCacheSize:Int?
 
   init(_ archive:Archive, now:Int, budgetMS:Int, localOnly:Bool, roots:[Int:[URL]]?, cache:UsageIndex.Cache?) throws {
     db = archive
     self.cache = cache
     result = IndexResult(now:now,localOnly:localOnly)
-    deadline = budgetMS == 0 ? .infinity : ProcessInfo.processInfo.systemUptime + Double(budgetMS)/1000
+    sweepStarted = now
+    uptime = cache?.uptime ?? { ProcessInfo.processInfo.systemUptime }
+    batchStart = uptime()
+    deadline = budgetMS == 0 ? .infinity : batchStart + Double(budgetMS)/1000
     catalog = IndexCatalog(archive,localOnly:localOnly,roots:roots)
     try files.attach(archive)
     files.history.tick(now)
@@ -135,7 +172,7 @@ private final class IndexScan {
     }
     result.events += try files.commit(samples:samples,coverage:state,resetHistory:true,joiningImport:true)
     chunks += 1
-    let uptime = ProcessInfo.processInfo.systemUptime
+    let uptime = self.uptime()
     guard final || result.bytes - committedBytes >= 16 * 1024 * 1024 || chunks >= 16 ||
       uptime - batchStart >= 1.5 else { return }
     try db.run("COMMIT")
@@ -145,6 +182,11 @@ private final class IndexScan {
       chunks = 0
       try db.run("BEGIN")
     }
+  }
+
+  private func returning(to file:IndexBookmark.Deferred) -> IndexBookmark {
+    IndexBookmark(roots:signature,root:file.root,path:file.path,unfinished:file.unfinished,
+      unreadable:file.unreadable,oversized:file.oversized,offline:result.offline,started:sweepStarted)
   }
 
   func run(samples:[Load]) throws -> IndexResult {
@@ -157,8 +199,15 @@ private final class IndexScan {
     }
     try cache?.start(url:db.url,generation:db.generation(),scope:signature)
     try db.rows("SELECT bookmark FROM index_scan WHERE scope=\(result.localOnly ? 1 : 0)") { row in
-      if let saved = try? JSONDecoder().decode(IndexBookmark.self,from:Data(db.string(row,0).utf8)),
+      if var saved = try? JSONDecoder().decode(IndexBookmark.self,from:Data(db.string(row,0).utf8)),
          saved.roots == signature, folders.indices.contains(saved.root) {
+        sweepStarted = saved.started ?? result.now
+        if let earlier = saved.deferred, folders.indices.contains(earlier.root) {
+          // An unbounded request can finish the deferred file and the
+          // remaining suffix together, with no duplicate directory walk.
+          if deadline.isFinite { deferred = earlier }
+          else { saved = returning(to:earlier) }
+        }
         bookmark = saved
         result.unreadable = saved.unreadable
         result.unfinished = saved.unfinished
@@ -174,7 +223,17 @@ private final class IndexScan {
       try walk(folder,info:metadata,root:i,path:[])
       if result.exhausted { break }
     }
-    if !result.exhausted { result.resume = nil }
+    if !result.exhausted {
+      if let earlier = deferred {
+        // All later roots got their turn. Prefer the unfinished file for
+        // another pass. Periodically wrap at this boundary so a constantly
+        // growing file cannot hide new activity earlier in the catalog.
+        let recent = sweepStarted > 0 && sweepStarted <= result.now &&
+          result.now - sweepStarted < UsageIndex.refreshSeconds
+        result.resume = recent ? returning(to:earlier) : nil
+        result.exhausted = true
+      } else { result.resume = nil }
+    }
     try flush(samples:samples,final:true)
     result.generation = try db.generation()
     return result
@@ -183,49 +242,63 @@ private final class IndexScan {
   /// Sorted siblings give a stable resume point across process restarts.
   /// Never follow a directory symlink into another profile.
   private func walk(_ directory:String, info:IndexMetadata, root:Int, path:[String]) throws {
-    guard path.count < 128 else { result.unreadable += 1; return }
+    guard path.count < 128 else { result.unreadable += 1; progressed = true; return }
     let names:[String]
     if let cached = cache?.children(directory,info) {
       names = cached
     } else {
       let folder = URL(fileURLWithPath:directory,isDirectory:true)
       guard let entries = try? fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:[],options:.skipsHiddenFiles)
-      else { result.unreadable += 1; return }
+      else { result.unreadable += 1; progressed = true; return }
       names = entries.map(\.lastPathComponent).sorted()
       cache?.remember(directory,info,names)
     }
     let source = folders[root], database = source.database
+    if names.isEmpty { progressed = true; return }
     let prefix = directory.hasSuffix("/") ? directory : directory+"/"
-    for name in names {
-      if let saved = bookmark, saved.root == root {
-        let item = path + [name]
-        if item.lexicographicallyPrecedes(saved.path), !saved.path.starts(with:item) { continue }
+    let first = bookmark?.firstIndex(in:names,root:root,under:path) ?? 0
+    for name in names[first...] {
+      func next() -> IndexBookmark {
+        IndexBookmark(roots:signature,root:root,path:path+[name],unfinished:result.unfinished,
+          unreadable:result.unreadable,oversized:result.oversized,offline:result.offline,deferred:deferred,
+          started:sweepStarted)
+      }
+      if progressed && uptime() >= deadline {
+        result.resume = next()
+        result.exhausted = true
+        return
       }
       // One non-following stat supplies both file type and cursor metadata.
       let full = prefix + name
-      guard let node = IndexMetadata(full) else { result.unreadable += 1; continue }
+      guard let node = IndexMetadata(full) else { result.unreadable += 1; progressed = true; continue }
       if node.kind == .directory {
-        if catalog.isRoot(full) { continue }
+        if catalog.isRoot(full) { progressed = true; continue }
         try walk(full,info:node,root:root,path:path+[name])
         if result.exhausted { return }
         continue
       }
+      // A directory of unrelated files still consumes the polling budget.
+      // Never count the bookmark's ancestor directories as forward progress.
+      progressed = true
       guard node.kind == .file, source.accepts(name) else { continue }
       var more = false
       repeat {
-        let timedOut = visited > 0 && ProcessInfo.processInfo.systemUptime >= deadline
-        if timedOut || files.shouldCommit {
-          result.resume = IndexBookmark(roots:signature,root:root,path:path+[name],unfinished:result.unfinished,
-                                        unreadable:result.unreadable,oversized:result.oversized,offline:result.offline)
-          if timedOut {
-            result.exhausted = true
-            return
+        if more && uptime() >= deadline {
+          // An actively growing log can outpace a bounded poll forever.
+          // Yield to its next sibling, retaining the cursor and the first
+          // deferred position in the same transaction.
+          if deferred == nil {
+            deferred = IndexBookmark.Deferred(root:root,path:path+[name],unfinished:result.unfinished,
+              unreadable:result.unreadable,oversized:result.oversized)
           }
+          break
+        }
+        if files.shouldCommit {
+          result.resume = next()
           try flush()
         }
-        visited += 1
         if !more { result.files += 1 }
-        if !database && !more && cache?.entries[full] == node { break }
+        if !database && !more && cache?.current(full,node) == true { break }
         guard let metadata = more ? IndexMetadata(full) : node, metadata.kind == .file else {
           result.unreadable += 1
           break

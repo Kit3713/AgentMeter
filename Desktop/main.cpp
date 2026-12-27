@@ -98,8 +98,7 @@ QString reading(int id, const Snapshot &s)
     switch (id) {
     case 0: return compact(m.total());
     case 1: return compact(m.fresh+m.output);
-    case 2: return m.fresh + m.cached ?
-        QString::number(am_cache_percent(m.fresh,m.cached),'f',1)+"%" : "—";
+    case 2: return m.cacheLabel();
     case 3: {
         if (s.engineMeter.value("perMinute").isDouble())
             return compact(s.engineMeter.value("perMinute").toInteger());
@@ -962,11 +961,10 @@ class Window : public QWidget {
     Metrics sourceTotal;
     QString providerTip(const QString &name) const {
         const auto m = data.providers.value(name);
-        const auto hit = am_cache_percent(m.fresh,m.cached);
         QStringList text{name+" · "+QLocale().toString(m.total())+" tokens today",
             QString("Input excl. reads %1   ·   Output %2").arg(m.fresh).arg(m.output),
             QString("Cache reads %1   ·   Input hit rate %2").arg(m.cached)
-                .arg(hit>=0 ? QString::number(hit,'f',1)+"%" : QString("—"))};
+                .arg(m.cacheLabel())};
         const int i = Limits::providers().indexOf(name);
         if (i>=0) for (int minutes : {300,10080}) {
             const auto w = data.quotas[Limits::key(i,minutes)];
@@ -1542,7 +1540,6 @@ class Window : public QWidget {
         const auto scope = first<0 ? sourceTotal : sourceTotal.slice(first,end);
         if (tabs->currentIndex()==5) {
             // Scope every number in the header to the selected provider and range.
-            const auto ratio=am_cache_percent(scope.fresh,scope.cached);
             const bool known=scope.records>0;
             auto amount=[&](qint64 n){ return known ? compact(n) : QString("—"); };
             const QStringList names{first>=0 ? "Selected tokens" : historic() ? "Range tokens" : "Tokens today",
@@ -1551,7 +1548,7 @@ class Window : public QWidget {
             const auto missing = !scopeData().collectionError.isEmpty() ? "Unavailable" :
                                  scopeData().partial ? "Check coverage" : "No matching logs";
             const QStringList notes{known ? compact(scope.fresh+scope.output)+" excluding reads" : QString(missing),
-                amount(scope.output)+" output",ratio>=0 ? QString::number(ratio,'f',1)+"% input hit rate" : "No reported input",
+                amount(scope.output)+" output",scope.cacheRate() >= 0 ? scope.cacheLabel()+" input hit rate" : "Cache rate unknown",
                 QString("%1 / %2 priced").arg(scope.priced).arg(scope.records)};
             const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
             for (int i=0;i<cards.size();++i) {
@@ -1639,7 +1636,7 @@ class Window : public QWidget {
             cell(m.total()); cell(m.fresh); cell(m.cached); cell(m.output); cell(m.fresh+m.output);
             cell(m.records); cell(m.write,m.writesKnown); cell(m.thinking,m.thinkingKnown);
             cell(m.minutes.size()); cell(m.peakMinute()); cell(m.peak); cell(m.longInput);
-            cell(m.metric(11)); cell(m.metric(10));
+            cell(m.metric(11)); cell(m.metric(10),m.cacheKnown());
             for (int k=0;k<detailNames().size();++k) cell(m.metric(k+12),m.samples.value(detailNames()[k]));
             for (double dollars : {m.usd(),m.inputUSD,m.cachedUSD,m.writeUSD,m.outputUSD}) {
                 auto price=new QTableWidgetItem;

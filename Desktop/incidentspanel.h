@@ -12,6 +12,7 @@
 class IncidentsPanel final : public QWidget
 {
     Q_DISABLE_COPY_MOVE(IncidentsPanel)
+    Q_DECLARE_TR_FUNCTIONS(IncidentsPanel)
 
 public:
     using Query = std::function<QJsonObject(const QStringList &)>;

@@ -2,7 +2,7 @@
   <div class="waves" aria-hidden="true"></div>
   <div class="wrap intro">
     <div class="pitch">
-      <a class="version" href="{{release}}"><i></i> v{{v}} <span></span> Release notes {{icon:arrow}}</a>
+      <a class="version" href="{{release}}"><i></i> Stable v{{v}} <span></span> Release notes {{icon:arrow}}</a>
       <h1 id="headline">Task Manager<br>for <em>AI</em></h1>
       <p>Track token usage, estimated costs, and the CPU and memory your AI agents use across machines.</p>
       <div class="actions">
@@ -51,6 +51,17 @@
     </div>
     <figure><a href="/agents.png" aria-label="Open full-size Windows dashboard screenshot"><img loading="lazy" src="/agents.png" width="1028" height="749" alt="Windows dashboard with example agent sessions, usage rings and CPU measurements"></a><figcaption>Windows dashboard · Sample data</figcaption></figure>
   </div>
+  <aside id="preview" aria-labelledby="preview-title">
+    <div>
+      <div class="kicker">Development preview</div>
+      <h3 id="preview-title">One Swift engine for the dashboard and CLI</h3>
+      <p>The preview branch brings the same history tools to macOS, Windows and Linux. Trace a busy hour back to a session or compare local model speeds across versions. Desktop downloads on this page install stable v{{v}}.</p>
+    </div>
+    <div class="actions">
+      <a class="text-link" href="/support/#engine-preview">Preview guide {{icon:arrow}}</a>
+      <a class="text-link" href="{{previewDocs}}/ROADMAP.md">Roadmap {{icon:external}}</a>
+    </div>
+  </aside>
 </section>
 <section id="fleet" class="tint">
   <div class="wrap block split fleet">

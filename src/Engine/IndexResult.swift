@@ -26,6 +26,13 @@ struct IndexResult {
 /// The next directory entry is local-only, retained in the same transaction
 /// as its cursor, and intentionally absent from command output.
 struct IndexBookmark: Codable {
+  struct Deferred: Codable {
+    var root:Int
+    var path:[String]
+    var unfinished:Int
+    var unreadable:Int
+    var oversized:Int
+  }
   var roots: Int
   var root: Int
   var path: [String]
@@ -33,4 +40,20 @@ struct IndexBookmark: Codable {
   var unreadable: Int
   var oversized: Int
   var offline: Int?
+  var deferred: Deferred?
+  var started: Int?
+
+  // Only bookmark ancestors must skip earlier names. The first surviving
+  // sibling at or after the saved name is also correct after a rotation.
+  func firstIndex(in names:[String], root:Int, under parent:[String]) -> Int {
+    guard root == self.root, parent.count < path.count, path.starts(with:parent) else { return 0 }
+    let target = path[parent.count]
+    var low = 0, high = names.count
+    while low < high {
+      let mid = low + (high-low)/2
+      if names[mid] < target { low = mid+1 }
+      else { high = mid }
+    }
+    return low
+  }
 }

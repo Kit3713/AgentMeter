@@ -8,6 +8,7 @@
 // changing columns or showing direct counters does not re-read the archive.
 class ExecutionPanel final : public QWidget {
     Q_DISABLE_COPY_MOVE(ExecutionPanel)
+    Q_DECLARE_TR_FUNCTIONS(ExecutionPanel)
 
     static constexpr int pageSize = 100;
     QComboBox *range = new QComboBox(this);

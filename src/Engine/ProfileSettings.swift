@@ -19,18 +19,23 @@ enum ProfileSettings {
     !list.contains { $0.label.caseInsensitiveCompare(label) == .orderedSame || $0.key == label.uppercased() }
   }
 
+  static func folderIdentity(_ url:URL) -> String {
+    let path = url.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+    #if os(Linux)
+    return path
+    #elseif os(Windows)
+    return path.replacingOccurrences(of:"\\",with:"/").lowercased()
+    #else
+    return path.lowercased()
+    #endif
+  }
+
+  static var configured:[Source] { sources.filter { !$0.automaticFeed } }
+
   static func distinctFolder(_ folder:URL, from list:[Source]) -> Bool {
-    func canonical(_ url:URL) -> String {
-      let path = url.standardizedFileURL.resolvingSymlinksInPath().path + "/"
-      #if os(Linux)
-        return path
-      #else
-        return path.lowercased()
-      #endif
-    }
-    let target = canonical(folder)
+    let target = folderIdentity(folder)
     return !list.flatMap(\.folders).contains { folder in
-      let root = canonical(folder)
+      let root = folderIdentity(folder)
       return root.hasPrefix(target) || target.hasPrefix(root)
     }
   }
@@ -145,10 +150,10 @@ enum ProfileSettings {
       guard fd >= 0 else { throw busy }
       defer { _ = close(fd) }
       guard lockf(fd,F_TLOCK,0) == 0 else { throw busy }
+      var list = configured
       if let bytes = try checkedData(Source.file) {
-        guard let original = try? JSONDecoder().decode([Source].self, from:bytes), original == sources else { throw busy }
-      } else if sources != Source.defaults { throw busy }
-      var list = sources
+        guard let original = try? JSONDecoder().decode([Source].self, from:bytes), original == list else { throw busy }
+      } else if list != Source.defaults { throw busy }
       let result = try edit(&list)
       try JSONEncoder().encode(list).write(to:Source.file, options:.atomic)
       return result

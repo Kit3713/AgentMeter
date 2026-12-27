@@ -47,6 +47,21 @@ struct Setup: View {
               if i >= 5 { Button("Remove") { store.draft.remove(at: i) } }
             }.modifier(Panel())
           }
+          let feeds = sources.filter(\.automaticFeed)
+          if !feeds.isEmpty {
+            VStack(alignment:.leading,spacing:6) {
+              Text("API feeds").bold()
+              Text("AgentMeter finds folders in ~/.agentmeter/feeds when it opens. Add a folder below to give it a custom label or turn off tracking.")
+                .font(.callout).foregroundStyle(.secondary)
+              ForEach(feeds,id:\.key) { feed in
+                HStack {
+                  Text(feed.label).lineLimit(1)
+                  Spacer()
+                  Text(fm.isReadableFile(atPath:feed.path) ? "Folder found" : "Archive only").foregroundStyle(.secondary)
+                }
+              }
+            }.modifier(Panel())
+          }
         }
       }
       HStack {
@@ -79,11 +94,11 @@ struct Setup: View {
         ).foregroundStyle(.secondary)
         Spacer()
         if store.data != nil {
-          Button("Cancel") { store.draft = sources; store.setup = false }
+          Button("Cancel") { store.draft = ProfileSettings.configured; store.setup = false }
         } else {
           Button("Quit") { NSApp.terminate(nil) }
         }
-        Button(store.draft == sources ? "Done" : "Save and reopen") { save() }
+        Button(store.draft == ProfileSettings.configured ? "Done" : "Save and reopen") { save() }
           .buttonStyle(.borderedProminent)
       }
     }.padding(24).frame(minWidth: 886, minHeight: 700).background(
@@ -128,14 +143,14 @@ struct Setup: View {
   func save() {
     do {
       _ = try ProfileSettings.update { current in
-        guard current == sources else { throw ProfileSettings.busy }
+        guard current == ProfileSettings.configured else { throw ProfileSettings.busy }
         current = store.draft
         return [:]
       }
       store.settings.set(store.setupClaude, forKey:"checkClaude")
       store.settings.set(store.setupCodex, forKey:"checkCodex")
       store.settings.set(store.setupPoll, forKey:"poll")
-      if store.draft == sources {
+      if store.draft == ProfileSettings.configured {
         if store.data == nil { store.begin?() }
         store.setup = false
         return

@@ -5,13 +5,14 @@ enum EngineBridge {
   static let inputLimit = 8 * 1024 * 1024
   static let outputLimit = 32 * 1024 * 1024
 
-  typealias Projection = ([String:Any]) throws -> [String:Any]
+  typealias Projection = ([String:Any], MachineCommand.Options?) throws -> [String:Any]
   // Connection settings don't need the usage archive, archived feed catalog
   // or local pricing. Folder queries must keep the full profile because the
   // lightweight quota context intentionally omits the reports directory.
   static func fleetMetadataOnly(_ args:[String], payload:[String:Any], folder:Bool) -> Bool {
     guard args.first == "manage" else { return false }
     if let action = payload["fleetAction"] as? String {
+      if action == "machineHelp" || (action == "machines" && !folder) { return true }
       guard action == "command", let command = (payload["arguments"] as? [String])?.first else { return false }
       return ["list","add","remove","pause","resume","hub","address","setup","help","--help"].contains(command)
     }
@@ -29,10 +30,20 @@ enum EngineBridge {
           let payload = (request["payload"] ?? [String:Any]()) as? [String:Any] else {
       throw EngineFailure("Invalid request for AgentMeter engine v1.")
     }
-    let metadataOnly = args.first == "quota-bridge" || args.first == "account-catalog" ||
+    // A one-off resource report never needs usage feeds. Explicit token
+    // totals need the configured folders, but no connection to the index.
+    var report: MachineCommand.Options?
+    if let command = payload["reportCommand"] {
+      guard projection != nil, args == ["project"], let values = command as? [String],
+            values.first == "report", values.count <= 16 else { throw EngineFailure(MachineCommand.guide) }
+      report = try MachineCommand.Options(values)
+    }
+    let metadataOnly = (report.map { !$0.details && !$0.tokens } ?? false) ||
+      args.first == "quota-bridge" || args.first == "account-catalog" ||
       fleetMetadataOnly(args,payload:payload,folder:spec["fleetFolder"] != nil) ||
       (args.first == "resource-bridge" && ["findings", "prepare", "dashboard"].contains(args.dropFirst().first ?? ""))
-    let context = try EngineContext.fixture() ?? EngineContext(desktop:spec, quotasOnly:metadataOnly)
+    let context = try EngineContext.fixture() ?? EngineContext(desktop:spec, quotasOnly:metadataOnly,
+      skipUsageArchive:report?.details == false || payload["fleetAction"] as? String == "machines")
     return try EngineContext.$active.withValue(context) {
       let command = request["cli"] as? Bool == true
       if command && (!payload.isEmpty || !EngineRouter.handles(args)) {
@@ -40,7 +51,7 @@ enum EngineBridge {
       }
       if let projection {
         guard args == ["project"], !command else { throw EngineFailure("Invalid rendering request.") }
-        return try projection(payload)
+        return try projection(payload,report)
       }
       if command {
         let (text, status) = try EngineRouter.command(args,desktop:true)
@@ -117,7 +128,7 @@ public func engineProject(_ session:UnsafeMutableRawPointer?, _ input:UnsafePoin
   outputSize?.pointee = 0
   guard let session, let visit else { return nil }
   let reader = Unmanaged<DesktopSession>.fromOpaque(session).takeUnretainedValue()
-  return engineReply(input, size, outputSize) { payload in
-    try reader.project(payload, owner:owner, visitor:visit)
+  return engineReply(input, size, outputSize) { payload, report in
+    try reader.project(payload, owner:owner, visitor:visit, report:report)
   }
 }

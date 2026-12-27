@@ -175,7 +175,9 @@ The detailed query returns the matching total before limiting rows. Percentages 
 
 The first import waits for this choice. Missing folders can mean the provider has never run. Run a task and reopen AgentMeter. For separate accounts, add a unique label and a separate log directory per account, then save and reopen. Accounts sharing logs cannot be separated. The 0.6.1 development branch also supports [per-profile Claude and Codex quotas](#multiple-accounts). Setup allows up to 32 sources including default entries. The menu shows up to five active sources. The sidebar shows all active sources. Use Settings to edit them.
 
-To add another service, choose **Other • AgentMeter JSONL** and point to a dedicated folder containing newline-terminated `.jsonl` records like this one. Supply current ISO 8601 timestamps, a unique ID per event, a model name and integer token counts. Input excludes cache reads. Session is optional and shortened for display.
+On the shared engine branch, both desktops and the headless CLI recognize dedicated API feeds under `~/.agentmeter/feeds/ProviderName/`. Give each provider or account its own folder. Reopen the dashboard to pick up newly added folders. On Mac, choose **Cloud / other • usage JSONL** to configure a folder manually. A configured folder takes precedence, even when tracking is switched off. A previously indexed feed can still appear in history after its folder goes offline.
+
+Write newline-terminated `.jsonl` records like the one below. Supply current ISO 8601 timestamps, a unique ID per event, a model name and integer token counts. Input excludes cache reads. Session is optional and shortened for display.
 
 ```json
 {"timestamp":"2026-12-23T12:00:00Z","id":"r1","session":"example","model":"custom","input":22,"cached":100,"output":14}
@@ -253,14 +255,16 @@ agentmeter report --name studio --details --models --folder "/Volumes/AgentRepor
 For the Qt runner on Windows, Linux or Mac, use the executable from the [desktop guide](Desktop/README.md).
 
 ~~~powershell
-agentmeter.exe --report workstation --models --folder "Z:\AgentReports" --every 30
+agentmeter.exe report --name workstation --details --models --folder "Z:\AgentReports" --every 30
 ~~~
 
 The reporter runs until stopped. On macOS, add `--announce` to the Swift command to advertise the alias on the LAN via Bonjour. No metrics are served on the network. The Fleet page discovers nearby advertising names while open. Use folder discovery across networks. Model names are opt-in with `--models`. Omit that flag for sensitive deployments.
 
 Add `--history` to the reporting command for a resource chart per host. The sender retains the last sample per minute for the current run, up to an hour. It writes these measurements inside the existing report. History is off by default and restarts empty. The [format guide](METRICS.md#fleet-history) describes the fields and limits.
 
-Read **Fleet** or query `agentmeter machines --json` on your Mac. Filter with `--name studio`. Only fresh hosts contribute to the rollup. CPU is weighted by logical cores on reporting hosts. Each host counts tokens from its own midnight. Machines with copied logs can duplicate usage. One reporter per physical host with unique logs is recommended. Enable `--details` for tool-level impact, recent agent estimates and token costs. Detailed reporters, including the standard Qt report, can include numeric local usage totals for today, seven days and all recorded time. Swift uses a current dashboard snapshot when available. Headless Swift reads Codex, Claude, Grok and configured Local AI JSONL. Qt reads its own sources including Antigravity. Current snapshots do not transfer remote session contents, accounts, quota credentials or full history.
+Read **Fleet** or use `agentmeter machines --json` on any desktop platform. The `--name studio` filter selects that exact host for both the list and totals. Use `--compact` for totals only. Only fresh hosts contribute to the rollup. CPU is weighted by logical cores on reporting hosts. Each host counts tokens from its own midnight. Machines with copied logs can duplicate usage. Use one reporter per physical host with unique logs.
+
+`report --name HOST` shares aggregate resource counters and runtime families. Add `--tokens` for provider totals or `--details` for tool-level impact, recent agent estimates and token costs. Detailed reports can include numeric local usage totals for today, seven days and all recorded time where history exists. `--models` and `--snapshot` imply details. Snapshots go to standard output only. Model identifiers require `--models`. The legacy Qt `--report HOST` form retains its detailed dashboard or indexed scan behavior.
 
 ### Basic resource-only reporting
 
@@ -415,7 +419,7 @@ The Linux adapter reads [procfs](src/LinuxProbe.swift). The current macOS adapte
 
 Claude Code custom titles appear in Agents, History → Sessions, `agentmeter agents` and session queries when available. Search Agents by title. Titles may contain personal information. Keep CLI output private. Existing indexed subagent activity uses saved file metadata to group by parent without reimporting transcripts. Previously indexed titles might only appear after a rename.
 
-Add `--tokens` to `agentmeter report --name lab --tokens` to include Codex, Claude Code and Grok totals since midnight on that host. Use the Qt reporter or a recent Mac dashboard snapshot with `--details` to include Antigravity. A long first import can take several intervals in continuous mode. A partial label means the scan is incomplete. Shared reports omit titles, session IDs, account labels and paths. Only `--models` includes model identifiers. Remote totals stay separate from this Mac’s token history.
+Use `agentmeter report --name lab --tokens` to include Codex, Claude Code, Grok and configured Local AI totals since midnight on that host. This counts local JSONL logs with in-memory cursors and leaves the usage index unchanged. Detailed reports can use a fresh dashboard snapshot, including Antigravity. Explicit `--tokens` always selects the JSONL reader. A long first import can take several intervals in continuous mode. A partial label means the scan is incomplete. Shared reports omit titles, session IDs, account labels and paths. Only `--models` includes model identifiers. Remote totals stay separate from this Mac’s token history.
 
 Thanks to [@abc3-Mac](https://github.com/abc3-Mac) for faster imports, parent session grouping, titles and optional machine token reports.
 

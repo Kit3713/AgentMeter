@@ -205,6 +205,58 @@ final class FinanceTests: XCTestCase {
 }
 
 extension FinanceTests {
+  func testIncompleteEnergyIsOnlyAMinimumUnlessAMonthlyMeterIsSupplied() throws {
+    let period = try month("2026-11")
+    let profiles = [Source(label:"Fixture", key:"P1", kind:6, path:"/synthetic", enabled:true)]
+    let hardware = FinanceSettings.Hardware(purchaseCents:0, months:12, from:period.month)
+    func report(archive: ObjectMap, meter: Double? = nil, limit: Int = 1000) throws -> ObjectMap {
+      let local = FinanceSettings.Local(usdPerKWh:1, kWhByMonth:meter.map { [period.month:$0] }, hardware:hardware)
+      let settings = FinanceSettings(local:local, budgets:[.init(basis:"local", limitCents:limit)])
+      var value = try FinanceReport(period:period, by:"model", catalog:PriceBook.Catalog(),
+                                    settings:settings, profiles:profiles)
+      let data = LabEvidence(runtime:"ollama", energyWh:3000)
+      let usage = Counts(fresh:100, output:5, lab:data)
+      value.add(Fact(time:period.end-5, source:0, model:"model", session:"session", counts:usage))
+      return try value.result(limit:1, archive:archive)
+    }
+    for archive: ObjectMap in [["partial":true], ["retentionCutoff":period.days[27]]] {
+      let partial = try report(archive:archive)
+      let local = try dictionary(partial,"local")
+      XCTAssertEqual(try number(local,"recordedWh"),3000)
+      XCTAssertEqual(local["energySource"] as? String,"partial-requests")
+      XCTAssertTrue(local["kWh"] is NSNull && local["electricityUSD"] is NSNull && local["operatingUSD"] is NSNull)
+      XCTAssertEqual(try number(local,"minimumOperatingUSD"),3)
+      XCTAssertTrue(try list(local,"alternatives").allSatisfy { $0["differenceUSD"] is NSNull })
+      let budget = try list(partial,"budgets")[0]
+      XCTAssertEqual(budget["state"] as? String,"partial")
+      XCTAssertEqual(try number(budget,"minimumPct"),30)
+      XCTAssertTrue(budget["usedUSD"] is NSNull && budget["usedPct"] is NSNull)
+      XCTAssertTrue(try list(partial,"alerts").isEmpty)
+      for (limit,state) in [(350,"near"),(250,"reached")] {
+        let over = try report(archive:archive,limit:limit)
+        let warning = try XCTUnwrap(list(over,"alerts").first)
+        XCTAssertEqual(warning["state"] as? String,state)
+        XCTAssertEqual(try number(warning,"minimumUSD"),3)
+        let panel = FinanceDisplay().panel(over)
+        let section = try list(panel,"sections")[1]
+        let row = try XCTUnwrap(list(section,"rows").first)
+        XCTAssertTrue((row["value"] as? String)?.hasPrefix("≥ ") == true)
+      }
+      for meter in [0.0,11.0] {
+        let result = try report(archive:archive,meter:meter)
+        let measured = try dictionary(result,"local")
+        XCTAssertEqual(measured["energySource"] as? String,"configured-month")
+        XCTAssertEqual(try number(measured,"operatingUSD"),meter)
+        XCTAssertTrue(measured["minimumOperatingUSD"] is NSNull)
+        XCTAssertTrue(try list(measured,"alternatives").allSatisfy { $0["differenceUSD"] is NSNull })
+        XCTAssertEqual(try list(result,"budgets")[0]["state"] as? String,meter==0 ? "below" : "reached")
+      }
+    }
+    let complete = try report(archive:["retentionCutoff":period.from])
+    XCTAssertEqual(try number(dictionary(complete,"local"),"operatingUSD"),3)
+    XCTAssertEqual(try list(complete,"budgets")[0]["state"] as? String,"below")
+  }
+
   func testForecastUsesCalendarTimeAndSuppressesMissingEvidence() throws {
     let tz = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
     let calendarMonth = try FinancePeriod(month: "2026-03", now: now, timeZone: tz)

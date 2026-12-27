@@ -69,7 +69,7 @@ qint64 Bucket::metric(int index) const
     case 7: return thinkingKnown ? thinking : -1;
     case 8: return peak;
     case 9: return longInput;
-    case 10: return fresh + cached ? qRound64(am_cache_percent(fresh,cached)) : -1;
+    case 10: return qRound64(cacheRate());
     case 11: return records ? qRound64(double(output)/records) : -1;
     default: return total();
     }
@@ -110,8 +110,8 @@ QJsonObject Metrics::json() const
             {"thinking",thinkingKnown ? QJsonValue(thinking) : QJsonValue::Null}, {"thinkingKnown",thinkingKnown},
             {"activeMinutes",qint64(minutes.size())}, {"peakMinute",burst},
             {"peakMinuteAt",burst ? QJsonValue(at) : QJsonValue::Null},
-            {"longInput",longInput}, {"cachePct",fresh + cached ?
-             QJsonValue(am_cache_percent(fresh,cached)) : QJsonValue::Null}};
+            {"longInput",longInput}, {"cacheKnown",cacheKnown()},
+            {"cachePct",cacheRate() >= 0 ? QJsonValue(cacheRate()) : QJsonValue::Null}};
     for (int i=0;i<detailNames().size();++i) {
         const auto name = detailNames()[i];
         if (!samples.value(name)) continue;
@@ -511,17 +511,29 @@ QJsonArray claudeSignals(const QString &home, const Processes &current, qint64 n
 }
 }
 
+QJsonObject Reader::prepareReport(const QStringList &arguments, int *status)
+{
+    // Prepare the per-invocation token reader before the OS interval starts.
+    // Its offsets remain inside this reader's engine session.
+    reportCommand = QJsonArray::fromStringList(arguments);
+    Snapshot unused;
+    return Engine::request({"project"}, {{"reportCommand",reportCommand},{"prepare",true}},
+                           {},false,status,session.get(),&unused,receiveBucket);
+}
+
 void Reader::warmUp()
 {
     priorSampleWall=QDateTime::currentSecsSinceEpoch();
     clock.start();
-    previous=processes(&previousSelf,QSettings().value("includeChildren",true).toBool());
+    previous=processes(&previousSelf,!reportCommand.isEmpty() || QSettings().value("includeChildren",true).toBool());
     previousHost=hostCounters();
 }
 
 Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLocal, bool unlimited,
                       bool resourcesOnly, bool localOnly, bool collect)
 {
+    encodedReport.clear();
+    if (!reportCommand.isEmpty()) resourcesOnly = true;
     const auto home = TestProfile::active() ? TestProfile::home() : requestedHome;
     const auto local = TestProfile::active() ? home + "/local" : requestedLocal;
     const auto day = since.isValid() ? since : QDate::currentDate();
@@ -537,7 +549,7 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     result.unreadable = result.files = 0;
     Sample self;
     QSettings prefs;
-    const bool children=prefs.value("includeChildren",true).toBool();
+    const bool children=!reportCommand.isEmpty() || prefs.value("includeChildren",true).toBool();
     const auto elapsed = clock.isValid()
         ? am_process_interval(clock.nsecsElapsed()/1e9, double(result.now) - double(priorSampleWall)) : 0;
     priorSampleWall = result.now;
@@ -604,6 +616,7 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     QJsonObject payload = {{"now",result.now},{"from",result.periodStart},{"until",result.periodEnd},
         {"live",!since.isValid()},{"cores",coreCount},{"impact",result.impact},{"localOnly",localOnly},
         {"resourcesOnly",resourcesOnly},{"collect",collect},{"unlimited",unlimited}};
+    if (!reportCommand.isEmpty()) payload["reportCommand"] = reportCommand;
     if (!resourcesOnly && !localOnly && !since.isValid()) {
         if (!TestProfile::active()) payload["signals"]=claudeSignals(home,current,result.now);
         payload["quotas"]=result.quotas;
@@ -629,6 +642,10 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         mergeBuckets(result,Snapshot{},0,groupEnds);
         refreshActivity(result,{});
         session.reset(am_engine_v1_reader());
+        return result;
+    }
+    if (!reportCommand.isEmpty()) {
+        encodedReport = answer.value("text").toString();
         return result;
     }
     result.engineImpact=answer.value("impact").toObject();

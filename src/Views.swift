@@ -726,7 +726,7 @@ private struct UsageDetailRow: View {
         field("API est.",price.label,94,"Standard USD rates · \(price.assumed) records assume cache duration or peak schedule")
       } else if mode == "Efficiency" {
         field("Share",pct(v.share(of:total)),64,"Share of all tokens in the selected scope")
-        field("Cache hit",pct(v.cacheRate),76,"Recorded cache reads divided by all input tokens")
+        field("Cache hit",v.cacheLabel,76,"Recorded reads divided by all input. \(v.cacheKnown) of \(v.requests) records reported cache use.")
         field("Uncached",c.uncached.formatted(),112,"Input excluding cache reads, plus output")
         field("Avg / rec",v.averageUncached?.formatted(),90,"Mean uncached tokens per record, rounded")
         field("Peak / rec",v.value("peak-uncached")?.formatted(),96,"Largest uncached token count in a single record")
@@ -955,7 +955,7 @@ private struct TokenMix: View {
           }
         }
       }.font(.callout.monospacedDigit()).textSelection(.enabled)
-      Text("\(usage.requests.formatted()) records   ·   \(pct(usage.cacheRate)) cached input   ·   \(usage.peakUncached.formatted()) peak uncached   ·   \(usage.averageUncached?.formatted() ?? "—") avg. uncached")
+      Text("\(usage.requests.formatted()) records   ·   \(usage.cacheLabel) cached input   ·   \(usage.peakUncached.formatted()) peak uncached   ·   \(usage.averageUncached?.formatted() ?? "—") avg. uncached")
         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
       if let peers {
         ModelComparison(name:key,usage:usage,models:peers,baseline:baseline)
@@ -1073,7 +1073,7 @@ struct HistoryView: View {
       Stat("Excluding reads", compact(total.uncached), "Input + output", palette[0])
       Stat(
         "Cache reads", compact(total.cached),
-        pct(total.cachePercent) + " of input",
+        p.overall.cacheLabel + " of input",
         palette[3])
       Stat("Output", compact(total.output), String(p.sessions.count) + " sessions", palette[1])
     }

@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 import {origin} from './server.mjs'
 import {headers} from './headers.mjs'
-import {download, files, release} from './release.mjs'
+import {download, files, release, repo, version} from './release.mjs'
 
 let server, url
 const get = (path, options) => fetch(url+path, options)
@@ -50,7 +50,35 @@ test('downloads point to one explicit stable release',async()=>{
   const page=await (await get('/')).text()
   for(const link of [release,...Object.keys(files).map(download),download('SHA256SUMS')])
     assert.ok(page.includes('href="'+link+'"'),link)
+  const stable=page.match(/<section [^>]*id="download"[^>]*>([\s\S]*?)<\/section>/)?.[1]
+  assert.ok(stable?.includes('Stable release · v'+version))
+  assert.doesNotMatch(stable,/swift-parity|preview/i)
+  const links=[...stable.matchAll(/href="([^"]*\/releases\/download\/[^"]+)"/g)].map(match=>match[1])
+  assert.deepEqual(links.sort(),[...Object.keys(files).map(download),download('SHA256SUMS')].sort())
   assert.throws(()=>download('typo'))
+})
+test('the desktop preview leads to a read-only guide and branch documentation', async()=>{
+  const home=await (await get('/')).text()
+  const support=await (await get('/support/')).text()
+  const teaser=home.match(/<aside id="preview"[^>]*>([\s\S]*?)<\/aside>/)?.[1]
+  const guide=support.match(/<section id="engine-preview"[^>]*>([\s\S]*?)<\/section>/)?.[1]
+  assert.ok(teaser?.includes('Development preview'))
+  assert.ok(teaser.includes('href="/support/#engine-preview"'))
+  assert.ok(guide?.includes('Workspace → Analytics'))
+  assert.ok(guide.includes('href="/#download"'))
+  for (const section of [teaser,guide]) {
+    assert.ok(section.includes('stable v'+version))
+    assert.doesNotMatch(section,/\/releases\/download\/|--apply|--labels/)
+  }
+  const branch=repo+'/blob/feature/swift-parity/'
+  for (const file of ['ROADMAP.md','docs/engine.md','docs/analytics.md','docs/laboratory.md']) {
+    const section=file==='ROADMAP.md' ? teaser : guide
+    assert.ok(section.includes('href="'+branch+file+'"'),file)
+    assert.ok(readFileSync(new URL('../'+file,import.meta.url),'utf8').length>0)
+  }
+  const query=guide.match(/<code>([^<]+)<\/code>/)?.[1]
+  assert.equal(query,'agentmeter analytics --since 7d --by provider --compare --heatmap --json')
+  assert.ok(readFileSync(new URL('../docs/analytics.md',import.meta.url),'utf8').includes(query))
 })
 test('static origin handles missing content, redirects, methods and revalidation',async()=>{
   for(const path of ['/missing','/_headers','/server.mjs','/README.md']) {

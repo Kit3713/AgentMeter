@@ -144,6 +144,7 @@ struct Meter: Codable {
   // A verified wait is distinct from running or recent usage.
   var waiting: [Agent]? = nil
   var costs: [APICost]? = nil
+  var cacheKnownToday: [Int]? = nil
   var apiCost: APICost { (costs ?? []).reduce(into:APICost()) { $0 += $1 } }
   var launches: [String:[String:Int]]? = nil
   var estimatedByProvider: [String:Int] {
@@ -245,6 +246,7 @@ struct Timeline: Codable {
 
 struct Source: Codable, Equatable, Sendable {
   var label: String, key: String, kind: Int, path: String, enabled: Bool
+  var automaticFeed:Bool { kind == 5 && key.hasPrefix("API") }
   // Identity is deliberately independent of the label, list position and provider login.
   var fleetID:String? = nil
   static func validLink(_ id:String) -> Bool {
@@ -296,6 +298,21 @@ var providers: [String] { (EngineContext.active ?? EngineContext.native).labels 
 var keys: [String] { (EngineContext.active ?? EngineContext.native).keys }
 var available: [Int] { (EngineContext.active ?? EngineContext.native).readable }
 extension Meter {
+  func cacheHitLabel(_ provider: Int? = nil) -> String {
+    let counts = provider.map { today[$0] } ?? sum(today)
+    let known = cacheKnownToday.flatMap { values -> Int? in
+      guard values.count == today.count else { return nil }
+      return provider.map { values[$0] } ?? values.reduce(0,+)
+    }
+    let records = costs.flatMap { values -> Int? in
+      guard values.count == today.count else { return nil }
+      return provider.map { values[$0].records } ?? values.reduce(0) { $0 + $1.records }
+    }
+    // Legacy snapshots carry positive reads, but cannot prove full coverage.
+    guard (known ?? counts.cached) > 0, let hit = counts.cachePercent else { return "—" }
+    let partial = known == nil || records == nil || known != records
+    return String(format:"%.1f%%",hit) + (partial ? "*" : "")
+  }
   func windowDetail(_ i:Int, _ minutes:Int) -> String {
     let label = minutes == 300 ? "5h" : "7d"
     if minutes == 300, let plan = noFiveHourCap(i,at:updated) {
@@ -307,7 +324,7 @@ extension Meter {
   }
   func providerPreview(_ i:Int) -> String {
     let c = today[i]
-    let hit = c.cachePercent.map { String(format:"%.1f%%",$0) } ?? "—"
+    let hit = cacheHitLabel(i)
     let busy = recent.filter { $0.provider == i && $0.running }.count
     return [
       "\(providers[i]) · \(c.total.formatted()) tokens today · \(busy) busy",

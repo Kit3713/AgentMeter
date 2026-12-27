@@ -37,7 +37,7 @@ final class Store: ObservableObject {
     setupClaude = settings.bool(forKey:"checkClaude")
     setupCodex = settings.bool(forKey:"checkCodex")
     setupPoll = settings.bool(forKey:"poll")
-    draft = sources
+    draft = ProfileSettings.configured
     note = ""
     setup = true
   }
@@ -138,7 +138,7 @@ final class Store: ObservableObject {
   @Published var busyFirst = UserDefaults.standard.object(forKey:"busyFirst") as? Bool ?? true {
     didSet { UserDefaults.standard.set(busyFirst,forKey:"busyFirst") }
   }
-  @Published var draft = sources
+  @Published var draft = ProfileSettings.configured
   @Published var label = ""
   @Published var sourceKind = 0
   @Published var note = ""
@@ -551,7 +551,7 @@ struct LiveTable: View {
           status + " · " + duration(now - a.last),
           sessionTitle(a), counts.uncached.formatted(),
           (live.delta > 0 ? "+" : "") + live.delta.formatted(),
-          live.current.value("cache-rate").map { String($0) + "%" } ?? "—",
+          live.current.cacheLabel,
           a.counts.total.formatted()
         )
         .padding(.vertical, 8).foregroundStyle(Color.primary)

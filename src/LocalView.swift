@@ -195,10 +195,8 @@ private struct LocalTokens: View {
         Text("Reported local tokens · today").font(.headline)
         Spacer()
         Button("Connect usage logs…") {
-          store.draft = sources
-          store.setupPoll = store.settings.bool(forKey:"poll")
+          store.manageSources()
           store.sourceKind = 6
-          store.setup = true
         }
       }
       if models.isEmpty {

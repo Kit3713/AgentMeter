@@ -19,7 +19,7 @@ The provider page and History cards follow the loaded range and any selected bar
 
 ## Fleet and local models
 
-Run `agentmeter.exe --report workstation --folder D:\Reports --every 30 --history` with an existing private folder. Select the same folder under **Fleet** on the receiving machine. Choose a host and measurement above the chart. Query `agentmeter.exe --machines --folder D:\Reports` for the full report. The AppImage accepts the same options with a Linux path.
+Run `agentmeter.exe report --name workstation --folder D:\Reports --every 30 --history` with an existing private folder. Select the same folder under **Fleet** on the receiving machine. Choose a host and measurement above the chart. Query `agentmeter.exe machines --folder D:\Reports --json` for the full report. The AppImage accepts the same options with a Linux path.
 
 **Local AI** shows recent model activity when a dedicated usage folder supplies records. Prefill and decode rates each include the number of timed observations. A runtime process alone cannot establish that a model is generating tokens.
 
@@ -209,6 +209,8 @@ Choose **Fleet → Add via SSH** to register a trusted SSH host. Reports refresh
 
 Open **Fleet → Remote setup** to preview a per-user install or configure an existing host. Open **Aggregator** to share readings from this computer. The [fleet setup guide](../FLEET.md) covers linked fleets, optional startup, private phone access and uninstallation. On a headless host use the [same CLI commands](../README.md#one-local-query-for-the-fleet). Start `agentmeter fleet watch` to collect. The first watcher owns automatic polling. Use `agentmeter fleet --by agents --limit 3 --json` for a short cached answer.
 
-For shared folders, open Fleet and select your shared directory. The CLI accepts `--report HOST --folder DIR --every 30` for detailed snapshots and `--machines --folder DIR` for the combined JSON. Add `--models` to share up to 24 model identifiers. Each runner needs a unique name. A private sync folder or mounted Tailscale share works with [the Swift reporter](../README.md#machine-reports). The Qt CLI uses its own local settings.
+For shared folders, open Fleet and select a private directory. Give each host a unique label. `agentmeter report --name HOST --folder DIR --every 30` publishes aggregate resource counters and runtime families. Add `--tokens` for provider totals counted from local JSONL files in memory. Add `--details` for tool activity and cost, `--models` for up to 24 model identifiers, or `--snapshot` for numeric detail on standard output. The last two imply details. Omit `--folder` and `--every` when using `--snapshot`.
+
+`agentmeter machines --folder DIR --json` returns a machine list and a nested `fleet` summary. Use `--name HOST` for an exact match or `--compact` to omit machine rows. The legacy `--machines` form keeps its flat JSON summary. The legacy `--report HOST` form still requests a detailed dashboard report or an indexed scan. See [machine reports](../README.md#machine-reports).
 
 Set per-model rates in **Settings → Sources and pricing → API prices…**. Use **Restore Defaults** to remove the selected override. Restart the desktop app or reporter after making changes. The CLI displays the effective catalog with --prices. Select API cost in the chart picker or sort by API est. $. Hover for coverage. The JSON includes a component breakdown in USD. See [measurement notes](../METRICS.md). Agents shows estimates from activity and nested commands. Performance identifies the launching tool where supported. Mac Claude terminal job rows have additional hover details.

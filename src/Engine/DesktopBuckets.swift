@@ -72,7 +72,8 @@ struct DesktopBuckets {
     b.writeUSD = value.cost.writes
     // UTF-8 strings stay valid only inside these closures. All keys are from
     // Report's fixed metric vocabulary, not data supplied by the producer.
-    let fields = Array(value.sums)
+    var fields = Array(value.sums)
+    if value.cacheKnown > 0 { fields.append(("cache-known",value.cacheKnown)) }
     var details = [AMDetailV1]()
     details.reserveCapacity(fields.count)
     func attach(_ i:Int) {

@@ -67,6 +67,8 @@ with tempfile.TemporaryDirectory() as tmp:
     print("PASS · Headless SSH report with aggregate counters only")
     direct=json.loads(subprocess.check_output([binary,"report","--name","studio","--details","--snapshot","--models"],env=env))
     assert direct["readings"]["usage"] and direct["readings"]["models"]
+    assert sum(row["values"]["total"] for row in direct["readings"]["usage"]) == 213
+    assert sum(row["values"]["total"] for row in direct["readings"]["models"]) == 213
     for rows in direct["readings"].values():
         assert len(rows)<=96
         for row in rows:

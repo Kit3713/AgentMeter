@@ -7,6 +7,51 @@
 #include "limits.h"
 #include "testprofile.h"
 
+// Canonical commands share native Swift validation, disclosure and rendering.
+// Only the legacy --report route below requests a detailed Qt dashboard scan.
+static int machineCommand(const QStringList &args)
+{
+    int status = 0;
+    if (args.first() == "help" || args.contains("--help") || args.contains("-h")) {
+        const QJsonObject payload = {{"fleetAction","machineHelp"},{"json",args.contains("--json")},
+                                     {"compact",args.contains("--compact")}};
+        const auto reply = Engine::request({"manage"},payload,{},false,&status);
+        return Engine::printResult(reply,status);
+    }
+    if (args.first() == "machines") {
+        const QJsonObject payload = {{"fleetAction","machines"},{"arguments",QJsonArray::fromStringList(args)}};
+        const auto reply = Engine::request({"manage"},payload,{},false,&status);
+        return Engine::printResult(reply,status);
+    }
+    Reader reader;
+    const auto plan = reader.prepareReport(args,&status);
+    if (status) return Engine::printResult(plan,status);
+    const auto folder = plan.value("folder").toString();
+    const auto interval = plan.value("interval").toInt(-1);
+    if (interval < 0 || !Fleet::valid(plan.value("name").toString())) return 2;
+    reader.warmUp();
+    QThread::sleep(1);
+    do {
+        const auto sample = reader.scan(QDir::homePath(),QSettings().value("local").toString(),false,true);
+        if (!sample.collectionError.isEmpty())
+            return Engine::printResult({{"error",sample.collectionError}},2);
+        const auto &report = reader.reportText();
+        // A long sleep or clock change invalidates a single interval. A
+        // continuous publisher resumes with the next measured pair.
+        if (!report.isEmpty()) {
+            if (folder.isEmpty()) return Engine::printResult({{"text",report}},0);
+            const auto document = QJsonDocument::fromJson(report.toUtf8());
+            if (!document.isObject() || document.object().value("id") != plan.value("name") ||
+                !Fleet::write(folder,document.object()))
+                return Engine::printResult({{"error","Unable to save Fleet report."}},2);
+        } else if (!interval) {
+            return Engine::printResult({{"error","No usable sample. Retry after wake."}},2);
+        }
+        if (interval) QThread::sleep(interval);
+    } while (interval);
+    return 0;
+}
+
 int runQuery(int argc, char **argv)
 {
     if (!TestProfile::initialize(false)) {
@@ -21,6 +66,8 @@ int runQuery(int argc, char **argv)
     }
     if (QStringList{"impact","disk","diagnose"}.contains(requested.value(0))) return resourceQuery(requested);
     if (requested.isEmpty()) return Engine::command({"summary"});
+    const auto topic = requested.value(requested.first() == "help" ? 1 : 0);
+    if (topic == "report" || topic == "machines") return machineCommand(requested);
     if (requested.value(0)=="help" && (requested.size()==1 || requested.at(1).startsWith('-')))
         return Engine::command(requested);
     if (QStringList{"-h","--help"}.contains(requested.value(0)) && requested.contains("--json"))
@@ -49,11 +96,11 @@ int runQuery(int argc, char **argv)
     parser.setApplicationDescription("AgentMeter local usage today. Shared commands include index, query, models, tps, analytics, tree, incidents, lab, and finance. Try agentmeter query --help. Configure local models with local --folder DIR. Use savings [--fleet], disk, impact or diagnose with --json for live measurements. Try impact --by provider --sort write. Use accounts --help for multiple profiles. Use helpers --json for a short Claude breakdown. See wait --help for quiet quota notifications. Queries the open dashboard. Use fleet --help for cached machine queries and SSH setup.");
     parser.addOption({"snapshot","Include numeric agent, usage, process and quota details on stdout."});
     parser.addOption({"models","Include the top 24 model identifiers in a Fleet report."});
-    parser.addOption({"report","Print one Fleet JSON report or write to --folder. Also accepts report --name HOST --details.","host"});
+    parser.addOption({"report","Legacy detailed Fleet report. Use report --name HOST for resources alone. See report --help.","host"});
     parser.addOption({"folder","Existing private reports directory.","path"});
     parser.addOption({"every","Keep reporting at intervals of 15-60 seconds.","seconds"});
     parser.addOption({"history","Include up to 60 minute samples of resource use in --report."});
-    parser.addOption({"machines","Read Fleet reports from --folder as JSON."});
+    parser.addOption({"machines","Legacy Fleet inventory JSON. Use machines --name HOST --json for one host."});
     parser.addOption({"prices","Print the effective offline token rate catalog in USD."});
     parser.addOption({"version","Print AgentMeter version and exit."});
     parser.addOption({"tree","Return recognized AI process ancestry with --json."});
@@ -78,19 +125,13 @@ int runQuery(int argc, char **argv)
         QTextStream(status ? stderr : stdout) << parser.helpText() << Qt::endl;
         return status;
     };
-    // Match the native Swift reporter over SSH and keep existing Qt flags working.
     auto arguments=app.arguments();
     if (arguments.value(1)=="statusline") arguments[1]="--statusline";
-    if (arguments.value(1)=="report") {
-        if (arguments.size()<4 || arguments[2]!="--name" || !Fleet::valid(arguments[3])) return printHelp(1);
-        arguments.removeAt(1);
-        arguments[1]="--report";
-        arguments.removeAll("--details");
-    }
     if (!parser.parse(arguments)) {
         QTextStream(stderr) << parser.errorText() << Qt::endl;
         return printHelp(1);
     }
+    if (!parser.positionalArguments().isEmpty()) return printHelp(1);
     if (parser.isSet(help)) return printHelp(0);
     int profile=1;
     if (parser.isSet("account") && !parser.isSet("claude-connection") && !parser.isSet("statusline")) return printHelp(1);
@@ -286,7 +327,8 @@ int runQuery(int argc, char **argv)
             QJsonObject metrics;
             auto number=[](double x) { return x<0 ? QJsonValue(QJsonValue::Null) : QJsonValue(x); };
             for (int i=0;i<AM_COMPARISON_COUNT;++i) {
-                auto l=am_reading(a,i), r=am_reading(b,i);
+                const auto l=am_reading_with_cache(a,i,models.value(left).toObject().value("cacheKnown").toInteger());
+                const auto r=am_reading_with_cache(b,i,models.value(right).toObject().value("cacheKnown").toInteger());
                 metrics[QString::fromLatin1(l.key)]=QJsonObject{{"left",number(l.value)},{"right",number(r.value)},
                     {"leftSamples",qint64(l.samples)},{"rightSamples",qint64(r.samples)},
                     {"delta",l.value<0 || r.value<0 ? QJsonValue(QJsonValue::Null) : QJsonValue(l.value-r.value)}};

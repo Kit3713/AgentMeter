@@ -26,6 +26,16 @@ enum FleetBridge {
 
   static func respond(_ payload: [String: Any], now: Int) throws -> [String: Any] {
     switch payload["fleetAction"] as? String {
+    case "machineHelp":
+      if payload["json"] as? Bool == true {
+        let schema = Report.commandSchema(compact:payload["compact"] as? Bool == true,desktop:true)
+        return ["text":try EngineRouter.output(["--json"], result:schema)]
+      }
+      return ["text":MachineCommand.guide]
+    case "machines":
+      guard let args = payload["arguments"] as? [String], args.first == "machines",
+            args.count <= 8 else { throw EngineFailure(MachineCommand.guide) }
+      return ["text":try MachineCommand.inventory(MachineCommand.Options(args),now:now)]
     case "command":
       guard let args = payload["arguments"] as? [String], args.count <= 32,
             args.allSatisfy({ !$0.utf8.contains(0) && $0.utf8.count <= 1024 }) else { throw invalid }
@@ -60,7 +70,7 @@ enum FleetBridge {
       return try summary(MachineReport.merge(direct, shared, now: now, policy: try FleetPolicy.load()), now: now,
                          decorated: payload["decorated"] as? Bool == true)
     case "report":
-      return try object(capture(payload))
+      return try object(capture(payload,now:now))
     case "decode":
       var row = try report(payload)
       if payload["snapshot"] as? Bool != true { row.readings = nil; row.truncated = nil }
@@ -97,7 +107,7 @@ enum FleetBridge {
     }
   }
 
-  private static func capture(_ payload: [String: Any]) throws -> MachineReport {
+  private static func capture(_ payload: [String: Any], now:Int) throws -> MachineReport {
     guard let name = payload["name"] as? String, MachineReport.validName(name),
           let os = payload["platform"] as? String, let at = payload["timestamp"] as? Int,
           let seconds = payload["sampleSeconds"] as? Double, seconds >= 0.1, seconds <= 95,
@@ -122,7 +132,7 @@ enum FleetBridge {
     row.tokensPartial = payload["partial"] as? Bool == true || payload["meter"] == nil
     if let input = payload["meter"] {
       let meter = try decode(Meter.self, input)
-      guard meter.matchesProfiles, meter.updated == at else { throw unavailable }
+      guard meter.updated == at, MachineReport.currentMeter(meter,now:now) else { throw unavailable }
       row.enrich(impact, meter: meter, shareModels: models)
       if snapshot { row.capture(impact, meter, models) }
     }

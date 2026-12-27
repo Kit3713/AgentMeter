@@ -116,10 +116,11 @@ private struct FinanceLocal {
     }
   }
 
-  func report(_ period: FinancePeriod, settings: FinanceSettings.Local?) -> (json: ObjectMap, usd: Double?) {
+  func report(_ period: FinancePeriod, settings: FinanceSettings.Local?, incomplete: Bool)
+      -> (json: ObjectMap, usd: Double?, minimum: Double?) {
     let meter = settings?.kWhByMonth?[period.month]
-    let recorded = measured > 0 && measured == energyObservations ? measuredWh / 1000 : nil
-    let kWh = meter ?? recorded
+    let recorded = measured > 0 ? measuredWh / 1000 : nil
+    let kWh = meter ?? (!incomplete && measured == energyObservations ? recorded : nil)
     let energyCost = settings?.usdPerKWh.flatMap { unit in kWh.map { $0 * unit } }
     var amortization: Double?
     if let hardware = settings?.hardware {
@@ -130,6 +131,13 @@ private struct FinanceLocal {
       } else if age >= hardware.months { amortization = 0 }
     }
     let operating = energyCost.flatMap { energy in amortization.map { energy + $0 } }
+    // Missing requests cannot reduce measured usage. A monthly meter replaces
+    // the observations completely, including when it explicitly reads zero.
+    let knownPower = settings?.usdPerKWh.flatMap { unit in (meter ?? recorded).map { $0 * unit } }
+    let subtotal = (knownPower ?? 0) + (amortization ?? 0)
+    let minimum = operating == nil && subtotal > 0 ? subtotal : nil
+    // A full-month meter cannot be compared to a truncated set of API requests.
+    let comparable = incomplete ? nil : operating
     var rows = [ObjectMap]()
     if usage.records > 0 {
       if let configured = settings?.alternatives {
@@ -138,7 +146,7 @@ private struct FinanceLocal {
           var row = cost.details
           row["model"] = key
           row["basis"] = "effective-catalog"
-          row["differenceUSD"] = amount(cost.priced == usage.records ? operating.map { cost.total - $0 } : nil)
+          row["differenceUSD"] = amount(cost.priced == usage.records ? comparable.map { cost.total - $0 } : nil)
           rows.append(row)
         }
       } else {
@@ -148,21 +156,23 @@ private struct FinanceLocal {
           rows.append(["model": price.name, "basis": "built-in-list", "estimatedUSD": amount(total),
                        "pricedRecords": usage.records, "inputUSD": amount(parts["input"]),
                        "cachedUSD": amount(parts["cached"]), "outputUSD": amount(parts["output"]),
-                       "writeUSD": 0, "differenceUSD": amount(operating.map { total - $0 })])
+                       "writeUSD": 0, "differenceUSD": amount(comparable.map { total - $0 })])
         }
       }
     }
-    let source = meter != nil ? "configured-month" : (recorded != nil ? "recorded-requests" : "unknown")
+    let source = meter != nil ? "configured-month" :
+      (kWh != nil ? "recorded-requests" : recorded != nil ? "partial-requests" : "unknown")
     let json: ObjectMap = [
       "records": usage.records, "tokens": usage.counts.total, "energyRecords": measured, "energyObservations": energyObservations,
       "recordedWh": amount(measured > 0 ? measuredWh : nil), "energySource": source,
       "kWh": amount(kWh), "usdPerKWh": amount(settings?.usdPerKWh),
       "electricityUSD": amount(energyCost), "amortizationUSD": amount(amortization),
-      "operatingUSD": amount(operating), "alternatives": rows,
+      "operatingUSD": amount(operating), "minimumOperatingUSD": amount(minimum),
+      "incompleteHistory": incomplete, "alternatives": rows,
       "assumptions": "Independent text API comparisons. Equal tokens can produce different results. " +
         "Writes use normal input prices. Hardware is prorated by elapsed month. Only recorded or entered energy is covered."
     ]
-    return (json, operating)
+    return (json, operating, minimum)
   }
 }
 
@@ -366,7 +376,8 @@ extension FinanceReport {
     return (["monthlyUSD": amount(monthly), "basis": "configured monthly fees", "plans": rows], monthly)
   }
 
-  private func checks(billed: Double?, recurring: Double?, operating: Double?, projected: Double?, incomplete: Bool) -> [ObjectMap] {
+  private func checks(billed: Double?, recurring: Double?, operating: Double?, minimumLocal: Double?,
+                      projected: Double?, incomplete: Bool) -> [ObjectMap] {
     (settings.budgets ?? []).map { budget -> ObjectMap in
       let limit = Double(budget.limitCents) / 100, warn = budget.warnPct ?? 80
       let usd: Double?, unpriced: Int
@@ -380,18 +391,23 @@ extension FinanceReport {
         unpriced = scope.unpriced
       }
       let prediction = budget.basis == "api" && budget.project == nil ? projected : nil
+      let minimum = budget.basis == "local" ? minimumLocal : nil
       let state: String
-      if let raw = usd {
+      if let raw = usd ?? minimum {
         let value = (raw * 1e9).rounded() / 1e9
         if value >= limit { state = "reached" }
         else if let prediction, prediction >= limit { state = "projected" }
         else if value >= limit * warn / 100 { state = "near" }
-        else { state = unpriced > 0 || (incomplete && budget.basis == "api") ? "partial" : "below" }
+        else { state = minimum != nil || unpriced > 0 || (incomplete && budget.basis == "api") ? "partial" : "below" }
       } else { state = "unknown" }
       var row: ObjectMap = ["basis": budget.basis, "limitUSD": limit, "warnPct": warn, "state": state,
                             "usedUSD": amount(usd), "usedPct": amount(usd.map { 100 * $0 / limit }),
                             "unpricedRecords": unpriced, "projectedUSD": amount(prediction)]
       if let project = budget.project { row["project"] = project }
+      if let minimum {
+        row["minimumUSD"] = amount(minimum)
+        row["minimumPct"] = amount(100 * minimum / limit)
+      }
       return row
     }
   }
@@ -416,8 +432,9 @@ extension FinanceReport {
     let fees = subscriptions(meter, readings: readings)
     let incomplete = (archive["partial"] as? Bool == true) || (archive["retentionCutoff"] as? Int ?? 0) > period.from || archive["state"] as? String == "missing"
     let estimate = forecast.report(period, totals: overall, incomplete: incomplete)
-    let model = local.report(period, settings: settings.local)
-    let budgets = checks(billed: billed, recurring: fees.usd, operating: model.usd, projected: estimate.usd, incomplete: incomplete)
+    let model = local.report(period, settings: settings.local, incomplete: incomplete)
+    let budgets = checks(billed: billed, recurring: fees.usd, operating: model.usd, minimumLocal: model.minimum,
+                         projected: estimate.usd, incomplete: incomplete)
     let alerts = budgets.filter { ["near", "projected", "reached"].contains($0["state"] as? String ?? "") }
     let coverage: ObjectMap = [
       "firstAt": first as Any? ?? NSNull(), "lastAt": last as Any? ?? NSNull(), "activeDays": days.count,

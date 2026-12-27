@@ -64,6 +64,12 @@ def event(number, when):
     return json.dumps(record, separators=(",", ":")).encode() + b"\n"
 
 
+def feed_event(number, when, session):
+    record = {"id": str(number), "timestamp": datetime.fromtimestamp(when, timezone.utc).isoformat(),
+              "session": str(session), "model": "test", "input": 6, "cached": 3, "output": 2}
+    return json.dumps(record, separators=(",", ":")).encode() + b"\n"
+
+
 def scan_pass(scan, expected, *, offline=False, prior=None, limit=8):
     rows = []
     low = expected if prior is None else prior
@@ -120,7 +126,10 @@ def exercise(args):
     with tempfile.TemporaryDirectory(prefix="agentmeter reader ") as name:
         home = Path(name).resolve()
         (home / ".agentmeter-test").touch()
-        logs = home / ".codex/sessions"
+        feed = args.feed_sessions is not None
+        count = args.feed_sessions if feed else args.files
+        logs = home / (".agentmeter/feeds/Example" if feed else ".codex/sessions")
+        active = logs / ("usage.jsonl" if feed else "0/0.jsonl")
         moved = home / "offline"
         phases = {}
         with reader(binary, home, args.repeat * args.interval) as (midnight, now, call):
@@ -130,30 +139,38 @@ def exercise(args):
             old = max(midnight, now - 7200)
             recent = max(midnight, now - 5)
             size = 0
-            for n in range(args.files):
-                folder = logs / str(n // 500)
-                if n % 500 == 0:
-                    folder.mkdir(parents=True)
-                size += (folder / f"{n}.jsonl").write_bytes(event(n, recent if n % 100 == 0 else old))
+            if feed:
+                # Isolate the cost of a small dirty suffix from a large
+                # directory walk. Only session zero receives recent events.
+                logs.mkdir(parents=True)
+                with active.open("xb") as stream:
+                    for n in range(count):
+                        size += stream.write(feed_event(n, recent if n == 0 else old, n))
+            else:
+                for n in range(count):
+                    folder = logs / str(n // 500)
+                    if n % 500 == 0:
+                        folder.mkdir(parents=True)
+                    size += (folder / f"{n}.jsonl").write_bytes(event(n, recent if n % 100 == 0 else old))
 
             # Use the ordinary GUI time budget. Finish a cold backfill in
             # as many passes as necessary before timing steady-state scans.
-            phases["backfill"] = summarize_calls(scan_pass(scan, args.files, prior=0, limit=256))
+            phases["backfill"] = summarize_calls(scan_pass(scan, count, prior=0, limit=256))
             warm = []
             for _ in range(args.repeat):
                 if args.interval:
                     time.sleep(args.interval)
-                warm.extend(scan_pass(scan, args.files))
+                warm.extend(scan_pass(scan, count))
             phases["warm"] = summarize_calls(warm)
 
             appended = []
             for n in range(args.append):
-                with (logs / "0/0.jsonl").open("ab") as stream:
-                    stream.write(event(args.files + n, recent))
-                appended.extend(scan_pass(scan, args.files + n + 1, prior=args.files + n))
+                with active.open("ab") as stream:
+                    stream.write(feed_event(count + n, recent, 0) if feed else event(count + n, recent))
+                appended.extend(scan_pass(scan, count + n + 1, prior=count + n))
             phases["append"] = summarize_calls(appended)
             logs.rename(moved)
-            expected = args.files + args.append
+            expected = count + args.append
             phases["offline"] = summarize_calls(scan_pass(scan, expected, offline=True))
 
         # No source logs are available to the second process. Its first
@@ -167,10 +184,12 @@ def exercise(args):
 
         return {
             "schema": 1, "machine": machine(), "at": datetime.now(timezone.utc).isoformat(),
-            "workload": {"files": args.files, "initialBytes": size, "warmPolls": args.repeat,
+            "workload": {"files": 1 if feed else count, "sessions": count, "initialBytes": size,
+                         "layout": "single-api-log" if feed else "codex-files", "warmPolls": args.repeat,
                          "appends": args.append, "retainedSnapshot": not args.release_previous,
                          "intervalSeconds": args.interval, "oldAgeSeconds": now - old,
-                         "recentAgeSeconds": now - recent, "recentEvery": 100, "tokensPerRecord": 11},
+                         "recentAgeSeconds": now - recent, "recentEvery": count if feed else 100,
+                         "tokensPerRecord": 11},
             "methods": {"reader": "Qt Reader.scan including OS sampling, Swift indexing, projection and Qt buckets",
                         "timing": "Per call, excludes fixture setup, process launch and time between calls",
                         "memory": "Resident memory after scan and process high-water mark where available",
@@ -185,7 +204,9 @@ def exercise(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    parser.add_argument("--files", type=int, default=10000)
+    layout = parser.add_mutually_exclusive_group()
+    layout.add_argument("--files", type=int, default=10000)
+    layout.add_argument("--feed-sessions", type=int, help="Use one API log with 1..25000 synthetic sessions")
     parser.add_argument("--repeat", type=int, default=8)
     parser.add_argument("--interval", type=int, default=0)
     parser.add_argument("--append", type=int, default=1, help="Append and rescan 1..100 times")
@@ -196,6 +217,8 @@ def main():
         parser.error("Use 1..25000 files, 1..100 repetitions and 0..5 seconds between calls")
     if not 1 <= args.append <= 100:
         parser.error("Use 1..100 append operations")
+    if args.feed_sessions is not None and not 1 <= args.feed_sessions <= 25000:
+        parser.error("Use 1..25000 sessions in the single-feed fixture")
     if args.output and args.output.exists():
         parser.error("Choose a new output path to preserve earlier results")
     text = json.dumps(exercise(args), allow_nan=False, indent=2) + "\n"

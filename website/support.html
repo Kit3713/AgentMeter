@@ -1,10 +1,19 @@
 <section class="wrap prose">
 <div class="kicker">Support</div><h1>Getting started</h1>
 <p>Start with a <a href="/#download">desktop download</a>. The first scan reads supported activity logs on your computer. Give it a moment to catch up.</p>
-<h2>Install the desktop app</h2>
+<h2>Install stable v{{v}}</h2>
 <ul><li><strong>macOS</strong> · Run the Apple silicon installer, then open AgentMeter from Applications.</li>
 <li><strong>Windows</strong> · Quit any previous dashboard, run the x64 installer and open AgentMeter from Start. The installer is unsigned. Compare its SHA-256 digest with the <a href="{{file:SHA256SUMS}}">release checksums</a>.</li>
 <li><strong>Linux</strong> · Mark the AppImage executable and launch it from an X11 or XWayland session. Check the <a href="{{repo}}/blob/main/Desktop/README.md#run-a-packaged-build">runtime requirements</a> if it fails to start.</li></ul>
+<section id="engine-preview" aria-labelledby="engine-title">
+<h2 id="engine-title">Shared engine preview</h2>
+<p>These steps require a source build from the <a href="{{previewDocs}}/docs/engine.md">feature/swift-parity branch</a>. Follow the build guide and use a separate test profile with sample records. For everyday use, choose <a href="/#download">stable v{{v}}</a>.</p>
+<p>The SwiftUI app on macOS, the Qt app on Windows and Linux, and the command line use the same Swift engine to count tokens, estimate costs and read local SQLite history.</p>
+<p>Once the preview has indexed your sample records, open <strong>Workspace → Analytics</strong>. Choose <strong>This machine</strong> and turn on <strong>Compare</strong>. Select a busy hour on the heatmap, then follow a provider through its accounts and models to the sessions that contributed.</p>
+<p>To see the seven-day provider breakdown and comparison in the terminal, run this read-only query with the preview CLI.</p>
+<pre class="preview-query"><code>agentmeter analytics --since 7d --by provider --compare --heatmap --json</code></pre>
+<p>Check the <a href="{{previewDocs}}/docs/analytics.md">reporting counts and gaps</a> before interpreting a quiet period. For local models, <a href="{{previewDocs}}/docs/laboratory.md">Model lab</a> compares timing samples from similar workloads on the same machine. Available hardware counters vary by device and operating system.</p>
+</section>
 <h2 id="phone">Try the mobile beta</h2>
 <p>For Google Play, see <a href="/#mobile">Android testing</a>. During closed testing, join the tester group and opt in on Play with the same Google account. If you see “App unavailable” after enrollment opens, check which account is active in the Play Store.</p>
 <p>Check <a href="/#mobile">mobile downloads</a> for current availability. On Android 10 or later, download the signed APK from the project’s GitHub release. Compare its SHA-256 with the release checksum before opening it. If prompted, allow installation from that source only for this install. Get updates here. The APK installs separately from Google Play and does not enroll you in a Play test.</p>

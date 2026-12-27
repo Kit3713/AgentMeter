@@ -32,6 +32,13 @@ struct Bucket {
     qint64 write = 0, thinking = 0, writesKnown = 0, thinkingKnown = 0, longInput = 0;
     qint64 last = 0;
     QMap<QString,qint64> sums, samples;
+    qint64 cacheKnown() const { return sums.value("cache-known"); }
+    double cacheRate() const { return cacheKnown() ? am_cache_percent(fresh,cached) : -1; }
+    QString cacheLabel() const {
+        const auto hit = cacheRate();
+        if (hit < 0) return QString("—");
+        return QString::number(hit,'f',1) + (cacheKnown() < records ? "%*" : "%");
+    }
     // One implicitly shared profile on model groups only. Copies detach when updated.
     QList<AMModelProfile> shape;
     QJsonObject distributions() const;
@@ -180,6 +187,8 @@ class Reader {
 #endif
     QElapsedTimer clock;
     qint64 priorSampleWall = 0; // Unix seconds at the start of the previous sample.
+    QJsonArray reportCommand;
+    QString encodedReport;
 public:
     explicit Reader(QDate from = {}, QDate through = {}) : since(from), until(through) {}
     // Synthetic provider fixtures have no relationship to processes on
@@ -190,6 +199,8 @@ public:
         return reader;
     }
     void warmUp();
+    QJsonObject prepareReport(const QStringList &arguments, int *status);
+    const QString &reportText() const { return encodedReport; }
     void setQuotaObservations(const QJsonObject &windows) { result.quotas=windows; }
     Snapshot scan(const QString &home, const QString &local = {}, bool unlimited = false,bool resourcesOnly=false,bool localOnly=false,bool collect=false);
 };

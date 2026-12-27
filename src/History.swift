@@ -9,6 +9,9 @@ struct Activity {
   var current = Report.Values(), previous = Report.Values()
   var byModel = [String:Counts](), minutes = [Int:Counts]()
   var delta: Int { current.counts.uncached - previous.counts.uncached }
+  var cacheCoverageComplete: Bool {
+    current.cacheKnown == current.requests && previous.cacheKnown == previous.requests
+  }
   mutating func add(_ fact: Fact, now: Int) {
     if fact.time > now || fact.time <= now - 1800 { return }
     minutes[fact.time / 60, default:Counts()] += fact.counts
@@ -106,6 +109,7 @@ final class History {
   var lastSeen = [String: Agent](), sessions = [String: Counts](), models = [String: Counts]()
   var seen = [String: Int](), quotas = [String: [Sample]](), issues = Set<String>()
   var costs = Array(repeating:APICost(),count:providers.count)
+  private var cacheKnown = Array(repeating:0,count:providers.count)
   var today = midnight(epoch())
   var needsSave = false
   private var retentionDays: Int?
@@ -132,6 +136,7 @@ final class History {
       today = day
       setRetention(retentionDays, cutoff: retentionStart)
       costs = Array(repeating:APICost(),count:providers.count)
+      cacheKnown = Array(repeating:0,count:providers.count)
       models.removeAll()
       sessions.removeAll()
       lastSeen = lastSeen.filter { $0.value.last >= day - 3600 }
@@ -167,6 +172,7 @@ final class History {
     buckets[minute, default: [:]][p, default: Counts()] += c
     if t >= today {
       costs[p] += fact.cost
+      if c.cacheObserved { cacheKnown[p] += 1 }
       models[keys[p] + " " + model, default: Counts()] += c
       sessions[s, default: Counts()] += c
     }
@@ -261,7 +267,7 @@ final class History {
       var review = AgentReview(failed:v?.sums["failed"] ?? 0,blocked:v?.sums["blocked"] ?? 0,
         limited:v?.sums["limited"] ?? 0,reported:v?.known("failed") ?? 0,
         longRun:am_long_run(a.running,Int64(a.busySince ?? 0),Int64(now)))
-      if let p=a.previous15m, let c=a.last15m,
+      if activity[k]?.cacheCoverageComplete == true, let p=a.previous15m, let c=a.last15m,
         am_cache_drop(Int64(p.fresh),Int64(p.cached),Int64(c.fresh),Int64(c.cached)) {
         review.cacheBeforePct=Int((100*Double(p.cached)/(Double(p.cached)+Double(p.fresh))).rounded())
         review.cacheAfterPct=Int((100*Double(c.cached)/(Double(c.cached)+Double(c.fresh))).rounded())
@@ -290,6 +296,7 @@ final class History {
       projectedHour: forecast, limits: limits, exhaust: risks, days: days, models: models,
       problems: issues.sorted(),quietReview:agents.filter { sources[$0.provider].kind != 6 && !$0.running && $0.last < now-120 && $0.review?.flagged == true },costs:costs,fiveHourTokens:fiveHours)
     meter.profileKeys=keys
+    meter.cacheKnownToday = cacheKnown
     meter.usageIncrease = EngineDiagnostics.usageIncrease(activity, agents: lastSeen)
     if reuseTimeline, let time = cachedTimeline, time.minuteStart == end - 899 * 60 {
       return ViewData(localRates:localRates,activity:activity,meter:meter,time:time,hourly:hourly,daily:daily,agents:agents)
