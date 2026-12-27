@@ -97,17 +97,12 @@ function demo() {
 
 function commands(){
   const cmd=one('#command'), hint=one('#example'), copy=one('#copy')
-  const examples=[
-    ['agentmeter --help','List commands and filters for your installed version.'],
-    ['agentmeter query --since 15m --by session --metric uncached --limit 3','Rank sessions by tokens excluding cache reads over the last 15 minutes.'],
-    ['agentmeter.exe --json --by agents --view attention --compact','Check which sessions need attention while the dashboard is running.'],
-    ['agentmeter --json --by agents --view attention --compact','Use the CLI on your PATH to check sessions that need attention.']
-  ]
+  const examples=many('.cmds button')
   const label=copy.innerHTML
   let timer
   function show(i){
-    cmd.textContent=examples[i][0]
-    hint.textContent=examples[i][1]
+    cmd.textContent=examples[i].dataset.command
+    hint.textContent=examples[i].dataset.summary
     copy.innerHTML=label
     return i
   }

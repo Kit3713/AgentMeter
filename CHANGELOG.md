@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 · One engine across desktops and servers
+## 0.7.0 · One engine across desktops and servers · December 27, 2026 UTC
 
 - Open **Workspace** on Mac, Windows or Linux. The native SwiftUI app, Qt dashboard and headless clients use the [same Swift engine](docs/engine.md). Existing Qt command aliases remain available.
 - Keep [indexed history](docs/history.md) across restarts and offline sources. Preview migrations, back up before schema changes and apply retention deliberately. The first import can take several passes.

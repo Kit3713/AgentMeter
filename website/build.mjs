@@ -1,12 +1,11 @@
 import {readFileSync, writeFileSync, mkdirSync, rmSync, copyFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
-import {version, repo, release, download, mobile, betaLinks, testFlight, testFlightApproved, playTest} from './release.mjs'
+import {version, repo, release, docs, download, mobile, betaLinks, testFlight, testFlightApproved, playTest} from './release.mjs'
 import {headers} from './headers.mjs'
 
 process.chdir(fileURLToPath(new URL('.', import.meta.url)))
 // Use an empty prefix for standalone hosting. GitHub project sites live below /repo/.
 const base = process.env.SITE_BASE || ''
-const previewDocs = repo + '/blob/feature/swift-parity'
 if (base && !/^\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(base)) throw Error('Expected SITE_BASE=/repository')
 const read = f => readFileSync(f, 'utf8')
 rmSync('dist', {force:true, recursive:true})
@@ -22,14 +21,14 @@ for (const [file, name] of [
 ]) copyFileSync('../'+file,'dist/'+name)
 copyFileSync('icons.svg','dist/icons.svg')
 const pages = [
-  ['home','AgentMeter — Task Manager for AI','Track AI agent tokens, costs, quotas, CPU, memory and disk activity. Open-source desktop apps and CLI for macOS, Windows and Linux.'],
-  ['support','Support · AgentMeter','Installation, usage troubleshooting, fleet setup and community support.'],
+  ['home','AgentMeter — Task Manager for AI','Trace token spikes, estimate costs and compare local model performance. Free desktop apps and CLI for macOS, Windows and Linux.'],
+  ['support','Support · AgentMeter','Install AgentMeter, explore Workspace, check local history and troubleshoot missing readings.'],
   ['privacy','Privacy · AgentMeter','How AgentMeter handles local usage history, shared reports and mobile data.'],
   ['404','Page not found · AgentMeter','This page is unavailable.']
 ]
 for (const [page,title,description] of pages) {
   const body = page === '404' ? '<section class="wrap prose"><div class="kicker">404</div><h1>Page not found</h1><a href="/">Back to AgentMeter</a></section>' : read(page+'.html')
-  const params = {title, description, v:version, repo, release, previewDocs, ...mobile, ...betaLinks(testFlight,playTest,testFlightApproved)}
+  const params = {title, description, v:version, repo, release, docs, ...mobile, ...betaLinks(testFlight,playTest,testFlightApproved)}
   const content = body.replace('{{playSignup}}', () => playTest ? '' : read('play-signup.html'))
   const html = read('layout.html').replace('{{body}}',content).replace(/{{([^}]+)}}/g,(_,key)=>{
     if (key.startsWith('icon:')) return '<svg aria-hidden="true" class="ico"><use href="/icons.svg#'+key.slice(5)+'"/></svg>'

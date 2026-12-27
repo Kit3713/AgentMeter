@@ -102,3 +102,41 @@ The timestamp order matters for imports. With the same Qt executable, a second 5
 The [Qt Reader experiment](index_reader.py) covers a different workload, including native sampling and projection. In an isolated local run, 40 polls of 2,500 files with five-second gaps took 206 seconds including waits. Every poll returned complete coverage. CPU totaled 2.11 seconds, or about 1.02% of one core and 0.057% of machine capacity. Median poll latency was 52 ms and p95 was 480 ms. Combined I/O was 12 KiB read and 440 KiB written even though the median poll wrote zero bytes. A separate 10,000-file trial stopped on a partial warm poll during concurrent builds. It did not establish sustained full coverage at that size.
 
 A diagnostic repeat retained the previous dashboard snapshot. After the initial 10,000-file import and two complete polls, the next poll exhausted the collection budget on eight consecutive attempts. The attempts examined 9,885 file entries in total while the one-minute host load ranged from 29.4 to 29.9. All 10,000 records remained visible, with no source read errors and no newly consumed bytes. The trial stopped before that poll completed.
+
+### Physical systems during 0.7.0 development
+
+Three Qt console builds processed the same 106,205,558 bytes of synthetic input with 500,000 unique events spanning 24 hours. Use `--records 500000 --hours 24 --repeat 7 --idle-count 60 --interval 60`. Cold import is one observation. Launch and full-history query times are medians of seven new processes. Memory is the median query peak. The Mac used a Release build from source. Windows used the CI-verified desktop application files and Linux the standalone package. The systems were also in use during these trials.
+
+| System and build | Logical CPUs | Cold import s | Warm launch ms | Query ms | Query peak MiB |
+|---|---:|---:|---:|---:|---:|
+| macOS 27.4, Apple M5 Max, [bce9b92](https://github.com/Kit3713/AgentMeter/commit/bce9b92) | 18 | 8.63 | 13.5 | 546 | 21.2 |
+| Windows 11 x64, Intel family 6 model 154, [13340e0](https://github.com/Kit3713/AgentMeter/actions/runs/52037458219) | 20 | 16.52 | 36.2 | 1,884 | 24.7 |
+| AlmaLinux 10.3, Ryzen 7 7840HS, [c3f2b80](https://github.com/Kit3713/AgentMeter/actions/runs/52033883036) | 16 | 8.21 | 16.5 | 821 | 38.2 |
+
+All three watchers completed 60 polls with 59 one-minute waits, consumed zero new JSONL bytes and inserted zero records. Totals include one launch and exit. The Windows figures count process transfers including pipes. The two Unix systems use different storage counters. Results from these development commits cannot isolate OS effects or predict a particular disk's lifetime.
+
+| System | Wall seconds | CPU ms | Peak MiB | Process reads B | Process writes B |
+|---|---:|---:|---:|---:|---:|
+| macOS | 3,540.63 | 62.88 | 13.4 | 8,192 | 4,096 |
+| Windows | 3,540.60 | 187.50 | 24.8 | 94,728 | 301 |
+| Linux | 3,540.09 | 76.85 | 37.6 | 1,056,768 | 32,768 |
+
+After import batching, the one-hour Mac workload above wrote 276.0 MiB for cyclic timestamps and 148.0 MiB in chronological order. Warm queries wrote 36 KiB per invocation in both trials. Large first imports remain the expensive step.
+
+With the prior snapshot held, the [Qt Reader](../docs/history.md#exercise-the-live-qt-reader) in `bce9b92` completed all 80 unchanged polls on the same Mac with `--files 10000 --repeat 80 --interval 5 --append 10`. No poll exceeded its budget. The median was 75.3 ms and p95 was 135.2 ms. The 80 scans used 6.36 CPU seconds and the process peaked at 125.9 MiB. Process counters recorded zero read bytes and 1 MiB of writes. The reader examined 800,000 directory entries across these polls. The harness also checked appends, offline restart and reconnection. Long file lists still involve directory work even when the logs are unchanged.
+
+A repeat with the 0.7.0 application sources at `0baff5b` also finished all 80 warm polls without partial results or overruns. The median was 61.2 ms, p95 was 110.4 ms and total CPU time was 5.28 seconds. Peak memory rose to 137.3 MiB. The process counters recorded zero read bytes and 1.03 MiB of writes. These two runs took place under different background loads.
+
+### Packaged 0.7.0 clients
+
+The [release build](https://github.com/Kit3713/AgentMeter/actions/runs/52045533732) used the same three physical systems listed above for separate tests outside CI. This shorter workload used 2,000 events, five warm repetitions and five unchanged polls one second apart. The query column includes startup and JSON output. Memory is the median peak during that query. Idle measurements cover the entire five-poll process. No watcher advanced its source cursor.
+
+| Client | Warm launch ms | Cold import ms | Warm query ms | Query peak MiB | Idle CPU ms | Idle reads B | Idle writes B |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| macOS signed helper | 8.8 | 68.4 | 18.3 | 9.1 | 10.6 | 4,096 | 36,864 |
+| Windows desktop CLI | 36.1 | 174.1 | 80.1 | 24.4 | 62.5 | 90,632 | 295 |
+| Linux standalone CLI | 13.8 | 69.5 | 29.4 | 38.5 | 24.5 | 0 | 32,768 |
+
+The first comparison with the earlier Windows and Linux builds above flagged the Windows append (76.9 to 166.7 ms), unchanged indexing and idle CPU. Linux crossed the threshold for unchanged index time and CPU and for append CPU. Neither warm query crossed it.
+
+We alternated the earlier and 0.7.0 builds three times on each machine, using the same harness and workload. The median of those runs put Windows append at 76.9 and 81.2 ms respectively, and Linux unchanged indexing at 19.5 and 20.5 ms. None of the original increases exceeded the threshold in that comparison. Windows warm launch CPU did, rising from 46.875 to 62.5 ms. Both builds spanned 31.25 to 78.125 ms in increments of 15.625 ms. Windows idle CPU rose from 62.5 to 78.125 ms. Longer dedicated trials are needed to distinguish a small persistent increase from scheduling variation.

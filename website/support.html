@@ -1,25 +1,47 @@
 <section class="wrap prose">
-<div class="kicker">Support</div><h1>Getting started</h1>
-<p>Start with a <a href="/#download">desktop download</a>. The first scan reads supported activity logs on your computer. Give it a moment to catch up.</p>
-<h2>Install stable v{{v}}</h2>
-<ul><li><strong>macOS</strong> · Run the Apple silicon installer, then open AgentMeter from Applications.</li>
-<li><strong>Windows</strong> · Quit any previous dashboard, run the x64 installer and open AgentMeter from Start. The installer is unsigned. Compare its SHA-256 digest with the <a href="{{file:SHA256SUMS}}">release checksums</a>.</li>
-<li><strong>Linux</strong> · Mark the AppImage executable and launch it from an X11 or XWayland session. Check the <a href="{{repo}}/blob/main/Desktop/README.md#run-a-packaged-build">runtime requirements</a> if it fails to start.</li></ul>
-<section id="engine-preview" aria-labelledby="engine-title">
-<h2 id="engine-title">Shared engine preview</h2>
-<p>These steps require a source build from the <a href="{{previewDocs}}/docs/engine.md">feature/swift-parity branch</a>. Follow the build guide and use a separate test profile with sample records. For everyday use, choose <a href="/#download">stable v{{v}}</a>.</p>
-<p>The SwiftUI app on macOS, the Qt app on Windows and Linux, and the command line use the same Swift engine to count tokens, estimate costs and read local SQLite history.</p>
-<p>Once the preview has indexed your sample records, open <strong>Workspace → Analytics</strong>. Choose <strong>This machine</strong> and turn on <strong>Compare</strong>. Select a busy hour on the heatmap, then follow a provider through its accounts and models to the sessions that contributed.</p>
-<p>To see the seven-day provider breakdown and comparison in the terminal, run this read-only query with the preview CLI.</p>
-<pre class="preview-query"><code>agentmeter analytics --since 7d --by provider --compare --heatmap --json</code></pre>
-<p>Check the <a href="{{previewDocs}}/docs/analytics.md">reporting counts and gaps</a> before interpreting a quiet period. For local models, <a href="{{previewDocs}}/docs/laboratory.md">Model lab</a> compares timing samples from similar workloads on the same machine. Available hardware counters vary by device and operating system.</p>
+<div class="kicker">Support · v{{v}}</div><h1>Getting started</h1>
+<p>Choose a <a href="/#download">desktop download</a>, then open AgentMeter and review the sources it found. The first scan builds a local index of available usage records. Larger histories can take a few passes.</p>
+<div class="guide-links" role="navigation" aria-label="Support topics">
+  <a href="#install">Installation</a><a href="#workspace">Workspace</a><a href="#management">Fleet access</a>
+  <a href="#phone">Mobile beta</a><a href="#missing">Missing readings</a>
+</div>
+<h2 id="install">Install stable v{{v}}</h2>
+<p>Quit the previous dashboard before updating. Check the download against <a href="{{file:SHA256SUMS}}">SHA-256 checksums</a> for this release. If the digest differs, discard the file.</p>
+<ul>
+  <li><strong>macOS</strong> · On Apple silicon with macOS 14 or later, run the signed package and open AgentMeter from Applications. The ZIP contains the signed app for manual installation.</li>
+  <li><strong>Windows</strong> · The setup file for Windows 10 and 11 x64 is unsigned. Check the file’s digest before running it. Open AgentMeter from the Start menu. The installer puts <code>agentmeter.exe</code> alongside the app.</li>
+  <li><strong>Linux</strong> · Use an x86-64 system compatible with Ubuntu 24.04. Mark the AppImage executable and launch it in an X11 or XWayland session. Check <a href="{{docs}}/Desktop/README.md#run-a-packaged-build">runtime requirements</a> for library and FUSE details.</li>
+</ul>
+<p>For a server, extract the Windows or Linux CLI archive and keep its files together. In the directory containing the executable, use <code>.\agentmeter.exe --help</code> in PowerShell or <code>./agentmeter --help</code> on Linux. Without a dashboard, <a href="{{docs}}/docs/history.md#start-or-resume-an-import">start a local import</a> before querying history.</p>
+<section id="workspace" aria-labelledby="engine-preview">
+<h2 id="engine-preview">Explore Workspace</h2>
+<p>The desktop apps and CLI use a shared Swift engine for local history, cost estimates and analysis. Open <strong>Workspace</strong> in the sidebar. On a narrow window, choose a section from the menu at the top.</p>
+<ol>
+  <li>Choose <strong>Workspace → Analytics</strong>, then <strong>This machine</strong> and <strong>Provider</strong>. Select the last seven days and enable <strong>Compare</strong>.</li>
+  <li>Select a busy hour on the heatmap. Follow a provider into an account, model and session. Check the reporting counts. A dash marks an unavailable value. A zero can be a measured result.</li>
+  <li>Save the view to reuse the filters. CSV and JSON exports mask names by default. <strong>Views → Show CLI query</strong> shows the exact time boundaries and can include private filter values.</li>
+</ol>
+<p>For a seven-day comparison in the terminal, run this read-only query once the index contains records.</p>
+<pre class="guide-query"><code>agentmeter analytics --since 7d --by provider --compare --heatmap --json</code></pre>
+<p>Use <a href="{{docs}}/docs/analytics.md">the Analytics guide</a> to interpret gaps and compare agent lifetimes. Review <a href="{{docs}}/docs/history.md">history and recovery</a> before changing retention. Source logs, backups and exports have separate lifetimes.</p>
+<h2 id="investigate">Investigate a change</h2>
+<ul>
+  <li><a href="{{docs}}/docs/execution.md">Execution tree</a> separates a session’s own usage from its branch total. A helper’s usage already counts toward that branch.</li>
+  <li><a href="{{docs}}/docs/diagnostics.md">Incidents</a> compares recent observations with a baseline. Check the evidence and sample counts before deciding what caused a spike.</li>
+  <li><a href="{{docs}}/docs/laboratory.md">Model lab</a> reads timing records from a Local AI usage folder. Compare similar workloads on the same machine. A running model server alone supplies no request timings.</li>
+  <li><a href="{{docs}}/docs/finance.md">Costs</a> separates estimated API charges from subscriptions and bills you enter. These amounts can overlap.</li>
+</ul>
+<p><a href="/#cli">Try the Workspace commands</a> or <a href="/#download">get the desktop app</a>.</p>
 </section>
+<h2 id="management">Manage Fleet access</h2>
+<p>Start with <a href="{{docs}}/FLEET.md">Fleet monitoring</a>. In <strong>Workspace → Management</strong>, check the machine, route and age of the cached report. A stale report cannot establish current activity.</p>
+<p>Monitoring gives no control rights. Remote changes require separate enrollment over a restricted SSH connection and an expiring permission on the target. Review the machine identity and proposed change before approval. The <a href="{{docs}}/docs/fleet-management.md">management guide</a> covers access, audit history and revocation.</p>
 <h2 id="phone">Try the mobile beta</h2>
 <p>For Google Play, see <a href="/#mobile">Android testing</a>. During closed testing, join the tester group and opt in on Play with the same Google account. If you see “App unavailable” after enrollment opens, check which account is active in the Play Store.</p>
 <p>Check <a href="/#mobile">mobile downloads</a> for current availability. On Android 10 or later, download the signed APK from the project’s GitHub release. Compare its SHA-256 with the release checksum before opening it. If prompted, allow installation from that source only for this install. Get updates here. The APK installs separately from Google Play and does not enroll you in a Play test.</p>
 <p>On iPhone and iPad, install Apple’s <a href="https://apps.apple.com/app/testflight/id899247664">TestFlight</a> first. Open the <a href="/#ios">AgentMeter invitation</a> and tap Accept when enrollment opens. If TestFlight says the beta is unavailable, check back after Apple approves the build.</p>
 <p>Tap <strong>Explore a sample fleet</strong> to try the dashboard offline. For real activity, follow the <a href="{{phoneSource}}">private feed setup</a>. Never post your feed URL or unredacted screenshots in a bug report.</p>
-<h2>Missing readings?</h2>
+<h2 id="missing">Missing readings?</h2>
 <details open><summary>My agent is running but shows no usage</summary><p>Check Diagnostics for the log folders and timestamps. Run a normal task in the provider’s own app. A running process can exist without recent token records. On Windows, a tool running inside WSL may need a Linux reporter.</p></details>
 <details><summary>I see tokens but no subscription limits</summary><p>Check that the provider CLI is signed in to your subscription. In Quotas, connect Claude Code’s status line or enable the supported provider checks in Settings. An eligible response may be needed. A missing percentage means the provider has not supplied a fresh reading.</p></details>
 <details><summary>How do I connect my phone?</summary><p>Enable the aggregator in Fleet on your desktop or server. Install the <a href="/#mobile">phone companion</a> and enter the private HTTPS feed address. Keep the feed on your private network. The public website and the download packages above do not provide a hosted fleet service.</p></details>

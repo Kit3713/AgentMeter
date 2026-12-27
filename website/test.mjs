@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 import {origin} from './server.mjs'
 import {headers} from './headers.mjs'
-import {download, files, release, repo, version} from './release.mjs'
+import {download, files, release, repo, docs, version} from './release.mjs'
 
 let server, url
 const get = (path, options) => fetch(url+path, options)
@@ -55,30 +55,55 @@ test('downloads point to one explicit stable release',async()=>{
   assert.doesNotMatch(stable,/swift-parity|preview/i)
   const links=[...stable.matchAll(/href="([^"]*\/releases\/download\/[^"]+)"/g)].map(match=>match[1])
   assert.deepEqual(links.sort(),[...Object.keys(files).map(download),download('SHA256SUMS')].sort())
+  assert.match(version,/^\d+\.\d+\.\d+$/)
+  assert.equal(release,repo+'/releases/tag/v'+version)
+  assert.deepEqual(files,{
+    mac:'macOS-arm64.pkg',zip:'macOS-arm64.zip',win:'Windows-x64-Setup.exe',
+    linux:'Linux-x86_64.AppImage',winCLI:'Windows-x64-CLI.zip',linuxCLI:'Linux-x86_64-CLI.tar.gz'
+  })
+  for(const [key,suffix] of Object.entries(files))
+    assert.equal(download(key),repo+'/releases/download/v'+version+'/AgentMeter-'+version+'-'+suffix)
+  assert.equal(download('SHA256SUMS'),repo+'/releases/download/v'+version+'/SHA256SUMS')
+  assert.match(stable,/Apple silicon · macOS 14\+<br>Signed app and installer/)
+  assert.match(stable,/Windows 10 or 11 · x64<br>Unsigned installer/)
+  assert.match(stable,/x86-64 · X11 or XWayland/)
   assert.throws(()=>download('typo'))
 })
-test('the desktop preview leads to a read-only guide and branch documentation', async()=>{
+test('stable Workspace guides keep old bookmarks and link to versioned documentation',async()=>{
   const home=await (await get('/')).text()
   const support=await (await get('/support/')).text()
-  const teaser=home.match(/<aside id="preview"[^>]*>([\s\S]*?)<\/aside>/)?.[1]
-  const guide=support.match(/<section id="engine-preview"[^>]*>([\s\S]*?)<\/section>/)?.[1]
-  assert.ok(teaser?.includes('Development preview'))
-  assert.ok(teaser.includes('href="/support/#engine-preview"'))
-  assert.ok(guide?.includes('Workspace → Analytics'))
-  assert.ok(guide.includes('href="/#download"'))
-  for (const section of [teaser,guide]) {
-    assert.ok(section.includes('stable v'+version))
-    assert.doesNotMatch(section,/\/releases\/download\/|--apply|--labels/)
-  }
-  const branch=repo+'/blob/feature/swift-parity/'
-  for (const file of ['ROADMAP.md','docs/engine.md','docs/analytics.md','docs/laboratory.md']) {
-    const section=file==='ROADMAP.md' ? teaser : guide
-    assert.ok(section.includes('href="'+branch+file+'"'),file)
+  assert.equal(docs,repo+'/blob/v'+version)
+  assert.doesNotMatch(home+support,/feature\/swift-parity|Development preview|Shared engine preview|v0\.6\.1/)
+  assert.ok(home.includes('id="preview"') && support.includes('id="engine-preview"'))
+  assert.ok(home.includes('New in v'+version))
+  assert.ok(home.includes('href="/support/#workspace"') && support.includes('id="workspace"'))
+  assert.ok(home.includes('href="/support/#management"') && support.includes('id="management"'))
+  assert.ok(support.includes('Workspace → Analytics') && support.includes('Views → Show CLI query'))
+  assert.ok(support.includes('private filter values'))
+  assert.ok(support.includes('Workspace → Management') && support.includes('expiring permission'))
+  assert.ok(support.includes('Install stable v'+version) && support.includes(download('SHA256SUMS')))
+  for(const file of ['ROADMAP.md','METRICS.md','FLEET.md','Desktop/README.md','docs/history.md',
+    'docs/analytics.md','docs/execution.md','docs/diagnostics.md','docs/laboratory.md','docs/finance.md',
+    'docs/fleet-management.md']) {
+    assert.ok((home+support).includes('href="'+docs+'/'+file),file)
     assert.ok(readFileSync(new URL('../'+file,import.meta.url),'utf8').length>0)
   }
-  const query=guide.match(/<code>([^<]+)<\/code>/)?.[1]
-  assert.equal(query,'agentmeter analytics --since 7d --by provider --compare --heatmap --json')
-  assert.ok(readFileSync(new URL('../docs/analytics.md',import.meta.url),'utf8').includes(query))
+})
+test('all six Workspace examples are read-only commands from the matching guide',async()=>{
+  const home=await (await get('/')).text()
+  const support=await (await get('/support/')).text()
+  const examples=[...home.matchAll(/data-command="([^"]+)" data-summary="([^"]+)">([^<]+)<\/button>/g)]
+  const sections=['Analytics','Execution tree','Incidents','Model lab','Costs','Management']
+  const guides=['analytics','execution','diagnostics','laboratory','finance','fleet-management']
+  assert.deepEqual(examples.map(match=>match[3]),sections)
+  for(const [i,[,command,summary]] of examples.entries()) {
+    assert.match(command,/^agentmeter (analytics|tree|incidents|lab|finance|manage list) [A-Za-z0-9 -]*--json$/)
+    assert.doesNotMatch(command,/--apply|--labels|--scan|--refresh|--sync/)
+    assert.ok(summary.length>20)
+    const guide=readFileSync(new URL('../docs/'+guides[i]+'.md',import.meta.url),'utf8')
+    assert.ok(guide.includes(command),command)
+  }
+  assert.ok(support.includes('<code>'+examples[0][1]+'</code>'))
 })
 test('static origin handles missing content, redirects, methods and revalidation',async()=>{
   for(const path of ['/missing','/_headers','/server.mjs','/README.md']) {

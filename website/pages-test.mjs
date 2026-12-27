@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
+import {docs,release,files,download} from './release.mjs'
 import {readFileSync,existsSync} from 'node:fs'
 
 const root = new URL('./dist/',import.meta.url)
@@ -19,11 +20,17 @@ test('Pages HTML, CSS and 404 resolve every local resource under the project',()
   }
   assert.equal(existsSync(new URL('_headers',root)),false)
 })
-test('the preview guide and stable downloads link back through the project path',()=>{
+test('Workspace, Fleet access and downloads keep the correct project and release paths',()=>{
   const home=readFileSync(new URL('index.html',root),'utf8')
   const support=readFileSync(new URL('support/index.html',root),'utf8')
-  assert.ok(home.includes('href="'+here+'support/#engine-preview"'))
-  assert.ok(support.includes('id="engine-preview"'))
+  for(const id of ['workspace','management','phone']){
+    assert.ok(home.includes('href="'+here+'support/#'+id+'"'))
+    assert.ok(support.includes('id="'+id+'"'))
+  }
+  assert.ok(home.includes('id="preview"') && support.includes('id="engine-preview"'))
+  assert.ok(support.includes('href="'+here+'#cli"') && home.includes('id="cli"'))
+  for(const url of [release,docs+'/ROADMAP.md',...Object.keys(files).map(download),download('SHA256SUMS')])
+    assert.ok(home.includes('href="'+url+'"'),url)
   assert.ok(support.includes('href="'+here+'#download"'))
   assert.ok(home.includes('id="download"'))
 })

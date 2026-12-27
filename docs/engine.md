@@ -16,7 +16,13 @@ Open **Workspace** in the desktop sidebar (Ctrl+9 in Qt). Use the section picker
 
 ### Release evidence
 
-A desktop build must pass the actual packaged install and upgrade checks. The [Windows desktop tests](../Desktop/windows-verification.md) require interactive confirmation. Use the [overhead protocol](../Tests/benchmark.md) for launch and steady-state measurements. Hardware observations, simulated incidents, package verification and release approval are separate outcomes.
+The five [0.7.0 release jobs](https://github.com/Kit3713/AgentMeter/actions/runs/52045533732) passed. They cover migration from 0.6.1, clean installation and repair on Windows, Mac payload comparison, the Linux AppImage, standalone clients, desktop tests and a restricted SSH controller and reporter. The [public release](https://github.com/Kit3713/AgentMeter/releases/tag/v0.7.0) includes SHA256SUMS. The Mac application and installer were separately signed with Developer ID, notarized and verified with Gatekeeper.
+
+On physical Mac, Windows and Linux machines, a fixed-time replay of [the engine fixture](../Tests/engine.py) produced six usage events, four models and 160 tokens per client. After source removal and restart, the normalized rows and totals matched byte for byte. All 17 [chart and export comparisons](../Tests/analytics_parity.py) also passed on each platform. See [Windows desktop tests](../Desktop/windows-verification.md) and [overhead measurements](../Tests/benchmark.md) for the builds and test conditions.
+
+Three passive device samples per client reported accelerator utilization on the Mac and utilization, memory, temperature and power for the tested NVIDIA and AMD drivers on Windows and Linux respectively. The tests used recorded data for inference timing. They do not establish per-model GPU attribution or validate every driver.
+
+One read-only controller combined three physical sources, suppressed a duplicate route, fell back to a fresh report and recovered after simulated clock skew and expiry. A [paired rehearsal](../Tests/fleet_pair.py) over an existing SSH connection used isolated profiles and changed only synthetic local settings. The separate [restricted SSH test](../Tests/fleet_ssh.sh) verified real control requests, denial, history sync, rollback and revocation on an isolated runner. Enabling management for a production host still requires its owner's explicit enrollment.
 
 ## Build and inspect
 

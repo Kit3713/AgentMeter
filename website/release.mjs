@@ -1,7 +1,8 @@
 // Only change this after the public release has the complete set of downloads.
-export const version = '0.6.1'
+export const version = '0.7.0'
 export const repo = 'https://github.com/Kit3713/AgentMeter'
 export const release = repo + '/releases/tag/v' + version
+export const docs = repo + '/blob/v' + version
 export const files = {
   mac: 'macOS-arm64.pkg', zip: 'macOS-arm64.zip',
   win: 'Windows-x64-Setup.exe', linux: 'Linux-x86_64.AppImage',
