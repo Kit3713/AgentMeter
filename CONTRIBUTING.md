@@ -49,6 +49,21 @@ Use a Mac with a full Xcode installation selected. Review pending agreements at 
 
 ### Windows and Linux packaging
 
-The [desktop workflow](.github/workflows/check.yml) builds the Qt apps, installs the Windows Setup EXE in a temporary path and runs the Linux AppImage under a virtual display. The tests cover the SQLite driver, dashboard, IPC and CLI. For releases, download the two AgentMeter artifacts from the successful run for the exact release commit. Include the Windows Setup EXE, Linux AppImage, matching Qt source archive and notarized Mac downloads. Recompute SHA256SUMS across all five files before publishing. Verify the public asset digests and links. Document the supported architectures, tested environments and signing status in the release notes.
+The [desktop workflow](.github/workflows/check.yml) installs Windows Setup on a disposable runner and runs the Linux AppImage under a virtual display. It tests the shared Swift engine, Antigravity SQLite import, dashboards, IPC, upgrades and standalone CLIs. Record hardware-only checks separately.
+
+For a release, use the successful workflow run for the exact reviewed commit. Check out that commit when generating checksums so the [release label](Packaging/Qt/release_version.py) matches the downloads. Assemble a clean staging directory with seven files.
+
+- From `AgentMeter-Windows-x64`, take the Setup EXE and standalone CLI ZIP.
+- From `AgentMeter-Linux-x64`, take the AppImage, standalone CLI tarball and matching Qt Base source archive.
+- From the verified Mac build, take the notarized arm64 installer and app ZIP. Leave the Mac-only checksum file in its original output directory.
+
+Create the complete manifest once, then verify it again against the staged files.
+
+```sh
+python3 Packaging/Qt/release_manifest.py path/to/release --write
+python3 Packaging/Qt/release_manifest.py path/to/release
+```
+
+The [offline check](Packaging/Qt/release_manifest.py) verifies the seven exact filenames, hashes the downloads and checks the Qt archive against its pinned digest. It refuses to overwrite an existing manifest. Keep `SHA256SUMS` with all seven assets because remote installation uses the standalone archives. Follow the signing checks above and verify the public asset digests and links after publication. Document the tested environments, supported architectures and signing status in the release notes.
 
 If an AppImage tool digest changes, review the upstream release before updating the pinned SHA-256 values in [linux.sh](Packaging/Qt/linux.sh).

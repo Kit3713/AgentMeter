@@ -7,6 +7,7 @@
 #include "PhoneServer.h"
 #include "FleetSetup.h"
 #include "FleetHealth.h"
+#include "FleetRuntime.h"
 #include "Discovery.h"
 #include "LabGPU.h"
 #include "Pricing.h"

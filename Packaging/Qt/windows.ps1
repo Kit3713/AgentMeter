@@ -49,6 +49,8 @@ $dest = Join-Path $env:RUNNER_TEMP 'AgentMeter install'
 $installer = Get-Item "dist/*Setup.exe"
 $process = Start-Process $installer.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`"" -PassThru -Wait
 if ($process.ExitCode) { throw "Installation failed $($process.ExitCode)" }
+& $python Packaging/Qt/check_windows_stage.py $stage.FullName $dest
+if ($LASTEXITCODE) { throw "Windows QA stage differs from the fresh installation" }
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 $env:QT_PLUGIN_PATH = $null
 $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null

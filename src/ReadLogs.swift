@@ -131,6 +131,12 @@ final class LogReader {
   // A split oversized record must be discarded through its newline. Without
   // this marker a JSON-looking suffix could be counted as another event.
   var discarding = Set<String>()
+  // The archive needs observations in source order, even when the live
+  // quota display has already seen a newer reading from another file. Only
+  // attached importers stage them. A Codex record supplies at most two rows.
+  var captureQuotas = false
+  private(set) var stagedQuotas = [Sample]()
+  var quotaBatchFull:Bool { stagedQuotas.count >= 2047 }
   struct Progress {
     let start: UInt64
     let length: UInt64
@@ -188,12 +194,13 @@ final class LogReader {
       else { return nil }
       pending.append(chunk)
       offset += UInt64(chunk.count)
-      var consumed = 0
+      var consumed = 0, quotaBoundary = false
       pending.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
         guard let base = raw.baseAddress else { return }
         var start = 0
         var from = searched
         while from < raw.count, let nl = memchr(base + from, 10, raw.count - from) {
+          if quotaBatchFull { quotaBoundary = true; break }
           let end = UnsafeRawPointer(nl) - base
           defer {
             start = end + 1
@@ -236,6 +243,9 @@ final class LogReader {
         offsets[path] = offset - UInt64(raw.count - start)
         consumed = start
       }
+      // Leave the cursor at the last completed line, including when the
+      // unread portion of this buffer contains the physical end of file.
+      if quotaBoundary { more.insert(path); break }
       if consumed > 0 {
         pending = Data(pending.dropFirst(consumed))
         if offset >= stop { break }
@@ -353,7 +363,10 @@ final class LogReader {
             reasoning: u["reasoning_output_tokens"] as? Int)
             .notingCache(u["cached_input_tokens"], input: u["input_tokens"]), turnKey:turnKey)
       } else if p["type"] as? String == "token_count", let q = p["rate_limits"] as? ObjectMap {
-        for reading in PlanParser.codexWindows(q, account:false, index:index, at:t) { h.observe(reading) }
+        for reading in PlanParser.codexWindows(q,account:false,index:index,at:t) {
+          if captureQuotas && t <= h.now + 90 && QuotaPolicy.valid(reading) { stagedQuotas.append(reading) }
+          h.observe(reading)
+        }
       } else if obj["type"] as? String == "event_msg", let k = p["type"] as? String,
         ["task_started", "task_complete", "turn_aborted"].contains(k), t > 0, t <= h.now + 120
       {

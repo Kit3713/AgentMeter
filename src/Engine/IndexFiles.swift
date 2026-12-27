@@ -23,6 +23,22 @@ struct IndexCatalog {
     func accepts(_ name:String) -> Bool {
       name.hasSuffix(database ? ".db" : ".jsonl") && (kind != 4 || name == "updates.jsonl")
     }
+
+    /// Notifications can arrive after a directory has been replaced. Check
+    /// each containing directory just as a regular file walk would.
+    func acceptsChange(_ file:URL) -> Bool {
+      guard accepts(file.lastPathComponent), file.path.hasPrefix(prefix) else { return false }
+      let parts = file.path.dropFirst(prefix.count).split(separator:"/")
+      guard !parts.isEmpty, parts.count <= 128, !parts.contains(where:{ $0.hasPrefix(".") }),
+            IndexMetadata(root.path)?.kind == .directory else { return false }
+      var directory = prefix
+      for part in parts.dropLast() {
+        directory += part
+        guard IndexMetadata(directory)?.kind == .directory else { return false }
+        directory += "/"
+      }
+      return true
+    }
   }
   let folders:[Folder]
   let signature:Int
@@ -162,19 +178,20 @@ final class IndexFileReader {
     guard archive == nil, changes.isEmpty else { throw Archive.Failure.database }
     lookup = try db.prepare("SELECT pos FROM cursors WHERE key=?")
     archive = db
+    logs.captureQuotas = true
   }
 
   deinit { sqlite3_finalize(lookup) }
 
   var pending:Bool {
     let h = history
-    return !changes.isEmpty || !h.pending.isEmpty || !h.renamed.isEmpty || !h.toolCalls.isEmpty ||
+    return !changes.isEmpty || !logs.stagedQuotas.isEmpty || !h.pending.isEmpty || !h.renamed.isEmpty || !h.toolCalls.isEmpty ||
       !h.turns.isEmpty || !h.helperLinks.isEmpty || !h.timings.isEmpty || !h.labEvents.isEmpty
   }
 
   var shouldCommit:Bool {
     let h = history
-    return (archive != nil && changes.count >= 500) || bytesSinceCommit >= 4 * 1024 * 1024 ||
+    return logs.quotaBatchFull || (archive != nil && changes.count >= 500) || bytesSinceCommit >= 4 * 1024 * 1024 ||
       h.pending.count + h.turns.count + h.labEvents.count + h.helperLinks.count +
         h.timings.count + h.toolCalls.count >= 2000
   }
@@ -196,7 +213,7 @@ final class IndexFileReader {
     if let db = archive {
       try db.save(h.pending,changes:changes,samples:samples,names:h.renamed,timings:h.timings,
                   toolCalls:h.toolCalls,helperLinks:h.helperLinks,labEvents:h.labEvents,
-                  turns:h.turns,quotas:quotas,index:coverage)
+                  turns:h.turns,quotas:logs.stagedQuotas + quotas,index:coverage)
       changes.removeAll(keepingCapacity:true)
     }
     // A failed transaction leaves both observations and cursors available
@@ -214,12 +231,16 @@ final class IndexFileReader {
       h.renamed.removeAll()
       h.pending.removeAll()
     }
-    if archive != nil { logs = LogReader(history) }
+    if archive != nil {
+      logs = LogReader(history)
+      logs.captureQuotas = true
+    }
     bytesSinceCommit = 0
     return archive?.inserted ?? 0
   }
 
   func readChunk(_ file:URL, profile:Int, info:IndexMetadata, inspectOnly:Bool = false) throws -> IndexChunk {
+    if !inspectOnly && logs.quotaBatchFull { throw Archive.Failure.busy }
     guard info.kind == .file else { return IndexChunk(unreadable:true) }
     guard archive == nil || archive?.profileID(profile) != nil else { return IndexChunk() }
     if [2,3].contains(sources[profile].kind) {

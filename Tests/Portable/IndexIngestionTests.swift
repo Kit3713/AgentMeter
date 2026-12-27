@@ -291,6 +291,9 @@ extension IndexIngestionTests {
       try record("visible").write(to:source)
       try fm.createSymbolicLink(at:try log(0,"link.jsonl"),withDestinationURL:ignored)
       try fm.createSymbolicLink(at:try log(0,"link-dir"),withDestinationURL:external)
+      let folder = try XCTUnwrap(IndexCatalog().folder(for:source))
+      XCTAssertTrue(folder.acceptsChange(source))
+      XCTAssertFalse(folder.acceptsChange(sources[0].url.appendingPathComponent("link-dir/secret.jsonl")))
       XCTAssertEqual(try reindex().events,1)
       XCTAssertEqual(try facts(Archive()).count,1)
     }
@@ -384,6 +387,67 @@ extension IndexIngestionTests {
       XCTAssertEqual(fallback.bytes,b.count)
       XCTAssertEqual(fallback.events,0)
       XCTAssertEqual(try facts(Archive()).count,1)
+    }
+  }
+}
+
+extension IndexIngestionTests {
+  func testHistoricalQuotasStayBoundedAndRetryUntilTheirCursorCommits() throws {
+    try isolated { _ in
+      let file = try log(0,"recent.jsonl")
+      let count = 1050
+      var bytes = Data()
+      // Newest first, followed by an older week. The display only keeps the
+      // most recent observation. The index must still preserve every row.
+      for n in 0..<count {
+        let time = n == count-1 ? now - 9*86400 : now - 60 - n
+        let plan:[String:Any] = [
+          "primary":["window_minutes":300,"used_percent":n%100,"resets_at":time+3600],
+          "secondary":["window_minutes":10080,"used_percent":n%75,"resets_at":time+7200]]
+        bytes += try codex("event_msg",["type":"token_count","rate_limits":plan],at:time)
+      }
+      let invalid:[String:Any] = ["primary":["window_minutes":300,"used_percent":50,"resets_at":now+900]]
+      bytes += try codex("event_msg",["type":"token_count","rate_limits":invalid],at:now+91)
+      try bytes.write(to:file)
+      let db = try Archive(write:true)
+      let h = History()
+      h.tick(now)
+      let reader = IndexFileReader(h)
+      try reader.attach(db)
+      let info = try XCTUnwrap(IndexMetadata(file.path))
+      let part = try reader.readChunk(file,profile:0,info:info)
+      XCTAssertTrue(part.more)
+      XCTAssertTrue(reader.shouldCommit)
+      XCTAssertEqual(reader.logs.stagedQuotas.count,2048)
+      XCTAssertEqual(h.quotas["0-300"]?.count,1)
+      try db.run("""
+        CREATE TEMP TRIGGER deny_quota BEFORE INSERT ON quota_samples
+        BEGIN SELECT raise(ABORT,'fixture'); END;
+        """)
+      for _ in 0..<3 {
+        XCTAssertThrowsError(try reader.commit())
+        XCTAssertThrowsError(try reader.readChunk(file,profile:0,info:info))
+        XCTAssertEqual(reader.logs.stagedQuotas.count,2048)
+      }
+      XCTAssertTrue(try db.positions().isEmpty)
+      XCTAssertTrue(try db.quotaSamples(0,now+120).isEmpty)
+      try db.run("DROP TRIGGER deny_quota")
+      XCTAssertEqual(try reader.commit(),0)
+      XCTAssertTrue(reader.logs.stagedQuotas.isEmpty)
+      let continued = try reindex()
+      XCTAssertEqual(part.bytes + continued.bytes,bytes.count)
+      XCTAssertFalse(continued.partial)
+      let rows = try db.quotaSamples(0,now+120)
+      XCTAssertEqual(rows.count,count*2)
+      XCTAssertEqual(rows.first?.time,now-9*86400)
+      XCTAssertEqual(rows.last?.time,now-60)
+      XCTAssertEqual(try reindex().bytes,0)
+      let generation = try db.generation()
+      try bytes.write(to:file,options:.atomic)
+      try fm.setAttributes([.modificationDate:dateAt(now-300)],ofItemAtPath:file.path)
+      _ = try reindex()
+      XCTAssertGreaterThan(try db.generation(),generation)
+      XCTAssertEqual(try db.quotaSamples(0,now+120).count,count*2)
     }
   }
 }

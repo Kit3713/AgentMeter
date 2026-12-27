@@ -1,5 +1,6 @@
 import Foundation
-#if canImport(FoundationNetworking)
+import AgentMeterCore
+#if !os(Linux) && canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
 
@@ -72,12 +73,43 @@ struct FleetRuntime {
     #endif
     return evidence
   }, exchange: { operation, body in
-    #if canImport(FoundationNetworking) || canImport(Darwin)
+    #if os(Linux)
+    return try nativeRequest(operation,body:body,transport:am_lmstudio_request)
+    #elseif canImport(FoundationNetworking) || canImport(Darwin)
+    _ = try validate(operation,body:body)
     return try FleetRuntimeHTTP().send(operation, body:body)
     #else
     throw unreachable
     #endif
   })
+
+  private static func validate(_ operation:String, body:Data?) throws -> AMRuntimeOperation {
+    guard ["list","load","unload"].contains(operation), (operation == "list") == (body == nil),
+          body.map({ !$0.isEmpty && $0.count <= 4096 }) ?? true else { throw blocked }
+    switch operation {
+    case "list": return AM_LMSTUDIO_LIST
+    case "load": return AM_LMSTUDIO_LOAD
+    case "unload": return AM_LMSTUDIO_UNLOAD
+    default: throw blocked
+    }
+  }
+
+  // Keep the bounded Swift/C conversion testable without a listening service.
+  static func nativeRequest(_ operation:String, body:Data?,
+                            transport:(AMRuntimeOperation,UnsafePointer<UInt8>?,Int,
+                                       UnsafeMutablePointer<UInt8>?,Int) -> Int32) throws -> Data {
+    let action = try validate(operation, body:body)
+    var data = Data(count:1_048_576)
+    let bytes = data.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+      (body ?? Data()).withUnsafeBytes { (input: UnsafeRawBufferPointer) in
+        transport(action, input.bindMemory(to:UInt8.self).baseAddress, input.count,
+                  output.bindMemory(to:UInt8.self).baseAddress, output.count)
+      }
+    }
+    guard bytes > 0, bytes <= data.count else { throw unreachable }
+    data.count = Int(bytes)
+    return data
+  }
 
   static func validModel(_ value: String) -> Bool {
     value.utf8.count <= 128 && !value.contains("..") && !value.contains("://") &&
@@ -138,7 +170,7 @@ struct FleetRuntime {
   }
 }
 
-#if canImport(FoundationNetworking) || canImport(Darwin)
+#if !os(Linux) && (canImport(FoundationNetworking) || canImport(Darwin))
 /// One bounded request to one fixed loopback service. No cookie storage,
 /// redirects, authentication forwarding, inference calls or transport retries.
 private final class FleetRuntimeHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -150,9 +182,6 @@ private final class FleetRuntimeHTTP: NSObject, URLSessionDataDelegate, @uncheck
   private var tooLarge = false
 
   func send(_ operation: String, body: Data?) throws -> Data {
-    guard ["list","load","unload"].contains(operation), (operation == "list") == (body == nil) else {
-      throw FleetRuntime.blocked
-    }
     let suffix = operation == "list" ? "" : "/" + operation
     guard let url = URL(string:"http://127.0.0.1:1234/api/v1/models" + suffix) else { throw FleetRuntime.blocked }
     let maximum: TimeInterval = body == nil ? 4 : 20

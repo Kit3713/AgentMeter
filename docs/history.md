@@ -20,7 +20,7 @@ The default update budget is 1,000 ms. Choose one through 600,000 ms. It is a wo
 | `events` | New usage rows inserted after source-scoped deduplication. Quota updates and runtime restarts can arrive without a usage row. |
 | `bytes` | JSONL bytes consumed by this pass, including skipped lines. This excludes file metadata, checkpoint probes, database reads and physical device I/O. |
 | `files` | Candidate log files examined during this pass, including unchanged files. |
-| `partial` | A budget expired, a file could not be read, or an incomplete or oversized record was encountered. |
+| `partial` | The writer was busy, a budget expired, a source was offline or unreadable, or a record was incomplete or oversized. |
 | `unfinished` | Files with a trailing record still waiting for its newline. An update after completion picks up the record. |
 | `oversized` | Records over 16 MiB skipped through their newline, including when the record spans two updates. |
 | `unreadable` | Local sources whose permissions, file type, read operation or database prevented ingestion. |
@@ -34,6 +34,10 @@ For a short idle measurement, `agentmeter index watch --count 5 --interval 1 --j
 ## What persists
 
 Each usage event is unique within its provider profile, independent of a display label. An absolute path and the same home-relative path resolve to the existing profile. Disabling a profile hides its events. Removing a log does not remove already committed observations. Each update reuses the previous byte position and a bounded tail fingerprint. Truncation, file replacement or a changed checkpoint can trigger replay. The same ID can contribute distinct tool-call evidence, but its usage is charged once. Changes outside the checkpoint with unchanged file identity, length and timestamp may go undetected.
+
+The native Mac collector and portable importer use the same file reader, profile selection and cursor transaction. A nested profile owns files beneath its selected root. Explicit roots take precedence over implicit provider folders. The Mac collector schedules recent changes through FSEvents and rechecks active files in case notifications coalesce. It imports newer files first. Switching clients does not require replaying a completed log.
+
+Historical Codex quota readings commit with their file positions, including valid older measurements found after a newer reading. They do not replace the current quota display. The importer holds up to 2,048 observations at a time. When storage is unavailable during a commit it preserves that batch for retry or resumes at the last committed line on restart.
 
 The live Qt reader and the bounded watcher remember completed file metadata and directory listings. Each poll checks file identity, size and modification time. The cache expires after a minute, an external generation change or a profile change. Bounds are 16,384 file entries, 1,024 directory listings, 32,768 child names and 4 MiB for path and name text. Entries beyond these bounds are checked against SQLite directly. Incomplete and oversized records retain their coverage indicators.
 

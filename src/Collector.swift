@@ -318,7 +318,7 @@ final class Collector {
   @discardableResult
   func read(_ event:URL) -> Bool {
     let file = IndexCatalog.normalized(event)
-    guard let folder = catalog.folder(for:file), folder.accepts(file.lastPathComponent),
+    guard let folder = catalog.folder(for:file), folder.acceptsChange(file),
           let info = IndexMetadata(file.path), info.kind == .file else { return false }
     do {
       let item = try files.readChunk(file,profile:folder.profile,info:info)

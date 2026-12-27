@@ -109,6 +109,10 @@ import SwiftUI
       try native { collector in
         precondition(collector.queueFiles.isEmpty && collector.h.snapshot().meter.week[0].total == 42)
         try record("d").write(to:log,options:.atomic)
+        let sample:[String:Any] = ["type":"event_msg","payload":["type":"token_count",
+          "rate_limits":["primary":["window_minutes":300,"used_percent":17,"resets_at":now+86400]]],
+          "timestamp":ISO8601DateFormatter().string(from:dateAt(now-9*86400))]
+        try append(JSONSerialization.data(withJSONObject:sample) + Data([10]))
         collector.scan()
         precondition(collector.queueFiles.map(\.path) == [log.path])
         collector.batch()
@@ -116,6 +120,8 @@ import SwiftUI
       }
       let check = try UsageIndex.update(now:now,budgetMS:0)
       precondition(check.events == 0 && check.bytes == 0 && !check.partial)
+      let archived = try Archive().quotaSamples(0,now)
+      precondition(archived.count == 1 && archived.first?.used == 17)
     }
     print("PASS • native and portable handoff, partial lines, missed file events and rotation")
   }
@@ -196,15 +202,23 @@ import SwiftUI
     let full = Collector.average(pieces)
     precondition(full.runtimeObservedSeconds==60 && abs((full.runtimeCPU ?? 0)*0.6-10)<0.001)
     let pricing = PriceEditor()
-    pricing.select("claude-opus-5-6")
+    pricing.select("")
+    precondition(pricing.values[0] == "0.0")
+    pricing.changeID("   CLAUDE-opus-5-6 ")
     precondition(pricing.values.count == 8 && pricing.values[0] == "4.0")
     pricing.values[0] = "-1"
     pricing.update(remove:false)
     precondition(pricing.saved.isEmpty)
     pricing.values[0] = "12.75"
+    pricing.changeID("Claude-Opus-5-6  ")
+    precondition(pricing.values[0] == "12.75")
     pricing.update(remove:false)
     let overrides = try PriceBook.load()
     precondition(overrides["claude-opus-5-6"]?.first == 12.75)
+    pricing.changeID("brand-new")
+    precondition(pricing.values[0] == "0.0")
+    pricing.changeID(" CLAUDE-OPUS-5-6 ")
+    precondition(pricing.saved[pricing.modelID] != nil && pricing.values[0] == "12.75")
     pricing.update(remove:true)
     let restored = try PriceBook.load()
     precondition(restored.isEmpty && pricing.values[0] == "4.0")

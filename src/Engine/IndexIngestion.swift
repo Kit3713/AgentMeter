@@ -114,8 +114,7 @@ private final class IndexScan {
     try db.run("COMMIT")
     var state = result
     if !final { state.exhausted = true }
-    result.events += try files.commit(samples:samples,quotas:files.history.quotas.values.flatMap { $0 },
-                                      coverage:state,resetHistory:true)
+    result.events += try files.commit(samples:samples,coverage:state,resetHistory:true)
     if !final { try db.run("BEGIN") }
   }
 

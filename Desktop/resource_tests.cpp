@@ -225,12 +225,12 @@ int main(int argc,char **argv)
     QJsonObject fast{{"version",1},{"id","fast"},{"platform","Linux"},{"sampleSeconds",1},
                      {"timestamp",now},{"linked",1},{"measured",1},{"runtimes",QJsonArray{}},
                      {"cores",8},{"aiCPUPercent",25},{"aiMemoryBytes",120}};
-    auto small=fast;
-    small["id"]="small"; small["cores"]=2; small["aiCPUPercent"]=100;
-    small.remove("aiMemoryBytes"); small["writeBytesPerSecond"]=12;
-    auto stale=small; stale["id"]="stale"; stale["timestamp"]=now-151;
+    auto smallHost=fast;
+    smallHost["id"]="small"; smallHost["cores"]=2; smallHost["aiCPUPercent"]=100;
+    smallHost.remove("aiMemoryBytes"); smallHost["writeBytesPerSecond"]=12;
+    auto stale=smallHost; stale["id"]="stale"; stale["timestamp"]=now-151;
     const auto fixtures=dir.filePath("fleet");
-    CHECK(QDir().mkpath(fixtures) && Fleet::write(fixtures,fast) && Fleet::write(fixtures,small) && Fleet::write(fixtures,stale));
+    CHECK(QDir().mkpath(fixtures) && Fleet::write(fixtures,fast) && Fleet::write(fixtures,smallHost) && Fleet::write(fixtures,stale));
     const auto fleet=Fleet::read(fixtures);
     CHECK(fleet["aiCPUPercent"]==40 && fleet["writeBps"]==12 && fleet["memoryBytes"]==120);
     CHECK(!fleet.contains("estimatedUSD") && fleet["hosts"]==2 && fleet["stale"]==1);

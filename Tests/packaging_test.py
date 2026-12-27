@@ -1,5 +1,6 @@
 """Portable packaging contracts. No network, installation or SDK is needed."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 from pathlib import Path
@@ -14,15 +15,79 @@ def tool(name):
     file = Path(__file__).resolve().parents[1] / "Packaging/Qt" / (name + ".py")
     spec = importlib.util.spec_from_file_location(name, file)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    with patch.object(sys, "path", [str(file.parent), *sys.path]):
+        spec.loader.exec_module(module)
     return module
 
 
 versions = tool("release_version")
 runtime = tool("windows-runtime")
+release = tool("release_manifest")
+qa = tool("check_windows_stage")
 
 
 class PackagingTests(unittest.TestCase):
+    def test_portable_windows_qa_matches_only_installed_application_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory) / "qt-stage"
+            installed = Path(directory) / "fresh install"
+            files = qa.REQUIRED | {"swiftCore.dll", "styles/native.dll", "licenses/Swift.txt"}
+            for root in (stage, installed):
+                for name in files:
+                    file = root / name
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(b"matched")
+            for suffix in ("dat", "exe"):
+                (installed / ("unins000." + suffix)).write_bytes(b"Inno")
+            self.assertEqual(qa.verify(stage, installed), len(files))
+            (stage / "unins000.exe").write_bytes(b"Inno")
+            with self.assertRaisesRegex(ValueError, "uninstaller"):
+                qa.verify(stage, installed)
+            (stage / "unins000.exe").unlink()
+            (installed / "swiftCore.dll").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "differs from Setup"):
+                qa.verify(stage, installed)
+            (installed / "swiftCore.dll").unlink()
+            with self.assertRaisesRegex(ValueError, "file lists differ"):
+                qa.verify(stage, installed)
+
+    def test_all_seven_assets_and_remote_install_format(self):
+        version = "0.7.0-alpha.1"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            qt = root / release.QT_SOURCE
+            qt.write_bytes(b"synthetic source")
+            for suffix in release.SUFFIXES:
+                (root / f"AgentMeter-{version}-{suffix}").write_bytes(suffix.encode())
+            expected = hashlib.sha256(qt.read_bytes()).hexdigest()
+            with patch.object(release, "QT_SHA256", expected):
+                release.run(root, version, True)
+                checks = root / "SHA256SUMS"
+                lines = checks.read_bytes().splitlines(keepends=True)
+                self.assertEqual(len(lines), 7)
+                for line in lines:
+                    self.assertRegex(line, rb"^[0-9a-f]{64}  [A-Za-z0-9._-]+\n$")
+                self.assertTrue(any(b"Windows-x64-CLI.zip" in line for line in lines))
+                self.assertTrue(any(b"Linux-x86_64-CLI.tar.gz" in line for line in lines))
+                with self.assertRaises(FileExistsError):
+                    release.run(root, version, True)
+                with self.assertRaises(ValueError):
+                    release.run(root, "0.6.2", False)
+                unexpected = root / "another-version.zip"
+                unexpected.touch()
+                with self.assertRaisesRegex(ValueError, "Unexpected file"):
+                    release.run(root, version, False)
+                unexpected.unlink()
+                checks.write_bytes(b"".join(reversed(lines)))
+                release.run(root, version, False)
+                archive = root / f"AgentMeter-{version}-Windows-x64-CLI.zip"
+                archive.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    release.run(root, version, False)
+                archive.unlink()
+                with self.assertRaisesRegex(ValueError, "nonempty"):
+                    release.run(root, version, False)
+
     def test_wrong_qt_archive_rejected_before_staging(self):
         script = Path(__file__).resolve().parents[1] / "Packaging/Qt/notices.py"
         with tempfile.TemporaryDirectory() as directory:

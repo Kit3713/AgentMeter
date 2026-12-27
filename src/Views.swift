@@ -1446,18 +1446,28 @@ struct DiagnosticsView: View {
 }
 final class PriceEditor: ObservableObject {
   @Published var saved = PriceBook.overrides
-  @Published var selected = "claude-opus-5-6"
+  @Published private(set) var selected = "claude-opus-5-6"
   @Published var values = [String]()
   @Published var note = ""
   var names:[String] { Set(PriceBook.defaults.keys).union(saved.keys).sorted() }
+  var modelID:String { selected.lowercased().trimmingCharacters(in:.whitespacesAndNewlines) }
   init() { select(selected) }
-  func select(_ key:String) {
-    selected = key
+  func changeID(_ value:String) {
+    let prior = modelID
+    selected = value
+    if prior != modelID { loadPrice() }
+  }
+  func select(_ value:String) {
+    selected = value
+    loadPrice()
+  }
+  private func loadPrice() {
+    let key = modelID
     values = (saved[key] ?? PriceBook.defaults[key] ?? PriceBook.newRate).map { String($0) }
     note = ""
   }
   func update(remove:Bool) {
-    let key = selected.lowercased().trimmingCharacters(in:.whitespaces)
+    let key = modelID
     let numbers = values.compactMap { Double($0) }
     do {
       saved = try PriceBook.save(key, values: remove ? nil : numbers, expected: saved)
@@ -1482,7 +1492,7 @@ private struct PricingSettings:View {
             Button(name + (editor.saved[name] == nil ? "" : " · custom")) { editor.select(name) }
           }
         }.frame(width:175)
-        TextField("Model ID",text:$editor.selected)
+        TextField("Model ID",text:Binding(get:{ editor.selected },set:editor.changeID))
         Button("New model") { editor.select("") }
       }
       LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:4),spacing:10) {
@@ -1497,7 +1507,7 @@ private struct PricingSettings:View {
         .font(.caption).foregroundStyle(soft)
       HStack {
         Button("Save price") { editor.update(remove:false) }
-        Button("Restore default") { editor.update(remove:true) }.disabled(editor.saved[editor.selected] == nil)
+        Button("Restore default") { editor.update(remove:true) }.disabled(editor.saved[editor.modelID] == nil)
         Text(editor.note).font(.caption).foregroundStyle(accent)
       }
     }.modifier(Panel())

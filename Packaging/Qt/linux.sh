@@ -16,6 +16,12 @@ stage_libraries() {
     for file in "$program" "$target/libAgentMeterEngine.so" "$@"; do
         deps=$(LD_LIBRARY_PATH="$target:$qt/lib:$runtime" ldd "$file")
         if grep -F 'not found' <<<"$deps"; then exit 1; fi
+        # Optional, approved runtime operations load the local HTTP adapter
+        # on demand. A curl ABI mismatch must never prevent offline startup.
+        if grep -E '^[[:space:]]*lib(FoundationNetworking|curl[^.[:space:]]*)\.so([.[:space:]]|$)' <<<"$deps"; then
+            echo "Unexpected startup dependency on an optional HTTP library in $file" >&2
+            exit 1
+        fi
         while read -r soname library; do
             [[ -f "$target/$soname" ]] || cp -L "$library" "$target/$soname"
         done < <(awk '$1 ~ /^lib(Qt6|icu|swift|Foundation|_Foundation|dispatch|BlocksRuntime)/ && $2 == "=>" {print $1, $3}' <<<"$deps")

@@ -3,6 +3,34 @@ import XCTest
 @testable import AgentMeterEngine
 
 final class FleetRuntimeTests: XCTestCase {
+  func testNativeTransportReceivesOnlyBoundedTypedRequests() throws {
+    var calls = [Int]()
+    func invoke(_ action:String, _ body:Data?, result:Int32 = 2) throws -> Data {
+      try FleetRuntime.nativeRequest(action,body:body) { operation, input, size, output, capacity in
+        calls.append(Int(operation.rawValue))
+        XCTAssertEqual(size,body?.count ?? 0)
+        if let body, let input { XCTAssertEqual(Data(bytes:input,count:size),body) }
+        XCTAssertEqual(capacity,1_048_576)
+        output?[0] = 123
+        output?[1] = 125
+        return result
+      }
+    }
+    let json = Data("{}".utf8)
+    XCTAssertThrowsError(try invoke("list",json))
+    XCTAssertThrowsError(try invoke("load",nil))
+    XCTAssertThrowsError(try invoke("unload",Data()))
+    XCTAssertThrowsError(try invoke("load",Data(count:4097)))
+    XCTAssertThrowsError(try invoke("generate",json))
+    XCTAssertEqual(calls,[])
+    XCTAssertEqual(try invoke("list",nil),json)
+    XCTAssertEqual(try invoke("load",json),json)
+    XCTAssertEqual(try invoke("unload",json),json)
+    XCTAssertThrowsError(try invoke("list",nil,result:0))
+    XCTAssertThrowsError(try invoke("load",json,result:1_048_577))
+    XCTAssertEqual(calls,[1,2,3,1,2])
+  }
+
   private final class Broker {
     let now: Int
     let machine: String

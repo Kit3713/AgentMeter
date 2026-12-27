@@ -95,7 +95,7 @@ Qt’s offscreen plugin can print `This plugin does not support propagateSizeHin
 Install Qt 6.8 or newer, the matching C++17 compiler, CMake 3.21+ and [Swift with Swift Package Manager](https://www.swift.org/install/). Both compilers must target the same architecture. Verify that `swift --version` and `cmake --version` work in the build shell.
 
 - **Windows x64** uses the MSVC x64 kit and Windows SDK with [Swift for Windows](https://www.swift.org/install/windows/). The CI installer checks the Swift 6.4.4 x64 digest against the [WinGet manifest](https://github.com/microsoft/winget-pkgs/blob/master/manifests/s/Swift/Toolchain/6.4.4/Swift.Toolchain.installer.yaml). Keep the Swift runtime on PATH for local builds.
-- **Linux** requires SQLite headers and the shared library. On Ubuntu install `libsqlite3-dev`. Release packaging also uses `patchelf`.
+- **Linux** requires SQLite headers and the shared library. On Ubuntu install `libsqlite3-dev`. Add `libcurl4-openssl-dev` to build the optional local runtime control adapter. The adapter loads the host’s `libcurl.so.4` on demand. Offline monitoring and history queries work without it. Release packaging also uses `patchelf`.
 - **macOS** requires macOS 14 or later and a matching Swift toolchain. The Qt test build uses Qt 6.11.2. The main Mac dashboard remains native SwiftUI.
 
 Use the Qt environment for your compiler or pass the Qt kit directory as `CMAKE_PREFIX_PATH`. Run these commands from the repository root.
@@ -132,6 +132,15 @@ The [version helper](../Packaging/Qt/release_version.py) reads `AgentMeterReleas
 - `AgentMeter-0.7.0-alpha.1-Linux-x86_64-CLI.tar.gz`
 
 The leading `v` belongs on a Git tag only. Building a package does not publish it or change the stable downloads.
+
+For a release, collect both Windows files, both Linux files, the matching `qtbase-6.8.3.tar.gz` and the two verified Mac arm64 downloads in a clean directory. Use the [manifest helper](../Packaging/Qt/release_manifest.py) to create the complete `SHA256SUMS` required by remote installation. It reads the project’s release label, checks the pinned Qt source archive and never replaces an existing manifest.
+
+~~~sh
+python3 Packaging/Qt/release_manifest.py path/to/release --write
+python3 Packaging/Qt/release_manifest.py path/to/release
+~~~
+
+These commands verify filenames and bytes locally. Follow the [signing and release checks](../CONTRIBUTING.md#maintainer-release-checks) separately.
 
 ## First run
 

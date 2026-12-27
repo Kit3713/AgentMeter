@@ -122,6 +122,8 @@ Use `manage preview studio load MODEL` or `manage preview studio unload INSTANCE
 
 The fixed address is `127.0.0.1:1234`. This adapter supports a dedicated local service with no authentication challenge. Keep the service isolated and retain existing authentication requirements. If it needs credentials, redirects, a different address or another API version, this operation is unavailable. No provider credential is forwarded.
 
+On Linux, the adapter loads the system `libcurl.so.4` only for an authorized LM Studio request. Builds require curl development headers with [thread-safe global initialization](https://curl.se/libcurl/c/curl_global_init.html) support to enable this capability. If the headers, thread-safe feature or runtime library are missing, the control operation is unavailable. Cached commands and Fleet observation remain usable. Requests use the fixed loopback address, disable [environment proxies](https://curl.se/libcurl/c/CURLOPT_PROXY.html), reject redirects and limit responses to 1 MiB. The offline transport fixture runs with `bash Tests/fleet_runtime_http.sh`.
+
 ## Approved Linux headless updates
 
 Activation is limited to Linux x86-64 CLI packages installed side by side under `~/.local/opt/agentmeter-VERSION`. The existing `~/.local/bin/agentmeter` launcher must be an absolute symlink into the active slot. Each complete package needs a matching `release.json` with schema 1, product AgentMeter, platform `linux-x86_64`, exact version and control protocol 1. Use ordinary release and signature verification before staging. The manifest comparison detects local changes after approval. It cannot establish publisher identity.
