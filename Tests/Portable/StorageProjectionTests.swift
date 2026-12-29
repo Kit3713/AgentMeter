@@ -19,6 +19,43 @@ final class StorageProjectionTests: XCTestCase {
     return try FleetToolReports.checked(query,response,at:now)
   }
 
+  func testRankedSubfoldersKeepMeasurementsAndExcludeNamesAndPaths() throws {
+    let largest:[ObjectMap] = [
+      ["name":"synthetic-private-folder","path":"/synthetic-private-root/build","files":43,
+       "allocatedBytes":71_000_000_000,"allocatedGrowthBytes":28_000_000_000],
+      ["name":"synthetic-private-output","logicalBytes":8_000,"allocatedBytes":0,"allocatedGrowthBytes":-4096]
+    ]
+    let entry:ObjectMap = ["id":"synthetic-private-identifier","alias":"synthetic-private-alias",
+                           "largest":largest,"largestComplete":true,"state":"reported"]
+    for route in [[],["folders"]] {
+      let query = try selection(route+["--since","7d"])
+      let interval = try XCTUnwrap(query.interval(at:now))
+      let folders:ObjectMap = ["since":interval.lowerBound,"until":interval.upperBound,"folders":[entry]]
+      let overview:ObjectMap = ["from":interval.lowerBound,"until":interval.upperBound,"bucket":"day",
+                                "ioKind":"transfer","summary":ObjectMap(),"series":[ObjectMap](),"folders":folders]
+      let wire = try FleetProjection(query:query,key:grant).project(route.isEmpty ? overview : folders)
+      let json = String(decoding:try JSONSerialization.data(withJSONObject:wire),as:UTF8.self)
+      XCTAssertFalse(json.contains("synthetic-private"))
+      let received = try checked(query,wire)
+      var scan = route.isEmpty ? try XCTUnwrap(received["folders"] as? ObjectMap) : received
+      var folder = try XCTUnwrap((scan["folders"] as? [ObjectMap])?.first)
+      XCTAssertEqual(folder["largestComplete"] as? Bool,true)
+      var rows = try XCTUnwrap(folder["largest"] as? [ObjectMap])
+      XCTAssertEqual(rows.count,2)
+      XCTAssertEqual(rows.first?["allocatedBytes"] as? Int,71_000_000_000)
+      XCTAssertEqual(rows.first?["allocatedGrowthBytes"] as? Int,28_000_000_000)
+      XCTAssertEqual(rows.last?["allocatedBytes"] as? Int,0)
+      XCTAssertEqual(rows.last?["allocatedGrowthBytes"] as? Int,-4096)
+      XCTAssertTrue(rows.allSatisfy { $0["name"] == nil && $0["path"] == nil })
+      rows[0]["path"] = "/synthetic-private-root"
+      folder["largest"] = rows
+      scan["folders"] = [folder]
+      var invalid = received
+      if route.isEmpty { invalid["folders"] = scan } else { invalid = scan }
+      XCTAssertThrowsError(try checked(query,invalid))
+    }
+  }
+
   func testToolAndVolumeChangesUseTheSameTwoCompleteScans() throws {
     let query = try selection(["footprint"])
     for delta in [-800,0,5000] {

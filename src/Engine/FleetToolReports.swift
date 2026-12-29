@@ -98,7 +98,7 @@ enum FleetToolReports {
         raw = try QuotaCommand.run(flags + selection.account() + selection.flags(["--latest"]) + ["--json"],now:now)
       }
     case .impact, .disk:
-      let flags = time + selection.flags(["--at"])
+      let flags = time + selection.flags(["--at","--details"])
       raw = try ProcessReport.run([query.name.rawValue] + flags + ["--json"],now:now)
     case .impactLive,.diskLive:
       let verb = query.name == .impactLive ? "impact" : "disk"
@@ -223,7 +223,8 @@ struct FleetProjection {
     "hardware","electricity","valid","over","warning","runtimeCoverageUnknown","directOnly","writersTruncated","runsLimited",
     "breakdownPartial","comparable","archivePresent","writersLimited","scheduled","onDemand","sameAsSystem","timedOut",
     "callerQuotaBasis","temperatureAlarm","percentUsedAtLeast","unassigned","jobsPartial",
-    "running","reportedWait","longRun","flagged","incompleteHistory"
+    "running","reportedWait","longRun","flagged","incompleteHistory","sameScope","resumable","endpointCoveragePartial",
+    "workingDirectorySupported","workingDirectoryEnabled","largestComplete","lastAutomatic"
   ]
 
   func fields(_ input:ObjectMap,_ names:String) -> ObjectMap {
@@ -424,6 +425,11 @@ struct FleetProjection {
       if query.selections?["--at"] != nil {
         add("sampleEnd seconds cpuPercent cpuCores memoryBytes tokens records")
         output["tokensByModel"] = try models(input["tokensByModel"],dimension:"account-model",counts:false)
+      } else if query.details, let rows = input["series"] as? [ObjectMap] {
+        guard let from = input["from"] as? Int, let until = input["until"] as? Int,
+              from > 0, until > from, until-from <= 90*86400,
+              let samples = input["samples"] as? Int else { throw FleetTools.corrupt }
+        output["series"] = try ResourceSeries.checked(rows,range:from..<until,samples:samples)
       }
     case .impactLive, .diskLive:
       add("cores sampleSeconds sampleSkew returnedCount")
@@ -439,7 +445,7 @@ struct FleetProjection {
         return item
       }
     case .diagnose:
-      add("linkedProcesses directProcesses childProcesses cpuPct memoryBytes readBps writeBps directWriteBps childWriteBps diskWriteBps readErrors")
+      add(ResourceCapture.diagnosticCounters + " readErrors")
       sub("monitor","cpuPct memoryBytes writeBps")
       sub("thresholds","cpuPct ramPct writeMBps")
       rows("diagnostics") { raw in

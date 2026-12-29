@@ -102,6 +102,15 @@ struct FleetToolAction {
         }
         return false;
     }
+    static qint64 overviewScanUntil(const QJsonObject &report) {
+        const auto meta = report.value("fleet").toObject();
+        const auto sampled = meta.value("sampledAt").toInteger();
+        const auto observed = meta.value("observedAt").toInteger(sampled);
+        if (report.value("tool")!="storage" || meta.value("permission")!="storage" ||
+            sampled<=0 || sampled>QDateTime::currentSecsSinceEpoch()+5 ||
+            observed<=0 || observed>QDateTime::currentSecsSinceEpoch()+5 || meta.value("stale").toBool()) return 0;
+        return qMin(meta.value("expiresAt").toInteger(),qMin(sampled+151,meta.value("freshUntil").toInteger(sampled+151)));
+    }
     static FleetToolAction from(const QJsonObject &item,const QJsonObject &report,bool scan = false) {
         FleetToolAction value;
         const auto meta = report.value("fleet").toObject();
@@ -123,9 +132,24 @@ struct FleetToolAction {
             const auto cutoff = meta.value("freshUntil").toInteger(captured+151);
             value.expires = meta.value("stale").toBool() || captured>now+5 ? 0 :
                 qMin(value.expires,qMin(cutoff,captured+151));
+        } else if (scan && report.value("tool")=="storage" && item.value("actionKind")=="folder") {
+            // Only use a registered, masked ID in the exact displayed
+            // snapshot. The reporter resolves it again for preview.
+            value.expires = overviewScanUntil(report);
+            if (value.expires<=now) return {};
+            for (const auto &raw : report.value("folders").toObject().value("folders").toArray()) {
+                const auto folder = raw.toObject();
+                if (folder.value("id")!=value.record) continue;
+                const auto analysis = folder.value("analysis").toObject();
+                value.operation = "folder-scan";
+                value.title = analysis.value("state")=="in-progress" && analysis.value("resumable").toBool() ?
+                    "Continue scan…" : "Scan…";
+                break;
+            }
+            if (value.operation.isEmpty()) return {};
         } else if (report.value("tool")=="storage folders" && item.value("actionKind")=="folder") {
             value.operation = scan ? "folder-scan" : "folder-schedule";
-            value.title = scan ? "Scan…" : "Schedule…";
+            value.title = scan ? (item.value("resumable").toBool() ? "Continue scan…" : "Scan…") : "Schedule…";
         } else if (!scan && (report.value("tool")=="incidents" || report.value("tool")=="incidents costs") &&
                    item.value("actionKind")=="incident") {
             value.cost = report.value("tool")=="incidents costs";
@@ -298,7 +322,8 @@ private:
         table->setColumnCount(int(titles.size()));
         table->setHorizontalHeaderLabels(titles);
         table->setRowCount(int(rows.size()));
-        int chosen = 0;
+        const bool requested = section==0 && !preferredMachine.isEmpty();
+        int chosen = requested ? -1 : 0;
         for (int i = 0; i < rows.size(); ++i) {
             const auto row = rows.at(i).toObject();
             const auto cells = row.value("cells").toArray();
@@ -324,12 +349,17 @@ private:
             header->setSectionResizeMode(1,QHeaderView::ResizeToContents);
             header->setSectionResizeMode(4,QHeaderView::ResizeToContents);
         }
-        if (!rows.isEmpty()) table->setCurrentCell(chosen,0);
+        if (!rows.isEmpty() && chosen>=0) table->setCurrentCell(chosen,0);
+        else table->setCurrentCell(-1,-1);
         if (section==0 && !busy) preferredMachine.clear();
         updateSelection();
+        if (requested && chosen<0 && !busy) {
+            message->setText("The selected machine is unavailable in Management. Check its Fleet connection.");
+            message->show();
+        }
         if (section==0 && !busy && !pendingAction.operation.isEmpty()) {
             const auto action = std::exchange(pendingAction,FleetToolAction{});
-            const auto form = action.prefill(chosen<rows.size() ? rows.at(chosen).toObject():QJsonObject{});
+            const auto form = action.prefill(chosen>=0 && chosen<rows.size() ? rows.at(chosen).toObject():QJsonObject{});
             if (form.isEmpty()) {
                 message->setText("This selection expired or no longer matches the machine and permissions. Inspect the report again.");
                 message->show();

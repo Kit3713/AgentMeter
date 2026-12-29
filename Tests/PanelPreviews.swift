@@ -79,16 +79,17 @@ import SwiftUI
                                          options: .withoutOverwriting)
   }
 
-  @MainActor static func capture(_ name: String, _ content: AnyView, destination: URL) throws {
+  @MainActor static func capture(_ name: String, _ content: AnyView, destination: URL, padding:CGFloat = 16,
+                                 sizes: [(String, Int, Int)] = [("narrow", 760, 650), ("wide", 1100, 800)]) throws {
     let frame = NSRect(x: -16000, y: -16000, width: 760, height: 650)
     let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
-    let page = content.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    let page = content.padding(padding).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .background(ink).preferredColorScheme(.dark).tint(accent)
     let view = NSHostingView(rootView: page)
     window.contentView = view
     window.orderBack(nil)
     defer { window.orderOut(nil); window.contentView = nil }
-    for (size, width, height) in [("narrow", 760, 650), ("wide", 1100, 800)] {
+    for (size, width, height) in sizes {
       window.setContentSize(NSSize(width: width, height: height))
       RunLoop.main.run(until: Date(timeIntervalSinceNow: size == "narrow" ? 1.2 : 0.3))
       view.layoutSubtreeIfNeeded()
@@ -140,34 +141,40 @@ import SwiftUI
       guard args == route.arguments else { throw Failure.records }
       return writerReport
     }
-    let managed = FleetToolsView(launch:.init(host:"demo",page:.storage),query:{ args in
-      let id = String(repeating:"1",count:32), now = epoch()
-      if args == ["manage","list","--json"] {
-        return ["rows":[["host":"demo","machineID":id,"platform":"Linux","state":"fresh","role":"observer"]]]
-      }
-      if args == ["manage","tools","demo","--json"] {
-        let catalog = FleetToolQuery.Name.allCases.map { item -> ObjectMap in
-          var row = item.catalog
-          row["access"] = "authorized"
-          row["expiresAt"] = now+600
-          return row
+    func managedPage(_ example: ObjectMap, active: Bool) -> FleetToolsView {
+      let platform = active ? "macOS" : "Linux"
+      return FleetToolsView(launch:.init(host:"demo",page:.storage),query:{ args in
+        let id = String(repeating:"1",count:32), now = epoch()
+        if args == ["manage","list","--json"] {
+          return ["rows":[["host":"demo","machineID":id,"platform":platform,"state":"fresh","role":active ? "operator" : "observer"]]]
         }
-        return ["host":"demo","machineID":id,"tools":catalog,"enrolled":true,
-                "controlRoute":true,"unsupported":FleetTools.unsupported,
-                "actions":[["name":"disk-audit","required":"storage-control","eligibleRole":false,
-                            "requiresPreview":true] as ObjectMap]]
-      }
-      guard args == ["manage","inspect","demo","storage","--since","7d","--expected-id",id,
-                     "--source","cached","--json"] else { throw Failure.records }
-      var report = example
-      report["tool"] = "storage"
-      report["fleet"] = ["host":"demo","machineID":id,"platform":"Linux","source":"cached","version":"0.8.0",
-                         "permission":"storage","sampledAt":now-300,"expiresAt":now+600,"stale":true]
-      report["display"] = ["partial":true]
-      return report
-    },leave:{ _,_,_ in })
+        if args == ["manage","tools","demo","--json"] {
+          let catalog = FleetToolQuery.Name.allCases.map { item -> ObjectMap in
+            var row = item.catalog
+            row["access"] = "authorized"
+            row["expiresAt"] = now+600
+            return row
+          }
+          let action: ObjectMap = ["name":active ? "folder-scan" : "disk-audit","required":"storage-control",
+                                   "eligibleRole":active,"requiresAll":["storage","storage-control"],"requiresPreview":true]
+          return ["host":"demo","machineID":id,"tools":catalog,"enrolled":true,
+                  "controlRoute":true,"unsupported":FleetTools.unsupported,"actions":[action]]
+        }
+        guard args == ["manage","inspect","demo","storage","--since","7d","--expected-id",id,
+                       "--source","cached","--json"] else { throw Failure.records }
+        var report = example
+        report["tool"] = "storage"
+        report["fleet"] = ["host":"demo","machineID":id,"platform":platform,"source":"cached","version":active ? "0.8.1" : "0.8.0",
+                           "permission":"storage","sampledAt":active ? now : now-300,"expiresAt":now+600,"stale":!active]
+        report["display"] = ["partial":true]
+        return report
+      },leave:{ _,_,_ in })
+    }
+    let managed = managedPage(example,active:false)
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    let icon = URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("AgentMeter.icns")
+    if let image = NSImage(contentsOf:icon) { app.applicationIconImage = image }
     for (name, page) in [
       ("analytics", AnyView(AnalyticsView())), ("execution", AnyView(ExecutionView())),
       ("finance", AnyView(FinanceView())), ("incidents", AnyView(IncidentsView())),
@@ -178,6 +185,43 @@ import SwiftUI
     ] {
       try capture(name, page, destination: destination)
     }
-    print("PASS • nine native pages at two sizes using synthetic readings")
+    guard let local = StorageEvidencePanels.fixture(example,managed:false),
+          let remote = StorageEvidencePanels.fixture(example,managed:true) else { throw Failure.records }
+    let updated = StorageView { args in
+      guard args == ["storage", "--labels", "--json", "--since", "7d"] else { throw Failure.records }
+      return local
+    }
+    // Include the lower drive and build panels in the offscreen captures.
+    let sizes = [("narrow", 600, 2000), ("wide", 1100, 1280)]
+    try capture("storage-evidence",AnyView(updated),destination:destination,sizes:sizes)
+    try capture("managed-storage-evidence",AnyView(managedPage(remote,active:true)),destination:destination,sizes:sizes)
+    try MachineDashboardPanels.capture(remote,destination:destination)
+    print("PASS • native panels and machine switching using synthetic readings")
+  }
+}
+
+extension MachineDashboardPanels {
+  @MainActor static func capture(_ remote:ObjectMap,destination:URL) throws {
+    let fixture = MachineDashboardPanels()
+    fixture.storage = fixture.windowsExample(remote)
+    let store = fixture.dashboard(.storage)
+    let cases:[(String,DashboardPage,String)] = [
+      ("dashboard-msi-storage",.storage,"msi"), ("dashboard-msi-io",.liveIO,"msi"),
+      ("dashboard-msi-analytics",.analytics,"msi"), ("dashboard-msi-quotas",.quotas,"msi"),
+      ("dashboard-msi-history",.history,"msi"), ("dashboard-msi-costs",.costs,"msi"),
+      ("dashboard-shared-linux",.performance,"builder"), ("dashboard-older-windows",.storage,"archive"),
+      ("dashboard-fleet",.machines,"msi")
+    ]
+    for (name,section,host) in cases {
+      store.chooseMachine(store.machines.rows.first { $0.host == host }!.id)
+      store.navigate(section)
+      let narrow = [(String("narrow"),890,610)]
+      let sizes = (name == "dashboard-msi-storage" ? narrow : []) + [("wide",1120,870)]
+      try PanelPreviews.capture(name,AnyView(Dashboard(store:store)),destination:destination,padding:0,sizes:sizes)
+    }
+    guard fixture.requests.contains(where:{ $0.starts(with:["manage","inspect","msi","storage"]) }),
+          fixture.requests.contains(where:{ $0.starts(with:["manage","inspect","msi","disk","live"]) }) else {
+      throw PanelPreviews.Failure.records
+    }
   }
 }

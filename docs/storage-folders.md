@@ -58,9 +58,41 @@ The categories include `.build`, `DerivedData`, `target`, `.git`, `node_modules`
 
 The largest list ranks up to twelve immediate subdirectories by allocated bytes. Categories use the same order. A large sparse file can occupy very little space. Logical size breaks ties and orders entries without a known allocation after measured entries. Files directly at the root and hard links shared across different children stay outside child totals. A child's growth is unknown unless its same identity also appeared in the previous ranking. The ranking is omitted when there are more than 8,192 direct subdirectories. Earlier observations keep numeric history only.
 
+## Investigate a rise in occupied space
+
+Start in **Storage → Overview → Where space changed**. Compare the signed change in home space used with the change in known tool allocations over the same pair of complete inventories. The difference can reflect builds, other applications, snapshots or shared storage. A separate peak finds the largest positive difference while home usage was rising, even if an earlier cleanup left a net decrease. A known volume or capacity change blocks comparison. Older records without this identity check show the uncertainty.
+
+Register a relevant project root **on the machine that builds it**. Scan the registered folder and open its details. For example, a folder called `Workspace` can contain many independent checkout and build trees.
+
+```sh
+agentmeter storage --since 7d --json
+agentmeter storage folders scan --alias Workspace --budget-ms 30000 --json
+agentmeter storage folders list --json
+agentmeter manage inspect studio storage folders --source live --json
+```
+
+An explicit scan prioritizes the largest unexplained rise between saved tool scans in the preceding week when it ends after the last complete project measurement. Otherwise the comparison begins at the previous complete folder scan, or 24 hours before the first scan. Check `analysis.from`, `until` (exclusive), `basis` and `startedAt`. Folder changes use `analysis.baselineAt` separately. The folder interval can differ from the dashboard's selected chart dates.
+
+| Evidence | Meaning |
+| --- | --- |
+| `createdBytes` | Current allocation on surviving files with a recorded creation time in the interval. Copies may preserve older timestamps. |
+| `unchangedBytes` | The subset whose recorded modification time predates the end of the interval. A copied or reset timestamp limits this inference. |
+| `changedBytes` | Current allocation on pre-existing files with a modification time in the interval. This can include the full size of a file after a small edit. |
+| `unknownCreatedBytes` and `coveragePct` | Observed allocation lacking creation times and the percentage with those times. Linux creation time requires filesystem support. |
+| `privateBytes` and `createdPrivateBytes` | APFS-reported private allocation for all measured files and for those created in the interval. Cloned data and snapshots can keep blocks shared. Other platforms omit unsupported values. Hard links are distinct directory entries for the same file. |
+| `rows` | Fixed build categories, ordered by current allocation of files created during the interval. A project-level `build` folder can contain Rust incremental objects, dependencies, Swift products and other separate buckets. |
+
+Use the creation-time figures as leads. Files removed before the scan are invisible. Replacing, truncating, moving or repeatedly rewriting a file can produce very different write and space totals. A hard-linked file is counted once and credited to its first observed build category. Independent folder totals can overlap. A matching launch chain and [working directory](storage-work-folder.md) strengthen the evidence for an agent-driven build. Neither can establish exactly which retained files came from a particular prompt.
+
+The adapters use [Apple file attributes](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/getattrlist.2), [Linux statx](https://man7.org/linux/man-pages/man2/statx.2.html), and [Windows directory metadata](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_extd_dir_info) with [compressed allocation](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_compression_info) where available. None assigns shared filesystem blocks, controller overhead or whole-drive wear to a process.
+
 ## Coverage and privacy
 
-A scan shares its work budget across all selected folders. The default is 5,000 ms. Choose 1 through 30,000 ms. The walker stops at 250,000 entries or 64 directory levels. It checks time between filesystem calls, so a slow system call can extend elapsed time. Each new scan starts a fresh measurement. A permission gap, skipped placeholder, unreadable entry, nested volume or limit prevents a complete measurement. Partial scans preserve the previous valid baseline. Readings older than a day are marked stale. Files can change during a scan.
+A manual scan shares its work budget across all selected folders. The default is 5,000 ms. Choose 1 through 30,000 ms. Each pass checks up to two million entries and 64 levels. A slow filesystem call can extend the elapsed time. A permission gap, skipped placeholder, unreadable entry, nested volume or limit prevents a complete measurement. Partial scans preserve the last valid baseline. Readings older than a day are marked stale.
+
+When the status is **Continue scan**, repeat the same manual scan. AgentMeter verifies the selected directory and the already visited portion of each active directory. It skips completed subtrees. An incompatible change invalidates progress. New entries skipped before a saved boundary leave the result partial. The walk spans time and cannot freeze a live filesystem. A managed continuation requires another reviewed `folder-scan` or `folders-scan` on the reporter. Ordinary reports and page changes never launch a scan.
+
+Continuation is limited to 24 hours, 256 passes and 786,432 temporary shared-file records per folder. A paused scan keeps local, private `.amprogress` files containing numerical directory identities, sizes and a hard-link ledger. The app drops these when the scan finishes, is superseded or is forgotten. Inspection does not transmit this ledger, paths or user-selected aliases. A managed view can show the sizes of anonymous ranked subfolders. A device owner still chooses which directories can be scanned.
 
 The walker checks directory metadata and regular-file lengths without reading file contents. Symbolic links, junctions, special files, cloud placeholders and nested mounts are excluded. The Unix adapter checks the operating system's mount table and opens directories relative to verified parents. Linux restricts the scan to recognized local filesystem types. Windows requires a fixed local NTFS or ReFS volume and uses [directory entry metadata](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_extd_dir_info) and [recall attributes](https://learn.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants). Unknown physical allocation remains unavailable.
 

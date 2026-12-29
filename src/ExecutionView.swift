@@ -152,8 +152,10 @@ struct ExecutionView: View {
     row.values(direct:direct)
   }
 
-  private func rows(_ data: [ExecutionPage.Row], width: CGFloat) -> some View {
-    Table(data, selection: $selection) {
+  // Optional table columns require macOS 14.4. Choose the same column
+  // sets at the view level so the dashboard still runs on macOS 14.0.
+  @TableColumnBuilder<ExecutionPage.Row, Never>
+  private var baseColumns: some TableColumnContent<ExecutionPage.Row,Never> {
       TableColumn("Execution") { row in
         HStack(spacing: 5) {
           Image(systemName: row.icon).foregroundStyle(accent).accessibilityHidden(true)
@@ -170,11 +172,25 @@ struct ExecutionView: View {
       TableColumn("Tokens") { row in Text(values(row).tokens) }.width(min: 74, ideal: 91)
       TableColumn("API est.") { row in Text(values(row).price) }.width(min: 60, ideal: 78)
       TableColumn("CPU") { row in Text(pct(values(row).cpuPercent)) }.width(60)
-      if width >= 735 {
-        TableColumn("Memory") { row in Text(bytes(values(row).memoryBytes)) }.width(min: 68, ideal: 85)
-      }
+  }
+
+  @TableColumnBuilder<ExecutionPage.Row, Never>
+  private var memoryColumns: some TableColumnContent<ExecutionPage.Row,Never> {
+    baseColumns
+    TableColumn("Memory") { row in Text(bytes(values(row).memoryBytes)) }.width(min: 68, ideal: 85)
+  }
+
+  private func rows(_ data: [ExecutionPage.Row], width: CGFloat) -> some View {
+    Group {
       if width >= 845 {
-        TableColumn("Written") { row in Text(bytes(values(row).writtenBytes)) }.width(min: 68, ideal: 85)
+        Table(data, selection: $selection) {
+          memoryColumns
+          TableColumn("Written") { row in Text(bytes(values(row).writtenBytes)) }.width(min: 68, ideal: 85)
+        }
+      } else if width >= 735 {
+        Table(data, selection: $selection) { memoryColumns }
+      } else {
+        Table(data, selection: $selection) { baseColumns }
       }
     }.monospacedDigit().accessibilityLabel("Execution tree, parent first")
   }

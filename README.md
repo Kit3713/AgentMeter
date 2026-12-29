@@ -22,6 +22,8 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 [Seven desktop sections](#dashboard-and-command-line) group related views. Choose an enrolled machine to use [managed tools](docs/fleet-coverage.md) through the same [Swift engine](docs/engine.md). [Fleet management](docs/fleet-management.md) is opt-in. See the [roadmap checks and limitations](docs/verification-0.8.md).
 
+**In development for 0.8.1** · Use [This computer](docs/fleet-dashboard.md) to keep your page while switching machines. The selected reporter supplies the measurements. A shared report provides an overview and a scoped enrollment adds detail. [Compare SSD readings](docs/storage-health.md) and [investigate a rise in occupied space](docs/storage-folders.md#investigate-a-rise-in-occupied-space). Read the [Fleet connection evaluation](docs/fleet-transport-research.md) for the installation and viewing tradeoffs.
+
 ## Windows, Linux and macOS downloads
 
 See the [platform checklist](Desktop/parity.md) and [Qt desktop guide](Desktop/README.md) for system requirements and available measurements. The Windows and Linux downloads include the Swift and Qt runtimes. No developer tools are required.
@@ -83,7 +85,7 @@ Press ⌘1 through ⌘7 on Mac or Ctrl+1 through Ctrl+7 on Windows and Linux. Ea
 | 3 | Performance | Performance | `agentmeter impact --by provider --json` |
 | 4 | [Storage](docs/storage.md) | Overview, Live I/O | `agentmeter storage --since 7d --json` |
 | 5 | Local AI | Overview, [Model lab](docs/laboratory.md) | `agentmeter lab --since 24h --details --json` |
-| 6 | Fleet | [Machines](FLEET.md), [Management](docs/fleet-management.md) | `agentmeter manage list --json` |
+| 6 | Fleet | [All machines](docs/fleet-dashboard.md), [Connections](FLEET.md), [Management](docs/fleet-management.md) | `agentmeter manage list --dashboard --json` |
 | 7 | Diagnostics | Overview, [Incidents](docs/diagnostics.md) | `agentmeter incidents --details --json` |
 
 The examples below use the native macOS app. For Qt, see [Windows and Linux CLI examples](Desktop/README.md#agent-queries) and [platform differences](Desktop/README.md#platform-differences).

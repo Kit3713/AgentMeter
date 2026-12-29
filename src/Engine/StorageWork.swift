@@ -61,6 +61,9 @@ struct StorageWork: Codable {
     private var paths = [Identity:StorageWork]()
     private(set) var limited = false
     var departed = 0
+    var departedChildren:Int?
+    var endpointsChecked = false
+    var incompleteInventory = false
 
     mutating func add(_ next:StorageWork) {
       if var old = paths[next.id] {
@@ -131,6 +134,7 @@ enum StorageTool {
 /// snapshots. The OS samplers decide which processes belong to AI. This step
 /// requires the entire chain for the more specific build-level attribution.
 struct StorageWorkTracker {
+  static let processLimit = 8192
   private struct Life:Equatable {
     let born:UInt64
     let name:String
@@ -158,7 +162,22 @@ struct StorageWorkTracker {
     var job:String?
     var folder:String?
   }
+  /// A process can be visible for just one poll, without a usable birth
+  /// stamp or launch path. Its absence at the next poll still leaves a gap.
+  /// Only two known, different births prove that a PID was reused.
+  private struct Endpoint {
+    let pid:Int
+    let born:UInt64
+    let child:Bool
+    func lost(in rows:[Int:ImpactRow]) -> Bool {
+      guard let next = rows[pid] else { return true }
+      guard born > 0, let later = next.born, later > 0 else { return false }
+      return born != later
+    }
+  }
   private var prior = [Int:State]()
+  private var endpoints:[Endpoint]?
+  private var includedChildren = false
   private var last = 0
   private var sessions = [String:String]()
   private var jobs = [String:String]()
@@ -185,18 +204,47 @@ struct StorageWorkTracker {
     return nil
   }
 
-  mutating func observe(_ impact:Impact, meter:Meter? = nil, matchFolders:Bool = true) -> StorageWork.Batch {
+  mutating func observe(_ impact:Impact, meter:Meter? = nil, matchFolders:Bool = true,
+                        subsecondAudit:Bool = false) -> StorageWork.Batch {
     let t = impact.load.t, seconds = impact.load.seconds
-    let validPair = last > 0 && t > last && am_process_seconds(seconds) && abs(Double(t-last)-seconds) <= 2
+    // A foreground audit has a monotonic interval even when two polls
+    // share the same whole-second timestamp. Archives still reject repeats.
+    let advanced = t > last || (subsecondAudit && t == last && seconds < 1)
+    let validPair = last > 0 && advanced && am_process_seconds(seconds) && abs(Double(t-last)-seconds) <= 2
     if !validPair { prior.removeAll(keepingCapacity:true); sessions.removeAll(); jobs.removeAll() }
     var batch = StorageWork.Batch()
-    guard t > 0, impact.rows.count <= 8192 else { last = 0; prior.removeAll(); return batch }
+    guard t > 0, impact.rows.count <= Self.processLimit else {
+      batch.incompleteInventory = true
+      last = 0
+      prior.removeAll()
+      endpoints = nil
+      return batch
+    }
     if matchFolders { folders.refresh(now:t) }
     let snapshot = ExecutionSnapshot(now:t,meter:meter,impact:impact)
+    let children = impact.includeChildren != false
+    // Discard an ambiguous inventory at both boundaries. A dropped row
+    // already counts as missing and cannot also establish a disappearance.
+    batch.incompleteInventory = snapshot.processes.count != impact.rows.count ||
+      (impact.load.linked ?? 0) > impact.rows.count
+    if validPair, !batch.incompleteInventory, let endpoints {
+      batch.endpointsChecked = true
+      if includedChildren && children { batch.departedChildren = 0 }
+      for item in endpoints where (children || !item.child) && item.lost(in:snapshot.processes) {
+        batch.departed += 1
+        if item.child { batch.departedChildren? += 1 }
+      }
+    }
+    if batch.incompleteInventory { endpoints = nil }
+    else if endpoints == nil { endpoints = [] }
+    else { endpoints?.removeAll(keepingCapacity:true) }
+    endpoints?.reserveCapacity(impact.rows.count)
+    includedChildren = children
     var current = [Int:State](), activeSessions = [String:String](), activeJobs = [String:String]()
     for row in impact.rows {
-      guard !snapshot.duplicatedProcesses.contains(row.id),
-            impact.includeChildren != false || !row.child, let life = Life(row) else { continue }
+      guard children || !row.child else { continue }
+      endpoints?.append(Endpoint(pid:row.id,born:row.born ?? 0,child:row.child))
+      guard !snapshot.duplicatedProcesses.contains(row.id), let life = Life(row) else { continue }
       let earlier = prior[row.id]
       let id = earlier?.life == life ? earlier!.token : Self.token()
       var node = State(pid:row.id,life:life,token:id)
@@ -225,9 +273,6 @@ struct StorageWorkTracker {
       }
     }
     if validPair {
-      batch.departed = prior.reduce(0) { result,entry in
-        result + (current[entry.key]?.life == entry.value.life ? 0 : 1)
-      }
       for row in impact.rows {
         guard let bytes = row.written, bytes > 0, let trail = path(row.id,current),
               let root = trail.first, let leaf = trail.last else { continue }
@@ -275,11 +320,7 @@ final class StorageWatch: @unchecked Sendable {
       $0.updated == impact.load.t && MonitorCommand.valid($0) &&
         ExecutionSnapshot.state($0.updated,now:now) == "fresh" ? $0 : nil
     }
-    var reading = impact.storageReading(capacity:true)
     let batch = tracker.observe(impact,meter:evidence)
-    reading.storage?.work = batch.leading
-    reading.storage?.missing += batch.departed
-    reading.storage?.workLimited = batch.truncated ? true : nil
-    return reading
+    return impact.storageReading(capacity:true,batch:batch)
   }
 }

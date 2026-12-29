@@ -19,18 +19,18 @@ The foreground check uses existing permissions. It requests NVMe health metadata
 
 | Field | Measurement |
 |---|---|
-| `elapsedMs` and `samples` | Duration and number of process samples. Polls are about a second apart. |
+| `elapsedMs` and `samples` | Duration and number of measured intervals after the baseline. The check targets four polls per second and skips missed deadlines on a busy Mac. |
 | `observedWriteBytes` | Change in the IOKit block storage statistics for `disk0`. All workloads on that disk can contribute. |
 | `controllerWriteBytes` | Change in NVMe host data units, converted to bytes. The surrounding controller reads have their own interval in `controllerSeconds`. The value requires one uniquely matched NVMe controller and a complete inventory at both endpoints. |
 | `aiWriteBytes` | Available process disk I/O deltas from recognized AI processes and their children across volumes. |
 | `directWriteBytes` and `childWriteBytes` | Activity charged to the clients and to their descendant processes. A child compiler can account for most of the total. The observer cannot establish who requested the build. |
-| `sampledProcesses` and `unpairedProcesses` | Distinct lifetimes with at least one measured or missed delta, respectively. A process that starts mid-check can appear in both counts. |
+| `sampledProcesses` and `unpairedProcesses` | Distinct lifetimes with at least one measured or missed delta, respectively. A process that starts or disappears mid-check can appear in both counts. |
 | `writers` | Up to 12 leading verified provider, process chain and role groups in descending byte order. Each row includes `chain`, `writeBytes` and `samples`. Local names stay masked unless requested. |
 | `otherWriterBytes` and `writersTruncated` | AI process bytes outside the listed groups and whether the list leaves any out. A missing value differs from zero. |
 
 A chain such as `codex → sh → cargo → rustc` identifies the parent relationship that led to a writer. The last process supplies that row's bytes. Its parents are context. Adding a child's bytes again at every parent would inflate the total. A group can combine several lifetimes with the same names. For individual build runs, inspect [historical writer groups](storage.md#trace-a-write-spike). The short check does not resolve project folders, inspect write destinations or retain command lines.
 
-The adapter uses [Darwin resource counters](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h) and checks process ownership, lifetime, executable and ancestry. A process can disappear between polls, get reparented or write to a different volume. Writeback can also occur after the check. A `partial` result keeps the readings that passed validation. Read `notes` for missing counters and timing differences. An interrupted, cancelled or unavailable sample gives no byte estimate.
+The adapter uses [Darwin resource counters](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h) and checks process ownership, lifetime, executable and ancestry. When macOS still holds a previously observed process's final counters, the check can measure its last interval once. A process that starts and exits entirely between polls can escape detection. Writeback can also occur after the check or on a different volume. A `partial` result keeps the readings that passed validation. Read `notes` for missing counters and timing differences. An interrupted, cancelled or unavailable sample gives no byte estimate. See [macOS measurement evidence](storage-evidence-macos.md) for the counter definitions and a controlled write test.
 
 The controller reports [rounded units of 512,000 host bytes](https://learn.microsoft.com/en-us/windows/win32/api/nvme/ns-nvme-nvme_health_info_log). Even a close match between the three counters cannot establish which process caused individual flash writes. AgentMeter leaves `unassignedWriteBytes` unknown on Mac. For trends, compare [drive health](storage-health.md) checks over a longer period with [saved process activity](storage.md).
 

@@ -118,7 +118,11 @@ def report_options(row):
     else:
         assert live == ({"--sample"} if row["name"] in {"diagnose", "impact live", "disk live"} else set())
         assert not row["switchPermissions"] and "--plan-windows" not in row["switches"]
-    assert set(row["unavailableSwitches"]) <= live
+    if row["name"] in {"impact", "disk"}:
+        assert "--details" in row["switches"] and row["permission"] == "insights"
+        assert set(row["unavailableSwitches"]) <= {"--details"}
+    else:
+        assert set(row["unavailableSwitches"]) <= live
     assert all(v.strip() for v in row["unavailableSwitches"].values())
     for bounds in row["bounds"].values():
         assert len(bounds) == 2 and all(type(value) is int for value in bounds) and bounds[0] <= bounds[1], bounds
@@ -194,7 +198,7 @@ def review_options(schema, tools, actions, limits):
     route("report", "name tokens details snapshot models history folder every", "report")
     if "phone" in schema["commands"]:  # Qt omits advertisement on the headless reporter.
         route("report", "announce", "report")
-    route("manage", "host group tag limit apply since until source expected-id by filter-by filter metric csv "
+    route("manage", "dashboard selected host group tag limit apply since until source expected-id by filter-by filter metric csv "
           "month enrollment-revision revision request id channel role tags sync allow hours manifest", "manage")
     route("discover", "seconds", "Discovery")
     route("wait manage", "below timeout", "quotas")

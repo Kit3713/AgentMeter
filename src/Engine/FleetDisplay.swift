@@ -419,7 +419,7 @@ enum FleetDisplay {
           if let remainder = diffCounter(sample["aiWriteBytes"] as? Int,shown), remainder > 0 {
             lines.append("Other linked writes  " + bytes(remainder))
           }
-          if os == "Linux" { lines.append("Group charges cover isolated cgroups only. A shared terminal is excluded.") }
+          if os == "Linux" { lines.append(StorageLinuxAudit.groupScope) }
           lines.append("Counters have different scopes. They cannot establish application-specific SSD wear.")
         }
       }

@@ -11,12 +11,16 @@ extern "C" {
 #define AM_LINUX_IO_TASK_BUDGET 4096
 #define AM_LINUX_IO_DISKS 256
 
-// Identity is internal to a single observer. Never archive task IDs or inode
-// numbers. For threads, generation is start time in kernel ticks. For disks,
-// generation is diskseq when supported, with the sysfs inode as a second key.
+// Captures stay in one live observer and never cross a reboot or an archive
+// boundary. Threads use start ticks and the owning proc directory's inode.
+// Disks use diskseq when supported and the sysfs inode as a second key.
 typedef struct {
     uint64_t id, generation, inode;
     int64_t read, written;
+    // End of this process capture in the observer's procfs clock domain.
+    // Zero disables the birth-time baseline. Always zero for disks.
+    uint64_t capturedTicks;
+    uint32_t timeNamespace, ticksPerSecond;
 } AMLinuxIOCounter;
 
 typedef struct {
@@ -25,7 +29,9 @@ typedef struct {
 } AMLinuxIOResult;
 
 // Strict device comparisons require the exact same device set without a
-// counter reset. Task comparisons can retain stable pairs through task churn.
+// counter reset. Callers must validate the process, owner and interval before
+// comparing tasks. A new thread needs a proven birth inside that interval
+// and at least one stable task pair in the same process.
 AMLinuxIOResult am_linux_io_delta(const AMLinuxIOCounter *before, int32_t beforeCount,
                                   const AMLinuxIOCounter *after, int32_t afterCount,
                                   int32_t strict);

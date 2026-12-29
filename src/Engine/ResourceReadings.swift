@@ -100,6 +100,10 @@ struct ResourceCapture {
      "partial": signals.partial || impact?.rows.contains(where:{ $0.taskIOPartial == true }) == true]
   }
 
+  // The managed diagnose query already grants this aggregate field set.
+  // Keep process identities and all unrequested sample fields outside it.
+  static let diagnosticCounters = "linkedProcesses directProcesses childProcesses cpuPct memoryBytes readBps writeBps directWriteBps childWriteBps diskWriteBps"
+
   func diagnostics(now: Int) -> ObjectMap {
     let observations = signals.evaluate(impact, now: now)
     var result = metadata(now)
@@ -108,6 +112,12 @@ struct ResourceCapture {
     result["thresholds"] = thresholds.json
     result["monitor"] = monitor
     result["readErrors"] = signals.unreadable
+    if let impact {
+      let values = totals(impact)
+      for field in Self.diagnosticCounters.split(separator:" ") {
+        result[String(field)] = values[String(field)]
+      }
+    }
     return result
   }
 

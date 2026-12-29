@@ -4,8 +4,10 @@ import AgentMeterCore
 @testable import AgentMeterEngine
 
 final class StorageLinuxIOTests:XCTestCase {
-  private func item(_ id:UInt64,_ birth:UInt64,_ writes:Int64, inode:UInt64 = 0) -> AMLinuxIOCounter {
-    AMLinuxIOCounter(id:id,generation:birth,inode:inode,read:0,written:writes)
+  private func item(_ id:UInt64,_ birth:UInt64,_ writes:Int64, inode:UInt64 = 0,
+                    at ticks:UInt64 = 0) -> AMLinuxIOCounter {
+    AMLinuxIOCounter(id:id,generation:birth,inode:inode,read:0,written:writes,
+                     capturedTicks:ticks,timeNamespace:ticks == 0 ? 0 : 1,ticksPerSecond:ticks == 0 ? 0 : 100)
   }
 
   func testPairedTaskLifetimesNeverInheritReapedChildWrites() throws {
@@ -84,6 +86,78 @@ final class StorageLinuxIOTests:XCTestCase {
     XCTAssertFalse(stable.delta(baseline,disks:true).partial)
   }
 
+  func testNewThreadWritesBelongToThePairedProcessAndNeverRepeat() {
+    let load = Load(t:100,seconds:1,cores:8,physical:16_000_000,systemCPU:nil,swap:nil,
+                    thermal:"Unknown",direct:nil,children:nil,other:nil,visible:2,sampled:0)
+    var records = [1:Counter(pid:1,parent:0,born:40,name:"codex"),
+                   2:Counter(pid:2,parent:1,born:41,name:"compiler")]
+    var tracker = ProcessTracker()
+    var last = [Int:LinuxIOCapture]()
+    func poll(_ tick:UInt64,worker:Int64? = nil) -> Impact {
+      var tasks = [item(2,41,5000,inode:22,at:tick)]
+      if let worker { tasks.append(item(3,101,worker,inode:22,at:tick)) }
+      let samples = [1:LinuxIOCapture(counters:[item(1,40,Int64(tick),inode:11,at:tick)]),
+                     2:LinuxIOCapture(counters:tasks)]
+      defer { last = samples }
+      return tracker.update(records,load:load,monitor:9,children:true) { process,paired in
+        samples[process.pid]!.delta(paired ? last[process.pid] : nil)
+      }
+    }
+    XCTAssertNil(poll(100).load.written)
+    let started = poll(200,worker:8192)
+    XCTAssertEqual(started.load.direct,100)
+    XCTAssertEqual(started.load.children,8192)
+    XCTAssertEqual(started.load.written,8292)
+    XCTAssertEqual(started.rows.first(where:{ $0.id == 2 })?.taskIOPartial,true)
+    let writer = StorageEvidence(started).writers.first(where:{ $0.child })
+    XCTAssertEqual(writer?.provider,"Codex")
+    XCTAssertEqual(writer?.name,"compiler")
+    XCTAssertEqual(writer?.write,8192)
+    let continued = poll(300,worker:8448)
+    XCTAssertEqual(continued.load.children,256)
+    XCTAssertEqual(Load.rollup([started.load,continued.load]).children,8448)
+    XCTAssertEqual(poll(400).load.children,0)
+    // Losing the launching process's lifetime invalidates child pairing.
+    records[1]?.born = 39
+    XCTAssertNil(poll(500,worker:9999).load.children)
+  }
+
+  func testVerifiedThreadStartsRequireAConsistentBootClockAndStableAnchor() {
+    let baseline = LinuxIOCapture(counters:[item(2,41,10,inode:8,at:100)])
+    let stable = item(2,41,30,inode:8,at:200)
+    let worker = item(3,101,4096,inode:8,at:200)
+    let active = LinuxIOCapture(counters:[stable,worker])
+    XCTAssertEqual(active.delta(baseline).written,4116)
+    XCTAssertNil(active.delta(baseline,disks:true).written)
+    XCTAssertNil(LinuxIOCapture(counters:[worker]).delta(baseline).written)
+    for birth:UInt64 in [99,100,201] {
+      var uncertain = active
+      uncertain.counters[1].generation = birth
+      XCTAssertEqual(uncertain.delta(baseline).written,20)
+      XCTAssertTrue(uncertain.delta(baseline).partial)
+    }
+    for tick:UInt64 in [0,90,100,9601] {
+      var uncertain = active
+      uncertain.counters[0].capturedTicks = tick
+      uncertain.counters[1].capturedTicks = tick
+      XCTAssertEqual(uncertain.delta(baseline).written,20)
+    }
+    for hz:UInt32 in [0,60,250] {
+      var earlier = baseline
+      var later = active
+      later.counters[0].ticksPerSecond = hz
+      later.counters[1].ticksPerSecond = hz
+      if hz != 250 { earlier.counters[0].ticksPerSecond = hz }
+      XCTAssertEqual(later.delta(earlier).written,20)
+    }
+    var moved = active
+    moved.counters[0].timeNamespace = 2
+    moved.counters[1].timeNamespace = 2
+    XCTAssertEqual(moved.delta(baseline).written,20)
+    let reused = LinuxIOCapture(counters:[baseline.counters[0],item(3,50,1,inode:8,at:100)])
+    XCTAssertEqual(active.delta(reused).written,20)
+  }
+
   func testDesktopBridgeRetainsPartialTaskCoverage() throws {
     let sample:ObjectMap = ["sampleSeconds":2,"writeBps":128,"directWriteBps":128,
       "ioSource":"Linux paired task storage counters",
@@ -93,6 +167,7 @@ final class StorageLinuxIOTests:XCTestCase {
     XCTAssertEqual(impact.rows.first?.taskIOPartial,true)
     XCTAssertEqual(impact.rows.first?.written,256)
     XCTAssertEqual(impact.ioSource,"Linux paired task storage counters")
+    XCTAssertTrue(impact.notes.contains(LinuxIOCapture.partialNote))
   }
 
   func testLegacyAndPairedArchiveLabelsForIndividualAndMixedWindows() throws {

@@ -155,6 +155,8 @@ struct StorageFolderMeasurement {
   var categories = [String:StorageFolderSize]()
   var largest = [StorageFolderChild]()
   var largestComplete = true
+  var analysis:StorageBuildEvidence?
+  var progress:[StorageFolderProgress.Page]?
 }
 
 private enum FolderKind:String,CaseIterable {
@@ -183,6 +185,13 @@ private enum FolderKind:String,CaseIterable {
 /// One instance per explicit action. Never attach it to a timer. The deadline,
 /// entry count and identity table are shared across all roots in this action.
 final class StorageFolderWalk {
+  struct Diagnostic {
+    let folder:String
+    let now:Int
+    let window:StorageBuildEvidence.Window
+    let earlier:StorageBuildEvidence?
+    let pages:[StorageFolderProgress.Page]
+  }
   private struct Credit {
     let root:Int
     var kind:FolderKind
@@ -206,14 +215,24 @@ final class StorageFolderWalk {
   private var stopped:String?
   private var observing:((StorageFolderFile) -> Void)?
   private var measuring = false
+  private var cursor = StorageFolderCursor()
+  private var buildLayers = [StorageBuildEvidence.Kind]()
+  private var priorEntries = 0, priorTime = 0
+  private var linkEdits = Data()
+  private var recordedLinks = 0
+  private var hasRoom = true
+  private var resumed = false
+  private var invalidProgress = false
+  private var earlierGap = false
+  private var resumedChild = 0
 
   init(budgetMS:Int = 5_000, entryLimit:Int = 250_000, depthLimit:Int = 64) {
     deadline = ProcessInfo.processInfo.systemUptime + Double(min(30_000,max(0,budgetMS))) / 1000
-    remaining = min(250_000,max(0,entryLimit))
+    remaining = min(2_000_000,max(0,entryLimit))
     levels = min(64,max(0,depthLimit))
   }
 
-  func measure(_ path:String, excluding roots:Set<StorageFolderIdentity> = [],
+  func measure(_ path:String, excluding roots:Set<StorageFolderIdentity> = [], diagnostic:Diagnostic? = nil,
                observe:((StorageFolderFile) -> Void)? = nil) throws -> StorageFolderMeasurement {
     guard !measuring else { throw EngineFailure("A folder measurement is already in progress.",2) }
     measuring = true
@@ -230,8 +249,32 @@ final class StorageFolderWalk {
     categories.removeAll(keepingCapacity:true)
     excluded = roots
     order += 1
+    if let diagnostic {
+      cursor = StorageFolderCursor()
+      buildLayers = [StorageBuildEvidence.Kind.other.descend(String(folder.split(separator:"/").last ?? ""))]
+      linkEdits = Data()
+      recordedLinks = 0
+      hasRoom = true
+      priorEntries = 0
+      priorTime = 0
+      resumed = false
+      invalidProgress = false
+      earlierGap = false
+      resumedChild = 0
+      measurement.analysis = StorageBuildEvidence(window:diagnostic.window,now:diagnostic.now)
+      if let earlier = diagnostic.earlier, earlier.resumable, !diagnostic.pages.isEmpty,
+         diagnostic.now >= earlier.sampledAt, diagnostic.now-earlier.startedAt <= StorageFolderProgress.lifetime {
+        guard restore(diagnostic,earlier:earlier) else {
+          return Self.restart("Saved progress is incomplete. Scan again to start a new measurement.")
+        }
+      }
+    }
     let left = Int(((deadline - ProcessInfo.processInfo.systemUptime) * 1000).rounded(.up))
     guard remaining > 0, left > 0, levels > 0 else {
+      if let diagnostic, resumed {
+        measurement.analysis = diagnostic.earlier
+        measurement.progress = diagnostic.pages
+      }
       measurement.state = "budget"
       measurement.truncated = true
       measurement.issues.append("Scan budget exhausted before this folder.")
@@ -239,15 +282,50 @@ final class StorageFolderWalk {
     }
     let opaque = Unmanaged.passUnretained(self).toOpaque()
     var stats = AMStorageScan()
+    let callback:AMStorageVisitor = { context,item in
+      guard let context, let item else { return -1 }
+      let scan = Unmanaged<StorageFolderWalk>.fromOpaque(context).takeUnretainedValue()
+      return scan.receive(item.pointee)
+    }
     folder.withCString { raw in
-      am_storage_walk(raw,UInt32(min(left,30_000)),UInt32(remaining),UInt32(levels),opaque,{ context,item in
-        guard let context, let item else { return -1 }
-        let scan = Unmanaged<StorageFolderWalk>.fromOpaque(context).takeUnretainedValue()
-        return scan.receive(item.pointee)
-      },&stats)
+      if diagnostic != nil {
+        am_storage_walk_evidence(raw,UInt32(min(left,30_000)),UInt32(remaining),UInt32(levels),opaque,callback,&stats)
+      } else {
+        am_storage_walk(raw,UInt32(min(left,30_000)),UInt32(min(250_000,remaining)),UInt32(levels),opaque,callback,&stats)
+      }
     }
     remaining -= Int(stats.examined)
+    if earlierGap || cursor.deferred > 0 { stats.errors = max(stats.errors,1) }
     finish(stats)
+    if let diagnostic {
+      let interrupted = stats.status == AM_FOLDER_WALK_LIMIT || stats.status == AM_FOLDER_WALK_TIMEOUT
+      if invalidProgress || (cursor.pending && !interrupted) {
+        return Self.restart("A folder changed during this scan. Scan again to start a new measurement.")
+      }
+      if resumed && interrupted && (cursor.pending || measurement.entries == 0) {
+        // Insufficient time to replay even the saved prefix. Never replace
+        // that progress with a shorter prefix or duplicate its amounts.
+        measurement.progress = diagnostic.pages
+        measurement.analysis = diagnostic.earlier
+        measurement.issues.append("Increase the scan budget to continue this folder.")
+        return measurement
+      }
+      if measurement.identity == nil { measurement.analysis = nil; return measurement }
+      measurement.durationMs += priorTime
+      let entries = priorEntries + max(0,measurement.entries-cursor.replayed)
+      measurement.entries = entries
+      measurement.analysis?.entries = entries
+      let partial = measurement.partial
+      measurement.analysis?.partial = partial
+      if interrupted && hasRoom && cursor.canSave,
+          let analysis = measurement.analysis, analysis.passes < StorageFolderProgress.maxPasses,
+          analysis.valid {
+        let page = try save(diagnostic.folder,pass:analysis.passes)
+        measurement.progress = (resumed ? diagnostic.pages : []) + [page]
+        measurement.analysis?.resumable = true
+        measurement.issues.append("Scan again to continue the remaining build files.")
+      }
+    }
     return measurement
   }
 
@@ -260,16 +338,41 @@ final class StorageFolderWalk {
     let id = StorageFolderIdentity(item)
     let depth = Int(item.depth)
     guard id.valid else { return stop("Stable file identities are unavailable.") }
+    let diagnostic = measurement.analysis != nil
+    var descending = false
+    if diagnostic {
+      let decision = cursor.record(item)
+      if decision == .deferred { return 0 }
+      if decision == .invalid {
+        invalidProgress = true
+        return stop("The folder changed while restoring the scan.")
+      }
+      if depth == 1, item.directory == 1, decision == .skip || decision == .descend {
+        if resumedChild < children.count {
+          guard children[resumedChild].identity == id else { invalidProgress = true; return -1 }
+          let name = item.directoryName.flatMap { String(validatingCString:$0) } ?? ""
+          children[resumedChild].name = StorageFolderPath.safeName(name)
+        }
+        resumedChild += 1
+      }
+      if decision == .skip { return 0 }
+      descending = decision == .descend
+    }
     if item.directory != 0 {
       if excluded.contains(id) { return stop("An overlapping selection was excluded.") }
       if depth < 0 { return 1 }
       if depth == 0 { measurement.identity = id; return 1 }
       guard depth <= layers.count else { return stop("The directory changed during this scan.") }
-      measurement.directories += 1
+      if !descending { measurement.directories += 1 }
       let name = item.directoryName.flatMap { String(validatingCString:$0) } ?? ""
       let parent = layers[depth-1]
       if layers.count > depth { layers.removeSubrange(depth...) }
       layers.append(parent == .other ? FolderKind(name:name) : parent)
+      if diagnostic {
+        if buildLayers.count > depth { buildLayers.removeSubrange(depth...) }
+        buildLayers.append(buildLayers[depth-1].descend(name))
+      }
+      if descending { return 1 }
       if depth == 1 {
         currentChild = -1
         if children.count < 8_192 {
@@ -285,12 +388,16 @@ final class StorageFolderWalk {
       return stop("A file size or identity could not be measured.")
     }
     let kind = layers[depth-1], child = depth > 1 ? currentChild : -1
-    let prior = seen[id]
+    // Verified single-link files need no identity table entry for a large
+    // single-root diagnostic. Missing link counts always take the safe path.
+    let track = !diagnostic || item.links != 1
+    let prior = track ? seen[id] : nil
     if let previous = prior, previous.logical != logical || previous.allocated != allocated {
       return stop("A linked file changed during the scan.")
     }
     if var previous = prior, previous.root == order {
       measurement.hardLinks += 1
+      let oldKind = previous.kind, oldChild = previous.child
       // A hard link seen under distinct groups belongs to neither alone.
       // Resolve it once, independent of directory enumeration order.
       if previous.kind != kind && previous.kind != .shared {
@@ -303,12 +410,23 @@ final class StorageFolderWalk {
         previous.child = -1
       }
       seen[id] = previous
+      if diagnostic, previous.kind != oldKind || previous.child != oldChild { recordLink(id,credit:previous) }
       return 1
+    }
+    if diagnostic {
+      guard measurement.analysis?.observe(item,kind:buildLayers[depth-1]) == true else {
+        return stop("The build analysis exceeds the supported range.")
+      }
+      if track && seen.count >= StorageFolderProgress.maxLinks { return stop("Shared file limit reached.") }
     }
     guard total.add(logical,allocated) else { return stop("The measured total exceeds the supported range.") }
     if prior == nil { _ = unique.add(logical,allocated) }
     else { measurement.sharedWithEarlier += 1 }
-    seen[id] = Credit(root:order,kind:kind,child:child,logical:logical,allocated:allocated)
+    if track {
+      let credit = Credit(root:order,kind:kind,child:child,logical:logical,allocated:allocated)
+      seen[id] = credit
+      if diagnostic { recordLink(id,credit:credit) }
+    }
     _ = categories[kind,default:StorageFolderSize()].add(logical,allocated)
     if child >= 0 { _ = children[child].size.add(logical,allocated) }
     observing?(StorageFolderFile(identity:id,logicalBytes:logical,allocatedBytes:allocated < 0 ? nil : allocated,
@@ -321,9 +439,9 @@ final class StorageFolderWalk {
     measurement.files = total.files
     measurement.durationMs = Int(clamping:result.microseconds / 1000)
     measurement.placeholders = Int(result.placeholders)
-    measurement.symlinks = Int(result.symlinks)
+    measurement.symlinks += Int(result.symlinks)
     measurement.mounts = Int(result.mounts)
-    measurement.special = Int(result.special)
+    measurement.special += Int(result.special)
     measurement.denied = Int(result.denied)
     measurement.errors = Int(result.errors)
     measurement.depthLimit = Int(result.depthLimit)
@@ -373,5 +491,95 @@ final class StorageFolderWalk {
       if !measurement.largestComplete { issues.append("Too many immediate subdirectories to rank.") }
     }
     measurement.issues = issues
+  }
+}
+
+private extension StorageFolderWalk {
+  static func restart(_ issue:String) -> StorageFolderMeasurement {
+    var measurement = StorageFolderMeasurement()
+    measurement.state = "partial"
+    measurement.issues = [issue]
+    return measurement
+  }
+
+  private func recordLink(_ id:StorageFolderIdentity,credit:Credit) {
+    guard hasRoom, recordedLinks < StorageFolderProgress.maxLinks,
+          let kind = FolderKind.allCases.firstIndex(of:credit.kind) else { hasRoom = false; return }
+    let metadata = UInt64(kind) << 32 | UInt64(credit.child+1)
+    var words = (id.high.littleEndian,id.low.littleEndian,UInt64(credit.logical).littleEndian,
+                 UInt64(bitPattern:Int64(credit.allocated)).littleEndian,metadata.littleEndian)
+    withUnsafeBytes(of:&words) { linkEdits.append(contentsOf:$0) }
+    recordedLinks += 1
+  }
+
+  func loadLinks(_ data:Data,_ state:StorageFolderProgress) -> Bool {
+    guard let volume = state.frames.first?.directory.volume else { return false }
+    let kinds = FolderKind.allCases
+    return data.withUnsafeBytes { raw -> Bool in
+      for index in stride(from:0,to:raw.count,by:StorageFolderProgress.stride) {
+        func word(_ at:Int) -> UInt64 {
+          UInt64(littleEndian:raw.loadUnaligned(fromByteOffset:index+at*8,as:UInt64.self))
+        }
+        let id = StorageFolderIdentity(volume:volume,high:word(0),low:word(1))
+        let metadata = word(4), kind = Int(metadata >> 32), child = Int(metadata & 0xffff_ffff)-1
+        guard id.valid, let logical = Int(exactly:word(2)),
+              let allocated = Int(exactly:Int64(bitPattern:word(3))), allocated >= -1,
+              kinds.indices.contains(kind), child < state.children.count else { return false }
+        if let before = seen[id], before.root == order,
+           before.logical != logical || before.allocated != allocated { return false }
+        seen[id] = Credit(root:order,kind:kinds[kind],child:child,logical:logical,allocated:allocated)
+        recordedLinks += 1
+      }
+      return true
+    }
+  }
+
+  func restore(_ request:Diagnostic,earlier:StorageBuildEvidence) -> Bool {
+    guard StorageFolderProgress.validPages(request.pages), earlier.valid, earlier.passes == request.pages.count,
+          request.pages.count < StorageFolderProgress.maxPasses else { return false }
+    var saved:StorageFolderProgress?
+    for (index,page) in request.pages.enumerated() {
+      guard let header = StorageFolderProgress.read(page,folder:request.folder,sequence:index+1,restore:loadLinks),
+            saved == nil || saved?.frames.first?.directory == header.frames.first?.directory else { return false }
+      saved = header
+    }
+    guard let header = saved, header.total.files == earlier.total.files,
+          header.total.allocatedBytes == earlier.total.completeAllocation else { return false }
+    for (key,size) in header.groups {
+      guard let kind = FolderKind(rawValue:key) else { return false }
+      categories[kind] = size
+    }
+    cursor = StorageFolderCursor(header.frames)
+    total = header.total
+    unique = total
+    priorTime = header.elapsedMs
+    priorEntries = earlier.entries
+    children = header.children
+    currentChild = header.currentChild
+    measurement.largestComplete = header.largestComplete
+    measurement.directories = header.directories
+    measurement.hardLinks = header.hardLinks
+    measurement.symlinks = header.skippedLinks
+    measurement.special = header.special
+    earlierGap = header.incomplete
+    measurement.analysis = earlier
+    measurement.analysis?.resumable = false
+    measurement.analysis?.passes += 1
+    measurement.analysis?.sampledAt = request.now
+    resumed = true
+    return true
+  }
+
+  func save(_ folder:String,pass:Int) throws -> StorageFolderProgress.Page {
+    // Directory labels can be obtained again while replaying the prefix.
+    let children = children.map { StorageFolderChild(identity:$0.identity,name:nil,size:$0.size) }
+    let header = StorageFolderProgress(folder:folder,sequence:pass,frames:cursor.frames,
+      groups:Dictionary(uniqueKeysWithValues:categories.map { ($0.key.rawValue,$0.value) }),
+      children:children,largestComplete:measurement.largestComplete,currentChild:currentChild,
+      total:total,directories:measurement.directories,hardLinks:measurement.hardLinks,
+      elapsedMs:measurement.durationMs,skippedLinks:measurement.symlinks,special:measurement.special,
+      incomplete:measurement.errors > 0 || measurement.mounts > 0 || measurement.placeholders > 0 ||
+         measurement.depthLimit > 0 || measurement.denied > 0)
+    return try header.save(links:linkEdits)
   }
 }

@@ -1,17 +1,27 @@
 # Use desktop tools on another machine
 
-In the Mac, Windows or Linux dashboard, select **This computer** in the sidebar and choose an enrolled machine. The report opens in the section you were viewing when a matching report exists. You can also start in **Fleet → Management**, select a machine and open **Tools**. The desktop collector and provider settings continue to belong to this computer.
+Open **This computer** in the sidebar and choose a machine. The sidebar stays in place. If you were in **Storage → Overview**, you now see that machine’s Storage page. Switch to **Live I/O** to see its writers or choose another computer to compare the same section. Select **This computer** again to return to local readings. The local collector continues running during the visit.
 
-For a headless machine, [enroll the reporter](fleet-management.md#connect-an-authorized-controller) and authorize the appropriate [report scopes](fleet-coverage.md) on that machine. A history grant alone does not enable these reports. A machine visible through a hub or shared folder still needs a direct enrollment and a verified installation ID.
+**Fleet → Machines** shows an overview of all computers. Choose a row to open the last machine-specific section. To set up a reporter, change a shared folder or inspect connection details, use **Connections** on Mac or **Connections and details** on Windows and Linux. **Fleet → Management** contains enrollment and reviewed changes. Its **Tools** button opens the full report catalog and saved views.
+
+## Why the detail can differ
+
+- A **shared report** shows the measurements the reporter already supplied. Direct peers, linked hubs, shared folders and headless servers can all appear in the picker. A report can include current process rates while omitting a week of measured writes, drive checks or folder scans.
+- A **managed report** comes from the selected machine’s app or headless reporter. For full detail, [enroll the reporter](fleet-management.md#connect-an-authorized-controller) and grant the required [report scopes](fleet-coverage.md) there. A history grant alone does not authorize a detailed read. Private labels stay masked and operations that need local credentials or consent remain on the reporting machine.
+- A **cached report** describes a previously authorized selection. A stale report can explain earlier activity. It contributes nothing to live totals. If an installation disappears or its identity changes, choose the machine again after verifying the new connection. The dashboard leaves missing readings unknown.
+
+See the [dashboard page guide](fleet-dashboard.md#default-report-on-each-page) for the shared fields, default detailed query and access required on each of the 14 machine-specific pages.
 
 ## Read a report
 
-1. Check the machine name and platform. Choose a dashboard section, report and period. **Filters** shows only options supported by that report.
-2. **Read cache** looks for the same report and selection on this controller. A missing snapshot is different from a measured zero. Changing a chart interval, filter, grouping or time zone can cause a cache miss.
-3. For a new report, choose **Review live read** (**Review live** on Windows and Linux). Check the machine, installation, scope and filters. Confirm **Read from…** to contact that one reporter. A failed live request leaves the error visible. There is no automatic retry against a different machine.
-4. Check the source, age, partial coverage and access expiry above the results. Where available, age follows the underlying activity or process observation. Hover over the capture line for the observation time, report time and reporter version. A recent reply can contain older drive readings or folder measurements. Check their own timestamps.
+1. Check the selected machine, platform and source. Opening a page or changing a filter can refresh ordinary reports from a directly connected machine with a current, authorized grant. The target verifies each request. The report picker offers other views of the same section.
+2. If the controller has yet to confirm access, choose **Live reports** and check the installation ID. Approval lets the dashboard ask this machine for ordinary reports during a visit of up to 15 minutes. During a visit, the visible Performance or Live I/O page can refresh its current resource reading once a minute. Choose **End live visit**, switch computers or hide the dashboard to end this approval. It grants no new access on the reporter. An expired or denied permission stops automatic reads for that scope.
+3. For one request, choose **Review one live read** in the Mac report options or **Review live** on Windows and Linux. Check the host, scope and filters before confirming. One-time samples, combined plan-window reads and changes require separate review.
+4. Check the report age and coverage above the results. Hover over the capture line for the underlying observation time and access expiry. A new reply can contain older drive readings or folder measurements. Check their own timestamps.
 
-An unexpired authorized snapshot can remain readable when the machine is offline. The controller periodically rechecks local access. New reads require the current enrollment and permission. **Refresh** rereads the local inventory. **Fleet access** (**Access** on Windows and Linux) returns to management with that machine selected. **This computer** returns to your local dashboard.
+An unexpired authorized snapshot can remain readable offline. Choose **Read saved report** in the Mac report options or **Read cache** in the full catalog. The snapshot must match the machine, grant and exact selection, including the interval, grouping, filters and time zone. The controller periodically rechecks access. If the detailed report is unavailable, the page can still show a separately labeled shared observation. A missing reading differs from a measured zero.
+
+On Mac, use the **…** menu for refresh options, exports and access settings. **Use cached reports only** pauses automatic reads of previously authorized scopes for the selected machine. In **Storage → Overview**, the date buttons change the report period and **Reports** opens the other storage views.
 
 **Restricted** entries explain when a tool requires on-device consent, credentials, hardware or a local session. For example, the watched folder is chosen on the reporter. You can then inspect its measured allocation and, with a separate grant, schedule another scan.
 
@@ -43,7 +53,7 @@ For usage reports, choose an ID from the current evidence or paste a 32-characte
 
 ## Export the displayed report
 
-Select **CSV** beside the capture time on **Storage → Overview**, **Write attribution**, **Historical analytics** or **Cost analytics**. Choose a destination on this computer. The export includes the machine alias, installation ID, timestamps, permission scope and available masked group IDs. Review it before sharing.
+Select **Export this report as CSV** in the Mac report options or **CSV** in the full catalog on **Storage → Overview**, **Write attribution**, **Historical analytics** or **Cost analytics**. Choose a destination on this computer. The export includes the machine alias, installation ID, timestamps, permission scope and available masked group IDs. Review it before sharing.
 
 After you choose a file, AgentMeter rechecks the cached selection, observation time, grant and saved-view revision. It leaves the destination unchanged if the record differs or access expired. Read the cache again to see the current record. Export never requests a new sample or sends the destination path to the reporter.
 

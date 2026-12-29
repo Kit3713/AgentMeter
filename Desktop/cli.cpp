@@ -29,6 +29,9 @@ static int machineCommand(const QStringList &args)
     const auto folder = plan.value("folder").toString();
     const auto interval = plan.value("interval").toInt(-1);
     if (interval < 0 || !Fleet::valid(plan.value("name").toString())) return 2;
+    const auto published = plan.value("snapshot").toString();
+    if (!published.isEmpty() && !interval && folder.isEmpty())
+        return Engine::printResult({{"text",published}},0);
     reader.warmUp();
     QThread::sleep(1);
     do {

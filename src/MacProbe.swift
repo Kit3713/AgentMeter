@@ -6,7 +6,14 @@ import IOKit
 
 final class MacProbe {
   var tracker = ProcessTracker()
-  private let gpu = GPUProbe()
+  private let diskOnly: Bool
+  private let gpu: GPUProbe?
+  private var priorAuditTick: UInt64?
+  private(set) var finalReadings = Set<Int>()
+  init(diskOnly: Bool = false) {
+    self.diskOnly = diskOnly
+    gpu = diskOnly ? nil : GPUProbe()
+  }
   private var priorTime: Double?, priorWall: Int?
   private var priorCPU: (UInt64, UInt64)?
   private var priorIO: (read:Int, write:Int, identity:UInt64)?
@@ -17,13 +24,31 @@ final class MacProbe {
     mach_timebase_info(&time)
     return Double(time.numer) / Double(time.denom) / 1e9
   }()
+  /// XNU can briefly retain an exited process's counters before its parent
+  /// reaps it. Accept the final delta once, from a previously seen lifetime.
+  static func isFinalReading(_ item:Counter, prior:Counter?, start:UInt64, exit:UInt64,
+                             after:UInt64?, through:UInt64) -> Bool {
+    guard let prior, let after, start > 0, start <= after, after < exit, exit <= through,
+          item.born > 0, item.pid == prior.pid, item.born == prior.born,
+          item.parent == prior.parent, item.name == prior.name else { return false }
+    return true
+  }
   private func counters() -> [Int: Counter] {
+    let previous = priorAuditTick
+    let tick = diskOnly ? mach_absolute_time() : 0
+    priorAuditTick = tick
+    finalReadings.removeAll(keepingCapacity:true)
     let uid = getuid()
     guard uid == geteuid() else { return [:] }
     let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-    let cap = max(2048, Int(proc_listallpids(nil, 0)) + 512)
+    // Filter in the kernel before reading any identities. A truncated
+    // inventory could hide a monitor ancestor, so discard that poll.
+    let stride = MemoryLayout<Int32>.stride
+    let estimate = Int(proc_listpids(UInt32(PROC_UID_ONLY), uid, nil, 0)) / stride
+    let cap = min(diskOnly ? 8192 : 65536, max(2048, estimate + 512))
     var ids = [Int32](repeating: 0, count: cap)
-    let n = proc_listallpids(&ids, Int32(ids.count * 4))
+    let n = Int(proc_listpids(UInt32(PROC_UID_ONLY), uid, &ids, Int32(cap * stride))) / stride
+    guard n > 0, n < cap else { return [:] }
     var records = [Int: Counter]()
     func basename(_ info: proc_bsdinfo) -> String {
       var name = withUnsafeBytes(of: info.pbi_name) {
@@ -38,11 +63,12 @@ final class MacProbe {
     }
     func identity(_ pid: Int32) -> proc_bsdinfo? {
       var value = proc_bsdinfo()
-      guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &value, size) == size,
-            value.pbi_uid == uid, value.pbi_status != SZOMB else { return nil }
+      guard proc_pidinfo(pid, PROC_PIDTBSDINFO, diskOnly ? 1 : 0, &value, size) == size,
+            value.pbi_pid == UInt32(pid), value.pbi_uid == uid,
+            value.pbi_status != SZOMB || (diskOnly && tracker.last[Int(pid)] != nil) else { return nil }
       return value
     }
-    for pid in ids.prefix(max(0, Int(n))) where pid > 0 {
+    for pid in ids.prefix(n) where pid > 0 {
       guard let info = identity(pid) else { continue }
       let name = basename(info)
       guard !name.isEmpty, name.rangeOfCharacter(from: .controlCharacters) == nil else { continue }
@@ -60,13 +86,19 @@ final class MacProbe {
             info.pbi_start_tvusec == checked.pbi_start_tvusec,
             info.pbi_ppid == checked.pbi_ppid, name == basename(checked) else { continue }
       let id = Int(pid)
-      records[id] = Counter(
+      let item = Counter(
         pid: id, parent: Int(info.pbi_ppid),
         born: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec, name: name,
-        cpu: ok ? (Double(r.ri_user_time) + Double(r.ri_system_time)) * multiplier : nil,
-        memory: ok ? Int(exactly: r.ri_phys_footprint) : nil,
+        cpu: ok && !diskOnly ? (Double(r.ri_user_time) + Double(r.ri_system_time)) * multiplier : nil,
+        memory: ok && !diskOnly ? Int(exactly: r.ri_phys_footprint) : nil,
         read: ok ? Int(exactly: r.ri_diskio_bytesread) : nil,
         written: ok ? Int(exactly: r.ri_diskio_byteswritten) : nil)
+      if checked.pbi_status == SZOMB || r.ri_proc_exit_abstime != 0 {
+        guard diskOnly, ok, Self.isFinalReading(item, prior:tracker.last[id], start:r.ri_proc_start_abstime,
+          exit:r.ri_proc_exit_abstime, after:previous, through:tick) else { continue }
+        finalReadings.insert(id)
+      }
+      records[id] = item
     }
     return records
   }
@@ -98,27 +130,30 @@ final class MacProbe {
     priorTime = time
     var swap = xsw_usage()
     var size = MemoryLayout<xsw_usage>.size
-    let hasSwap = sysctlbyname("vm.swapusage", &swap, &size, nil, 0) == 0
+    let hasSwap = !diskOnly && sysctlbyname("vm.swapusage", &swap, &size, nil, 0) == 0
     let heat: String
-    switch ProcessInfo.processInfo.thermalState {
-    case .nominal: heat = "Nominal"
-    case .fair: heat = "Fair"
-    case .serious: heat = "Serious"
-    case .critical: heat = "Critical"
-    @unknown default: heat = "Unknown"
+    if diskOnly { heat = "Unknown" }
+    else {
+      switch ProcessInfo.processInfo.thermalState {
+      case .nominal: heat = "Nominal"
+      case .fair: heat = "Fair"
+      case .serious: heat = "Serious"
+      case .critical: heat = "Critical"
+      @unknown default: heat = "Unknown"
+      }
     }
     let io = Drive.counters()
     if io?.identity != priorIO?.identity { priorIO = nil }
     let records = counters()
     let l = Load(
-      t: now, seconds: dt, cores: cores, physical: physical, systemCPU: cpu(),
+      t: now, seconds: dt, cores: cores, physical: physical, systemCPU: diskOnly ? nil : cpu(),
       swap: hasSwap ? Int(swap.xsu_used) : nil, thermal: heat,
       diskRead: diffCounter(io?.read, priorIO?.read), diskWrite: diffCounter(io?.write, priorIO?.write),
       direct: nil, children: nil, other: nil, visible: records.count, sampled: 0)
     priorIO = io
     var result = tracker.update(
       records, load: l, monitor: Int(getpid()), children: children, extra: extra)
-    gpu.sample(&result,records)
+    gpu?.sample(&result,records)
     return result
   }
 }

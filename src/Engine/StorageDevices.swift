@@ -6,6 +6,10 @@ enum StorageDevices {
     agentmeter storage health [--refresh | --import FILE [--import FILE ...] | --clear] [--json]
     agentmeter storage health schedule --every-hours 6|24|off [--apply] [--json]
     Show current filesystem space and the last locally saved health observations.
+    Endurance used is a lifetime estimate. Changes start at the earliest retained
+    comparable reading of this device.
+    Matched NVMe checks show host write bounds. A daily average needs at least
+    three checks spanning 24 hours or more and at least 51.2 MB of counted writes.
     --refresh requests passive OS health metadata once, without elevation.
     Optional checks can wake a drive. A schedule requires --apply and a running collector.
     Repeat --import FILE to replace the imported batch with up to 16 local smartctl JSON reports.
@@ -73,7 +77,7 @@ enum StorageDevices {
     result["alerts"] = ["current":currentAlerts,"historical":historicalAlerts]
     let latest = (result["native"] as? ObjectMap)?["sampledAt"] as? Int
     result["schedule"] = StorageSchedule.status(.health,latest:latest)
-    result["note"] = "Volumes can share free space. Never add overlapping device totals. Host writes cover all workloads and exclude internal flash writes. Wear is a device estimate and can exceed 100%."
+    result["note"] = "Volumes can share free space. Never add overlapping device totals. Host writes cover all workloads and exclude internal flash writes. Endurance used is a lifetime estimate and can exceed 100%. It can include use before AgentMeter was installed."
     return result
   }
 
@@ -223,25 +227,64 @@ extension StorageDevices {
       lines.append("\(drive)\(source) · \(scope) · \(health) · \(instant)")
       let limit = row["percentUsedAtLeast"] as? Bool == true ? "≥" : ""
       let used = (row["percentUsed"] as? Int).map { "\(limit)\($0)%" } ?? "unknown"
-      lines.append("  Endurance used \(used) · Lifetime host writes \(bytes(row,"hostBytesWritten"))")
+      let lifetime = row["percentUsed"] is Int ? " (lifetime estimate)" : ""
+      let rounding = row["hostBytesRounding"] as? String == "up" && row["hostBytesWrittenExact"] is String
+        ? " (rounded up)" : ""
+      lines.append("  Endurance used \(used)\(lifetime) · Lifetime host writes \(bytes(row,"hostBytesWritten"))\(rounding)")
+      if let window = row["enduranceWindow"] as? ObjectMap, let start = window["from"] as? Int,
+         let first = window["firstPercentUsed"] as? Int, let last = window["lastPercentUsed"] as? Int,
+         let points = window["changePoints"] as? Int, let checks = window["samples"] as? Int {
+        let baseline = date.string(from:Date(timeIntervalSince1970:Double(start)))
+        let change = points == 0 ? "0 percentage points reported" :
+          "+\(points) percentage " + (points == 1 ? "point" : "points")
+        lines.append("  Earliest comparable reading \(first)% at \(baseline) → \(last)% at \(instant) · \(change) over \(checks) checks")
+      } else if row["protocol"] as? String == "NVMe", row["percentUsed"] is Int {
+        lines.append("  Endurance change unknown. Two comparable readings below 255% are needed.")
+      }
       var detail = [String]()
       if let c = row["temperatureC"] as? Double { detail.append(String(format:"%.2f °C",c)) }
       if let spare = row["availableSparePct"] as? Int { detail.append("\(spare)% spare") }
+      if let margin = row["spareMarginPoints"] as? Int {
+        let unit = abs(margin) == 1 ? "point" : "points"
+        detail.append("Spare margin \(margin > 0 ? "+" : "")\(margin) percentage \(unit)")
+      }
+      if let commands = row["hostWriteCommandsExact"] as? String { detail.append("Write commands " + commands) }
+      if let cycles = row["powerCyclesExact"] as? String { detail.append("Power cycles " + cycles) }
       if let errors = row["mediaErrorsExact"] as? String { detail.append("Media errors " + errors) }
       if let mask = row["criticalWarning"] as? Int, mask != 0 { detail.append("Warning mask \(mask)") }
       if !detail.isEmpty { lines.append("  " + detail.joined(separator:" · ")) }
+      if let warnings = row["criticalWarningReasons"] as? [String], !warnings.isEmpty {
+        lines.append("  Warnings at capture · " + warnings.joined(separator:" · "))
+      }
+      if let trend = row["writeTrend"] as? ObjectMap, let seconds = trend["seconds"] as? Int,
+         let count = trend["samples"] as? Int {
+        let label = trend["state"] as? String == "historical" ? "Historical" : "Observed"
+        let days = String(format:"%.2f",Double(seconds) / 86_400)
+        lines.append("  \(label) average · \(bytes(trend,"averageHostWriteBytesPerDay")) host writes/day over \(days) days · \(count) checks")
+      } else if row["driveID"] is String, row["hostBytesWrittenExact"] is String,
+                row["state"] as? String == "fresh" {
+        lines.append("  Daily average needs 3 matching checks spanning at least 24 hours and 51.2 MB of counted writes within 30 days.")
+      }
       if let delta = row["change"] as? ObjectMap, let state = delta["state"] as? String {
         if state == "measured" || state == "historical", let seconds = delta["seconds"] as? Int {
           if state == "historical" { lines.append("  Historical interval ending \(instant)") }
           var parts = [String]()
-          if delta["hostBytesWrittenExact"] is String {
-            parts.append(bytes(delta,"hostBytesWritten") + " host writes")
+          if let exact = delta["hostBytesWrittenExact"] as? String {
+            parts.append(exact == "0" ? "No change in rounded host write counter" :
+                         bytes(delta,"hostBytesWritten") + " host writes (rounded)")
           }
+          if let commands = delta["hostWriteCommandsExact"] as? String { parts.append("+\(commands) write commands") }
+          if let cycles = delta["powerCyclesExact"] as? String { parts.append("+\(cycles) power cycles") }
+          if let losses = delta["unsafeShutdownsExact"] as? String { parts.append("+\(losses) unsafe shutdowns") }
           if let wear = delta["percentUsedPoints"] as? Int, wear > 0 {
             parts.append("Endurance used +\(wear) percentage " + (wear == 1 ? "point" : "points"))
           }
           if let errors = delta["mediaErrorsExact"] as? String { parts.append("+\(errors) media errors") }
           if !parts.isEmpty { lines.append("  Over \(seconds)s · " + parts.joined(separator:" · ")) }
+          if let low = delta["hostBytesWrittenLowerExact"] as? String,
+             let high = delta["hostBytesWrittenUpperExact"] as? String {
+            lines.append("  Host write range from counter rounding · \(low) to \(high) B")
+          }
           if let observed = delta["observed"] as? ObjectMap {
             let label = observed["ioKind"] as? String == "transfer" ? "AI transfers" : "AI process writes"
             lines.append("  Whole machine during this interval · \(bytes(observed,"hostWriteBytes")) host · \(bytes(observed,"aiWriteBytes")) \(label)")

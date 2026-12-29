@@ -18,6 +18,96 @@ enum ArchiveProcessIO {
   }
 }
 
+/// A fixed number of time buckets, accumulated in the same archive pass as
+/// the full-period report. Only polls with a measurement for a given field
+/// contribute to its duration. Empty buckets and missing fields stay blank.
+struct ResourceSeries {
+  static let limit = 120
+  private let interval:Range<Int>
+  let step:Int
+  private var buckets = [Int:Bucket]()
+
+  init(_ range:Range<Int>) {
+    interval = range
+    step = max(1,(range.count + Self.limit-1)/Self.limit)
+  }
+
+  private struct Mean {
+    var sum = 0.0, duration = 0.0
+    mutating func observe(_ amount:Double?,seconds:Double) {
+      guard let amount, amount >= 0, amount.isFinite else { return }
+      sum += amount
+      duration += seconds
+    }
+    var value:Double? {
+      guard duration > 0, sum.isFinite else { return nil }
+      return sum/duration
+    }
+  }
+
+  private struct Bucket {
+    var samples = 0, latest = 0
+    var memory:Int?
+    var cpu = Mean(), system = Mean(), reads = Mean(), writes = Mean(), direct = Mean(), children = Mean()
+    mutating func append(_ l:Load) {
+      samples += 1
+      latest = max(latest,l.t)
+      if let n = l.peakMemoryBytes ?? l.memory, n >= 0 { memory = max(memory ?? 0,n) }
+      cpu.observe(l.machineShare.map { $0*l.seconds },seconds:l.seconds)
+      system.observe(l.systemCPU.map { $0*l.seconds },seconds:l.seconds)
+      reads.observe(l.read.map(Double.init),seconds:l.seconds)
+      writes.observe(l.written.map(Double.init),seconds:l.seconds)
+      direct.observe(l.direct.map(Double.init),seconds:l.seconds)
+      children.observe(l.children.map(Double.init),seconds:l.seconds)
+    }
+    var json:ObjectMap {
+      var point:ObjectMap = ["sampleEnd":latest,"samples":samples]
+      point["cpuPercent"] = cpu.value
+      point["systemCPUPercent"] = system.value
+      point["peakMemoryBytes"] = memory
+      point["readBps"] = reads.value
+      point["writeBps"] = writes.value
+      point["directWriteBps"] = direct.value
+      point["childWriteBps"] = children.value
+      return point
+    }
+  }
+
+  mutating func append(_ l:Load) {
+    guard ResourceHistory.valid(l), interval.contains(l.t) else { return }
+    let index = (l.t-interval.lowerBound)/step
+    buckets[index,default:Bucket()].append(l)
+  }
+  var rows:[ObjectMap] { buckets.keys.sorted().compactMap { buckets[$0]?.json } }
+
+  /// A reporter sends no free-form graph labels or process identity. Require
+  /// ordered, distinct buckets inside the exact requested window.
+  static func checked(_ rows:[ObjectMap],range:Range<Int>,samples:Int) throws -> [ObjectMap] {
+    let series = ResourceSeries(range)
+    guard rows.count <= limit, samples >= 0 else { throw FleetTools.corrupt }
+    let keys:Set<String> = ["cpuPercent","systemCPUPercent","peakMemoryBytes","readBps",
+                            "writeBps","directWriteBps","childWriteBps"]
+    var previous = -1, remaining = samples
+    for row in rows {
+      guard let t = row["sampleEnd"] as? Int, range.contains(t),
+            let count = row["samples"] as? Int, count > 0, count <= remaining,
+            let time = row["sampleEnd"] as? NSNumber, !isBoolean(time),
+            let n = row["samples"] as? NSNumber, !isBoolean(n) else { throw FleetTools.corrupt }
+      let index = (t-range.lowerBound)/series.step
+      guard index > previous else { throw FleetTools.corrupt }
+      previous = index
+      remaining -= count
+      for (key,value) in row where key != "samples" && key != "sampleEnd" {
+        guard keys.contains(key), let number = value as? NSNumber, !isBoolean(number),
+              number.doubleValue.isFinite, number.doubleValue >= 0, number.doubleValue < Double(Int.max),
+              key != "peakMemoryBytes" || number as? Int != nil else { throw FleetTools.corrupt }
+      }
+    }
+    guard remaining == 0 else { throw FleetTools.corrupt }
+    return rows
+  }
+}
+
 /// Stream the index, even for --since all. Missing rates never add a zero to
 /// an average, and a gap in collection does not become observed wall time.
 private struct ResourceHistory {
@@ -130,8 +220,14 @@ extension ProcessReport {
         }
         guard let interval = options.interval else { throw EngineFailure(guide) }
         var summary = ResourceHistory(interval: interval)
-        try db.visitLoads(interval.lowerBound, interval.upperBound, storage:.totals) { try summary.append($0) }
-        return summary.json
+        var series = options.details ? ResourceSeries(interval) : nil
+        try db.visitLoads(interval.lowerBound, interval.upperBound, storage:.totals) { load in
+          try summary.append(load)
+          series?.append(load)
+        }
+        var result = summary.json
+        result["series"] = series?.rows
+        return result
       }
     } catch let error as EngineFailure { throw error }
     catch { throw EngineFailure("Resource history unavailable. Check the selected archive.", 2) }

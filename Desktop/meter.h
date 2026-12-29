@@ -123,6 +123,8 @@ struct HostCounters {
 #if defined(Q_OS_LINUX)
     QList<AMLinuxIOCounter> disks;
     bool diskSample = false;
+#elif defined(Q_OS_WIN)
+    uint64_t readStamp = 0, writeStamp = 0;
 #endif
 };
 HostCounters hostCounters();

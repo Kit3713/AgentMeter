@@ -21,7 +21,7 @@ struct ImpactRow: Codable, Identifiable {
   var gpuMsPerSecond: Double?
   var id: Int, parent: Int, root: Int, name: String, provider: String, child: Bool
   var cpu: Double?, memory: Int?, read: Int?, written: Int?
-  // A partial Linux reading contains only paired, stable task lifetimes.
+  // A Linux reading can include stable pairs and verified in-interval thread starts.
   var taskIOPartial: Bool? = nil
 }
 struct Load: Codable {

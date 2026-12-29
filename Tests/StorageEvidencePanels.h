@@ -1,0 +1,426 @@
+#pragma once
+#include "../Desktop/fleettools.h"
+#include <atomic>
+
+// Synthetic additions are kept separate from the older shared fixture.
+// No filesystem walks, device probes or agent connections are permitted.
+namespace StorageEvidencePanels {
+inline QJsonObject report(QJsonObject sample, bool managed, bool resume) {
+    const auto from = sample.value("from");
+    auto summary = sample.value("summary").toObject();
+    summary["missingProcessSamples"] = 12;
+    summary["lostProcessEndpoints"] = 7;
+    summary["lostChildEndpoints"] = 4;
+    summary["endpointCoveragePartial"] = true;
+    sample["summary"] = summary;
+    sample["ioSource"] = "Linux paired task storage counters";
+    sample["timeZone"] = "UTC";
+    auto devices = sample.value("devices").toObject();
+    auto drive = devices.value("devices").toArray().first().toObject();
+    drive["percentUsed"] = 10;
+    drive["ageSeconds"] = 30;
+    drive["availableSparePct"] = 8;
+    drive["spareMarginPoints"] = -2;
+    drive["criticalWarning"] = 1;
+    drive["criticalWarningReasons"] = QJsonArray{"Available spare below threshold"};
+    drive["health"] = "warning";
+    drive["hostWriteCommandsExact"] = "18446744073709551617";
+    drive["powerCycles"] = 72;
+    drive["enduranceWindow"] = QJsonObject{{"from",from},{"until",drive.value("sampledAt")},{"samples",8},
+        {"firstPercentUsed",10},{"lastPercentUsed",10},{"changePoints",0}};
+    drive["writeTrend"] = QJsonObject{{"state","measured"},{"from",from},{"until",drive.value("sampledAt")},
+        {"samples",8},{"seconds",604770},{"hostBytesWritten",1512000000000LL},{"averageHostWriteBytesPerDay",216010714817LL}};
+    drive["change"] = QJsonObject{{"state","measured"},{"previousAt",1798415910},{"seconds",60},
+        {"hostBytesWritten",0},{"hostBytesWrittenLower",0},{"hostBytesWrittenUpper",511488},
+        {"hostWriteCommands",2},{"powerCycles",0}};
+    devices["devices"] = QJsonArray{drive};
+    devices["alerts"] = QJsonObject{{"current",1},{"historical",0}};
+    sample["devices"] = devices;
+    auto footprint = sample.value("footprint").toObject();
+    const QJsonObject peak{{"from",from},{"until",1798324200},{"homeUsedChangeBytes",24000000000LL},
+        {"toolChangeBytes",6000000000LL},{"gapBytes",18000000000LL},{"scopeVerified",false}};
+    footprint["balance"] = QJsonObject{{"state","reported"},{"from",from},{"until",footprint.value("at")},
+        {"samples",4},{"homeUsedChangeBytes",2000000000LL},{"toolChangeBytes",4000000000LL},
+        {"gapBytes",-2000000000LL},{"stale",true},{"scopeVerified",false},{"peak",peak}};
+    sample["footprint"] = footprint;
+    auto entry = sample.value("folders").toObject().value("folders").toArray().first().toObject();
+    if (managed) {
+        entry["id"] = QString(32,'a');
+        // Even a legacy or unexpected plaintext label stays out of the
+        // managed view. Only rank and measured storage should be visible.
+        entry["largest"] = QJsonArray{QJsonObject{{"name","synthetic-private-folder"},
+            {"allocatedBytes",71000000000LL},{"allocatedGrowthBytes",28000000000LL}}};
+    }
+    QJsonObject build{{"name",".build"},{"files",450},{"createdBytes",4000000000LL},
+        {"allocatedBytes",7000000000LL},{"unchangedBytes",3000000000LL},{"changedBytes",900000000},
+        {"privateBytes",QJsonValue::Null}};
+    if (!resume) build["growthBytes"] = -1500000000;
+    const QJsonObject target{{"name","Cargo build"},{"files",110},{"createdBytes",0},{"allocatedBytes",1000000000}};
+    QJsonObject analysis{{"state",resume ? "in-progress" : "reported"},{"resumable",resume},
+        {"from",from},{"until",1798324200},{"startedAt",1798415810},{"sampledAt",1798415910},{"entries",570},
+        {"passes",2},{"allocatedBytes",8000000000LL},{"createdBytes",4000000000LL},{"unchangedBytes",3000000000LL},
+        {"changedBytes",900000000},{"unknownCreatedBytes",1000000000},{"coveragePct",87.5},{"privateBytes",QJsonValue::Null},
+        {"basis","footprint"},{"rows",QJsonArray{build,target}}};
+    if (!resume) analysis["baselineAt"] = 1797812200;
+    entry["analysis"] = analysis;
+    sample["folders"] = QJsonObject{{"folders",QJsonArray{entry}}};
+    return sample;
+}
+
+inline QString text(const QWidget *panel,const char *name) {
+    const auto *item = panel->findChild<QLabel *>(name);
+    return item && item->isVisible() ? item->text() : QString();
+}
+
+inline QString details(QWidget *panel,const char *name) {
+    auto *button = panel->findChild<QPushButton *>(name);
+    if (!button || !button->isVisible()) return {};
+    button->click();
+    auto *page = QApplication::activeModalWidget();
+    if (!page) return {};
+    auto *body = page->findChild<QPlainTextEdit *>("storageDetailsText");
+    const auto value = body ? body->toPlainText() : QString();
+    page->close();
+    QCoreApplication::processEvents();
+    return value;
+}
+
+// The machine picker opts into the local layout with scoped callbacks.
+// A host switch destroys this instance and its open dialogs.
+inline bool dashboardNavigation(const QJsonObject &snapshot) {
+    const auto fail = [](int line) { qWarning() << "Managed Storage assertion at line" << line; return false; };
+    using Pair = QPair<QString,QString>;
+    QList<Pair> periods, reviews;
+    QList<QStringList> drill;
+    int back = 0;
+    QScrollArea scroll;
+    scroll.setWidgetResizable(true);
+    scroll.resize(852,700);
+    const auto update = [&periods](QString start,QString end){ periods << Pair{start,end}; };
+    const auto review = [&reviews](QString op,QString id){ reviews << Pair{op,id}; };
+    auto *panel = new StoragePanel(nullptr,snapshot,[&drill](QStringList args){ drill << args; },
+        [&reviews](QString id){ reviews << Pair{"folder-scan",id}; });
+    panel->setManagedControls("7d",{},update,review);
+    const QSet<QString> allowed{"write-budget","footprint-scan","health-refresh","disk-audit",
+        "footprint-schedule","health-schedule","folder-schedule"};
+    panel->setManagedActions(allowed);
+    panel->setScanReviewAvailable(true);
+    scroll.setWidget(panel);
+    scroll.show();
+    QCoreApplication::processEvents();
+    auto *period = panel->findChild<QComboBox *>("storagePeriod");
+    auto *presets = panel->findChild<QButtonGroup *>();
+    auto *first = panel->findChild<QDateEdit *>("storageSince");
+    auto *last = panel->findChild<QDateEdit *>("storageThrough");
+    const auto button = [panel](const char *key){ return panel->findChild<QPushButton *>(key); };
+    auto *refresh = button("storageRefresh");
+    auto *apply = button("storageApply");
+    if (!period || !presets || !first || !last || !refresh || !refresh->isVisible() || !apply ||
+        period->currentData()!="7d" || presets->checkedId()!=period->currentIndex() ||
+        !periods.isEmpty() || !reviews.isEmpty() || !drill.isEmpty()) return fail(__LINE__);
+    const auto prefix = qEnvironmentVariable("AGENTMETER_TEST_VIEW");
+    if (!prefix.isEmpty() && !panel->grab().save(prefix+"-storage-selected.png")) return fail(__LINE__);
+    refresh->click();
+    if (periods!=QList<Pair>{{"7d",{}}}) return fail(__LINE__);
+    for (const auto &value : QStringList{"24h","7d","30d","90d"}) {
+        const int index = period->findData(value);
+        const auto before = periods.size();
+        if (period->isVisible()) period->setCurrentIndex(index);
+        else {
+            auto *option = presets->button(index);
+            if (!option || !option->isVisible()) return fail(__LINE__);
+            option->click();
+        }
+        if (periods.size()!=before+1 || periods.last()!=Pair{value,{}}) return fail(__LINE__);
+    }
+    scroll.resize(440,600);
+    QCoreApplication::processEvents();
+    period->setCurrentIndex(period->findData("custom"));
+    if (!period->isVisible() || !apply->isVisible() || periods.size()!=5) return fail(__LINE__);
+    first->setDate(QDate(2025,1,1));
+    last->setDate(QDate(2025,4,1));
+    apply->click();
+    if (periods.size()!=5 || !text(panel,"storageStatus").contains("90 days")) return fail(__LINE__);
+    last->setDate(QDate(2025,1,3));
+    apply->click();
+    if (periods.size()!=6 || periods.last()!=Pair{"1735689600","1735948800"} || scroll.horizontalScrollBar()->maximum())
+        return fail(__LINE__);
+    panel->setManagedActions({});
+    if (button("storageMeasure")->isEnabled() || button("storageHealth")->isEnabled() ||
+        !details(panel,"storageAddFolder").contains("selected machine") || panel->findChild<QFileDialog *>())
+        return fail(__LINE__);
+    panel->setManagedActions(allowed);
+    for (const auto &action : QList<Pair>{{"storageBudget","write-budget"},{"storageMeasure","footprint-scan"},
+            {"storageHealth","health-refresh"},{"storageDiskAudit","disk-audit"}}) {
+        auto *control = panel->findChild<QPushButton *>(action.first);
+        if (!control || !control->isVisible() || !control->isEnabled()) return fail(__LINE__);
+        control->click();
+        if (reviews.isEmpty() || reviews.last()!=Pair{action.second,{}} || QApplication::activeModalWidget()) return fail(__LINE__);
+    }
+    for (const auto &entry : QList<Pair>{{"storageDataDetails","footprint-schedule"},
+            {"storageHealthDetails","health-schedule"},{"storageFolderDetails","folder-schedule"}}) {
+        panel->findChild<QPushButton *>(entry.first)->click();
+        auto *dialog = QApplication::activeModalWidget();
+        auto *schedule = dialog ? dialog->findChild<QPushButton *>("fleetStorageSchedule") : nullptr;
+        if (!schedule || !schedule->isEnabled()) return fail(__LINE__);
+        panel->setManagedActions({});
+        if (schedule->isEnabled()) return fail(__LINE__);
+        panel->setManagedActions(allowed);
+        schedule->click();
+        QCoreApplication::processEvents();
+        const auto id = entry.second=="folder-schedule" ? QString(32,'a') : QString();
+        if (reviews.last()!=Pair{entry.second,id} || QApplication::activeModalWidget()) return fail(__LINE__);
+    }
+    panel->setManagedActions({});
+    button("storageHealth")->click();
+    button("storageExplore")->click();
+    if (reviews.size()!=7 || drill.size()!=1 || drill.last().value(1)!="writers" || drill.last().contains("--labels"))
+        return fail(__LINE__);
+    auto *hour = new StoragePanel(nullptr,snapshot,StoragePanel::Inspect{});
+    hour->setManagedControls("1735689600","1735693200",update,review);
+    hour->setManagedBack([&back]{ ++back; });
+    scroll.setWidget(hour);
+    hour->show();
+    QCoreApplication::processEvents();
+    auto *all = hour->findChild<QPushButton *>("storageAllDates");
+    if (!all || !all->isVisible()) return fail(__LINE__);
+    hour->findChild<QPushButton *>("storageRefresh")->click();
+    all->click();
+    return periods.size()==7 && periods.last()==Pair{"1735689600","1735693200"} && back==1 && reviews.size()==7;
+}
+
+template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
+    using namespace DiskWidgets;
+    const auto fail = [](int line) { qWarning() << "Storage evidence assertion at line" << line; return false; };
+    const auto initial = report(sample,false,true);
+    const auto completed = report(sample,false,false);
+    const auto id = initial.value("folders").toObject().value("folders").toArray().first().toObject().value("id").toString();
+    struct State {
+        std::atomic<int> scans{0}, reads{0}, live{0}, unexpected{0};
+        std::atomic<bool> stale{false}, viewer{false}, revoked{false};
+    };
+    auto calls = std::make_shared<State>();
+    const auto query = [calls,initial,completed,id](const QStringList &args) -> QJsonObject {
+        if (args==QStringList{"storage","--labels","--json","--since","7d"}) {
+            ++calls->reads;
+            return calls->scans ? completed : initial;
+        }
+        if (args==QStringList{"storage","folders","scan","--id",id,"--labels","--json"}) ++calls->scans;
+        else ++calls->unexpected;
+        return {};
+    };
+    QScrollArea scroll;
+    scroll.setWidgetResizable(true);
+    scroll.resize(440,620);
+    auto *local = new StoragePanel(nullptr,query);
+    scroll.setWidget(local);
+    scroll.show();
+    auto *scan = local->findChild<QPushButton *>("storageScan");
+    auto *investigate = local->findChild<QPushButton *>("storageInvestigate");
+    if (!scan || !investigate || !wait([&]{ return scan->isVisible() && scan->isEnabled() && calls->reads==1; }) ||
+        scan->text()!="Continue scan" || calls->scans || calls->unexpected) return fail(__LINE__);
+    if (!text(local,"storageBalanceAmounts").contains(signedBytes(4000000000LL)) ||
+        !text(local,"storageBalanceGap").contains(signedBytes(-2000000000LL)) ||
+        !text(local,"storageBalanceDates").contains("Stale") || !text(local,"storageBalanceNote").contains("volume ID") ||
+        !text(local,"storageBalancePeak").contains(signedBytes(18000000000LL)) ||
+        !text(local,"storageProcessCoverage").contains("12") || !text(local,"storageProcessCoverage").contains("Partial") ||
+        !text(local,"storageProcessCoverage").contains("7 · Children included · 4") ||
+        !text(local,"storageProcessCoverage").contains("lack process exit counts") ||
+        !text(local,"storageDeviceDelta").contains(QLocale().toString(511488)) ||
+        !text(local,"storageDeviceTrend").contains(bytes(216010714817LL)) ||
+        !text(local,"storageHealthState").contains("below threshold") ||
+        text(local,"storageEnduranceWindow").count(percent(10))!=2 || !text(local,"storageWear").contains("before AgentMeter") ||
+        !text(local,"storageEnduranceWindow").contains("Rounding")) return fail(__LINE__);
+    if (!text(local,"storageRetained").contains(bytes(4000000000LL)) ||
+        !text(local,"storageRetainedRows").startsWith(".build") || !text(local,"storageRetainedRows").contains(bytes(0)) ||
+        !text(local,"storageRetainedCoverage").contains(percent(87.5))) return fail(__LINE__);
+    investigate->click();
+    QCoreApplication::processEvents();
+    if (!scroll.verticalScrollBar()->value() || calls->scans) return fail(__LINE__);
+    const auto health = details(local,"storageHealthDetails");
+    const auto folder = details(local,"storageFolderDetails");
+    if (!health.contains("18446744073709551617") || !health.contains("Power cycles · 0") ||
+        !health.contains("zero change") || !folder.contains("APFS private allocation · —") ||
+        !folder.contains("Net change · —") || !folder.contains("previous complete") ||
+        !details(local,"storageDataDetails").contains(signedBytes(18000000000LL))) return fail(__LINE__);
+    const auto prefix = qEnvironmentVariable("AGENTMETER_TEST_VIEW");
+    for (int width : {360,440,1050}) {
+        scroll.resize(width,620);
+        QCoreApplication::processEvents();
+        if (scroll.horizontalScrollBar()->maximum() || scan->width()<scan->fontMetrics().horizontalAdvance(scan->text()))
+            return fail(__LINE__);
+        if (width>=440 && !prefix.isEmpty() && !local->grab().save(prefix+"-storage-evidence-"+QString::number(width)+".png"))
+            return fail(__LINE__);
+    }
+    scan->click();
+    if (!wait([&]{ return scan->isEnabled() && calls->reads==2; }) ||
+        calls->scans!=1 || calls->unexpected || scan->text()!="Scan now" ||
+        !details(local,"storageFolderDetails").contains(signedBytes(-1500000000))) return fail(__LINE__);
+    const auto expectedRanking = text(local,"storageRetainedRows");
+    scroll.hide();
+
+    auto managed = report(sample,true,true);
+    const QString host("desk"), machine(32,'b');
+    const auto now = QDateTime::currentSecsSinceEpoch();
+    QJsonObject meta{{"host",host},{"machineID",machine},{"permission","storage"},{"sampledAt",now},
+        {"expiresAt",now+600},{"source","cached"},{"stale",false}};
+    managed["fleet"] = meta;
+    managed["tool"] = "storage";
+    if (!dashboardNavigation(managed)) return fail(__LINE__);
+    const auto request = [calls,managed,host,machine](const QStringList &args) -> QJsonObject {
+        if (args==QStringList{"manage","list","--json"})
+            return {{"rows",QJsonArray{QJsonObject{{"host",host},{"machineID",machine},
+                {"role",calls->viewer ? "viewer" : "operator"}}}}};
+        if (args==QStringList{"manage","tools",host,"--json"}) {
+            const QJsonObject tool{{"name","storage"},{"area","Storage"},{"page","Overview"},{"displayType","storage"},
+                {"permission","storage"},{"arguments",QJsonArray{"storage"}},{"range",true},{"access","authorized"},
+                {"expiresAt",managed.value("fleet").toObject().value("expiresAt")}};
+            const QJsonObject action{{"name","folder-scan"},{"eligibleRole",!calls->revoked},{"requiresPreview",true},
+                {"required","storage-control"},{"requiresAll",QJsonArray{"storage","storage-control"}}};
+            auto health = action;
+            health["name"] = "health-refresh";
+            return {{"host",host},{"machineID",machine},{"enrolled",true},{"controlRoute",true},
+                {"tools",QJsonArray{tool}},{"actions",QJsonArray{action,health}}};
+        }
+        if (args==QStringList{"manage","inspect",host,"storage","--since","7d","--expected-id",machine,
+                             "--source","cached","--json"}) {
+            auto result = managed;
+            if (calls->stale) {
+                auto info = managed.value("fleet").toObject();
+                info["stale"] = true;
+                result["fleet"] = info;
+            }
+            return result;
+        }
+        if (args.contains("live")) {
+            const QList<QStringList> periods{{"7d"},{"30d"},{"30d"},{"1735689600","--until","1735948800"}};
+            const int index = calls->live++;
+            const auto start = QStringList{"manage","inspect",host,"storage","--since"};
+            const auto target = QStringList{"--expected-id",machine,"--source","live","--json"};
+            if (index<periods.size() && args==start+periods.at(index)+target) {
+                auto result = managed;
+                auto info = result.value("fleet").toObject();
+                info["source"] = "live";
+                result["fleet"] = info;
+                return result;
+            }
+        }
+        ++calls->unexpected;
+        return {{"error","Unexpected request"}};
+    };
+    bool review = false;
+    FleetToolsPanel fleet(nullptr,host,"Storage","Overview",[&](bool show){ review = show; },request);
+    fleet.resize(660,560);
+    fleet.show();
+    auto *body = fleet.findChild<QScrollArea *>("fleetToolBody");
+    if (!body || !wait([&]{ return body->widget() && body->isVisible(); })) return fail(__LINE__);
+    auto *remote = body->widget();
+    auto *selected = remote->findChild<QComboBox *>("storageFolder");
+    auto *reviewScan = remote->findChild<QPushButton *>("fleetStorageFolderScan");
+    if (!selected || selected->currentText()!="Folder AAAAAAAA" || !reviewScan ||
+        !reviewScan->isEnabled() || reviewScan->text()!="Continue scan…" || review ||
+        text(remote,"storageRetainedRows")!=expectedRanking ||
+        !text(remote,"storageBalanceGap").contains(signedBytes(-2000000000LL)) ||
+        !text(remote,"storageDeviceTrend").contains(bytes(216010714817LL))) return fail(__LINE__);
+    const auto masked = details(remote,"storageFolderDetails");
+    const auto expectedEntry = "Subfolder 1 · " + bytes(71000000000LL) + " on disk · " + bytes(28000000000LL) + " added";
+    if (!masked.contains("Largest entries") || !masked.contains(expectedEntry) || masked.contains("synthetic-private-folder"))
+        return fail(__LINE__);
+    reviewScan->click();
+    const auto action = fleet.selectedAction();
+    if (!review || calls->unexpected || action.operation!="folder-scan" || action.record!=QString(32,'a') ||
+        action.machineID!=machine || action.host!=host) return fail(__LINE__);
+    auto *reload = fleet.findChild<QPushButton *>("fleetToolReload");
+    if (!reload) return fail(__LINE__);
+    review = false;
+    for (auto *condition : {&calls->stale,&calls->viewer,&calls->revoked}) {
+        *condition = true;
+        reload->click();
+        if (!wait([&]{ return body->widget() && body->isVisible(); })) return fail(__LINE__);
+        auto *disabled = body->widget()->findChild<QPushButton *>("fleetStorageFolderScan");
+        if (!disabled || disabled->isEnabled() || text(body->widget(),"storageScanAccess").isEmpty() ||
+            text(body->widget(),"storageRetainedRows")!=expectedRanking) return fail(__LINE__);
+        disabled->click();
+        if (review || calls->unexpected) return fail(__LINE__);
+        *condition = false;
+    }
+    const QJsonObject row{{"actionKind","folder"},{"actionID",QString(32,'a')}};
+    for (const auto &field : QStringList{"stale","permission","expiresAt","freshUntil"}) {
+        auto invalid = managed;
+        auto changed = meta;
+        if (field=="stale") changed[field] = true;
+        else if (field=="permission") changed[field] = "insights";
+        else changed[field] = now;
+        invalid["fleet"] = changed;
+        if (!FleetToolAction::from(row,invalid,true).operation.isEmpty()) return fail(__LINE__);
+    }
+    managed["folders"] = QJsonObject{};
+    if (!FleetToolAction::from(row,managed,true).operation.isEmpty()) return fail(__LINE__);
+    fleet.hide();
+    // Verify the actual machine-picker adapter dispatches only typed reads,
+    // bound to the granted installation. Actions stop at the review form.
+    const QJsonObject route{{"tool","storage"},{"permission","storage"},{"automatic",true},
+        {"arguments",QJsonArray{"storage","--since","7d"}}};
+    const QJsonObject target{{"mode","managed"},{"enrolled",true},{"controlRoute",true},{"host",host},
+        {"label","Fixture laptop"},{"machineID",machine},{"role","operator"},{"platform","Windows"},
+        {"pages",QJsonObject{{"Storage/Overview",route}}}};
+    Dashboard::MachineVisit visit;
+    FleetToolsPanel pinned(nullptr,host,"Storage","Overview",[&](bool show){ review = show; },request);
+    pinned.pinDashboard(target,&visit,[]{});
+    pinned.resize(850,690);
+    pinned.show();
+    auto *reportArea = pinned.findChild<QScrollArea *>("fleetToolBody");
+    const auto loaded = [&](int n) {
+        return wait([&] { return reportArea && reportArea->widget() && reportArea->isVisible() &&
+            reportArea->widget()->objectName()=="storageOverview" && calls->live==n; });
+    };
+    if (!loaded(1) || pinned.findChild<QComboBox *>("fleetToolPeriod")->isVisible()) return fail(__LINE__);
+    auto *period = reportArea->widget()->findChild<QComboBox *>("storagePeriod");
+    auto *group = reportArea->widget()->findChild<QButtonGroup *>();
+    if (!group || !period || period->currentData()!="7d") return fail(__LINE__);
+    if (period->isVisible()) period->setCurrentIndex(period->findData("30d"));
+    else group->button(period->findData("30d"))->click();
+    if (!loaded(2) || reportArea->widget()->findChild<QComboBox *>("storagePeriod")->currentData()!="30d")
+        return fail(__LINE__);
+    reportArea->widget()->findChild<QPushButton *>("storageRefresh")->click();
+    if (!loaded(3)) return fail(__LINE__);
+    auto *dates = reportArea->widget();
+    period = dates->findChild<QComboBox *>("storagePeriod");
+    period->setCurrentIndex(period->findData("custom"));
+    dates->findChild<QDateEdit *>("storageSince")->setDate(QDate(2025,1,1));
+    dates->findChild<QDateEdit *>("storageThrough")->setDate(QDate(2025,1,3));
+    dates->findChild<QPushButton *>("storageApply")->click();
+    if (!loaded(4) || review || calls->unexpected) return fail(__LINE__);
+    auto *check = reportArea->widget()->findChild<QPushButton *>("storageHealth");
+    if (!check || !check->isEnabled() || !check->isVisible()) return fail(__LINE__);
+    check->click();
+    const auto proposal = pinned.selectedAction();
+    if (!review || proposal.operation!="health-refresh" || proposal.machineID!=machine ||
+        proposal.host!=host || calls->live!=4 || calls->unexpected) return fail(__LINE__);
+    pinned.hide();
+    // A historical drive interval remains useful while a missing balance
+    // cannot be replaced by a zero from the latest allocation.
+    auto disk = managed.value("devices").toObject();
+    auto drive = disk.value("devices").toArray().first().toObject();
+    drive["state"] = "stale";
+    drive["observedHealth"] = "warning";
+    auto trend = drive.value("writeTrend").toObject();
+    trend["state"] = "historical";
+    drive["writeTrend"] = trend;
+    drive["change"] = QJsonObject{{"state","historical"},{"seconds",60},{"hostBytesWritten",512000},
+        {"hostBytesWrittenLowerExact","512"},{"hostBytesWrittenUpperExact","1023488"}};
+    disk["devices"] = QJsonArray{drive};
+    managed["devices"] = disk;
+    managed["footprint"] = QJsonObject{{"balance",QJsonObject{{"state","unavailable"}}}};
+    auto *historical = new StoragePanel(nullptr,managed,StoragePanel::Inspect{});
+    scroll.setWidget(historical);
+    scroll.show();
+    QCoreApplication::processEvents();
+    if (!text(historical,"storageDeviceTrend").contains("Historical average") ||
+        !text(historical,"storageDeviceDelta").contains("512 to 1023488 B") ||
+        !text(historical,"storageBalanceNote").contains("two complete") ||
+        !text(historical,"storageBalanceGap").isEmpty() || !text(historical,"storageRetained").isEmpty())
+        return fail(__LINE__);
+    return true;
+}
+} // namespace StorageEvidencePanels

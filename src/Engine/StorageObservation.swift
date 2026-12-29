@@ -99,6 +99,15 @@ struct StorageEvidence: Codable {
   var peakAt: Int?
   var sampled = 0
   var missing = 0
+  // A lost endpoint is already included in missing. Only scalar counts
+  // survive the poll. Older collectors did not distinguish these gaps.
+  var lostProcessEndpoints:Int?
+  var lostChildEndpoints:Int?
+  var endpointCoveragePartial:Bool?
+  // A mixed minute can retain matched subtotals from its clean polls.
+  // Older minutes with gaps did not separate those contributions.
+  var matchedExcludesGaps:Bool?
+  var usableMatch:Bool { missing == 0 || matchedExcludesGaps == true }
   var directOnly = false
   var truncated = false
   var writers: [Writer] = []
@@ -127,6 +136,10 @@ struct StorageEvidence: Codable {
     peakAt = try fields.decodeIfPresent(Int.self,forKey:.peakAt)
     sampled = try fields.decode(Int.self,forKey:.sampled)
     missing = try fields.decode(Int.self,forKey:.missing)
+    lostProcessEndpoints = try fields.decodeIfPresent(Int.self,forKey:.lostProcessEndpoints)
+    lostChildEndpoints = try fields.decodeIfPresent(Int.self,forKey:.lostChildEndpoints)
+    endpointCoveragePartial = try fields.decodeIfPresent(Bool.self,forKey:.endpointCoveragePartial)
+    matchedExcludesGaps = try fields.decodeIfPresent(Bool.self,forKey:.matchedExcludesGaps)
     directOnly = try fields.decode(Bool.self,forKey:.directOnly)
     truncated = try fields.decode(Bool.self,forKey:.truncated)
     workLimited = try fields.decodeIfPresent(Bool.self,forKey:.workLimited)
@@ -142,34 +155,54 @@ struct StorageEvidence: Codable {
     }
   }
 
-  init(_ sample: Impact) {
+  init(_ sample: Impact, batch:StorageWork.Batch? = nil) {
     let l = sample.load
     guard am_process_seconds(l.seconds) else { return }
     directOnly = sample.includeChildren == false
     #if os(Linux)
     linuxTaskIO = sample.ioSource == "Linux paired task storage counters"
     #endif
-    if let bytes = l.diskWrite, bytes >= 0 { host = l.seconds }
-    if let bytes = l.written, bytes >= 0 {
-      observed = l.seconds
-      peak = Double(bytes) / l.seconds
-      peakAt = l.t
-      if host > 0 && basis == "storage" {
-        matched = l.seconds
-        matchedHost = l.diskWrite
-        matchedProcess = bytes
+    if let batch {
+      work = batch.leading
+      workLimited = batch.truncated ? true : nil
+      if batch.endpointsChecked {
+        lostProcessEndpoints = batch.departed
+        lostChildEndpoints = batch.departedChildren
+        missing = batch.departed
+      }
+      if !batch.endpointsChecked || (!directOnly && batch.departedChildren == nil) {
+        endpointCoveragePartial = true
       }
     }
     var ranking = Ranking()
-    for row in sample.rows {
+    var ambiguousGaps = Set<Int>()
+    let deduplicate = batch?.incompleteInventory == true && sample.rows.count <= StorageWorkTracker.processLimit
+    for row in sample.rows where !directOnly || !row.child {
       if row.written != nil { sampled += 1 }
-      if row.written == nil || row.taskIOPartial == true { missing += 1 }
+      if row.written == nil || row.taskIOPartial == true {
+        if !deduplicate || ambiguousGaps.insert(row.id).inserted { missing += 1 }
+      }
       guard (row.written ?? 0) > 0 || (row.read ?? 0) > 0 else { continue }
       ranking.add(Writer(Key(row.provider,row.name,row.child),write:row.written,read:row.read))
     }
     writers = ranking.top(Self.maximumWriters)
     truncated = ranking.truncated || ranking.entries.count > writers.count
-    missing += max(0,(l.linked ?? 0) - sample.rows.count)
+    if let linked = l.linked, linked > sample.rows.count {
+      missing += min(1_000_000,linked - sample.rows.count)
+    }
+    if let bytes = l.diskWrite, bytes >= 0 { host = l.seconds }
+    if let bytes = l.written, bytes >= 0 {
+      observed = l.seconds
+      peak = Double(bytes) / l.seconds
+      peakAt = l.t
+      // Keep every measured delta, including verified Linux thread starts.
+      // Compare with host bytes only when the poll has no known gaps.
+      if host > 0 && basis == "storage" && missing == 0 && batch?.incompleteInventory != true {
+        matched = l.seconds
+        matchedHost = l.diskWrite
+        matchedProcess = bytes
+      }
+    }
   }
 
   init(_ items: [StorageEvidence]) {
@@ -181,9 +214,10 @@ struct StorageEvidence: Codable {
     for value in items {
       host += value.host
       observed += value.observed
-      matched += value.matched
+      if value.usableMatch { matched += value.matched }
       sampled += value.sampled
       missing += value.missing
+      if value.endpointCoveragePartial == true { endpointCoveragePartial = true }
       directOnly = directOnly || value.directOnly
       truncated = truncated || value.truncated
       if let next = value.peak, next > (peak ?? -1) { peak = next; peakAt = value.peakAt }
@@ -191,8 +225,14 @@ struct StorageEvidence: Codable {
       if value.workLimited == true { workLimited = true }
       if let paths = value.work { for row in paths { batch.add(row) } }
     }
-    matchedHost = measuredSum(items.map(\.matchedHost))
-    matchedProcess = measuredSum(items.map(\.matchedProcess))
+    lostProcessEndpoints = measuredSum(items.map(\.lostProcessEndpoints))
+    lostChildEndpoints = measuredSum(items.map(\.lostChildEndpoints))
+    if lostProcessEndpoints != nil && items.contains(where:{ $0.lostProcessEndpoints == nil }) {
+      endpointCoveragePartial = true
+    }
+    matchedHost = measuredSum(items.map { $0.usableMatch ? $0.matchedHost : nil })
+    matchedProcess = measuredSum(items.map { $0.usableMatch ? $0.matchedProcess : nil })
+    if missing > 0 && matched > 0 { matchedExcludesGaps = true }
     writers = ranking.top(Self.maximumWriters)
     truncated = truncated || ranking.truncated || ranking.entries.count > writers.count
     if items.contains(where:{ $0.work != nil }) { work = batch.leading }
@@ -207,9 +247,9 @@ struct StorageEvidence: Codable {
 }
 
 extension Impact {
-  func storageReading(capacity: Bool = false) -> Load {
+  func storageReading(capacity: Bool = false, batch:StorageWork.Batch? = nil) -> Load {
     var value = load
-    var evidence = StorageEvidence(self)
+    var evidence = StorageEvidence(self,batch:batch)
     if capacity { evidence.captureCapacity() }
     value.storage = evidence
     return value
@@ -242,10 +282,7 @@ struct StorageWindow {
     }
     let batch = tracker.observe(impact,meter:meter,matchFolders:capacity)
     guard valid, l.t > (pending.last?.t ?? 0) else { return }
-    var reading = impact.storageReading()
-    reading.storage?.work = batch.leading
-    reading.storage?.missing += batch.departed
-    reading.storage?.workLimited = batch.truncated ? true : nil
+    let reading = impact.storageReading(batch:batch)
     items.append(reading)
     duration += l.seconds
     if duration >= 60 || items.count >= 120 { flush(capacity:capacity) }

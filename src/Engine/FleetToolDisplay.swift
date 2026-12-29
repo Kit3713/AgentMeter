@@ -61,6 +61,9 @@ struct FleetToolDisplay {
     rows[last]["actionID"] = id
     rows[last]["actionKind"] = kind
     rows[last]["state"] = item["state"] as? String
+    if kind == "folder", let analysis = item["analysis"] as? Row {
+      rows[last]["resumable"] = analysis["resumable"] as? Bool
+    }
   }
   /// Only copied opaque IDs. The controller chooses the destination report
   /// and revalidates all filters before retrieving a second page.
@@ -403,7 +406,7 @@ struct FleetToolDisplay {
       }
       notes.append("Remaining allowance at the time of the reading. A missing percentage is unknown.")
       if query.name == .quotas && query.quotaWait != true {
-        notes.append("For scripts, use the full account ID to wait for usage to fall below a threshold. Example command")
+        notes.append("Scripts can use the full account ID to wait for usage to fall below a threshold.")
         notes.append("agentmeter manage wait HOST ACCOUNT_ID --window 7d --below 80 --timeout 600 --source live")
       }
     case .analytics,.analyticsCosts:
@@ -724,6 +727,10 @@ struct FleetToolDisplay {
     case .storage, .writers:
       show("Host writes",size(summary["hostWriteBytes"]),"\(number(summary["coveragePct"],"%")) coverage")
       show(processLabel,size(summary["aiWriteBytes"]),"\(size(summary["directWriteBytes"])) direct · \(size(summary["childWriteBytes"])) child tools")
+      if let lost = summary["lostProcessEndpoints"] as? Int {
+        let suffix = summary["endpointCoveragePartial"] as? Bool == true ? " · limited coverage" : ""
+        show("Missed final samples",number(lost),"\(number(summary["lostChildEndpoints"])) child tools\(suffix)")
+      }
       for entry in data { show(text(entry["title"]),size(entry["writeBytes"]),text(entry["subtitle"])) }
       notes += result["notes"] as? [String] ?? []
     case .health:
@@ -734,12 +741,36 @@ struct FleetToolDisplay {
         let label = text(item["source"])
         show(label,number(item["percentUsed"],"%"),"Endurance used · \(text(item["health"])) · \(time(item["sampledAt"]))")
         show("Lifetime host writes",size(item["hostBytesWritten"]),"\(number(item["temperatureC"]," °C")) · \(number(item["mediaErrors"])) media errors")
+        if let span = item["enduranceWindow"] as? Row {
+          show("Firmware estimate",number(span["firstPercentUsed"],"%") + " → " + number(span["lastPercentUsed"],"%"),
+               "\(time(span["from"])) – \(time(span["until"])) · \(number(span["samples"])) readings")
+        }
+        if let trend = item["writeTrend"] as? Row {
+          show("Average host writes",size(trend["averageHostWriteBytesPerDay"]) + "/day",
+               "\(time(trend["from"])) – \(time(trend["until"])) · \(number(trend["samples"])) readings")
+        }
+        if let delta = item["change"] as? Row, let lower = delta["hostBytesWrittenLower"] as? Int,
+           let upper = delta["hostBytesWrittenUpper"] as? Int {
+          show("Host write range",size(lower) + " – " + size(upper),"Counter rounding · Since \(time(delta["previousAt"]))")
+        }
+        if let margin = item["spareMarginPoints"] as? Int {
+          show("Spare margin",number(margin," points"),"Spare capacity above the device threshold")
+        }
+        if let reasons = item["criticalWarningReasons"] as? [String] { notes += reasons }
         if item["state"] as? String == "stale" { partial = true }
       }
       if records("devices").isEmpty { notes.append("The target has no saved health reading.") }
-      notes.append("Wear is a drive-wide estimate. Lifetime bytes are device counters, not AI totals.")
+      notes.append("The SSD estimates lifetime endurance used. A percentage can stay unchanged across writes. Device counters include all workloads.")
     case .footprint:
       show("Known AI allocation",size(result["allocatedBytes"]),"\(text(result["state"])) · Measured \(time(result["at"]))")
+      if let gap = result["balance"] as? Row, gap["state"] as? String == "reported" {
+        show("Unexplained change",size(gap["gapBytes"]),"\(time(gap["from"])) – \(time(gap["until"])) · Home used minus known tool growth")
+        if let peak = gap["peak"] as? Row, peak["gapBytes"] as? Int != gap["gapBytes"] as? Int {
+          show("Largest rise",size(peak["gapBytes"]),"\(time(peak["from"])) – \(time(peak["until"]))")
+        }
+        if gap["scopeVerified"] as? Bool != true { notes.append("Earlier measurements lack comparable volume identities.") }
+        notes.append("The difference can include other apps and shared blocks. Inspect registered build folders for evidence.")
+      }
       if let change = result["homeUsedChangeBytes"] as? Int {
         show("Home volume change",size(change),"Change since \(time(result["baselineAt"])) · AI folders \(size(result["growthBytes"]))")
       }
@@ -751,6 +782,16 @@ struct FleetToolDisplay {
         if let id = item["id"] as? String { note += "\nFolder ID " + id }
         show(masked("Folder",item["id"]),size(item["allocatedBytes"]),note)
         if !stale { action("folder",item) }
+        if let analysis = item["analysis"] as? Row {
+          let progress = analysis["resumable"] as? Bool == true ? " · Continue scan to finish" : ""
+          show("  Files created",size(analysis["createdBytes"]),"\(time(analysis["from"])) – \(time(analysis["until"])) · Current allocation\(progress)")
+          if let bytes = analysis["createdPrivateBytes"] as? Int {
+            show("  Private allocation",size(bytes),"APFS private bytes in those files")
+          }
+          for row in analysis["rows"] as? [Row] ?? [] where (row["createdBytes"] as? Int ?? 0) > 0 {
+            show("  " + text(row["name"]),size(row["createdBytes"]),"Created in period · Total \(size(row["allocatedBytes"]))")
+          }
+        }
         for category in item["categories"] as? [Row] ?? [] {
           show("  " + text(category["name"]),size(category["allocatedBytes"]),"Change \(size(category["allocatedGrowthBytes"]))")
         }
@@ -787,7 +828,11 @@ struct FleetToolDisplay {
     case .local:
       show("Configured",bool(result["configured"]),"Usage feed readable \(bool(result["readable"]))")
     }
-    return ["title":query.name.titles.title,"subtitle":query.name.titles.description,"partial":partial,
-            "rows":rows,"notes":notes]
+    var display:Row = ["title":query.name.titles.title,"subtitle":query.name.titles.description,"partial":partial,
+                       "rows":rows,"notes":notes]
+    if let usage = MachineUsagePanel.managed(query:query,report:result,stale:stale) { display["usage"] = usage }
+    display["activity"] = FleetActivityPresentation.managed(query,report:result,platform:platform,stale:stale)
+    display["system"] = FleetSystemPresentation.managed(query.name,report:result,platform:platform)
+    return display
   }
 }

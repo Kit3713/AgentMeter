@@ -97,15 +97,6 @@ extension Store {
 struct OperationsView: View {
   @ObservedObject var store: Store
   let data: ViewData
-  private var management:some View {
-    FleetControlView(initialHost:store.managementTarget,takeSelection:{
-      defer { store.managementSelection = nil }
-      return store.managementSelection
-    }) { host in
-      store.managementTarget = host
-      store.fleetTools = FleetToolLaunch(host:host,page:.storage)
-    }
-  }
   @ViewBuilder var body: some View {
     switch store.page {
     case .agents: SessionView(store:store,d:data)
@@ -119,8 +110,7 @@ struct OperationsView: View {
     case .liveIO: SystemView(store:store,d:store.frozen ?? data,disk:true)
     case .local: LocalView(store:store,d:data)
     case .lab: LabView(session:store.labSession)
-    case .machines: MachineList(now:data.meter.updated,state:store.inventory,local:data)
-    case .management: management
+    case .machines, .management: DashboardFleetView(store:store)
     case .diagnostics: DiagnosticsView(store:store,d:data)
     case .incidents: IncidentsView()
     case .settings: SettingsView(store:store)

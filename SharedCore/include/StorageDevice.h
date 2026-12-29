@@ -27,6 +27,7 @@ typedef struct {
 
 typedef struct {
     AMStorageCount unitsRead, unitsWritten, powerOnHours, mediaErrors, unsafeShutdowns;
+    AMStorageCount hostWriteCommands, powerCycles;
     int32_t temperatureKelvin, availableSpare, spareThreshold, percentUsed, criticalWarning;
     uint8_t localTag[32]; // keyed local correlation only, never exposed on a wire
     int32_t identified;

@@ -2,6 +2,7 @@
 #include "activitydelegate.h"
 #include "workspace.h"
 #include "fleettools.h"
+#include "machineview.h"
 #include "discoverypanel.h"
 #include "hub.h"
 #include "claudeconnection.h"
@@ -193,7 +194,29 @@ class Window : public QWidget {
     Dashboard::SectionTabs *sectionTabs = new Dashboard::SectionTabs;
     Dashboard::Panels *details = new Dashboard::Panels;
     FleetToolsPanel *managedTools = nullptr;
+    FleetToolsPanel *machinePanel = nullptr;
+    QVBoxLayout *machineCenter = new QVBoxLayout;
+    QLabel *machineWaiting = new QLabel;
+    QWidget *machineInfo = new QWidget;
+    QLabel *machineInfoTitle = new QLabel, *machineInfoSource = new QLabel, *reportedUsage = new QLabel;
+    QPushButton *machineAccess = new QPushButton("Manage access…");
+    QPushButton *machineUsage = new QPushButton("Usage history");
+    Dashboard::MachineOverview *allMachines = new Dashboard::MachineOverview;
+    QWidget *fleetBar = new QWidget;
+    QPushButton *advancedFleet = new QPushButton("Connections and details");
     QPushButton *machineChoice = new QPushButton;
+    // Keep the menu outside the rail's transparent child style.
+    QMenu *machineMenu = new QMenu(this);
+    QJsonArray machineRows{Dashboard::localMachine()};
+    QJsonObject machine;
+    QString machineIssue;
+    Dashboard::MachineVisit visit;
+    Page lastMachinePage = Page::Agents;
+    bool machineSettings = false;
+    bool readingMachines = false, machinesAgain = false, machineMissing = false;
+    quint64 machineRevision = 0;
+    qint64 lastInventory = 0;
+    FleetToolsPanel::Query machineQuery;
     QGridLayout *toolbar = new QGridLayout;
     QScrollArea *navigation = new QScrollArea;
     QPushButton *connection = new QPushButton("Connect usage…");
@@ -507,7 +530,7 @@ class Window : public QWidget {
         },"Check the alias, permissions or 16-host limit.");
     }
     void refreshFleet() {
-        if (TestProfile::interactive() || currentPage!=Page::Machines) return;
+        if (TestProfile::interactive() || currentPage!=Page::Machines || !advancedFleet->isChecked()) return;
         if (readingFleet) { readAgain=true; return; }
         readingFleet=true;
         const auto folder=prefs.value("fleetFolder").toString();
@@ -530,7 +553,7 @@ class Window : public QWidget {
         }));
     }
     void renderFleet(const FleetView &view) {
-        if (currentPage!=Page::Machines) return;
+        if (currentPage!=Page::Machines || !advancedFleet->isChecked()) return;
         const auto error=Hub::inventoryError(view.inventory);
         const auto f=error.isEmpty() ? view.inventory : QJsonObject{};
         const auto live=f["hosts"].toInt();
@@ -722,13 +745,230 @@ class Window : public QWidget {
     void highlight()
     {
         const int active = Dashboard::sectionOf(currentPage);
-        for (int i = 0; i < links.size(); ++i) links.at(i)->setChecked(i == active);
+        for (int i = 0; i < links.size(); ++i) links.at(i)->setChecked(!machineSettings && i == active);
         for (auto *button : std::as_const(providers)) button->setChecked(source == button->text());
-        heading->setText(QString::fromLatin1(Dashboard::sections().at(active).name));
+        heading->setText(machineSettings ? QString("Settings") : QString::fromLatin1(Dashboard::sections().at(active).name));
     }
     bool showsUsage() const
     {
-        return currentPage == Page::Agents || currentPage == Page::History;
+        return !remotePage() && (currentPage == Page::Agents || currentPage == Page::History);
+    }
+    bool fleetSection() const { return currentPage==Page::Machines || currentPage==Page::Management; }
+    bool remotePage() const { return !machine.isEmpty() && !fleetSection(); }
+    bool localPage() const { return machine.isEmpty() && !fleetSection(); }
+
+    void machineCaption() {
+        const auto label = fleetSection() ? QString("All machines") : machine.isEmpty() ? QString("This computer") :
+                           Dashboard::machineName(machine);
+        const auto title = machineChoice->fontMetrics().elidedText(label,Qt::ElideRight,qMax(86,rail->width()-93));
+        machineChoice->setText(collapsed ? QString() : "  "+title);
+        machineChoice->setAccessibleName(label);
+        const auto hint = label+"  ·  Switch machine";
+        machineChoice->setToolTip(Qt::convertFromPlainText(hint));
+        machineChoice->setAccessibleDescription(hint);
+        machineInfo->setVisible(!collapsed && !localPage());
+        widgetAction->setVisible(localPage() || TestProfile::interactive());
+    }
+
+    void showMachineInfo() {
+        if (localPage()) { machineInfo->hide(); return; }
+        const auto version=machine.value("version").toString();
+        const auto descriptor=fleetSection() ? QString("All machines") :
+            machineMissing ? QString("Unavailable") : machine.value("mode")=="managed" ?
+                QString("Managed computer") : QString("Shared report");
+        machineInfoTitle->setText(descriptor);
+        machineInfoSource->setText(fleetSection() ? QString("Choose a machine to open its dashboard.") :
+            Dashboard::machineDetail(machine)+(version.isEmpty() ? QString() : "\nAgentMeter "+version));
+        machineAccess->setVisible(remotePage() && !machineMissing);
+        const auto entries=machine.value("pages").toObject().value("Usage/History").toObject().value("rows").toArray();
+        QStringList usage;
+        if (remotePage() && !entries.isEmpty()) {
+            usage << (machine.value("fresh").toBool() ? "Reported usage" : "Last reported usage");
+            for (const auto &v : entries) {
+                const auto row=v.toObject();
+                const auto title=row.value("title").toString();
+                const auto value=row.value("value").toString();
+                if (!value.isEmpty()) usage << (title=="Reported usage" ? value : title+"\n"+value);
+            }
+        }
+        reportedUsage->setText(usage.join("\n\n"));
+        reportedUsage->setVisible(!usage.isEmpty());
+        machineUsage->setVisible(!usage.isEmpty());
+        machineInfo->setVisible(!collapsed);
+    }
+
+    void showMachineMenu() {
+        machineMenu->clear();
+        static const QMap<QString,QString> states{{"fresh","Current"},{"stale","Stale"},{"partial","Partial"},
+            {"missing","No report"},{"clock-skew","Check clock"}};
+        for (const auto &v : std::as_const(machineRows)) {
+            const auto row=v.toObject();
+            const bool local=row.value("local").toBool();
+            auto label=Dashboard::machineName(row);
+            if (!local) {
+                const auto os=row.value("platform").toString();
+                if (!os.isEmpty()) label+="   ·   "+os;
+                const auto state=states.value(row.value("state").toString());
+                if (!state.isEmpty()) label+="   ·   "+state;
+                if (row.value("mode")=="report") label+="   ·   Read only";
+            }
+            auto *item=machineMenu->addAction(label.replace("&","&&"));
+            item->setData(row.value("host").toString());
+            item->setToolTip(Dashboard::machineDetail(row));
+            item->setCheckable(true);
+            item->setChecked(!fleetSection() && (local ? machine.isEmpty() : Dashboard::sameMachine(row,machine)));
+            connect(item,&QAction::triggered,this,[this,row] { chooseMachine(row); });
+            if (local) machineMenu->addSeparator();
+        }
+        if (!machineIssue.isEmpty()) machineMenu->addAction(machineIssue)->setEnabled(false);
+        if (machineRows.size()>1) machineMenu->addSeparator();
+        auto *overview=machineMenu->addAction("All machines");
+        overview->setCheckable(true);
+        overview->setChecked(fleetSection());
+        connect(overview,&QAction::triggered,this,[this] { navigate(Page::Machines); });
+        machineMenu->addAction("Refresh machine list",this,[this] { refreshMachines(); });
+    }
+
+    void machineOverview() {
+        if (currentPage!=Page::Machines || advancedFleet->isChecked()) return;
+        const auto now=QDateTime::currentSecsSinceEpoch();
+        const auto local=!data.now || !data.collectionError.isEmpty() || data.now>now+10 || data.now<now-150 ?
+            QString("Waiting for current local measurements") :
+            QString("%1 agents   ·   %2 tokens today   ·   %3 AI CPU   ·   %4 memory")
+              .arg(reading(25,data),reading(0,data),reading(4,data),reading(5,data));
+        allMachines->display(machineRows,local,machineIssue);
+    }
+
+    void chooseMachine(const QJsonObject &requested) {
+        if (TestProfile::interactive()) return;
+        const bool changed=!Dashboard::sameMachine(machine,requested);
+        if (requested.value("local").toBool()) machine={};
+        else {
+            QJsonObject current;
+            for (QJsonValue row : std::as_const(machineRows))
+                if (!row["local"].toBool() && Dashboard::sameMachine(requested,row.toObject())) current=row.toObject();
+            if (current.isEmpty()) { refreshMachines(); return; }
+            machine=current;
+            if (!testing) {
+                machine.remove("pages");
+                machine.remove("sharedReport");
+            }
+        }
+        ++machineRevision;
+        visit.stop();
+        if (changed) visit.cachedOnly=false;
+        machineMissing=false;
+        navigate(fleetSection() ? lastMachinePage : currentPage,{},machineSettings && !machine.isEmpty());
+        machineChoice->setFocus(Qt::OtherFocusReason);
+    }
+
+    void receiveMachines(const QJsonObject &result) {
+        const auto rows=result.value("dashboard").toArray();
+        const bool ready=!result.contains("error") && !rows.isEmpty() && rows.first()["local"].toBool() &&
+                         rows.first()["host"]=="@local";
+        machineIssue=!ready ? QString("Machine list unavailable. Refresh Fleet to try again.") :
+                     result.value("dashboardIncomplete").toBool() || result.value("ignored").toInteger()>0 ?
+                       QString("Some machine reports are unavailable or omitted.") : QString();
+        machineRows=QJsonArray{ready ? rows.first().toObject() : Dashboard::localMachine()};
+        QHash<QString,int> aliases;
+        if (ready) for (QJsonValue row : rows) ++aliases[row["host"].toString().toLower()];
+        if (ready) for (qsizetype i=1;i<rows.size();++i) {
+            const auto row=rows.at(i).toObject();
+            const auto id=row.value("machineID");
+            const auto name=row.value("host").toString();
+            if (!Fleet::valid(name) || aliases.value(name.toLower())!=1 || !row.value("local").isBool() ||
+                row.value("local").toBool() || (!id.isNull() && !FleetToolAction::id(id.toString())) ||
+                row.value("selectionKey").toString().isEmpty() ||
+                !QStringList{"fresh","partial","stale","missing","clock-skew"}.contains(row.value("state").toString())) {
+                machineIssue="Some machine identities could not be verified.";
+                continue;
+            }
+            machineRows.append(row);
+        }
+        if (!machine.isEmpty()) {
+            QJsonObject found;
+            for (QJsonValue v : std::as_const(machineRows))
+                if (!v["local"].toBool() && Dashboard::sameMachine(machine,v.toObject())) found=v.toObject();
+            if (found.isEmpty() || machineMissing) {
+                // A revoked enrollment or replacement at the same alias must
+                // never redirect an open page to the local or a new host.
+                visit.stop();
+                const bool firstLoss=!machineMissing;
+                machineMissing=true;
+                machine={{"host",machine.value("host")},{"label",Dashboard::machineName(machine)},
+                         {"detail","Machine unavailable or access changed. Choose a machine to continue."}};
+                if (remotePage() && firstLoss) navigate(currentPage,{},machineSettings);
+            } else {
+                const bool changed=!Dashboard::sameRoute(machine,found);
+                machine=found;
+                if (changed) visit.stop();
+                if (remotePage() && (changed || (!machinePanel && !machine.value("pages").toObject().isEmpty())))
+                    navigate(currentPage,{},machineSettings);
+                else if (machinePanel) machinePanel->updateDashboard(machine);
+            }
+        }
+        machineCaption();
+        showMachineInfo();
+        showMachineMenu();
+        machineOverview();
+    }
+    QString requestedMachine() const {
+        return remotePage() && !machineMissing ? machine.value("host").toString() : QString();
+    }
+    void finishMachineList(const QString &requested,quint64 ticket,const QJsonObject &result) {
+        readingMachines=false;
+        if (ticket==machineRevision && requestedMachine()==requested) receiveMachines(result);
+        else machinesAgain=true;
+        if (machinesAgain) { machinesAgain=false; refreshMachines(); }
+    }
+
+    void refreshMachines() {
+        if (TestProfile::interactive() || testing || !isVisible()) return;
+        if (readingMachines) { machinesAgain=true; return; }
+        readingMachines=true;
+        lastInventory=QDateTime::currentSecsSinceEpoch();
+        const auto requested=requestedMachine();
+        fleetTask([requested] {
+            QStringList args{"manage","list","--dashboard"};
+            if (!requested.isEmpty()) args << "--selected" << requested;
+            return Engine::query(args << "--json");
+        },[this,requested,ticket=machineRevision](const QJsonObject &result) {
+            finishMachineList(requested,ticket,result);
+        });
+    }
+
+    void machineContent() {
+        machineWaiting->hide();
+        if (machinePanel) {
+            machinePanel->hide();
+            machineCenter->removeWidget(machinePanel);
+            machinePanel->deleteLater();
+            machinePanel=nullptr;
+        }
+        if (!remotePage()) return;
+        if (!machineMissing && machine.value("pages").toObject().isEmpty()) {
+            machineWaiting->setText(QString("Reading saved measurements for %1…").arg(Dashboard::machineName(machine)));
+            machineWaiting->show();
+            refreshMachines();
+            return;
+        }
+        const auto &section=Dashboard::sections().at(Dashboard::sectionOf(currentPage));
+        QString tab;
+        for (const auto &item : section.tabs) if (item.page==currentPage) tab=QString::fromLatin1(item.title);
+        const auto area=machineSettings ? QString("Settings") : QString::fromLatin1(section.name);
+        auto *next=new FleetToolsPanel(nullptr,machine.value("host").toString(),area,machineSettings ? area : tab,
+            [this](bool manage) {
+                if (!machinePanel) return;
+                if (!manage) { chooseMachine(Dashboard::localMachine()); return; }
+                const auto target=machinePanel->selectedMachine();
+                const auto action=machinePanel->selectedAction();
+                navigate(Page::Management);
+                details->selectMachine(target,action);
+            },machineQuery);
+        next->pinDashboard(machine,&visit,[this] { refreshMachines(); });
+        machinePanel=next;
+        machineCenter->addWidget(next,1);
+        next->show();
     }
     void closeTools()
     {
@@ -760,7 +1000,11 @@ class Window : public QWidget {
         layout()->addWidget(managedTools);
         managedTools->show();
     }
-    void navigate(Page next, const QString &provider = {})
+    void openSettings() {
+        if (remotePage()) navigate(currentPage,{},true);
+        else customize();
+    }
+    void navigate(Page next, const QString &provider = {}, bool settings = false)
     {
         if (navigating) return;
         closeTools();
@@ -769,16 +1013,32 @@ class Window : public QWidget {
             const QSignalBlocker quietSource(sources), quietGroup(group), quietTable(table);
             const bool keepRange = currentPage == Page::History && next == Page::History;
             currentPage = next;
-            source = next == Page::History ? provider : QString();
+            machineSettings=settings && remotePage();
+            if (!fleetSection()) lastMachinePage=next;
+            else visit.stop();
+            source = next == Page::History && localPage() ? provider : QString();
             sources->setCurrentIndex(source.isEmpty() ? 0 : sources->findData(source));
             sources->setToolTip(sources->currentText());
             highlight();
             sectionTabs->display(next);
-            connection->setVisible(next == Page::Quotas);
+            if (machineSettings) sectionTabs->hide();
+            connection->setVisible(localPage() && next == Page::Quotas);
+            status->setVisible(localPage());
+            showMachineInfo();
+            providerCaption->setVisible(localPage() && !collapsed);
+            for (auto *button : std::as_const(providers)) button->setVisible(localPage());
+            diagnosticsBadge();
             traffic->setVisible(showsUsage());
-            fleetPage->setVisible(next == Page::Machines);
-            details->display(next);
-            const int insight = next == Page::Performance ? 1 : next == Page::IO ? 2 :
+            if (next!=Page::Machines) {
+                QSignalBlocker quiet(advancedFleet);
+                advancedFleet->setChecked(false);
+                advancedFleet->setText("Connections and details");
+            }
+            fleetBar->setVisible(next==Page::Machines);
+            allMachines->setVisible(next==Page::Machines && !advancedFleet->isChecked());
+            fleetPage->setVisible(next==Page::Machines && advancedFleet->isChecked());
+            details->display(remotePage() ? Page::Machines : next);
+            const int insight = remotePage() ? 0 : next == Page::Performance ? 1 : next == Page::IO ? 2 :
                                 next == Page::Local ? 3 : next == Page::Quotas ? 4 :
                                 next == Page::Diagnostics ? 5 : 0;
             insights->setVisible(insight != 0);
@@ -786,6 +1046,7 @@ class Window : public QWidget {
             for (auto *card : std::as_const(cards)) card->hide();
             metrics->hide();
             insights->showPage(insight);
+            machineContent();
             if (showsUsage()) {
                 if (!keepRange) period->setCurrentIndex(0);
                 const bool home = next == Page::Agents;
@@ -798,7 +1059,7 @@ class Window : public QWidget {
                 bars->clear();
             }
         }
-        if (next == Page::Machines) refreshFleet();
+        if (next==Page::Machines) { machineOverview(); refreshFleet(); refreshMachines(); }
         arrangeDashboard();
         updateCards();
         fill();
@@ -826,9 +1087,12 @@ class Window : public QWidget {
         shortcut(QKeySequence("Ctrl+9"), [this] { navigate(Page::Analytics); });
         shortcut(QKeySequence("Ctrl+Shift+["), [this] { sectionTabs->advance(-1); });
         shortcut(QKeySequence("Ctrl+Shift+]"), [this] { sectionTabs->advance(1); });
-        shortcut(QKeySequence("Ctrl+,"), [this] { customize(); });
+        shortcut(QKeySequence("Ctrl+,"), [this] { openSettings(); });
         shortcut(QKeySequence::Find, [this] {
-            if (agentSearch->isVisible()) {
+            if (machinePanel) {
+                auto *field=machinePanel->findChild<QLineEdit *>("machineActivitySearch");
+                if (field && field->isVisible()) { field->setFocus(Qt::ShortcutFocusReason); field->selectAll(); }
+            } else if (agentSearch->isVisible()) {
                 agentSearch->setFocus(Qt::ShortcutFocusReason);
                 agentSearch->selectAll();
             } else if (insights->isVisible()) {
@@ -1028,10 +1292,10 @@ class Window : public QWidget {
     void diagnosticsBadge()
     {
         auto *diagnostics = links.at(Dashboard::sectionOf(Page::Diagnostics));
-        diagnostics->setText(collapsed ? QString() : warningCount ?
+        diagnostics->setText(collapsed ? QString() : localPage() && warningCount ?
                              QString("  Diagnostics  (%1)").arg(warningCount) : QString("  Diagnostics"));
-        diagnostics->setAccessibleDescription(QString("%1 warnings").arg(warningCount));
-        diagnostics->setToolTip(QString("Diagnostics · %1 warnings   ").arg(warningCount) +
+        diagnostics->setAccessibleDescription(localPage() ? QString("%1 warnings").arg(warningCount) : QString("Diagnostics"));
+        diagnostics->setToolTip((localPage() ? QString("Diagnostics · %1 warnings   ").arg(warningCount) : QString("Diagnostics   ")) +
                                 QKeySequence("Ctrl+7").toString(QKeySequence::NativeText));
     }
 
@@ -1043,7 +1307,7 @@ class Window : public QWidget {
         if (compact != collapsed || settingsAction->accessibleName().isEmpty()) {
             collapsed = compact;
             brandName->setVisible(!compact);
-            providerCaption->setVisible(!compact);
+            providerCaption->setVisible(localPage() && !compact);
             for (auto *link : std::as_const(links)) {
                 link->setText(compact ? QString() : "  " + link->accessibleName());
                 link->setStyleSheet(compact ? "QPushButton#nav { padding:8px 2px; text-align:center; }" : "");
@@ -1066,6 +1330,7 @@ class Window : public QWidget {
             diagnosticsBadge();
         }
         rail->setFixedWidth(compact ? 70 : width() < 1110 ? 202 : 228);
+        machineCaption();
     }
 
     void arrangeFilters()
@@ -1106,6 +1371,14 @@ class Window : public QWidget {
     {
         QWidget::resizeEvent(event);
         arrangeDashboard();
+    }
+    void showEvent(QShowEvent *event) override {
+        QWidget::showEvent(event);
+        refreshMachines();
+    }
+    void hideEvent(QHideEvent *event) override {
+        visit.stop();
+        QWidget::hideEvent(event);
     }
     QList<QAction*> lines;
     QLabel *status = new QLabel, *summary = new QLabel, *panelState = new QLabel;
@@ -1213,6 +1486,7 @@ class Window : public QWidget {
             const QString hint=known ? providerTip(name) : name+" detected. No token records today. Check the log location and quota connections in Settings.";
             sources->setItemData(j+1,Qt::convertFromPlainText(hint),Qt::ToolTipRole);
             providers.at(j)->refresh(name,known ? compact(data.providers.value(name).total()) : QString("No logs"),data.quotas,hint);
+            providers.at(j)->setVisible(localPage());
         }
         sources->setCurrentIndex(source.isEmpty() ? 0 : names.indexOf(source)+1);
         highlight();
@@ -2045,10 +2319,12 @@ public:
         side->addLayout(brand);
         machineChoice->setObjectName("dashboardMachine");
         machineChoice->setEnabled(!TestProfile::interactive());
-        machineChoice->setToolTip("Choose a Fleet machine to inspect its reports");
-        machineChoice->setAccessibleDescription(machineChoice->toolTip());
+        machineChoice->setMenu(machineMenu);
+        machineMenu->setObjectName("dashboardMachineMenu");
+        machineMenu->setToolTipsVisible(true);
+        showMachineMenu();
+        connect(machineMenu,&QMenu::aboutToShow,this,[this] { showMachineMenu(); refreshMachines(); });
         machineChoice->setCursor(Qt::PointingHandCursor);
-        connect(machineChoice,&QPushButton::clicked,this,[this] { openTools(); });
         details->inspect = [this](const QString &host) { openTools(host); };
         side->addWidget(machineChoice);
         auto *scroll = navigation;
@@ -2092,6 +2368,33 @@ public:
         providerCaption = section("PROVIDERS TODAY");
         providerLayout->setSpacing(2);
         nav->addLayout(providerLayout);
+        auto *info=new QVBoxLayout(machineInfo);
+        info->setContentsMargins(10,3,10,0);
+        info->setSpacing(8);
+        for (auto *label : {machineInfoTitle,machineInfoSource,reportedUsage}) {
+            label->setObjectName(label==machineInfoTitle ? "chartTitle" : "subtle");
+            label->setTextFormat(Qt::PlainText);
+            label->setWordWrap(true);
+            label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        }
+        info->addWidget(machineInfoTitle);
+        info->addWidget(machineInfoSource);
+        info->addWidget(machineAccess);
+        info->addWidget(reportedUsage);
+        info->addWidget(machineUsage);
+        for (auto *button : {machineAccess,machineUsage}) {
+            button->setCursor(Qt::PointingHandCursor);
+            button->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        }
+        connect(machineUsage,&QPushButton::clicked,this,[this] { if (remotePage()) navigate(Page::History); });
+        connect(machineAccess,&QPushButton::clicked,this,[this] {
+            if (!remotePage() || machineMissing) return;
+            const auto host=machine.value("host").toString();
+            navigate(Page::Management);
+            details->selectMachine(host,{});
+        });
+        nav->addWidget(machineInfo);
+        machineInfo->hide();
         nav->addStretch();
         auto *settings = settingsAction;
         settings->setObjectName("dashboardSettings");
@@ -2113,7 +2416,7 @@ public:
         });
         side->addLayout(actions);
         connect(widget,&QPushButton::clicked,this,&Window::toggleWidget);
-        connect(settings,&QPushButton::clicked,this,&Window::customize);
+        connect(settings,&QPushButton::clicked,this,&Window::openSettings);
         auto page=new QWidget;
         workspace->setObjectName("dashboardScroll");
         workspace->setWidgetResizable(true);
@@ -2164,6 +2467,34 @@ public:
 
         layout->addWidget(insights,1);
         layout->addWidget(traffic,1);
+        layout->addLayout(machineCenter);
+        machineWaiting->setTextFormat(Qt::PlainText);
+        machineWaiting->setWordWrap(true);
+        machineWaiting->setAlignment(Qt::AlignTop);
+        machineWaiting->setObjectName("machineLoading");
+        machineCenter->addWidget(machineWaiting,1);
+        machineWaiting->hide();
+        auto *overviewTools=new QHBoxLayout(fleetBar);
+        overviewTools->setContentsMargins(0,0,0,0);
+        auto *overviewLabel=new QLabel("All machines");
+        overviewLabel->setObjectName("chartTitle");
+        overviewTools->addWidget(overviewLabel,1);
+        auto *reloadFleet=new QPushButton("Refresh");
+        reloadFleet->setAccessibleName("Refresh cached machine reports");
+        connect(reloadFleet,&QPushButton::clicked,this,[this] { refreshMachines(); refreshFleet(); });
+        advancedFleet->setObjectName("fleetAdvanced");
+        advancedFleet->setCheckable(true);
+        connect(advancedFleet,&QPushButton::toggled,this,[this](bool checked) {
+            advancedFleet->setText(checked ? "Back to overview" : "Connections and details");
+            navigate(Page::Machines);
+        });
+        overviewTools->addWidget(reloadFleet);
+        overviewTools->addWidget(advancedFleet);
+        allMachines->open=[this](const QJsonObject &row){ chooseMachine(row); };
+        layout->addWidget(fleetBar);
+        layout->addWidget(allMachines,1);
+        fleetBar->hide();
+        allMachines->hide();
         auto fleetLayout=new QVBoxLayout(fleetPage);
         fleetLayout->setContentsMargins(0,0,0,0);
         auto fleetHead=new QHBoxLayout;
@@ -2274,6 +2605,8 @@ public:
         drawHistory();
         layout->addWidget(fleetPage,1);
         if (TestProfile::interactive()) {
+            fleetBar->setEnabled(false);
+            allMachines->setEnabled(false);
             fleetPage->setEnabled(false);
             fleetBanner->setText("Test profile  ·  Discovery and remote access are disabled.");
         }
@@ -2540,6 +2873,7 @@ public:
         connect(range,&QComboBox::currentIndexChanged,this,[this]{ resetSlice(); });
         connect(metric,&QComboBox::currentIndexChanged,this,[this]{ plot(); });
         insights->resourceSelection=[this](const QJsonObject &sample) {
+            if (!localPage()) return;
             if (currentPage == Page::Performance) {
                 const auto cpu = sample.value("cpuPct");
                 const auto processes = sample.value("linkedProcesses").toInt();
@@ -2748,6 +3082,9 @@ public:
                                 QLocale().toString(high,'f',1)+"%");
         }
         refreshFleet();
+        const auto now=QDateTime::currentSecsSinceEpoch();
+        if (!localPage() && (now<lastInventory || now-lastInventory>=30)) refreshMachines();
+        if (currentPage==Page::Machines) machineOverview();
         updateSources();
         if (!testing && !server.isListening() && data.now && !data.partial &&
             (data.now-lastSummary>=30 || data.now<lastSummary)) {
@@ -2802,6 +3139,7 @@ public:
         fill();
     }
     void updateCards() {
+        if (!localPage()) return;
         const bool quotas = currentPage == Page::Quotas;
         if (currentPage != Page::Agents && !quotas) return;
         for (int i = 0; i < cards.size(); ++i) {
@@ -2854,6 +3192,7 @@ public:
         }
         return false;
     }
+    bool exerciseMachines(const Snapshot &snapshot);
     bool exercise(const Snapshot &s, QWidget &wideSurface, qint64 eventMinute) {
         if (s.all.minutes.isEmpty() || s.all.minutes.lastKey()!=eventMinute) return failure(__LINE__);
         if (!qEnvironmentVariableIsEmpty("AGENTMETER_TEST_VIEW")) recentCPU = ActivityPreview::cpu(s.now);
@@ -2954,6 +3293,8 @@ public:
             const auto section = Dashboard::sectionOf(selected);
             if (heading->text()!=Dashboard::sections().at(section).name || !links.at(section)->isChecked()) return failure(__LINE__);
             if (selected==Page::Machines) {
+                if (allMachines->isHidden() || !fleetPage->isHidden() || !metrics->isHidden()) return failure(__LINE__);
+                advancedFleet->click();
                 fleetReader.waitForFinished();
                 qApp->processEvents();
                 if (!cards[0]->text().contains("No live remotes") || !metrics->isHidden()) return failure(__LINE__);
@@ -3001,6 +3342,7 @@ public:
                 showRegistrations({{"connections",QJsonArray{}}});
                 costHost->setCurrentIndex(1);
                 if (costTable->isHidden() || costTable->rowCount()!=12) return failure(__LINE__);
+                advancedFleet->click();
                 qApp->processEvents();
             }
             // Preserve the established preview file names used by packaging.
@@ -3100,6 +3442,7 @@ public:
         navigate(Page::Quotas);
         if (!cards[1]->text().contains("Next hour") || !cards[3]->text().contains("API estimate")) return failure(__LINE__);
         navigate(Page::Agents);
+        if (!exerciseMachines(s)) return failure(__LINE__);
         customize();
         if (!previewTilesFit) return failure(__LINE__);
         if (!dense || accentColor!=tint(2) || !cpuBox->isHidden() || panelLayout!=2 ||
@@ -3120,6 +3463,8 @@ public:
         return lines[0]->text().startsWith("Output") && widgets[3]->isHidden() && !grab().isNull();
     }
 };
+
+#include "../Tests/MachineSwitch.h"
 
 int selfTest()
 {

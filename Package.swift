@@ -8,6 +8,7 @@ var appFiles = [
   "PhoneView.swift", "Setup.swift", "AnalyticsView.swift", "ExecutionView.swift",
   "FinanceView.swift", "FleetControlView.swift", "IncidentsView.swift", "LabView.swift", "OperationsView.swift",
   "StorageView.swift", "StorageAuditView.swift", "StorageWriterView.swift", "FleetToolsView.swift", "FleetSavedView.swift",
+  "MachineDashboardView.swift", "MachineActivityView.swift", "MachineUsageView.swift", "MachineSystemView.swift",
 ]
 var products: [Product] = [
   .library(name: "AgentMeterEngine", type: .dynamic, targets: ["AgentMeterEngine"]),

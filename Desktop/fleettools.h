@@ -5,6 +5,10 @@
 #include "testprofile.h"
 #include "storagepanel.h"
 #include "workspace.h"
+#include "machineview.h"
+#include "machineactivity.h"
+#include "machineusage.h"
+#include "machineextras.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
 #include <functional>
@@ -80,9 +84,151 @@ private:
     QLabel *age = new QLabel;
     QPushButton *exportFile = new QPushButton(tr("CSV…"));
     QScrollArea *body = new QScrollArea;
+    QPointer<StoragePanel> storagePage;
     QPointer<QMessageBox> review;
     QPointer<QDialog> filterSheet;
     QTimer clock;
+    Dashboard::MachineVisit *visit = nullptr;
+    QJsonObject dashboard;
+    std::function<void()> refreshDashboard;
+    QLabel *machineLine = new QLabel;
+    QPushButton *optionsButton = new QPushButton(tr("Report options"));
+    QWidget *reportSelector = new QWidget, *reportFilters = new QWidget;
+    QPushButton *visitButton = new QPushButton(tr("Live reports…"));
+    QCheckBox *cacheMode = new QCheckBox(tr("Use cached reports only"));
+    qint64 lastLive = 0;
+    bool sharedVisible = false;
+    bool expanded() const { return !visit || optionsButton->isChecked(); }
+    bool readableRoute() const {
+        if (!visit) return true;
+        const auto until=dashboard.value("freshUntil");
+        const auto state=dashboard.value("state").toString();
+        return (!dashboard.contains("connection") || dashboard.value("connection")=="ssh") &&
+               (state.isEmpty() || state=="fresh" || state=="partial") &&
+               dashboard.value("readRoute").toBool(dashboard.value("controlRoute").toBool()) &&
+               (!until.isDouble() || until.toInteger()>QDateTime::currentSecsSinceEpoch());
+    }
+    void displaySource() {
+        if (!visit) return;
+        const auto detail=Dashboard::machineName(dashboard)+"   ·   "+Dashboard::machineDetail(dashboard);
+        const bool showAge=!report.isEmpty() && !age->text().isEmpty();
+        machineLine->setText(showAge ? age->text()+"   ·   "+dashboard.value("platform").toString() : detail);
+        machineLine->setToolTip(Qt::convertFromPlainText(showAge ? detail+"\n"+age->toolTip() : detail));
+        const auto style=showAge ? age->styleSheet() : QString();
+        if (machineLine->styleSheet()!=style) machineLine->setStyleSheet(style);
+        machineLine->setAccessibleName(machineLine->text());
+        age->hide();
+    }
+
+    QJsonObject machinePage() const {
+        return dashboard.value("pages").toObject().value(area+"/"+page).toObject();
+    }
+    bool matchesPage(const QJsonObject &item) const {
+        if (!visit) return true;
+        if (item.value("area")!=area) return false;
+        if (item.value("page")==page) return true;
+        return area=="Usage" && page=="History" && item.value("page")=="Analytics" &&
+               (item.value("name")=="query" || item.value("name")=="query costs");
+    }
+    QJsonArray available(const QJsonObject &catalog) const {
+        if (!visit) return entries(catalog);
+        QJsonArray items;
+        for (const auto &row : entries(catalog))
+            if (matchesPage(row.toObject())) items.append(row);
+        return items;
+    }
+    // Interpret the controller's initial selection using the same typed
+    // fields and validation as a manual change. Never forward raw tokens.
+    Selection initialChoice(const QString &name) const {
+        auto result=Selection::initial(name);
+        const auto pageInfo=machinePage();
+        const auto item=find(name);
+        if (visit && (name=="impact" || name=="disk") && item.value("switches").toArray().contains("--details") &&
+            !item.value("unavailableSwitches").toObject().contains("--details")) result.filters["--details"]=QString();
+        if (!visit || pageInfo.value("tool")!=name || pageInfo.value("permission")!=item.value("permission"))
+            return result;
+        const auto args=strings(pageInfo.value("arguments"));
+        const auto base=strings(item.value("arguments"));
+        if (base.isEmpty() || args.mid(0,base.size())!=base) return result;
+        for (qsizetype i=base.size();i<args.size();++i) {
+            const auto key=args.at(i);
+            if ((key=="--details" || key=="--latest") && item.value("switches").toArray().contains(key))
+                result.filters[key]=QString();
+            else if (i+1<args.size() && key=="--since" && item.value("range").toBool() &&
+                     QStringList{"1h","6h","24h","7d","30d","90d"}.contains(args.at(i+1)))
+                result.since=args.at(++i);
+            else if (i+1<args.size() && key=="--by" && item.value("groups").toArray().contains(args.at(i+1)))
+                result.group=args.at(++i);
+            else if (i+1<args.size() && key=="--metric" && item.value("metrics").toArray().contains(args.at(i+1)))
+                result.metric=args.at(++i);
+            else return Selection::initial(name);
+        }
+        return result;
+    }
+
+    bool autoRead() const {
+        if (!visit || visit->cachedOnly || !direct || !readableRoute() || saved.active() || liveOnly() ||
+            selected.name=="lab devices" || selected.name=="index verify" || identity.isEmpty() ||
+            dashboard.value("machineID")!=identity) return false;
+        const auto item=choice();
+        const auto pages=dashboard.value("pages").toObject();
+        bool validScope=false;
+        for (auto it=pages.constBegin();it!=pages.constEnd();++it) {
+            const auto row=it.value().toObject();
+            if (row.value("permission")==item.value("permission") && row.value("automatic").toBool()) {
+                validScope=true;
+                break;
+            }
+        }
+        if (!validScope || !matchesPage(item)) return false;
+        const auto allowed=item.value("access").toString();
+        return (allowed=="authorized" && item.value("expiresAt").toInteger()>QDateTime::currentSecsSinceEpoch()) ||
+               (allowed=="unknown" && visit->active());
+    }
+    void visitControls() {
+        if (!visit) return;
+        const auto access=choice().value("access").toString();
+        visitButton->setVisible(direct && !identity.isEmpty() && readableRoute() &&
+                                (visit->active() || (!liveOnly() && !saved.active() &&
+                                 (access=="authorized" || access=="unknown") && (expanded() || (report.isEmpty() && !running)))));
+        visitButton->setEnabled(!running && !review);
+        visitButton->setText(visit->active() ? tr("End live visit") : tr("Live reports…"));
+        visitButton->setToolTip(visit->active() ? tr("Stop live reads for unconfirmed scopes on this machine.") :
+            tr("Review live reads for this machine during a 15-minute visit."));
+        const QSignalBlocker quiet(cacheMode);
+        cacheMode->setChecked(visit->cachedOnly);
+        cacheMode->setEnabled(!running && !review);
+        cacheMode->setVisible(expanded() && !identity.isEmpty());
+    }
+    void reviewVisit() {
+        if (!visit || !direct || !readableRoute() || running || review || !isVisible()) return;
+        if (visit->active()) { visit->stop(); visitControls(); return; }
+        const auto ticket=revision;
+        auto *box=new QMessageBox(QMessageBox::Question,tr("Use live reports for %1?").arg(host),{},
+                                   QMessageBox::Cancel|QMessageBox::Yes,this);
+        review=box;
+        box->setObjectName("machineVisitReview");
+        box->setTextFormat(Qt::PlainText);
+        box->setText(tr("Machine · %1\nInstallation · %2\n\nFor up to 15 minutes, opening a view or changing filters can request its report directly from this machine. This includes activity, usage, costs, storage and diagnostics. The active resource view can refresh once a minute.\n\nThe reporter checks existing grants on each request. Replies may be cached until access expires. One-time samples and changes still require separate review. Switching machines or hiding the dashboard ends the visit.").arg(host,identity));
+        box->button(QMessageBox::Yes)->setText(tr("Use live reports"));
+        box->setDefaultButton(QMessageBox::Cancel);
+        box->setEscapeButton(QMessageBox::Cancel);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        const QDeadlineTimer expiry(120000);
+        connect(box,&QDialog::finished,this,[this,box,ticket,expiry](int code) {
+            if (review!=box) return;
+            review.clear();
+            if (code==QMessageBox::Yes && revision==ticket && !expiry.hasExpired() && isVisible() &&
+                direct && readableRoute() && !running && dashboard.value("machineID")==identity) {
+                visit->start();
+                if (selected.name=="@shared") selected=initialChoice(machinePage().value("tool").toString());
+                if (autoRead()) read();
+            }
+            visitControls();
+        });
+        QTimer::singleShot(120000,box,&QDialog::reject);
+        box->open();
+    }
 
     static QString moment(qint64 stamp) {
         return QLocale().toString(QDateTime::fromSecsSinceEpoch(stamp),QLocale::ShortFormat);
@@ -134,12 +280,28 @@ private:
     bool planWindows() const { return selected.name=="finance" && liveOnly(); }
     bool canManage() const {
         const auto role = machines->currentData(Qt::UserRole+2).toString();
-        return direct && !identity.isEmpty() && !running && (role=="operator" || role=="administrator");
+        return direct && (!visit || (readableRoute() && dashboard.value("controlRoute").toBool())) &&
+               !identity.isEmpty() && !running && (role=="operator" || role=="administrator");
     }
     bool canManage(const QString &operation) const {
         const auto role = machines->currentData(Qt::UserRole+2).toString();
         return canManage() && (!FleetToolAction::adminOperation(operation) ||
                FleetToolAction::adminEligible(operation,role,actions));
+    }
+    bool canReviewFolderScan() const {
+        const auto meta = report.value("fleet").toObject();
+        if (selected.name!="storage" || !canManage("folder-scan") || meta.value("host")!=host ||
+            meta.value("machineID")!=identity || FleetToolAction::overviewScanUntil(report)<=QDateTime::currentSecsSinceEpoch())
+            return false;
+        for (const auto &raw : actions) {
+            const auto entry = raw.toObject();
+            if (entry.value("name")!="folder-scan") continue;
+            const auto scopes = entry.value("requiresAll").toArray();
+            return entry.value("eligibleRole").toBool() && entry.value("requiresPreview").toBool() &&
+                entry.value("required")=="storage-control" && scopes.size()==2 &&
+                scopes.contains("storage") && scopes.contains("storage-control");
+        }
+        return false;
     }
     void updateRestoreButtons(qint64 now) {
         if ((selected.name!="index status" && selected.name!="finance backups") || !body->widget()) return;
@@ -268,8 +430,8 @@ private:
         return args;
     }
 
-    // The existing storage widgets can ask for an interval or an opaque
-    // writer drill. Reconstruct a typed selection and always start in cache.
+    // Reconstruct a typed interval or masked writer selection. It uses the
+    // same cache and live-read rules as the report that opened it.
     void drill(const QStringList &args) {
         if (saved.active() || report.isEmpty() || args.value(0)!="storage") return;
         const bool writers = args.value(1)=="writers";
@@ -310,10 +472,13 @@ private:
 
     void reset() {
         ++revision;
+        sharedVisible=false;
+        storagePage.clear();
         if (review) review->reject();
         if (filterSheet) filterSheet->reject();
         report = {};
         age->hide();
+        if (visit) { age->clear(); displaySource(); }
         exportFile->hide();
         notice->hide();
         body->hide();
@@ -324,6 +489,7 @@ private:
     void status(const QString &text) {
         notice->setText(text);
         notice->setVisible(!text.isEmpty());
+        if (visit && !running && report.isEmpty() && !sharedVisible && isVisible()) showShared();
     }
 
     void enable() {
@@ -333,7 +499,7 @@ private:
         cache->setEnabled(allowed && !liveOnly());
         exportFile->setVisible(!report.isEmpty() && current.value("csv").toBool() && !liveOnly());
         exportFile->setEnabled(allowed);
-        contact->setEnabled(allowed && direct && current.value("access")!="blocked");
+        contact->setEnabled(allowed && direct && readableRoute() && current.value("access")!="blocked");
         refresh->setEnabled(!running);
         views->setEnabled(editable && !running && !identity.isEmpty());
         reviewAction->setVisible(!actions.isEmpty() && !identity.isEmpty());
@@ -345,7 +511,7 @@ private:
         savedName->setText(tr("%1 · %2").arg(saved.name,current.value("title").toString()));
         savedName->setToolTip(savedName->text());
         back->setVisible(!previous.isEmpty());
-        sections->setVisible(editable && !choices.isEmpty());
+        sections->setVisible(!visit && editable && !choices.isEmpty());
         tools->setVisible(editable && !choices.isEmpty());
         cache->setVisible(current.contains("arguments"));
         contact->setVisible(current.contains("arguments"));
@@ -356,7 +522,8 @@ private:
         before->setVisible(editable && current.value("pairs").toBool());
         after->setVisible(editable && current.value("pairs").toBool());
         month->setVisible(editable && selected.name=="finance" && !current.isEmpty());
-        period->setVisible(editable && current.value("range").toBool() && !selected.filters.contains("--at"));
+        period->setVisible(editable && current.value("range").toBool() && !selected.filters.contains("--at") &&
+                           !(visit && selected.name=="storage" && !report.isEmpty()));
         QStringList lines;
         if (current.contains("arguments")) {
             auto scope = current.value("permission").toString();
@@ -365,7 +532,7 @@ private:
             const auto state = planWindows() ? tr("checked on read") : current.value("access").toString();
             lines << tr("%1 access · %2").arg(scope,report.isEmpty() ? state:tr("authorized"));
             const auto description = current.value("description").toString();
-            if (!description.isEmpty() && report.isEmpty()) lines << description;
+            if (!description.isEmpty() && report.isEmpty() && !visit) lines << description;
         } else if (!current.isEmpty()) lines << current.value("reason").toString();
         if (saved.active()) {
             if (saved.liveOnly) lines << tr("Live only");
@@ -375,23 +542,41 @@ private:
         if (!reason.isEmpty()) lines << reason;
         context->setText(lines.join("   ·   "));
         context->setVisible(!lines.isEmpty());
+        if (visit) {
+            const bool needsChoice=report.isEmpty() && !choices.isEmpty() && !running && selected.name!="@shared";
+            reportSelector->setVisible(expanded() || needsChoice || !previous.isEmpty() || saved.active());
+            reportFilters->setVisible(expanded() || needsChoice);
+            optionsButton->setVisible(!identity.isEmpty());
+            views->setVisible(expanded() && !identity.isEmpty());
+            accessButton->setVisible(expanded() && !identity.isEmpty());
+            exportFile->setVisible(expanded() && !report.isEmpty() && current.value("csv").toBool() && !liveOnly());
+            refresh->setVisible(expanded() || selected.name!="storage" || report.isEmpty());
+            visitControls();
+            if (!expanded() && !needsChoice && !saved.active()) context->hide();
+            displaySource();
+        }
+        updateStorageAccess();
     }
 
     using Reply = std::function<void(const QJsonObject &)>;
-    void ask(const QStringList &args, const QString &message, Reply done) {
+    void ask(const QStringList &args, const QString &message, Reply done, std::function<void(QString)> failed = {}) {
         if (!isVisible()) return;
         const bool validation = message.isEmpty();
         if (!validation) { running = true; status(message); enable(); }
         auto *job = new QFutureWatcher<QJsonObject>(this);
-        connect(job,&QFutureWatcher<QJsonObject>::finished,this,[this,job,ticket=revision,validation,done=std::move(done)] {
+        connect(job,&QFutureWatcher<QJsonObject>::finished,this,[this,job,ticket=revision,validation,done=std::move(done),failed=std::move(failed)] {
             const auto value = job->result();
             job->deleteLater();
             if (!isVisible() || ticket != revision) return;
             if (!validation) {
                 running = false;
-                status({});
+                notice->hide();
                 enable();
-                if (value.contains("error")) { status(value.value("error").toString()); return; }
+                if (value.contains("error")) {
+                    if (failed) failed(value.value("error").toString());
+                    else status(value.value("error").toString());
+                    return;
+                }
             }
             done(value);
         });
@@ -410,6 +595,23 @@ private:
         const QSignalBlocker quiet(machines);
         machines->clear();
         machines->addItem(tr("Choose a machine…"),"");
+        if (visit) {
+            host=dashboard.value("host").toString();
+            if (dashboard.value("mode")!="managed" || !dashboard.value("enrolled").toBool() || !validName(host) ||
+                !validID(dashboard.value("machineID").toString(),32)) {
+                selected=Selection::initial("@shared");
+                controls();
+                status({});
+                return;
+            }
+            machines->addItem(host,host);
+            machines->setItemData(1,dashboard.value("machineID").toString(),Qt::UserRole+1);
+            machines->setItemData(1,dashboard.value("role").toString(),Qt::UserRole+2);
+            machines->setItemData(1,dashboard.value("platform").toString(),Qt::UserRole+3);
+            machines->setCurrentIndex(1);
+            selectMachine();
+            return;
+        }
         ask({"manage","list","--json"},tr("Reading cached inventory…"),[this,wanted](const auto &result) {
             const QSignalBlocker quiet(machines);
             for (const auto &v : result.value("rows").toArray()) {
@@ -447,7 +649,7 @@ private:
         reason.clear();
         previous.clear();
         ask({"manage","tools",name,"--json"},tr("Checking local permissions…"),[this,id](const auto &catalog) {
-            choices = entries(catalog);
+            choices = available(catalog);
             QString first, exact;
             for (const auto &raw : std::as_const(choices)) {
                 const auto item = raw.toObject();
@@ -460,7 +662,11 @@ private:
                 }
             }
             if (choices.isEmpty()) { status(tr("No report catalog is available.")); return; }
-            if (find(selected.name).isEmpty()) {
+            if (visit) {
+                const auto preferred=machinePage().value("tool").toString();
+                const auto item=find(preferred);
+                selected=initialChoice(item.contains("arguments") ? preferred : exact);
+            } else if (find(selected.name).isEmpty()) {
                 if (first.isEmpty()) first = !find("storage").isEmpty() ? QStringLiteral("storage") : key(choices.first().toObject());
                 selected = Selection::initial(exact.isEmpty() ? first:exact);
             } else selected = Selection::initial(selected.name); // Never carry private group IDs to another machine.
@@ -468,7 +674,13 @@ private:
                 validID(id,32) && catalog.value("machineID")==id) {
                 identity = id;
                 actions = catalog.value("actions").toArray();
-                direct = catalog.value("controlRoute").toBool();
+                direct = catalog.value("controlRoute").toBool() && readableRoute();
+            } else if (visit) {
+                visit->stop();
+                choices={};
+                controls();
+                status(tr("Access changed. Refresh the machine list to check this installation."));
+                return;
             }
             if (!direct) reason = catalog.value("reason").toString(tr("Check enrollment and the machine identity in Fleet management."));
             read();
@@ -483,11 +695,12 @@ private:
         QStringList categories;
         tools->clear();
         sections->clear();
+        if (visit) tools->addItem(tr("Shared report"),"@shared");
         for (const auto &raw : std::as_const(choices)) {
             const auto item = raw.toObject();
             const auto section = item.value("area").toString();
             if (!categories.contains(section)) categories << section;
-            if (section!=current) continue;
+            if (!visit && section!=current) continue;
             const auto title = item.value("title").toString(item.value("name").toString());
             const auto label = !item.contains("arguments") ? tr("Restricted · %1").arg(title) :
                 section==title ? item.value("page").toString(title) : title;
@@ -520,9 +733,10 @@ private:
         enable();
     }
 
-    void read(const QStringList &approved = {}) {
+    void read(const QStringList &approved = {}, bool cacheOnly = false, const QString &fallback = {}) {
         reset();
         controls();
+        if (visit && selected.name=="@shared") { status({}); return; }
         const auto problem = FleetFiltersDialog::issue(choice(),selected.filters,selected.group,selected.metric,
                                                        selected.since,selected.until);
         if (!problem.isEmpty()) { status(problem); return; }
@@ -535,18 +749,23 @@ private:
             status(tr("This view belongs to a different installation or report. Exit the view to choose a report."));
             return;
         }
-        if (identity.isEmpty() || args.isEmpty()) return;
+        if (identity.isEmpty() || args.isEmpty()) { if (visit) status({}); return; }
         if (liveOnly() && approved.isEmpty()) {
             status(planWindows() ? tr("Plan windows require costs and insights access. Review a live read to see them.") :
                    tr("This selection requires a new system sample. Review a live read to request it."));
             return;
         }
-        if (!approved.isEmpty() && (!direct || args != approved)) return;
-        const QString source = approved.isEmpty() ? "cached":"live";
+        if (!approved.isEmpty() && (!direct || !readableRoute() || args != approved)) {
+            if (visit) status(tr("The active report or its route has changed. Refresh before reviewing a live read."));
+            return;
+        }
+        const bool automatic=!cacheOnly && approved.isEmpty() && autoRead();
+        const QString source = approved.isEmpty() && !automatic ? "cached":"live";
         auto request = QStringList{"manage"} + args;
         request << "--expected-id" << identity << "--source" << source << "--json";
-        const auto prompt = approved.isEmpty() ? tr("Reading local cache…") : tr("Reading %1 over restricted SSH…").arg(host);
-        ask(request,prompt,[this,source](const auto &value) {
+        const auto prompt = source=="cached" ? tr("Reading local cache…") : tr("Reading %1 over restricted SSH…").arg(host);
+        if (source=="live") lastLive=QDateTime::currentSecsSinceEpoch();
+        ask(request,prompt,[this,source,fallback](const auto &value) {
             const auto info = value.value("fleet").toObject();
             const auto now = QDateTime::currentSecsSinceEpoch();
             const auto stamp = info.value("sampledAt").toInteger();
@@ -555,6 +774,7 @@ private:
                 (planWindows() && (source!="live" || info.value("permissions").toArray()!=QJsonArray{"costs","insights"})) ||
                 info.value("permission")!=choice().value("permission") ||
                 stamp<=0 || stamp>now+10 || value.value("tool")!=selected.name) {
+                if (visit) visit->stop();
                 status(tr("Report expired or did not match this machine and tool. Check access and try again."));
                 return;
             }
@@ -567,6 +787,14 @@ private:
             enable();
             render();
             tick();
+            if (!fallback.isEmpty()) status(fallback);
+        },[this,automatic,fallback](const QString &error) {
+            if (automatic) {
+                visit->stop();
+                read({},true,tr("Live read unavailable. %1").arg(error));
+                return;
+            }
+            status(fallback.isEmpty() ? error : fallback);
         });
     }
 
@@ -660,12 +888,21 @@ private:
     }
 
     void tick() {
+        if (visit) {
+            if (direct && !readableRoute()) {
+                direct=false;
+                visit->stop();
+                enable();
+            }
+            visitControls();
+        }
         if (report.isEmpty()) return;
         const auto meta = report.value("fleet").toObject();
         const auto expires = meta.value("expiresAt").toInteger();
         const auto now = QDateTime::currentSecsSinceEpoch();
         const auto sampled = meta.value("sampledAt").toInteger();
         if (now>=expires || now+10<sampled) {
+            if (visit) visit->stop();
             reset();
             enable();
             status(tr("Report access expired. Check the grant before reading again."));
@@ -692,13 +929,14 @@ private:
                             meta.value("platform").toString(),meta.value("version").toString());
         if (meta.contains("observedAt")) detail.prepend(tr("Observed %1 · ").arg(moment(observed)));
         age->setToolTip(detail);
-        age->show();
+        if (visit) displaySource(); else age->show();
         updateRestoreButtons(now);
+        updateStorageAccess();
         if (now<nextCheck || checking) return;
         nextCheck = now + 15;
         checking = true;
-        // Read only the current controller policy. Never renew a grant or
-        // contact the reporter in a timer or an event handler for showing a page.
+        // Revalidate local policy before any opted-in resource refresh.
+        // This check never renews a grant.
         ask({"manage","tools",host,"--json"},{},[this,expires](const auto &latest) {
             checking = false;
             QJsonObject access;
@@ -711,18 +949,24 @@ private:
                                    report.value("fleet").toObject().value("source")=="live";
             if (latest.value("host")!=host || !latest.value("enrolled").toBool() ||
                 latest.value("machineID")!=identity || (!cachedGrant && !ephemeral)) {
+                if (visit) visit->stop();
                 reset();
                 direct = false;
                 enable();
                 status(tr("Report access changed. Refresh the machine list to check permissions."));
                 return;
             }
-            direct = latest.value("controlRoute").toBool();
+            direct = latest.value("controlRoute").toBool() && readableRoute();
+            if (visit && !direct) visit->stop();
             actions = latest.value("actions").toArray();
             updateRestoreButtons(QDateTime::currentSecsSinceEpoch());
             reason = direct ? QString() : latest.value("reason").toString(tr("Cached reads only."));
-            choices = entries(latest);
+            choices = available(latest);
             enable();
+            if (visit && visit->active() && !review && !filterSheet && !running && lastLive>0 &&
+                choice().value("access")=="authorized" &&
+                (selected.name=="impact live" || selected.name=="disk live") &&
+                QDateTime::currentSecsSinceEpoch()-lastLive>=60 && autoRead()) read();
         });
     }
 
@@ -736,8 +980,7 @@ private:
         return line;
     }
 
-    QWidget *table() {
-        const auto display = report.value("display").toObject();
+    QWidget *table(const QJsonObject &display, bool shared=false) {
         auto *page = new QWidget;
         page->setObjectName("fleetToolTable");
         auto *layout = new QVBoxLayout(page);
@@ -782,6 +1025,7 @@ private:
                 grid->addWidget(number,line,1);
                 grid->addWidget(detail,line,2);
                 ++line;
+                if (shared) continue;
                 for (bool scan : {false,true}) {
                     const auto action = FleetToolAction::from(row,report,scan);
                     if (action.operation.isEmpty()) continue;
@@ -817,6 +1061,133 @@ private:
         return page;
     }
 
+    QWidget *machineView(bool shared) {
+        const auto pageData=machinePage();
+        auto payload=shared ? QJsonObject{{"display",pageData},{"sharedReport",true}} : report;
+        payload["hostReport"]=dashboard.value("sharedReport");
+        payload["machinePage"]=pageData;
+        const auto choose=[this,ticket=revision,shared](const QString &name,const QString &by) {
+            if (shared || revision!=ticket || !isVisible() || saved.active() || running) return;
+            const auto item=find(name);
+            if (!item.contains("arguments") || !matchesPage(item) ||
+                (!by.isEmpty() && !item.value("groups").toArray().contains(by))) return;
+            previous.clear();
+            selected=selected.name==name ? selected : initialChoice(name);
+            if (!by.isEmpty()) { selected.clearPair(); selected.group=by; }
+            read();
+        };
+        if (area=="Activity" || area=="Performance" || area=="Storage") {
+            const auto focus=[this,ticket=revision,shared](const QString &token) {
+                if (shared || ticket!=revision || !isVisible() || running || saved.active() || !validID(token,32) ||
+                    report.value("fleet").toObject().value("expiresAt").toInteger()<=QDateTime::currentSecsSinceEpoch()) return;
+                const auto rows=report.value("display").toObject().value("activity").toObject().value("rows").toArray();
+                bool match=false;
+                for (const auto &row : rows) if (row.toObject().value("selector")==token) { match=true; break; }
+                if (!match) return;
+                auto scoped=selected;
+                if (scoped.name=="tree") {
+                    scoped.filters.remove("--state");
+                    scoped.filters.remove("--offset");
+                    scoped.filters["--root"]=token;
+                } else if (scoped.name=="agents") scoped.filters["--session"]=token;
+                else if (scoped.name=="impact live" || scoped.name=="disk live") scoped.filters["--pid"]=token;
+                else return;
+                if (arguments(scoped).isEmpty() || arguments(scoped)==arguments(selected)) return;
+                previous.append(selected);
+                if (previous.size()>12) previous.removeFirst();
+                selected=scoped;
+                read();
+            };
+            const auto at=[this,ticket=revision,shared](qint64 stamp) {
+                if (shared || ticket!=revision || !isVisible() || running || saved.active() || stamp<=0 ||
+                    (selected.name!="impact" && selected.name!="disk") ||
+                    report.value("fleet").toObject().value("expiresAt").toInteger()<=QDateTime::currentSecsSinceEpoch()) return;
+                bool match=false;
+                for (const auto &row : report.value("series").toArray())
+                    if (row.toObject().value("sampleEnd").toInteger()==stamp) { match=true; break; }
+                if (!match) return;
+                auto scoped=initialChoice(selected.name);
+                scoped.filters["--at"]=QString::number(stamp);
+                if (arguments(scoped).isEmpty() || arguments(scoped)==arguments(selected)) return;
+                previous.append(selected);
+                if (previous.size()>12) previous.removeFirst();
+                selected=scoped;
+                read();
+            };
+            return Dashboard::machineActivity(body,area,page,payload,choose,focus,at);
+        }
+        if (area=="Usage") return Dashboard::machineUsage(body,area,page,payload,choose);
+        return Dashboard::machineExtras(body,area,page,payload,choose);
+    }
+    void showShared() {
+        if (!visit || !isVisible() || !report.isEmpty()) return;
+        const auto info=machinePage();
+        auto *screen=info.isEmpty() ? nullptr : machineView(true);
+        if (!screen) screen=info.isEmpty() ? static_cast<QWidget *>(label(
+            tr("No shared measurements are available for this view. Check the selected machine and Fleet access."))) :
+            table(info,true);
+        screen->setProperty("machineSharedReport",true);
+        body->setWidget(screen);
+        body->show();
+        screen->show();
+        sharedVisible=true;
+    }
+    QSet<QString> storageActions() const {
+        QSet<QString> allowed;
+        if (!visit || !canManage() || report.value("fleet").toObject().value("host")!=host ||
+            report.value("fleet").toObject().value("machineID")!=identity ||
+            FleetToolAction::overviewScanUntil(report)<=QDateTime::currentSecsSinceEpoch()) return allowed;
+        for (const auto &raw : actions) {
+            const auto item=raw.toObject();
+            const auto name=item.value("name").toString();
+            const auto scopes=item.value("requiresAll").toArray();
+            if (item.value("required")=="storage-control" && item.value("eligibleRole").toBool() &&
+                item.value("requiresPreview").toBool() && scopes.size()==2 &&
+                scopes.contains("storage") && scopes.contains("storage-control") &&
+                (FleetToolAction::shortcuts().contains(name) || name=="folder-schedule")) allowed.insert(name);
+        }
+        return allowed;
+    }
+    void updateStorageAccess() {
+        if (!storagePage) return;
+        storagePage->setScanReviewAvailable(canReviewFolderScan());
+        if (visit) storagePage->setManagedActions(storageActions());
+    }
+    void storageControls() {
+        const auto ticket=revision;
+        const auto update=[this,ticket](QString start,QString end) {
+            if (ticket!=revision || !isVisible() || saved.active() || running) return;
+            if (end.isEmpty() && !QStringList{"24h","7d","30d","90d","1h","6h"}.contains(start)) return;
+            if (!end.isEmpty() && (QString::number(start.toLongLong())!=start || QString::number(end.toLongLong())!=end)) return;
+            auto next=selected;
+            next.since=start;
+            next.until=end;
+            if (next.filters.value("--bucket")=="hour" && (start=="90d" ||
+                (!end.isEmpty() && end.toLongLong()-start.toLongLong()>31*86400))) next.filters.remove("--bucket");
+            if (arguments(next).isEmpty()) { status(tr("Choose a past period of up to 90 days.")); return; }
+            previous.clear();
+            selected=next;
+            read();
+        };
+        const auto prefill=[this,ticket](QString op,QString id) {
+            if (ticket!=revision || !isVisible() || !storageActions().contains(op)) return;
+            QString title=FleetToolAction::shortcuts().value(op);
+            if (op=="folder-schedule") {
+                const auto row=FleetToolAction::from({{"actionKind","folder"},{"actionID",id}},report,true);
+                if (row.operation!="folder-scan" || row.host!=host || row.machineID!=identity) return;
+                title=tr("Schedule folder scan");
+            } else if (!id.isEmpty()) return;
+            handoff={host,identity,id,op,title,FleetToolAction::overviewScanUntil(report)};
+            leave(true);
+        };
+        storagePage->setManagedControls(selected.since,selected.until,update,prefill);
+        if (!previous.isEmpty() && previous.last().name=="storage")
+            storagePage->setManagedBack([this,ticket] {
+                if (ticket!=revision || !isVisible() || previous.isEmpty()) return;
+                selected=previous.takeLast();
+                read();
+            });
+    }
     void render() {
         const auto ticket = revision;
         const auto follow = [this,ticket](const QStringList &next) {
@@ -824,9 +1195,47 @@ private:
         };
         const auto type = choice().value("displayType").toString();
         QWidget *screen;
-        if (type=="storage") screen = new StoragePanel(this,report,follow);
+        if (type=="storage") {
+            storagePage = new StoragePanel(this,report,follow,[this,ticket](const QString &id) {
+                if (ticket!=revision || !isVisible() || !canReviewFolderScan()) return;
+                const auto action = FleetToolAction::from({{"actionKind","folder"},{"actionID",id}},report,true);
+                if (action.operation!="folder-scan" || action.host!=host || action.machineID!=identity) return;
+                handoff = action;
+                leave(true);
+            });
+            if (visit && !saved.active()) storageControls();
+            updateStorageAccess();
+            screen = storagePage;
+        }
         else if (type=="writers") screen = new StorageWriterDialog(this,report,follow);
-        else screen = table();
+        else {
+            screen=visit ? machineView(false) : nullptr;
+            if (!screen) screen=table(report.value("display").toObject());
+            else {
+                // Keep the original typed action previews accessible even
+                // when a specialized report supplies its own visual table.
+                QJsonArray applicable;
+                for (const auto &v : report.value("display").toObject().value("rows").toArray()) {
+                    const auto row=v.toObject();
+                    if (!FleetToolAction::from(row,report).operation.isEmpty() ||
+                        !FleetToolAction::from(row,report,true).operation.isEmpty()) applicable.append(row);
+                }
+                if (!applicable.isEmpty()) {
+                    auto *container=new QWidget;
+                    auto *layout=new QVBoxLayout(container);
+                    layout->setContentsMargins(0,0,0,0);
+                    layout->addWidget(screen,1);
+                    auto *button=new QPushButton(tr("Review actions for these rows"));
+                    button->setCheckable(true);
+                    auto *rows=table({{"title",tr("Actions")},{"rows",applicable}});
+                    rows->hide();
+                    connect(button,&QPushButton::toggled,rows,&QWidget::setVisible);
+                    layout->addWidget(button,0,Qt::AlignLeft);
+                    layout->addWidget(rows);
+                    screen=container;
+                }
+            }
+        }
         body->setWidget(screen);
         body->show();
         screen->show();
@@ -847,7 +1256,7 @@ private:
         const auto reportText = tr("Back")+tr("Read cache")+tr("Review live…");
         const bool broad = metrics.horizontalAdvance(headerText)>390 || metrics.horizontalAdvance(reportText)>246;
         const bool narrow = broad || width() < Dashboard::typeSize(820);
-        heading->setVisible(!narrow);
+        heading->setVisible(!visit && !narrow);
         views->setText(narrow ? tr("Views…"):tr("Saved views…"));
         cache->setText(narrow ? tr("Cache"):tr("Read cache"));
         if (broad == wideGlyphs) return;
@@ -882,6 +1291,39 @@ protected:
         QWidget::hideEvent(event);
     }
 public:
+    void pinDashboard(const QJsonObject &row, Dashboard::MachineVisit *session, std::function<void()> reloadList) {
+        visit=session;
+        dashboard=row;
+        refreshDashboard=std::move(reloadList);
+        refresh->setAccessibleName(tr("Refresh this machine’s report"));
+        refresh->setToolTip(tr("Refresh this view. Authorized reports can read directly from the selected machine."));
+        here->hide();
+        machines->hide();
+        sections->hide();
+        heading->hide();
+        machineLine->show();
+        displaySource();
+        reportSelector->hide();
+        reportFilters->hide();
+        layout()->setContentsMargins(0,0,0,0);
+        layout()->setSpacing(6);
+        setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Expanding);
+    }
+    void updateDashboard(const QJsonObject &row) {
+        if (!visit || !Dashboard::sameRoute(dashboard,row)) return;
+        dashboard=row;
+        displaySource();
+        const auto access=machinePage().value("access").toString();
+        if (!report.isEmpty() && machinePage().value("permission")==choice().value("permission") &&
+            (access=="blocked" || access=="denied" || access=="expired")) {
+            visit->stop();
+            reset();
+            enable();
+            status(tr("Report access changed. Check Fleet permissions before reading again."));
+            return;
+        }
+        if (sharedVisible && !running) showShared();
+    }
     QString selectedMachine() const { return host; }
     FleetToolAction selectedAction() const { return handoff; }
     FleetToolsPanel(QWidget *parent, QString machine, QString initialArea, QString initialPage,
@@ -974,11 +1416,30 @@ public:
         header->addWidget(here);
         header->addWidget(heading,1);
         header->addWidget(machines,2);
+        machineLine->setTextFormat(Qt::PlainText);
+        machineLine->setWordWrap(true);
+        machineLine->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        machineLine->setObjectName("machineSource");
+        machineLine->hide();
+        header->addWidget(machineLine,1);
+        optionsButton->setObjectName("machineOptions");
+        optionsButton->setCheckable(true);
+        optionsButton->hide();
+        connect(optionsButton,&QPushButton::toggled,this,[this](bool open) {
+            optionsButton->setText(open ? tr("Less") : tr("Report options"));
+            enable();
+        });
+        header->addWidget(optionsButton);
+        visitButton->setObjectName("machineVisit");
+        visitButton->hide();
+        header->addWidget(visitButton);
+        connect(visitButton,&QPushButton::clicked,this,&FleetToolsPanel::reviewVisit);
         header->addWidget(refresh);
         header->addWidget(views);
         header->addWidget(accessButton);
         root->addLayout(header);
-        auto *selection = new QHBoxLayout;
+        auto *selection = new QHBoxLayout(reportSelector);
+        selection->setContentsMargins(0,0,0,0);
         selection->setSpacing(6);
         back->setObjectName("fleetToolBack");
         back->setToolTip(tr("Previous selection"));
@@ -1000,8 +1461,20 @@ public:
         selection->addWidget(tools,4);
         selection->addWidget(cache);
         selection->addWidget(contact);
-        root->addLayout(selection);
-        auto *options = new QHBoxLayout;
+        root->addWidget(reportSelector);
+        cacheMode->setObjectName("machineCachedOnly");
+        cacheMode->setToolTip(tr("Pause automatic live reads for this machine until you switch machines or turn this off."));
+        cacheMode->hide();
+        root->addWidget(cacheMode);
+        connect(cacheMode,&QCheckBox::toggled,this,[this](bool checked) {
+            if (!visit || running || review) return;
+            visit->stop();
+            visit->cachedOnly=checked;
+            visitControls();
+            if (!liveOnly() && !saved.active()) read({},checked);
+        });
+        auto *options = new QHBoxLayout(reportFilters);
+        options->setContentsMargins(0,0,0,0);
         options->setSpacing(6);
         options->addWidget(period,1);
         options->addWidget(group,1);
@@ -1019,7 +1492,7 @@ public:
         reviewAction->setMenu(menu);
         connect(menu,&QMenu::aboutToShow,this,[this,menu] { populateActions(menu); });
         options->addWidget(reviewAction);
-        root->addLayout(options);
+        root->addWidget(reportFilters);
         context->setObjectName("subtle");
         notice->setObjectName("fleetToolMessage");
         age->setObjectName("fleetToolAge");
@@ -1051,7 +1524,7 @@ public:
         connect(tools,&QComboBox::currentIndexChanged,this,[this](int index) {
             if (index<0) return;
             previous.clear();
-            selected = Selection::initial(tools->currentData().toString());
+            selected = initialChoice(tools->currentData().toString());
             read();
         });
         connect(sections,&QComboBox::currentTextChanged,this,[this](const QString &name) {
@@ -1088,7 +1561,11 @@ public:
             selected = previous.takeLast();
             read();
         });
-        connect(refresh,&QPushButton::clicked,this,&FleetToolsPanel::reload);
+        connect(refresh,&QPushButton::clicked,this,[this] {
+            if (refreshDashboard) refreshDashboard();
+            if (visit && !identity.isEmpty() && !selected.name.isEmpty()) read();
+            else reload();
+        });
         connect(views,&QPushButton::clicked,this,&FleetToolsPanel::savedViews);
         connect(filters,&QPushButton::clicked,this,&FleetToolsPanel::editFilters);
         connect(exitView,&QPushButton::clicked,this,[this] {
@@ -1096,7 +1573,7 @@ public:
             selected = Selection::initial(selected.name);
             read();
         });
-        connect(cache,&QPushButton::clicked,this,[this]{ read(); });
+        connect(cache,&QPushButton::clicked,this,[this]{ read({},true); });
         connect(contact,&QPushButton::clicked,this,&FleetToolsPanel::liveReview);
         connect(exportFile,&QPushButton::clicked,this,&FleetToolsPanel::exportCSV);
         connect(here,&QPushButton::clicked,this,[this]{ leave(false); });

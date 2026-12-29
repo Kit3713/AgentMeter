@@ -199,7 +199,7 @@ struct RootView: View {
     if item.action == #selector(nextSection(_:)) {
       return !store.setup && store.inspector == nil && store.page.area.pages.count > 1
     }
-    if item.action == #selector(findSession) { return !store.setup }
+    if item.action == #selector(findSession) { return !store.setup && store.machines.local }
     if item.action == #selector(closeInspector) { return store.inspector != nil || store.fleetTools != nil }
     return item.action != #selector(savePanel) || store.settings.bool(forKey: "desktopPanel")
   }
@@ -209,6 +209,7 @@ struct RootView: View {
   }
   @objc func updateVisibility() {
     let visible = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+    store.dashboardVisible = visible
     if !window.isVisible || window.isMiniaturized { store.fleetTools = nil }
     if visible { store.data = latest }
     collector.queue.async { self.collector.hidden = !visible }

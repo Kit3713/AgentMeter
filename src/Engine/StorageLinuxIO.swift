@@ -3,6 +3,7 @@ import AgentMeterCore
 /// One capture per process, or one for the device set. Only these short-lived
 /// in-memory arrays hold raw TIDs, boot-relative birth ticks or device keys.
 struct LinuxIOCapture {
+  static let partialNote = "Some threads changed, were unreadable or exceeded the sampling limit. Counts include stable pairs and new threads with a verified start during the interval. Brief tasks can be missed."
   var counters:[AMLinuxIOCounter]
   var partial = false
 

@@ -2,6 +2,22 @@
 
 **Drive health** answers two questions. What has this physical device reported over its lifetime? What changed between two checks of the same device? For [process writes and retained space](storage.md), use the writer history and folder inventory. Neither can measure an individual app's contribution to flash wear.
 
+See [How to interpret drive writes and SSD health](storage-evidence-drives.md) for counter rounding examples, warning definitions and the evidence available on each platform.
+
+## Does 10% mean I used 10% since installing AgentMeter?
+
+**No.** A reading of 10% means the drive estimates that it has used 10% of its rated endurance over its lifetime. This can include years of use before you installed AgentMeter. The first check gives you a baseline. It cannot tell you when that wear occurred or what share came from AI.
+
+| Recorded NVMe readings | What the readings show |
+| --- | --- |
+| One reading at 10% | The lifetime estimate is 10%. Change is unknown. |
+| 10% followed by 10% | The displayed estimate changed by zero percentage points. Writes and wear can occur without moving a whole percentage point. |
+| 8%, then 9%, then 10% | The estimate increased two percentage points between the first and last check and one point since the immediately preceding check. |
+
+Look for the earliest comparable reading and its date in Drive health or `agentmeter storage health`. In JSON, `enduranceWindow` gives the first and last capture times (`from`, `until`), their estimates (`firstPercentUsed`, `lastPercentUsed`), the number of readings (`samples`) and the difference (`changePoints`). Each endpoint must be a measured value below 255%. The window ends at the reading shown, including when that reading is historical.
+
+The window starts at the oldest retained check in a continuous sequence for that drive and source. A missing wear estimate, ambiguous match, decrease in a lifetime counter or saturated value breaks the sequence. The field is absent until there are two comparable readings. The oldest retained date can change as history fills. An imported report can predate installation. Use the displayed dates for any comparison.
+
 ## Check this computer
 
 ```sh
@@ -72,6 +88,12 @@ Choose **Forget imports** in drive details or use `agentmeter storage health --c
 - **Age** uses the source capture time. Direct readings are fresh for 15 minutes, smartd records for one hour and imports for 24 hours. After that, `health` becomes `unknown`. The last `observedHealth` remains visible with `state: stale`. A valid pair keeps its completed interval with `change.state` set to `historical` instead of `measured`. No writes are assumed after the second reading. Each batch reports missing, unavailable, denied, partial, timeout, stale or fresh evidence as applicable.
 - **Alerts** count warnings and failures across all readings, including those beyond the two shown on the overview. `alerts.current` counts fresh alerts. `alerts.historical` counts alerts from stale readings. A single drive can have both native and imported readings. Open **Details** to check the source and timestamp.
 
+### When a daily average appears
+
+The first identified reading establishes a baseline. A second matching reading can already show the interval change. The daily average needs at least three consecutive matching write readings covering 24 hours or more within the last 30 days of the latest check. Their total increase must reach 100 data units (51.2 MB). At that point counter rounding introduces less than 1% uncertainty relative to the converted change. These thresholds are AgentMeter display choices.
+
+For example, a baseline followed by six-hour checks can qualify after 24 hours. A baseline followed by daily checks can qualify after 48 hours. A missing write count interrupts the run. A reset, ambiguous identity or future timestamp also prevents an average across that boundary. The average includes idle time and sleep. `writeTrend.from`, `until`, `samples` and `averageHostWriteBytesPerDay` describe the completed interval. A historical average ends at the displayed capture time.
+
 ## Compare a drive with process history
 
 For example, a scheduled check at 12:00 can measure 85 GB of drive writes since 06:00. At 14:00 that six-hour interval is still visible as historical. Check again for current health. The selected overview period does not change these two endpoints.
@@ -80,6 +102,10 @@ For example, a scheduled check at 12:00 can measure 85 GB of drive writes since 
 |---|---|
 | `hostBytesWritten` on the device | Lifetime host bytes, if reported. |
 | `change.hostBytesWritten` | Host bytes added between the two checks of this device. |
+| `change.hostBytesWrittenLower` and `change.hostBytesWrittenUpper` | Range allowed by NVMe counter rounding. An unchanged positive counter can represent 0 to 511,488 B of writes. |
+| `change.hostWriteCommands` and `change.powerCycles` | Completed write commands and power cycles since the prior reading. Commands can have different sizes. |
+| `spareMarginPoints` | Device reserve minus its warning threshold in percentage points. A negative number is below threshold. |
+| `criticalWarningReasons` | All reported warning bits decoded at capture time. A missing mask leaves the reasons unavailable. |
 | `change.percentUsedPoints` | Movement in the vendor's endurance indicator in percentage points. A move from 8% to 9% is one point. A displayed change of zero can accompany extensive writes. |
 | `change.observed.hostWriteBytes` | The operating system's host counter over covered samples in that interval. Its scope may differ from this controller. |
 | `change.observed.aiWriteBytes` | Recognized AI activity on the whole machine. Check `ioKind` before comparing. Windows reports process transfers. |

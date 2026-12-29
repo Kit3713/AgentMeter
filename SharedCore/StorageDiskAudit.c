@@ -87,8 +87,11 @@ void am_disk_audit_payload(AMDiskAuditTracker *tracker, uint64_t tick, uint32_t 
     if (!tracker || (opcode != AM_DISK_WRITE_INIT && opcode != AM_DISK_WRITE)) return;
     if (tick < tracker->first || tick >= tracker->end) return;
     const uint32_t issuerOffset = opcode == AM_DISK_WRITE_INIT ? pointerSize : 32 + 2*pointerSize;
+    // Accept the packed v3 fields and the same record padded to eight
+    // bytes. A partial trailer cannot establish a supported layout.
+    const uint32_t packed = issuerOffset + 4;
     if (version != 3 || (pointerSize != 4 && pointerSize != 8) || !data ||
-        length < issuerOffset + 4 || length > issuerOffset + 8) {
+        (length != packed && length != ((packed + 7u) & ~7u))) {
         am_disk_audit_invalid(tracker);
         return;
     }
@@ -140,11 +143,16 @@ void am_disk_audit_event(AMDiskAuditTracker *tracker, AMDiskAuditEvent event) {
     }
     ++tracker->completed;
     tracker->observed += event.bytes;
-    if (event.request && event.thread && event.thread != UINT32_MAX) tracker->sawIssuer = 1;
-    if (candidate && previous.issuer == candidate && event.tick >= previous.tick) {
+    const int identifiable = event.request && event.thread && event.thread != UINT32_MAX;
+    if (identifiable) tracker->sawIssuer = 1;
+    // QPC timestamps can tie across CPUs. Delivery order alone cannot
+    // establish that a completion with a reused key followed this start.
+    if (candidate && previous.issuer == candidate && event.tick > previous.tick) {
         candidate->bytes += event.bytes;
         ++candidate->completed;
-    } else if (candidate || previous.issuer) {
+    } else if (!identifiable || candidate || previous.issuer) {
+        // Other traffic with valid IDs must not turn a masked completion
+        // into apparent evidence of zero writes by the target processes.
         ++tracker->unmatched;
     }
 }

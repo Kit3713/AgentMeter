@@ -52,6 +52,8 @@ enum StorageDeviceDaemon {
     row.percentUsed = integer("percentage-used")
     if let units = counters["data-units-read"], units.text != "0" { row.unitsRead = units }
     if let units = counters["data-units-written"], units.text != "0" { row.unitsWritten = units }
+    row.hostWriteCommands = counters["host-writes"]
+    row.powerCycles = counters["power-cycles"]
     row.powerOnHours = counters["power-on-hours"]
     row.unsafeShutdowns = counters["unsafe-shutdowns"]
     row.mediaErrors = counters["media-errors"]

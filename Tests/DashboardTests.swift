@@ -78,6 +78,7 @@ import SwiftUI
           var device = (hardware["devices"] as? [[String:Any]])?.first,
           var delta = device["change"] as? [String:Any], var observed = delta["observed"] as? [String:Any]
     else { fatalError("Storage panel fixture is incomplete") }
+    StorageEvidencePanels.run(report)
     let display = StorageDriveDisplay(item:device)
     precondition(display.status.contains(DiskFormat.percent(8)))
     precondition(display.interval?.contains(DiskFormat.bytes(368_000_000_000)) == true)
@@ -482,6 +483,7 @@ import SwiftUI
     try ensureSupport()
     navigation()
     try MainActor.assumeIsolated { try managedTools() }
+    try MainActor.assumeIsolated { try MachineDashboardPanels.verify() }
     try MainActor.assumeIsolated { try storageDisplays() }
     cacheDisplays()
     try retention(fixture)

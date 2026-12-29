@@ -16,6 +16,15 @@ typedef struct {
     int32_t depth;               // -1 ancestor, 0 selected root, 1 direct child
     uint32_t directory;
     const char *directoryName;
+    // Optional diagnostic metadata. The ordinary walker leaves these unknown.
+    int64_t createdAt, modifiedAt; // Unix seconds, -1 when unavailable
+    int64_t privateBytes;          // APFS private allocation, -1 when unavailable
+    uint64_t cloneID;              // volume-local data stream, 0 when unavailable
+    uint32_t cloneReferences;      // full clones, separate from links, 0 if unknown
+    // Metadata change time, independent of creation and data modification.
+    // A directory's timestamp does not track every write to its descendants.
+    int64_t changeSeconds;         // Unix seconds, -1 when unavailable
+    int32_t changeNanos;           // fractional nanoseconds, -1 when unavailable
 } AMStorageEntry;
 
 #define AM_FOLDER_WALK_OK 0
@@ -43,6 +52,13 @@ typedef int32_t (*AMStorageVisitor)(void *, const AMStorageEntry *);
 void am_storage_walk(const char *absolutePath, uint32_t milliseconds, uint32_t entryLimit,
                      uint32_t depthLimit, void *context, AMStorageVisitor visit,
                      AMStorageScan *result);
+
+// Explicit diagnostics only. Same traversal, callback and status contract.
+// Limits per call: 30,000 ms, 2,000,000 entries (ordinary: 250,000), 64 levels.
+// On Windows a temporary read-attributes-only file handle may be used.
+void am_storage_walk_evidence(const char *absolutePath, uint32_t milliseconds, uint32_t entryLimit,
+                              uint32_t depthLimit, void *context, AMStorageVisitor visit,
+                              AMStorageScan *result);
 
 #ifdef __cplusplus
 }

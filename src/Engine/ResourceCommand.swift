@@ -3,7 +3,7 @@ import Foundation
 struct ResourceOptions {
   let topic: String
   var sort: String, provider = "", scope = "all", limit = 5
-  var tree = false, grouped = false, compact = false, sample = false
+  var tree = false, grouped = false, compact = false, sample = false, details = false
   var pid: Int?, at: Int?, interval: Range<Int>?
   var historical: Bool { at != nil || interval != nil }
 
@@ -23,6 +23,7 @@ struct ResourceOptions {
       switch argument {
       case "--json": continue
       case "--compact": compact = true; continue
+      case "--details" where topic != "diagnose": details = true; continue
       case "--sample": sample = true; continue
       case "--tree" where topic != "diagnose": tree = true; continue
       default: break
@@ -61,7 +62,8 @@ struct ResourceOptions {
             start >= 0, end > start, end <= now + 1 else { throw invalid }
       interval = start..<end
     }
-    if historical && !seen.isSubset(of: ["--at", "--since", "--until", "--json", "--compact"]) {
+    if details && (compact || !historical) { throw invalid }
+    if historical && !seen.isSubset(of: ["--at", "--since", "--until", "--json", "--compact", "--details"]) {
       throw invalid
     }
   }
@@ -73,7 +75,7 @@ enum ProcessReport {
     agentmeter impact --tree [--pid ROOT] [--limit 1..100] [--json]
     agentmeter impact --by provider [--sort write] [--limit 5] [--json]
     agentmeter impact --at UNIX [--json]    archived interval covering that second
-    agentmeter impact --since 1h|today|7d|month|all [--until YYYY-MM-DD] [--json]
+    agentmeter impact --since 1h|today|7d|month|all [--until YYYY-MM-DD] [--details] [--json]
     agentmeter disk [same options as impact] [--json]
     agentmeter diagnose [--sample] [--json]
     --scope all|direct|children|local filters live process rows. --pid alone selects one PID.
@@ -87,6 +89,7 @@ enum ProcessReport {
     Windows process transfers include network and device I/O. Host disk counters are separate.
     GPU-ms/s estimates driver time, which can overlap. Missing values are unknown.
     Date ranges use sample end times in [since, until). --at joins usage by time only.
+    --details includes up to 120 nonempty time buckets, with measured CPU, peak memory and I/O rates.
     """
 
   static func run(_ args: [String], now: Int, payload: ObjectMap = [:]) throws -> ObjectMap {
@@ -157,9 +160,13 @@ enum ProcessReport {
       return (lines + legacyWarning).joined(separator: "\n")
     }
     if let seconds = result["observedSeconds"] as? Double {
+      let transfers = (result["ioSource"] as? String)?.hasPrefix("Windows process transfers") == true
+      let incoming = transfers ? "Incoming transfers" : "Process reads"
+      let outgoing = transfers ? "Outgoing transfers" : "Writes"
       var lines = ["Observed \(duration(Int(seconds))) · Average CPU \(pct(result["averageCPUPercent"] as? Double)) · Peak CPU \(pct(result["peakCPUPercent"] as? Double)) · Peak memory \(bytes(result["peakMemoryBytes"] as? Int))",
-                   "Process reads \(bytes(result["read"] as? Int)) · Writes \(bytes(result["written"] as? Int)) · Direct \(bytes(result["direct"] as? Int)) · Children \(bytes(result["children"] as? Int))",
+                   "\(incoming) \(bytes(result["read"] as? Int)) · \(outgoing) \(bytes(result["written"] as? Int)) · Direct \(bytes(result["direct"] as? Int)) · Children \(bytes(result["children"] as? Int))",
                    "Host disk reads \(bytes(result["diskRead"] as? Int)) · Writes \(bytes(result["diskWrite"] as? Int))"]
+      if transfers { lines.append("Process transfers include file, network and device I/O.") }
       if let elapsed = result["runtimeObservedSeconds"] as? Double, elapsed > 0,
          let used = result["runtimeCoreSeconds"] as? Double {
         lines.append("Local runtime subset · \(String(format: "%.1f", used)) core-seconds in \(duration(Int(elapsed)))")
@@ -170,6 +177,17 @@ enum ProcessReport {
         }
         if let n = coverage["skewedSamples"] as? Int, n > 0 {
           lines.append("Check CPU timing for \(n) samples with inconsistent counters.")
+        }
+      }
+      if let series = result["series"] as? [ObjectMap] {
+        lines.append("Archive · \(series.count) nonempty time buckets · Latest sample time in each bucket")
+        for row in series {
+          guard let end = row["sampleEnd"] as? Int else { continue }
+          func speed(_ key:String) -> String { IncidentDisplay.measurement(row[key] as? Double,"bytes/s") }
+          let cpu = pct(row["cpuPercent"] as? Double)
+          let memory = bytes(row["peakMemoryBytes"] as? Int)
+          let io = "\(incoming) \(speed("readBps")) · \(outgoing) \(speed("writeBps"))"
+          lines.append("\(end) · AI CPU \(cpu) · Peak RAM \(memory) · \(io) · Direct \(speed("directWriteBps")) · Children \(speed("childWriteBps"))")
         }
       }
       return (lines + legacyWarning).joined(separator: "\n")

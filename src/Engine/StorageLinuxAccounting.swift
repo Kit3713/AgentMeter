@@ -53,7 +53,7 @@ enum StorageLinuxAccounting {
 
   static func device(_ raw:Substring) throws -> String {
     let parts = raw.split(separator:":",omittingEmptySubsequences:false)
-    guard parts.count == 2, let major = UInt32(parts[0]), let minor = UInt32(parts[1]),
+    guard parts.count == 2, let major = UInt32(parts[0]), major > 0, let minor = UInt32(parts[1]),
           "\(major):\(minor)" == raw else { throw Failure.unavailable }
     return String(raw)
   }
@@ -64,6 +64,14 @@ enum StorageLinuxAccounting {
   static func wholeName(_ name:String) -> Bool {
     name.utf8.count <= 32 && name.range(of:#"\A(nvme[0-9]+n[0-9]+|[sh]d[a-z]+|mmcblk[0-9]+)\z"#,
                                        options:.regularExpression) != nil
+  }
+
+  static func visible(_ field:String) throws -> Bool {
+    switch field {
+    case "0\n": return true
+    case "1\n": return false
+    default: throw Failure.unavailable
+    }
   }
 
   static func writes(_ raw:String) throws -> [String:Int] {
@@ -138,7 +146,7 @@ enum StorageLinuxAccounting {
     }
     if outside { notes.append("Only whole disks were counted. Partition, stacked and unmatched device rows were skipped.") }
     if uncertainPeak { notes.append("A historical task peak was higher or unavailable. Short-lived tasks may have escaped observation.") }
-    notes.append("Linux charges block writes to groups. Only groups observed with your AI processes and their children qualified. Brief membership changes, delayed writes and shared files can affect the result.")
+    notes.append(StorageLinuxAudit.groupScope)
     notes.append("Disk and group bytes overlap. Neither determines SSD wear by application.")
     let partial = skipped > 0 || missing > 0 || outside || uncertainPeak || measured == 0
     return StorageLinuxAudit.Reading(state:partial ? "partial":"reported",

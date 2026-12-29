@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.1 · In development
+
+- Switch machines from the sidebar while keeping the current dashboard page. [Fleet](docs/fleet-dashboard.md) groups the machines in one overview. A selected machine supplies its own history, live readings and permissioned details. Offline views identify the last observation.
+- Compare the drive's lifetime endurance estimate with its first comparable saved reading. See the range implied by counter rounding, observed daily writes once enough history exists, spare capacity and warning details. [Drive health](docs/storage-health.md) applies to the entire device.
+- See where space grew even when a cleanup hid a later spike. [Build folders](docs/storage-folders.md) can continue large inventories and distinguish compiler caches, dependencies and products retained from the period. APFS can report private allocation separately.
+- Inspect missed process endpoints, improved short-lived Mac audit coverage, Linux thread accounting and Windows disk-event attribution. The [platform notes](docs/storage.md#compare-disk-and-process-bytes) explain the limits of each measurement.
+- Reuse an eligible recent collector observation for direct one-shot Fleet reports. The original timestamp and coverage travel with it. Headless reporters without a matching pair can still take a new sample.
+
 ## 0.8.0 · Storage, build activity and managed tools · December 29, 2026 UTC
 
 - Follow an AI tool into a shell, build system and compiler in [Storage](docs/storage.md). Compare direct and child writes, inspect repeated launches, filter a spike by tool or run, and check the reporting coverage. Older archives retain the totals they recorded.

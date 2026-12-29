@@ -5,6 +5,7 @@ import Foundation
 /// writes and never appear in the AI percentage or per-device endurance data.
 enum StorageLinuxAudit {
   static let source = "Linux cgroup v2 io.stat"
+  static let groupScope = "Only groups observed with AI processes and their children qualify. Shared terminals are excluded. Brief membership changes, shared files or delayed writes can shift the charges. Some filesystems charge writeback to the root group."
 
   private static let gate = StorageAuditGate()
   static func cancel() -> Int32 { gate.cancel() }

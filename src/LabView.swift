@@ -1,6 +1,6 @@
 import SwiftUI
 
-private typealias LabRow = [String: Any]
+typealias LabRow = [String: Any]
 
 private enum LabScreen: String, CaseIterable {
   case requests = "Requests"
@@ -288,7 +288,7 @@ struct LabView: View {
   }
 }
 
-private struct LabRequests: View {
+struct LabRequests: View {
   let row: LabRow, reply: LabRow, guide: [[String:String]]
   @State private var metric = "completed"
   @State private var binIndex = 0
@@ -392,7 +392,7 @@ private struct LabRequests: View {
   }
 }
 
-private struct LabComparison: View {
+struct LabComparison: View {
   let row: LabRow, guide: [[String:String]], before: String, after: String
   private var metrics: [String:LabRow] { row["metrics"] as? [String:LabRow] ?? [:] }
   private func group(_ key: String) -> String {
@@ -476,7 +476,7 @@ private struct LabHardware: View {
   }
 }
 
-private struct LabDeviceRow: View {
+struct LabDeviceRow: View {
   let d: LabRow
 
   private func workerLabel(_ memory: LabRow) -> String {

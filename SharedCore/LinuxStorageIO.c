@@ -17,27 +17,58 @@ static int ordered(const AMLinuxIOCounter *items, int32_t n) {
     return 1;
 }
 
+// One timestamp per process capture, stamped only after all task reads.
+// Match Linux nsec_to_clock_t exactly or leave first-seen threads unknown.
+static int timed_capture(const AMLinuxIOCounter *items, int32_t n) {
+    const AMLinuxIOCounter *first = items;
+    if (!first->inode || !first->capturedTicks || !first->timeNamespace ||
+        !first->ticksPerSecond || 1000000000U % first->ticksPerSecond) return 0;
+    for (int32_t i = 0; i < n; i++) {
+        const AMLinuxIOCounter *t = items + i;
+        if (t->inode != first->inode || t->capturedTicks != first->capturedTicks ||
+            t->timeNamespace != first->timeNamespace || t->ticksPerSecond != first->ticksPerSecond ||
+            t->generation > t->capturedTicks) return 0;
+    }
+    return 1;
+}
+
 AMLinuxIOResult am_linux_io_delta(const AMLinuxIOCounter *before, int32_t beforeCount,
                                   const AMLinuxIOCounter *after, int32_t afterCount,
                                   int32_t strict) {
     if (!ordered(before,beforeCount) || !ordered(after,afterCount)) return missing();
     AMLinuxIOResult r = {0, 0, 0, 0};
-    int32_t prior = 0;
+    // Both consumers also check the process lifetime, owner and elapsed
+    // time. A long boot-clock jump (e.g. suspend) cannot prove a new start.
+    const int timed = !strict && timed_capture(before,beforeCount) && timed_capture(after,afterCount) &&
+        before->inode == after->inode && before->timeNamespace == after->timeNamespace &&
+        before->ticksPerSecond == after->ticksPerSecond && after->capturedTicks > before->capturedTicks &&
+        after->capturedTicks - before->capturedTicks <= 95ULL * before->ticksPerSecond;
+    int32_t prior = 0, paired = 0;
     for (int32_t i = 0; i < afterCount; i++) {
         const AMLinuxIOCounter *b = after + i;
         while (prior < beforeCount && before[prior].id < b->id) prior++;
-        if (prior == beforeCount) break;
-        const AMLinuxIOCounter *a = before + prior;
-        if (a->id != b->id || a->generation != b->generation || a->inode != b->inode ||
-            b->written < a->written || b->read < a->read) continue;
-        if (b->written - a->written > INT64_MAX-r.written || b->read - a->read > INT64_MAX-r.read)
-            return missing();
-        r.written += b->written - a->written;
-        r.read += b->read - a->read;
+        int64_t written = b->written, read = b->read;
+        if (prior < beforeCount && before[prior].id == b->id) {
+            const AMLinuxIOCounter *a = before + prior;
+            if (a->generation != b->generation || a->inode != b->inode ||
+                b->written < a->written || b->read < a->read) continue;
+            written -= a->written;
+            read -= a->read;
+            paired++;
+        } else {
+            // Linux zeroes task I/O at creation. A strictly later tick proves
+            // the thread began after the last capture, even with tick rounding.
+            if (!timed || b->generation <= before->capturedTicks) continue;
+        }
+        if (written > INT64_MAX-r.written || read > INT64_MAX-r.read) return missing();
+        r.written += written;
+        r.read += read;
         r.count++;
     }
-    r.partial = r.count != beforeCount || r.count != afterCount;
-    if (!r.count || (strict && r.partial)) return missing();
+    // Signal churn even when first writes were recovered. Other tasks could
+    // have finished before either endpoint observed them.
+    r.partial = paired != beforeCount || paired != afterCount;
+    if (!paired || (strict && r.partial)) return missing();
     return r;
 }
 
@@ -49,6 +80,7 @@ AMLinuxIOResult am_linux_io_delta(const AMLinuxIOCounter *before, int32_t before
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #if defined(AM_LINUX_IO_FIXTURE)
@@ -86,7 +118,11 @@ static int field_at(int dir, const char *file, int own, char *dst, size_t size) 
     if (!own || (fstat(fd,&info) == 0 && info.st_uid == geteuid())) n = read(fd,dst,size);
     close(fd);
     // procfs and sysfs present these fields as short, newline-terminated text.
-    if (n <= 0 || (size_t)n >= size || dst[n-1] != '\n' || memchr(dst,0,(size_t)n)) return 0;
+    // Only a missing file at open may trigger an older-kernel fallback.
+    if (n <= 0 || (size_t)n >= size || dst[n-1] != '\n' || memchr(dst,0,(size_t)n)) {
+        errno = EINVAL;
+        return 0;
+    }
     dst[n] = '\0';
     return 1;
 }
@@ -118,17 +154,33 @@ uint64_t am_linux_io_birth_at(int dir, int32_t id, int32_t parent, const char *n
     for (int field = 5; field <= 22; field++) {
         if (*p++ != ' ' || !*p) return 0;
         if (field == 22) return number(p,&p,&n) && *p == ' ' ? n : 0;
-        p += strcspn(p," \n");
+        // Do not shift later fields into the start-time slot on malformed
+        // input. Some intermediate fields are signed decimal integers.
+        if (*p == '-') p++;
+        if (*p < '0' || *p > '9') return 0;
+        p += strspn(p,"0123456789");
     }
     return 0;
 }
 
 static int io_bytes(const char *text, const char *field, int64_t *out) {
-    const char *p = strstr(text,field);
-    uint64_t bytes;
-    if (!p || !number(p+strlen(field),&p,&bytes) || *p != '\n' || bytes > INT64_MAX) return 0;
-    *out = (int64_t)bytes;
-    return 1;
+    // Only an exact, unique field counts. cancelled_write_bytes may refer
+    // to pages dirtied by a different task and is never a debit here.
+    const size_t length = strlen(field);
+    int found = 0;
+    for (const char *line = text; *line;) {
+        const char *end = strchr(line,'\n');
+        if (!end) return 0;
+        if (!strncmp(line,field,length)) {
+            const char *p = line + length;
+            uint64_t bytes;
+            if (found || *p++ != ' ' || !number(p,&p,&bytes) || p != end || bytes > INT64_MAX) return 0;
+            *out = (int64_t)bytes;
+            found = 1;
+        }
+        line = end + 1;
+    }
+    return found;
 }
 
 static int task_at(int dir, const char *entry, int32_t tid, AMLinuxIOCounter *out) {
@@ -141,11 +193,34 @@ static int task_at(int dir, const char *entry, int32_t tid, AMLinuxIOCounter *ou
     value.id = (uint64_t)tid;
     value.generation = am_linux_io_birth_at(fd,tid,0,NULL);
     int ok = value.generation && field_at(fd,"io",1,io,sizeof io) &&
-             io_bytes(io,"\nread_bytes: ",&value.read) &&
-             io_bytes(io,"\nwrite_bytes: ",&value.written);
+             io_bytes(io,"read_bytes:",&value.read) &&
+             io_bytes(io,"write_bytes:",&value.written);
     close(fd);
     if (ok) *out = value;
     return ok;
+}
+
+static void stamp_tasks(AMLinuxIOCounter *out, int32_t count, uint64_t inode) {
+    for (int32_t i = 0; i < count; i++) out[i].inode = inode;
+#if defined(__linux__) && defined(CLOCK_BOOTTIME) && !defined(AM_LINUX_IO_FIXTURE)
+    // Linux procfs stat field 22 and CLOCK_BOOTTIME both use the *reader's*
+    // time namespace. Old kernels without this evidence keep pair-only I/O.
+    struct stat ns;
+    struct timespec now;
+    const long hz = sysconf(_SC_CLK_TCK);
+    if (hz < 1 || hz > 1000000000L || 1000000000L % hz ||
+        stat(PROC_ROOT "/thread-self/ns/time",&ns) || !ns.st_ino || ns.st_ino > UINT32_MAX ||
+        clock_gettime(CLOCK_BOOTTIME,&now) || now.tv_sec < 0 ||
+        now.tv_nsec < 0 || now.tv_nsec >= 1000000000L ||
+        (uint64_t)now.tv_sec >= UINT64_MAX/(uint64_t)hz) return;
+    const uint64_t ticks = (uint64_t)now.tv_sec*(uint64_t)hz +
+                           (uint64_t)(now.tv_nsec/(1000000000L/hz));
+    for (int32_t i = 0; i < count; i++) {
+        out[i].capturedTicks = ticks;
+        out[i].timeNamespace = (uint32_t)ns.st_ino;
+        out[i].ticksPerSecond = (uint32_t)hz;
+    }
+#endif
 }
 
 AMLinuxIOResult am_linux_io_tasks(int32_t pid, int32_t parent, uint64_t born, const char *name,
@@ -156,6 +231,12 @@ AMLinuxIOResult am_linux_io_tasks(int32_t pid, int32_t parent, uint64_t born, co
     snprintf(path,sizeof path,PROC_ROOT "/%d",pid);
     int proc = open(path,DIRECTORY);
     if (proc < 0) return missing();
+    struct stat identity;
+    if (fstat(proc,&identity) || !identity.st_ino || identity.st_uid != geteuid() ||
+        am_linux_io_birth_at(proc,pid,parent,name) != born) {
+        close(proc);
+        return missing();
+    }
     int task = openat(proc,"task",DIRECTORY);
     DIR *list = task < 0 ? NULL : fdopendir(task);
     if (!list) {
@@ -176,6 +257,10 @@ AMLinuxIOResult am_linux_io_tasks(int32_t pid, int32_t parent, uint64_t born, co
         const char *end;
         if (!number(entry->d_name,&end,&tid) || *end || !tid || tid > INT32_MAX ||
             !task_at(dirfd(list),entry->d_name,(int32_t)tid,out+count)) { partial = 1; continue; }
+        if (out[count].generation < born || (tid == (uint64_t)pid && out[count].generation != born)) {
+            partial = 1;
+            continue;
+        }
         count++;
     }
     closedir(list);
@@ -183,7 +268,18 @@ AMLinuxIOResult am_linux_io_tasks(int32_t pid, int32_t parent, uint64_t born, co
     // process after all reads and discard everything on an identity change.
     int valid = am_linux_io_birth_at(proc,pid,parent,name) == born;
     close(proc);
+    if (valid && count) stamp_tasks(out,count,identity.st_ino);
     return valid ? finish(out,count,partial) : missing();
+}
+
+static int nvme_path(const char *name) {
+    // Kernels predating the hidden flag also name individual paths this
+    // way. Only nvme<subsystem>n<namespace> represents the combined disk.
+    if (strncmp(name,"nvme",4)) return 0;
+    const char *p = name + 4;
+    uint64_t ignored;
+    return number(p,&p,&ignored) && *p++ == 'c' && number(p,&p,&ignored) &&
+           *p++ == 'n' && number(p,&p,&ignored) && !*p;
 }
 
 // Ignore a stack's upper layer even when it exposes a device attribute.
@@ -193,6 +289,13 @@ static int leaf_disk(int dir) {
     if (fstatat(dir,"device",&info,AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT ? 0 : -1;
     if (fstatat(dir,"partition",&info,AT_SYMLINK_NOFOLLOW) == 0) return 0;
     if (errno != ENOENT) return -1;
+    // Hidden paths behind a multipath namespace can expose statistics too.
+    // Their dev attribute can be absent. Count only the visible namespace.
+    char hidden[16];
+    if (field_at(dir,"hidden",0,hidden,sizeof hidden)) {
+        if (!strcmp(hidden,"1\n")) return 0;
+        if (strcmp(hidden,"0\n")) return -1;
+    } else if (errno != ENOENT) return -1;
     int fd = openat(dir,"slaves",DIRECTORY);
     if (fd < 0) return -1;
     DIR *list = fdopendir(fd);
@@ -208,24 +311,33 @@ static int leaf_disk(int dir) {
     return leaf;
 }
 
+static int disk_sequence(int dir, uint64_t *sequence) {
+    char text[64];
+    const char *end;
+    if (!field_at(dir,"diskseq",0,text,sizeof text)) {
+        if (errno != ENOENT) return 0;
+        *sequence = 0;
+        return 1;
+    }
+    return number(text,&end,sequence) && *sequence && !strcmp(end,"\n");
+}
+
 static int disk_at(int dir, AMLinuxIOCounter *out) {
     struct stat info;
     char text[2048];
     if (fstat(dir,&info) || !info.st_ino || !field_at(dir,"dev",0,text,sizeof text)) return 0;
     const char *p = text;
-    uint64_t major, minor;
+    uint64_t major, minor, start, finish;
     if (!number(p,&p,&major) || !major || major > UINT32_MAX || *p++ != ':' ||
-        !number(p,&p,&minor) || minor > UINT32_MAX || *p != '\n') return 0;
+        !number(p,&p,&minor) || minor > UINT32_MAX || strcmp(p,"\n")) return 0;
+    *out = (AMLinuxIOCounter){0};
     out->id = major << 32 | minor;
     out->inode = info.st_ino;
-    if (field_at(dir,"diskseq",0,text,sizeof text)) {
-        if (!number(text,&p,&out->generation) || *p != '\n' || !out->generation) return 0;
-    } else if (errno == ENOENT) {
-        // Older kernels lack diskseq. The pinned sysfs node still distinguishes
-        // devices reusing a name or device number while the monitor is running.
-        out->generation = out->inode;
-    } else return 0;
-    if (!field_at(dir,"stat",0,text,sizeof text)) return 0;
+    if (!disk_sequence(dir,&start) || !field_at(dir,"stat",0,text,sizeof text) ||
+        !disk_sequence(dir,&finish) || start != finish) return 0;
+    // Older kernels lack diskseq. Retain the pinned sysfs identity only
+    // when both sequence reads confirm the file is absent.
+    out->generation = start ? start : out->inode;
     p = text;
     for (int field = 0; field <= 6; field++) {
         p += strspn(p," \t");
@@ -248,7 +360,7 @@ AMLinuxIOResult am_linux_io_disks(AMLinuxIOCounter *out, int32_t capacity) {
         errno = 0;
         struct dirent *entry = readdir(block);
         if (!entry) { if (errno) error = 1; break; }
-        if (entry->d_name[0] == '.' || !strncmp(entry->d_name,"sr",2)) continue;
+        if (entry->d_name[0] == '.' || !strncmp(entry->d_name,"sr",2) || nvme_path(entry->d_name)) continue;
         // /sys/block entries are kernel symlinks to the whole block devices.
         int fd = openat(dirfd(block),entry->d_name,O_DIRECTORY | O_RDONLY | O_CLOEXEC);
         if (fd < 0) { error = 1; break; }

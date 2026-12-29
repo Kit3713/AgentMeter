@@ -10,11 +10,11 @@ extension FleetProjection {
     peakWriteBps peakAt matchedHostWriteBytes matchedAIWriteBytes aiSharePct indirectPct otherWriteBytes startAvailableBytes
     endAvailableBytes spaceChangeBytes capacityFrom capacityUntil legacySamples directOnly missingProcessSamples writersTruncated
     trackedWriteBytes unlinkedWriteBytes selectedWriteBytes selectedDirectWriteBytes selectedChildWriteBytes runs
-    breakdownPartial breakdownPct
+    breakdownPartial breakdownPct lostProcessEndpoints lostChildEndpoints endpointCoveragePartial
     """.replacingOccurrences(of:"\n",with:" ")
   private static let amount = "writeBytes directWriteBytes childWriteBytes readBytes samples firstAt lastAt peakWriteBps peakAt"
   private static let budgetFields = "weeklyBytes days from until hostBytes aiBytes hostPct aiPct measuredSeconds observerSeconds partial warning over"
-  private static let mediaFields = "hostBytesWritten hostBytesRead powerOnHours mediaErrors unsafeShutdowns readErrorsUncorrected writeErrorsUncorrected"
+  private static let mediaFields = "hostBytesWritten hostBytesRead hostWriteCommands powerCycles powerOnHours mediaErrors unsafeShutdowns readErrorsUncorrected writeErrorsUncorrected"
   private static let statusFields = "sampledAt readings denied unavailable truncated timedOut"
   private static let categories:Set<String> = ["AI clients","Build tools","IDEs","Compilers","Linkers","Test tools",
     "Package tools","Version control","Language services","Shells","Runtimes","File tools","Bundlers","Other tools","Mixed tools"]
@@ -24,6 +24,14 @@ extension FleetProjection {
   private func storageSample(_ raw:ObjectMap) -> ObjectMap {
     var item = fields(raw,Self.sample)
     checkCoverage(&item)
+    if let lost = item["lostProcessEndpoints"] as? Int {
+      if lost < 0 || lost > (item["missingProcessSamples"] as? Int ?? -1) {
+        item["lostProcessEndpoints"] = nil
+        item["lostChildEndpoints"] = nil
+      } else if let children = item["lostChildEndpoints"] as? Int, children < 0 || children > lost {
+        item["lostChildEndpoints"] = nil
+      }
+    } else if item["lostChildEndpoints"] is NSNumber { item["lostChildEndpoints"] = nil }
     item["comparison"] = allowed(raw["comparison"],["transfers","different-scopes","legacy-window","matched-intervals",
                                                    "unavailable","no-host-writes","inclusive-children"])
     return item
@@ -57,7 +65,7 @@ extension FleetProjection {
     return view
   }
 
-  private func media(_ raw:ObjectMap) -> ObjectMap {
+  private func media(_ raw:ObjectMap, interval:Bool = false) -> ObjectMap {
     var row = fields(raw,Self.mediaFields)
     for key in Self.mediaFields.split(separator:" ") {
       let field = String(key) + "Exact"
@@ -66,7 +74,42 @@ extension FleetProjection {
       }
       if raw[field] is NSNull { row[field] = NSNull() }
     }
+    // Derive explanatory fields from bounded counters instead of forwarding
+    // reporter text. Preserve older reports that did not supply the bounds.
+    if raw["hostBytesWrittenLowerExact"] != nil, let exact = row["hostBytesWrittenExact"] as? String,
+       let units = StorageCounter(dataUnitBytes:exact), interval || units.text != "0",
+       (row["hostBytesWritten"] as? Int) == Int(exact) {
+      row.merge(units.writeBounds(interval:interval)) { _,new in new }
+    }
     return row
+  }
+
+  // The reporter can retain more than the controller's 32 chart points.
+  // Verify all visible points and recompute the change from the two endpoints.
+  private func enduranceWindow(_ raw:ObjectMap, device:ObjectMap) -> ObjectMap? {
+    let window = fields(raw,"from samples firstPercentUsed")
+    guard device["driveID"] != nil, device["protocol"] as? String == "NVMe",
+          let history = device["history"] as? [ObjectMap],
+          let end = device["sampledAt"] as? Int, let last = device["percentUsed"] as? Int,
+          let start = window["from"] as? Int, let first = window["firstPercentUsed"] as? Int,
+          let count = window["samples"] as? Int,
+          let result = StorageDeviceHistory.enduranceWindow(from:start,until:end,samples:count,
+                                                             first:first,last:last) else { return nil }
+    let visible = min(32,count-1)
+    guard history.count >= visible else { return nil }
+    var time = end, value = last
+    for point in history.suffix(visible).reversed() {
+      guard let at = point["sampledAt"] as? Int, at < time, at >= start,
+            let used = point["percentUsed"] as? Int, used >= first, used <= value else { return nil }
+      time = at
+      value = used
+    }
+    if count-1 == visible {
+      guard time == start, value == first else { return nil }
+      if let older = history.dropLast(visible).last?["percentUsed"] as? Int,
+         (0...254).contains(older) { return nil }
+    } else if time-start < count-1-visible { return nil }
+    return result
   }
 
   private func devices(_ raw:ObjectMap) throws -> ObjectMap {
@@ -118,8 +161,30 @@ extension FleetProjection {
       item["scope"] = allowed(reading["scope"],["imported device","NVMe sensor","logged NVMe device","physical device",
                                               "system volume NVMe device","NVMe controller"])
       for key in ["state","health","observedHealth"] { item[key] = state(reading,key) }
+      if reading["hostBytesRounding"] as? String == "up",
+         item["hostBytesPerDataUnit"] as? Int == StorageCounter.bytesPerUnit {
+        item["hostBytesRounding"] = "up"
+      }
+      if reading["criticalWarningReasons"] != nil, let mask = item["criticalWarning"] as? Int,
+         (0...255).contains(mask) {
+        item["criticalWarningReasons"] = StorageDeviceReading.warningReasons(mask)
+      }
+      if reading["spareMarginPoints"] != nil, let spare = item["availableSparePct"] as? Int,
+         let threshold = item["spareThresholdPct"] as? Int, (0...100).contains(spare), (0...100).contains(threshold) {
+        item["spareMarginPoints"] = spare - threshold
+      }
+      if let trend = reading["writeTrend"] as? ObjectMap, item["driveID"] != nil,
+         let end = item["sampledAt"] as? Int, let status = item["state"] as? String,
+         status == "fresh" || status == "stale" {
+        let values = fields(trend,"from samples hostBytesWritten")
+        if let start = values["from"] as? Int, let count = values["samples"] as? Int,
+           let bytes = values["hostBytesWritten"] as? Int {
+          item["writeTrend"] = StorageDeviceHistory.writeTrend(from:start,until:end,samples:count,
+                                                               bytes:bytes,fresh:status == "fresh")
+        }
+      }
       if let change = reading["change"] as? ObjectMap {
-        var delta = media(change)
+        var delta = media(change,interval:true)
         delta.merge(fields(change,"seconds previousAt percentUsedPoints")) { _,new in new }
         delta["state"] = state(change)
         if let observed = change["observed"] as? ObjectMap, item["origin"] as? String == "native" {
@@ -133,17 +198,24 @@ extension FleetProjection {
       if let series = reading["history"] as? [ObjectMap] {
         item["history"] = series.suffix(32).map { fields($0,"sampledAt percentUsed hostBytesWritten mediaErrors") }
       }
+      if let window = reading["enduranceWindow"] as? ObjectMap {
+        item["enduranceWindow"] = enduranceWindow(window,device:item)
+      }
       return item
     }
     return result
   }
 
-  private func allocation(_ raw:ObjectMap) -> ObjectMap {
-    var report = fields(raw,"at usedBytes allocatedBytes logicalBytes sharePct growthBytes baselineAt durationMs partial stale")
+  private func allocation(_ raw:ObjectMap,period:Range<Int>? = nil) -> ObjectMap {
+    var report = fields(raw,"at asOf usedBytes allocatedBytes logicalBytes sharePct growthBytes baselineAt durationMs partial stale")
     report["state"] = state(raw)
     report["schedule"] = storageSchedule(raw)
     let history = raw["history"] as? [ObjectMap] ?? []
-    report["history"] = history.suffix(64).map { fields($0,"at allocatedBytes usedBytes") }
+    let samples = history.suffix(raw["balance"] == nil ? 64 : 367).map { fields($0,"at allocatedBytes usedBytes sameScope") }
+    report["history"] = samples
+    if raw["balance"] != nil, let now = report["asOf"] as? Int {
+      report["balance"] = StorageBalance.report(samples,period:period,now:now,partial:report["partial"] as? Bool != false)
+    }
     // These are product-defined labels, never aliases configured by a user.
     let roots = Dictionary(uniqueKeysWithValues:StorageFootprint.roots.map { ($0.label,$0.category) })
     let entries = raw["rows"] as? [ObjectMap] ?? []
@@ -162,6 +234,66 @@ extension FleetProjection {
     return report
   }
 
+  /// Forward product-defined build buckets and measurements only. File IDs,
+  /// resume markers, link tables and user-provided labels stay on the host.
+  private func buildAnalysis(_ raw:ObjectMap) -> ObjectMap? {
+    let numbers = "files allocatedBytes privateBytes createdBytes createdPrivateBytes unchangedBytes changedBytes unknownAllocationFiles unknownCreatedBytes unknownModifiedBytes fullCloneBytes coveragePct privateCoveragePct"
+    func amount(_ data:ObjectMap) -> ObjectMap? {
+      let projected = fields(data,numbers)
+      guard let files = projected["files"] as? Int, (0...100_000_000).contains(files) else { return nil }
+      let limit = projected["allocatedBytes"] as? Int ?? 0
+      guard limit >= 0 else { return nil }
+      for (name,field) in projected where !(field is NSNull) {
+        if name.hasSuffix("Pct") {
+          guard let n = field as? NSNumber, (0...100).contains(n.doubleValue) else { return nil }
+        } else if name.hasSuffix("Bytes") {
+          guard let n = field as? Int, n >= 0, n <= limit else { return nil }
+        }
+      }
+      let created = projected["createdBytes"] as? Int ?? 0
+      guard (projected["unchangedBytes"] as? Int ?? 0) <= created,
+            (projected["createdPrivateBytes"] as? Int ?? 0) <= created,
+            (projected["changedBytes"] as? Int ?? 0) <= limit-created else { return nil }
+      return projected
+    }
+    var result = fields(raw,"from until startedAt sampledAt baselineAt passes entries resumable")
+    guard let state = allowed(raw["state"],["in-progress","partial","reported"]),
+          let resume = result["resumable"] as? Bool, resume == (state == "in-progress"),
+          let basis = allowed(raw["basis"],["footprint","previous-scan","last-day"]),
+          let start = result["from"] as? Int, let end = result["until"] as? Int,
+          let began = result["startedAt"] as? Int, let at = result["sampledAt"] as? Int,
+          start >= 0, start < end, end <= began, began <= at, at < 253_402_300_800,
+          let passes = result["passes"] as? Int, (1...StorageFolderProgress.maxPasses).contains(passes),
+          let entries = result["entries"] as? Int, (0...500_000_000).contains(entries),
+          let total = amount(raw), let rows = raw["rows"] as? [ObjectMap],
+          rows.count <= StorageBuildEvidence.categories.count else { return nil }
+    if let baseline = result["baselineAt"] as? Int, baseline < 1 || baseline > began || state != "reported" { return nil }
+    result.merge(total) { _,v in v }
+    result["state"] = state
+    result["basis"] = basis
+    var seen = Set<String>()
+    var groups = [ObjectMap]()
+    for row in rows {
+      guard let label = allowed(row["name"],StorageBuildEvidence.categories), seen.insert(label).inserted,
+            var group = amount(row) else { return nil }
+      group["name"] = label
+      if let growth = fields(row,"growthBytes")["growthBytes"] as? Int {
+        guard result["baselineAt"] is Int, growth != Int.min,
+              growth <= (group["allocatedBytes"] as? Int ?? 0) else { return nil }
+        group["growthBytes"] = growth
+      } else if row["growthBytes"] is NSNull { group["growthBytes"] = NSNull() }
+      groups.append(group)
+    }
+    for key in ["files","allocatedBytes","privateBytes","createdBytes","createdPrivateBytes","unchangedBytes","changedBytes"] {
+      let groupValues = groups.compactMap { $0[key] as? Int }
+      if !groupValues.isEmpty {
+        guard let sum = measuredSum(groupValues.map { Optional($0) }), sum == (total[key] as? Int ?? 0) else { return nil }
+      }
+    }
+    result["rows"] = groups
+    return result
+  }
+
   private func folders(_ raw:ObjectMap) throws -> ObjectMap {
     var result = fields(raw,"at since until count partial stale onDemand")
     let folders = raw["folders"] as? [ObjectMap] ?? []
@@ -169,14 +301,21 @@ extension FleetProjection {
       let info = "lastScan ageSeconds stale partial truncated logicalBytes allocatedBytes observedLogicalBytes observedAllocatedBytes growthBytes freedBytes allocatedGrowthBytes allocatedFreedBytes baselineAt files directories entries windowGrowthBytes windowFreedBytes windowAllocatedGrowthBytes windowBaselineAt"
       var row = fields(item,info)
       row.merge(fields(item,"everyHours scheduled nextScan")) { _,v in v }
+      row.merge(fields(item,"hardLinks sharedWithEarlier skippedLinks skippedMounts skippedPlaceholders skippedSpecial denied readErrors depthLimit workingDirectorySupported workingDirectoryEnabled largestComplete lastAutomatic")) { _,v in v }
       row["state"] = state(item)
       row["id"] = try secret(item["id"],section:"storage-folder")
+      if let data = item["analysis"] as? ObjectMap { row["analysis"] = buildAnalysis(data) }
       let categories = item["categories"] as? [ObjectMap] ?? []
       row["categories"] = categories.prefix(20).compactMap { source -> ObjectMap? in
         guard let name = allowed(source["name"],Self.folderGroups) else { return nil }
         var category = fields(source,"files logicalBytes allocatedBytes growthBytes allocatedGrowthBytes observedLogicalBytes observedAllocatedBytes")
         category["name"] = name
         return category
+      }
+      if let largest = item["largest"] as? [ObjectMap] {
+        row["largest"] = largest.prefix(12).map {
+          fields($0,"files logicalBytes allocatedBytes growthBytes allocatedGrowthBytes observedLogicalBytes observedAllocatedBytes")
+        }
       }
       if let samples = item["history"] as? [ObjectMap] {
         row["history"] = samples.suffix(32).map { fields($0,"at partial logicalBytes allocatedBytes growthBytes allocatedGrowthBytes") }
@@ -326,6 +465,9 @@ extension FleetProjection {
       result["timeZone"] = requested
     }
     result["ioKind"] = basis
+    result["ioSource"] = allowed(input["ioSource"],["macOS process storage counters",
+      "Windows process transfers (file, network and device)","Linux paired task storage counters"])
+    result["diskSource"] = allowed(input["diskSource"],["macOS disk0","Windows PhysicalDisk total","Linux whole block devices"])
     let columns = "from until hostWriteBytes aiWriteBytes monitorWriteBytes partial measuredSeconds observerSeconds coveragePct observerCoveragePct " + Self.amount
     let comparison = "matchedSeconds matchedHostWriteBytes matchedAIWriteBytes aiSharePct spaceChangeBytes"
     result["series"] = series.map { row -> ObjectMap in
@@ -352,7 +494,10 @@ extension FleetProjection {
     result["notes"] = notes
     if query.name == .storage {
       if let info = input["devices"] as? ObjectMap { result["devices"] = try devices(info) }
-      if let scan = input["footprint"] as? ObjectMap { result["footprint"] = allocation(scan) }
+      if let scan = input["footprint"] as? ObjectMap, let from = result["from"] as? Int,
+         let until = result["until"] as? Int, from >= 0, until > from {
+        result["footprint"] = allocation(scan,period:from..<until)
+      }
       if let folder = input["folders"] as? ObjectMap { result["folders"] = try folders(folder) }
       if let budget = input["budget"] as? ObjectMap { result["budget"] = fields(budget,Self.budgetFields) }
       if let insight = input["writerFinding"] as? ObjectMap { result["writerFinding"] = finding(insight) }

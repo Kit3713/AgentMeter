@@ -148,6 +148,9 @@ struct MachineReport: Identifiable, Codable {
   var version = 1
   var machineID: String?
   var agentMeterVersion: String?
+  // Set only when a one-shot poll uses the reporter's own recent collector.
+  // Timestamp and sampleSeconds always remain the actual observation.
+  var collectorSnapshot:Bool?
   // A reordered account list can keep the same length. Never attach today's
   // per-profile totals to a different identity, date or stale observation.
   static func currentMeter(_ meter:Meter, now:Int) -> Bool {
@@ -581,7 +584,23 @@ enum MachineCommand {
       }
     }
 
-    func encode(_ sample: Impact, platform: String) throws -> Data? {
+    /// Several controllers can look at the same machine at once. Use the
+    /// same app observation rather than starting a sampler for each viewer.
+    /// A mismatched pair, old or future data, or an invalid report goes
+    /// through the original fresh-probe path. Continuous publishers keep
+    /// their own sampling windows and cursors.
+    func published(now:Int, platform:String) -> Data? {
+      guard options.snapshot, !options.tokens, !options.history, options.interval == 0,
+            options.folder == nil, let sample = ExecutionSnapshot.read(Impact.self,Impact.file),
+            (now-30...now).contains(sample.load.t), midnight(sample.load.t) == midnight(now),
+            (1...65_536).contains(sample.load.cores), sample.rows.count <= 65_536,
+            am_process_seconds(sample.load.seconds),
+            let meter = MachineReport.cachedMeter(now:now),
+            (now-30...now).contains(meter.updated), abs(sample.load.t-meter.updated) <= 5 else { return nil }
+      return try? encode(sample,platform:platform,published:meter)
+    }
+
+    func encode(_ sample: Impact, platform: String, published:Meter? = nil) throws -> Data? {
       let load = sample.load
       // Qt may have no recognized AI process on an otherwise readable host.
       let observed = load.visible > 0 || load.monitorMemory != nil || load.monitorCPU != nil
@@ -590,7 +609,11 @@ enum MachineCommand {
         throw EngineFailure("No usable sample. Retry after wake.",2)
       }
       var report = MachineReport(name:name,platform:platform,sample:sample)
-      if options.details, !options.tokens, let live = MachineReport.cachedMeter(now:load.t) {
+      if published != nil {
+        report.collectorSnapshot = true
+        if sample.includeChildren == false { report.truncated = true }
+      }
+      if options.details, !options.tokens, let live = published ?? MachineReport.cachedMeter(now:load.t) {
         report.enrich(sample,meter:live,shareModels:options.models)
         if options.snapshot { report.capture(sample,live,options.models) }
         report.tokensPartial = !live.problems.isEmpty
@@ -660,6 +683,10 @@ enum MachineCommand {
     #endif
     #if os(macOS) || os(Linux)
     let reporter = try Reporter(options,now:epoch())
+    if let bytes = reporter.published(now:epoch(),platform:platform) {
+      print(String(decoding:bytes,as:UTF8.self))
+      return
+    }
     _ = probe.sample(epoch(),children:true)
     Thread.sleep(forTimeInterval:1)
     repeat {

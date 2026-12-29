@@ -9,8 +9,11 @@ trap 'rm -rf "$scratch"' EXIT
 export MACOSX_DEPLOYMENT_TARGET=14.0
 source Packaging/engine.sh
 compile_engine_support "$scratch"
+mkdir "$scratch/AgentMeter.iconset"
+swift Packaging/Icon.swift "$scratch/AgentMeter.iconset" "$scratch/AgentMeter.icns"
 swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -swift-version 5 \
-  "${engine_sources[@]}" "${dashboard_sources[@]}" Tests/PanelPreviews.swift Tests/ExecutionFinancePanels.swift -o "$scratch/previews"
+  "${engine_sources[@]}" "${dashboard_sources[@]}" Tests/PanelPreviews.swift Tests/ExecutionFinancePanels.swift \
+  Tests/StorageEvidencePanels.swift Tests/MachineDashboardPanels.swift -o "$scratch/previews"
 id=$(uuidgen)
 mkdir "$scratch/$id"
 unset CODEX_HOME CLAUDE_CONFIG_DIR AGENTMETER_TEST_HOME

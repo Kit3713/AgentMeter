@@ -20,6 +20,9 @@ int32_t am_storage_decode_nvme(const uint8_t *log, size_t length, AMStorageNVMe 
     // Neither an empty response nor a buffer of sentinel bytes is a pass.
     int present = 0, blank = 1;
     for (size_t i = 0; i < 176; ++i) {
+        // Reserved bytes, unrelated counters and vendor fields alone cannot
+        // establish that any of the measurements below were supplied.
+        if ((i >= 6 && i < 32) || (i >= 64 && i < 80) || (i >= 96 && i < 112)) continue;
         if (log[i] != 0) present = 1;
         if (log[i] != 0xff) blank = 0;
     }
@@ -32,6 +35,8 @@ int32_t am_storage_decode_nvme(const uint8_t *log, size_t length, AMStorageNVMe 
     out->percentUsed = log[5]; // 255 means at least 255%, not remaining life.
     out->unitsRead = counter(log + 32);
     out->unitsWritten = counter(log + 48);
+    out->hostWriteCommands = counter(log + 80);
+    out->powerCycles = counter(log + 112);
     out->powerOnHours = counter(log + 128);
     out->unsafeShutdowns = counter(log + 144);
     out->mediaErrors = counter(log + 160);

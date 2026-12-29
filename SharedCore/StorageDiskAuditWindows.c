@@ -22,11 +22,10 @@ int32_t am_disk_audit_cancel(void) { return 0; }
 #include <evntrace.h>
 #include <evntcons.h>
 #include <tlhelp32.h>
-#include <pdh.h>
-#include <pdhmsg.h>
 #include <stdlib.h>
 #include "AgentMeterCore.h"
 #include "ProcessOwner.h"
+#include "WindowsDiskCounter.h"
 
 // A separate, fixed-name session. If that name is taken, return busy without
 // opening, changing or stopping the existing session. All control operations
@@ -72,10 +71,12 @@ typedef struct {
     DWORD tid;
     int32_t process;
     HANDLE thread;
+    int survived;
 } Target;
 typedef struct {
     AMProcessNode nodes[maxProcesses];
     HANDLE processes[maxProcesses];
+    uint8_t survived[maxProcesses];
     int32_t owners[maxProcesses];
     char names[maxProcesses][97];
     AMDiskAuditCount counts[maxProcesses];
@@ -196,7 +197,7 @@ static int inventory(Inventory *list, AMDiskAuditCancelled check, int ranked) {
         if (thread && GetProcessIdOfThread(thread) == entry.th32OwnerProcessID &&
             GetThreadTimes(thread,&birth,&end,&kernel,&user) && ticks(birth) &&
             ticks(birth) >= list->nodes[i].born && ticks(birth) <= ticks(before) && alive(thread)) {
-            list->threads[list->targets++] = (Target){entry.th32ThreadID,i,thread};
+            list->threads[list->targets++] = (Target){entry.th32ThreadID,i,thread,0};
         } else {
             if (thread) CloseHandle(thread);
             list->incomplete = 1;
@@ -210,14 +211,25 @@ done:
     return status;
 }
 
-// Check each held process handle and parent lifetime through the nearest
-// recognized owner. A missing intermediate is never replaced by a guessed
-// or shortened chain. The same ordering is used for direct and child rows.
+// Capture liveness at the end of the measured interval. ProcessTrace can
+// take seconds to drain. A compiler exiting during that drain is eligible
+// if its original thread and entire chain survived the measured interval.
+// Only this controller thread accesses the inventory. The consumer still
+// owns the event reducer until its worker has completed.
+static void finish_inventory(Inventory *list) {
+    for (int i = 0; i < list->count; ++i)
+        list->survived[i] = (uint8_t)alive(list->processes[i]);
+    for (int i = 0; i < list->targets; ++i)
+        list->threads[i].survived = alive(list->threads[i].thread);
+}
+
+// Verify the same chain for totals and ranking rows. Missing intermediates
+// are never replaced with guessed or shortened chains.
 static int chain_for(const Inventory *list, int index, const char **chain) {
     if (index < 0 || index >= list->count) return 0;
     int owner = list->owners[index];
     for (int depth = 0; depth <= AM_PROCESS_MAX_ANCESTORS; ++depth) {
-        if (index < 0 || index >= list->count || !alive(list->processes[index]) ||
+        if (index < 0 || index >= list->count || !list->survived[index] ||
             !list->nodes[index].born || list->owners[index] != owner) return 0;
         if (chain) {
             if (!list->names[index][0] || strpbrk(list->names[index],"\\/:")) return 0;
@@ -305,13 +317,9 @@ static DWORD WINAPI read_events(void *data) {
     return result;
 }
 
-static int64_t physical_bytes(PDH_HQUERY query, PDH_HCOUNTER counter) {
-    PDH_RAW_COUNTER value;
-    if (query && counter && PdhCollectQueryData(query) == ERROR_SUCCESS &&
-        PdhGetRawCounterValue(counter,NULL,&value) == ERROR_SUCCESS &&
-        (value.CStatus == PDH_CSTATUS_VALID_DATA || value.CStatus == PDH_CSTATUS_NEW_DATA) &&
-        value.FirstValue >= 0) return value.FirstValue;
-    return -1;
+static int64_t physical_bytes(PDH_HQUERY query, PDH_HCOUNTER counter, uint64_t *stamp) {
+    if (!query || !counter || PdhCollectQueryData(query) != ERROR_SUCCESS) return -1;
+    return am_windows_disk_counter(counter,stamp);
 }
 
 // QPC bounds and raw ETW timestamps describe exactly the same [start,end)
@@ -362,7 +370,8 @@ static int capture(Reader *reader, Inventory *list, int32_t seconds,
     if (PdhOpenQueryW(NULL,0,&query) == ERROR_SUCCESS &&
         PdhAddEnglishCounterW(query,L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec",
                               0,&counter) != ERROR_SUCCESS) counter = NULL;
-    int64_t before = physical_bytes(query,counter);
+    uint64_t firstStamp = 0, lastStamp = 0;
+    int64_t before = physical_bytes(query,counter,&firstStamp), after = -1;
     TraceProperties properties = {0};
     EVENT_TRACE_PROPERTIES *config = &properties.settings;
     config->Wnode.BufferSize = sizeof properties;
@@ -388,6 +397,7 @@ static int capture(Reader *reader, Inventory *list, int32_t seconds,
         else {
             HANDLE worker = NULL;
             status = sample(reader,list,seconds,check,&worker);
+            if (status == AM_DISK_AUDIT_REPORTED) finish_inventory(list);
             // The only path after a successful StartTrace. Close this exact
             // controller handle even if consumer startup or sampling failed.
             config->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
@@ -398,6 +408,7 @@ static int capture(Reader *reader, Inventory *list, int32_t seconds,
                     AM_DISK_AUDIT_ERROR : AM_DISK_AUDIT_STOP_FAILED;
             }
             if (worker && status == AM_DISK_AUDIT_REPORTED) {
+                after = physical_bytes(query,counter,&lastStamp);
                 DWORD exitCode = 0;
                 if (WaitForSingleObject(worker,5000) != WAIT_OBJECT_0 ||
                     !GetExitCodeThread(worker,&exitCode) || exitCode != ERROR_SUCCESS)
@@ -417,18 +428,18 @@ static int capture(Reader *reader, Inventory *list, int32_t seconds,
     }
     if (status == AM_DISK_AUDIT_REPORTED && cancelled(check)) status = AM_DISK_AUDIT_CANCELLED;
     if (status == AM_DISK_AUDIT_REPORTED) {
-        int64_t after = physical_bytes(query,counter);
         AMDiskAuditQuality quality = {
             .eventsLost = config->EventsLost,
             .buffersLost = (int64_t)config->RealTimeBuffersLost + config->LogBuffersLost,
-            .hostBracketBytes = am_process_bytes(before,after),
+            .hostBracketBytes = am_windows_disk_advanced(firstStamp,lastStamp) ?
+                am_process_bytes(before,after) : -1,
             .elapsedMs = seconds * 1000,
             .incomplete = list->incomplete
         };
         for (int i = 0; i < list->targets; ++i) {
             Target *target = &list->threads[i];
             int32_t pid = target->process;
-            if (alive(target->thread) && chain_for(list,pid,NULL))
+            if (target->survived && chain_for(list,pid,NULL))
                 am_disk_audit_confirm_writer(reader->tracker,target->tid,pid);
         }
         am_disk_audit_finish_writers(reader->tracker,quality,totals,list->counts,list->count);

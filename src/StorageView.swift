@@ -52,6 +52,32 @@ enum DiskFormat {
     if n == 0 { return "No net change" }
     return bytes(abs(n)) + (n > 0 ? " added" : " freed")
   }
+  // A difference between counters can have either sign. A negative gap
+  // does not necessarily mean files were deleted or space was reclaimed.
+  static func signedBytes(_ raw: Any?) -> String {
+    guard let n = value(raw) else { return "—" }
+    return (n > 0 ? "+" : n < 0 ? "−" : "") + bytes(abs(n))
+  }
+  static func processCoverage(_ summary: [String: Any]) -> String? {
+    var parts = [String]()
+    if summary["partial"] as? Bool == true { parts.append("Partial coverage") }
+    if let count = summary["missingProcessSamples"] as? Int, count > 0 {
+      parts.append(count.formatted() + (count == 1 ? " missing process sample" : " missing process samples"))
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+  static func lostEndpoints(_ summary: [String: Any]) -> String? {
+    let partial = summary["endpointCoveragePartial"] as? Bool == true
+    guard let count = summary["lostProcessEndpoints"] as? Int, count > 0 else {
+      return partial ? "Counts of missing final readings are incomplete." : nil
+    }
+    let noun = count == 1 ? " observed process" : " observed processes"
+    var detail = "Final reading missing for " + count.formatted() + noun
+    if let children = summary["lostChildEndpoints"] as? Int, children > 0 {
+      detail += ", including " + children.formatted() + (children == 1 ? " child" : " children")
+    }
+    return detail + (partial ? ". Counts cover only some checks." : ".")
+  }
   fileprivate static func category(_ item: StorageRow) -> String {
     let kind = item["category"] as? String ?? "AI tool data"
     let state = item["state"] as? String ?? "unknown"
@@ -72,8 +98,16 @@ enum DiskFormat {
     return (item["hostBytesWrittenExact"] as? String).map { $0 + " B" } ?? "—"
   }
   fileprivate static func counter(_ item: StorageRow, _ name: String) -> String {
-    if let n = item[name] as? Int { return n.formatted() }
-    return item[name + "Exact"] as? String ?? "—"
+    if value(item[name]) != nil, let n = item[name] as? Int, n >= 0 { return n.formatted() }
+    guard let exact = item[name + "Exact"] as? String, (1...48).contains(exact.utf8.count),
+          exact.utf8.allSatisfy({ (48...57).contains($0) }) else { return "—" }
+    return Int(exact)?.formatted() ?? exact
+  }
+  fileprivate static func writeBounds(_ item: StorageRow) -> String? {
+    let lower = counter(item, "hostBytesWrittenLower")
+    let upper = counter(item, "hostBytesWrittenUpper")
+    guard lower != "—", upper != "—" else { return nil }
+    return lower + " to " + upper + " B"
   }
   static func percent(_ raw: Any?) -> String {
     guard let n = value(raw) else { return "—" }
@@ -153,6 +187,7 @@ struct StorageDates {
 struct StorageDriveDisplay {
   let item: [String: Any]
   var displayDates = StorageDates()
+  var historicalReport = false
   func prefix(position:Int, count:Int) -> String {
     if let token = item["driveID"] as? String, FleetID.valid(token) {
       return "Drive " + token.prefix(8).uppercased() + " · "
@@ -160,8 +195,47 @@ struct StorageDriveDisplay {
     return count > 1 ? "Reading \(position+1) · " : ""
   }
   private var change: StorageRow { item["change"] as? StorageRow ?? [:] }
-  var historical: Bool { change["state"] as? String == "historical" }
+  var historical: Bool {
+    change["state"] as? String == "historical" || (historicalReport && change["state"] as? String == "measured")
+  }
   var hasInterval: Bool { historical || change["state"] as? String == "measured" }
+  var lifetimeBounds: String? { DiskFormat.writeBounds(item) }
+  var intervalBounds: String? { hasInterval ? DiskFormat.writeBounds(change) : nil }
+  var spareMargin: String? {
+    guard let points = DiskFormat.value(item["spareMarginPoints"]) else { return nil }
+    let sign = points > 0 ? "+" : points < 0 ? "−" : ""
+    return sign + DiskFormat.number(abs(points), 0) + (abs(points) == 1 ? " percentage point" : " percentage points")
+  }
+  var warnings: [String] {
+    (item["criticalWarningReasons"] as? [String] ?? []).filter(Self.warningLabels.contains)
+  }
+  private static let warningLabels = Set(StorageDeviceReading.warningReasons(255))
+  var trend: [String: Any]? {
+    guard let trend = item["writeTrend"] as? StorageRow,
+          let state = trend["state"] as? String, ["measured", "historical"].contains(state),
+          let average = DiskFormat.value(trend["averageHostWriteBytesPerDay"]), average >= 0 else { return nil }
+    return trend
+  }
+  var dailyAverage: String? {
+    guard let trend else { return nil }
+    let old = historicalReport || trend["state"] as? String == "historical" || item["state"] as? String == "stale"
+    let label = old ? "Historical average" : "Drive average"
+    return label + " · " + DiskFormat.bytes(trend["averageHostWriteBytesPerDay"]) + "/day"
+  }
+  var trendSpan: String? {
+    guard let trend else { return nil }
+    let checks = DiskFormat.counter(trend, "samples") + " checks"
+    return checks + " over " + DiskFormat.duration(trend["seconds"])
+  }
+  func counters(interval: Bool) -> [(String, String)] {
+    let source = interval ? change : item
+    let fields = [("Host write commands", "hostWriteCommands"), ("Power cycles", "powerCycles"),
+                  ("Unsafe shutdowns", "unsafeShutdowns"), ("Power-on hours", "powerOnHours")]
+    return fields.compactMap { name, key in
+      let value = DiskFormat.counter(source, key)
+      return value == "—" ? nil : (name, value)
+    }
+  }
   var needsAttention: Bool {
     let key = item["state"] as? String == "stale" ? "observedHealth" : "health"
     return ["warning", "failed"].contains(item[key] as? String ?? "")
@@ -181,18 +255,46 @@ struct StorageDriveDisplay {
     guard let used = DiskFormat.value(item["percentUsed"]) else { return "—" }
     return (item["percentUsedAtLeast"] as? Bool == true ? "≥" : "") + DiskFormat.percent(used)
   }
+  static let enduranceNote = "SSD firmware estimates lifetime endurance used, including before AgentMeter. It cannot tell you remaining life, disk fullness or AI’s share of wear."
+  static let endurancePrecision = "The estimate moves in whole percentage points. Wear can accumulate before the number changes."
+  var hasLifetimeEstimate: Bool { item["protocol"] as? String == "NVMe" && endurance != "—" }
+  var enduranceWindow: [String: Any]? {
+    guard hasLifetimeEstimate, let window = item["enduranceWindow"] as? StorageRow,
+          DiskFormat.value(window["firstPercentUsed"]) != nil, DiskFormat.value(window["lastPercentUsed"]) != nil,
+          DiskFormat.value(window["from"]) != nil, DiskFormat.value(window["until"]) != nil else { return nil }
+    return window
+  }
+  var enduranceHistory: String? {
+    guard let window = enduranceWindow else { return nil }
+    let first = DiskFormat.percent(window["firstPercentUsed"])
+    let last = DiskFormat.percent(window["lastPercentUsed"])
+    return first + " at earliest check shown · " + last + " at last check"
+  }
+  var healthLabel: String {
+    let health = DiskOverview.health(item)
+    return historicalReport && item["state"] as? String == "fresh" ? "At last check · " + health : health
+  }
   var status: String {
     let origin = item["origin"] as? String == "imported" ? "Imported · " : ""
-    let wear = endurance == "—" ? "" : " · \(endurance) endurance used"
-    let stamp = item["state"] as? String == "stale" ? " · " + displayDates.stamp(item["sampledAt"]) : ""
-    return origin + DiskOverview.health(item) + wear + stamp
+    let label = hasLifetimeEstimate ? " of rated endurance used" : " endurance used"
+    let wear = endurance == "—" ? "" : " · " + endurance + label
+    let old = historicalReport || item["state"] as? String == "stale"
+    let stamp = old ? " · " + displayDates.stamp(item["sampledAt"]) : ""
+    return origin + healthLabel + wear + stamp
   }
   var interval: String? {
     guard hasInterval else { return nil }
     let written = DiskFormat.deviceWrites(change)
     guard written != "—" else { return nil }
     let label = historical ? "Last interval · " : "Drive writes · "
-    return label + written + " in " + DiskFormat.duration(change["seconds"])
+    let duration = DiskFormat.duration(change["seconds"])
+    if let bounds = intervalBounds {
+      let low = DiskFormat.bytes(change["hostBytesWrittenLower"])
+      let high = DiskFormat.bytes(change["hostBytesWrittenUpper"])
+      if low != high { return label + bounds + " in " + duration }
+      return label + "≈" + written + " in " + duration
+    }
+    return label + written + " in " + duration
   }
   var comparisonNote: String? {
     switch change["state"] as? String {
@@ -210,7 +312,8 @@ struct StorageDriveDisplay {
     func measure(_ amount: String, _ coverage: String) -> String {
       DiskFormat.bytes(context[amount]) + " · " + DiskFormat.percent(context[coverage]) + " coverage"
     }
-    let ai = context["ioKind"] as? String == "transfer" ? "AI transfers" : "AI process writes"
+    let basis = context["ioKind"] as? String
+    let ai = basis == "transfer" ? "AI transfers" : basis == "storage" ? "AI process writes" : "AI process activity"
     return [("Host writes", measure("hostWriteBytes", "coveragePct")),
             (ai, measure("aiWriteBytes", "observerCoveragePct")),
             ("Direct apps", DiskFormat.bytes(context["directWriteBytes"])),
@@ -219,9 +322,79 @@ struct StorageDriveDisplay {
   var observationNote: String {
     let context = observed
     guard !context.isEmpty else { return "" }
-    let partial = context["partial"] as? Bool == true ? "Partial interval. " : ""
+    let partial = DiskFormat.processCoverage(context).map { $0 + ". " } ?? ""
     let transfer = context["ioKind"] as? String == "transfer" ? "Transfers can include network activity. " : ""
     return partial + transfer + "Whole-machine counters can span several drives. Wear cannot be assigned to AI."
+  }
+}
+
+/// The engine chooses comparable scans and computes signed changes. Their
+/// interval need not match the latest two scans shown in the details.
+struct StorageBalanceDisplay {
+  let item: [String: Any]
+  var reported: Bool { item["state"] as? String == "reported" }
+  var stale: Bool { item["stale"] as? Bool == true }
+  var verified: Bool { item["scopeVerified"] as? Bool == true }
+  var rows: [(String, String)] {
+    [("Home volume used", DiskFormat.signedBytes(item["homeUsedChangeBytes"])),
+     ("Known AI folders", DiskFormat.signedBytes(item["toolChangeBytes"])),
+     ("Difference", DiskFormat.signedBytes(item["gapBytes"]))]
+  }
+  var peak: [String: Any]? {
+    guard reported, let peak = item["peak"] as? StorageRow,
+          let rise = DiskFormat.value(peak["gapBytes"]), rise > 0,
+          let net = DiskFormat.value(item["gapBytes"]), rise > net else { return nil }
+    return peak
+  }
+}
+
+/// A bounded pass may already have useful observations. Keep creation
+/// evidence, the scan itself and the previous growth baseline separate.
+struct StorageBuildDisplay {
+  let item: [String: Any]
+  init?(folder: [String: Any]) {
+    guard let item = folder["analysis"] as? StorageRow,
+          let state = item["state"] as? String, ["reported", "partial", "in-progress"].contains(state) else { return nil }
+    self.item = item
+  }
+  static func label(_ folder: [String: Any], managed: Bool) -> String {
+    if !managed { return folder["alias"] as? String ?? "Folder" }
+    guard let id = folder["id"] as? String, FleetID.valid(id) else { return "Folder" }
+    return "Folder " + id.prefix(8).uppercased()
+  }
+  var rows: [[String: Any]] {
+    // Preserve the engine's order, including its treatment of missing dates.
+    (item["rows"] as? [StorageRow] ?? []).filter {
+      guard let name = $0["name"] as? String else { return false }
+      return StorageBuildEvidence.categories.contains(name)
+    }
+  }
+  var resumable: Bool { item["state"] as? String == "in-progress" && item["resumable"] as? Bool == true }
+  var status: String? {
+    switch item["state"] as? String {
+    case "in-progress": return "Scan in progress · Partial results"
+    case "partial": return "Partial results · Some files could not be measured"
+    default: return nil
+    }
+  }
+  var basis: String {
+    switch item["basis"] as? String {
+    case "footprint": return "Largest recent rise outside known AI folders"
+    case "previous-scan": return "Since the previous scan"
+    case "last-day": return "24 hours before the scan"
+    default: return "File creation period"
+    }
+  }
+  var progress: String {
+    let entries = DiskFormat.counter(item, "entries") + " entries"
+    let passes = DiskFormat.counter(item, "passes")
+    return entries + " · " + passes + (passes == "1" ? " pass" : " passes")
+  }
+  var created: String { DiskFormat.bytes(item["createdBytes"]) }
+  var topCategory: String? {
+    guard let first = rows.first, let name = first["name"] as? String,
+          let amount = DiskFormat.value(first["createdBytes"]), amount > 0 else { return nil }
+    return name + " · " + DiskFormat.bytes(amount)
   }
 }
 
@@ -495,7 +668,11 @@ private struct DiskOverview {
 struct StorageView: View {
   typealias Query = ([String]) throws -> [String: Any]
   private let query: Query
+  private let managedModel: FleetToolModel?
+  private let onReviewAction: ((FleetToolAction) -> Void)?
+  private let revision: Int?
   private let onInspect: (([String]) -> Void)?
+  private let onReviewScan: ((String) -> Void)?
   private let displayDates: StorageDates
   private var readOnly: Bool { onInspect != nil }
   @State private var overview = DiskOverview()
@@ -525,19 +702,80 @@ struct StorageView: View {
 
   init(query: @escaping Query = { try EngineRouter.query($0) }) {
     self.query = query
+    self.managedModel = nil
+    self.onReviewAction = nil
+    self.revision = nil
     self.onInspect = nil
+    self.onReviewScan = nil
     self.displayDates = StorageDates()
   }
 
   // Fleet supplies one immutable, already-authorized report. No local profile
   // is read and only explicit drill-downs are routed back to its owner.
-  init(snapshot: [String: Any], onInspect: @escaping ([String]) -> Void) {
+  init(snapshot: [String: Any], managedModel: FleetToolModel? = nil, onReviewAction: ((FleetToolAction) -> Void)? = nil,
+       onReviewScan: ((String) -> Void)? = nil, onInspect: @escaping ([String]) -> Void) {
     self.query = { _ in throw EngineFailure("This report is read-only.") }
+    self.managedModel = managedModel
+    self.onReviewAction = onReviewAction
+    self.revision = managedModel?.generation
     self.onInspect = onInspect
+    self.onReviewScan = onReviewScan
     self.displayDates = StorageDates(snapshot)
     let initial = DiskOverview(data: snapshot)
     _overview = State(initialValue: initial)
     _selection = State(initialValue: initial.folders.first?["id"] as? String ?? "")
+    if let range = managedModel?.selection {
+      _period = State(initialValue: range.until == nil ? range.since : "custom")
+      if let first = Int(range.since), let last = range.until.flatMap(Int.init), first > 0, last > first {
+        _since = State(initialValue: dateAt(first))
+        _through = State(initialValue: dateAt(last - 1))
+      }
+    }
+  }
+
+  // The local collector is never an alternative to a failed Fleet read.
+  private var currentMachine: FleetToolModel? {
+    guard let model = managedModel, model.generation == revision, model.selection.tool == "storage",
+          let meta = overview.data["fleet"] as? StorageRow, meta["host"] as? String == model.host,
+          meta["machineID"] as? String == model.machineID, meta["permission"] as? String == "storage",
+          (meta["expiresAt"] as? Int ?? 0) > epoch() else { return nil }
+    return model
+  }
+  private func selectPeriod(_ value: String) {
+    guard readOnly else { refresh(); return }
+    guard let model = currentMachine, model.saved == nil, let choice = model.chosen else { return }
+    if value != "custom" { model.range(value); return }
+    var next = model.selection
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = displayDates.zone
+    guard let after = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: through)) else { return }
+    next.since = String(stamp(calendar.startOfDay(for: since)))
+    next.until = String(min(epoch(), stamp(after)))
+    if !next.hourlyAllowed { next.filters.removeValue(forKey: "--bucket") }
+    guard next.arguments(for: choice) != nil else {
+      problem = "Choose a past date range of up to 90 days for a managed machine."
+      return
+    }
+    problem = ""
+    model.select(next)
+  }
+  private func managedIntent(_ operation: String) -> FleetToolAction? {
+    guard let verb = FleetChange.Operation(rawValue: operation), verb.scope == .storageControl,
+          onReviewAction != nil, let model = currentMachine, model.canManage(operation),
+          let meta = model.evidence, !FleetObservationAge(meta).stale(at: epoch()),
+          FleetToolAction.offers(verb, in: ["actions":model.actions]) else { return nil }
+    return FleetToolAction(shortcut: operation, host: model.host, target: model.machineID)
+  }
+  @ViewBuilder private func reviewButton(_ title: String, _ operation: String) -> some View {
+    if managedIntent(operation) != nil {
+      Button(title) {
+        guard let action = managedIntent(operation) else { return }
+        alertOpen = false
+        healthOpen = false
+        footprintOpen = false
+        onReviewAction?(action)
+      }.help("Review the change for this machine in Fleet Management.")
+    }
   }
 
   private func openWriters(_ route: StorageWriterRoute) {
@@ -556,6 +794,11 @@ struct StorageView: View {
   }
   private var folder: StorageRow {
     overview.folders.first { $0["id"] as? String == selection } ?? [:]
+  }
+  private func driveDisplay(_ item: StorageRow) -> StorageDriveDisplay {
+    let capture = overview.data["fleet"] as? StorageRow
+    let historical = readOnly && (capture.map { FleetObservationAge($0).stale(at: epoch()) } ?? true)
+    return StorageDriveDisplay(item: item, displayDates: displayDates, historicalReport: historical)
   }
   private var schedule: String {
     guard let hours = folder["everyHours"] as? Int, [6, 24].contains(hours) else { return "off" }
@@ -667,11 +910,16 @@ struct StorageView: View {
     }
   }
   private func reading(_ name: String, _ value: String, color: Color = .primary) -> some View {
-    HStack {
+    HStack(alignment: .firstTextBaseline) {
       Text(name).foregroundStyle(DiskFormat.faint)
       Spacer(minLength: 8)
-      Text(value).foregroundStyle(color).monospacedDigit()
-    }.font(.callout)
+      Text(value).foregroundStyle(color).monospacedDigit().multilineTextAlignment(.trailing)
+    }.font(.callout).fixedSize(horizontal: false, vertical: true)
+      .accessibilityElement(children: .combine)
+  }
+  private func note(_ text: String, warning: Bool = false) -> some View {
+    Text(text).font(.caption).foregroundStyle(warning ? DiskFormat.caution : DiskFormat.faint)
+      .fixedSize(horizontal: false, vertical: true)
   }
   private func gauge(_ value: Double?, _ color: Color) -> some View {
     GeometryReader { proxy in
@@ -683,12 +931,13 @@ struct StorageView: View {
   }
   private func tools(compact: Bool) -> some View {
     let choice = Picker("Period", selection: $period) {
+      if period == "1h" || period == "6h" { Text(period).tag(period) }
       Text("24 h").tag("24h")
       Text("7 days").tag("7d")
       Text("30 days").tag("30d")
       Text("90 days").tag("90d")
       Text("Custom").tag("custom")
-    }.labelsHidden()
+    }.labelsHidden().disabled(managedModel?.saved != nil)
     return HStack(spacing: 10) {
       if compact {
         choice.pickerStyle(.menu).frame(width: 108)
@@ -705,9 +954,12 @@ struct StorageView: View {
               systemImage: overview.warning ? "bell.badge.fill" : "bell")
           .foregroundStyle(overview.warning ? DiskFormat.caution : .primary)
       }.popover(isPresented: $alertOpen) { budgetEditor }
-      Button { refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+      Button {
+        if readOnly { currentMachine?.refreshReport() }
+        else { refresh() }
+      } label: { Label("Refresh", systemImage: "arrow.clockwise") }
         .help("Read saved history. This does not rescan folders or check devices.")
-    }.onChange(of: period) { _, value in if value != "custom" { refresh() } }
+    }.onChange(of: period) { _, value in if value != "custom" { selectPeriod(value) } }
   }
   private var budgetEditor: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -723,6 +975,19 @@ struct StorageView: View {
       if overview.budget["partial"] as? Bool == true {
         Text("Partial coverage. Missing time is excluded.").font(.caption).foregroundStyle(DiskFormat.caution)
       }
+      if readOnly {
+        reading("Weekly limit", overview.budget["weeklyBytes"] is NSNull ? "Off" : DiskFormat.bytes(overview.budget["weeklyBytes"]))
+        if managedIntent("write-budget") != nil {
+          reviewButton("Review weekly alert…", "write-budget")
+        } else {
+          note("Changing the limit requires a fresh report, an operator role and storage-control access.")
+        }
+      } else {
+        budgetControls
+      }
+    }.frame(width: 310).padding(18)
+  }
+  @ViewBuilder private var budgetControls: some View {
       HStack {
         TextField("Limit", text: $budgetInput).textFieldStyle(.roundedBorder)
         Text("TB per week")
@@ -741,7 +1006,6 @@ struct StorageView: View {
           applyBudget(String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), amount))
         }.keyboardShortcut(.defaultAction)
       }
-    }.frame(width: 310).padding(18)
   }
   private func applyBudget(_ value: String) {
     alertOpen = false
@@ -754,8 +1018,8 @@ struct StorageView: View {
         DatePicker("From", selection: $since, in: ...Date(), displayedComponents: .date)
         DatePicker("Through", selection: $through, in: ...Date(), displayedComponents: .date)
       }
-      Button("Apply dates") { refresh() }
-    }
+      Button("Apply dates") { selectPeriod("custom") }
+    }.environment(\.timeZone, displayDates.zone).disabled(managedModel?.saved != nil)
   }
   private var writes: some View {
     let app = overview.transfer ? "AI transfers" : overview.storage ? "AI writes" : "AI activity"
@@ -776,9 +1040,67 @@ struct StorageView: View {
       }.font(.caption)
       DiskBars(rows: overview.series, hourly: overview.data["bucket"] as? String == "hour",
                appSeries: app, picked: writerSelection, onChoose: filterWriters, displayDates: displayDates).id(loaded)
+      if let last = DiskFormat.value(overview.totals["lastSample"]) {
+        note("Last recorded sample · " + displayDates.stamp(last))
+      }
     }
   }
-  private var capacity: some View {
+  private func balanceFigure(_ name: String, _ amount: String, accent: Bool = false) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(name).font(.caption).foregroundStyle(DiskFormat.faint)
+      Text(amount).font(.callout.weight(.semibold)).monospacedDigit()
+        .foregroundStyle(accent ? DiskFormat.capacity : .primary)
+    }.lineLimit(1).minimumScaleFactor(0.78).frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityElement(children: .combine)
+  }
+  @ViewBuilder private func spaceBalance(_ balance: StorageBalanceDisplay, reviewBuilds: (() -> Void)? = nil) -> some View {
+    let item = balance.item
+    HStack {
+      Text("Where space changed").font(.headline)
+      if balance.reported, let reviewBuilds {
+        Spacer()
+        Button("Build folders", action: reviewBuilds)
+          .buttonStyle(.link).help("Investigate the difference using saved build folder measurements.")
+      }
+    }
+    if balance.reported {
+      let dates = displayDates.period(item["from"], item["until"])
+      let count = (item["samples"] as? Int).map { $0.formatted() + " scans · " } ?? ""
+      let rows = balance.rows
+      if reviewBuilds != nil {
+        HStack(spacing: 6) {
+          balanceFigure("Home used", rows[0].1)
+          balanceFigure("AI folders", rows[1].1)
+          balanceFigure("Difference", rows[2].1, accent: true)
+            .help("Change in home volume usage minus the change in known AI folder allocation.")
+          if let peak = balance.peak {
+            balanceFigure("Peak rise", DiskFormat.signedBytes(peak["gapBytes"]), accent: true)
+              .help("Largest rise in the difference · " + displayDates.period(peak["from"], peak["until"]))
+          }
+        }
+      } else {
+        ForEach(rows.indices, id: \.self) { i in
+          reading(rows[i].0, rows[i].1, color: i == rows.indices.last ? DiskFormat.capacity : .primary)
+        }
+      }
+      note((balance.stale ? "Stale · " : "") + count + dates, warning: balance.stale)
+      if reviewBuilds == nil {
+        if let peak = balance.peak {
+          reading("Largest rise in difference", DiskFormat.signedBytes(peak["gapBytes"]), color: DiskFormat.capacity)
+          note(displayDates.period(peak["from"], peak["until"]))
+          reading("Home used during rise", DiskFormat.signedBytes(peak["homeUsedChangeBytes"]))
+          reading("AI folders during rise", DiskFormat.signedBytes(peak["toolChangeBytes"]))
+        }
+        note("The difference subtracts known AI folder changes from home usage changes. Shared blocks and other apps can affect it. It cannot identify which app used the space.")
+      }
+      if !balance.verified || (balance.peak != nil && balance.peak?["scopeVerified"] as? Bool != true) {
+        note("Older scans could not confirm the same home volume.", warning: true)
+      }
+    } else {
+      note("Compare home usage and AI folders with two complete scans in this period.")
+    }
+  }
+  private func capacity(reviewBuilds: @escaping () -> Void) -> some View {
     let footprint = overview.footprint
     let partial = footprint["state"] as? String == "partial" ||
       (footprint["partial"] as? Bool == true && DiskFormat.value(footprint["allocatedBytes"]) != nil)
@@ -799,7 +1121,12 @@ struct StorageView: View {
         }
       }
       if let share { gauge(share / 100, DiskFormat.capacity) }
-      if let growth = DiskFormat.value(footprint["growthBytes"]) {
+      if let item = footprint["balance"] as? StorageRow {
+        VStack(alignment: .leading, spacing: 5) {
+          spaceBalance(StorageBalanceDisplay(item: item), reviewBuilds: reviewBuilds)
+        }
+        Divider()
+      } else if let growth = DiskFormat.value(footprint["growthBytes"]) {
         reading("AI folders since last full scan", DiskFormat.change(growth))
         if !partial, let homeChange = DiskFormat.value(footprint["homeUsedChangeBytes"]) {
           reading("Home volume over same scans", DiskFormat.change(homeChange))
@@ -819,11 +1146,13 @@ struct StorageView: View {
       }
       reading("System available", DiskFormat.bytes(volume["availableBytes"]) + " of " + DiskFormat.bytes(volume["totalBytes"]))
       reading("System change in period", DiskFormat.change(overview.totals["spaceChangeBytes"]))
-        .help("Change in available space between the first and last readings in this period.")
+        .help("Change in used space inferred from available space at the first and last readings in this period.")
       HStack {
         if !readOnly {
           Button("Measure AI data") { refresh(["footprint", "scan"], operation: "Measuring local AI data…") }
             .help("Read sizes of supported AI data folders on this computer. No files are changed.")
+        } else {
+          reviewButton("Measure AI data…", "footprint-scan")
         }
         Spacer()
         Text(DiskFormat.value(footprint["at"]) != nil ? stale + displayDates.stamp(footprint["at"]) :
@@ -858,6 +1187,7 @@ struct StorageView: View {
         Text("AI tool folders on the home volume").font(.headline)
         if readOnly {
           savedSchedule(overview.footprintSchedule)
+          reviewButton("Review scan schedule…", "footprint-schedule")
         } else {
           DiskScheduleEditor(schedule: overview.footprintSchedule, health: false) { value in
             footprintOpen = false
@@ -865,12 +1195,20 @@ struct StorageView: View {
           }
         }
         Divider()
+        if let item = snapshot["balance"] as? StorageRow {
+          spaceBalance(StorageBalanceDisplay(item: item))
+          Divider()
+          Text("Latest scan").font(.headline)
+        }
         reading("Measured allocation", DiskFormat.bytes(snapshot["allocatedBytes"]))
         reading("Total used at scan", DiskFormat.bytes(snapshot["usedBytes"]))
         reading("Logical size", DiskFormat.bytes(snapshot["logicalBytes"]))
         reading("AI folders since last complete scan", DiskFormat.change(snapshot["growthBytes"]))
         if let used = DiskFormat.value(snapshot["homeUsedChangeBytes"]) {
           reading("Home volume over same scans", DiskFormat.change(used))
+        }
+        if let row = snapshot["largestIncrease"] as? StorageRow, let name = row["label"] as? String {
+          reading("Largest increase · " + name, DiskFormat.change(row["growthBytes"]))
         }
         if let previous = DiskFormat.value(snapshot["baselineAt"]) { reading("Previous scan", displayDates.stamp(previous)) }
         reading("Last scan", displayDates.stamp(snapshot["at"]))
@@ -897,6 +1235,8 @@ struct StorageView: View {
         if !readOnly {
           Button("Check now") { refresh(["health", "--refresh"], operation: "Reading device health…") }
             .help("Read device counters once without elevation or a disk test. This may wake a sleeping drive.")
+        } else {
+          reviewButton("Check now…", "health-refresh")
         }
         Button("Details") { healthOpen.toggle() }.buttonStyle(.link).popover(isPresented: $healthOpen) { healthDetails }
       }
@@ -904,10 +1244,26 @@ struct StorageView: View {
         Text(overview.nativeState ?? "No device reading").font(.callout)
       }
       ForEach(0..<min(2,overview.devices.count), id: \.self) { i in
-        let reading = StorageDriveDisplay(item: overview.devices[i], displayDates: displayDates)
-        Text(reading.prefix(position:i,count:overview.devices.count) + reading.status)
-          .font(.callout).foregroundStyle(reading.needsAttention ? DiskFormat.caution : DiskFormat.faint)
-        if overview.devices.count == 1, let interval = reading.interval {
+        let display = driveDisplay(overview.devices[i])
+        Text(display.prefix(position:i,count:overview.devices.count) + display.status)
+          .font(.callout).foregroundStyle(display.needsAttention ? DiskFormat.caution : DiskFormat.faint)
+        if !display.warnings.isEmpty {
+          note(display.warnings.joined(separator: " · "), warning: true)
+        }
+        if let history = display.enduranceHistory, let window = display.enduranceWindow {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(history).font(.callout.weight(.medium)).monospacedDigit()
+            note(displayDates.period(window["from"], window["until"]))
+            if DiskFormat.value(window["changePoints"]) == 0 { note(StorageDriveDisplay.endurancePrecision) }
+          }
+        }
+        if let daily = display.dailyAverage, let span = display.trendSpan {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(daily).font(.callout.weight(.semibold)).monospacedDigit()
+            note(span + " · Ended " + displayDates.stamp(display.trend?["until"]))
+          }
+        }
+        if overview.devices.count == 1, let interval = display.interval {
           Text(interval).font(.callout).monospacedDigit()
         }
       }
@@ -920,7 +1276,11 @@ struct StorageView: View {
       if let hours = DiskFormat.value(overview.healthSchedule["everyHours"]) {
         Text("Checks every \(Int(hours)) h").font(.caption).foregroundStyle(DiskFormat.faint)
       }
-      Text("Wear is a drive-wide estimate. Per-app wear is unavailable.").font(.caption).foregroundStyle(DiskFormat.faint)
+      if overview.devices.prefix(2).contains(where: { StorageDriveDisplay(item: $0).hasLifetimeEstimate }) {
+        note(StorageDriveDisplay.enduranceNote)
+      } else {
+        note("Wear is a drive-wide estimate. Per-app wear is unavailable.")
+      }
     }
     .alert("Forget imported readings?", isPresented: $clearImports) {
       Button("Cancel", role: .cancel) {}
@@ -929,29 +1289,74 @@ struct StorageView: View {
       }
     } message: { Text("This removes AgentMeter’s imported readings and their history. Original files and local device checks stay in place.") }
   }
+  @ViewBuilder private func deviceCounters(_ display: StorageDriveDisplay, interval: Bool) -> some View {
+    let rows = display.counters(interval: interval)
+    ForEach(rows.indices, id: \.self) { i in reading(rows[i].0, rows[i].1) }
+  }
+  @ViewBuilder private func deviceTrend(_ display: StorageDriveDisplay) -> some View {
+    if let trend = display.trend, let daily = display.dailyAverage, let span = display.trendSpan {
+      Divider()
+      Text(daily).font(.headline).monospacedDigit()
+      reading(span, DiskFormat.deviceWrites(trend) + " total")
+      note(displayDates.period(trend["from"], trend["until"]))
+    }
+  }
   @ViewBuilder private func healthReading(_ i: Int) -> some View {
     let item = overview.devices[i]
-    let display = StorageDriveDisplay(item: item, displayDates: displayDates)
+    let display = driveDisplay(item)
     let title = display.prefix(position:i,count:overview.devices.count) + (item["scope"] as? String ?? "Device")
     Divider()
-    Text(title + " · " + DiskOverview.health(item)).font(.headline)
+    Text(title + " · " + display.healthLabel).font(.headline)
     if let source = item["source"] as? String { reading("Source", source) }
     reading("Last reading", displayDates.stamp(item["sampledAt"]))
-    reading("Lifetime host writes", DiskFormat.deviceWrites(item))
-    reading("Endurance used", display.endurance)
+    ForEach(display.warnings, id: \.self) { warning in
+      Label(warning, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(DiskFormat.caution)
+    }
+    reading(display.hasLifetimeEstimate ? "Lifetime endurance used" : "Endurance used", display.endurance)
+    if display.hasLifetimeEstimate {
+      note(StorageDriveDisplay.enduranceNote)
+      if let window = display.enduranceWindow, let history = display.enduranceHistory {
+        Text(history).font(.callout.weight(.medium)).monospacedDigit()
+        note(DiskFormat.counter(window, "samples") + " checks · " + displayDates.period(window["from"], window["until"]))
+        if let points = DiskFormat.value(window["changePoints"]) {
+          reading("Recorded change", DiskFormat.number(points) + (points == 1 ? " percentage point" : " percentage points"))
+        }
+      }
+      note(StorageDriveDisplay.endurancePrecision)
+    }
     reading("Available spare", DiskFormat.percent(item["availableSparePct"]))
+    if let margin = display.spareMargin {
+      reading("Spare threshold", DiskFormat.percent(item["spareThresholdPct"]))
+      reading("Margin to threshold", margin, color: (DiskFormat.value(item["spareMarginPoints"]) ?? 0) < 0 ? DiskFormat.caution : .primary)
+    }
     reading("Media errors", DiskFormat.counter(item, "mediaErrors"))
     if let temperature = DiskFormat.value(item["temperatureC"]) {
       reading("Temperature", DiskFormat.number(temperature) + " °C")
     }
+    deviceTrend(display)
+    Divider()
+    reading("Lifetime host writes", DiskFormat.deviceWrites(item))
+    if let bounds = display.lifetimeBounds {
+      reading("Rounding range", bounds)
+    }
+    deviceCounters(display, interval: false)
     if let delta = item["change"] as? StorageRow, display.hasInterval {
+      Divider()
+      Text("Change between checks").font(.headline)
       if display.historical {
         Text("Historical interval · current health unknown").font(.callout).foregroundStyle(DiskFormat.caution)
         reading("From " + displayDates.stamp(delta["previousAt"]), "to " + displayDates.stamp(item["sampledAt"]))
       } else {
         reading("Since " + displayDates.stamp(delta["previousAt"]), DiskFormat.duration(delta["seconds"]))
       }
-      if DiskFormat.deviceWrites(delta) != "—" { reading("Drive writes", DiskFormat.deviceWrites(delta)) }
+      if DiskFormat.deviceWrites(delta) != "—" {
+        reading(display.intervalBounds == nil ? "Drive writes" : "Rounded counter change", DiskFormat.deviceWrites(delta))
+      }
+      if let bounds = display.intervalBounds {
+        reading("Possible drive writes", bounds)
+        note("NVMe rounds the write counter. Small writes can leave it unchanged.")
+      }
+      deviceCounters(display, interval: true)
       if let points = DiskFormat.value(delta["percentUsedPoints"]) {
         reading("Endurance change", DiskFormat.number(points) + (points == 1 ? " percentage point" : " percentage points"))
       }
@@ -972,6 +1377,7 @@ struct StorageView: View {
         Text("Device readings").font(.headline)
         if readOnly {
           savedSchedule(overview.healthSchedule)
+          reviewButton("Review drive checks…", "health-schedule")
         } else {
           DiskScheduleEditor(schedule: overview.healthSchedule, health: true) { value in
             healthOpen = false
@@ -1032,6 +1438,12 @@ struct StorageView: View {
       if summary["directOnly"] as? Bool == true {
         Text("Child tracking was off for some readings.").font(.caption).foregroundStyle(DiskFormat.caution)
       }
+      if let coverage = DiskFormat.processCoverage(summary) {
+        note(coverage, warning: true)
+      }
+      if (summary["lostProcessEndpoints"] as? Int ?? 0) > 0, let lost = DiskFormat.lostEndpoints(summary) {
+        note(lost, warning: true)
+      }
       Divider()
       reading("AgentMeter", DiskFormat.bytes(summary["monitorWriteBytes"]))
       Text(overview.comparison).foregroundStyle(DiskFormat.faint).font(.caption)
@@ -1039,6 +1451,8 @@ struct StorageView: View {
         Button("Check disk writes…") { auditOpen = true }
           .buttonStyle(.link)
           .sheet(isPresented: $auditOpen) { StorageAuditView(query: query) }
+      } else {
+        reviewButton("Check disk writes…", "disk-audit")
       }
     }
   }
@@ -1127,16 +1541,36 @@ struct StorageView: View {
     guard panel.runModal() == .OK, let url = panel.url else { return }
     refresh(["folders", "add", "--path", url.path, "--apply"], operation: "Adding and scanning folder…")
   }
+  @ViewBuilder private func scanButton(_ evidence: StorageBuildDisplay?) -> some View {
+    let resume = evidence?.resumable == true
+    if let onReviewScan, FleetID.valid(selection) {
+      Button(resume ? "Continue scan…" : "Scan…") { onReviewScan(selection) }
+        .help("Review a scan of this registered folder in Fleet Management.")
+    } else if !readOnly {
+      Button(resume ? "Continue scan" : "Scan now") {
+        refresh(["folders", "scan", "--id", selection, "--labels"],
+                operation: resume ? "Continuing the folder scan…" : "Measuring folder sizes…")
+      }
+    }
+  }
+  @ViewBuilder private func buildSummary(_ evidence: StorageBuildDisplay) -> some View {
+    if let status = evidence.status {
+      note(status + " · " + evidence.progress, warning: true)
+      if evidence.resumable {
+        note("Each scan checks a limited batch. Continue to include more files.")
+      }
+    }
+    reading("Space on new files", evidence.created, color: DiskFormat.capacity)
+    note(displayDates.period(evidence.item["from"], evidence.item["until"]))
+    if let top = evidence.topCategory { reading("Largest category", top) }
+  }
   private var folders: some View {
-    DiskBox {
+    let evidence = StorageBuildDisplay(folder: folder)
+    return DiskBox {
       HStack {
         Text("Build folders").font(.headline)
         Spacer()
-        if !readOnly && !selection.isEmpty {
-          Button("Scan now") {
-            refresh(["folders", "scan", "--id", selection, "--labels"], operation: "Measuring folder sizes…")
-          }
-        }
+        if !selection.isEmpty { scanButton(evidence) }
         if !readOnly { Button("Add folder…") { addFolder() } }
       }
       if selection.isEmpty {
@@ -1147,7 +1581,7 @@ struct StorageView: View {
           Picker("Folder", selection: $selection) {
             ForEach(overview.folders.indices, id: \.self) { i in
               let row = overview.folders[i]
-              Text(row["alias"] as? String ?? "Folder").tag(row["id"] as? String ?? "")
+              Text(StorageBuildDisplay.label(row, managed: readOnly)).tag(row["id"] as? String ?? "")
             }
           }.labelsHidden().frame(maxWidth: 180)
             .onChange(of: selection) { _, _ in requestedSchedule = nil }
@@ -1155,20 +1589,29 @@ struct StorageView: View {
           Button(folderDetails ? "Hide details" : "Details") {
             requestedSchedule = nil
             folderDetails.toggle()
-          }.buttonStyle(.link)
+          }.buttonStyle(.link).help("Inspect the retained files by category and compare saved scans.")
         }
         HStack {
           switch folder["state"] as? String {
           case "unavailable": Text("Unavailable")
           case "unscanned": Text("Not scanned")
           case "outsideRange": Text("No scan in this period.")
-          case "partial": Text("Partial scan").foregroundStyle(DiskFormat.caution)
+          case "partial":
+            Text(folder["stale"] as? Bool == true ? "Stale · Partial scan" : "Partial scan")
+              .foregroundStyle(DiskFormat.caution)
           default:
             if folder["state"] as? String == "stale" { Text("Stale").foregroundStyle(DiskFormat.caution) }
             Text(DiskFormat.bytes(folder["allocatedBytes"]) + " on disk").monospacedDigit()
             Text(DiskFormat.change(folder["allocatedGrowthBytes"])).foregroundStyle(DiskFormat.faint)
           }
         }.font(.caption)
+        if let evidence { buildSummary(evidence) }
+        if readOnly && onReviewScan == nil && evidence?.resumable == true {
+          note("To continue, an operator needs a fresh report and storage-control access.")
+        }
+        if let observed = DiskFormat.value(evidence?.item["sampledAt"]) {
+          note("Scanned " + displayDates.stamp(observed))
+        }
         if schedule != "off" { Text("Every " + schedule + " h").font(.caption).foregroundStyle(DiskFormat.faint) }
       }
     }
@@ -1210,14 +1653,97 @@ struct StorageView: View {
       }
     }
   }
+  @ViewBuilder private func retainedCategories(_ evidence: StorageBuildDisplay) -> some View {
+    let rows = evidence.rows
+    if !rows.isEmpty {
+      Divider()
+      reading("Category", "Space on new files")
+      ForEach(rows.indices, id: \.self) { i in
+        let row = rows[i]
+        DisclosureGroup {
+          VStack(alignment: .leading, spacing: 6) {
+            reading("All files", DiskFormat.counter(row, "files"))
+            reading("Current allocation", DiskFormat.bytes(row["allocatedBytes"]))
+            reading("Private allocation", DiskFormat.bytes(row["privateBytes"]))
+            if let created = DiskFormat.value(row["createdPrivateBytes"]) {
+              reading("Private space on new files", DiskFormat.bytes(created))
+            }
+            reading("New files unchanged since end", DiskFormat.bytes(row["unchangedBytes"]))
+            reading("Older files modified in period", DiskFormat.bytes(row["changedBytes"]))
+            if let baseline = DiskFormat.value(evidence.item["baselineAt"]) {
+              reading("Net change since " + displayDates.stamp(baseline), DiskFormat.signedBytes(row["growthBytes"]))
+            }
+          }.padding(.vertical, 5)
+        } label: {
+          HStack {
+            Text(row["name"] as? String ?? "Other")
+            Spacer()
+            Text(DiskFormat.bytes(row["createdBytes"])).foregroundStyle(DiskFormat.capacity).monospacedDigit()
+          }.font(.callout.weight(.semibold))
+        }
+      }
+    }
+  }
+  @ViewBuilder private func retainedFiles(_ evidence: StorageBuildDisplay) -> some View {
+    let item = evidence.item
+    Text("Files still on disk").font(.headline)
+    if let status = evidence.status { note(status, warning: true) }
+    note(evidence.basis + " · " + displayDates.period(item["from"], item["until"]))
+    reading("Space on files created in this period", evidence.created, color: DiskFormat.capacity)
+    if let created = DiskFormat.value(item["createdPrivateBytes"]) {
+      reading("Of that, private space", DiskFormat.bytes(created))
+    }
+    reading("Of those, unchanged since the period ended", DiskFormat.bytes(item["unchangedBytes"]))
+    reading("Older files modified in this period", DiskFormat.bytes(item["changedBytes"]))
+    note("These figures show the space the files still occupied at scan time. They cannot establish net growth, bytes written or which app created a file.")
+    retainedCategories(evidence)
+    Divider()
+    Text("Scan coverage").font(.headline)
+    reading("Started", displayDates.stamp(item["startedAt"]))
+    reading("Last checked", displayDates.stamp(item["sampledAt"]))
+    reading("Observed allocation", DiskFormat.bytes(item["allocatedBytes"]))
+    note(evidence.progress)
+    reading("Allocation with a creation date", DiskFormat.percent(item["coveragePct"]))
+    reading("Unknown creation date", DiskFormat.bytes(item["unknownCreatedBytes"]))
+    if let unknown = DiskFormat.value(item["unknownModifiedBytes"]), unknown > 0 {
+      reading("Unknown modification date", DiskFormat.bytes(unknown))
+    }
+    if let unknown = item["unknownAllocationFiles"] as? Int, unknown > 0 {
+      reading("Files with unknown allocation", unknown.formatted())
+    }
+    reading("Private allocation", DiskFormat.bytes(item["privateBytes"]))
+    reading("Allocation with private size recorded", DiskFormat.percent(item["privateCoveragePct"]))
+    note("Private allocation counts space unique to a file where APFS reports it. Dates and private sizes can be unavailable.")
+    Divider()
+  }
   private var breakdown: some View {
+    // The older category list has its own fixed labels in FleetProjection.
+    // Only the local view can include names of individual entries.
     let groups = folder["categories"] as? [StorageRow] ?? []
     let largest = folder["largest"] as? [StorageRow] ?? []
     return VStack(alignment: .leading, spacing: 9) {
-      Text(folder["alias"] as? String ?? "Folder details").font(.headline)
+      Text(StorageBuildDisplay.label(folder, managed: readOnly)).font(.headline)
+      if let evidence = StorageBuildDisplay(folder: folder) { retainedFiles(evidence) }
       if !readOnly {
         scheduleEditor
         workingDirectoryEditor
+      } else {
+        if let supported = folder["workingDirectorySupported"] as? Bool {
+          let enabled = folder["workingDirectoryEnabled"] as? Bool == true
+          reading("Working directory", supported ? (enabled ? "Linked on host" : "Link on host") : "Unavailable on host")
+        }
+        if folder["scheduled"] as? Bool == false {
+          reading("Folder scans", "Manual only")
+        } else if schedule != "off" {
+          reading("Folder scans", "Every " + schedule + " h")
+        }
+        if let onReviewAction, let model = currentMachine, let revision,
+           model.folderScheduleReview(selection, generation: revision) != nil {
+          Button("Review folder schedule…") {
+            guard let item = model.folderScheduleReview(selection, generation: revision) else { return }
+            onReviewAction(item)
+          }.help("Review the schedule for this registered folder in Fleet Management.")
+        }
       }
       if let next = DiskFormat.value(folder["nextScan"]) {
         reading("Next scheduled scan", displayDates.stamp(next))
@@ -1237,7 +1763,9 @@ struct StorageView: View {
           reading("Observed logical size", DiskFormat.bytes(bytes))
         }
       }
-      ForEach(folder["issues"] as? [String] ?? [], id: \.self) { Text($0).foregroundStyle(DiskFormat.caution) }
+      if !readOnly {
+        ForEach(folder["issues"] as? [String] ?? [], id: \.self) { Text($0).foregroundStyle(DiskFormat.caution) }
+      }
       reading("Files", DiskFormat.value(folder["files"]).map { DiskFormat.number($0, 0) } ?? "—")
       recentScans(folder)
       ForEach([groups, largest].indices, id: \.self) { section in
@@ -1245,7 +1773,8 @@ struct StorageView: View {
         if !rows.isEmpty { Text(section == 0 ? "Categories" : "Largest entries").font(.headline) }
         ForEach(rows.indices, id: \.self) { i in
           let item = rows[i]
-          reading(item["name"] as? String ?? "Other", DiskFormat.folderEntry(item))
+          let title = readOnly && section == 1 ? "Subfolder \(i+1)" : (item["name"] as? String ?? "Other")
+          reading(title, DiskFormat.folderEntry(item))
         }
       }
       Text("Folder size is measured between scans, independently of application write activity.")
@@ -1266,11 +1795,11 @@ struct StorageView: View {
       VStack(spacing: 12) { left(); right() }
     }
   }
-  var body: some View {
-    GeometryReader { proxy in
+  private func report(_ proxy: GeometryProxy) -> some View {
+    ScrollViewReader { scroll in
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-          if !readOnly {
+          if !readOnly || managedModel != nil {
             tools(compact: proxy.size.width < 660)
             if period == "custom" { calendar(compact: proxy.size.width < 500) }
           }
@@ -1280,19 +1809,41 @@ struct StorageView: View {
           if !problem.isEmpty { Text(problem).foregroundStyle(DiskFormat.caution).textSelection(.enabled) }
           if !loaded.isEmpty && loaded != args { Text("Apply the dates to update these readings.").foregroundStyle(DiskFormat.caution) }
           writerFinding
-          pair(proxy.size.width >= 660) { writes } right: { capacity }
+          pair(proxy.size.width >= 660) { writes } right: {
+            capacity {
+              folderDetails = !selection.isEmpty
+              scroll.scrollTo("storageBuildFolders", anchor: .top)
+            }
+          }
           pair(proxy.size.width >= 660) { attribution } right: { writers }
-          pair(proxy.size.width >= 660) { device } right: { folders }
-          if folderDetails && !selection.isEmpty { DiskBox { breakdown } }
+          pair(proxy.size.width >= 660) { device } right: { folders.id("storageBuildFolders") }
+          if folderDetails && !selection.isEmpty { DiskBox { breakdown }.id(selection) }
           DisclosureGroup("Measurement details", isExpanded: $showNotes) {
             VStack(alignment: .leading, spacing: 7) {
               reading("Host reads", DiskFormat.bytes(overview.totals["hostReadBytes"]))
               reading("AI app reads", DiskFormat.bytes(overview.totals["aiReadBytes"]))
               reading("App coverage", DiskFormat.duration(overview.totals["observerSeconds"]))
+              if overview.totals["missingProcessSamples"] != nil {
+                reading("Missing process samples", DiskFormat.counter(overview.totals, "missingProcessSamples"))
+              }
+              if overview.totals["lostProcessEndpoints"] != nil || overview.totals["endpointCoveragePartial"] != nil {
+                reading("Missing final readings", DiskFormat.counter(overview.totals, "lostProcessEndpoints"))
+                reading("Of those, child processes", DiskFormat.counter(overview.totals, "lostChildEndpoints"))
+                if overview.totals["endpointCoveragePartial"] as? Bool == true {
+                  note("Counts of missing final readings are incomplete.", warning: true)
+                }
+                note("Final readings can be missed when a process exits or its ID is reused. Processes that ran entirely between checks are absent from these counts.")
+              }
               if overview.storage {
                 reading("Matched host writes", DiskFormat.bytes(overview.totals["matchedHostWriteBytes"]))
                 reading("Matched AI writes", DiskFormat.bytes(overview.totals["matchedAIWriteBytes"]))
                 reading("Unattributed difference", DiskFormat.bytes(overview.totals["otherWriteBytes"]))
+                let platform = (overview.data["fleet"] as? StorageRow)?["platform"] as? String
+                if platform == "Linux" {
+                  note("Linux charges writes when memory pages change. Some may never reach a drive.")
+                } else if platform == "macOS" || !readOnly {
+                  note("macOS process counters can differ from what reaches a drive.")
+                }
               }
               ForEach(["diskSource", "ioSource"], id: \.self) { key in
                 if let text = overview.data[key] as? String { Text(text) }
@@ -1303,7 +1854,11 @@ struct StorageView: View {
           }
         }.padding(.trailing, 5).padding(.bottom, 8).disabled(!busy.isEmpty)
       }
-    }.onAppear { if !readOnly { refresh() } }
+    }
+  }
+  var body: some View {
+    GeometryReader { proxy in report(proxy) }
+      .onAppear { if !readOnly { refresh() } }
       .onDisappear {
         if readOnly { healthOpen = false; footprintOpen = false; folderDetails = false; writerRoute = nil }
       }

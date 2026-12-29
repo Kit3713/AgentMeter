@@ -84,6 +84,8 @@ final class StorageDeviceTests: XCTestCase {
     var bytes = [UInt8](repeating:0,count:512)
     XCTAssertEqual(am_storage_decode_nvme(bytes,bytes.count,&raw),0)
     XCTAssertEqual(am_storage_decode_nvme([UInt8](repeating:255,count:512),512,&raw),0)
+    bytes[18] = 1 // Reserved bytes alone cannot establish a clean report.
+    XCTAssertEqual(am_storage_decode_nvme(bytes,bytes.count,&raw),0)
     bytes[0] = 2
     bytes[1] = 44
     bytes[2] = 1
@@ -92,6 +94,9 @@ final class StorageDeviceTests: XCTestCase {
     bytes[5] = 113
     bytes[48] = 7
     bytes[49] = 1
+    bytes[80] = 11
+    bytes[88] = 1
+    bytes[112] = 7
     bytes[128] = 18
     bytes[144] = 6
     bytes[168] = 1
@@ -106,6 +111,8 @@ final class StorageDeviceTests: XCTestCase {
     XCTAssertEqual(row.spareThresholdPct,10)
     XCTAssertEqual(row.unsafeShutdowns?.text,"6")
     XCTAssertEqual(row.powerOnHours?.text,"18")
+    XCTAssertEqual(row.hostWriteCommands?.text,"18446744073709551627")
+    XCTAssertEqual(row.powerCycles?.text,"7")
     XCTAssertEqual(row.mediaErrors?.text,"18446744073709551616")
     XCTAssertEqual(row.health,"warning")
     let info = row.json(now:now)
@@ -200,6 +207,8 @@ final class StorageDeviceTests: XCTestCase {
     XCTAssertEqual(sample.sampledAt,at)
     XCTAssertEqual(sample.percentUsed,8)
     XCTAssertEqual(sample.unitsWritten?.bytes,"261632000")
+    XCTAssertEqual(sample.hostWriteCommands?.text,"4")
+    XCTAssertEqual(sample.powerCycles?.text,"2")
     XCTAssertEqual(sample.mediaErrors?.text,"0")
     XCTAssertNil(sample.localTag)
     XCTAssertFalse(sample.fresh(at+3601))

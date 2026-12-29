@@ -15,6 +15,8 @@ enum StorageFolders {
     Manual by default. A 6 or 24 hour schedule needs the desktop collector
     or an accepted local sample from agentmeter fleet watch --history.
     Manual scans accept a 1–30000 ms budget (default 5000).
+    Repeat a manual scan to continue an unfinished build inventory. File
+    creation times and current allocations are clues about retained files.
     Working directory matching is off by default. On Mac and Linux it can
     associate a tool with a selected folder. File destinations remain unknown.
     Names stay hidden without --labels. Remove forgets saved measurements only.
@@ -149,6 +151,7 @@ enum StorageFolders {
     let allocated:Int?
     let groups:[String:StorageFolderSize]
     let children:[Child]
+    var artifacts:[String:Int]?
   }
 
   private struct Schedule:Codable {
@@ -175,10 +178,15 @@ enum StorageFolders {
     var samples = [Point]()
     var schedule:Schedule?
     var workConsent:StorageWorkFolder.Consent?
+    var analysis:StorageBuildEvidence?
+    var progress:[StorageFolderProgress.Page]?
 
     mutating func append(_ m:StorageFolderMeasurement, now:Int, automatic:Bool = false) {
       let same = reference?.id == m.identity
       let previous = same && !m.partial ? reference : nil
+      analysis = m.analysis
+      analysis?.compare(previous?.artifacts,at:previous?.at)
+      progress = m.progress
       var detail = Detail(m,prior:previous)
       if !same, reference != nil, !m.partial {
         detail.issues.append("The folder identity changed. A new baseline was saved.")
@@ -192,7 +200,8 @@ enum StorageFolders {
       details = detail
       if !m.partial, let id = m.identity, let logical = m.logicalBytes {
         reference = Reference(id:id,at:now,logical:logical,allocated:m.allocatedBytes,groups:m.categories,
-          children:m.largest.map { Reference.Child(id:$0.identity,size:$0.size) })
+          children:m.largest.map { Reference.Child(id:$0.identity,size:$0.size) },
+          artifacts:analysis?.baseline)
       }
     }
 
@@ -222,6 +231,9 @@ enum StorageFolders {
         "allocatedGrowthBytes":value(point?.diskGrowth),"allocatedFreedBytes":freed(point?.diskGrowth),
         "baselineAt":value(point?.baselineAt),"history":selected.map(\.row)]
       if labels { result["alias"] = alias }
+      if latest != nil, let analysis {
+        result["analysis"] = analysis.render()
+      }
       result["scheduled"] = schedule != nil
       result["workingDirectorySupported"] = StorageWorkFolder.supported
       result["workingDirectoryEnabled"] = workConsent != nil && StorageWorkFolder.supported
@@ -272,7 +284,22 @@ enum StorageFolders {
 
     mutating func scan(_ index:Int, using walker:StorageFolderWalk, now:Int, automatic:Bool) throws {
       let excluded = Set(folders.indices.filter { $0 != index }.compactMap { folders[$0].reference?.id })
-      let measured = try walker.measure(folders[index].path,excluding:excluded)
+      let original = folders[index]
+      // A collector schedule never starts a diagnostic or overwrites an
+      // unfinished foreground pass. A selected folder remains opt-in.
+      if automatic, let analysis = original.analysis, analysis.resumable,
+         now-analysis.startedAt <= StorageFolderProgress.lifetime {
+        if let hours = original.schedule?.hours { folders[index].schedule?.next = now + hours*3600 }
+        return
+      }
+      var request:StorageFolderWalk.Diagnostic?
+      if !automatic {
+        let report = StorageFootprint.report(now:now,period:max(0,now-604_800)..<(now+1))
+        let peak = (report["balance"] as? ObjectMap)?["peak"] as? ObjectMap
+        let window = StorageBuildEvidence.Window.choose(now:now,previous:original.reference?.at,peak:peak)
+        request = .init(folder:original.id,now:now,window:window,earlier:original.analysis,pages:original.progress ?? [])
+      }
+      let measured = try walker.measure(original.path,excluding:excluded,diagnostic:request)
       folders[index].append(measured,now:now,automatic:automatic)
     }
 
@@ -286,6 +313,11 @@ enum StorageFolders {
         guard UUID(uuidString:f.id) != nil, StorageFolderPath.safeName(f.alias) == f.alias,
               f.workConsent?.valid != false,
               f.schedule?.valid != false,
+              f.analysis?.valid != false,
+              StorageFolderProgress.validPages(f.progress ?? []),
+              (f.analysis?.resumable == true) == !(f.progress ?? []).isEmpty,
+              f.progress.map({ $0.count == f.analysis?.passes }) ?? true,
+              f.reference?.artifacts?.allSatisfy({ StorageBuildEvidence.categories.contains($0.key) && $0.value >= 0 }) != false,
               (try? StorageFolderPath.normalized(f.path)) == f.path,
               (try? StorageFolders.validate(f.path)) != nil,
               !folders[..<i].contains(where:{ StorageFolderPath.overlaps($0.path,f.path) }),
@@ -337,12 +369,20 @@ enum StorageFolders {
       try IndexDatabase.ensureDirectory(support)
       return try IndexLease.withLock(file) {
         var store = try load()
+        let original = store.folders.flatMap { $0.progress ?? [] }
+        var saved = false
+        defer {
+          let updated = store.folders.flatMap { $0.progress ?? [] }
+          let keep = Set((saved ? updated : original).map(\.key))
+          for page in (saved ? original : updated) where !keep.contains(page.key) { page.discard() }
+        }
         let result = try block(&store)
         if result.isEmpty { return result }
         try store.checked()
         let bytes = try JSONEncoder().encode(store)
         guard bytes.count <= maxBytes else { throw unavailable }
         try HubRole.write(bytes,file)
+        saved = true
         return result
       }
     } catch let e as EngineFailure { throw e }
@@ -585,7 +625,7 @@ enum StorageFolders {
         guard selection.allSatisfy({ ($0.samples.last?.at ?? 0) <= now }) else {
           throw EngineFailure("The clock moved backwards. Check local time before taking a new measurement.",2)
         }
-        let scanner = StorageFolderWalk(budgetMS:options.budget)
+        let scanner = StorageFolderWalk(budgetMS:options.budget,entryLimit:2_000_000)
         for index in store.folders.indices where options.matches(store.folders[index]) {
           try store.scan(index,using:scanner,now:now,automatic:false)
         }

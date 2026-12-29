@@ -97,6 +97,8 @@ struct StorageTotals {
   let range: Range<Int>
   var host = StorageSpan(), app = StorageSpan(), matched = StorageSpan()
   var samples = 0, incomplete = 0, legacy = 0, mismatches = 0, missing = 0
+  var lostProcessEndpoints:Int?, lostChildEndpoints:Int?
+  var endpointCoveragePartial = false
   var directOnly = false, trimmed = false, capacityChanged = false
   var linuxInclusive = false
   var hostWrite: Int?, hostRead: Int?, written: Int?, read: Int?
@@ -161,13 +163,25 @@ struct StorageTotals {
       }
       trimmed = trimmed || e.truncated
       directOnly = directOnly || e.directOnly
-      missing += min(max(0,e.missing),1_000_000)
+      // Up to 120 polls can each lose 8192 prior lifetimes and observe
+      // 8192 different unpaired lifetimes. Bound malformed archive counts.
+      let gaps = min(max(0,e.missing),2_000_000)
+      missing += gaps
+      if let losses = e.lostProcessEndpoints, (0...gaps).contains(losses),
+         e.lostChildEndpoints.map({ (0...losses).contains($0) }) ?? true {
+        lostProcessEndpoints = try Self.sum(lostProcessEndpoints,losses)
+        lostChildEndpoints = try Self.sum(lostChildEndpoints,e.lostChildEndpoints)
+        if !e.directOnly && e.lostChildEndpoints == nil { endpointCoveragePartial = true }
+      } else { endpointCoveragePartial = true }
+      if e.endpointCoveragePartial == true { endpointCoveragePartial = true }
     } else {
       legacy += 1
+      endpointCoveragePartial = true
     }
     host.observe(diskTime,through:l.t,in:range)
     app.observe(processTime,through:l.t,in:range)
-    if diskTime + 0.001 < l.seconds || processTime + 0.001 < l.seconds { incomplete += 1 }
+    if diskTime + 0.001 < l.seconds || processTime + 0.001 < l.seconds ||
+       extra?.endpointCoveragePartial == true { incomplete += 1 }
     if let n = l.written, n >= 0, processTime > 0 {
       let speed = extra?.peak ?? (Double(n) / processTime)
       if speed >= 0, speed.isFinite, speed > (peak ?? -1) {
@@ -178,7 +192,7 @@ struct StorageTotals {
     // Legacy rows contain only totals for a recorded window. Label that
     // coarser alignment separately. New rows carry coincident subtotals.
     let both = extra?.matched ?? min(processTime,diskTime)
-    if StorageEvidence.kind == "storage", both > 0,
+    if StorageEvidence.kind == "storage", both > 0, extra?.usableMatch != false,
        both <= min(processTime,diskTime) + 0.001,
        let numerator = extra == nil ? l.written : extra?.matchedProcess,
        let denominator = extra == nil ? l.diskWrite : extra?.matchedHost,
@@ -201,11 +215,12 @@ struct StorageTotals {
     guard mismatches == 0, matched.count > 0, let disk = pairedHost, let process = pairedWrites else { return "unavailable" }
     if process > disk { return "different-scopes" }
     if disk == 0 { return "no-host-writes" }
+    if process == 0 && missing > 0 { return "unavailable" }
     return legacy > 0 ? "legacy-window" : "matched-intervals"
   }
   var ratio:Double? {
     guard !linuxInclusive, let bytes = pairedWrites, let disk = pairedHost, disk > 0, bytes <= disk, mismatches == 0,
-          matched.count > 0 else { return nil }
+          matched.count > 0, bytes > 0 || missing == 0 else { return nil }
     return 100 * Double(bytes) / Double(disk)
   }
   var spaceChange: Int? {
@@ -214,7 +229,7 @@ struct StorageTotals {
   }
   var indirect:Double? {
     guard !directOnly, !linuxInclusive, mismatches == 0, let n = written, n > 0, let d = direct,
-          let c = children, d <= n, c == n - d else { return nil }
+          let c = children, d <= n, c == n - d, c > 0 || missing == 0 else { return nil }
     return 100 * Double(c) / Double(n)
   }
 
@@ -248,6 +263,9 @@ struct StorageTotals {
     d["legacySamples"] = legacy
     d["directOnly"] = directOnly
     d["missingProcessSamples"] = missing
+    d["lostProcessEndpoints"] = value(lostProcessEndpoints)
+    d["lostChildEndpoints"] = value(lostChildEndpoints)
+    d["endpointCoveragePartial"] = value(samples > 0 ? endpointCoveragePartial : nil)
     d["writersTruncated"] = trimmed
     return d
   }
@@ -297,7 +315,8 @@ private struct StorageIntervals {
         ["samples","hostWriteBytes","aiWriteBytes","directWriteBytes","childWriteBytes",
          "monitorWriteBytes","measuredSeconds","observerSeconds","coveragePct",
          "observerCoveragePct","partial","firstSample","lastSample","legacySamples",
-         "directOnly","missingProcessSamples"].contains(key)
+         "directOnly","missingProcessSamples","lostProcessEndpoints","lostChildEndpoints",
+         "endpointCoveragePartial"].contains(key)
       }
       observed["from"] = value.range.lowerBound-1
       observed["until"] = value.range.upperBound-1
@@ -393,6 +412,13 @@ enum StorageReport {
       notes.append("Only observed intervals are included. Gaps, unpaired processes and short-lived tools can leave writes unmeasured.")
     }
     if totals.directOnly { notes.append("Child tracking was off for part of this period.") }
+    if let count = totals.lostProcessEndpoints, count > 0 {
+      let children = totals.lostChildEndpoints.map { " · \($0) from child processes" } ?? ""
+      notes.append("Missing final readings · \(count) total\(children). These are included in missing process samples. A process disappeared from observation or its ID was reused before the next poll.")
+    }
+    if totals.endpointCoveragePartial {
+      notes.append("Some readings lack consecutive process inventories. Lost endpoint counts cover only checked pairs.")
+    }
     if totals.legacy > 0 {
       notes.append("Earlier samples have aggregate counters only. Their comparisons use saved windows. Writer history starts with the new collector.")
     }
@@ -405,6 +431,9 @@ enum StorageReport {
       notes.append("Process writes exceed host writes in the matched windows. Their scopes differ, so the percentage is unavailable.")
     default:
       notes.append("The ratio compares process and host bytes over matched intervals. Cached, deferred and other-volume writes can differ. SSD wear is drive-wide.")
+      if totals.missing > 0 {
+        notes.append("The ratio excludes polls with known process gaps and older windows that combine them with complete polls. Measured bytes still count toward totals. Gaps can hide activity, so a zero share is withheld.")
+      }
     }
     if totals.capacityChanged { notes.append("Storage capacity changed. Space growth cannot be compared across these readings.") }
     if totals.mismatches > 0 { notes.append("Readings with a different platform counter were excluded. A combined percentage is unavailable.") }

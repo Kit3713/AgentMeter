@@ -3,9 +3,8 @@
 #include <qt_windows.h>
 #include <tlhelp32.h>
 #include <psapi.h>
-#include <pdh.h>
-#include <pdhmsg.h>
 #include "../SharedCore/ProcessOwner.h"
+#include "../SharedCore/WindowsDiskCounter.h"
 #elif defined(Q_OS_LINUX)
 #include <sys/stat.h>
 #include <unistd.h>
@@ -127,13 +126,12 @@ Processes processes(Sample *self,bool children)
         } while (Process32NextW(list,&info));
         for (auto [pid,name] : std::as_const(names).asKeyValueRange()) {
             if (!candidate(pid)) continue;
-            auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,DWORD(pid));
+            auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,FALSE,DWORD(pid));
             if (!handle) continue;
             if (!am_process_owned_by(handle,&owner)) { CloseHandle(handle); continue; }
             FILETIME start,exit,kernel,user;
-            DWORD exitCode = 0;
             if (GetProcessTimes(handle,&start,&exit,&kernel,&user) && ticks(start) > 0 &&
-                ticks(start) <= ticks(captured) && GetExitCodeProcess(handle,&exitCode) && exitCode == STILL_ACTIVE) {
+                ticks(start) <= ticks(captured)) {
                 Sample p;
                 p.name = name;
                 p.born = ticks(start);
@@ -147,7 +145,9 @@ Processes processes(Sample *self,bool children)
                     if (io.ReadTransferCount <= INT64_MAX) p.read = qint64(io.ReadTransferCount);
                     if (io.WriteTransferCount <= INT64_MAX) p.written = qint64(io.WriteTransferCount);
                 }
-                found.insert(pid,p);
+                // An exited process can return STILL_ACTIVE (259) as its
+                // exit code. Verify the held identity after reading its I/O.
+                if (WaitForSingleObject(handle,0) == WAIT_TIMEOUT) found.insert(pid,p);
             }
             CloseHandle(handle);
         }
@@ -202,10 +202,26 @@ Processes processes(Sample *self,bool children)
         found.insert(id.toLongLong(),p);
     }
 #elif defined(Q_OS_MACOS)
-    if (getuid() != geteuid()) return found;
+    const auto uid = geteuid();
+    if (getuid() != uid) return found;
     mach_timebase_info_data_t scale{};
     mach_timebase_info(&scale);
-    QVector<int> ids(qMax(2048,proc_listallpids(nullptr,0)+512));
+#if defined(AM_STORAGE_PROCESS_PROBE)
+    // A fixture already knows its workers. Never inventory the test host.
+    QVector<int> ids;
+    for (auto id : fixtures.keys()) {
+        if (id <= 0 || id > INT32_MAX) return {};
+        ids.append(int(id));
+    }
+#else
+    // Match the Swift sampler's effective-user filter and reject a
+    // potentially truncated process graph before attributing children.
+    const int estimate = proc_listpids(PROC_UID_ONLY,uid,nullptr,0) / int(sizeof(int));
+    QVector<int> ids(qBound(2048,estimate+512,65536));
+    const int n = proc_listpids(PROC_UID_ONLY,uid,ids.data(),int(ids.size()*sizeof(int))) / int(sizeof(int));
+    if (n <= 0 || n >= ids.size()) return found;
+    ids.resize(n);
+#endif
     QHash<qint64,quint64> births;
     // Match MacProbe's raw microsecond birth stamp. The unrounded value is
     // also the process identity supplied to GPU and terminal-job adapters.
@@ -216,15 +232,11 @@ Processes processes(Sample *self,bool children)
         if (info.pbi_name[0]) return QString::fromUtf8(info.pbi_name, strnlen(info.pbi_name, sizeof info.pbi_name));
         return QString::fromUtf8(info.pbi_comm, strnlen(info.pbi_comm, sizeof info.pbi_comm));
     };
-    int n = proc_listallpids(ids.data(),int(ids.size()*sizeof(int)));
-    for (int i = 0; i < n && i < ids.size(); ++i) {
-        const auto pid = ids[i];
-#if defined(AM_STORAGE_PROCESS_PROBE)
-        if (!fixtures.contains(pid)) continue;
-#endif
+    for (const auto pid : std::as_const(ids)) {
+        if (pid <= 0) continue;
         proc_bsdinfo info{};
         if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof(info)) != sizeof(info) ||
-            info.pbi_uid != geteuid() || info.pbi_status == SZOMB) continue;
+            info.pbi_pid != uint32_t(pid) || info.pbi_uid != uid || info.pbi_status == SZOMB) continue;
         const auto name = basename(info);
         if (!validProcessName(name)) continue;
         births.insert(pid, birth(info));
@@ -236,7 +248,8 @@ Processes processes(Sample *self,bool children)
         const bool measured = proc_pid_rusage(pid,RUSAGE_INFO_V2,reinterpret_cast<rusage_info_t*>(&usage)) == 0;
         proc_bsdinfo identity{};
         if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&identity,sizeof(identity)) != sizeof(identity) ||
-            identity.pbi_uid != geteuid() || identity.pbi_status == SZOMB ||
+            identity.pbi_pid != uint32_t(pid) || identity.pbi_uid != uid || identity.pbi_status == SZOMB ||
+            (measured && usage.ri_proc_exit_abstime != 0) ||
             birth(identity) != births.value(pid) || basename(identity) != name ||
             parents.value(pid) != identity.pbi_ppid) continue;
         Sample p;
@@ -419,17 +432,11 @@ HostCounters hostCounters()
             PdhAddEnglishCounterW(query,L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec",0,&writes);
         }
         ~Disk() { if (query) PdhCloseQuery(query); }
-        qint64 raw(PDH_HCOUNTER counter) {
-            PDH_RAW_COUNTER value{};
-            if (!counter || PdhGetRawCounterValue(counter,nullptr,&value)!=ERROR_SUCCESS ||
-                (value.CStatus!=PDH_CSTATUS_VALID_DATA && value.CStatus!=PDH_CSTATUS_NEW_DATA)) return -1;
-            return value.FirstValue;
-        }
     };
     static thread_local Disk disk;
     if (disk.query && PdhCollectQueryData(disk.query)==ERROR_SUCCESS) {
-        h.read=disk.raw(disk.reads);
-        h.written=disk.raw(disk.writes);
+        h.read=am_windows_disk_counter(disk.reads,&h.readStamp);
+        h.written=am_windows_disk_counter(disk.writes,&h.writeStamp);
         h.devices="PhysicalDisk";
     }
 #elif defined(Q_OS_LINUX)
@@ -503,7 +510,12 @@ void attachHost(QJsonObject &out,const HostCounters &old,const HostCounters &h,d
         out["sampleSkew"]=am_process_skew(out.value("cpuPctRaw").toDouble(),out.value("systemCPUPercent").toDouble(-1));
     out["diskReadBps"]=rate(old.read,h.read);
     out["diskWriteBps"]=rate(old.written,h.written);
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_WIN)
+    if (h.devices=="PhysicalDisk") {
+        if (!am_windows_disk_advanced(old.readStamp,h.readStamp)) out["diskReadBps"]=QJsonValue::Null;
+        if (!am_windows_disk_advanced(old.writeStamp,h.writeStamp)) out["diskWriteBps"]=QJsonValue::Null;
+    }
+#elif defined(Q_OS_LINUX)
     if (old.diskSample || h.diskSample) {
         const auto disk = am_linux_io_delta(old.disks.constData(),int32_t(old.disks.size()),
                                              h.disks.constData(),int32_t(h.disks.size()),1);

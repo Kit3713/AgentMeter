@@ -55,7 +55,8 @@ extension Impact {
     load.runtimeGPUMsPerSecond = number(snapshot["runtimeGPUMsPerSecond"])
     load.runtimeGPUProcesses = count(snapshot["runtimeGPUProcesses"])
     load.workerProcesses = count(snapshot["workerProcesses"])
-    let rows = (snapshot["processes"] as? [ObjectMap] ?? []).compactMap { m -> ImpactRow? in
+    let inventory = snapshot["processes"] as? [ObjectMap] ?? []
+    let rows = inventory.compactMap { m -> ImpactRow? in
       guard let pid = count(m["pid"]), pid > 0, let name = m["name"] as? String,
             let provider = m["provider"] as? String, !provider.isEmpty else { return nil }
       let child = m["child"] as? Bool == true
@@ -66,7 +67,9 @@ extension Impact {
         memory:count(m["memoryBytes"]), read:bytes(m["readBps"]), written:bytes(m["writeBps"]),
         taskIOPartial:m["taskIOPartial"] as? Bool)
     }
-    load.linked = rows.count
+    // An unreadable detail row still counts toward the adapter's inventory.
+    // Otherwise its absence could be mistaken for a verified exit.
+    load.linked = max(load.visible,inventory.count)
     load.directCPU = cpuSum(rows.filter { !$0.child })
     load.childCPU = cpuSum(rows.filter { $0.child })
     let local = rows.filter { $0.isLocal }
@@ -79,7 +82,7 @@ extension Impact {
     load.peakMemoryBytes = load.memory
     var notes = [snapshot["ioSource"] as? String, snapshot["diskSource"] as? String].compactMap { $0 }
     if rows.contains(where:{ $0.taskIOPartial == true }) {
-      notes.append("Some threads changed, were unreadable or exceeded the sampling limit. Only stable task pairs contribute.")
+      notes.append(LinuxIOCapture.partialNote)
     }
     load.checkSampleSkew(&notes)
     return Impact(load:load, rows:rows.sorted { $0.id < $1.id }, notes:notes,

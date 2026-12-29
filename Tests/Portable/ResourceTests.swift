@@ -121,6 +121,23 @@ final class ResourceTests: XCTestCase {
       meter.recent = [Agent(id: "CX-r", provider: 0, model: "synthetic", last: now - 500, running: true)]
       try JSONEncoder().encode(meter).write(to: cache)
       let native = try EngineRouter.query(["diagnose"], now: now)
+      for reading in [desktop,native] {
+        XCTAssertEqual(reading["linkedProcesses"] as? Int,3)
+        XCTAssertEqual(reading["directProcesses"] as? Int,2)
+        XCTAssertEqual(reading["childProcesses"] as? Int,1)
+        XCTAssertEqual(reading["directWriteBps"] as? Double,100)
+        XCTAssertEqual(reading["childWriteBps"] as? Double,30_000_000)
+        XCTAssertEqual(reading["readBps"] as? Double,0)
+        XCTAssertTrue(reading["diskWriteBps"] is NSNull)
+        XCTAssertNil(reading["processes"])
+        let route = FleetToolQuery(name:.diagnose)
+        let scoped = try FleetProjection(query:route,key:[UInt8](repeating:3,count:32)).project(reading)
+        XCTAssertEqual(scoped["childWriteBps"] as? Double,30_000_000)
+        XCTAssertEqual(scoped["directWriteBps"] as? Double,100)
+        XCTAssertTrue(scoped["diskWriteBps"] is NSNull)
+        let json = try JSONSerialization.data(withJSONObject:scoped)
+        XCTAssertFalse(String(decoding:json,as:UTF8.self).contains("PID 11"))
+      }
       let findings = try rows(native, "diagnostics")
       XCTAssertTrue(findings.contains { $0["check"] as? String == "Agents to review" })
       XCTAssertTrue(findings.contains { $0["check"] as? String == "Busy signal" })
@@ -245,6 +262,21 @@ final class ResourceTests: XCTestCase {
       XCTAssertEqual(summary["written"] as? Int, 60_000_200)
       XCTAssertTrue(summary["diskWrite"] is NSNull)
       XCTAssertGreaterThan((summary["coverage"] as? Row)?["gapSeconds"] as? Int ?? 0, 3000)
+      XCTAssertNil(summary["series"])
+      for tool in ["impact","disk"] {
+        let flags = [tool,"--since","1h","--details","--json"]
+        let local = try EngineRouter.query(flags,now:now)
+        let query = try FleetToolQuery(FleetControlCommand.Options(["inspect","studio"] + flags),now:now)
+        let wire = try FleetToolReports.export(query,now:now,key:[UInt8](repeating:0x74,count:32))
+        let checked = try FleetToolReports.checked(query,wire,at:now)
+        let readings = try rows(local,"series")
+        XCTAssertEqual(readings.count,2)
+        XCTAssertNil(readings[0]["writeBps"])
+        XCTAssertEqual(readings[1]["writeBps"] as? Double,30_000_100)
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject:readings,options:.sortedKeys),
+                       try JSONSerialization.data(withJSONObject:rows(checked,"series"),options:.sortedKeys))
+        XCTAssertTrue(ProcessReport.text(local,topic:tool).contains("2 nonempty time buckets"))
+      }
       let matching = try EngineRouter.query(["impact", "--at", String(now-1)], now: now)
       XCTAssertEqual(matching["records"] as? Int, 1)
       XCTAssertEqual(matching["tokens"] as? Int, 17)

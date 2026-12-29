@@ -17,8 +17,11 @@ final class StorageLinuxTests:XCTestCase {
     for name in ["nvme0n1p1","sda2","dm-0","md0","zram0","loop1","nvme0c5n1","mmcblk3boot0","sr0"] {
       XCTAssertFalse(Policy.wholeName(name))
     }
+    XCTAssertTrue(try Policy.visible("0\n"))
+    XCTAssertFalse(try Policy.visible("1\n"))
+    for flag in ["","1","0\n1\n","2\n"] { XCTAssertThrowsError(try Policy.visible(flag)) }
     XCTAssertEqual(try Policy.writes("8:16 rbytes=5 wbytes=10\n259:2 wbytes=0 wios=0\n"),["259:2":0,"8:16":10])
-    for value in ["", "8:0 rbytes=1\n","8:0 wbytes=-1\n","8:0 wbytes=2 wbytes=5\n",
+    for value in ["", "0:0 wbytes=1\n","8:0 rbytes=1\n","8:0 wbytes=-1\n","8:0 wbytes=2 wbytes=5\n",
                   "8:0 wbytes=1\n8:0 wbytes=1\n","8:01 wbytes=0\n","8:0 wbytes=18446744073709551615\n"] {
       XCTAssertThrowsError(try Policy.writes(value))
     }
@@ -130,6 +133,10 @@ final class StorageLinuxTests:XCTestCase {
       XCTAssertTrue(report[key] is NSNull)
     }
     let text = try XCTUnwrap(StorageLinuxAudit.text(report))
+    XCTAssertTrue(text.contains(StorageLinuxAudit.groupScope))
+    let receipt = FleetStorageReceipt.audit(report,now:1,platform:"Linux")
+    let managed = FleetDisplay.description(["measurement":receipt.json],action:"status")
+    XCTAssertTrue(managed.contains(StorageLinuxAudit.groupScope))
     let document = try JSONSerialization.data(withJSONObject:report)
     let output = text + String(decoding:document,as:UTF8.self)
     for value in ["private-name","compiler-private","259:0","44000","/sys","/proc","codex"] {

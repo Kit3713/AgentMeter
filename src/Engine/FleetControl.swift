@@ -6,6 +6,10 @@ import AgentMeterCore
 enum FleetControlCommand {
   static let help = """
     agentmeter manage [list] [--host HOST] [--group NAME] [--tag TAG] [--limit 1..64] [--json]
+    agentmeter manage list --dashboard [--host HOST | --selected HOST] [--json]
+    Show this computer and cached machine summaries. Use --selected to expand
+    one computer's page previews, or --host to return only that machine and
+    this computer. No network requests run. Use manage inspect for more detail.
     agentmeter manage identity [--apply]
     agentmeter manage disable [--apply]    Stop publishing the ID and revoke this profile's management rights
     agentmeter manage history HOST [--since TIME] [--until TIME] [--limit 1..43200]
@@ -102,6 +106,7 @@ enum FleetControlCommand {
     var positional = [String]()
     var apply = false
     var csv = false
+    var dashboard = false
 
     init(_ args: [String]) throws {
       var items = args.filter { $0 != "--json" }
@@ -109,7 +114,10 @@ enum FleetControlCommand {
       var it = items.makeIterator()
       while let token = it.next() {
         guard !token.utf8.contains(0), token.utf8.count <= 256 else { throw EngineFailure(help) }
-        if token == "--csv" {
+        if action == "list" && token == "--dashboard" {
+          guard !dashboard else { throw EngineFailure(help) }
+          dashboard = true
+        } else if token == "--csv" {
           guard !csv, !args.contains("--json"), action == "inspect" || action == "open-view" else {
             throw FleetToolCSV.unsupported
           }
@@ -222,11 +230,20 @@ enum FleetControlCommand {
   }
 
   static func list(_ options: Options, now: Int, timeline: Bool = false) throws -> [String: Any] {
-    try options.check(0, ["--host","--group","--tag","--limit"])
+    try options.check(0, ["--host","--group","--tag","--limit","--selected"])
+    if let selected = options.values["--selected"] {
+      guard options.dashboard, options.values["--host"] == nil, MachineReport.validName(selected)
+      else { throw EngineFailure(help) }
+    }
     let policy = try FleetPolicy.load()
     let limit = try options.limit(64, default: 64)
     let peers = FleetHub.list()
-    var entries = try FleetTimeline.hosts(now: now, since: timeline ? now/60*60-3600 : now-151, until: now+1)
+    let inventory = MachineReport.combined(MachineReport.folder,now:now)
+    let expand = options.dashboard && (options.values["--selected"] != nil || options.values["--host"] != nil)
+    let since = timeline || expand ? now/60*60-3600 : now-151
+    let timelineInput = options.dashboard ? FleetDashboard.timelineInput(inventory) : inventory
+    var entries = try FleetTimeline.hosts(now:now,since:since,until:now+1,file:FleetTimeline.file,
+                                          inventory:timelineInput,peers:peers,policy:policy)
     if let policy {
       for (alias,device) in policy.devices.sorted(by: { $0.key < $1.key }) where device.revoked {
         if !entries.contains(where:{ $0.id.lowercased() == alias }) {
@@ -279,7 +296,18 @@ enum FleetControlCommand {
       }
       return row
     }
-    return ["matches": rows.count, "rows": Array(rows.prefix(limit)), "asOf": now]
+    var result:ObjectMap = ["matches":rows.count,"rows":Array(rows.prefix(limit)),"asOf":now]
+    if options.dashboard {
+      let dashboard = FleetDashboard(now:now,inventory:inventory,peers:peers,policy:policy)
+      let machines = dashboard.machines(entries,options:options)
+      // Selection is a local read. Never retain a result if a concurrent
+      // revocation, replacement or connection edit changed its binding.
+      guard try FleetPolicy.load() == policy, FleetHub.list() == peers else { throw FleetOperator.changed }
+      result["dashboard"] = [dashboard.local] + Array(machines.prefix(limit))
+      result["dashboardIncomplete"] = inventory.unavailable || machines.count > limit
+      result["ignored"] = inventory.ignored
+    }
+    return result
   }
 
   private static func history(_ options: Options, now: Int) throws -> [String: Any] {

@@ -52,6 +52,7 @@ def check(program):
         b = fixture("second drive.json", 7_000_000, 41, instant+1)
         reply = invoke("storage", "health", "--import", a, "--import", b)
         assert [row["percentUsed"] for row in reply["devices"]] == [3, 41]
+        assert all("enduranceWindow" not in row for row in reply["devices"])
         assert all(row["origin"] == "imported" for row in reply["devices"])
         assert reply["native"]["state"] == "not-checked"
         summary = invoke("storage")["devices"]
@@ -67,6 +68,10 @@ def check(program):
         else:
             assert [row["hostBytesWritten"] for row in changes] == [123 * 512_000, 70 * 512_000]
             assert [row["seconds"] for row in changes] == [59, 61]
+            assert changes[0]["hostBytesWrittenLower"] == 123 * 512_000 - 511_488
+            assert changes[0]["hostBytesWrittenUpper"] == 123 * 512_000 + 511_488
+            assert [row["enduranceWindow"]["changePoints"] for row in reordered] == [0, 0]
+            assert [row["enduranceWindow"]["firstPercentUsed"] for row in reordered] == [41, 3]
             correlation = "verified"
         invoke("storage", "health", "--import", b, "--import", home / "missing", error=True)
         assert invoke("storage", "health")["devices"][0]["percentUsed"] == 41

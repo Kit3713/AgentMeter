@@ -22,6 +22,8 @@ Each tool lists its own `groups`, `metrics`, `filters`, `switches`, `bounds`, `t
 
 The catalog also lists `liveOnlySwitches` and any known `unavailableSwitches`. An explicit `--sample` on `diagnose`, `impact live` or `disk live` requires `--source live`. A standalone native macOS or Linux reporter reads two sets of counters about 700 ms apart. This does not start a trace, audit or permanent collector. The measurement bypasses the snapshot cache. Audit records still apply. On Windows, omit `--sample` and inspect the collector's most recent reading.
 
+When a process reading is available, `diagnose` includes the number of linked processes and separate direct and child write rates. Windows rates include network and device transfers. `diskWriteBps` measures host disk writes across applications. Older reporters may omit these counters. The existing `insights` grant covers the diagnostic totals. Process names, prompts and personal paths stay off the managed diagnostic report.
+
 ## Trace a build
 
 ```sh

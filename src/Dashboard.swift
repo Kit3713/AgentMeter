@@ -13,6 +13,11 @@ func left(_ m: Meter, _ p: Int) -> Int? {
 final class Store: ObservableObject {
   weak var retentionCollector: Collector?
   let inventory = MachineState()
+  @Published var machines = DashboardMachines()
+  @Published var dashboardVisible = false
+  var machineQuery: FleetToolModel.Query?
+  let machineQueue = DispatchQueue(label:"AgentMeter.DashboardMachines",qos:.utility)
+  var lastMachinePage = DashboardPage.agents
   lazy var prices = PriceEditor()
   @Published var inspector: Store?
   @Published var fleetTools: FleetToolLaunch?
@@ -37,6 +42,7 @@ final class Store: ObservableObject {
   }
   var pinnedSource: Int?
   func manageSources() {
+    guard machines.local else { return }
     setupClaude = settings.bool(forKey:"checkClaude")
     setupCodex = settings.bool(forKey:"checkCodex")
     setupPoll = settings.bool(forKey:"poll")
@@ -45,6 +51,7 @@ final class Store: ObservableObject {
     setup = true
   }
   func openSource(_ i:Int) {
+    guard machines.local else { return }
     guard inspector?.pinnedSource != i else { return }
     let page = Store()
     page.tab = 0
@@ -173,7 +180,7 @@ final class Store: ObservableObject {
   var ticket = 0, loadedAt = 0
   var historyQueue = DispatchQueue(label: "history", qos: .utility)
   func reload() {
-    guard [0, 1, 5].contains(tab) else { return }
+    guard machines.local, [0, 1, 5].contains(tab) else { return }
     let now = epoch()
     let key = span
     let begin = midnight(stamp(from))
@@ -266,6 +273,7 @@ final class Store: ObservableObject {
     }
   }
   func requestSessionSearch() {
+    guard machines.local else { return }
     if let inspector, inspector.group == "Live agents" {
       inspector.findRequested = true
       return
@@ -276,7 +284,9 @@ final class Store: ObservableObject {
     findRequested = true
   }
   func show(_ n: Int) {
-    guard DashboardPage(rawValue:n) != nil else { return }
+    guard let target = DashboardPage(rawValue:n) else { return }
+    if target.area != .fleet { lastMachinePage = target }
+    else { machines.consent = nil }
     fleetTools = nil
     if findRequested { findRequested = false }
     if tab != n && loading { ticket += 1; loading = false }
@@ -855,7 +865,8 @@ private struct Sidebar: View {
   private func nav(_ area: DashboardArea) -> some View {
     let selected = store.inspector == nil && store.page.area == area
     let shortcut = DashboardArea.primary.firstIndex(of:area).map { "   ⌘\($0 + 1)" } ?? "   ⌘,"
-    let warning = area == .diagnostics && store.data?.resourceFindings.contains { $0.severity == "warning" } == true
+    let warning = store.machines.local && area == .diagnostics &&
+      store.data?.resourceFindings.contains { $0.severity == "warning" } == true
     return Button { store.navigate(area.pages[0]) } label: {
       HStack(spacing:11) {
         Image(systemName:area.symbol).font(.system(size:15,weight:.medium)).frame(width:20)
@@ -939,22 +950,6 @@ private struct Sidebar: View {
     }
   }
 
-  private var machinePicker: some View {
-    Button { store.fleetTools = FleetToolLaunch(page:store.page) } label: {
-      HStack(spacing:8) {
-        Image(systemName:"desktopcomputer").frame(width:20)
-        if !compactMode {
-          Text("This computer").font(.callout)
-          Spacer(minLength:0)
-          Image(systemName:"chevron.up.chevron.down").font(.caption)
-        }
-      }.padding(.horizontal,compactMode ? 0:10)
-        .frame(maxWidth:.infinity,minHeight:30).contentShape(Rectangle())
-        .background(panelSurface,in:RoundedRectangle(cornerRadius:7))
-    }.buttonStyle(.plain).accessibilityLabel("This computer. Choose a Fleet machine")
-      .help("Inspect reports on another machine through Fleet.")
-  }
-
   private var panelLabel: some View {
     HStack(spacing:11) {
       Image(systemName:"rectangle.on.rectangle").frame(width:20)
@@ -970,9 +965,11 @@ private struct Sidebar: View {
 
   private var controls: some View {
     VStack(spacing:2) {
-      Button { desktopPanel.toggle() } label: { panelLabel }
-        .buttonStyle(.plain).help(desktopPanel ? "Hide the desktop panel" : "Show the desktop panel")
-        .accessibilityLabel("Desktop panel").accessibilityValue(desktopPanel ? "Shown" : "Hidden")
+      if store.showingLocalPage {
+        Button { desktopPanel.toggle() } label: { panelLabel }
+          .buttonStyle(.plain).help(desktopPanel ? "Hide the desktop panel" : "Show the desktop panel")
+          .accessibilityLabel("Desktop panel").accessibilityValue(desktopPanel ? "Shown" : "Hidden")
+      }
       nav(.settings)
     }
   }
@@ -980,14 +977,17 @@ private struct Sidebar: View {
   var body: some View {
     VStack(spacing:10) {
       brand
-      machinePicker
+      DashboardMachineMenu(store:store,compact:compactMode)
       VStack(spacing:3) {
         ForEach(DashboardArea.primary) { area in nav(area) }
       }
       Divider().padding(.horizontal,6)
-      ScrollView { sourcesList }
+      ScrollView {
+        if store.showingLocalPage { sourcesList }
+        else if !compactMode { DashboardMachineInfo(store:store) }
+      }
         .scrollIndicators(compactMode ? .hidden:.automatic)
-      if let d = store.data, d.indexing > 0 {
+      if store.showingLocalPage, let d = store.data, d.indexing > 0 {
         ProgressView(value:Double(d.scanned),total:Double(max(1,d.indexing+d.scanned)))
           .accessibilityLabel("Indexing usage files")
         if !compactMode {
@@ -1011,10 +1011,9 @@ private struct Sidebar: View {
   }
 }
 
-struct Dashboard: View {
+struct DashboardSectionHeading:View {
   @ObservedObject var store: Store
-
-  private var header: some View {
+  var body:some View {
     let area = store.page.area
     return HStack(spacing:14) {
       Text(area.title).font(.system(size:23,weight:.semibold)).tracking(-0.45)
@@ -1024,22 +1023,37 @@ struct Dashboard: View {
           ForEach(area.pages) { page in Text(page.title).tag(page) }
         }.pickerStyle(.segmented).labelsHidden().fixedSize()
       }
+    }
+  }
+}
+
+struct Dashboard: View {
+  @ObservedObject var store: Store
+
+  private var header: some View {
+    HStack(spacing:14) {
+      DashboardSectionHeading(store:store)
       Spacer(minLength:4)
-      if store.page == .history || store.isResourcePage {
+      if store.showingLocalPage && (store.page == .history || store.isResourcePage) {
         if store.loading { ProgressView().controlSize(.small) }
         PeriodPicker(store:store)
       }
-      ReadingStatus(store:store)
+      if store.showingLocalPage { ReadingStatus(store:store) }
+      else if store.page.area != .fleet { DashboardMachineHeading(store:store) }
     }.frame(minHeight:35)
   }
 
   @ViewBuilder private var content: some View {
-    if let page = store.inspector, let i = page.pinnedSource, let d = store.data {
+    if store.showingLocalPage, let page = store.inspector, let i = page.pinnedSource, let d = store.data {
       ProviderView(page:page,i:i,d:d) { store.inspector = nil }.id(i)
     } else {
-      header
-      if store.page == .history || store.isResourcePage { PeriodDates(store:store) }
-      if let data = store.data {
+      if !store.managedStorageHeader { header }
+      if store.showingLocalPage && (store.page == .history || store.isResourcePage) { PeriodDates(store:store) }
+      if store.page.area == .fleet {
+        DashboardFleetView(store:store)
+      } else if !store.machines.local {
+        DashboardRemotePage(store:store)
+      } else if let data = store.data {
         OperationsView(store:store,data:data)
       } else {
         ProgressView("Opening local index…").frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -1052,7 +1066,7 @@ struct Dashboard: View {
       let canExpand = frame.size.width >= 1048
       let rail = !canExpand || store.compactSidebar
       if let launch = store.fleetTools {
-        FleetToolsView(launch:launch) { management, host, selection in
+        FleetToolsView(launch:launch,query:store.machineQuery) { management, host, selection in
           store.managementSelection = selection
           if management || store.page == .management { store.managementTarget = host }
           store.fleetTools = nil
@@ -1069,8 +1083,10 @@ struct Dashboard: View {
         }
       }
     }.frame(minWidth:890,minHeight:610).background(ink)
+      .modifier(DashboardMachineRefresh(store:store))
       .preferredColorScheme(.dark).tint(accent)
       .onChange(of: store.data?.meter.updated) { _, now in
+        guard store.showingLocalPage else { return }
         let store = store.inspector ?? store.comparison ?? store
         if store.group == "Live agents" { return }
         let finished = store.span == "Custom" && midnight(stamp(store.to),1) <= store.loadedAt && store.data?.indexing == 0

@@ -24,11 +24,16 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
+#include <sys/attr.h>
 #include <sys/mount.h>
+#include <sys/vnode.h>
 #include <strings.h>
-#elif defined(__linux__) && __has_include(<linux/openat2.h>)
+#elif defined(__linux__)
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
+#if __has_include(<linux/openat2.h>)
 #include <linux/openat2.h>
+#endif
 #endif
 #endif
 
@@ -42,6 +47,7 @@ typedef struct {
     void *context;
     uint64_t began, budget;
     uint32_t entries, levels;
+    int evidence;
 #ifdef _WIN32
     WCHAR *path;
     uint64_t volume;
@@ -53,6 +59,19 @@ typedef struct {
     int knownRoot;
 #endif
 } Walk;
+
+static AMStorageEntry empty_entry(void) {
+    AMStorageEntry e = {0};
+    e.createdAt = e.modifiedAt = e.privateBytes = e.changeSeconds = e.changeNanos = -1;
+    return e;
+}
+
+static void set_change(AMStorageEntry *e, int64_t seconds, int64_t nanos) {
+    if (seconds >= 0 && nanos >= 0 && nanos < 1000000000) {
+        e->changeSeconds = seconds;
+        e->changeNanos = (int32_t)nanos;
+    }
+}
 
 static uint64_t microseconds(void) {
 #ifdef _WIN32
@@ -85,6 +104,7 @@ static int consume(Walk *w) {
 }
 
 static int emit_entry(Walk *w, const AMStorageEntry *entry) {
+    if (w->evidence && !running(w)) return 0;
     int decision = w->visit(w->context, entry);
     if (decision < 0) w->result->status = AM_FOLDER_WALK_STOPPED;
     return decision > 0;
@@ -130,7 +150,7 @@ static int mount_table(Walk *w) {
     const int capacity = count + 1;
     struct statfs *rows = (struct statfs *)calloc((size_t)capacity, sizeof(*rows));
     if (!rows) return 0;
-    count = getfsstat(rows, (int)(capacity * sizeof(*rows)), MNT_NOWAIT);
+    count = getfsstat(rows, (int)((size_t)capacity * sizeof(*rows)), MNT_NOWAIT);
     int valid = count > 0 && count < capacity;
     for (int i = 0; valid && i < count; i++) {
         int local = (rows[i].f_flags & MNT_LOCAL) && !(rows[i].f_flags & MNT_AUTOMOUNTED);
@@ -199,12 +219,47 @@ static int placeholder(const struct stat *st, const char *name) {
 #endif
 }
 
-static int read_stat(int parent, const char *name, struct stat *st) {
+static int read_stat(const Walk *w, int parent, const char *name, struct stat *st, int64_t *birth) {
     int flags = AT_SYMLINK_NOFOLLOW;
 #ifdef AT_NO_AUTOMOUNT
     flags |= AT_NO_AUTOMOUNT;
 #endif
-    return fstatat(parent, name, st, flags);
+    *birth = -1;
+#if defined(__linux__) && defined(STATX_BTIME) && defined(AT_NO_AUTOMOUNT) && defined(SYS_statx)
+    // One lookup supplies identity, sizes and dates from the same observation.
+    // Fall back to the ordinary stat on older kernels or incomplete filesystems.
+    if (w->evidence && sizeof(st->st_ino) >= 8 && sizeof(st->st_size) >= 8 &&
+        sizeof(st->st_blocks) >= 8 && sizeof(st->st_mtim.tv_sec) >= 8) {
+        const unsigned need = STATX_TYPE | STATX_INO | STATX_SIZE | STATX_BLOCKS |
+                              STATX_NLINK | STATX_MTIME | STATX_CTIME;
+        struct statx x = {0};
+        if (!syscall(SYS_statx, parent, name, flags, need | STATX_BTIME, &x) &&
+            (x.stx_mask & need) == need && x.stx_size <= INT64_MAX && x.stx_blocks <= INT64_MAX) {
+            memset(st, 0, sizeof(*st));
+            st->st_dev = makedev(x.stx_dev_major, x.stx_dev_minor);
+            st->st_ino = x.stx_ino;
+            st->st_mode = x.stx_mode;
+            st->st_size = (off_t)x.stx_size;
+            st->st_blocks = (blkcnt_t)x.stx_blocks;
+            st->st_nlink = x.stx_nlink;
+            st->st_mtim.tv_sec = x.stx_mtime.tv_sec;
+            st->st_mtim.tv_nsec = x.stx_mtime.tv_nsec;
+            st->st_ctim.tv_sec = x.stx_ctime.tv_sec;
+            st->st_ctim.tv_nsec = x.stx_ctime.tv_nsec;
+            if ((x.stx_mask & STATX_BTIME) && x.stx_btime.tv_sec >= 0 &&
+                x.stx_btime.tv_nsec < 1000000000) *birth = x.stx_btime.tv_sec;
+            return 0;
+        }
+    }
+#endif
+    if (fstatat(parent, name, st, flags)) return -1;
+#ifdef __APPLE__
+    // Darwin uses an all-zero birth time when the volume lacks this field.
+    if (w->evidence && st->st_birthtimespec.tv_sec > 0) *birth = st->st_birthtimespec.tv_sec;
+#else
+    (void)w;
+#endif
+    return 0;
 }
 
 static void failure(Walk *w, int root) {
@@ -219,8 +274,9 @@ static void failure(Walk *w, int root) {
     else ++w->result->errors;
 }
 
-static AMStorageEntry observation(const struct stat *st, int depth, const char *name) {
-    AMStorageEntry entry = {0};
+static AMStorageEntry observation(const Walk *w, const struct stat *st, int64_t birth,
+                                  int depth, const char *name) {
+    AMStorageEntry entry = empty_entry();
     entry.volume = (uint64_t)st->st_dev;
     entry.low = (uint64_t)st->st_ino;
     entry.depth = depth;
@@ -230,8 +286,63 @@ static AMStorageEntry observation(const struct stat *st, int depth, const char *
     entry.allocated = st->st_blocks < 0 || (uint64_t)st->st_blocks > INT64_MAX / 512
         ? -1 : (int64_t)st->st_blocks * 512;
     entry.links = (uint64_t)st->st_nlink > UINT32_MAX ? UINT32_MAX : (uint32_t)st->st_nlink;
+    if (w->evidence) {
+        entry.createdAt = birth;
+        if (st->st_mtime >= 0) entry.modifiedAt = st->st_mtime;
+#ifdef __APPLE__
+        set_change(&entry, st->st_ctimespec.tv_sec, st->st_ctimespec.tv_nsec);
+#elif defined(__linux__)
+        set_change(&entry, st->st_ctim.tv_sec, st->st_ctim.tv_nsec);
+#else
+        set_change(&entry, st->st_ctime, 0);
+#endif
+    }
     return entry;
 }
+
+#if defined(__APPLE__) && defined(ATTR_CMNEXT_PRIVATESIZE) && defined(ATTR_CMNEXT_CLONEID)
+// getattrlistat uses four-byte alignment and packs the returned mask first.
+// Invalid slots are zero-filled, so a private size of zero needs its own bit.
+static void apfs_evidence(int parent, const char *name, AMStorageEntry *entry) {
+    struct attrlist attrs = {0};
+    attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
+    const attrgroup_t verify = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_OBJTAG |
+                               ATTR_CMN_CHGTIME | ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
+    attrs.commonattr = ATTR_CMN_RETURNED_ATTRS | verify;
+    attrs.forkattr = ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID;
+#ifdef ATTR_CMNEXT_CLONE_REFCNT
+    attrs.forkattr |= ATTR_CMNEXT_CLONE_REFCNT;
+#endif
+    struct __attribute__((packed, aligned(4))) {
+        uint32_t length;
+        attribute_set_t returned;
+        dev_t device;
+        fsobj_type_t type;
+        fsobj_tag_t tag;
+        struct timespec changed;
+        uint32_t flags;
+        uint64_t inode;
+        off_t privateBytes;
+        uint64_t cloneID;
+#ifdef ATTR_CMNEXT_CLONE_REFCNT
+        uint32_t references;
+#endif
+    } row = {0};
+    const unsigned long options = FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED |
+                                  FSOPT_PACK_INVAL_ATTRS | FSOPT_REPORT_FULLSIZE;
+    if (getattrlistat(parent, name, &attrs, &row, sizeof(row), options) ||
+        row.length != sizeof(row) || (row.returned.commonattr & verify) != verify ||
+        row.type != VREG || row.tag != VT_APFS || (row.flags & SF_DATALESS) ||
+        (uint64_t)row.device != entry->volume || row.inode != entry->low || !row.inode ||
+        row.changed.tv_sec != entry->changeSeconds || row.changed.tv_nsec != entry->changeNanos) return;
+    if ((row.returned.forkattr & ATTR_CMNEXT_PRIVATESIZE) && row.privateBytes >= 0)
+        entry->privateBytes = row.privateBytes;
+    if (row.returned.forkattr & ATTR_CMNEXT_CLONEID) entry->cloneID = row.cloneID;
+#ifdef ATTR_CMNEXT_CLONE_REFCNT
+    if (row.returned.forkattr & ATTR_CMNEXT_CLONE_REFCNT) entry->cloneReferences = row.references;
+#endif
+}
+#endif
 
 static int open_directory(int parent, const char *name, const struct stat *prior, int nested) {
     const int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
@@ -297,13 +408,20 @@ static void enumerate(Walk *w, int fd, int depth, size_t length) {
         memcpy(w->path + length + 1, name, size + 1);
         if (child_mount(w)) { ++w->result->mounts; continue; }
         struct stat st;
-        if (read_stat(fd, name, &st)) { failure(w, 0); continue; }
+        int64_t birth;
+        if (read_stat(w, fd, name, &st, &birth)) { failure(w, 0); continue; }
         if (S_ISLNK(st.st_mode)) { ++w->result->symlinks; continue; }
         if (st.st_dev != w->device) { ++w->result->mounts; continue; }
         if (placeholder(&st, name)) { ++w->result->placeholders; continue; }
         if (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) { ++w->result->special; continue; }
-        AMStorageEntry entry = observation(&st, depth + 1, name);
-        if (!entry.directory) { emit_entry(w, &entry); continue; }
+        AMStorageEntry entry = observation(w, &st, birth, depth + 1, name);
+        if (!entry.directory) {
+#if defined(__APPLE__) && defined(ATTR_CMNEXT_PRIVATESIZE) && defined(ATTR_CMNEXT_CLONEID)
+            if (w->evidence && running(w)) apfs_evidence(fd, name, &entry);
+#endif
+            emit_entry(w, &entry);
+            continue;
+        }
         if ((uint32_t)depth >= w->levels) { ++w->result->depthLimit; continue; }
         if (!emit_entry(w, &entry)) continue;
         int next = open_directory(fd, name, &st, 1);
@@ -338,7 +456,8 @@ static void walk_platform(Walk *w, const char *path) {
                 w->result->status = AM_FOLDER_WALK_NOT_DIRECTORY; break;
             }
             struct stat st;
-            if (read_stat(parent, part, &st)) { failure(w, 1); break; }
+            int64_t birth;
+            if (read_stat(w, parent, part, &st, &birth)) { failure(w, 1); break; }
             if (S_ISLNK(st.st_mode)) { w->result->status = AM_FOLDER_WALK_LINK; break; }
             if (!S_ISDIR(st.st_mode)) { w->result->status = AM_FOLDER_WALK_NOT_DIRECTORY; break; }
             if (placeholder(&st, part)) { w->result->status = AM_FOLDER_WALK_PLACEHOLDER; break; }
@@ -346,7 +465,7 @@ static void walk_platform(Walk *w, const char *path) {
             if (fd < 0) { failure(w, 1); break; }
             close(parent);
             parent = fd;
-            AMStorageEntry entry = observation(&st, end ? -1 : 0, NULL);
+            AMStorageEntry entry = observation(w, &st, birth, end ? -1 : 0, NULL);
             if (!emit_entry(w, &entry)) break;
             if (!end) {
                 w->device = st.st_dev;
@@ -366,7 +485,7 @@ static void walk_platform(Walk *w, const char *path) {
 #else
 // Fixed local drive only. Inspect each path component before opening it, and
 // hold its directory handle without delete sharing while resolving children.
-// FILE_ID_EXTD_DIR_INFO supplies sizes and identities without opening files.
+// Ordinary scans use only FILE_ID_EXTD_DIR_INFO for regular files.
 #ifndef FILE_ATTRIBUTE_RECALL_ON_OPEN
 #define FILE_ATTRIBUTE_RECALL_ON_OPEN 0x00040000
 #endif
@@ -409,6 +528,94 @@ static void set_id(AMStorageEntry *e, uint64_t volume, const FILE_ID_128 *id) {
     e->volume = volume;
     memcpy(&e->low, id->Identifier, 8);
     memcpy(&e->high, id->Identifier + 8, 8);
+}
+
+// Windows timestamps are 100 ns ticks since 1601. Do the conversion with
+// integers to preserve the full change time even for recent observations.
+static int64_t unix_seconds(LARGE_INTEGER time) {
+    const int64_t epoch = INT64_C(116444736000000000);
+    return time.QuadPart >= epoch ? (time.QuadPart - epoch) / 10000000 : -1;
+}
+
+static int64_t filetime_seconds(FILETIME time) {
+    LARGE_INTEGER ticks;
+    ticks.LowPart = time.dwLowDateTime;
+    ticks.HighPart = (LONG)time.dwHighDateTime;
+    return unix_seconds(ticks);
+}
+
+static void timestamps(AMStorageEntry *entry, LARGE_INTEGER created, LARGE_INTEGER modified,
+                       LARGE_INTEGER changed) {
+    entry->createdAt = unix_seconds(created);
+    entry->modifiedAt = unix_seconds(modified);
+    entry->changeSeconds = entry->changeNanos = -1;
+    set_change(entry, unix_seconds(changed), (changed.QuadPart % 10000000) * 100);
+}
+
+static void directory_dates(HANDLE directory, AMStorageEntry *entry) {
+    FILE_BASIC_INFO info;
+    if (GetFileInformationByHandleEx(directory, FileBasicInfo, &info, sizeof(info)))
+        timestamps(entry, info.CreationTime, info.LastWriteTime, info.ChangeTime);
+}
+
+static int child_path(Walk *w, size_t length, const WCHAR *name, size_t n) {
+    if (length + n + 2 > AM_FOLDER_WIDE || wmemchr(name, L'\\', n) || wmemchr(name, L'/', n) ||
+        wmemchr(name, L':', n) || wmemchr(name, 0, n)) return 0;
+    w->path[length] = L'\\';
+    memcpy(w->path + length + 1, name, n * sizeof(WCHAR));
+    w->path[length + n + 1] = 0;
+    return 1;
+}
+
+// The directory row remains useful if extra metadata is unavailable. Never
+// merge lookups from a replaced entry, link, placeholder or another volume.
+static int file_evidence(Walk *w, AMStorageEntry *entry) {
+    HANDLE file = CreateFileW(w->path, FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        int status = failure_status(GetLastError());
+        return status == AM_FOLDER_WALK_MISSING ? status : AM_FOLDER_WALK_OK;
+    }
+    FILE_BASIC_INFO basic;
+    FILE_ID_INFO id;
+    FILE_STANDARD_INFO standard;
+    AMStorageEntry actual = {0};
+    int status = AM_FOLDER_WALK_OK;
+    if (!running(w) || !GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic))) goto done;
+    status = forbidden(basic.FileAttributes, 0);
+    if (status) goto done;
+    if (basic.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) {
+        status = AM_FOLDER_WALK_UNSUPPORTED;
+        goto done;
+    }
+    if (!GetFileInformationByHandleEx(file, FileIdInfo, &id, sizeof(id))) goto done;
+    set_id(&actual, id.VolumeSerialNumber, &id.FileId);
+    if (actual.volume != entry->volume) { status = AM_FOLDER_WALK_VOLUME; goto done; }
+    if ((!actual.low && !actual.high) || actual.low != entry->low || actual.high != entry->high) {
+        status = AM_FOLDER_WALK_UNSUPPORTED;
+        goto done;
+    }
+    if (!running(w) || !GetFileInformationByHandleEx(file, FileStandardInfo, &standard, sizeof(standard)))
+        goto done;
+    if (standard.Directory || standard.DeletePending || standard.EndOfFile.QuadPart < 0) {
+        status = AM_FOLDER_WALK_UNSUPPORTED;
+        goto done;
+    }
+    timestamps(entry, basic.CreationTime, basic.LastWriteTime, basic.ChangeTime);
+    entry->logical = standard.EndOfFile.QuadPart;
+    entry->links = standard.NumberOfLinks;
+    if (basic.FileAttributes & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)) {
+        // A path-based GetCompressedFileSizeW can traverse a replacement
+        // reparse point. Query the same verified handle instead.
+        FILE_COMPRESSION_INFO info;
+        entry->allocated = -1;
+        if (running(w) && GetFileInformationByHandleEx(file, FileCompressionInfo, &info, sizeof(info)) &&
+            info.CompressedFileSize.QuadPart >= 0) entry->allocated = info.CompressedFileSize.QuadPart;
+    } else entry->allocated = standard.AllocationSize.QuadPart >= 0 ? standard.AllocationSize.QuadPart : -1;
+done:
+    CloseHandle(file);
+    return status;
 }
 
 // Request list access only for the selected root and its subdirectories.
@@ -469,22 +676,20 @@ static void enumerate(Walk *w, HANDLE dir, int depth, size_t length) {
                 if (status) unavailable(w, status);
                 else if (attributes & FILE_ATTRIBUTE_DEVICE) ++w->result->special;
                 else {
-                    AMStorageEntry entry = {0};
+                    AMStorageEntry entry = empty_entry();
                     set_id(&entry, w->volume, &row->FileId);
                     entry.depth = depth + 1;
+                    if (w->evidence) timestamps(&entry, row->CreationTime, row->LastWriteTime, row->ChangeTime);
                     if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
                         entry.logical = row->EndOfFile.QuadPart;
                         entry.allocated = attributes & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)
                             ? -1 : row->AllocationSize.QuadPart;
-                        emit_entry(w, &entry);
+                        if (w->evidence && child_path(w, length, name, n)) status = file_evidence(w, &entry);
+                        if (status) unavailable(w, status);
+                        else emit_entry(w, &entry);
                     } else if ((uint32_t)depth >= w->levels) ++w->result->depthLimit;
-                    else if (length + n + 2 > AM_FOLDER_WIDE || wmemchr(name, L'\\', n) ||
-                             wmemchr(name, L'/', n) || wmemchr(name, L':', n) || wmemchr(name, 0, n)) {
-                        ++w->result->errors;
-                    } else {
-                        w->path[length] = L'\\';
-                        memcpy(w->path + length + 1, name, bytes);
-                        w->path[length + n + 1] = 0;
+                    else if (!child_path(w, length, name, n)) ++w->result->errors;
+                    else {
                         HANDLE next;
                         AMStorageEntry actual = {0};
                         status = directory_handle(w->path, &next, &actual, 1);
@@ -499,6 +704,7 @@ static void enumerate(Walk *w, HANDLE dir, int depth, size_t length) {
                                 label[size] = 0;
                                 entry.directory = 1;
                                 entry.directoryName = label;
+                                if (w->evidence) directory_dates(next, &entry);
                                 if (emit_entry(w, &entry)) enumerate(w, next, depth+1, length+n+1);
                             }
                             CloseHandle(next);
@@ -554,10 +760,15 @@ static void walk_platform(Walk *w, const char *path) {
             w->result->status = AM_FOLDER_WALK_NOT_DIRECTORY;
             break;
         }
-        AMStorageEntry entry = {0};
+        AMStorageEntry entry = empty_entry();
         entry.depth = end ? -1 : 0;
         status = directory_handle(w->path, &parents[count], &entry, !end);
         if (status) { w->result->status = status; break; }
+        if (w->evidence) {
+            entry.createdAt = filetime_seconds(info.ftCreationTime);
+            entry.modifiedAt = filetime_seconds(info.ftLastWriteTime);
+            directory_dates(parents[count], &entry);
+        }
         ++count;
         if (!emit_entry(w, &entry)) break;
         if (!end) {
@@ -573,13 +784,13 @@ static void walk_platform(Walk *w, const char *path) {
 }
 #endif
 
-void am_storage_walk(const char *path, uint32_t milliseconds, uint32_t entryLimit,
-                     uint32_t depthLimit, void *context, AMStorageVisitor visit,
-                     AMStorageScan *result) {
+static void walk(const char *path, uint32_t milliseconds, uint32_t entryLimit,
+                 uint32_t depthLimit, void *context, AMStorageVisitor visit,
+                 AMStorageScan *result, int evidence) {
     if (!result) return;
     memset(result, 0, sizeof(*result));
     if (!path || !visit || !milliseconds || milliseconds > 30000 || !entryLimit ||
-        entryLimit > 250000 || !depthLimit || depthLimit > AM_FOLDER_LEVELS) {
+        entryLimit > (evidence ? 2000000U : 250000U) || !depthLimit || depthLimit > AM_FOLDER_LEVELS) {
         result->status = AM_FOLDER_WALK_LIMIT;
         return;
     }
@@ -591,7 +802,22 @@ void am_storage_walk(const char *path, uint32_t milliseconds, uint32_t entryLimi
     w.budget = (uint64_t)milliseconds * 1000;
     w.entries = entryLimit;
     w.levels = depthLimit;
+    w.evidence = evidence;
     walk_platform(&w, path);
     uint64_t end = microseconds();
     result->microseconds = end >= w.began && end != UINT64_MAX ? end - w.began : 0;
+    if (evidence && !result->status && (end == UINT64_MAX || end - w.began >= w.budget))
+        result->status = AM_FOLDER_WALK_TIMEOUT;
+}
+
+void am_storage_walk(const char *path, uint32_t milliseconds, uint32_t entryLimit,
+                     uint32_t depthLimit, void *context, AMStorageVisitor visit,
+                     AMStorageScan *result) {
+    walk(path, milliseconds, entryLimit, depthLimit, context, visit, result, 0);
+}
+
+void am_storage_walk_evidence(const char *path, uint32_t milliseconds, uint32_t entryLimit,
+                              uint32_t depthLimit, void *context, AMStorageVisitor visit,
+                              AMStorageScan *result) {
+    walk(path, milliseconds, entryLimit, depthLimit, context, visit, result, 1);
 }

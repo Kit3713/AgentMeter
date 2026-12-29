@@ -204,6 +204,56 @@ final class StorageDiskAuditTests: XCTestCase {
     XCTAssertEqual(report["unassignedWriteBytes"] as? Int,100)
   }
 
+  func testMaskedCompletionsCannotTurnIntoAMeasuredZero() throws {
+    let identities:[(UInt32,UInt64)] = [(0,80),(.max,81),(901,0)]
+    for (thread,key) in identities {
+      let t = try collect()
+      event(t,110,901,72)
+      event(t,111,901,72,bytes:200) // unrelated, fully identified write
+      event(t,115,thread,key,bytes:300)
+      let result = try outcome(finish(t))
+      XCTAssertEqual(result["state"] as? String,"partial")
+      XCTAssertEqual(result["unmatchedWrites"] as? Int,1)
+      XCTAssertEqual(result["observedWriteBytes"] as? Int,500)
+      XCTAssertEqual(result["unassignedWriteBytes"] as? Int,500)
+      XCTAssertTrue(result["aiWriteBytes"] is NSNull)
+      XCTAssertTrue(result["directWriteBytes"] is NSNull)
+      XCTAssertTrue(result["childWriteBytes"] is NSNull)
+
+      let at = 1_800_000_000
+      let change = FleetChange(operation:.diskAudit,value:"2")
+      let receipt = FleetStorageReceipt.audit(result,now:at,platform:"Windows")
+      let encoded = try JSONEncoder().encode(receipt)
+      let remote = try JSONDecoder().decode(FleetStorageReceipt.self,from:encoded)
+      XCTAssertTrue(remote.valid(for:change,from:at,until:at+120))
+      XCTAssertFalse(remote.valid(for:change,from:at+30,until:at+120))
+      XCTAssertEqual(remote.json["state"] as? String,"partial")
+      XCTAssertEqual(remote.json["unmatchedWrites"] as? Int,1)
+      XCTAssertEqual(remote.json["unassignedWriteBytes"] as? Int,500)
+      XCTAssertTrue(remote.json["aiWriteBytes"] is NSNull)
+      XCTAssertTrue(remote.json["directWriteBytes"] is NSNull)
+      XCTAssertTrue(remote.json["childWriteBytes"] is NSNull)
+    }
+  }
+
+  func testAmbiguousCompletionsLeaveVerifiedCompilerWritesIntact() throws {
+    let t = try collect()
+    event(t,110,41,12)
+    event(t,110,41,12,bytes:80) // a timestamp tie cannot establish ordering
+    event(t,111,41,12)
+    event(t,112,0,12,bytes:90) // a masked issuer with a candidate key
+    event(t,113,0,0,bytes:40)  // no key and no issuer
+    event(t,120,42,12)
+    event(t,121,42,12,bytes:200)
+    let result = try outcome(finish(t))
+    XCTAssertEqual(result["state"] as? String,"partial")
+    XCTAssertEqual(result["unmatchedWrites"] as? Int,3)
+    XCTAssertEqual(result["observedWriteBytes"] as? Int,410)
+    XCTAssertEqual(result["childWriteBytes"] as? Int,200)
+    XCTAssertEqual(result["aiWriteBytes"] as? Int,200)
+    XCTAssertEqual(result["unassignedWriteBytes"] as? Int,210)
+  }
+
   func testWindowsV3DiskIoPayload32And64Bit() throws {
     for width in [4,8] {
       let t = try collect()
@@ -222,6 +272,13 @@ final class StorageDiskAuditTests: XCTestCase {
       let report = try outcome(finish(t))
       XCTAssertEqual(report["aiWriteBytes"] as? Int,512)
       XCTAssertEqual(report["invalidEvents"] as? Int,0)
+
+      let padded = try collect()
+      if !begin.count.isMultiple(of:8) { begin += [0,0,0,0] }
+      end += [0,0,0,0]
+      am_disk_audit_payload(padded,120,start,3,UInt32(width),begin,UInt32(begin.count))
+      am_disk_audit_payload(padded,125,write,3,UInt32(width),end,UInt32(end.count))
+      XCTAssertEqual(try outcome(finish(padded))["aiWriteBytes"] as? Int,512)
     }
     let t = try collect()
     let bad = [UInt8](repeating:0,count:64)
@@ -230,10 +287,14 @@ final class StorageDiskAuditTests: XCTestCase {
     am_disk_audit_payload(t,111,write,2,8,bad,52)
     am_disk_audit_payload(t,111,write,3,0,bad,52)
     am_disk_audit_payload(t,112,write,3,8,nil,52)
+    am_disk_audit_payload(t,113,start,3,8,bad,13)
+    am_disk_audit_payload(t,113,start,3,4,bad,12)
+    am_disk_audit_payload(t,114,write,3,4,bad,46)
+    am_disk_audit_payload(t,114,write,3,8,bad,55)
     am_disk_audit_payload(t,99,write,3,8,nil,52)
     am_disk_audit_payload(t,115,10,3,8,nil,52)
     let report = try outcome(finish(t))
-    XCTAssertEqual(report["invalidEvents"] as? Int,5)
+    XCTAssertEqual(report["invalidEvents"] as? Int,9)
     XCTAssertTrue(report["aiWriteBytes"] is NSNull)
   }
 

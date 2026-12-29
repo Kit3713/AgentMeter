@@ -1,5 +1,6 @@
 #pragma once
 #include "../Desktop/storagepanel.h"
+#include "StorageEvidencePanels.h"
 #include <atomic>
 
 // Exercise the real controls against the same synthetic window as SwiftUI.
@@ -9,6 +10,7 @@ namespace StorageWriterPanels {
 template<class Wait> bool run(const QJsonObject &sample, Wait wait)
 {
     using namespace DiskWidgets;
+    if (!StorageEvidencePanels::run(sample,wait)) return false;
     const auto fixture = sample.value("writerDetails").toObject();
     const auto route = WriterRoute::period(sample);
     const QStringList root{"storage","writers","--since","1797811200","--until","1798416000","--by"};

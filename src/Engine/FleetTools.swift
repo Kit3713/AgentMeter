@@ -221,6 +221,11 @@ enum FleetTools {
   static let cacheMiss = EngineFailure("No authorized snapshot matches this enrollment and query. Check access and use --source live.",2)
   static let corrupt = EngineFailure("The selected machine returned an incompatible report. Check its version and identity.",2)
   static let sampleRequirement = "One-shot sampling needs a native macOS or Linux CLI reporter. To inspect the latest Windows collector reading, clear --sample."
+  static let seriesRequirement = "Archive charts require AgentMeter 0.8.1 or later. Clear Details to read the period totals."
+  static func supportsSeries(_ release:String?) -> Bool {
+    guard let release, FleetID.validVersion(release) else { return false }
+    return release.compare("0.8.1",options:.numeric) != .orderedAscending
+  }
 
   static var unsupported:[ObjectMap] {
     func row(_ name:String,_ area:String,_ page:String,_ reason:String) -> ObjectMap {
@@ -296,6 +301,9 @@ enum FleetTools {
       if entry.liveOnlySwitches.contains("--sample"), binding?.peer.windows == true {
         row["unavailableSwitches"] = ["--sample":sampleRequirement]
       }
+      if (entry == .impact || entry == .disk), let binding, !supportsSeries(binding.report?.agentMeterVersion) {
+        row["unavailableSwitches"] = ["--details":seriesRequirement]
+      }
       row["access"] = name != nil && binding == nil ? "blocked" : "unknown"
       if let latest = seen[entry.permission] {
         row["access"] = latest.state
@@ -351,6 +359,8 @@ enum FleetTools {
       return try page.result(binding:current,source:source,now:now)
     }
     guard !latest.needsUpdate else { throw EngineFailure("Update the reporter to AgentMeter 0.8.0 or later for live tool access.",2) }
+    if (query.name == .impact || query.name == .disk), query.details,
+       !supportsSeries(latest.report?.agentMeterVersion) { throw EngineFailure(seriesRequirement,2) }
     // A delayed success must not arrive after a verified refusal on the
     // same controller. Serialize live inspections per target only. No
     // enrollment or policy lease is held while waiting for a peer.

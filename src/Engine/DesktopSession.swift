@@ -42,6 +42,9 @@ final class DesktopSession {
       guard !report.announce else { throw EngineFailure("Use the native macOS CLI for --announce.") }
       let reporter = try MachineCommand.Reporter(report,now:epoch())
       reporting = (reporter,context.home,context.support,context.sources)
+      if let bytes = reporter.published(now:epoch(),platform:FleetInspection.platformName) {
+        return ["name":reporter.name,"interval":0,"folder":"","snapshot":String(decoding:bytes,as:UTF8.self)]
+      }
       return ["name":reporter.name, "interval":report.interval, "folder":report.folder?.path ?? ""]
     }
     guard let context = EngineContext.active,

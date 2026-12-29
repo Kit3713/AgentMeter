@@ -10,6 +10,8 @@
 #include "ExecutionFinancePanels.h"
 #include "../Desktop/fleetcontrol.h"
 #include "FleetToolsPanels.h"
+#include "MachineReportPanels.h"
+#include "MachineExtrasPanels.h"
 #include "../Desktop/incidentspanel.h"
 #include "../Desktop/labpanel.h"
 #include "../Desktop/storagepanel.h"
@@ -184,6 +186,10 @@ bool fleet()
     panel.show();
     if (!waitFor([&] { return panel.readyForTest(); }) || !panel.selfTest() || !preview(panel, "management"))
         return false;
+    panel.selectMachine("missing-fixture-host");
+    const auto *targets=panel.findChild<QTableWidget *>("fleetControlRows");
+    const auto *approve=panel.findChild<QPushButton *>("fleetReview");
+    if (!targets || targets->currentRow()!=-1 || !approve || approve->isEnabled()) return false;
     panel.hide();
 
     // The injected backend is entirely local. Hold the final response until
@@ -1004,6 +1010,8 @@ int run()
     if (!storage()) return 14;
     if (!storageAuditDialog()) return 15;
     if (!FleetToolsPanels::run([](auto done){return waitFor(done);},preview)) return 16;
+    if (!MachineReportPanels::run([](auto done){return waitFor(done);},preview)) return 18;
+    if (!MachineExtrasPanels::run()) return 19;
     if (!retention()) return 11;
     return 0;
 }

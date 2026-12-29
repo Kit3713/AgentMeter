@@ -89,6 +89,11 @@ add_test(NAME headless COMMAND agentmeter --version --json)
 qt_add_executable(engine_abi ../Tests/EngineABI.c)
 target_link_libraries(engine_abi PRIVATE AgentMeterEngine)
 add_test(NAME swift-engine-abi COMMAND engine_abi)
+add_executable(storage_folder_evidence ../Tests/StorageFoldersEvidence.c ../SharedCore/StorageFolders.c)
+set_target_properties(storage_folder_evidence PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED TRUE AUTOMOC OFF AUTOUIC OFF)
+target_include_directories(storage_folder_evidence PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
+add_test(NAME storage-folder-evidence COMMAND storage_folder_evidence)
 if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Use synthetic procfs and sysfs directories only. The test observes no
     # live process, drive or credentials, including on a developer's Mac.

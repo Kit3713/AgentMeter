@@ -6,6 +6,7 @@ import AgentMeterCore
 struct StorageDeviceHistory: Codable {
   typealias Reading = StorageDeviceReading
   static let limit = 128
+  static let trendWindow = 30 * 86_400
   var schema = 1
   var sampledAt: Int
   var current: [Reading]
@@ -30,25 +31,63 @@ struct StorageDeviceHistory: Codable {
       if let tag = current[i].localTag, tags[tag]?.count != 1 { current[i].localTag = nil }
     }
     guard let old, old.valid else { return }
-    let older = (old.current + old.earlier).filter { prior in
-      guard let tag = prior.localTag, (tags[tag]?.count ?? 0) <= 1,
+    let saved = old.current + old.earlier
+    // A second check within the same timestamp replaces the first. If its
+    // counters went backwards, dropping just that first check would conceal
+    // the reset and falsely reconnect the older lifetime.
+    let interrupted = Set(saved.compactMap { prior -> Data? in
+      guard let tag = prior.localTag, let replacement = current.first(where:{ $0.localTag == tag }),
+            replacement.sampledAt == prior.sampledAt, replacement.decreased(from:prior) else { return nil }
+      return tag
+    })
+    let older = saved.filter { prior in
+      guard let tag = prior.localTag, !interrupted.contains(tag), (tags[tag]?.count ?? 0) <= 1,
             prior.sampledAt < sampledAt else { return false }
       return !current.contains { $0.localTag == tag && $0.sampledAt <= prior.sampledAt }
     }
     earlier = Array(older.sorted { $0.sampledAt > $1.sampledAt }.prefix(Self.limit))
   }
 
-  func snapshot(_ sample: Reading, now: Int) -> ObjectMap {
+  // Normalize the completed interval to one day. Require enough time and a
+  // large enough change for quantization to represent under 1% of the total.
+  // Dividing once by wall time also handles irregular check schedules.
+  static func writeTrend(from:Int, until:Int, samples:Int, bytes:Int, fresh:Bool) -> ObjectMap? {
+    guard (1...4_102_444_800).contains(from), (1...4_102_444_800).contains(until),
+          (86_400...trendWindow).contains(until-from), (3...(limit+1)).contains(samples),
+          bytes >= 100 * StorageCounter.bytesPerUnit, bytes.isMultiple(of:StorageCounter.bytesPerUnit)
+    else { return nil }
+    let seconds = until - from
+    let scaled = UInt64(bytes).multipliedFullWidth(by:86_400)
+    let (whole,remainder) = UInt64(seconds).dividingFullWidth(scaled)
+    let average = Int(whole) + (remainder * 2 >= UInt64(seconds) ? 1 : 0)
+    return ["state":fresh ? "measured" : "historical","from":from,"until":until,
+            "seconds":seconds,"samples":samples,"hostBytesWritten":bytes,"averageHostWriteBytesPerDay":average]
+  }
+
+  // The firmware supplies cumulative whole percentages. Only two observed,
+  // unsaturated values can establish a change in displayed percentage points.
+  static func enduranceWindow(from:Int, until:Int, samples:Int, first:Int, last:Int) -> ObjectMap? {
+    guard (1...4_102_444_800).contains(from), (1...4_102_444_800).contains(until),
+          (2...(limit+1)).contains(samples), until - from >= samples - 1,
+          (0...254).contains(first), (first...254).contains(last) else { return nil }
+    return ["from":from,"until":until,"samples":samples,"firstPercentUsed":first,
+            "lastPercentUsed":last,"changePoints":last-first]
+  }
+
+  func snapshot(_ reading: Reading, now: Int) -> ObjectMap {
+    var sample = reading
+    if let tag = sample.localTag, current.lazy.filter({ $0.localTag == tag }).prefix(2).count != 1 {
+      sample.localTag = nil
+    }
     let matches = earlier.filter {
       sample.localTag != nil && $0.localTag == sample.localTag &&
         $0.source == sample.source && $0.transport == sample.transport
-    }
+    }.sorted { $0.sampledAt > $1.sampledAt }
     var row = sample.json(now:now,previous:matches.first)
     // Enumeration order can change on each refresh. Provide a separate
     // display token only when this source can distinguish the device. Never
     // publish the local matching tag or use a display token to pair samples.
-    if let tag = sample.localTag, tag.count == 32,
-       current.lazy.filter({ $0.localTag == tag }).prefix(2).count == 1 {
+    if let tag = sample.localTag, tag.count == 32 {
       let domain = "AgentMeter/drive-display/v1/" + sample.source.rawValue + "/" + sample.transport.rawValue
       if let digest = try? FleetPrivacy.mac(key:Array(tag),input:Array(domain.utf8)) {
         row["driveID"] = digest.prefix(16).map { String(format:"%02x",$0) }.joined()
@@ -59,18 +98,39 @@ struct StorageDeviceHistory: Codable {
       row["change"] = ["state":"different-device"]
     }
     var recent = sample
-    var history = [ObjectMap]()
-    for old in matches {
+    var series = [sample]
+    for (i,old) in matches.enumerated() {
+      // Two candidate baselines with the same capture time are ambiguous.
+      if i+1 < matches.count, matches[i+1].sampledAt == old.sampledAt {
+        if i == 0 { row["change"] = ["state":sample.fresh(now) ? "unverified" : "stale"] }
+        break
+      }
       guard old.sampledAt < recent.sampledAt, !recent.decreased(from:old) else { break }
+      series.append(old)
+      recent = old.continuityCheck(using:recent)
+    }
+    row["history"] = series.dropFirst().reversed().map { old -> ObjectMap in
       var point: ObjectMap = ["sampledAt":old.sampledAt, "health":old.health]
       point["percentUsed"] = old.percentUsed as Any? ?? NSNull()
       point["hostBytesWritten"] = old.unitsWritten.flatMap { Int($0.bytes) } as Any? ?? NSNull()
       point["hostBytesWrittenExact"] = old.unitsWritten?.bytes as Any? ?? NSNull()
       point["mediaErrors"] = old.mediaErrors.flatMap { Int($0.text) } as Any? ?? NSNull()
-      history.append(point)
-      recent = old
+      return point
     }
-    row["history"] = Array(history.reversed())
+    guard sample.sampledAt <= now, sample.transport == .nvme, series.count >= 2 else { return row }
+    // Wear can move slowly. Keep the oldest comparable retained reading even
+    // when it lies beyond the shorter daily write rate window.
+    let wear = series.prefix { ($0.percentUsed ?? 255) < 255 }
+    if wear.count >= 2, let start = wear.last, let first = start.percentUsed, let last = sample.percentUsed {
+      row["enduranceWindow"] = Self.enduranceWindow(from:start.sampledAt,until:sample.sampledAt,
+                                                     samples:wear.count,first:first,last:last)
+    }
+    let writes = series.prefix { $0.unitsWritten != nil && sample.sampledAt - $0.sampledAt <= Self.trendWindow }
+    if writes.count >= 3, let start = writes.last, let initial = start.unitsWritten,
+       let difference = sample.unitsWritten?.subtract(initial), let bytes = Int(difference.bytes) {
+      row["writeTrend"] = Self.writeTrend(from:start.sampledAt,until:sample.sampledAt,
+                                           samples:writes.count,bytes:bytes,fresh:sample.fresh(now))
+    }
     return row
   }
 

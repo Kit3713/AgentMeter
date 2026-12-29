@@ -123,7 +123,7 @@ final class LinuxProbe {
     impact.includeChildren = children
     impact.notes.append("Linux task writes can include dirty pages later discarded. Short-lived tasks may be missed. Summed RSS can include shared pages more than once.")
     if impact.rows.contains(where:{ $0.taskIOPartial == true }) {
-      impact.notes.append("Some threads changed, were unreadable or exceeded the sampling limit. Only stable task pairs contribute.")
+      impact.notes.append(LinuxIOCapture.partialNote)
     }
     if records.isEmpty { impact.notes.append("No readable user counters. Check /proc visibility.") }
     return impact

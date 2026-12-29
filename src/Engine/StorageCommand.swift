@@ -28,6 +28,9 @@ enum StorageCommand {
     --labels reveals local process and directory names. CSV includes time
     buckets only. --compact omits labels, charts, devices and directory scans.
     footprint scan measures allocated space in known AI data folders by metadata.
+    The balance compares home usage and tool allocation over the same complete
+    scans. Build analysis ranks the files still present from the largest rise.
+    Repeat a manual folder scan to continue a large inventory.
     Each schedule is manual by default. Regular health checks can wake a device.
     Folder changes never delete the files being measured. A shared project's
     growth does not prove the agent caused it. Health snapshots are device-wide.
@@ -60,7 +63,7 @@ enum StorageCommand {
     }
     if args.contains("--csv") { return ["csv":StorageReport.csv(result)] }
     if !options.compact {
-      result["footprint"] = StorageFootprint.report(now:now)
+      result["footprint"] = StorageFootprint.report(now:now,period:options.period)
       do {
         result["folders"] = try StorageFolders.report(now:now, since:options.period.lowerBound,
                                                       until:options.period.upperBound, labels:options.labels)
@@ -83,6 +86,32 @@ enum StorageCommand {
       }
       return "\(n) B"
     }
+    func stamp(_ value:Any?) -> String {
+      guard let value = value as? Int, (0...253_402_300_799).contains(value) else { return "—" }
+      return ISO8601DateFormatter().string(from:Date(timeIntervalSince1970:Double(value)))
+    }
+    func evidence(_ rows:[ObjectMap]) -> [String] {
+      var lines = [String]()
+      for row in rows {
+        guard let analysis = row["analysis"] as? ObjectMap else { continue }
+        let key = row["alias"] as? String ?? row["id"] as? String ?? "Folder"
+        let range = stamp(analysis["from"]) + " – " + stamp(analysis["until"])
+        lines.append("\(key) · \(analysis["state"] as? String ?? "unavailable") · \(analysis["entries"] as? Int ?? 0) entries")
+        lines.append("Retained files created in \(range) · \(unit(analysis["createdBytes"]))")
+        if let n = analysis["createdPrivateBytes"] as? Int { lines.append("APFS private allocation in those files · \(unit(n))") }
+        if let unknown = analysis["unknownCreatedBytes"] as? Int, unknown > 0 {
+          lines.append("Unknown creation times · \(unit(unknown))")
+        }
+        for group in analysis["rows"] as? [ObjectMap] ?? [] {
+          let label = group["name"] as? String ?? "Other"
+          lines.append("\(label) · Allocated \(unit(group["allocatedBytes"])) · Created \(unit(group["createdBytes"])) · Net change \(unit(group["growthBytes"]))")
+        }
+        if let t = analysis["baselineAt"] as? Int { lines.append("Net changes since \(stamp(t))") }
+        if analysis["resumable"] as? Bool == true { lines.append("Repeat the scan to continue. These are measured subtotals.") }
+      }
+      if !lines.isEmpty { lines.append("Surviving files can reflect other workloads. Creation times cannot prove authorship.") }
+      return lines
+    }
     func growthLeader(_ data:ObjectMap) -> String? {
       guard let top = data["largestIncrease"] as? ObjectMap, let name = top["label"] as? String else { return nil }
       return "Largest increase since prior complete scan · \(name) · +\(unit(top["growthBytes"]))"
@@ -91,6 +120,18 @@ enum StorageCommand {
       guard let home = data["homeUsedChangeBytes"] as? Int, let tools = data["growthBytes"] as? Int else { return nil }
       func change(_ n:Int) -> String { (n > 0 ? "+" : "") + unit(n) }
       return "Between complete scans · AI folders \(change(tools)) · Home volume used \(change(home))"
+    }
+    func changes(_ data:ObjectMap) -> [String] {
+      guard let comparison = data["balance"] as? ObjectMap, let gap = comparison["gapBytes"] as? Int,
+            let from = comparison["from"] as? Int, let until = comparison["until"] as? Int else { return [] }
+      let status = comparison["stale"] as? Bool == true ? " · historical" : ""
+      var result = ["Change in home space used minus tool growth · \(unit(gap)) · \(stamp(from)) – \(stamp(until))\(status)"]
+      if let peak = comparison["peak"] as? ObjectMap, let size = peak["gapBytes"] as? Int,
+         let a = peak["from"] as? Int, let b = peak["until"] as? Int, a != from || b != until {
+        result.append("Largest unexplained increase · \(unit(size)) · \(stamp(a)) – \(stamp(b))")
+      }
+      if comparison["scopeVerified"] as? Bool != true { result.append("Earlier scans lack a volume identity.") }
+      return result + ["This difference has no confirmed owner. Use storage folders scan to investigate build files."]
     }
     if let rows = result["rows"] as? [ObjectMap], let note = result["note"] as? String {
       var lines = ["AI tool folders · \(result["state"] as? String ?? "unavailable")" +
@@ -104,6 +145,7 @@ enum StorageCommand {
         lines.append(amount)
       }
       if let line = scanComparison(result) { lines.append(line) }
+      lines += changes(result)
       if let line = growthLeader(result) { lines.append(line) }
       for row in rows {
         var line = "\(row["label"] as? String ?? "Folder") · \(unit(row["allocatedBytes"]))"
@@ -113,12 +155,21 @@ enum StorageCommand {
       }
       return (lines + [note]).joined(separator:"\n")
     }
+    if let rows = result["folders"] as? [ObjectMap], result["scanned"] as? Bool == true {
+      let output = evidence(rows)
+      if !output.isEmpty && rows.allSatisfy({ $0["analysis"] != nil }) { return output.joined(separator:"\n") }
+    }
     guard let s = result["summary"] as? ObjectMap else { return nil }
     let label = result["ioKind"] as? String == "transfer" ? "AI transfers":"AI-linked process writes"
     var lines = ["Host writes \(unit(s["hostWriteBytes"])) · \(label) \(unit(s["aiWriteBytes"]))",
                  "Direct \(unit(s["directWriteBytes"])) · Children \(unit(s["childWriteBytes"])) · AgentMeter \(unit(s["monitorWriteBytes"]))"]
     if let share = s["indirectPct"] as? Double {
       lines.append(String(format:"Child tools generated %.1f%% of measured ",share) + label + ".")
+    }
+    if let lost = s["lostProcessEndpoints"] as? Int {
+      let count = (s["lostChildEndpoints"] as? Int).map(String.init) ?? "unknown"
+      let status = s["endpointCoveragePartial"] as? Bool == true ? " · partial coverage" : ""
+      lines.append("Missed final readings \(lost) · Child tools \(count)\(status)")
     }
     if let alert = result["writerFinding"] as? ObjectMap, let title = alert["title"] as? String,
        let detail = alert["detail"] as? String {
@@ -131,12 +182,14 @@ enum StorageCommand {
     if let footprint = result["footprint"] as? ObjectMap, footprint["allocatedBytes"] is Int {
       lines.append("AI data allocated \(unit(footprint["allocatedBytes"])) · \(footprint["state"] as? String ?? "")")
       if let line = scanComparison(footprint) { lines.append(line) }
+      lines += changes(footprint)
       if let line = growthLeader(footprint) { lines.append(line) }
     }
     if let hardware = result["devices"] as? ObjectMap,
        let volumes = hardware["volumes"] as? [ObjectMap], let drive = volumes.first {
       lines.append("Available \(unit(drive["availableBytes"])) of \(unit(drive["totalBytes"])) · Net space consumed \(unit(s["spaceChangeBytes"]))")
     }
+    if let folders = result["folders"] as? ObjectMap { lines += evidence(folders["folders"] as? [ObjectMap] ?? []) }
     if let settings = result["budget"] as? ObjectMap, settings["weeklyBytes"] is Int {
       lines.append("7-day host writes \(unit(settings["hostBytes"])) of \(unit(settings["weeklyBytes"]))" +
                    (settings["warning"] as? Bool == true ? " · Check budget":""))

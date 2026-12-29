@@ -189,6 +189,11 @@ extension StorageLinuxReader {
       guard Accounting.wholeName(name), fm.fileExists(atPath:root+"/device"),
             !fm.fileExists(atPath:root+"/partition"),
             try fm.contentsOfDirectory(atPath:root+"/slaves").isEmpty else { continue }
+      do {
+        guard try Accounting.visible(kernelText(root+"/hidden")) else { continue }
+      } catch Failure.absent {
+        // Older kernels can lack the flag. The name and topology checks still apply.
+      }
       func sequence() throws -> UInt64 {
         let raw = try kernelText(root+"/diskseq")
         guard let value = UInt64(raw.trimmingCharacters(in:.whitespacesAndNewlines)), value > 0 else {

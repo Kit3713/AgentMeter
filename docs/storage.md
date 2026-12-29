@@ -75,6 +75,8 @@ Local CLI output masks names by default. `--labels` can show providers, executab
 
 ## Compare disk and process bytes
 
+The platform evidence guides cover [Mac process and controller counters](storage-evidence-macos.md), [Windows transfers and disk requests](storage-evidence-windows.md), [Linux task and cgroup charges](storage-evidence-linux.md) and [SSD firmware counters](storage-evidence-drives.md). Missing final process observations appear as `lostProcessEndpoints` including the subset `lostChildEndpoints`. These count observed lifetimes whose final counters could not be verified. Short jobs entirely between polls remain unobserved. A missing count on older history stays unknown. New matched comparisons exclude polls known to lack process evidence. Observed bytes remain in the totals.
+
 The matched ratio compares counters with different scopes and timing. Cached writes, writeback, metadata and other volumes can make them diverge. Earlier windows with coarser alignment are marked `legacy-window`. A zero denominator, incompatible counters or process bytes above host bytes leave the ratio unavailable. Any remainder is an arithmetic difference, with no established owner.
 
 | Platform | Ordinary history | Stronger evidence during a workload |
@@ -92,6 +94,8 @@ agentmeter storage audit --seconds 10 --start --json
 ```
 
 ## Find space that accumulated
+
+For a cleanup followed by a build spike, check [Where space changed and retained build files](storage-folders.md#investigate-a-rise-in-occupied-space). The `footprint.balance` object includes the signed difference for the selected complete inventories and, where present, a `peak` covering the largest unexplained rise. The same evidence is available on an authorized Fleet reporter.
 
 ```sh
 agentmeter storage footprint scan --json

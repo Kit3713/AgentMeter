@@ -10,7 +10,12 @@ enum StorageFootprint {
     let at:Int
     let allocated:Int
     let used:Int?
-    var valid:Bool { (1...253_402_300_799).contains(at) && allocated >= 0 && (used ?? 0) >= 0 }
+    var volume:UInt64?
+    var capacity:Int?
+    var valid:Bool {
+      (1...253_402_300_799).contains(at) && allocated >= 0 && (used ?? 0) >= 0 &&
+      (capacity.map { $0 > 0 && $0 >= (used ?? 0) } ?? true)
+    }
     var json:ObjectMap {
       ["at":at,"allocatedBytes":allocated,"usedBytes":used as Any? ?? NSNull()]
     }
@@ -56,6 +61,9 @@ enum StorageFootprint {
     // history still stores totals only. Keys are built-in tool labels.
     var carriedAllocations:[String:Int]?
     var absent:[String]?
+    // Kept on the reporter. Only a same-volume comparison leaves it.
+    var volume:UInt64?
+    var capacity:Int?
 
     var baseline:[String:Int]? {
       if partial { return history?.last == nil ? nil : carriedAllocations }
@@ -66,7 +74,7 @@ enum StorageFootprint {
     }
     var point:Point? {
       guard !partial, let allocated else { return nil }
-      return Point(at:at,allocated:allocated,used:used)
+      return Point(at:at,allocated:allocated,used:used,volume:volume,capacity:capacity)
     }
 
     var valid: Bool {
@@ -75,25 +83,27 @@ enum StorageFootprint {
       (carriedAllocations?.count ?? 0) <= 64 &&
       (carriedAllocations ?? [:]).allSatisfy { $0.key.utf8.count <= 96 && $0.value >= 0 } &&
       (history ?? []).count <= 366 && (history ?? []).allSatisfy { $0.valid && $0.at < at } &&
-      [used,logical,allocated].compactMap { $0 }.allSatisfy { $0 >= 0 } &&
+      [used,logical,allocated].compactMap { $0 }.allSatisfy { $0 >= 0 } && point?.valid != false &&
       Set(rows.map(\.label)).count == rows.count &&
       rows.allSatisfy { row in
         row.files >= 0 && row.label.utf8.count <= 96 && row.category.utf8.count <= 48 &&
         [row.logical,row.allocated].compactMap { $0 }.allSatisfy { $0 >= 0 }
       }
     }
-    func render(now:Int) -> ObjectMap {
+    func render(now:Int, period:Range<Int>? = nil) -> ObjectMap {
       var pct:Double?
       if !partial, let used, used > 0, let allocated, allocated <= used { pct = 100 * Double(allocated) / Double(used) }
       let state = allocated == nil ? "unavailable" : partial ? "partial" : "reported"
       let points = (history ?? []) + [point].compactMap { $0 }
+      let scans = StorageBalance.history(points)
       let note = "Known AI data directories on the home volume. Filesystem allocations may share blocks. Project folders are measured separately. A partial scan reports only observed files."
       var result:ObjectMap = ["schema":1,"at":at,"state":state,"usedBytes":used as Any? ?? NSNull(),
         "allocatedBytes":allocated as Any? ?? NSNull(),"logicalBytes":logical as Any? ?? NSNull(),
         "sharePct":pct as Any? ?? NSNull(),"growthBytes":growth as Any? ?? NSNull(),
         "baselineAt":comparedAt as Any? ?? NSNull(),"durationMs":durationMs,
         "partial":partial,"stale":at > now+5 || now-at > 86400,
-        "history":points.map(\.json),"rows":rows.map(\.json),"note":note]
+        "history":scans,"rows":rows.map(\.json),"note":note,"asOf":now,
+        "balance":StorageBalance.report(scans,period:period,now:now,partial:partial)]
       result["largestIncrease"] = StorageFootprint.largestIncrease(result)
       result["homeUsedChangeBytes"] = StorageFootprint.usedChange(result)
       return result
@@ -106,7 +116,7 @@ enum StorageFootprint {
   static func usedChange(_ report:ObjectMap) -> Int? {
     guard report["state"] as? String == "reported", report["partial"] as? Bool == false,
           let history = report["history"] as? [ObjectMap], history.count >= 2,
-          let first = history.dropLast().last, let last = history.last,
+          let first = history.dropLast().last, let last = history.last, last["sameScope"] as? Bool != false,
           let from = first["at"] as? Int, let until = last["at"] as? Int, from > 0, until > from,
           report["baselineAt"] as? Int == from, report["at"] as? Int == until,
           let before = first["usedBytes"] as? Int, before >= 0,
@@ -207,9 +217,13 @@ enum StorageFootprint {
     let baseline = prior.flatMap { $0.valid && $0.at < now ? $0.baseline : nil }
     var absent = [String]()
     guard let volume = volume(home) else { throw EngineFailure("Home volume is unavailable for measurement.",2) }
+    record.volume = volume
     var v = AMStorageVolume()
     if !StorageDevices.isolated, am_storage_volume(home.path,&v) == AM_STORAGE_REPORTED,
-       v.freeBytes >= 0, v.totalBytes >= v.freeBytes { record.used = Int(v.totalBytes - v.freeBytes) }
+       v.freeBytes >= 0, v.totalBytes > 0, v.totalBytes >= v.freeBytes {
+      record.used = Int(v.totalBytes - v.freeBytes)
+      record.capacity = Int(v.totalBytes)
+    }
     for root in roots {
       let r = try walker.measure(root.url.path)
       guard r.state != "missing" else { absent.append(root.label); continue }
@@ -237,7 +251,9 @@ enum StorageFootprint {
       var points = old.history ?? []
       if let point = old.point, point.at < now { points.append(point) }
       record.history = Array(points.suffix(366))
-      if let before = points.last, let after = record.point {
+      if let before = points.last, let after = record.point,
+         before.volume == nil || before.volume == after.volume,
+         before.capacity == nil || after.capacity == nil || before.capacity == after.capacity {
         record.growth = after.allocated - before.allocated
         record.comparedAt = before.at
       }
@@ -256,15 +272,15 @@ enum StorageFootprint {
     return record
   }
 
-  static func report(now:Int) -> ObjectMap {
-    var result = saved(now:now)
+  static func report(now:Int,period:Range<Int>? = nil) -> ObjectMap {
+    var result = saved(now:now,period:period)
     result["schedule"] = StorageSchedule.status(.footprint,latest:result["at"] as? Int)
     return result
   }
 
-  private static func saved(now:Int) -> ObjectMap {
+  private static func saved(now:Int,period:Range<Int>?) -> ObjectMap {
     do {
-      if let value = try StorageFile.read(Record.self,from:file), value.valid { return value.render(now:now) }
+      if let value = try StorageFile.read(Record.self,from:file), value.valid { return value.render(now:now,period:period) }
       if !fm.fileExists(atPath:file.path) {
         return ["schema":1,"state":"not-scanned","partial":true,"rows":[ObjectMap](),
                 "note":"Choose Measure AI data to scan known local tool folders by metadata."]

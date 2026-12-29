@@ -45,7 +45,7 @@ extension FleetToolQuery.Name {
     case .analytics,.analyticsCosts:
       return ["--details","--unassigned-agent","--unassigned-helper","--unassigned-project","--unassigned-task"]
     case .query,.queryCosts: return ["--details","--compare"]
-    case .models,.incidents,.incidentCosts,.agents,.history,.tree,.lab,.compare,.prices,.alerts: return ["--details"]
+    case .models,.incidents,.incidentCosts,.agents,.history,.tree,.lab,.compare,.prices,.alerts,.impact,.disk: return ["--details"]
     case .finance: return ["--details","--plan-windows"]
     case .accounts: return ["--models"]
     case .quotas: return ["--latest"]

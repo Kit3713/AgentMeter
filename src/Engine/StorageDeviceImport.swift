@@ -128,6 +128,10 @@ enum StorageDeviceImport {
     let celsius = try matching(integer(log["temperature"],-100...250),integer(temperature["current"],-100...250))
     sample.temperatureC = celsius.map(Double.init)
     sample.powerOnHours = try matching(count("power_on_hours",in:log),count("hours",in:hours))
+    sample.hostWriteCommands = try count("host_writes",in:log)
+    if transport == .nvme {
+      sample.powerCycles = try matching(count("power_cycles",in:log),count("power_cycle_count",in:body))
+    }
     sample.percentUsed = try matching(integer(log["percentage_used"],0...255),integer(wear["current_percent"],0...255))
     sample.criticalWarning = try integer(log["critical_warning"],0...255)
     sample.availableSparePct = try integer(log["available_spare"],0...100)

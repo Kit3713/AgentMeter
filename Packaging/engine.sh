@@ -2,7 +2,7 @@
 # Keep these direct swiftc builds on the same engine sources as Package.swift.
 engine_sources=(src/{Shared,Query,Impact,Archive,Drive,MacProbe,LinuxProbe,Machines,FleetPeer,Aggregator,PhoneFeed,Tokens,History,ReadLogs,Antigravity}.swift src/Engine/*.swift)
 dashboard_sources=(src/{PhoneView,Views,LocalView,DirectFleet,Collector,Setup,Brand,Dashboard,ProviderView,DesktopPanel}.swift)
-for panel in Analytics Execution Finance FleetControl FleetTools FleetSaved Incidents Lab Operations Storage StorageAudit StorageWriter; do
+for panel in Analytics Execution Finance FleetControl FleetTools FleetSaved MachineDashboard MachineActivity MachineUsage MachineSystem Incidents Lab Operations Storage StorageAudit StorageWriter; do
   dashboard_sources+=("src/${panel}View.swift")
 done
 engine_objects=()
