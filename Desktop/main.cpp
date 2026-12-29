@@ -2854,7 +2854,8 @@ public:
         }
         return false;
     }
-    bool exercise(const Snapshot &s, QWidget &wideSurface) {
+    bool exercise(const Snapshot &s, QWidget &wideSurface, qint64 eventMinute) {
+        if (s.all.minutes.isEmpty() || s.all.minutes.lastKey()!=eventMinute) return failure(__LINE__);
         if (!qEnvironmentVariableIsEmpty("AGENTMETER_TEST_VIEW")) recentCPU = ActivityPreview::cpu(s.now);
         display(s);
         if (panelCosts->isHidden() || !panelCosts->text().contains("Month") ||
@@ -3052,8 +3053,14 @@ public:
         if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-compare.png"); }
         compare->setCurrentIndex(0);
         if (profile->comparing() || bars->isHidden()) return failure(__LINE__);
-        bars->inspect(s.now/60,s.now/60+1);
-        if (profile->isHidden() || chosen.isEmpty()) return failure(__LINE__);
+        // A scan can finish in the quiet minute following the last record.
+        // Check both slices, including recovery of the selected model.
+        const auto selectedModel=chosen;
+        bars->inspect(eventMinute+1,eventMinute+2);
+        if (!profile->isHidden() || table->rowCount()!=0) return failure(__LINE__);
+        bars->inspect(eventMinute,eventMinute+1);
+        if (profile->isHidden() || chosen.isEmpty() || chosen!=selectedModel ||
+            table->rowCount()!=s.models.size()) return failure(__LINE__);
         resetSlice();
         group->setCurrentIndex(3);
         if (table->rowCount()!=s.agents().size()) return failure(__LINE__);
@@ -3069,7 +3076,7 @@ public:
         view->setCurrentIndex(0);
         group->setCurrentIndex(0);
         metric->setCurrentIndex(3);
-        bars->inspect(s.now/60,s.now/60+1);
+        bars->inspect(eventMinute,eventMinute+1);
         if (table->rowCount()!=s.providers.size()) return failure(__LINE__);
         resetSlice();
         metric->setCurrentIndex(0);
@@ -3152,7 +3159,11 @@ int selfTest()
         QFile f(dir.filePath(name));
         return QDir().mkpath(QFileInfo(f).absolutePath()) && f.open(QIODevice::Append) && f.write(data)==data.size();
     };
-    const auto ts = QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toUtf8();
+    // Keep the synthetic events in one known minute, even if importing
+    // the records and rendering all the previews spans a clock boundary.
+    const auto fixtureTime = QDateTime::currentDateTimeUtc();
+    const auto eventTime = fixtureTime.toSecsSinceEpoch();
+    const auto ts = fixtureTime.toString(Qt::ISODate).toUtf8();
     QByteArray head = "{\"timestamp\":\""+ts+"\",";
     auto cc = head + R"("type":"assistant","message":{"id":"m","model":"opus","usage":{"input_tokens":1,"cache_creation_input_tokens":2,"cache_read_input_tokens":100,"output_tokens":5}}})" + "\n";
     auto cx = head + R"("type":"token_usage_record","payload":{"model":"gpt","turn_id":"t","response_id":"r","usage":{"input_tokens":20,"cached_input_tokens":10,"output_tokens":4,"reasoning_output_tokens":2}}})";
@@ -3180,7 +3191,7 @@ int selfTest()
         Fleet::read(dir.path())["machines"].toArray().at(0)["history"].toArray().size()!=60 || Fleet::valid("../bad")) return 22;
     const auto extra = head + R"("id":"deep","model":"deepseek","usage":{"prompt_tokens":20,"prompt_cache_hit_tokens":15,"completion_tokens":5}})" + "\n";
     if (!write(".agentmeter/feeds/DeepSeek/usage.jsonl",extra+extra)) return 8;
-    const auto grok = QByteArray("{\"timestamp\":")+QByteArray::number(s.now)+R"(,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":5,"outputTokens":4}}}})"+"\n";
+    const auto grok = QByteArray("{\"timestamp\":")+QByteArray::number(eventTime)+R"(,"params":{"update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":5,"outputTokens":4}}}})"+"\n";
     if (!QDir().mkpath(dir.filePath(".agentmeter/feeds/Waiting")) ||
         !QDir().mkpath(dir.filePath(".grok/sessions"))) return 26;
     const auto detected = scan().detected;
@@ -3282,7 +3293,7 @@ int selfTest()
     if (cache.contains("sessions") || cache["models"].toObject().size()!=1 ||
         cache["models"]["API / DeepSeek · deepseek"]["total"].toInt()!=25) return 17;
     if (!qEnvironmentVariableIsEmpty("AGENTMETER_TEST_VIEW")) {
-        if (!ActivityPreview::seed(now,write)) return 56;
+        if (!ActivityPreview::seed(eventTime,write)) return 56;
         auto populated = r.scan(dir.path(),dir.filePath("local"),true);
         if (!populated.collectionError.isEmpty() || populated.all.records <= s.all.records ||
             populated.sessions.size() < s.sessions.size()+4) return 57;
@@ -3293,7 +3304,7 @@ int selfTest()
     }
     QWidget wideSurface;
     Window w(true);
-    if (!w.exercise(s,wideSurface)) return 7;
+    if (!w.exercise(s,wideSurface,eventTime/60)) return 7;
     qInfo("PASS: snapshot query, model selection, provider details, incremental reads, deduplication, partial lines, CPU normalization, PID reuse, widgets and filters");
     return 0;
 }
