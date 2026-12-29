@@ -800,7 +800,12 @@ struct StorageView: View {
       }
       if let share { gauge(share / 100, DiskFormat.capacity) }
       if let growth = DiskFormat.value(footprint["growthBytes"]) {
-        reading("AI folders since prior scan", DiskFormat.change(growth))
+        reading("Since last complete scan", DiskFormat.change(growth))
+        if !partial, let row = footprint["largestIncrease"] as? StorageRow,
+           let name = row["label"] as? String, let size = DiskFormat.value(row["growthBytes"]), size > 0 {
+          reading("Largest increase · " + name, DiskFormat.change(size))
+            .help("Change in space allocated since the previous complete scan. Other folders may have shrunk.")
+        }
       } else if let top = (footprint["rows"] as? [StorageRow])?.first,
                 let name = top["label"] as? String, let size = DiskFormat.value(top["allocatedBytes"]) {
         reading("Largest measured · " + name, DiskFormat.bytes(size))

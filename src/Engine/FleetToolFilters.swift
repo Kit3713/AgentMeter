@@ -45,7 +45,8 @@ extension FleetToolQuery.Name {
     case .analytics,.analyticsCosts:
       return ["--details","--unassigned-agent","--unassigned-helper","--unassigned-project","--unassigned-task"]
     case .query,.queryCosts: return ["--details","--compare"]
-    case .models,.incidents,.incidentCosts,.agents,.history,.tree,.lab,.compare,.prices,.finance,.alerts: return ["--details"]
+    case .models,.incidents,.incidentCosts,.agents,.history,.tree,.lab,.compare,.prices,.alerts: return ["--details"]
+    case .finance: return ["--details","--plan-windows"]
     case .accounts: return ["--models"]
     case .quotas: return ["--latest"]
     case .savings: return ["--calendar"]
@@ -53,7 +54,7 @@ extension FleetToolQuery.Name {
     default: return []
     }
   }
-  var liveOnlySwitches:[String] { switches.filter { $0 == "--sample" } }
+  var liveOnlySwitches:[String] { switches.filter { $0 == "--sample" || $0 == "--plan-windows" } }
   var bounds:[String:[Int]] {
     switch self {
     case .analytics,.analyticsCosts:
@@ -78,8 +79,29 @@ extension FleetToolQuery {
   var comparePeriod:Bool { selections?["--compare"] != nil }
   var details:Bool { selections?["--details"] != nil }
   var liveOnly:Bool { name.liveOnlySwitches.contains { selections?[$0] != nil } }
-  static func runtimeVersion(_ value:String) -> Bool {
-    value.utf8.count <= 23 && value.range(of:#"\A[0-9]{1,5}(?:\.[0-9]{1,5}){1,3}\z"#,options:.regularExpression) != nil
+  var nativeSample:Bool { selections?["--sample"] != nil }
+  var planWindows:Bool { name == .finance && selections?["--plan-windows"] != nil }
+  static let planPermissions:[FleetCapability] = [.costs,.insights]
+  var requiredScopes:[FleetCapability] { planWindows ? Self.planPermissions : [permission] }
+  // Single-scope requests retain their original envelope. Both sides must
+  // agree on the exact additional authorization for a combined report.
+  var combinedScopes:[String]? { planWindows ? Self.planPermissions.map(\.rawValue) : nil }
+  func permitted(by grant:FleetGrant?,now:Int) -> Bool {
+    requiredScopes.allSatisfy { grant?.permits($0,now:now) == true }
+  }
+  func allowed(for role:FleetRole) -> Bool {
+    let allowed = role.maximum
+    return requiredScopes.allSatisfy(allowed.contains)
+  }
+  /// Expose dotted releases and only the native public build format recognized
+  /// by LabResponse. Other runtimes' fingerprints can be opaque identifiers.
+  static func runtimeVersion(_ value:String,runtime:String? = nil) -> Bool {
+    guard value.utf8.count <= 51 else { return false }
+    if value.hasPrefix("b") {
+      return (runtime == nil || runtime == "llama.cpp") &&
+        value.range(of:#"\Ab[1-9][0-9]{0,8}-[A-Fa-f0-9]{6,40}\z"#,options:.regularExpression) != nil
+    }
+    return value.range(of:#"\A[0-9]{1,5}(?:\.[0-9]{1,5}){1,3}\z"#,options:.regularExpression) != nil
   }
   func validSelections(at now:Int) -> Bool {
     guard let selections else { return true }

@@ -111,7 +111,13 @@ def report_options(row):
     assert len(fields) == len(row["filters"]) + len(row["bounds"]) + len(row["switches"]), row["name"]
     live = set(row["liveOnlySwitches"])
     assert live <= set(row["switches"]), row["name"]
-    assert live == ({"--sample"} if row["name"] in {"diagnose", "impact live", "disk live"} else set())
+    if row["name"] == "finance":
+        assert live == {"--plan-windows"} and row["permission"] == "costs"
+        assert row["switchPermissions"] == {"--plan-windows": ["costs", "insights"]}
+        assert "--plan-windows" not in row["unavailableSwitches"]
+    else:
+        assert live == ({"--sample"} if row["name"] in {"diagnose", "impact live", "disk live"} else set())
+        assert not row["switchPermissions"] and "--plan-windows" not in row["switches"]
     assert set(row["unavailableSwitches"]) <= live
     assert all(v.strip() for v in row["unavailableSwitches"].values())
     for bounds in row["bounds"].values():
@@ -288,7 +294,7 @@ def validate(schema, catalog, denied):
         filters = report["filters"]
         assert isinstance(filters, dict)
         for field in ("filters", "bounds", "switches", "timeZone", "range", "limited", "pairs", "groups",
-                      "metrics", "liveOnlySwitches", "unavailableSwitches", "csv"):
+                      "metrics", "liveOnlySwitches", "unavailableSwitches", "switchPermissions", "csv"):
             assert report[field] == blocked[name][field], (name, field)
         for flag, choices in filters.items():
             assert re.fullmatch(r"--[a-z][a-z-]*", flag), (name, flag)
@@ -390,6 +396,7 @@ def check(cli):
         call("manage", "wait", "fixture", "a"*32, "--window", "5h", "--below", "50", "--timeout", "0", expected=1)
         call("manage", "inspect", "fixture", "finance", "backups", "--offset", "1000000", "--limit", "100",
              "--source", "cached", expected=2)
+        call("manage", "inspect", "fixture", "finance", "--plan-windows", "--source", "cached", expected=2)
         for report in tools.values():
             # A missing grant must never trigger a fallback to the
             # controller's own history or an implicit live request.

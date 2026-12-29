@@ -4,7 +4,7 @@ Start with [ordinary Fleet setup](../FLEET.md) to read an existing computer, pri
 
 Open **Fleet → Management**. **Machines** shows the local installation and cached computers. Select a row to inspect its route, version, age and AI CPU over the last hour. A dash marks a missing reading. A short colored bar can represent a measured zero. **Access** lists grants on this computer. **Audit** lists recent requests and outcomes. Refreshing this panel reads the local cache. Operations that contact a machine name that machine during review.
 
-To use another machine’s tools, select the enrolled machine in the sidebar or choose **Tools** in Management. See [desktop navigation](fleet-tools-ui.md), [CLI reports and filters](fleet-tools.md) and [saved views and coverage](fleet-coverage.md). A headless server can answer the same requests through its installed CLI. Keep its collector running if you want continuous history.
+To use another machine’s tools, select the enrolled machine in the sidebar or choose **Tools** in Management. See [desktop navigation](fleet-tools-ui.md), [CLI reports and filters](fleet-tools.md) and [saved views and coverage](fleet-coverage.md). On a headless server, run [`agentmeter fleet watch --history`](#recover-missing-history) for continuous usage and resource history. Live agent counts, verified waits and terminal jobs need a current dashboard snapshot.
 
 ## Inspect the cache
 
@@ -134,6 +134,20 @@ To [restore a cost or price backup](managed-finance-restore.md), an administrato
 Keep the desktop collector running on the target, or run `agentmeter fleet watch --history` there for headless collection. This also polls configured Fleet registrations. For one cycle use `agentmeter fleet watch --history --once --json`. The first cycle warms up the platform sampler. The watcher records at most one resource sample per minute and updates the local usage index. It does not enable a hub, a phone feed or any new grant.
 
 Inspect `localHistory.state` in the watch output. A successful write reports `recorded` with the sample timestamp. `collector`, `busy` and `already-sampled` indicate that the watcher yielded to the desktop, another writer or an existing reading. It checks again on the next cycle. `unavailable` means there was no valid reading or the archive could not be updated. Check storage, clock and permissions. `localHistory.partial` flags incomplete indexing or a skipped sample.
+
+With a direct enrollment and the reporter’s `insights` grant, inspect the saved usage on the controller.
+
+~~~sh
+agentmeter manage inspect studio history --by 1h --details --source live --json
+agentmeter manage inspect studio tokens --source live --json
+agentmeter manage inspect studio summary --source live --json
+~~~
+
+Here `--source live` means the controller asks the reporter now. Check `sampleSource` to see where the reporter obtained the data. When the dashboard snapshot is missing, stale, from another profile or from the prior local day, these three inspections read the reporter’s existing archive. They never run a scan, start a collector, or contact a provider. The reporter’s current clock defines the selected intervals.
+
+- `asOf` gives the latest recorded usage check. A quiet watcher can advance `coverage.lastSampledIndex` without changing `coverage.lastIndexed`, the time of the last index change. An older archive may have only a last event time. In that case the result stays stale and partial. A recent resource sample alone cannot establish fresh usage.
+- Archive history omits intervals with no records. `coverage.emptyBuckets` counts those intervals before the row limit. Missing records can mean inactivity, interrupted collection or retention. An empty day has no token total. A missing, stale or incomplete rate window has no pace or projection.
+- The archive summary includes recorded usage only. Live agent counts are unavailable and no plan windows are inferred. Use `manage inspect studio quotas` for separately timestamped quota observations. The `agents`, `brief`, `resets` and `claude` inspections require a fresh dashboard snapshot. A headless watcher alone does not publish one.
 
 ~~~sh
 agentmeter manage sync studio --sync history

@@ -363,6 +363,38 @@ final class QuotaTests: XCTestCase {
 
 extension QuotaTests {
   #if os(macOS) || os(Linux)
+  func testDesktopAndNativeClaudeUseTheSelectedProfilesTrustFile() throws {
+    try isolated { root in
+      let primary = root.appendingPathComponent(".claude",isDirectory:true)
+      let extra = root.appendingPathComponent("profile",isDirectory:true)
+      func prepare(_ folder:URL,_ project:String) throws -> URL {
+        let work = root.appendingPathComponent(project,isDirectory:true)
+        for url in [folder,work] { try fm.createDirectory(at:url,withIntermediateDirectories:true) }
+        let config = ["projects":[work.path:["hasTrustDialogAccepted":true]]]
+        try JSONSerialization.data(withJSONObject:config).write(to:folder.appendingPathComponent(".claude.json"))
+        return work
+      }
+      let normal = try prepare(root,"default-work")
+      let explicit = try prepare(primary,"explicit-work")
+      let other = try prepare(extra,"other-work")
+      let qt = try EngineContext(desktop:["home":root.path,"accounts":[
+        ["key":"CC","kind":1,"label":"Claude","folder":primary.appendingPathComponent("projects").path]
+      ]],quotasOnly:true)
+      func chosen(_ source:Source, _ env:[String:String] = [:]) throws -> String? {
+        let directory = PlanProbe.claudeOverride(source,root:try XCTUnwrap(source.configRoot),environment:env)
+        return PlanProbe.trustedFolder(root:directory,userHome:root)?.path
+      }
+      XCTAssertEqual(try chosen(sources[1]),normal.path)
+      XCTAssertEqual(try chosen(qt.sources[1]),normal.path)
+      XCTAssertEqual(try chosen(qt.sources[1],["CLAUDE_CONFIG_DIR":primary.path]),explicit.path)
+      XCTAssertEqual(try chosen(qt.sources[1],["CLAUDE_CONFIG_DIR":extra.path]),normal.path)
+      XCTAssertEqual(try chosen(sources[5]),other.path)
+      var relocated = sources[1]
+      relocated.path = sources[5].path
+      XCTAssertEqual(try chosen(relocated),other.path)
+    }
+  }
+
   func testClaudeCheckUsesATrustedFolderOutsideSyncedOnes() throws {
     try isolated { root in
       for name in ["Documents/app","Developer/untrusted","Developer/trusted-app"] {

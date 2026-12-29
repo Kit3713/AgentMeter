@@ -8,6 +8,7 @@ struct FleetInspection:Codable {
   let grant:String, sampledAt:Int, expiresAt:Int, platform:String, version:String
   let data:Data
   var unavailable:Issue?
+  var permissions:[String]?
 
   /// The controller owns all explanatory text. Raw reporter exceptions can
   /// disclose a source name, a folder, a model or an internal service URL.
@@ -78,6 +79,7 @@ struct FleetInspection:Codable {
 
   func valid(at now:Int) -> Bool {
     [actor,target,grant].allSatisfy(FleetID.valid) && actor != target && query.valid(at:sampledAt)
+      && permissions == query.combinedScopes
       && (1...4_102_444_800).contains(sampledAt) && sampledAt <= now+10 && expiresAt > max(now,sampledAt)
       && expiresAt-sampledAt <= (query.liveOnly ? 150 : FleetToolCache.maximumAge)
       && ["macOS","Windows","Linux"].contains(platform)
@@ -90,28 +92,35 @@ struct FleetInspection:Codable {
 
   static func export(_ query:FleetToolQuery,request:FleetRequest,grant:FleetGrant,now:Int) throws -> Self {
     guard query.valid(at:request.at), query.valid(at:now), request.kind == .inspect,
-          request.tool == query, grant.permits(query.permission,now:now) else { throw FleetOperator.denied }
+          request.tool == query, query.permitted(by:grant,now:now) else { throw FleetOperator.denied }
     let owner = try FleetPrivacy(actor:request.actor,target:request.target)
     let key = try owner.reportKey(grant:grant.revision)
     var data = Data(), issue:Issue?
+    var expiry = min(grant.expires,now + (query.liveOnly ? 150 : FleetToolCache.maximumAge))
     do {
       let payload = try FleetToolReports.export(query,now:now,key:key)
+      if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(payload) {
+        expiry = min(expiry,cutoff)
+      }
       let bytes = try JSONSerialization.data(withJSONObject:payload,options:[.sortedKeys])
       if bytes.count > maximum { issue = .tooLarge }
       else { data = bytes }
     } catch {
       issue = Issue(error,query:query)
     }
-    let lifetime = query.liveOnly ? 150 : FleetToolCache.maximumAge
     return Self(actor:request.actor,target:request.target,query:query,grant:grant.revision,
-                sampledAt:now,expiresAt:min(grant.expires,now+lifetime),
-                platform:platformName,version:AM_VERSION,data:data,unavailable:issue)
+                sampledAt:now,expiresAt:expiry,platform:platformName,version:AM_VERSION,
+                data:data,unavailable:issue,permissions:query.combinedScopes)
   }
 
   func result(binding:FleetTools.Binding,source:String,now:Int) throws -> ObjectMap {
     guard valid(at:now), unavailable == nil, actor == binding.actor, target == binding.target,
+          !query.liveOnly || source == "live", query.allowed(for:binding.device.role),
           let object = try JSONSerialization.jsonObject(with:data) as? ObjectMap else { throw FleetTools.corrupt }
     var result = try FleetToolReports.checked(query,object,at:sampledAt)
+    if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(result), expiresAt > cutoff {
+      throw FleetTools.corrupt
+    }
     let age = max(0,now-sampledAt)
     // Delivery and observation use different clocks. A fresh direct link
     // cannot make a process or session sample outlive its local cutoff.
@@ -130,6 +139,7 @@ struct FleetInspection:Codable {
     var metadata:ObjectMap = ["machineID":target,"host":binding.alias,"source":source,"version":version,
                              "platform":platform,"sampledAt":sampledAt,"ageSeconds":age,"stale":stale,
                              "freshUntil":freshUntil,"expiresAt":expiresAt,"permission":query.permission.rawValue]
+    metadata["permissions"] = permissions
     if let observed {
       metadata["observedAt"] = observed
       metadata["observationAgeSeconds"] = max(0,now-observed)

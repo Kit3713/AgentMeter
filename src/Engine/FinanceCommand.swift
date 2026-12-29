@@ -53,7 +53,7 @@ enum FinanceCommand {
     catch { throw EngineFailure("Could not read or save finance settings. Check the file format and permissions.", 2) }
   }
 
-  static func run(_ args: [String], now: Int) throws -> ObjectMap {
+  static func run(_ args: [String], now: Int, includeWindowExpiry:Bool = false) throws -> ObjectMap {
     let options = args.filter { $0 != "--json" }
     guard args.count - options.count <= 1 else { throw EngineFailure(help) }
     if options == ["settings"] || options == ["validate"] { return try FinanceStore().inspect() }
@@ -88,7 +88,7 @@ enum FinanceCommand {
       let resolve = by == "session" || needsLinks(by: by, settings: settings)
       let archive = fm.fileExists(atPath: Archive.file.path) ? try Archive(resolveSessions: resolve) : nil
       let result = try report(period: period, by: by, limit: limit, catalog: catalog, settings: settings,
-                              archive: archive, meter: meter, readings: readings)
+                              archive: archive, meter: meter, readings: readings, includeWindowExpiry:includeWindowExpiry)
       if presentation.first == "--panel" { return FinanceDisplay().panel(result) }
       if presentation.first == "--compact" {
         var compact = result.filter { ["schema","currency","month","from","until","asOf","alerts"].contains($0.key) }
@@ -112,7 +112,7 @@ enum FinanceCommand {
 
   static func report(period: FinancePeriod, by: String, limit: Int, catalog: PriceBook.Catalog,
                      settings: FinanceSettings, archive: Archive?, meter: Meter? = nil,
-                     readings: [Sample] = []) throws -> ObjectMap {
+                     readings: [Sample] = [], includeWindowExpiry:Bool = false) throws -> ObjectMap {
     var report = try FinanceReport(period: period, by: by, catalog: catalog, settings: settings)
     var windows = readings
     var coverage: ObjectMap = ["state": "missing"]
@@ -132,6 +132,7 @@ enum FinanceCommand {
         }
       }
     }
-    return try report.result(limit: limit, meter: meter, readings: windows, archive: coverage)
+    return try report.result(limit: limit, meter: meter, readings: windows, archive: coverage,
+                             includeWindowExpiry:includeWindowExpiry)
   }
 }

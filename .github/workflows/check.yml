@@ -64,6 +64,29 @@ jobs:
           path: ${{ runner.temp }}/amqa-cgroup.tar.gz
           if-no-files-found: error
           retention-days: 2
+      - name: Exercise Linux block accounting in a disposable runner service
+        if: github.event_name == 'push' && github.repository == 'Kit3713/AgentMeter' && runner.environment == 'github-hosted'
+        timeout-minutes: 2
+        env:
+          AGENTMETER_CI_CGROUP: '1'
+        run: |
+          if result=$(bash Tests/build_linux_cgroup.sh --hosted); then
+            if [[ ! $result =~ ^PASS\ (reported|partial)\ groupBytes\ [1-9][0-9]*\ elapsedMs\ [1-9][0-9]*$ ]]; then
+              echo "### Linux cgroup v2 · failed (unexpected output)" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "### Linux cgroup v2 · measured" >> "$GITHUB_STEP_SUMMARY"
+          else
+            status=$?
+            if [[ $status != 77 ]]; then
+              echo "### Linux cgroup v2 · failed (exit $status)" >> "$GITHUB_STEP_SUMMARY"
+              printf '%s\n' "$result"
+              exit "$status"
+            fi
+            echo "::warning::Linux cgroup measurement skipped (77). See the job summary."
+            echo "### Linux cgroup v2 · SKIPPED (77) · no verified measurement" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf '%s\n' "$result" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: swift run agentmeter help --json
       - name: Verify a headless server round trip
         run: |

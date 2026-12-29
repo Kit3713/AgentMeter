@@ -475,6 +475,12 @@
     "logicalBytes": 402000000000,
     "sharePct": 24.96,
     "growthBytes": 21800000000,
+    "largestIncrease": {
+      "label": "Local models",
+      "growthBytes": 18000000000,
+      "baselineAt": 1798324200,
+      "at": 1798410600
+    },
     "partial": false,
     "history": [
       { "at": 1798324200, "allocatedBytes": 371800000000, "usedBytes": 1500000000000 },

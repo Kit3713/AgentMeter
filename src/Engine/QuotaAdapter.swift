@@ -90,8 +90,11 @@ extension QuotaBridge {
         guard let permission = payload["approved"] as? NSNumber, isBoolean(permission), permission.boolValue,
               ProcessInfo.processInfo.environment["AGENTMETER_TEST_HOME"] == nil,
               home.standardizedFileURL.path == EngineContext.defaultHome.standardizedFileURL.path else { throw invalid }
-        let root = i.flatMap { sources[$0].configRoot }
-        if i != nil && root == nil { throw invalid }
+        var root:URL?
+        if let i {
+          guard let configured = sources[i].configRoot else { throw invalid }
+          root = tool == .claude ? PlanProbe.claudeOverride(sources[i],root:configured) : configured
+        }
         (readings,failure) = PlanProbe.read(tool,root:root)
       }
       if let i {

@@ -236,6 +236,12 @@ extension Archive {
     try check(bind(stmt,1,key)); try check(bind(stmt,2,value)); try step(stmt)
   }
 
+  /// Optional heartbeat for a usage pass paired with a machine sample.
+  /// lastIndexed remains the timestamp of an actual index change.
+  func markSampledIndex(_ at:Int) throws {
+    try set("lastSampledIndex",at)
+  }
+
   func saveCoverage(_ index:IndexResult, changed:Bool) throws {
     let scope = index.localOnly ? 1 : 0
     if let bookmark = index.resume {

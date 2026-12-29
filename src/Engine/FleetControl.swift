@@ -23,6 +23,8 @@ enum FleetControlCommand {
     Inspect defaults to cached. A live read contacts a single fresh direct enrollment.
     Use manage tools for supported parameters. Examples include storage writers,
     storage health, impact, agents, quotas, analytics, lab, finance and index status.
+    Finance --plan-windows requires --source live and both costs and insights.
+    It adds masked subscription windows from saved readings. No report is cached.
     \(FleetQuotaWait.help)
     agentmeter manage save-view NAME HOST TOOL [inspect filters] [--expected-id MACHINE]
       [--enrollment-revision PIN] [--apply]

@@ -619,7 +619,7 @@ private struct MachineCard: View {
       Text("\(item.measured)/\(item.linked) AI processes sampled. Runtime memory \(bytes(item.runtimeMemoryBytes)).")
         .font(.caption).foregroundStyle(soft)
       if item.platform == "Linux" {
-        Text("RSS can count shared pages twice. I/O may include completed children. CPU uses host capacity.").font(.caption).foregroundStyle(soft)
+        Text("RSS can count shared pages twice. Earlier reporters may count completed child I/O again. CPU uses host capacity.").font(.caption).foregroundStyle(soft)
       }
     }.modifier(Panel())
   }

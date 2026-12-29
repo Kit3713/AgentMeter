@@ -1,4 +1,5 @@
 import Foundation
+import AgentMeterCore
 
 extension FleetProjection {
   /// The controller can review the current numerical inputs before making
@@ -56,13 +57,25 @@ extension FleetProjection {
       }
       result["local"] = energy
     }
+    if query.planWindows {
+      guard let subscriptions = raw["subscriptions"] as? ObjectMap, subscriptions["plans"] is [ObjectMap],
+            let month = raw["month"] as? String, FinanceFile.month(month),
+            query.month.map({ $0 == month }) != false else { throw FleetTools.corrupt }
+    }
     if let subscriptions = raw["subscriptions"] as? ObjectMap {
       var fees = fields(subscriptions,"monthlyUSD")
-      if query.details, let plans = subscriptions["plans"] as? [ObjectMap] {
+      if query.details || query.planWindows, let plans = subscriptions["plans"] as? [ObjectMap] {
+        var seen = Set<String>()
         fees["plans"] = try plans.prefix(query.limit).map { source -> ObjectMap in
           var item = fields(source,"accounts availableAccounts monthlyUSD records tokens pricedRecords estimatedUSD usdPerRecord usdPerMillionTokens")
           item["id"] = try secret(source["id"],section:"plan")
-          // A costs grant does not authorize live account quota windows.
+          if query.planWindows {
+            guard let id = item["id"] as? String, seen.insert(id).inserted,
+                  let at = QuotaPolicy.number(raw["asOf"]) as? Int,
+                  let until = QuotaPolicy.number(raw["until"]) as? Int,
+                  (1...4_102_444_800).contains(at), until > 0, until <= at+1 else { throw FleetTools.corrupt }
+            item["windows"] = try FleetPlanWindows.project(source["windows"],at:at,historical:until <= at)
+          }
           return item
         }
         if plans.count > query.limit { result["truncated"] = true }
@@ -81,6 +94,73 @@ extension FleetProjection {
       if budgets.count > query.limit { result["truncated"] = true }
     }
     return result
+  }
+}
+
+/// Only quota measurements selected by the local Finance report cross the
+/// boundary. No plan tier, provider, account key or source name is needed.
+enum FleetPlanWindows {
+  private static let lifetimes = Set((0...3).map { Int(am_quota_lifetime(Int32($0))) })
+
+  static func project(_ input:Any?,at now:Int,historical:Bool) throws -> [ObjectMap] {
+    guard let windows = input as? [ObjectMap], windows.count == QuotaPolicy.windows.count else {
+      throw FleetTools.corrupt
+    }
+    let result = try zip(QuotaPolicy.windows,windows).map { minutes,window -> ObjectMap in
+      guard QuotaPolicy.number(window["minutes"]) as? Int == minutes,
+            let state = window["state"] as? String, (state == "historical") == historical else {
+        throw FleetTools.corrupt
+      }
+      var item:ObjectMap = ["minutes":minutes,"state":state,"usedPct":NSNull()]
+      let observed = QuotaPolicy.number(window["observed"]) as? Int
+      let reset = QuotaPolicy.number(window["reset"]) as? Int
+      let expiry = QuotaPolicy.number(window["validUntil"]) as? Int
+      if state == "fresh" {
+        guard let value = QuotaPolicy.number(window["usedPct"]), (0...100).contains(value.doubleValue) else {
+          throw FleetTools.corrupt
+        }
+        item["usedPct"] = value
+      } else if !(window["usedPct"] is NSNull) { throw FleetTools.corrupt }
+      if ["unknown","historical"].contains(state) {
+        guard observed == nil, reset == nil, expiry == nil else { throw FleetTools.corrupt }
+        return item
+      }
+      guard let observed, (1...4_102_444_800).contains(observed) else { throw FleetTools.corrupt }
+      item["observed"] = observed
+      switch state {
+      case "conflict":
+        guard observed <= now+5, reset == nil, expiry == nil else { throw FleetTools.corrupt }
+      case "uncapped":
+        guard minutes == 300, reset == nil, let expiry, expiry > now else { throw FleetTools.corrupt }
+        item["validUntil"] = expiry
+      case "fresh","stale","reset passed","clock mismatch":
+        guard let reset, reset > observed, reset <= 4_102_444_800 else { throw FleetTools.corrupt }
+        item["reset"] = reset
+        if state == "fresh" {
+          guard let expiry, observed <= now+5, expiry > now,
+                lifetimes.contains(where:{ min(reset,observed+$0) == expiry }) else { throw FleetTools.corrupt }
+          item["validUntil"] = expiry
+        } else {
+          let expected = reset <= now ? "reset passed" : observed > now+5 ? "clock mismatch" : "stale"
+          guard expiry == nil, state == expected else { throw FleetTools.corrupt }
+        }
+      default: throw FleetTools.corrupt
+      }
+      return item
+    }
+    // No five-hour cap is meaningful only with matching fresh weekly evidence.
+    if result[0]["state"] as? String == "uncapped" {
+      guard result[1]["state"] as? String == "fresh",
+            result[0]["observed"] as? Int == result[1]["observed"] as? Int,
+            result[0]["validUntil"] as? Int == result[1]["validUntil"] as? Int else { throw FleetTools.corrupt }
+    }
+    return result
+  }
+
+  static func earliestDeadline(_ report:ObjectMap) -> Int? {
+    let subscriptions = report["subscriptions"] as? ObjectMap
+    let plans = subscriptions?["plans"] as? [ObjectMap] ?? []
+    return plans.flatMap { $0["windows"] as? [ObjectMap] ?? [] }.compactMap { $0["validUntil"] as? Int }.min()
   }
 }
 

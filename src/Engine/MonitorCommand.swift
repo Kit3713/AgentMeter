@@ -94,8 +94,98 @@ enum MonitorCommand {
     }
   }
 
+  private static func counts(_ c:Counts, _ reading:CacheReading? = nil) -> ObjectMap {
+    let observed = reading ?? c.cacheReading
+    var fields:ObjectMap = ["input":c.fresh,"cached":c.cached,"output":c.output,"total":c.total,"uncached":c.uncached,
+     "write":c.write as Any? ?? NSNull(),"thinking":c.reasoning as Any? ?? NSNull()]
+    fields["cacheKnown"] = observed.known
+    fields["records"] = observed.records
+    fields["cachePct"] = observed.value.flatMap { _ in c.cachePercent } as Any? ?? NSNull()
+    return fields
+  }
+
+  /// A headless watcher commits usage without publishing a dashboard meter.
+  /// Use the same calendar and complete-minute calculations as the desktop,
+  /// but never replay session, process or quota state from old observations.
+  private static func archived(_ name:String, interval:String, now:Int) throws -> ObjectMap {
+    let db = try Archive(resolveSessions:false)
+    return try db.withSnapshot {
+      var coverage = try db.coverage()
+      let sampled = try db.settings()["lastSampledIndex"]
+      let indexed = coverage["lastIndexed"] as? Int
+      let checked = [sampled,indexed].compactMap { $0 }.max()
+      let observed = checked ?? (coverage["lastEvent"] as? Int)
+      let state = ExecutionSnapshot.state(checked,now:now)
+      let stale = state != "fresh"
+      let h = History()
+      h.tick(now)
+      let end = now - now % 60
+      let start = name == "summary" ? min(midnight(now),end-900) : h.since
+      if name == "tokens" {
+        // A cache count of zero needs the event's explicit observation.
+        // Keep only bounded minute totals, never individual session names.
+        try db.visit(start,now+1) { _,fact in
+          let minute = fact.time - fact.time % 60
+          h.buckets[minute,default:[:]][fact.source,default:Counts()] += fact.counts.withCacheObservation()
+        }
+      } else {
+        h.buckets = try db.minuteTotals(start,now+1)
+      }
+      let view = h.snapshot(), s = view.meter
+      var result:ObjectMap = ["schema":1,"source":"archive","asOf":observed as Any? ?? NSNull(),
+                              "from":start,"until":now+1,"stale":stale]
+      coverage["lastSampledIndex"] = sampled as Any? ?? NSNull()
+      coverage["state"] = state
+      var lower = start
+      switch name {
+      case "history":
+        let buckets = view.time.rows(interval)
+        lower = buckets.last?.id ?? start
+        let recorded = buckets.filter { $0.total > 0 }
+        coverage["emptyBuckets"] = buckets.count-recorded.count
+        coverage["buckets"] = buckets.count
+        result["from"] = lower
+        let visible = s.visible.filter { s.week[$0].total > 0 }
+        result["keys"] = visible.map { keys[$0] }
+        result["rows"] = recorded.map { row -> ObjectMap in
+          ["start":row.id,"counts":visible.map { row.counts[$0] },"total":row.total]
+        }
+      case "tokens":
+        func recorded(_ c:Counts) -> ObjectMap {
+          c.total > 0 ? counts(c) : ["state":"no-records","records":0,"total":NSNull()]
+        }
+        result["today"] = recorded(sum(s.today))
+        result["week"] = recorded(sum(s.week))
+        result["rows"] = s.visible.filter { s.week[$0].total > 0 }.map { i -> ObjectMap in
+          var row = recorded(s.today[i])
+          row["key"] = keys[i]
+          return row
+        }
+      default:
+        result["totalToday"] = s.totalToday > 0 ? s.totalToday as Any : NSNull()
+        for key in ["estimatedAgents","busy","recentCount"] { result[key] = NSNull() }
+        result["validLimits"] = [ObjectMap]()
+      }
+      let cutoff = coverage["retentionCutoff"] as? Int ?? 0
+      let incomplete = stale || coverage["partial"] as? Bool != false
+      if name == "tokens" || name == "summary" {
+        let minutes = name == "tokens" ? 60 : 15
+        let measured = h.buckets.keys.contains { $0 >= end-minutes*60 && $0 < end }
+        let usable = measured && !incomplete && cutoff <= end-minutes*60
+        let value = name == "tokens" ? s.projectedHour : s.perMinute
+        result[name == "tokens" ? "projectedHour" : "perMinute"] = usable ? value as Any : NSNull()
+      }
+      let empty = !h.buckets.keys.contains { $0 >= lower }
+      coverage["archiveState"] = checked == nil ? "available" : "indexed"
+      coverage["partial"] = incomplete || cutoff > lower || empty
+      result["partial"] = name == "summary" || coverage["partial"] as? Bool == true
+      result["coverage"] = coverage
+      return result
+    }
+  }
+
   static func run(_ name:String, _ args:[String], now:Int, selection:SessionSelection? = nil,
-                  alertDetails:Bool = false) throws -> ObjectMap {
+                  alertDetails:Bool = false, archiveFallback:Bool = false) throws -> ObjectMap {
     let opts = try Options(name,args)
     if name == "sources" {
       let data = sources.indices.map { i -> [String:String] in
@@ -107,7 +197,15 @@ enum MonitorCommand {
       return result
     }
     let view = opts.scan ? try scan(now) : nil
-    guard let s = view?.meter ?? ExecutionSnapshot.read(Meter.self,cache), valid(s) else {
+    let current = (view?.meter ?? ExecutionSnapshot.read(Meter.self,cache)).flatMap { valid($0) ? $0 : nil }
+    if archiveFallback, opts.json, !opts.scan,
+       name == "history" || name == "tokens" || (name == "summary" && opts.compact),
+       current.map({ ExecutionSnapshot.state($0.updated,now:now) != "fresh" ||
+                     midnight($0.updated) != midnight(now) }) ?? true,
+       fm.fileExists(atPath:Archive.file.path) {
+      return try archived(name,interval:opts.interval,now:now)
+    }
+    guard let s = current else {
       throw EngineFailure("No matching dashboard snapshot. Open AgentMeter or use --scan.",2)
     }
     let age = now - s.updated
@@ -122,15 +220,6 @@ enum MonitorCommand {
     func finish(_ lines: [String]) -> ObjectMap {
       if !opts.json { result["text"] = lines.joined(separator:"\n") }
       return result
-    }
-    func counts(_ c:Counts, _ reading:CacheReading? = nil) -> ObjectMap {
-      let observed = reading ?? c.cacheReading
-      var fields:ObjectMap = ["input":c.fresh,"cached":c.cached,"output":c.output,"total":c.total,"uncached":c.uncached,
-       "write":c.write as Any? ?? NSNull(),"thinking":c.reasoning as Any? ?? NSNull()]
-      fields["cacheKnown"] = observed.known
-      fields["records"] = observed.records
-      fields["cachePct"] = observed.value.flatMap { _ in c.cachePercent } as Any? ?? NSNull()
-      return fields
     }
     func details(_ c:Counts, _ reading:CacheReading? = nil) -> String {
       let observed = reading ?? c.cacheReading

@@ -98,11 +98,14 @@ struct FleetToolQuery: Codable, Equatable {
     }
     var catalog:ObjectMap {
       let t = titles
+      let switchPermissions:[String:[String]] = self == .finance
+        ? ["--plan-windows":FleetToolQuery.planPermissions.map(\.rawValue)] : [:]
       return ["name":rawValue,"title":t.title,"area":t.area,"page":t.page,"permission":permission.rawValue,
               "description":t.description,"range":period,"groups":groups,"metrics":metrics,"pairs":self == .compare,
               "filters":filterOptions,"switches":switches,"bounds":bounds,"timeZone":timeZone,
               "csv":FleetToolCSV.supports(self),
               "liveOnlySwitches":liveOnlySwitches,"unavailableSwitches":[String:String](),
+              "switchPermissions":switchPermissions,
               "limited":[Self.storage,.writers,.agents,.tree,.history,.tokens,.quotas,.analytics,.query,.models,
                          .tps,.incidents,.lab,.finance,.prices,.sources,.accounts,.resets,.helpers,.impactLive,
                          .diskLive,.compare,.analyticsCosts,.queryCosts,.incidentCosts,.financeBackups,.alerts].contains(self),
@@ -194,8 +197,11 @@ struct FleetToolQuery: Codable, Equatable {
     }
     guard validSelections(at:now) else { return false }
     if name == .compare {
-      guard let before, let after, before != after,
-            [before,after].allSatisfy(modelComparison ? FleetID.valid : Self.runtimeVersion) else { return false }
+      guard let before, let after, before != after else { return false }
+      for value in [before,after] {
+        let valid = modelComparison ? FleetID.valid(value) : Self.runtimeVersion(value,runtime:selections?["--runtime"])
+        guard valid else { return false }
+      }
     } else if before != nil || after != nil { return false }
     if filterBy != nil || filter != nil {
       guard name == .writers, let filterBy, name.groups.contains(filterBy), let filter,
@@ -330,10 +336,13 @@ enum FleetTools {
     let latest = try Binding(binding.alias,expected:binding.target)
     guard latest.device == binding.device, latest.actor == binding.actor,
           latest.revision == binding.revision else { throw FleetOperator.changed }
-    guard binding.device.role.maximum.contains(query.permission) else { throw FleetOperator.denied }
+    guard query.allowed(for:binding.device.role) else { throw FleetOperator.denied }
     if query.liveOnly {
-      guard source == "live" else { throw EngineFailure("One-shot sampling requires --source live. The sample is not cached.",2) }
-      guard !binding.peer.windows else { throw EngineFailure(sampleRequirement,2) }
+      guard source == "live" else {
+        throw EngineFailure(query.planWindows ? "Plan windows require --source live, costs and insights. The report is not cached." :
+          "One-shot sampling requires --source live. The sample is not cached.",2)
+      }
+      if query.nativeSample && binding.peer.windows { throw EngineFailure(sampleRequirement,2) }
     }
     if source == "cached" {
       let page = try FleetToolCache.read(binding,query:query,now:now)
@@ -371,7 +380,10 @@ enum FleetTools {
       let finish = now+Int((ProcessInfo.processInfo.systemUptime-start).rounded(.up))
       guard finish >= now, finish <= now+60 else { throw FleetOperator.unavailable }
       if response.refusedTool(packet,now:finish) {
-        try FleetToolCache.withdraw(binding,permission:query.permission,now:finish)
+        try FleetToolCache.withdraw(binding,permission:query.planWindows ? nil : query.permission,now:finish)
+        if query.planWindows {
+          throw EngineFailure("Plan windows require active costs and insights permissions on the selected machine.",2)
+        }
         throw FleetOperator.denied
       }
       guard response.matches(packet,now:finish), let page = response.inspection else {

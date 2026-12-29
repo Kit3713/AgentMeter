@@ -385,6 +385,8 @@ enum FleetDisplay {
       if let sample = value["measurement"] as? Fields, let state = sample["state"] as? String {
         lines.append("Check result  " + state)
         if let os = sample["platform"] as? String {
+          if os == "Linux", let code = sample["groupIssue"] as? String,
+             let issue = StorageLinuxAudit.GroupIssue(rawValue:code) { lines.append(issue.explanation) }
           let label = os == "Windows" ? "Verified request bytes" : "AI process counters"
           if let source = sample["source"] as? String, let ms = sample["elapsedMs"] as? Int {
             lines.append(source + "  ·  \(ms) ms")

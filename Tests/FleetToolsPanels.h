@@ -93,12 +93,22 @@ template<class Wait, class Preview> bool run(Wait wait, Preview preview) {
         return false;
     };
     const auto catalog = Engine::query({"manage","tools","--json"});
+    bool planWindows = false;
+    for (const auto &raw : catalog.value("tools").toArray()) {
+        const auto item = raw.toObject();
+        if (item.value("name")!="finance") continue;
+        planWindows = FleetFiltersDialog::fields(item).contains("--plan-windows") &&
+            item.value("liveOnlySwitches").toArray().contains("--plan-windows") &&
+            item.value("switchPermissions").toObject().value("--plan-windows").toArray()==QJsonArray{"costs","insights"};
+    }
+    if (!planWindows) return failure(__LINE__);
     QFile file(QString::fromUtf8(STORAGE_PANEL_FIXTURE));
     if (!file.open(QIODevice::ReadOnly) || catalog.value("tools").toArray().isEmpty()) return failure(__LINE__);
     const auto data = QJsonDocument::fromJson(file.readAll()).object();
     struct State {
         const qint64 start = QDateTime::currentSecsSinceEpoch();
         std::atomic<int> live{0}, cache{0};
+        std::atomic<int> writerLimit{0};
         std::atomic<int> localChanges{0}, savedReads{0};
         std::atomic<int> exports{0};
         std::atomic<bool> wrongView{false}, useFilters{false}, administrator{false}, oldBackup{false};
@@ -211,8 +221,10 @@ template<class Wait, class Preview> bool run(Wait wait, Preview preview) {
             state->useFilters = args.value(args.indexOf("--bucket")+1)=="day" && args.contains("--timezone") &&
                 args.value(args.indexOf("--timezone")+1)=="UTC";
         }
-        if (writers && (!args.contains("--until") || !args.contains("--by") || !args.contains("100")))
-            state->invalid = true;
+        if (writers) {
+            if (!args.contains("--until") || !args.contains("--by")) state->invalid = true;
+            state->writerLimit = args.contains("--limit") ? args.value(args.indexOf("--limit")+1).toInt() : 20;
+        }
         if (name=="lab compare" && (!args.contains("--before") || !args.contains("--after") ||
                                    !args.contains("1.0") || !args.contains("1.1")))
             state->invalid = true;
@@ -440,6 +452,12 @@ template<class Wait, class Preview> bool run(Wait wait, Preview preview) {
     if (!wait(ready) || tools->currentData()!="storage writers" || !back->isVisible() ||
         body->widget()->objectName()!="storageWriterDialog" || state->live || !state->useFilters) return failure(__LINE__);
     if (!preview(panel,"managed-writers") || !fits()) return failure(__LINE__);
+    auto *rows = panel.findChild<QComboBox *>("fleetToolLimit");
+    if (!rows || !rows->isVisible() || rows->currentData()!=100 || state->writerLimit!=100) return failure(__LINE__);
+    for (const int count : {50,20}) {
+        rows->setCurrentIndex(rows->findData(count));
+        if (!wait(ready) || state->writerLimit!=count || state->live || !fits()) return failure(__LINE__);
+    }
     back->click();
     if (!wait(ready) || tools->currentData()!="storage") return failure(__LINE__);
     tools->setCurrentIndex(tools->findData("storage folders"));
@@ -491,6 +509,16 @@ template<class Wait, class Preview> bool run(Wait wait, Preview preview) {
         after->setText("--source live");
         after->textEdited(after->text());
         if (review->isEnabled() || cache->isEnabled() || state->cache!=initial) return failure(__LINE__);
+        const auto nativeBuild = QStringLiteral("b123456789-") + QString(40,'a');
+        before->setText("b4200-abcdef12");
+        after->setText(nativeBuild);
+        after->textEdited(after->text());
+        if (after->text()!=nativeBuild || !review->isEnabled() || !cache->isEnabled() ||
+            state->cache!=initial) return failure(__LINE__);
+        after->setText(nativeBuild + "f");
+        after->textEdited(after->text());
+        if (review->isEnabled() || cache->isEnabled() || state->cache!=initial) return failure(__LINE__);
+        before->setText("1.0");
         after->setText("1.1");
         after->textEdited(after->text());
         if (!review->isEnabled() || !cache->isEnabled() || state->cache!=initial) return failure(__LINE__);

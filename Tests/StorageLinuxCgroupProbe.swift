@@ -21,12 +21,14 @@ private func run() throws {
   guard CommandLine.arguments[1] == "--fixture", getuid() == geteuid(), getuid() != 0,
         env["AGENTMETER_TEST_HOME"] == root, files.fileExists(atPath:".agentmeter-test"),
         files.fileExists(atPath:"prime.done"), !files.fileExists(atPath:"begin"),
-        let unit = env["AMQA_SCOPE"], unit.range(of:#"\Aamqa-[0-9a-f]{16}\.scope\z"#,options:.regularExpression) != nil
+        let unit = env["AMQA_SCOPE"],
+        unit.range(of:#"\Aamqa-[0-9a-f]{16}\.(scope|service)\z"#,options:.regularExpression) != nil
   else { stop("Expected an isolated worker fixture") }
 
   // Validate only the three known PIDs. Never enumerate a user's processes.
   var reader = StorageLinuxReader.live(LinuxProbe())
   var rows = [ImpactRow]()
+  var group:String?
   for (role,name) in [("agent","amqa-agent"),("build","amqa-build"),("compiler","amqa-compile")] {
     let text = try String(contentsOfFile:role+".pid",encoding:.utf8)
     guard let pid = Int32(text), pid > 1, text == String(pid),
@@ -36,7 +38,8 @@ private func run() throws {
       stop("Worker identity changed")
     }
     let path = try StorageLinuxAccounting.path(reader.read("/proc/\(pid)/cgroup"))
-    guard path.hasSuffix("/"+unit) else { stop("Worker is outside the disposable scope") }
+    guard path.hasSuffix("/"+unit), group == nil || group == path else { stop("Worker is outside the disposable group") }
+    group = path
     rows.append(ImpactRow(born:record.born,id:record.pid,parent:record.parent,root:rows.first?.id ?? record.pid,
                           name:name,provider:"Fixture",child:!rows.isEmpty,cpu:nil,memory:nil,read:nil,written:nil))
   }
@@ -63,7 +66,13 @@ private func run() throws {
     pause(seconds)
   }
   let result = reader.measure(rows:rows,seconds:2,gate:gate)
-  guard began else { stop("No stable io.stat baseline",skip:true) }
+  guard began else {
+    guard let group, let stats = try? reader.read("/sys/fs/cgroup"+group+"/io.stat") else {
+      stop("No readable io.stat for this group",skip:true)
+    }
+    if stats.isEmpty { stop("Empty io.stat after priming the scratch disk",skip:true) }
+    stop("No stable io.stat baseline",skip:true)
+  }
   guard ["agent","build","compiler"].allSatisfy({ files.fileExists(atPath:$0+".done") })
   else { stop("Payload did not finish inside the sample",skip:true) }
   guard let charged = result.groupBytes, let host = result.diskBytes else {

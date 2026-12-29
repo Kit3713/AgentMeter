@@ -12,6 +12,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
@@ -31,23 +32,25 @@ def put(path, value):
     path.write_text(json.dumps(value, allow_nan=False), encoding="utf-8")
 
 
-def seed(root, now, month):
+def seed_events(root, now, prefix):
     def stamp(at):
         return dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
 
     def lines(relative, *events):
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        with path.open("a", encoding="utf-8") as stream:
+            for event in events:
+                stream.write(json.dumps(event) + "\n")
 
     def claude(key, model, fresh, reads, output, write=0, stop="end_turn", **extra):
         usage = dict(input_tokens=fresh, cache_read_input_tokens=reads, output_tokens=output,
                      cache_creation_input_tokens=write, **extra)
         content = [dict(type="text", text=CANARY)]
         if key == "parent":
-            content.append(dict(type="tool_use", id="call", input=dict(text=CANARY)))
+            content.append(dict(type="tool_use", id=prefix+"call", input=dict(text=CANARY)))
         return dict(timestamp=stamp(now), type="assistant",
-                    message=dict(id=key, model=model, stop_reason=stop, usage=usage, content=content))
+                    message=dict(id=prefix+key, model=model, stop_reason=stop, usage=usage, content=content))
 
     parent = claude("parent", "example-main", 20000, 15000, 5000, 10000,
                     cache_creation=dict(ephemeral_5m_input_tokens=6000, ephemeral_1h_input_tokens=4000))
@@ -59,33 +62,47 @@ def seed(root, now, month):
     lines(".claude/projects/task/subagents/worker.jsonl", worker, conflict)
     lines(".claude/projects/task/subagents/second.jsonl", conflict)
     lines("secondary/projects/guest.jsonl", claude("guest", "example-free", 2500, 500, 200))
-    turn = dict(turn_id="private-turn-" + CANARY)
+    turn = dict(turn_id=prefix + "private-turn-" + CANARY)
     nested = dict(timestamp=stamp(now), type="token_usage_record", payload=dict(
-        model="example-tiered", response_id="codex-sample", **turn,
+        model="example-tiered", response_id=prefix+"codex-sample", **turn,
         usage=dict(input_tokens=120000, cached_input_tokens=20000, output_tokens=4000)))
     lines(".codex/sessions/nested.jsonl",
           dict(timestamp=stamp(now-18), type="event_msg", payload=dict(type="task_started", **turn)),
           nested, nested,
           dict(timestamp=stamp(now), type="event_msg",
                payload=dict(type="task_complete", last_agent_message=CANARY, **turn)))
-    lines("local/example.jsonl", dict(timestamp=stamp(now), model="example-main", id="local",
+    lines("local/example.jsonl", dict(timestamp=stamp(now), model="example-main", id=prefix+"local",
                                      input=500, cached=300, output=200))
+
+
+def seed(root, now, month):
+    # Keep the live execution tree and partial-month checks. Give both desktop
+    # panels a completed calendar month, unaffected by test duration, DST or
+    # differences between the reporter and controller clocks.
+    first = dt.date.fromisoformat(month + "-01")
+    prior = (first - dt.timedelta(days=1)).replace(day=15)
+    previous = prior.strftime("%Y-%m")
+    earlier = int(dt.datetime.combine(prior, dt.time(12), dt.timezone.utc).timestamp())
+    seed_events(root, earlier, "earlier-")
+    seed_events(root, now, "")
     rates = {"example-main": [4, 1, 8, 6, 12, 0, 1, 1],
              "example-tiered": [2, 0.5, 10, 3, 6, 100000, 2, 3],
              "example-free": [0, 0, 0, 0, 0, 0, 1, 1]}
-    revision = dict(id="sample", effective=now, rates=rates, unpriced=["example-unknown"])
+    revision = dict(id="sample", effective=earlier, rates=rates, unpriced=["example-unknown"])
     put(root / ".agentmeter/price-history.json", dict(schema=1, revisions=[revision]))
     settings = dict(schema=1, plans=[dict(id="Shared", accounts=["CC", "P01"], monthlyCents=2400)],
-                    bills=[dict(id="one", month=month, cents=2645), dict(id="credit", month=month, cents=-150)],
+                    bills=[dict(id=key+"-"+period, month=period, cents=cents)
+                           for period in (previous, month) for key, cents in (("one", 2645), ("credit", -150))],
                     allocations={"CC-task": dict(project="Compiler", task="Build"),
                                  "CC-task/worker": dict(task="Review"),
                                  "CX-nested": dict(project="Compiler", task="Tiered"),
                                  "P01-guest": dict(project="Docs", task="Readme")},
                     budgets=[dict(basis="subscriptions", limitCents=3000),
                              dict(basis="api", project="Compiler", limitCents=100)],
-                    local=dict(usdPerKWh=0.25, kWhByMonth={month: 8}, alternatives=["example-main"],
-                               hardware=dict(purchaseCents=120000, months=24, allocationPct=50, **{"from": month})))
+                    local=dict(usdPerKWh=0.25, kWhByMonth={previous: 8, month: 8}, alternatives=["example-main"],
+                               hardware=dict(purchaseCents=120000, months=24, allocationPct=50, **{"from": previous})))
     put(root / ".agentmeter/finance.json", settings)
+    return previous
 
 
 def install_snapshots(root, meter):
@@ -198,7 +215,59 @@ def partition(total, parts):
             assert total.get(key) is None, (key, total[key])
 
 
-def check_finance(call, tree, month):
+def check_local(report):
+    local = report["local"]
+    check(local, records=1, tokens=1000, kWh=8, usdPerKWh=0.25, electricityUSD=2,
+          energySource="configured-month", incompleteHistory=False)
+    fraction = (report["until"] - report["from"]) / (report["forecast"]["through"] - report["from"])
+    hardware = 1200 / 24 * 0.50 * fraction
+    total = 2 + hardware
+    check(local, amortizationUSD=hardware, operatingUSD=total, minimumOperatingUSD=None)
+    alternative, = local["alternatives"]
+    check(alternative, model="example-main", basis="effective-catalog", pricedRecords=1,
+          inputUSD=0.002, cachedUSD=0.0003, writeUSD=0.0, outputUSD=0.0016,
+          estimatedUSD=0.0039, differenceUSD=0.0039 - total)
+
+
+def displayed_amount(text, expected):
+    # The fixture values are below 1,000. Accept the locale's currency
+    # placement, decimal separator and negative sign, but no loss of precision.
+    parts = re.findall(r"\d+(?:[.,٫]\d+)?", text)
+    assert len(parts) == 1 and not any(mark in text for mark in "<≥"), text
+    number = float(parts[0].replace(",", ".").replace("٫", "."))
+    if any(mark in text for mark in ("-", "−", "(")):
+        number = -number
+    assert number == expected, (text, expected)
+
+
+def check_display(panel):
+    assert len(panel["cards"]) == len(panel["sections"]) == 4
+    costs = panel["cards"][3]
+    check(costs, title="Local costs", note="Power + hardware")
+    displayed_amount(costs["value"], 27)
+    local = panel["sections"][3]
+    check(local, title="Local AI")
+    power, hardware, records = (part.strip() for part in local["note"].splitlines()[0].split("·"))
+    assert power.startswith("Power ") and hardware.startswith("Hardware ") and "local record" in records
+    displayed_amount(power, 2)
+    displayed_amount(hardware, 25)
+    energy, alternative = local["rows"]
+    check(energy, title="Energy")
+    assert energy["value"].endswith(" kWh") and "Monthly meter input" in energy["note"]
+    assert "Electricity" in energy["detail"] and "per kWh" in energy["detail"]
+    displayed_amount(energy["value"], 8)
+    displayed_amount(energy["detail"], 0.25)
+    check(alternative, title="example-main")
+    assert "API minus local" in alternative["note"] and "Effective catalog" in alternative["note"]
+    displayed_amount(alternative["value"], 0.0039)
+    displayed_amount(alternative["note"], -26.9961)
+    parts = alternative["detail"].splitlines()[0].split("·")
+    assert len(parts) == 4
+    for component, expected in zip(parts, (0.002, 0.0003, 0.0, 0.0016)):
+        displayed_amount(component, expected)
+
+
+def check_finance(call, tree, month, previous):
     docs = {name: call("finance", "--by", name, "--month", month) for name in
             ("agent", "provider", "task", "project", "session", "account", "model")}
     base = docs["agent"]
@@ -231,17 +300,25 @@ def check_finance(call, tree, month):
     check(plan, accounts=2, availableAccounts=2, records=4, tokens=79200, monthlyUSD=24,
           usdPerRecord=6, estimatedUSD=0.282)
     assert all(q["usedPct"] is None for q in plan["windows"])
-    check(base["local"], records=1, tokens=1000, kWh=8, electricityUSD=2, energySource="configured-month")
-    fraction = (base["until"] - base["from"]) / (base["forecast"]["through"] - base["from"])
-    check(base["local"], amortizationUSD=25 * fraction, operatingUSD=2 + 25 * fraction)
-    alternative, = base["local"]["alternatives"]
-    check(alternative, estimatedUSD=0.0039)
+    check_local(base)
     checked = {b["basis"]: b for b in base["budgets"]}
     check(checked["subscriptions"], usedUSD=24, usedPct=80, state="near")
     check(checked["api"], usedUSD=0.822, usedPct=82.2, state="near", unpricedRecords=1)
     short = call("finance", "--by", "agent", "--limit", "1", "--month", month)
     check(short["other"], records=5, total=80200, estimatedUSD=0.282)
-    panel = call("finance", "--by", "agent", "--panel", "--month", month)
+    # Compare real UI output with an independent, fully elapsed period. Its
+    # hardware cost cannot move between CLI generation and widget rendering.
+    closed = call("finance", "--by", "agent", "--month", previous, "--limit", "100")
+    check(closed["forecast"], state="closed-month", through=closed["until"])
+    assert len(closed["rows"]) == 6
+    for key in COUNTS + COST:
+        check(closed["overall"], **{key: tree["overall"][key]})
+    check(closed["observed"], billedUSD=24.95, entries=2)
+    check(closed["subscriptions"], monthlyUSD=24)
+    check_local(closed)
+    panel = call("finance", "--by", "agent", "--panel", "--month", previous, "--limit", "100")
+    check(panel, month=previous, by="agent")
+    check_display(panel)
     assert "1 with pricing assumptions" in panel["coverage"]
     breakdown = {r["title"]:r for r in panel["sections"][0]["rows"]}
     assert "1 with pricing assumptions" in breakdown["CC-task/worker"]["detail"]
@@ -266,14 +343,14 @@ def exercise(executable, qt_panels, swift_panels):
             return json.loads(proc.stdout)
 
         month = call("finance", "--compact")["month"]
-        seed(root, int(time.time()), month)
-        for expected in (6, 0):
+        previous = seed(root, int(time.time()), month)
+        for expected in (12, 0):
             result = call("index", "update", "--budget-ms", "30000")
             check(result, events=expected, partial=False)
         meter = call("summary", "--scan")
         install_snapshots(root, meter)
         tree = check_tree(call)
-        finance = check_finance(call, tree, month)
+        finance = check_finance(call, tree, month, previous)
         for path in (root / "data").glob("activity.sqlite*"):
             assert CANARY.encode() not in path.read_bytes()
         if qt_panels or swift_panels:
@@ -286,9 +363,10 @@ def exercise(executable, qt_panels, swift_panels):
                                            stdout=subprocess.PIPE, timeout=90, check=True)
                     # An older test binary can ignore the new option and run
                     # a general smoke test. Require this fixture's own proof.
-                    assert marker in panel.stdout and CANARY.encode() not in panel.stdout, tester.name
+                    assert marker in panel.stdout and b"4 cards, 4 sections" in panel.stdout, tester.name
+                    assert CANARY.encode() not in panel.stdout, tester.name
                     print(panel.stdout.decode().strip())
-        print("PASS •", executable.name, "mixed execution and finance, direct/branch totals and 6 disjoint records")
+        print("PASS •", executable.name, "mixed execution and finance, 6 records per month, prorated and closed-month local costs")
         return tree["overall"]
 
 

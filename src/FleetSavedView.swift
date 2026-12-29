@@ -44,7 +44,7 @@ struct FleetSavedRoute: Identifiable, Equatable {
     self.host = host
     self.target = target
     self.tool = tool
-    liveOnly = row["liveOnly"] as? Bool == true || args.contains("--sample")
+    liveOnly = row["liveOnly"] as? Bool == true || args.contains("--sample") || args.contains("--plan-windows")
     detail = Self.describe(args)
     let query = row["query"] as? ObjectMap
     filterBy = query?["filterBy"] as? String
@@ -312,6 +312,10 @@ struct FleetFiltersView: View {
     if item.switches.contains(key) {
       Toggle(item.liveOnly.contains(key) ? title + " · Live read only" : title,isOn:toggle(key))
         .frame(maxWidth:.infinity,alignment:.leading).disabled(item.unavailable[key] != nil)
+      if key == "--plan-windows" {
+        Text("Show each plan’s 5-hour and 7-day quota readings. Requires costs and insights access.")
+          .foregroundStyle(soft).font(.caption)
+      }
       if let reason = item.unavailable[key] { Text(reason).foregroundStyle(soft).font(.caption) }
     } else if key == "--offset", let bounds = item.bounds[key] {
       HStack {

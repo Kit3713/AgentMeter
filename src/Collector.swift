@@ -416,8 +416,9 @@ final class Collector {
       if !force && local?.feed == nil, let local, local.valid(now), now-local.time < min(120,cadence) { continue }
       if age >= 0 && age < (force ? 15 : cadence) { continue }
       checking.insert(key)
+      let override = kind == 1 ? PlanProbe.claudeOverride(sources[i],root:root) : (i < 2 ? nil : root)
       DispatchQueue.global(qos:.utility).async {
-        let (limits,problem) = PlanProbe.run(kind==1,root:i<2 ? nil : root)
+        let (limits,problem) = PlanProbe.run(kind==1,root:override)
         self.queue.async {
           self.checking.remove(key)
           self.checked[key] = epoch()

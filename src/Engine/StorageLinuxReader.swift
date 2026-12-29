@@ -52,7 +52,11 @@ struct StorageLinuxReader {
       return (threads,peak)
     }
     let members = try verify()
-    let counts = try Accounting.writes(read(root+"/io.stat"))
+    let raw:String
+    do { raw = try read(root+"/io.stat") }
+    catch Failure.absent { throw StorageLinuxAudit.GroupIssue.missing }
+    guard !raw.allSatisfy(\.isWhitespace) else { throw StorageLinuxAudit.GroupIssue.empty }
+    let counts = try Accounting.writes(raw)
     guard try verify() == members, try inode(root) == first else { throw Failure.changed }
     return Accounting.Group(inode:first,threads:members.threads,writes:counts,peak:members.peak)
   }
@@ -81,6 +85,19 @@ struct StorageLinuxReader {
       let host = try disks()
       guard !host.isEmpty else { return unavailable }
       var live = [String:(first:Accounting.Group,latest:Accounting.Group)]()
+      var groupIssue:StorageLinuxAudit.GroupIssue?
+      func rejected() -> Reading {
+        if blocked { return denied }
+        if let groupIssue {
+          return Reading(state:"unavailable",notes:[],groupsExcluded:paths.count,
+                         processesUnavailable:missing,groupIssue:groupIssue)
+        }
+        if mixed {
+          return Reading(state:"no-targets",notes:["No AI group was isolated. Shared terminals and groups containing unrelated, hidden or unverified processes were skipped."],
+                         groupsExcluded:paths.count,processesUnavailable:missing)
+        }
+        return unavailable
+      }
       func poll(initial:Bool) throws {
         for (path,targets) in paths where initial || live[path] != nil {
           guard !gate.cancelled(), clock() - start <= Double(seconds)+1.5 else { throw Failure.changed }
@@ -95,18 +112,12 @@ struct StorageLinuxReader {
             live[path] = nil
             if case Failure.mixed = error { mixed = true }
             if case Failure.denied = error { blocked = true }
+            if let issue = error as? StorageLinuxAudit.GroupIssue, groupIssue != .missing { groupIssue = issue }
           }
         }
       }
       try poll(initial:true)
-      guard !live.isEmpty else {
-        if blocked { return denied }
-        if mixed {
-          return Reading(state:"no-targets",notes:["No AI group was isolated. Shared terminals and groups containing unrelated, hidden or unverified processes were skipped."],
-                         groupsExcluded:paths.count,processesUnavailable:missing)
-        }
-        return unavailable
-      }
+      guard !live.isEmpty else { return rejected() }
       let until = clock() + Double(seconds)
       repeat {
         let next = min(clock()+0.5,until)
@@ -116,14 +127,16 @@ struct StorageLinuxReader {
         }
         try poll(initial:false)
         if gate.cancelled() { return cancelled }
-        guard !live.isEmpty else { return blocked ? denied : unavailable }
+        guard !live.isEmpty else { return rejected() }
       } while clock() < until
       let final = try disks()
       let elapsed = clock()-start
       guard elapsed >= Double(seconds), elapsed <= Double(seconds)+1.5,
             abs(Date().timeIntervalSince(wall)-elapsed) <= 2 else { return unavailable }
-      return try Accounting.total(host,final,groups:Array(live.values),excluded:paths.count-live.count,
-                                  missing:missing,elapsed:Int((elapsed*1000).rounded()))
+      var result = try Accounting.total(host,final,groups:Array(live.values),excluded:paths.count-live.count,
+                                        missing:missing,elapsed:Int((elapsed*1000).rounded()))
+      result.groupIssue = groupIssue
+      return result
     } catch Failure.denied { return denied }
     catch { return gate.cancelled() ? cancelled : unavailable }
   }

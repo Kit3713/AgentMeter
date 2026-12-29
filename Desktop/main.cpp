@@ -14,6 +14,7 @@
 #include "navigation.h"
 #include "testprofile.h"
 #include "../Tests/InteractiveDesktop.h"
+#include "../Tests/ActivityPreview.h"
 #include <QtWidgets>
 #include <QRawFont>
 #include <QtConcurrent/QtConcurrentRun>
@@ -2830,6 +2831,7 @@ public:
         return false;
     }
     bool exercise(const Snapshot &s, QWidget &wideSurface) {
+        if (!qEnvironmentVariableIsEmpty("AGENTMETER_TEST_VIEW")) recentCPU = ActivityPreview::cpu(s.now);
         display(s);
         if (panelCosts->isHidden() || !panelCosts->text().contains("Month") ||
             !panelCosts->text().contains("Opus")) return failure(__LINE__);
@@ -3196,7 +3198,7 @@ int selfTest()
     Metrics history;
     history.minutes[100].output=120;
     if (history.observedOutput(0,6125)["averageTPS"].toDouble()!=1) return 33;
-    Processes a{{1,{"codex",11,0,120,90,3}}}, b{{1,{"codex",11,14,135,100,15}}};
+    Processes a{{1,{"codex",11,0,1278000000,90,3}}}, b{{1,{"codex",11,14,1350000000,100,15}}};
     auto impact = rates(a,b,2,16);
     if (impact["cpuPct"].toDouble()!=43.75 || impact["writeBps"].toDouble()!=6) return 5;
     b[1].born = 12;
@@ -3248,6 +3250,16 @@ int selfTest()
     const auto cache = readSummary("models","deepseek",fallback);
     if (cache.contains("sessions") || cache["models"].toObject().size()!=1 ||
         cache["models"]["API / DeepSeek · deepseek"]["total"].toInt()!=25) return 17;
+    if (!qEnvironmentVariableIsEmpty("AGENTMETER_TEST_VIEW")) {
+        if (!ActivityPreview::seed(now,write)) return 56;
+        auto populated = r.scan(dir.path(),dir.filePath("local"),true);
+        if (!populated.collectionError.isEmpty() || populated.all.records <= s.all.records ||
+            populated.sessions.size() < s.sessions.size()+4) return 57;
+        populated.sampleSeconds = s.sampleSeconds;
+        populated.impact = s.impact;
+        populated.quotas = s.quotas;
+        s = std::move(populated);
+    }
     QWidget wideSurface;
     Window w(true);
     if (!w.exercise(s,wideSurface)) return 7;

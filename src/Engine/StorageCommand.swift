@@ -83,6 +83,10 @@ enum StorageCommand {
       }
       return "\(n) B"
     }
+    func growthLeader(_ data:ObjectMap) -> String? {
+      guard let top = data["largestIncrease"] as? ObjectMap, let name = top["label"] as? String else { return nil }
+      return "Largest increase since prior complete scan · \(name) · +\(unit(top["growthBytes"]))"
+    }
     if let rows = result["rows"] as? [ObjectMap], let note = result["note"] as? String {
       var lines = ["AI tool folders · \(result["state"] as? String ?? "unavailable")" +
                    (result["stale"] as? Bool == true ? " · stale" : "")]
@@ -94,6 +98,7 @@ enum StorageCommand {
         if let growth = result["growthBytes"] as? Int { amount += " · Change \(unit(growth))" }
         lines.append(amount)
       }
+      if let line = growthLeader(result) { lines.append(line) }
       for row in rows {
         var line = "\(row["label"] as? String ?? "Folder") · \(unit(row["allocatedBytes"]))"
         if let growth = row["growthBytes"] as? Int { line += " · Change \(unit(growth))" }
@@ -119,6 +124,7 @@ enum StorageCommand {
     lines.append(String(format:"Host coverage %.1f%% · Process coverage %.1f%%",s["coveragePct"] as? Double ?? 0,s["observerCoveragePct"] as? Double ?? 0))
     if let footprint = result["footprint"] as? ObjectMap, footprint["allocatedBytes"] is Int {
       lines.append("AI data allocated \(unit(footprint["allocatedBytes"])) · \(footprint["state"] as? String ?? "")")
+      if let line = growthLeader(footprint) { lines.append(line) }
     }
     if let hardware = result["devices"] as? ObjectMap,
        let volumes = hardware["volumes"] as? [ObjectMap], let drive = volumes.first {

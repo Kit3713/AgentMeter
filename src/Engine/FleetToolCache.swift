@@ -116,14 +116,18 @@ final class FleetToolCache:IndexDatabase {
     }
   }
 
-  static func withdraw(_ binding:Binding,permission:FleetCapability,now:Int) throws {
+  static func withdraw(_ binding:Binding,permission:FleetCapability?,now:Int) throws {
+    guard permission != nil || fm.fileExists(atPath:file.path) else { return }
     let database = try FleetToolCache(write:true)
     try database.withTransaction {
       // A verified denial could be a full withdrawal. Drop all earlier reads
       // from this binding without affecting a subsequent reenrollment.
       try database.forget(target:binding.target,binding:binding.revision)
-      try database.insert(binding,selector:"denied-"+permission.rawValue,scope:permission,
-                          at:now,expiry:now,grant:"",response:"")
+      // A combined refusal does not identify which grant was missing.
+      if let permission {
+        try database.insert(binding,selector:"denied-"+permission.rawValue,scope:permission,
+                            at:now,expiry:now,grant:"",response:"")
+      }
       try database.trim(now:now)
     }
   }

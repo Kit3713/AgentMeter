@@ -18,22 +18,22 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 **Private fleet aggregation** · [Set up a private aggregator, link another fleet or connect your phone](FLEET.md). Use a desktop or the headless CLI on macOS, Windows or Linux.
 
-**New in 0.7.0** · The [shared Swift engine](docs/engine.md) powers SwiftUI, Qt and the headless clients. [Fleet management](docs/fleet-management.md) is opt-in.
+**New in 0.8.0** · [Storage](docs/storage.md) follows AI tools into their compilers and other children. Compare writes with the space still occupied by [tool data and projects](docs/storage-folders.md), then check [drive health](docs/storage-health.md).
 
-**In this source tree** · [Seven desktop sections](#dashboard-and-command-line) group related views. [Storage](docs/storage.md) compares writes from AI apps and build tools with disk activity, folder growth and drive health. For the downloads below, see the [0.7.0 dashboard guide](https://github.com/Kit3713/AgentMeter/blob/v0.7.0/README.md#dashboard-and-command-line).
+[Seven desktop sections](#dashboard-and-command-line) group related views. Choose an enrolled machine to use [managed tools](docs/fleet-coverage.md) through the same [Swift engine](docs/engine.md). [Fleet management](docs/fleet-management.md) is opt-in. See the [roadmap checks and limitations](docs/verification-0.8.md).
 
 ## Windows, Linux and macOS downloads
 
 See the [platform checklist](Desktop/parity.md) and [Qt desktop guide](Desktop/README.md) for system requirements and available measurements. The Windows and Linux downloads include the Swift and Qt runtimes. No developer tools are required.
 
-| Platform | v0.7.0 download | Launch |
+| Platform | v0.8.0 download | Launch |
 |---|---|---|
-| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-Windows-x64-Setup.exe) | Quit the previous dashboard, install for your account and open AgentMeter from Start. The EXE is unsigned. |
-| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-Linux-x86_64.AppImage) | Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
-| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
-| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/AgentMeter-0.7.0-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
+| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-Windows-x64-Setup.exe) | Quit the previous dashboard, install for your account and open AgentMeter from Start. The EXE is unsigned. |
+| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-Linux-x86_64.AppImage) | Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
+| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
+| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
 
-Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.7.0/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
+Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
 
 ![Windows Agents dashboard showing provider limits, activity charts and sessions](Desktop/screenshots/windows-agents.png)
 

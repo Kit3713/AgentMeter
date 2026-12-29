@@ -119,6 +119,14 @@ final class FleetQuotaWaitTests:XCTestCase {
     let normal = try FleetToolQuery(Options(["inspect","studio"]+q.arguments),now:now)
     XCTAssertNil(normal.quotaWait)
     XCTAssertNotEqual(q,normal)
+    var display = FleetToolDisplay(query:normal,result:[:])
+    let lines = try XCTUnwrap(display.render(stale:false,platform:"Windows")["notes"] as? [String])
+    let example = try XCTUnwrap(lines.first { $0.hasPrefix("agentmeter manage wait ") })
+    let cli = example.replacingOccurrences(of:"HOST",with:"studio")
+      .replacingOccurrences(of:"ACCOUNT_ID",with:FleetID.make())
+    let command = try FleetQuotaWait.Request(Options(cli.split(separator:" ").dropFirst(2).map(String.init)))
+    XCTAssertEqual(command.threshold.window,"7d")
+    XCTAssertEqual(command.threshold.timeout,600)
     XCTAssertFalse(String(decoding:try JSONEncoder().encode(normal),as:UTF8.self).contains("quotaWait"))
   }
 

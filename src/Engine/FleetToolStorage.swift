@@ -155,6 +155,9 @@ extension FleetProjection {
       item["state"] = state(entry)
       return item
     }
+    // Recompute from allowlisted tool rows. A reporter cannot inject a
+    // private display name. Older responses need not have this field.
+    if raw["largestIncrease"] != nil { report["largestIncrease"] = StorageFootprint.largestIncrease(report) }
     return report
   }
 

@@ -807,6 +807,8 @@ bool storage()
         field("storageHostWrites") != DiskWidgets::bytes(2400000000000LL) ||
         field("storageFootprint") != DiskWidgets::bytes(393600000000LL) ||
         !field("storageDataGrowth").contains(DiskWidgets::bytes(21800000000LL)) ||
+        !field("storageDataGrowth").contains("Local models") ||
+        !field("storageDataGrowth").contains(DiskWidgets::bytes(18000000000LL)) ||
         !field("storageIndirect").contains(DiskWidgets::percent(25.757576)) ||
         !field("storageFindingTitle").contains("Repeated compiler runs") ||
         !field("storageDeviceDelta").contains(DiskWidgets::bytes(368000000000LL)) ||

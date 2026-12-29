@@ -27,7 +27,7 @@ enum StorageFootprint {
     let files: Int
     let logical: Int?
     let allocated: Int?
-    let growth: Int?
+    var growth: Int?
     let skippedLinks: Int
     let shared: Int
     let placeholders: Int
@@ -52,6 +52,18 @@ enum StorageFootprint {
     var comparedAt: Int?
     var durationMs = 0
     var history:[Point]?
+    // Carry a single complete baseline across interrupted scans. The chart
+    // history still stores totals only. Keys are built-in tool labels.
+    var carriedAllocations:[String:Int]?
+    var absent:[String]?
+
+    var baseline:[String:Int]? {
+      if partial { return history?.last == nil ? nil : carriedAllocations }
+      var values = [String:Int]()
+      for name in absent ?? [] { values[name] = 0 }
+      for row in rows where row.state == "reported" { values[row.label] = row.allocated }
+      return values
+    }
     var point:Point? {
       guard !partial, let allocated else { return nil }
       return Point(at:at,allocated:allocated,used:used)
@@ -59,6 +71,9 @@ enum StorageFootprint {
 
     var valid: Bool {
       schema == 1 && at > 0 && at < 253_402_300_799 && rows.count <= 64 &&
+      (absent ?? []).count <= 64 && (absent ?? []).allSatisfy { $0.utf8.count <= 96 } &&
+      (carriedAllocations?.count ?? 0) <= 64 &&
+      (carriedAllocations ?? [:]).allSatisfy { $0.key.utf8.count <= 96 && $0.value >= 0 } &&
       (history ?? []).count <= 366 && (history ?? []).allSatisfy { $0.valid && $0.at < at } &&
       [used,logical,allocated].compactMap { $0 }.allSatisfy { $0 >= 0 } &&
       Set(rows.map(\.label)).count == rows.count &&
@@ -73,13 +88,35 @@ enum StorageFootprint {
       let state = allocated == nil ? "unavailable" : partial ? "partial" : "reported"
       let points = (history ?? []) + [point].compactMap { $0 }
       let note = "Known AI data directories on the home volume. Filesystem allocations may share blocks. Project folders are measured separately. A partial scan reports only observed files."
-      return ["schema":1,"at":at,"state":state,"usedBytes":used as Any? ?? NSNull(),
+      var result:ObjectMap = ["schema":1,"at":at,"state":state,"usedBytes":used as Any? ?? NSNull(),
         "allocatedBytes":allocated as Any? ?? NSNull(),"logicalBytes":logical as Any? ?? NSNull(),
         "sharePct":pct as Any? ?? NSNull(),"growthBytes":growth as Any? ?? NSNull(),
         "baselineAt":comparedAt as Any? ?? NSNull(),"durationMs":durationMs,
         "partial":partial,"stale":at > now+5 || now-at > 86400,
         "history":points.map(\.json),"rows":rows.map(\.json),"note":note]
+      result["largestIncrease"] = StorageFootprint.largestIncrease(result)
+      return result
     }
+  }
+
+  /// Rank the measured increase, independent of current folder size or net
+  /// change. A cleanup in a different tool can outweigh this increase.
+  static func largestIncrease(_ report:ObjectMap) -> ObjectMap? {
+    guard report["state"] as? String == "reported", report["partial"] as? Bool == false,
+          let start = report["baselineAt"] as? Int, let end = report["at"] as? Int,
+          start > 0, end > start, report["growthBytes"] is Int,
+          let rows = report["rows"] as? [ObjectMap] else { return nil }
+    var amount = 0
+    var winner:String?
+    for row in rows {
+      guard row["state"] as? String == "reported", let label = row["label"] as? String,
+            let change = row["growthBytes"] as? Int, change > amount,
+            let size = row["allocatedBytes"] as? Int, size >= change else { continue }
+      amount = change
+      winner = label
+    }
+    guard let winner else { return nil }
+    return ["label":winner,"growthBytes":amount,"baselineAt":start,"at":end]
   }
 
   static var file:URL { support.appendingPathComponent("storage-footprint.json") }
@@ -148,20 +185,21 @@ enum StorageFootprint {
     let start = ProcessInfo.processInfo.systemUptime
     let walker = StorageFolderWalk(budgetMS:budgetMS,entryLimit:entryLimit)
     var record = Record(at:now)
+    let baseline = prior.flatMap { $0.valid && $0.at < now ? $0.baseline : nil }
+    var absent = [String]()
     guard let volume = volume(home) else { throw EngineFailure("Home volume is unavailable for measurement.",2) }
     var v = AMStorageVolume()
     if !StorageDevices.isolated, am_storage_volume(home.path,&v) == AM_STORAGE_REPORTED,
        v.freeBytes >= 0, v.totalBytes >= v.freeBytes { record.used = Int(v.totalBytes - v.freeBytes) }
     for root in roots {
       let r = try walker.measure(root.url.path)
-      guard r.state != "missing" else { continue }
+      guard r.state != "missing" else { absent.append(root.label); continue }
       let same = r.volume == volume
       let logical = same ? r.observedUniqueLogicalBytes : nil
       let allocated = same ? r.observedUniqueAllocatedBytes : nil
       let complete = !r.partial && same && allocated != nil
-      let old = prior?.rows.first { $0.label == root.label && $0.state == "reported" }
       var growth: Int?
-      if complete, let current = allocated, let previous = old?.allocated, (prior?.at ?? now) < now {
+      if complete, let current = allocated, let previous = baseline?[root.label] {
         growth = current - previous
       }
       let state = complete ? "reported" : r.volume != nil && !same ? "other-volume" :
@@ -184,6 +222,12 @@ enum StorageFootprint {
         record.growth = after.allocated - before.allocated
         record.comparedAt = before.at
       }
+    }
+    if record.partial {
+      if record.history?.last != nil { record.carriedAllocations = baseline }
+    } else { record.absent = absent }
+    if record.comparedAt == nil {
+      for i in record.rows.indices { record.rows[i].growth = nil }
     }
     record.rows.sort {
       if $0.allocated != $1.allocated { return ($0.allocated ?? -1) > ($1.allocated ?? -1) }

@@ -103,6 +103,85 @@ struct FleetToolDisplay {
     }
     return parts.isEmpty ? "" : "\n" + parts.joined(separator:"\n")
   }
+  /// Translate a validated rule into controller-owned guidance. A report
+  /// never supplies free-form instructions or local session descriptions.
+  private func guidance(_ rule:IncidentObservation.Rule) -> (cause:String,step:String) {
+    switch rule {
+    case .failures,.blocks:
+      return ("Several stops in one session may have different causes.",
+              "Review the session’s stop reasons and tool handoffs before retrying.")
+    case .agent:
+      return ("A busy session can be waiting for approval, running a long operation or missing events.",
+              "Check for a prompt and compare the next activity sample before concluding the session stalled.")
+    case .subprocess:
+      return ("An active job with quiet counters may be waiting for input, a lock or the network.",
+              "Check the terminal and the execution tree. Confirm progress with another sample.")
+    case .tokens:
+      return ("Larger prompts, longer responses or more sessions can raise token use.",
+              "Compare input, output and active sessions over the same periods.")
+    case .cache:
+      return ("A changed prefix, cache expiry or a new task can reduce cache reuse.",
+              "Compare fresh and cached input for the affected sessions.")
+    case .cost:
+      return ("Volume, cache misses or a rate change can raise the API estimate.",
+              "Compare cost components and dated prices. Check actual billing separately.")
+    case .speed:
+      return ("Other workloads or thermal limits can slow similar requests.",
+              "Compare matched requests and device load in Model lab before attributing a slowdown to an update.")
+    case .runtimeFailure:
+      return ("The runtime reported failed requests that may have different causes.",
+              "Review the runtime and client error counts for the affected model.")
+    case .oom:
+      return ("Model allocations or concurrent requests may have exhausted memory.",
+              "Check context size, concurrency and device memory in Local AI.")
+    case .cpu,.cpuIncrease:
+      return ("A build, more agents or a different mix of tools can increase CPU use.",
+              "Compare provider CPU with the busiest child processes over the same intervals.")
+    case .runtimeCPU:
+      return ("A local model may be loading or serving requests. CPU alone cannot establish inference.",
+              "Compare loaded models with recorded requests in Local AI.")
+    case .memory:
+      return ("More workers, resident models or shared pages can raise process memory totals.",
+              "Compare worker counts with available host memory before attributing pressure.")
+    case .pressure,.swap:
+      return ("All applications share host memory. Swap can remain allocated after earlier pressure.",
+              "Review available RAM, swap and the largest resident applications together.")
+    case .writes:
+      return ("Builds and cache updates can produce bursts of process writes.",
+              "Compare direct and child rates with independent drive counters in Storage.")
+    case .children:
+      return ("Compilers or tests launched by an agent can produce most of its writes.",
+              "Trace the busiest child in Write attribution. Its writes already count in the AI total.")
+    case .coverage:
+      return ("The collector may have stopped or missed an update.",
+              "Check the last observation and collector status on the reporting machine.")
+    }
+  }
+  private func incidentMetrics(_ evidence:Row,unit:String) -> String {
+    var metrics = ["basis","method","state"].compactMap { evidence[$0] as? String }
+    for (key,label) in [("atLeast","At least"),("atMost","At most"),("minimum","Minimum"),
+                        ("minimumIncrease","Minimum increase"),("medianAbsoluteDeviation","Median absolute deviation")] {
+      if let value = evidence[key] as? NSNumber {
+        metrics.append(label + " " + IncidentDisplay.measurement(value.doubleValue,unit))
+      }
+    }
+    for (key,label,suffix) in [
+      ("minimumFactor","Minimum factor","×"),("minimumSeconds","Quiet threshold"," s"),
+      ("minimumJobSeconds","Job age threshold"," s"),("minimumQuietSeconds","Quiet threshold"," s"),
+      ("sampleSeconds","Sample"," s"),("cpuCores","CPU"," cores"),("baselineCores","Earlier CPU"," cores"),
+      ("minimumRecordsPerWindow","Minimum records per window",""),("assumedRecords","Assumed prices"," records"),
+      ("freshInput","Fresh input"," tokens"),("baselineFreshInput","Earlier fresh input"," tokens"),
+      ("context","Context"," tokens"),("concurrency","Concurrency",""),("inputBand","Input band",""),
+      ("outputBand","Output band",""),("cachedBand","Cached band","")
+    ] where evidence[key] != nil {
+      metrics.append(label + " " + number(evidence[key],suffix))
+    }
+    if let value = evidence["readBytes"] { metrics.append("Read " + size(value)) }
+    if let value = evidence["writtenBytes"] { metrics.append("Written " + size(value)) }
+    if let value = evidence["lastAt"] { metrics.append("Latest sample " + time(value)) }
+    if let value = evidence["lastActivity"] { metrics.append("Last activity " + time(value)) }
+    return metrics.joined(separator:" · ")
+  }
   private mutating func sessionDetails(_ session:Row,transfer:Bool) {
     func process(_ row:Row) -> String {
       if row["processID"] == nil { return "No verified process in the same sample" }
@@ -151,7 +230,15 @@ struct FleetToolDisplay {
       notes.append("\(time(rangeStart)) – \(time(result["until"])) · End excluded · Controller time zone")
     }
     if stale { notes.append("Historical snapshot. Check the observation time before acting.") }
-    if query.liveOnly { notes.append("One paired process sample. This measurement is not cached.") }
+    if result["sampleSource"] as? String == "archive", [.summary,.tokens,.history].contains(query.name) {
+      notes.append("Recorded usage through \(time(result["asOf"])). Missing records can reflect inactivity or gaps in collection.")
+      if query.name == .summary {
+        notes.append("Live agent counts and plan windows need a current dashboard snapshot.")
+      } else if query.name == .history, (coverage["emptyBuckets"] as? Int ?? 0) > 0 {
+        notes.append("\(number(coverage["emptyBuckets"])) of \(number(coverage["buckets"])) intervals had no records and are omitted.")
+      }
+    }
+    if query.nativeSample { notes.append("One paired process sample. This measurement is not cached.") }
     let comparison = object("comparison")
     if let from = comparison["from"] {
       notes.append("Comparison period \(time(from)) – \(time(comparison["until"]))")
@@ -315,6 +402,10 @@ struct FleetToolDisplay {
         selectors(["account":entry["account"]])
       }
       notes.append("Remaining allowance at the time of the reading. A missing percentage is unknown.")
+      if query.name == .quotas && query.quotaWait != true {
+        notes.append("For scripts, use the full account ID to wait for usage to fall below a threshold. Example command")
+        notes.append("agentmeter manage wait HOST ACCOUNT_ID --window 7d --below 80 --timeout 600 --source live")
+      }
     case .analytics,.analyticsCosts:
       let label = query.metric ?? "total"
       for (index,item) in ([total]+data).enumerated() {
@@ -417,13 +508,40 @@ struct FleetToolDisplay {
       show("Findings",number(result["matches"]),"\(number(result["assessed"])) assessments · \(scope)")
       if replay { notes.append("Historical replay. Live session checks and current acknowledgements are unavailable.") }
       for item in data {
-        let name = text(item["rule"]).replacingOccurrences(of:"-",with:" ").capitalized
-        var note = "\(text(item["severity"])) · Baseline \(number(item["baseline"])) · \(number(item["samples"])) observations"
+        guard let rule = IncidentObservation.Rule(rawValue:text(item["rule"])) else { continue }
+        let name = rule.rawValue.replacingOccurrences(of:"-",with:" ").capitalized
+        let unit = item["unit"] as? String ?? ""
+        let tips = guidance(rule)
+        let value = IncidentDisplay.measurement((item["observed"] as? NSNumber)?.doubleValue,unit)
+        var note = "\(text(item["state"])) · \(text(item["severity"])) · \(text(item["confidence"])) confidence"
+        note += "\n\(number(item["samples"])) observations"
+        if !unit.isEmpty { note += " · " + unit }
+        if let baseline = item["baseline"] as? NSNumber {
+          note += " · Baseline " + IncidentDisplay.measurement(baseline.doubleValue,unit)
+          note += " (\(number(item["baselineSamples"])) earlier samples)"
+        }
+        if item["from"] != nil && item["until"] != nil {
+          note += "\n" + time(item["from"]) + " – " + time(item["until"])
+          if item["baseline"] is NSNumber, let from = item["baselineFrom"] {
+            note += " · Baseline since " + time(from)
+          }
+        }
+        if query.details {
+          if let evidence = item["evidence"] as? Row {
+            let metrics = incidentMetrics(evidence,unit:unit)
+            if !metrics.isEmpty { note += "\n" + metrics }
+          }
+          note += "\n" + tips.cause
+        }
+        if rule == .writes || rule == .children || rule == .subprocess {
+          note += transfer ? "\nWindows process transfers can include network and device I/O."
+                           : "\nProcess writes alone cannot establish physical drive writes."
+        }
+        note += "\n" + tips.step
         if let until = item["acknowledgedUntil"] { note += " · Acknowledged until " + time(until) }
         if let next = item["nextNotification"] { note += " · Next notice " + time(next) }
         if let id = item["id"] as? String { note += "\nIncident ID " + id }
-        let unit = item["unit"] as? String ?? ""
-        show(name,number(item["observed"],unit.isEmpty ? "" : " "+unit),note)
+        show(name,value,note)
         if let evidence = item["evidence"] as? Row {
           selectors(["account":evidence["account"],"model":evidence["model"]])
         }
@@ -543,8 +661,34 @@ struct FleetToolDisplay {
         show(label,value,"Limit \(cost(item["limitUSD"])) · \(text(item["state"]))")
         selectors(["project":item["project"]])
       }
-      for plan in fees["plans"] as? [Row] ?? [] {
+      let plans = fees["plans"] as? [Row] ?? []
+      if query.planWindows {
+        notes.append("Plan windows use saved readings on the selected machine. This live report is not cached.")
+        if plans.isEmpty { show("Plan windows","No active plans","No subscription is configured for this month.") }
+      }
+      for plan in plans {
         show(masked("Plan",plan["id"]),cost(plan["monthlyUSD"]),"\(number(plan["availableAccounts"]))/\(number(plan["accounts"])) accounts available · \(number(plan["tokens"])) tokens")
+        if query.planWindows {
+          for window in plan["windows"] as? [Row] ?? [] {
+            let title = window["minutes"] as? Int == 300 ? "  5-hour window" : "  7-day window"
+            let value:String
+            switch window["state"] as? String {
+            case "fresh": value = number(window["usedPct"],"% used")
+            case "uncapped": value = "No 5-hour cap"
+            case "historical": value = "Past month"
+            case "conflict": value = "Conflicting readings"; partial = true
+            case "clock mismatch": value = "Clock mismatch"; partial = true
+            case "reset passed": value = "Reset passed"; partial = true
+            case "stale": value = "Stale"; partial = true
+            default: value = "Unknown"; partial = true
+            }
+            var info = [String]()
+            if let observed = window["observed"] { info.append("Observed " + time(observed)) }
+            if let reset = window["reset"] { info.append("Reset " + time(reset)) }
+            if window["state"] as? String == "historical" { info.append("Current limits do not describe a past month.") }
+            show(title,value,info.joined(separator:" · "))
+          }
+        }
       }
       for alternative in local["alternatives"] as? [Row] ?? [] {
         show(masked("API scenario",alternative["model"]),cost(alternative["estimatedUSD"]),"Difference from local cost \(cost(alternative["differenceUSD"]))")

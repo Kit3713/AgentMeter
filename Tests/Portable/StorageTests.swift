@@ -211,6 +211,25 @@ final class StorageTests: XCTestCase {
       let small = try StorageFootprint.scan(roots,now:now+8,prior:two,entryLimit:1)
       XCTAssertTrue(small.partial)
       XCTAssertNil(small.growth)
+      XCTAssertTrue(small.rows.allSatisfy { $0.growth == nil })
+      XCTAssertNil(small.render(now:now+8)["largestIncrease"])
+      // Keep per-tool comparisons and overall growth on the same complete
+      // scan, even after two interrupted measurements and a restart.
+      let other = try StorageFootprint.scan(roots,now:now+12,prior:small,entryLimit:1)
+      let recovered = try JSONDecoder().decode(StorageFootprint.Record.self,from:JSONEncoder().encode(other))
+      try Data(repeating:0x5a,count:32_768).write(to:logs.appendingPathComponent("extra"))
+      let latest = try StorageFootprint.scan(roots,now:now+14,prior:recovered)
+      XCTAssertFalse(latest.partial)
+      XCTAssertEqual(latest.comparedAt,two.at)
+      XCTAssertNil(latest.carriedAllocations)
+      let change = try XCTUnwrap(latest.rows.first { $0.label == "Test log" }?.growth)
+      XCTAssertEqual(latest.growth,change)
+      if change > 0 {
+        let leader = try XCTUnwrap(latest.render(now:now+14)["largestIncrease"] as? ObjectMap)
+        XCTAssertEqual(leader["label"] as? String,"Test log")
+        XCTAssertEqual(leader["growthBytes"] as? Int,change)
+        XCTAssertEqual(leader["baselineAt"] as? Int,two.at)
+      }
     }
   }
 

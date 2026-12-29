@@ -29,6 +29,7 @@ struct FleetStorageReceipt:Codable,Equatable {
   var elapsedMs:Int?
   var writers:[Writer]?
   var counters:[String:Int]?
+  var groupIssue:StorageLinuxAudit.GroupIssue?
 
   private static func auditFields(_ platform:String) -> [String] {
     switch platform {
@@ -79,6 +80,10 @@ struct FleetStorageReceipt:Codable,Equatable {
            "busy","cancelled","not-checked","missing"].contains(state) else { return false }
     let fields = [hostBytes,controllerBytes,processBytes,directBytes,childBytes,groupBytes]
     guard fields.allSatisfy({ ($0 ?? 0) >= 0 }) else { return false }
+    if groupIssue != nil {
+      guard change.operation == .diskAudit, platform == "Linux",
+            state == "unavailable" || (state == "partial" && (counters?["groupsExcluded"] ?? 0) > 0) else { return false }
+    }
     if change.operation != .diskAudit {
       return FleetStorageAction.oneShot(change.operation) && platform == nil && writers == nil && counters == nil && elapsedMs == nil &&
         fields.allSatisfy { $0 == nil }
@@ -110,6 +115,10 @@ struct FleetStorageReceipt:Codable,Equatable {
     var data:ObjectMap = ["sampledAt":at,"state":state]
     if let platform {
       data["platform"] = platform
+      if let groupIssue {
+        data["groupIssue"] = groupIssue.rawValue
+        data["notes"] = [groupIssue.explanation]
+      }
       data["partial"] = state != "reported"
       for name in Self.auditFields(platform) { data[name] = counters?[name] as Any? ?? NSNull() }
       data["source"] = platform == "Linux" ? "Linux cgroup v2 io.stat" :
@@ -142,6 +151,9 @@ struct FleetStorageReceipt:Codable,Equatable {
   static func audit(_ data:ObjectMap, now:Int, platform:String = FleetInspection.platformName) -> Self {
     let state = data["state"] as? String ?? "unavailable"
     var result = Self(at:now,state:state,platform:platform)
+    if platform == "Linux", let code = data["groupIssue"] as? String {
+      result.groupIssue = StorageLinuxAudit.GroupIssue(rawValue:code)
+    }
     guard ["reported","partial"].contains(state) else { return result }
     result.hostBytes = data["observedWriteBytes"] as? Int
     result.controllerBytes = data["controllerWriteBytes"] as? Int

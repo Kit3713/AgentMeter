@@ -103,7 +103,13 @@ private:
     static bool pairReady(const Selection &s) {
         if (s.modelComparison()) return s.before!=s.after && validID(s.before,32) && validID(s.after,32);
         static const QRegularExpression version("\\A[0-9]{1,5}(\\.[0-9]{1,5}){1,3}\\z");
-        return s.before!=s.after && version.match(s.before).hasMatch() && version.match(s.after).hasMatch();
+        static const QRegularExpression build("\\Ab[1-9][0-9]{0,8}-[A-Fa-f0-9]{6,40}\\z");
+        const auto runtime = s.filters.value("--runtime");
+        const auto valid = [&](const QString &v) {
+            return version.match(v).hasMatch() ||
+                ((runtime.isEmpty() || runtime=="llama.cpp") && build.match(v).hasMatch());
+        };
+        return s.before!=s.after && valid(s.before) && valid(s.after);
     }
     static QString key(const QJsonObject &entry) {
         return (entry.contains("reason") ? "local/" : "") + entry.value("name").toString();
@@ -125,6 +131,7 @@ private:
             if (selected.filters.contains(flag.toString())) return true;
         return false;
     }
+    bool planWindows() const { return selected.name=="finance" && liveOnly(); }
     bool canManage() const {
         const auto role = machines->currentData(Qt::UserRole+2).toString();
         return direct && !identity.isEmpty() && !running && (role=="operator" || role=="administrator");
@@ -170,7 +177,7 @@ private:
 
     QString pairHint() const {
         return selected.modelComparison() ? tr("Enter two different 32-character revision IDs from Model lab.") :
-                    tr("Enter two different numeric runtime versions, such as 1.0 and 1.1.");
+                    tr("Enter two distinct runtime versions or llama.cpp build IDs from Model lab.");
     }
     void editFilters() {
         if (!filters->isEnabled() || !isVisible() || saved.active() || filterSheet) return;
@@ -244,14 +251,16 @@ private:
             if (!pairReady(s)) return {};
             args << "--before" << s.before << "--after" << s.after;
         }
+        if (entry.value("limited").toBool() && s.limit!=20) {
+            if (s.limit!=50 && s.limit!=100) return {};
+            args << "--limit" << QString::number(s.limit);
+        }
         if (s.name=="storage writers") {
-            args << "--limit" << "100";
             if (!s.filter.isEmpty()) {
                 if (!validID(s.filter,16) || !groups.contains(s.filterBy)) return {};
                 args << "--filter-by" << s.filterBy << "--filter" << s.filter;
             }
-        } else if (entry.value("limited").toBool() && s.limit!=20)
-            args << "--limit" << QString::number(s.limit);
+        }
         for (auto it=s.filters.cbegin(); it!=s.filters.cend(); ++it) {
             args << it.key();
             if (!it.value().isEmpty()) args << it.value();
@@ -279,9 +288,11 @@ private:
         const auto until = fields.value("--until").toLongLong(&endOK);
         if (!fromOK || !endOK || from < report.value("from").toInteger() || until <= from ||
             until > report.value("until").toInteger() || (!writers && fields.size()!=2) ||
-            fields.contains("--filter") != fields.contains("--filter-by") || fields.value("--limit","100")!="100")
+            fields.contains("--filter") != fields.contains("--filter-by") ||
+            !QStringList{"20","50","100"}.contains(fields.value("--limit","20")))
             return;
         auto next = Selection::initial(writers ? "storage writers":"storage");
+        next.limit = fields.value("--limit","20").toInt();
         next.since = QString::number(from);
         next.until = QString::number(until);
         next.group = fields.value("--by");
@@ -341,7 +352,7 @@ private:
         group->setVisible(editable && !current.value("groups").toArray().isEmpty() &&
                           (selected.name!="storage writers" || report.isEmpty()));
         metric->setVisible(editable && !current.value("metrics").toArray().isEmpty());
-        limit->setVisible(editable && current.value("limited").toBool() && selected.name!="storage writers");
+        limit->setVisible(editable && current.value("limited").toBool());
         before->setVisible(editable && current.value("pairs").toBool());
         after->setVisible(editable && current.value("pairs").toBool());
         month->setVisible(editable && selected.name=="finance" && !current.isEmpty());
@@ -350,7 +361,9 @@ private:
         if (current.contains("arguments")) {
             auto scope = current.value("permission").toString();
             if (!scope.isEmpty()) scope[0]=scope.at(0).toUpper();
-            lines << tr("%1 access · %2").arg(scope,report.isEmpty() ? current.value("access").toString():tr("authorized"));
+            if (planWindows()) scope = tr("Costs + insights");
+            const auto state = planWindows() ? tr("checked on read") : current.value("access").toString();
+            lines << tr("%1 access · %2").arg(scope,report.isEmpty() ? state:tr("authorized"));
             const auto description = current.value("description").toString();
             if (!description.isEmpty() && report.isEmpty()) lines << description;
         } else if (!current.isEmpty()) lines << current.value("reason").toString();
@@ -524,7 +537,8 @@ private:
         }
         if (identity.isEmpty() || args.isEmpty()) return;
         if (liveOnly() && approved.isEmpty()) {
-            status(tr("This selection requires a new system sample. Review a live read to request it."));
+            status(planWindows() ? tr("Plan windows require costs and insights access. Review a live read to see them.") :
+                   tr("This selection requires a new system sample. Review a live read to request it."));
             return;
         }
         if (!approved.isEmpty() && (!direct || args != approved)) return;
@@ -538,6 +552,7 @@ private:
             const auto stamp = info.value("sampledAt").toInteger();
             if (!saved.matches(value) || info.value("host")!=host || info.value("machineID")!=identity ||
                 info.value("source")!=source || info.value("expiresAt").toInteger()<=now ||
+                (planWindows() && (source!="live" || info.value("permissions").toArray()!=QJsonArray{"costs","insights"})) ||
                 info.value("permission")!=choice().value("permission") ||
                 stamp<=0 || stamp>now+10 || value.value("tool")!=selected.name) {
                 status(tr("Report expired or did not match this machine and tool. Check access and try again."));
@@ -563,7 +578,8 @@ private:
         const auto item = choice();
         QStringList lines{tr("Machine · %1").arg(host),tr("Installation · %1").arg(identity),
                           item.value("description").toString()};
-        if (liveOnly()) lines << tr("Takes a new one-time system sample. This report is available only by live read.");
+        if (planWindows()) lines << tr("Includes 5-hour and 7-day windows from the reporter’s recorded readings.");
+        else if (liveOnly()) lines << tr("Takes a new one-time system sample. This report is available only by live read.");
         if (saved.active()) {
             lines << tr("Saved view · %1").arg(saved.name);
             if (!saved.detail.isEmpty()) lines << saved.detail;
@@ -576,14 +592,16 @@ private:
                                                 tr("Runtime · %1 to %2")).arg(selected.before,selected.after);
         for (auto it=selected.filters.cbegin(); it!=selected.filters.cend(); ++it)
             lines << it.key().mid(2) + (it.value().isEmpty() ? QString() : " · " + it.value());
-        if (!saved.active() && item.value("limited").toBool()) lines << tr("Limit · %1").arg(selected.name=="storage writers" ? 100:selected.limit);
+        if (!saved.active() && item.value("limited").toBool()) lines << tr("Limit · %1").arg(selected.limit);
         if (!selected.filter.isEmpty()) lines << tr("Includes the selected private group ID.");
-        const auto permission = item.value("permission").toString();
-        const auto purpose = permission=="storage" ? tr("drive readings, folder sizes and masked write activity") :
+        const auto permission = planWindows() ? tr("costs and insights") : item.value("permission").toString();
+        const auto purpose = planWindows() ? tr("costs and masked subscription quotas") :
+            permission=="storage" ? tr("drive readings, folder sizes and masked write activity") :
             permission=="costs" ? tr("cost estimates, bills, prices and budgets") : tr("activity, usage, quotas and diagnostics");
         lines << tr("The owner must explicitly grant this controller %1 access on %2 for %3. History sharing alone does not grant it. "
                     "Confirm to read this report once over restricted SSH.").arg(permission,host,purpose);
-        lines << (liveOnly() ? tr("The sample is excluded from the cache. The request is audited.") :
+        lines << (planWindows() ? tr("The request is audited. The reply is not cached and no provider is contacted.") :
+                  liveOnly() ? tr("The sample is excluded from the cache. The request is audited.") :
                   tr("This computer caches the reply with expiring access. This read cannot change settings or start a folder scan."));
         auto *box = new QMessageBox(QMessageBox::Question,tr("Read %1 from %2?").arg(item.value("title").toString(),host),
                                     {},QMessageBox::Cancel|QMessageBox::Yes,this);
@@ -914,7 +932,9 @@ public:
             input->setMaximumWidth(155);
             input->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
             input->setMinimumWidth(72);
-            input->setMaxLength(32);
+            // Leave room for an overlong paste so it fails validation instead
+            // of silently turning into a valid 51-character llama.cpp build.
+            input->setMaxLength(52);
             connect(input,&QLineEdit::textEdited,this,[this] {
                 reset();
                 selected.before = before->text();

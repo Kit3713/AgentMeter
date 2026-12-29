@@ -302,6 +302,7 @@ extension DashboardTests {
     let start = String(mock.now-3600), end = String(mock.now)
     let scope = ["storage","writers","--since",start,"--until",end,"--by","run","--limit","100","--json"]
     for bad in [scope + ["--labels"],scope + ["--source","live"],scope + ["--filter-by","run","--filter","bad"],
+                scope.map { $0 == "100" ? "101" : $0 },
                 ["storage","footprint","scan"],["storage","--since","1","--until",end],
                 ["storage","health","--refresh"]] {
       model.inspect(bad)
@@ -312,6 +313,12 @@ extension DashboardTests {
     settle { model.busy.isEmpty }
     precondition(model.selection.tool=="storage writers" && model.path.count==1)
     precondition(mock.queries.last!.contains("0123456789abcdef") && mock.approved==0)
+    precondition(model.selection.limit == 100 && mock.queries.last!.contains("100"))
+    let writers = model.tools.first { $0.id == "storage writers" }!
+    var defaults = FleetToolModel.initial("storage writers")
+    precondition(defaults.arguments(for:writers)?.contains("--limit") == false)
+    defaults.limit = 50
+    precondition(defaults.arguments(for:writers)?.contains("50") == true)
     model.preview(now:mock.now)
     let expired = model.review!
     model.confirm(expired,now:mock.now+121)
@@ -345,6 +352,10 @@ extension DashboardTests {
       }
     }
     precondition(FleetToolSelection.pairValid("6.2","6.2.1"))
+    let nativeBuild = "b123456789-" + String(repeating:"a",count:40)
+    precondition(FleetToolSelection.pairValid("b4200-abcdef12",nativeBuild,runtime:"llama.cpp"))
+    precondition(!FleetToolSelection.pairValid("b4200-abcdef12",nativeBuild,runtime:"vllm"))
+    precondition(!FleetToolSelection.pairValid("b4200-abcdef12",nativeBuild+"f"))
     precondition(!FleetToolSelection.pairValid("1.0","1.0"))
     precondition(!FleetToolSelection.pairValid("0.4","4.7\n"))
     let query = model.tools.first { $0.id=="query" }!
@@ -368,6 +379,12 @@ extension DashboardTests {
     model.preview()
     precondition(model.review?.summary.contains("one-time")==true)
     precondition(model.review?.consent(liveOnly:true).contains("excluded from the cache")==true)
+    model.review = nil
+    model.select(.init(tool:"finance",filters:["--plan-windows":""]))
+    model.preview()
+    precondition(model.planWindows && !model.canExport && mock.queries.count==prior &&
+      model.review?.arguments.contains("--plan-windows")==true &&
+      model.review?.consent(liveOnly:true).contains("costs and insights")==true)
     model.review = nil
     let analytics = model.tools.first { $0.id=="analytics" }!
     let byAccount = FleetToolSelection(tool:"analytics",group:"account",

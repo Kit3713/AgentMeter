@@ -26,6 +26,29 @@ For an operation on the same computer, grant `self` and select `@local` in place
 
 For example, `agentmeter manage preview studio hardware-cost 1200 36 2026-12 60` allocates 60% of a $1,200 purchase over 36 months starting December 2026. This contributes $20 per full month during that period. Use a lifetime of 1–600 months and an allocation from 0 through 100 percent. Omitting the allocation uses 100 percent. Use `hardware-cost off` to remove that estimate. Both changes support recovery.
 
+## Inspect subscription quota windows
+
+On either desktop, choose the managed computer, open **Usage → Costs**, select **Filters** and enable **Plan windows**. Review the live read. An observer can use this report with both `costs` and `insights` in the same active grant. A costs-only grant still covers the ordinary finance report and its plan details.
+
+```sh
+agentmeter manage inspect studio finance --plan-windows --source live --json
+```
+
+This request reads the same saved quota observations used by local Finance on macOS, Linux and Windows. It never starts a process sampler, contacts a provider or changes subscription settings. Configure plan membership on the reporting machine. The controller receives a masked plan ID, the covered account count and separate 5-hour and 7-day windows. Account names, plan names, tier labels and source paths stay private.
+
+Inspect `subscriptions.plans[].windows` for `minutes`, `state`, `usedPct` and available observation, reset and expiration times in Unix seconds. The states have the same meaning as local Finance.
+
+| State | Interpretation |
+|---|---|
+| `fresh` | The measured percentage is current. A measured zero is valid. |
+| `uncapped` | A current weekly observation explicitly establishes that no 5-hour cap applies. Check the weekly window separately. |
+| `unknown` | No usable observation exists for this window. |
+| `conflict` | Current observations with the same time disagree. |
+| `stale`, `reset passed`, `clock mismatch` | Check the age, reset time or clock before requesting new data. |
+| `historical` | A past month has no current quota reading. |
+
+Only fresh windows have a percentage. The others return `null`. The controller verifies `fleet.permissions` for both scopes. The reply expires within 150 seconds, or earlier if the grant or a current window expires. No snapshot of this report is cached. A saved view remembers only the selection and requires fresh confirmation on each use. For scripts, include `--source live` on each `manage open-view` request. Older reporters that do not support the option must be updated.
+
 ## Review and apply a change
 
 The controller in this example is enrolled with a computer named `studio`. A preview returns the installation ID, current and proposed settings, expiration and request ID. Check these before applying that specific request. A preview expires in at most two minutes.

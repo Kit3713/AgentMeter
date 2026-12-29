@@ -160,6 +160,63 @@ final class FleetToolDetailTests:XCTestCase {
     }
   }
 
+  func testIncidentGuidanceUsesControllerRulesAndObservedEvidence() throws {
+    let item:ObjectMap = [
+      "rule":"child-writes","state":"acknowledged","severity":"review","confidence":"high",
+      "observed":3_000_000,"baseline":250_000,"unit":"bytes/s","samples":14,"baselineSamples":7,
+      "from":now-900,"until":now,"baselineFrom":now-7200,"acknowledgedUntil":now+60,
+      "id":"private-id","scope":"private-path","cause":"private-cause","action":"private-instruction",
+      "evidence":["basis":"median per 15 min","minimumFactor":3,"minimumIncrease":1_048_576,
+                  "lastAt":now-5,"pid":456,"message":"private-message"] as ObjectMap
+    ]
+    for details in [true,false] {
+      let q = try query(details ? ["incidents","--details"] : ["incidents"])
+      let clean = try FleetProjection(query:q,key:key).project(["rows":[item]])
+      let verified = try FleetToolReports.checked(q,clean,at:now)
+      let entry = try XCTUnwrap(rows(verified).first)
+      XCTAssertNil(entry["cause"])
+      XCTAssertNil(entry["action"])
+      XCTAssertEqual(entry["evidence"] != nil,details)
+      for platform in ["Linux","Windows","macOS"] {
+        var ui = FleetToolDisplay(query:q,result:verified)
+        let page = ui.render(stale:false,platform:platform)
+        let rendered = try XCTUnwrap(rows(page).first { $0["actionKind"] as? String == "incident" })
+        XCTAssertEqual(rendered["value"] as? String,IncidentDisplay.measurement(3_000_000,"bytes/s"))
+        let note = try XCTUnwrap(rendered["note"] as? String)
+        for term in ["acknowledged","high confidence","Baseline since","7 earlier samples","Write attribution",
+                     IncidentDisplay.measurement(250_000,"bytes/s")] {
+          XCTAssertTrue(note.contains(term),note)
+        }
+        XCTAssertEqual(note.contains("network and device I/O"),platform == "Windows")
+        XCTAssertEqual(note.contains("physical drive writes"),platform != "Windows")
+        for term in ["Compilers","Minimum increase","Minimum factor","Latest sample"] {
+          XCTAssertEqual(note.contains(term),details,note)
+        }
+        let content = try JSONSerialization.data(withJSONObject:[verified,page])
+        XCTAssertFalse(String(decoding:content,as:UTF8.self).contains("private-"))
+      }
+    }
+  }
+
+  func testManagedCostGuidanceKeepsUnknownBaselineAndSuppressesStaleActions() throws {
+    let q = try query(["incidents","costs","--details"])
+    let item:ObjectMap = ["id":"private-id","rule":"cost-spike","unit":"estimated USD / 15 min",
+                          "state":"recovered","confidence":"medium","observed":0,"baseline":NSNull(),
+                          "evidence":["assumedRecords":2]]
+    let clean = try FleetProjection(query:q,key:key).project(["rows":[item]])
+    let verified = try FleetToolReports.checked(q,clean,at:now)
+    var display = FleetToolDisplay(query:q,result:verified)
+    let page = display.render(stale:true,platform:"Linux")
+    let row = try XCTUnwrap(rows(page).last)
+    XCTAssertNil(row["actionID"])
+    XCTAssertEqual(row["value"] as? String,IncidentDisplay.measurement(0,"estimated USD / 15 min"))
+    let note = try XCTUnwrap(row["note"] as? String)
+    XCTAssertTrue(note.contains("recovered"))
+    XCTAssertTrue(note.contains("Assumed prices"))
+    XCTAssertTrue(note.contains("Check actual billing separately"))
+    XCTAssertFalse(note.contains("Baseline"))
+  }
+
   func testUnsupportedCombinationsFailBeforeAnyTransport() throws {
     for args in [
       ["analytics","--timezone","/private-data"], ["analytics","--offset","1000001"],

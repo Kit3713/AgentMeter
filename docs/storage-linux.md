@@ -21,6 +21,8 @@ The check lasts 1 to 30 seconds and uses your current permissions. It reads exis
 
 A measured zero means both counter readings were available and unchanged. An absent baseline or an unreliable comparison yields null. Look for `partial` and read `notes` before drawing conclusions. A `no-targets` result is common when all agents share a terminal cgroup or when the agent has already finished. If the computer already runs an AI service in a dedicated cgroup, sample while it is busy. A stable period is easiest to measure.
 
+An isolated group can have working process counters and still lack block accounting. A local or managed check gives the same `groupIssue` code when this happens. With `io-stat-missing`, the kernel did not expose the file for a group. Check whether the I/O controller is available to the service. With `io-stat-empty`, the file was present but had no readings. Retry during a sustained write. If other groups qualified, their results remain visible with partial coverage. No group or filesystem paths travel to the controller.
+
 ## Why the numbers differ
 
 Ordinary history now reads `/proc/<pid>/task/<tid>/io` for recognized tools, tracked children and AgentMeter itself. For each task the collector pairs the same thread ID and start time within a verified process lifetime. This includes the leader thread. If a compiler writes 1 GB and its parent later waits for it, that wait cannot count the 1 GB again. Older samples using `/proc/<pid>/io` may count a child's work again in the parent. See the kernel's [task and process readers](https://github.com/torvalds/linux/blob/master/fs/proc/base.c#L2977-L3035) and [accounting on child exit](https://github.com/torvalds/linux/blob/master/kernel/exit.c#L1196-L1197).

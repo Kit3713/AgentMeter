@@ -28,5 +28,5 @@ For #8, the earlier [13340e0 build](https://github.com/Kit3713/AgentMeter/action
 ### Repeat the checks
 
 1. Open Codex on the desktop. Check **Agents** and `agentmeter agents --compact --json` while idle, during an approved job and after it finishes. A completed job can remain in recent activity. Check `agentmeter tree --since 15m --json` for the turn state. Avoid recording private output.
-2. Open Workspace → Management. Record the single AgentMeterDesktop process and start time. Close the window normally with the tray available. Launch AgentMeter from Start and check the same window, process, collector lock and live CLI response. Exit the app through the tray only when finished.
+2. Open Fleet → Management (Workspace → Management in 0.7.0). Record the single AgentMeterDesktop process and start time. Close the window normally with the tray available. Launch AgentMeter from Start and check the same window, process, collector lock and live CLI response. Exit the app through the tray only when finished.
 3. Record the exact build and any observed differences. The [Qt tests](main.cpp) use synthetic records. For a remaining problem, include the Windows version, display scale, steps and expected result in the linked issue. Remove account details, session IDs, paths and prompts from screenshots.

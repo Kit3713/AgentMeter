@@ -8,7 +8,7 @@ agentmeter storage audit --seconds 10 --start --json
 agentmeter storage audit --seconds 3 --start --labels --json
 ```
 
-Each check requires explicit confirmation and a duration of 1–30 whole seconds. Omit `--json` for text. There is no scheduled audit. AgentMeter returns totals to the local caller without adding audit samples to history or sending them to Fleet. The check uses the permissions of the running application. Isolated test profiles decline sampling.
+Each check requires explicit confirmation and a duration of 1–30 whole seconds. Omit `--json` for text. There is no scheduled audit. A local check returns its results to the caller and keeps the sample out of history. A [managed check](storage.md) requires a separate grant, preview and approval. Its bounded receipt returns to the requesting controller. Both checks use the existing permissions of the reporter. Isolated test profiles decline sampling.
 
 | Platform | What one check measures |
 | --- | --- |

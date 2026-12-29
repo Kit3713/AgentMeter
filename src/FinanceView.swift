@@ -157,12 +157,15 @@ private struct FinanceAdjustment: View {
 struct FinanceView: View {
   private let presented: ((ObjectMap) -> Void)?
   @StateObject private var model = FinanceModel()
-  @State private var selection = 0
+  @State private var selection: Int
   @State private var group = "provider"
-  @State private var month = Self.currentMonth
+  @State private var month: Int
   @State private var editing = false
-  init(group:String = "provider", presented: ((ObjectMap) -> Void)? = nil) {
+  init(group:String = "provider", initialMonth:Int? = nil, initialSection:Int = 0,
+       presented: ((ObjectMap) -> Void)? = nil) {
     _group = State(initialValue:group)
+    _month = State(initialValue:initialMonth ?? Self.currentMonth)
+    _selection = State(initialValue:initialSection)
     self.presented = presented
   }
   private static var currentMonth: Int {

@@ -322,7 +322,8 @@ struct FinanceReport {
 }
 
 extension FinanceReport {
-  private func windows(_ plan: FinanceSettings.Plan, meter: Meter?, readings: [Sample]) -> [ObjectMap] {
+  private func windows(_ plan: FinanceSettings.Plan, meter: Meter?, readings: [Sample],
+                       includeWindowExpiry:Bool) -> [ObjectMap] {
     let indexes = Set(profiles.indices.filter { profiles[$0].enabled && plan.accounts.contains(profiles[$0].key) })
     let values = (readings + (meter?.limits ?? [])).filter { indexes.contains($0.provider) && QuotaPolicy.valid($0) }
     let current = QuotaPolicy.latest(values, now: period.now, allowStale: true)
@@ -338,6 +339,11 @@ extension FinanceReport {
       }
     }
     let weekly = selected(10080)
+    // Fleet needs the actual selected source's deadline without its name.
+    // A transport delay cannot extend a short-lived quota observation.
+    func deadline(_ sample:Sample) -> Int {
+      min(sample.reset,sample.time + Int(am_quota_lifetime(Int32(sources[sample.provider].kind))))
+    }
     return QuotaPolicy.windows.map { minutes -> ObjectMap in
       var row: ObjectMap = ["minutes": minutes, "usedPct": NSNull(), "state": "unknown"]
       guard period.current else { row["state"] = "historical"; return row }
@@ -347,6 +353,7 @@ extension FinanceReport {
         row["state"] = "uncapped"
         row["plan"] = tier
         row["observed"] = weekly.time
+        if includeWindowExpiry { row["validUntil"] = deadline(weekly) }
       } else if let q = sample {
         row["observed"] = q.time
         if q.valid(period.now) && conflict(q) {
@@ -354,14 +361,17 @@ extension FinanceReport {
         } else {
           row["state"] = q.state(period.now)
           row["reset"] = q.reset
-          if q.valid(period.now) { row["usedPct"] = q.used }
+          if q.valid(period.now) {
+            row["usedPct"] = q.used
+            if includeWindowExpiry { row["validUntil"] = deadline(q) }
+          }
         }
       }
       return row
     }
   }
 
-  private func subscriptions(_ meter: Meter?, readings: [Sample]) -> (json: ObjectMap, usd: Double?) {
+  private func subscriptions(_ meter: Meter?, readings: [Sample], includeWindowExpiry:Bool) -> (json: ObjectMap, usd: Double?) {
     let monthly = activePlans.isEmpty ? nil : Double(activePlans.reduce(0) { $0 + $1.monthlyCents }) / 100
     let rows = activePlans.map { plan -> ObjectMap in
       let fee = Double(plan.monthlyCents) / 100, usage = planUsage[plan.id] ?? FinanceAmounts()
@@ -371,7 +381,7 @@ extension FinanceReport {
               "pricedRecords": usage.cost.priced, "estimatedUSD": amount(usage.estimate),
               "usdPerRecord": amount(usage.records > 0 ? fee / Double(usage.records) : nil),
               "usdPerMillionTokens": amount(usage.tokens.total > 0 ? 1e6 * fee / Double(usage.tokens.total) : nil),
-              "windows": windows(plan, meter: meter, readings: readings)]
+              "windows": windows(plan, meter: meter, readings: readings, includeWindowExpiry:includeWindowExpiry)]
     }
     return (["monthlyUSD": amount(monthly), "basis": "configured monthly fees", "plans": rows], monthly)
   }
@@ -412,7 +422,8 @@ extension FinanceReport {
     }
   }
 
-  func result(limit: Int, meter: Meter? = nil, readings: [Sample] = [], archive: ObjectMap = [:]) throws -> ObjectMap {
+  func result(limit: Int, meter: Meter? = nil, readings: [Sample] = [], archive: ObjectMap = [:],
+              includeWindowExpiry:Bool = false) throws -> ObjectMap {
     guard !invalid else { throw EngineFailure("Invalid token counts in the selected archive period.", 2) }
     var remainder = other, rows = [ObjectMap]()
     let ordered = groups.sorted { lhs, rhs in
@@ -429,7 +440,7 @@ extension FinanceReport {
     }
     let bills = (settings.bills ?? []).filter { $0.month == period.month }
     let billed = bills.isEmpty ? nil : Double(bills.reduce(0) { $0 + $1.cents }) / 100
-    let fees = subscriptions(meter, readings: readings)
+    let fees = subscriptions(meter, readings: readings, includeWindowExpiry:includeWindowExpiry)
     let incomplete = (archive["partial"] as? Bool == true) || (archive["retentionCutoff"] as? Int ?? 0) > period.from || archive["state"] as? String == "missing"
     let estimate = forecast.report(period, totals: overall, incomplete: incomplete)
     let model = local.report(period, settings: settings.local, incomplete: incomplete)

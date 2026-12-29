@@ -184,6 +184,32 @@ final class StorageLinuxTests:XCTestCase {
     XCTAssertEqual(noTarget.calls,0)
   }
 
+  func testMissingAndEmptyIOStatsExplainLocalAndManagedResults() throws {
+    let change = FleetChange(operation:.diskAudit,value:"1")
+    for issue in [StorageLinuxAudit.GroupIssue.missing,.empty] {
+      let f = Fixture()
+      f.paths[f.group+"/io.stat"] = issue == .missing ? nil : " \n"
+      for partial in [false,true] {
+        if partial { f.add("/available.service",pid:55000,inode:51) }
+        let r = f.execute()
+        XCTAssertEqual(r.groupIssue,issue)
+        XCTAssertEqual(r.groupsExcluded,1)
+        XCTAssertEqual(r.state,partial ? "partial":"unavailable")
+        XCTAssertEqual(r.groupBytes,partial ? 0:nil)
+        let local = r.json(seconds:1,now:9)
+        XCTAssertTrue(try XCTUnwrap(StorageLinuxAudit.text(local)).contains(issue.explanation))
+        var receipt = FleetStorageReceipt.audit(local,now:9,platform:"Linux")
+        XCTAssertEqual(try JSONDecoder().decode(FleetStorageReceipt.self,from:JSONEncoder().encode(receipt)),receipt)
+        XCTAssertTrue(receipt.valid(for:change,from:9,until:100))
+        let managed = FleetDisplay.description(["measurement":receipt.json],action:"status")
+        XCTAssertTrue(managed.contains(issue.explanation))
+        XCTAssertFalse(managed.contains("private-name"))
+        receipt.platform = "Windows"
+        XCTAssertFalse(receipt.valid(for:change,from:9,until:100))
+      }
+    }
+  }
+
   func testTaskPeakChangesBetweenPollsExcludeGroupAndUnknownPeakIsPartial() {
     let f = Fixture()
     f.onPause = { [unowned f] in f.paths[f.group+"/pids.peak"] = "4\n" }

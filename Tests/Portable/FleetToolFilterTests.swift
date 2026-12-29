@@ -162,6 +162,62 @@ final class FleetToolFilterTests:XCTestCase {
     }
   }
 
+  func testLlamaRuntimeBuildsAreSelectableAndMatchLocalComparison() throws {
+    try FleetFixtures.isolated {
+      let local = Source(label:"private-local",key:"LOC",kind:6,path:"~/local",enabled:true)
+      let context = EngineContext(home:home,support:support,sources:Source.defaults+[local])
+      try EngineContext.$active.withValue(context) {
+        let db = try Archive(write:true)
+        let versions = ["b4200-abcdef12","b4201-987FEDCB"]
+        var events = [(String,Fact)]()
+        for (index,version) in versions.enumerated() {
+          let metadata = LabEvidence(runtime:"llama.cpp",hostID:"1234567890abcdef",platform:"linux",
+            runtimeVersion:version,modelRevision:"private-revision",quantization:"Q4_K_M",context:4096,
+            concurrent:1,queueDepth:0,state:.warm,backend:"private-backend")
+          let count = Counts(fresh:80,cached:0,output:21,telemetry:["ttft-ms":10+index],lab:metadata)
+          events.append((version,Fact(time:now-60+index,source:sources.count-1,model:"private-model",session:"",counts:count)))
+        }
+        try db.save(events,changes:[:],samples:[])
+        let summary = try inspect(["lab","--runtime","llama.cpp","--details"])
+        let builds = try rows(summary).compactMap { $0["runtimeVersion"] as? String }
+        XCTAssertEqual(builds.sorted(),versions)
+        let args = ["compare","--vary","runtime","--before",versions[0],"--after",versions[1],
+                    "--runtime","llama.cpp","--state","warm","--details"]
+        let report = try inspect(["lab"]+args)
+        let reference = try LabCommand.run(args+["--json"],now:now)
+        XCTAssertEqual(report["matches"] as? Int,1)
+        XCTAssertEqual(report["before"] as? String,versions[0])
+        XCTAssertEqual(report["after"] as? String,versions[1])
+        let managed = try XCTUnwrap(rows(report).first)
+        let direct = try XCTUnwrap(rows(reference).first)
+        for field in ["beforeRequests","afterRequests"] {
+          XCTAssertEqual(managed[field] as? Int,1)
+          XCTAssertEqual(managed[field] as? Int,direct[field] as? Int)
+        }
+        let metrics = try XCTUnwrap(managed["metrics"] as? [String:ObjectMap])
+        let timing = try XCTUnwrap(metrics["ttft-ms"])
+        XCTAssertEqual((timing["before"] as? ObjectMap)?["p50"] as? Int,10)
+        XCTAssertEqual((timing["after"] as? ObjectMap)?["p50"] as? Int,11)
+      }
+    }
+  }
+
+  func testNativeBuildIDsStayBoundToLlamaAndPublicFormat() throws {
+    let before = "b1-abcdef", maximum = "b123456789-" + String(repeating:"a",count:40)
+    let args = ["lab","compare","--before",before,"--after"]
+    XCTAssertNoThrow(try query(args+[maximum]))
+    XCTAssertThrowsError(try query(args+[maximum,"--runtime","vllm"]))
+    for bad in ["b0-abcdef","b1-abcde","b01-abcdef","b1-abcdeg",maximum+"A","b1234567890-abcdef",
+                "b1-abcdef\n","b1-abcdef/private","private-runtime",before] {
+      XCTAssertThrowsError(try query(args+[bad]),bad)
+    }
+    let q = try query(["lab"])
+    let raw:[ObjectMap] = [["runtime":"vllm","runtimeVersion":before],["runtimeVersion":maximum],
+                           ["runtime":"llama.cpp","runtimeVersion":"private-fingerprint"]]
+    let clean = try FleetProjection(query:q,key:grant).project(["rows":raw])
+    XCTAssertTrue(try rows(clean).allSatisfy { $0["runtimeVersion"] == nil })
+  }
+
   func testLabRevisionComparisonKeepsRawBuildsOnReporter() throws {
     try FleetFixtures.isolated {
       let local = Source(label:"private-local",key:"LOC",kind:6,path:"~/local",enabled:true)

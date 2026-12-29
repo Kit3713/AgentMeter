@@ -1,6 +1,6 @@
 # AgentMeter Desktop with Qt
 
-AgentMeter 0.7.0 builds the Qt front end and console client against the shared [Swift engine](../Package.swift) through its [versioned C interface](../SharedCore/include/AgentMeterEngine.h). See the [engine guide](../docs/engine.md) for shared commands and [platform coverage](parity.md) for measurement differences.
+AgentMeter 0.8.0 builds the Qt front end and console client against the shared [Swift engine](../Package.swift) through its [versioned C interface](../SharedCore/include/AgentMeterEngine.h). See the [engine guide](../docs/engine.md) for shared commands and [platform coverage](parity.md) for measurement differences.
 
 Use the open-source shared Qt build with Core, Network, Widgets and Concurrent. The charts use QPainter. The Swift engine reads SQLite directly for usage history and Antigravity. AgentMeter code remains under the repository MIT license. Qt and its plugins retain their own licenses. Before distributing binaries, check [Qt’s licensing terms](https://doc.qt.io/qt-6/licensing.html) and [LGPL obligations](https://www.qt.io/development/open-source-lgpl-obligations) for the exact modules, include required notices, license texts and corresponding library source access, and allow users to replace the libraries. No Qt runtime is vendored in the source tree.
 
@@ -66,11 +66,11 @@ Download from [GitHub Releases](https://github.com/Kit3713/AgentMeter/releases/l
 **Linux x86-64** — Target Ubuntu 24.04 or compatible, with X11 or XWayland, standard desktop graphics libraries and libxcb-cursor0. In the download directory run
 
 ~~~sh
-chmod +x AgentMeter-0.7.0-Linux-x86_64.AppImage
-./AgentMeter-0.7.0-Linux-x86_64.AppImage
+chmod +x AgentMeter-0.8.0-Linux-x86_64.AppImage
+./AgentMeter-0.8.0-Linux-x86_64.AppImage
 ~~~
 
-If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.7.0-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
+If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.8.0-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
 
 The Qt application is written in [C++](main.cpp) and shares native code in [SharedCore](../SharedCore). See [packaging scripts](../Packaging/Qt) and the [CI workflow](../.github/workflows/check.yml). Packaged builds include shared Qt libraries, notices and licenses. The matching Qt Base source archive is a separate release download for developers.
 
@@ -91,8 +91,8 @@ Select a provider, switch to Models and select a row. Compare records and token 
 To repeat a headless check in a disposable user profile, run this from the folder with the executable AppImage.
 
 ~~~sh
-QT_QPA_PLATFORM=offscreen ./AgentMeter-0.7.0-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
-./AgentMeter-0.7.0-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
+QT_QPA_PLATFORM=offscreen ./AgentMeter-0.8.0-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
+./AgentMeter-0.8.0-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
 ~~~
 
 Qt’s offscreen plugin can print `This plugin does not support propagateSizeHints()`. Check for the final PASS messages and a zero exit status. These tests cannot verify physical displays, window placement or desktop-specific tray integration.

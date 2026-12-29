@@ -9,6 +9,22 @@ enum StorageLinuxAudit {
   private static let gate = StorageAuditGate()
   static func cancel() -> Int32 { gate.cancel() }
 
+  /// Only the code crosses the management channel. The controller supplies
+  /// its own explanation without accepting a remote path or error string.
+  enum GroupIssue:String,Codable,Error {
+    case missing = "io-stat-missing"
+    case empty = "io-stat-empty"
+
+    var explanation:String {
+      switch self {
+      case .missing:
+        return "Linux exposed no io.stat file for at least one eligible group. Check whether the I/O controller is available to that service. Process history is still useful."
+      case .empty:
+        return "At least one eligible group had no io.stat readings yet. Retry while a sustained build is writing to disk."
+      }
+    }
+  }
+
   struct Reading {
     var state:String
     var notes:[String]
@@ -19,6 +35,7 @@ enum StorageLinuxAudit {
     var groupsExcluded = 0
     var disksMeasured = 0
     var processesUnavailable = 0
+    var groupIssue:GroupIssue?
 
     func json(seconds:Int32,now:Int) -> ObjectMap {
       var row:ObjectMap = [
@@ -28,6 +45,10 @@ enum StorageLinuxAudit {
         "groupsMeasured":groupsMeasured, "groupsExcluded":groupsExcluded,
         "processesUnavailable":processesUnavailable, "disksMeasured":disksMeasured
       ]
+      if let groupIssue {
+        row["groupIssue"] = groupIssue.rawValue
+        row["notes"] = [groupIssue.explanation] + notes
+      }
       for key in ["aiWriteBytes","directWriteBytes","childWriteBytes","unassignedWriteBytes",
                   "completedWrites","unmatchedWrites","invalidEvents","eventsLost","buffersLost"] {
         row[key] = NSNull()

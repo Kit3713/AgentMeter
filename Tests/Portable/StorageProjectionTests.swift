@@ -19,6 +19,36 @@ final class StorageProjectionTests: XCTestCase {
     return try FleetToolReports.checked(query,response,at:now)
   }
 
+  func testLargestIncreaseDoesNotConfuseSizeGrowthAndUnreportedRoots() throws {
+    let query = try selection(["footprint"])
+    let rows:[ObjectMap] = [
+      ["state":"reported","label":"LM Studio","allocatedBytes":900,"growthBytes":-800],
+      ["state":"reported","label":"Codex cache","allocatedBytes":90,"growthBytes":75],
+      ["state":"reported","label":"Ollama","allocatedBytes":110,"growthBytes":50],
+      ["state":"partial","label":"Claude Code","allocatedBytes":400,"growthBytes":300]
+    ]
+    var report:ObjectMap = ["at":now,"baselineAt":now-86_400,"growthBytes":-675,
+                            "partial":false,"state":"reported","rows":rows,"note":"Measured"]
+    let local = try XCTUnwrap(StorageFootprint.largestIncrease(report))
+    XCTAssertEqual(local["label"] as? String,"Codex cache")
+    XCTAssertEqual(local["growthBytes"] as? Int,75)
+    report["largestIncrease"] = local
+    XCTAssertTrue(StorageCommand.text(report)?.contains("Codex cache · +75 B") == true)
+    let projected = try FleetProjection(query:query,key:grant).project(report)
+    let result = try checked(query,projected)
+    let winner = try XCTUnwrap(result["largestIncrease"] as? ObjectMap)
+    XCTAssertEqual(winner["label"] as? String,"Codex cache")
+    XCTAssertEqual(winner["growthBytes"] as? Int,75)
+    var forged = result
+    forged["largestIncrease"] = ["label":"private project","growthBytes":90] as ObjectMap
+    XCTAssertThrowsError(try checked(query,forged))
+    report["partial"] = true
+    XCTAssertNil(StorageFootprint.largestIncrease(report))
+    report["partial"] = false
+    report["baselineAt"] = nil
+    XCTAssertNil(StorageFootprint.largestIncrease(report))
+  }
+
   func testDriveLabelIsPerSourceAndPerGrantWithNoFallbackToRowOrLocalTag() throws {
     let query = try selection(["health"])
     func display(_ source:StorageDeviceReading.Source, tag:UInt8?) -> ObjectMap {

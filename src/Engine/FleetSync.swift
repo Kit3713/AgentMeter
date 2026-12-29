@@ -47,7 +47,7 @@ enum FleetSync {
         let partial: Bool
         if let indexedPartial {
           // A Qt hub already ingested usage while making the same report.
-          try db.save([],changes:[:],samples:[sample])
+          try db.save([],changes:[:],samples:[sample],pairedIndexAt:indexedPartial ? nil : load.t)
           partial = indexedPartial
         } else {
           let update = try UsageIndex.update(db, now:now, budgetMS:400, samples:[sample])

@@ -51,7 +51,7 @@ struct FleetSavedRoute {
             tool.isEmpty() || words.join(' ')!=tool) return {};
         const auto q = row.value("query").toObject();
         return {name,revision,machine,identity,tool,describe(args),q.value("filterBy").toString(),q.value("filter").toString(),
-            row.value("liveOnly").toBool() || args.contains("--sample")};
+            row.value("liveOnly").toBool() || args.contains("--sample") || args.contains("--plan-windows")};
     }
     bool active() const { return !name.isEmpty(); }
     bool matches(const QJsonObject &result) const {
@@ -271,7 +271,7 @@ public:
         static const QStringList choices{"--account","--session","--helper","--model","--agent","--project",
             "--task","--provider","--hour","--weekday","--state","--scope","--sort","--runtime","--left",
             "--right","--vary","--root","--rule","--severity","--bucket","--pid"};
-        static const QStringList flags{"--calendar","--latest","--models","--details","--sample","--unassigned-project",
+        static const QStringList flags{"--calendar","--latest","--models","--details","--sample","--plan-windows","--unassigned-project",
             "--unassigned-task","--unassigned-agent","--unassigned-helper","--compare"};
         QStringList list;
         const auto options = entry.value("filters").toObject();
@@ -426,6 +426,7 @@ private:
         label[0] = label.at(0).toUpper();
         const auto choices = entry.value("filters").toObject().value(key).toArray();
         if (entry.value("switches").toArray().contains(key)) {
+            if (key=="--plan-windows") label = tr("Plan windows (costs + insights)");
             if (entry.value("liveOnlySwitches").toArray().contains(key)) label += tr(" · Live read only");
             auto *flag = new QCheckBox(label);
             flag->setObjectName("fleetFilter"+key);

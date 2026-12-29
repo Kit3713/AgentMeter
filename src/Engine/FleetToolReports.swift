@@ -50,7 +50,7 @@ enum FleetToolReports {
       settings["partial"] = snapshot?.thresholds == nil
       settings["stale"] = ExecutionSnapshot.state(snapshot?.load.t,now:now) != "fresh"
       raw = settings
-    case .summary: raw = try MonitorCommand.run("summary",["--compact","--json"],now:now)
+    case .summary: raw = try MonitorCommand.run("summary",["--compact","--json"],now:now,archiveFallback:true)
     case .alerts: raw = try MonitorCommand.run("alerts",["--json"],now:now,alertDetails:query.details)
     case .brief, .resets, .claude:
       raw = try MonitorCommand.run(query.name.rawValue,["--json"],now:now)
@@ -61,8 +61,8 @@ enum FleetToolReports {
     case .agents:
       let flags = ["--view",query.by ?? "recent","--compact","--json"]
       raw = try MonitorCommand.run("agents",flags + limit,now:now,selection:selection.sessionSelection)
-    case .tokens: raw = try MonitorCommand.run("tokens",["--json"],now:now)
-    case .history: raw = try MonitorCommand.run("history",[query.by ?? "1d","--json"],now:now)
+    case .tokens: raw = try MonitorCommand.run("tokens",["--json"],now:now,archiveFallback:true)
+    case .history: raw = try MonitorCommand.run("history",[query.by ?? "1d","--json"],now:now,archiveFallback:true)
     case .tree:
       let flags = try selection.account() + selection.flags(["--root","--state","--offset"])
       raw = try ExecutionCommand.run(time + limit + flags + ["--json","--details"],now:now,selectionKey:selection.identifier)
@@ -129,7 +129,7 @@ enum FleetToolReports {
       raw = readings
     case .finance:
       let month = query.month.map { ["--month",$0] } ?? []
-      raw = try FinanceCommand.run(group + limit + month + ["--json"],now:now)
+      raw = try FinanceCommand.run(group + limit + month + ["--json"],now:now,includeWindowExpiry:query.planWindows)
     case .financeSettings, .financeValidate:
       raw = try FinanceStore().inspect(numericInputs:query.name == .financeSettings)
     case .financeBackups: raw = try FleetFinanceBackups.report(query,key:key)
@@ -180,7 +180,8 @@ enum FleetToolReports {
       guard let comparison = clean["comparison"] as? ObjectMap, comparison["from"] as? Int == start,
             comparison["until"] as? Int == query.selections?["--compare-until"].flatMap(Int.init) else { throw FleetTools.corrupt }
     }
-    if query.liveOnly && clean["sampleSource"] as? String != "sample" { throw FleetTools.corrupt }
+    if query.nativeSample && clean["sampleSource"] as? String != "sample" { throw FleetTools.corrupt }
+    if query.planWindows && clean["asOf"] as? Int != at { throw FleetTools.corrupt }
     if let requested = query.selections?["--bucket"], clean["bucket"] as? String != requested {
       throw FleetTools.corrupt
     }
@@ -278,6 +279,8 @@ struct FleetProjection {
     }
     if [.impactLive,.diskLive,.diagnose].contains(query.name) {
       output["sampleSource"] = allowed(input["sampleSource"] ?? input["source"],["sample","cache","dashboard"])
+    } else if [.summary,.tokens,.history].contains(query.name) {
+      output["sampleSource"] = allowed(input["sampleSource"] ?? input["source"],["dashboard","archive"])
     }
     func sub(_ field:String,_ names:String) {
       guard let raw = input[field] as? ObjectMap else { return }
@@ -308,6 +311,9 @@ struct FleetProjection {
     }
     if let info = input["coverage"] as? ObjectMap {
       var coverage = fields(info,Self.coverage)
+      if [.summary,.tokens,.history].contains(query.name) {
+        coverage.merge(fields(info,"lastSampledIndex buckets emptyBuckets")) { _,new in new }
+      }
       if query.name == .finance { coverage.merge(fields(info,"pricedPct")) { _,new in new } }
       coverage["state"] = state(info)
       coverage.merge(fields(info,"conflictingRecords unboundSessions unboundProcesses jobsPartial duplicatePIDs duplicateSessions sampleAt sampleSeconds cores")) { _,v in v }
@@ -503,7 +509,8 @@ struct FleetProjection {
         row["model"] = try secret(raw["model"],section:"model")
         row["account"] = try secret(raw["source"] ?? raw["account"],section:"account")
         row["modelRevision"] = try secret(raw["modelRevision"],section:"revision")
-        if let version = raw["runtimeVersion"] as? String, FleetToolQuery.runtimeVersion(version) {
+        if let version = raw["runtimeVersion"] as? String,
+           FleetToolQuery.runtimeVersion(version,runtime:row["runtime"] as? String ?? "") {
           row["runtimeVersion"] = version
         }
         row["state"] = allowed(raw["state"],["cold","warm"])

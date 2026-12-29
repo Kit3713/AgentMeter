@@ -11,6 +11,27 @@ import Glibc
 enum PlanProbe {
   enum Tool: String { case claude, codex, agy }
   static let limit = 262_144
+
+  /// The Unix default stores project logs under ~/.claude/projects but
+  /// trusted directories in ~/.claude.json. Exporting CLAUDE_CONFIG_DIR
+  /// changes which file the provider and our trust lookup use.
+  static func claudeOverride(_ source:Source,root:URL,
+                             environment:[String:String] = ProcessInfo.processInfo.environment) -> URL? {
+    #if os(macOS) || os(Linux)
+    let primary = Source.defaults[1]
+    if source.kind == primary.kind, source.key == primary.key,
+       source.url.standardizedFileURL.path == primary.url.standardizedFileURL.path,
+       root.standardizedFileURL.path == primary.configRoot?.standardizedFileURL.path {
+      if let explicit = environment["CLAUDE_CONFIG_DIR"], (explicit as NSString).isAbsolutePath,
+         URL(fileURLWithPath:explicit,isDirectory:true).standardizedFileURL.path == root.standardizedFileURL.path {
+        return root
+      }
+      return nil
+    }
+    #endif
+    return root
+  }
+
   static let codexRequest = """
     {"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentmeter","title":"AgentMeter","version":"\(AM_VERSION)"}}}
     {"method":"initialized","params":{}}

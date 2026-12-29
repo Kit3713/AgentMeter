@@ -76,8 +76,13 @@ bool check(Wait wait) {
 
     const auto finance=expected.value("finance").toObject();
     const auto sections=finance.value("sections").toArray();
-    VERIFY_MIXED(sections.size()==4 && finance.value("by")=="agent");
+    const auto month=QDate::fromString(finance.value("month").toString()+"-01","yyyy-MM-dd");
+    VERIFY_MIXED(sections.size()==4 && finance.value("by")=="agent" && month.isValid());
+    VERIFY_MIXED(month.addMonths(1)<=QDate::currentDate());
     FinancePanel costs;
+    auto *period=costs.findChild<QDateEdit *>();
+    VERIFY_MIXED(period);
+    period->setDate(month);
     costs.resize(1120,780);
     costs.show();
     auto *rows=costs.findChild<QTableWidget *>("financeRows");
@@ -88,32 +93,53 @@ bool check(Wait wait) {
     group->setCurrentIndex(group->findData("agent"));
     VERIFY_MIXED(wait([&] { return group->isEnabled() && rows->rowCount()==6; }));
     const auto cards=finance.value("cards").toArray();
-    VERIFY_MIXED(cards.size()==4);
+    VERIFY_MIXED(period->date()==month && cards.size()==4 && tabs->count()==4);
+    VERIFY_MIXED(cards.at(3).toObject().value("title")=="Local costs" && tabs->tabText(3)=="Local AI");
     const auto labels=costs.findChildren<QLabel *>("tile");
-    // Local hardware cost changes every second with the elapsed month.
-    for (int i=0;i<3;++i) {
+    const auto allLabels=costs.findChildren<QLabel *>();
+    const auto financeDisplayed = [&](const QString &text) {
+        return !text.isEmpty() && std::any_of(allLabels.cbegin(),allLabels.cend(),[&](const QLabel *label) {
+            return label->isVisible() && label->text()==text;
+        });
+    };
+    VERIFY_MIXED(financeDisplayed(finance.value("coverage").toString()));
+    VERIFY_MIXED(financeDisplayed(finance.value("notice").toString()));
+    for (int i=0;i<cards.size();++i) {
         const auto card=cards.at(i).toObject();
         const auto text=card.value("title").toString()+" "+card.value("value").toString()+" "+card.value("note").toString();
-        VERIFY_MIXED(std::any_of(labels.cbegin(),labels.cend(),[&](auto *p){return p->accessibleName()==text;}));
+        VERIFY_MIXED(std::any_of(labels.cbegin(),labels.cend(),[&](const QLabel *label){
+            return label->isVisible() && label->accessibleName()==text &&
+                   label->text().contains(card.value("title").toString().toHtmlEscaped()) &&
+                   label->text().contains(card.value("value").toString().toHtmlEscaped()) &&
+                   label->text().contains(card.value("note").toString().toHtmlEscaped());
+        }));
     }
-    for (int index : {0,1,2}) {
+    for (int index=0;index<sections.size();++index) {
         tabs->setCurrentIndex(index);
-        const auto wanted=sections.at(index).toObject().value("rows").toArray();
+        const auto section=sections.at(index).toObject();
+        VERIFY_MIXED(tabs->currentIndex()==index && tabs->tabText(index)==section.value("title").toString());
+        VERIFY_MIXED(financeDisplayed(section.value("note").toString()));
+        const auto wanted=section.value("rows").toArray();
         VERIFY_MIXED(!wanted.isEmpty() && rows->rowCount()==wanted.size());
+        if (index==3) {
+            VERIFY_MIXED(wanted.size()==2 && wanted.at(0).toObject().value("title")=="Energy");
+            VERIFY_MIXED(wanted.at(1).toObject().value("title")=="example-main");
+        }
         for (int i=0;i<wanted.size();++i) {
             const auto row=wanted.at(i).toObject();
             VERIFY_MIXED(rows->item(i,0) && rows->item(i,1));
             VERIFY_MIXED(rows->item(i,0)->text()==row.value("title").toString());
             VERIFY_MIXED(rows->item(i,1)->text()==row.value("value").toString());
+            VERIFY_MIXED(rows->item(i,0)->data(Qt::AccessibleDescriptionRole).toString()==row.value("note").toString());
             rows->setCurrentCell(i,0);
             const auto info=row.value("detail").toString();
             VERIFY_MIXED(!info.isEmpty());
-            VERIFY_MIXED(std::any_of(labels.cbegin(),labels.cend(),[&](auto *p){
-                return p->isVisible() && p->text().contains(info);
-            }));
+            const auto full=row.value("title").toString()+"   ·   "+row.value("value").toString()+
+                "\n"+row.value("note").toString()+"\n"+info;
+            VERIFY_MIXED(financeDisplayed(full));
         }
     }
-    std::puts("PASS Qt execution hierarchy, direct and inclusive cells, finance components, budgets and shared plan");
+    std::puts("PASS Qt execution hierarchy, direct and inclusive cells, 4 cards, 4 sections, electricity, hardware and API difference");
     return true;
 #undef VERIFY_MIXED
 }

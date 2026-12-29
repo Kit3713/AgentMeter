@@ -197,7 +197,7 @@ struct FleetToolSelection: Equatable {
   static let allowed:Set<String> = ["--account","--session","--helper","--model","--agent","--project","--task",
     "--provider","--hour","--weekday","--state","--scope","--sort","--runtime","--left","--right","--vary","--root",
     "--pid","--bucket","--severity","--rule"]
-  static let flags:Set<String> = ["--details","--latest","--models","--calendar","--compare","--sample",
+  static let flags:Set<String> = ["--details","--latest","--models","--calendar","--compare","--sample","--plan-windows",
     "--unassigned-agent","--unassigned-helper","--unassigned-project","--unassigned-task"]
   static let numeric:Set<String> = ["--at","--offset","--compare-since","--compare-until"]
   var tool: String
@@ -218,11 +218,11 @@ struct FleetToolSelection: Equatable {
   }
   var pairReady:Bool {
     if modelComparison { return before != after && FleetID.valid(before) && FleetID.valid(after) }
-    return Self.pairValid(before,after)
+    return Self.pairValid(before,after,runtime:filters["--runtime"])
   }
   var pairHint:String {
     modelComparison ? "Enter two different 32-character revision IDs from Model lab." :
-       "Enter two different numeric runtime versions, such as 1.0 and 1.1."
+       "Enter two distinct runtime versions or llama.cpp build IDs from Model lab."
   }
 
   func filterIssue(_ choice:FleetToolChoice) -> String? {
@@ -279,9 +279,8 @@ struct FleetToolSelection: Equatable {
     }
     return nil
   }
-  static func pairValid(_ a:String, _ b:String) -> Bool {
-    let version = #"\A[0-9]{1,5}(\.[0-9]{1,5}){1,3}\z"#
-    return a != b && [a,b].allSatisfy { $0.utf8.count <= 23 && $0.range(of:version,options:.regularExpression) != nil }
+  static func pairValid(_ a:String, _ b:String, runtime:String? = nil) -> Bool {
+    a != b && [a,b].allSatisfy { FleetToolQuery.runtimeVersion($0,runtime:runtime) }
   }
   var interval: String {
     if let until, let a = Int(since), let b = Int(until) {
@@ -316,15 +315,15 @@ struct FleetToolSelection: Equatable {
       guard choice.pair && pairReady else { return nil }
       args += ["--before",before,"--after",after]
     }
+    if choice.limited && limit != 20 {
+      guard [50,100].contains(limit) else { return nil }
+      args += ["--limit",String(limit)]
+    }
     if choice.id == "storage writers" {
-      args += ["--limit","100"]
       if let filterBy, let filter {
         guard choice.groups.contains(filterBy), FleetToolQuery.validFilter(filter) else { return nil }
         args += ["--filter-by",filterBy,"--filter",filter]
       }
-    } else if choice.limited && limit != 20 {
-      guard [50,100].contains(limit) else { return nil }
-      args += ["--limit",String(limit)]
     }
     for key in filters.keys.sorted() {
       if let value = filters[key] {
@@ -355,9 +354,10 @@ struct FleetToolSelection: Equatable {
           (options["--filter"] == nil) == (options["--filter-by"] == nil),
           options["--filter"].map(FleetToolQuery.validFilter) ?? true,
           writer || options.count == 2,
-          options["--limit"].map({ $0 == "100" }) ?? true else { return nil }
+          options["--limit"].map({ ["20","50","100"].contains($0) }) ?? true else { return nil }
     return .init(tool:writer ? "storage writers" : "storage", since:String(from), until:String(until),
-                 group:options["--by"] ?? "", filter:options["--filter"], filterBy:options["--filter-by"])
+                 group:options["--by"] ?? "", limit:options["--limit"].flatMap(Int.init) ?? 20,
+                 filter:options["--filter"], filterBy:options["--filter-by"])
   }
 }
 
@@ -371,6 +371,11 @@ struct FleetToolReview: Identifiable {
   let summary: String
 
   func consent(liveOnly:Bool) -> String {
+    if liveOnly && query.tool == "finance" {
+      return "This controller needs costs and insights access on " + host +
+        ". Confirm one live read of costs and masked subscription quotas over restricted SSH. " +
+        "The request is audited. The reply is not cached and no provider is contacted."
+    }
     let purpose:String
     switch permission {
     case "storage": purpose = "drive readings, folder sizes and masked write activity"
@@ -465,6 +470,7 @@ final class FleetToolModel: ObservableObject {
     guard let choice = chosen else { return false }
     return !choice.liveOnly.isDisjoint(with:selection.filters.keys)
   }
+  var planWindows:Bool { selection.tool == "finance" && liveOnly }
   var canManage: Bool {
     guard let item = hosts.first(where: { $0["host"] as? String == host }) else { return false }
     return route && !machineID.isEmpty && busy.isEmpty &&
@@ -650,7 +656,8 @@ final class FleetToolModel: ObservableObject {
   func preview(now:Int = epoch()) {
     guard canContact, let choice = chosen, let args = request(for:choice) else { return }
     var scope = [choice.summary]
-    if liveOnly { scope.append("Takes a new one-time system sample. This report is available only by live read.") }
+    if planWindows { scope.append("Includes 5-hour and 7-day windows from the reporter’s recorded readings.") }
+    else if liveOnly { scope.append("Takes a new one-time system sample. This report is available only by live read.") }
     if let saved {
       scope.append("Saved view · " + saved.id)
       if !saved.detail.isEmpty { scope.append(saved.detail) }
@@ -665,7 +672,7 @@ final class FleetToolModel: ObservableObject {
     for key in selection.filters.keys.sorted() {
       if let value = selection.filters[key] { scope.append(FleetSavedRoute.label(key,value)) }
     }
-    if saved == nil && choice.limited { scope.append("Limit · " + String(choice.id=="storage writers" ? 100:selection.limit)) }
+    if saved == nil && choice.limited { scope.append("Limit · " + String(selection.limit)) }
     if selection.filter != nil { scope.append("Includes the selected private group ID.") }
     review = .init(host:host,machineID:machineID,title:choice.title,permission:choice.permission,
                    query:selection,arguments:args,expiry:now+120,revision:generation,summary:scope.joined(separator:"\n"))
@@ -688,7 +695,8 @@ final class FleetToolModel: ObservableObject {
     guard canRead, let choice = chosen, let args = request(for:choice) else { return }
     let live = approved != nil
     if liveOnly && !live {
-      message = "This selection requires a new system sample. Review a live read to request it."
+      message = planWindows ? "Plan windows require costs and insights access. Review a live read to see them." :
+        "This selection requires a new system sample. Review a live read to request it."
       return
     }
     guard !live || (canContact && args == approved) else { return }
@@ -702,6 +710,7 @@ final class FleetToolModel: ObservableObject {
             meta["machineID"] as? String == self.machineID, meta["source"] as? String == source,
             let expiry = meta["expiresAt"] as? Int, expiry > now,
             let stamp = meta["sampledAt"] as? Int, stamp > 0, stamp <= now+10,
+            !self.planWindows || (live && meta["permissions"] as? [String] == ["costs","insights"]),
             meta["permission"] as? String == choice.permission, value["tool"] as? String == choice.id else {
         self.message = "Report expired or did not match this machine and tool. Check access and try again."
         return
@@ -1075,7 +1084,7 @@ struct FleetToolsView: View {
         TextField(variant ? "After ID" : "After · 1.1",text:Binding(get:{model.selection.after},set:{model.version(\.after,$0)}))
           .frame(maxWidth:120).accessibilityLabel(variant ? "Later revision ID" : "Later runtime version")
       }
-      if choice.limited && choice.id != "storage writers" {
+      if choice.limited {
         Picker("Rows",selection:Binding(get:{model.selection.limit},set:{ value in
           var next = model.selection; next.limit = value; model.select(next)
         })) {
@@ -1088,8 +1097,9 @@ struct FleetToolsView: View {
           .disabled(!model.busy.isEmpty)
       }
       Spacer(minLength:4)
-      let access = model.snapshot == nil ? choice.access : "authorized"
-      Text(choice.available ? "\(choice.permission.capitalized) access · \(access)" : "Restricted")
+      let access = model.snapshot == nil ? (model.planWindows ? "checked on read" : choice.access) : "authorized"
+      let scope = model.planWindows ? "Costs + insights" : choice.permission.capitalized
+      Text(choice.available ? "\(scope) access · \(access)" : "Restricted")
         .font(.callout).foregroundStyle(soft)
     }
   }

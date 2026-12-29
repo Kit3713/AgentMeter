@@ -38,19 +38,26 @@ extension PanelPreviews {
       }
     }
 
+    let reference = expected.finance
+    let date = reference.month.split(separator:"-").compactMap { Int($0) }
+    guard date.count == 2, (1...12).contains(date[1]),
+          reference.cards.count == 4, reference.sections.count == 4,
+          reference.cards[3].title == "Local costs", reference.sections[3].title == "Local AI",
+          reference.sections[3].rows.map(\.title) == ["Energy","example-main"] else { throw Failure.records }
+    let month = date[0]*12 + date[1]-1
     var panel = ObjectMap()
-    let view = FinanceView(group:"agent") { value in panel = value }
+    // Present Local AI in the real dashboard. Its period is already closed,
+    // so values and formatted disclosures are stable across separate processes.
+    let view = FinanceView(group:"agent",initialMonth:month,initialSection:3) { value in panel = value }
     try capture("mixed-finance",AnyView(view),destination:output)
     let shown = try JSONDecoder().decode(FinanceEvidence.self,from:JSONSerialization.data(withJSONObject:panel))
-    guard shown.by == "agent", shown.coverage == expected.finance.coverage,
-          shown.cards.count == 4, shown.sections.count == 4,
-          shown.cards.prefix(3) == expected.finance.cards.prefix(3),
-          shown.sections.prefix(3) == expected.finance.sections.prefix(3) else { throw Failure.bitmap("finance") }
-    print("PASS • SwiftUI direct and inclusive execution rows, hierarchy, finance components, budgets and plan")
+    guard shown.by == "agent", shown.month == reference.month, shown.coverage == reference.coverage,
+          shown.notice == reference.notice else { throw Failure.bitmap("finance period and coverage") }
+    guard shown.cards == reference.cards else { throw Failure.bitmap("finance summary cards") }
+    guard shown.sections == reference.sections else { throw Failure.bitmap("finance sections and disclosures") }
+    print("PASS • SwiftUI direct and inclusive execution rows, hierarchy, 4 cards, 4 sections, electricity, hardware and API difference")
   }
 
-  // Local hardware amortization changes with the elapsed second. Cost inputs
-  // are tested against the CLI's exact time range in execution_parity.py.
   private struct PanelEvidence: Decodable {
     let tree: ExecutionPage
     let finance: FinanceEvidence
@@ -58,11 +65,12 @@ extension PanelPreviews {
   private struct FinanceEvidence: Decodable {
     struct Item: Decodable, Equatable {
       let title:String, note:String, value:String, detail:String
+      let fraction:Double?, percentage:Double?
     }
     struct Section: Decodable, Equatable {
       let title:String, note:String, rows:[Item]
     }
-    let by:String, coverage:String
+    let by:String, month:String, coverage:String, notice:String
     let cards:[Item], sections:[Section]
   }
 }

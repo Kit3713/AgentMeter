@@ -826,8 +826,14 @@ private:
         footprintBar->setAccessibleName(proportion->text());
         const auto rows = data.value("rows").toArray();
         const auto largest = rows.isEmpty() ? QJsonObject{} : rows.first().toObject();
-        if (data.value("growthBytes").isDouble())
-            dataGrowth->setText(tr("AI folders since prior scan · %1").arg(difference(data.value("growthBytes"))));
+        if (data.value("growthBytes").isDouble()) {
+            auto growth = tr("Since last complete scan · %1").arg(difference(data.value("growthBytes")));
+            const auto leader = data.value("largestIncrease").toObject();
+            const auto name = leader.value("label").toString();
+            if (!partial && !name.isEmpty() && leader.value("growthBytes").toInteger()>0)
+                growth += "\n" + tr("Largest increase · %1 · %2").arg(name,difference(leader.value("growthBytes")));
+            dataGrowth->setText(growth);
+        }
         else if (largest.value("allocatedBytes").isDouble())
             dataGrowth->setText(tr("Largest measured · %1 · %2").arg(largest.value("label").toString(),bytes(largest.value("allocatedBytes"))));
         else dataGrowth->setText(data.value("state") == "not-scanned"

@@ -84,7 +84,8 @@ final class Archive: IndexDatabase {
   func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load],
     names: [String: String] = [:], timings: [(Int,String,[String:Int])] = [], toolCalls: [(Int,String,Set<Int>)] = [],
     helperLinks: [(Int,String,String,String)] = [], labEvents: [LabEvent] = [], turns: [ExecutionTurn] = [],
-    quotas: [Sample] = [], index: IndexResult? = nil, joiningImport: Bool = false
+    quotas: [Sample] = [], index: IndexResult? = nil, joiningImport: Bool = false,
+    pairedIndexAt: Int? = nil
   ) throws {
     inserted = 0
     if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty && timings.isEmpty &&
@@ -237,12 +238,24 @@ final class Archive: IndexDatabase {
         if sqlite3_total_changes(db) != beforeNames { dirty = 0 }
       }
       if !samples.isEmpty {
+        var recorded = false
         let load = try prepare("INSERT OR REPLACE INTO machine VALUES(?,?)")
         defer { sqlite3_finalize(load) }
         for l in samples where l.t >= floor {
           try check(bind(load, 1, l.t))
           try check(bind(load, 2, String(decoding: try encoder.encode(l), as: UTF8.self)))
           try step(load)
+          recorded = true
+        }
+        // A resource sample by itself proves nothing about usage coverage.
+        // Only a full-source import paired with a committed sample can
+        // confirm a quiet watcher without a separate write on idle polls.
+        if recorded {
+          if let index {
+            if !index.localOnly && !index.busy { try markSampledIndex(index.now) }
+          } else if let pairedIndexAt {
+            try markSampledIndex(pairedIndexAt)
+          }
         }
       }
       if let index { try saveCoverage(index, changed:!changes.isEmpty || inserted > 0) }

@@ -288,7 +288,7 @@ enum FleetOperator {
       guard let policy = try FleetPolicy.load(), policy.machineID == request.target else { throw unavailable }
       let journal = try FleetJournal()
       if reportWithdrawal, let tool = request.tool,
-         policy.grants[boundActor]?.permits(tool.permission,now:now) != true {
+         !tool.permitted(by:policy.grants[boundActor],now:now) {
         try journal.audit(tool.permission.rawValue,"rejected",actor:boundActor,target:policy.machineID,
                           request:request.id,now:now)
         var reply = FleetResponse(request,now:now)
@@ -308,7 +308,7 @@ enum FleetOperator {
         var response = FleetResponse(request, now:now)
         switch request.kind {
         case .inspect:
-          guard let tool = request.tool, grant.permits(tool.permission,now:now) else { throw denied }
+          guard let tool = request.tool, tool.permitted(by:grant,now:now) else { throw denied }
           response.inspection = try FleetInspection.export(tool,request:request,grant:grant,now:now)
           guard grant.expires > current(), try FleetPolicy.load() == policy else { throw denied }
           let outcome = response.inspection?.unavailable != nil ? "unavailable" : "exported"

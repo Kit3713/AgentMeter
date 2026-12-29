@@ -25,7 +25,7 @@ agentmeter manage inspect studio storage writers --since 7d --by chain --source 
 
 Check the target in `fleet.host`, `fleet.machineID` and `fleet.platform`. The report's `source`, `sampledAt` and `ageSeconds` describe retrieval. When present, `fleet.observedAt` and `fleet.observationAgeSeconds` describe the underlying reading. Check `fleet.stale` and `fleet.freshUntil` separately from the read permission and its `fleet.expiresAt` deadline. A fresh connection can return older readings or incomplete coverage.
 
-The cache matches the exact selection and enrollment. A different period or grouping can require a separate live request. Stale reports remain useful as history. Restore shortcuts require a fresh backup listing.
+The cache matches the exact selection and enrollment. A different period, grouping or row count can require a separate live request. **Write attribution** starts with 20 rows on both desktops and the CLI. To match a chart drill-down, select 100 rows and the same exact times, filter and grouping. Stale reports remain useful as history. Restore shortcuts require a fresh backup listing.
 
 | Local question | Managed report names | Read grant |
 |---|---|---|

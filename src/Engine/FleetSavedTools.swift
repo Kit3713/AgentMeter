@@ -33,7 +33,7 @@ enum FleetSavedTools {
 
     func matches(_ binding:Binding, owner:String) -> Bool {
       owner == binding.actor && host == binding.alias && target == binding.target &&
-        enrollment == binding.revision && binding.device.role.maximum.contains(query.permission)
+        enrollment == binding.revision && query.allowed(for:binding.device.role)
     }
 
     func row(active:Bool) throws -> ObjectMap {
@@ -46,6 +46,7 @@ enum FleetSavedTools {
         item["machineID"] = target
         item["tool"] = query.name.rawValue
         item["permission"] = query.permission.rawValue
+        item["permissions"] = query.combinedScopes
         item["liveOnly"] = query.liveOnly
         item["arguments"] = query.arguments
         item["query"] = try JSONSerialization.jsonObject(with:JSONEncoder().encode(query))
@@ -129,8 +130,8 @@ enum FleetSavedTools {
     let query = try FleetToolQuery(request,now:now)
     let binding = try Binding(request.positional[0],expected:request.values["--expected-id"])
     guard owner == binding.actor, pinned.map({ $0 == binding.revision }) != false,
-          binding.device.role.maximum.contains(query.permission) else { throw unavailable }
-    if query.liveOnly && binding.peer.windows { throw EngineFailure(FleetTools.sampleRequirement,2) }
+          query.allowed(for:binding.device.role) else { throw unavailable }
+    if query.nativeSample && binding.peer.windows { throw EngineFailure(FleetTools.sampleRequirement,2) }
     return View(name:name,host:binding.alias,target:binding.target,enrollment:binding.revision,
                 createdAt:now,revision:FleetID.make(),query:query)
   }
@@ -162,6 +163,7 @@ enum FleetSavedTools {
         result["machineID"] = item.target
         result["enrollmentRevision"] = item.enrollment
         result["liveOnly"] = item.query.liveOnly
+        result["permissions"] = item.query.combinedScopes
         result["arguments"] = item.query.arguments
       }
       if !adding || options.apply { result["revision"] = item.revision }
