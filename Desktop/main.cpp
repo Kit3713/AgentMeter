@@ -168,6 +168,23 @@ QString reading(int id, const Snapshot &s)
     }
 }
 
+// A form in a scrollable tab is sized from its minimum hint. A wrapped
+// tray preview otherwise reserves a single line and the form takes the
+// extra lines out of the widget tiles above it.
+class TrayPreviewLabel final : public QLabel {
+public:
+    QSize minimumSizeHint() const override {
+        auto size = QLabel::minimumSizeHint();
+        size.setHeight(qMax(size.height(), heightForWidth(qMax(width(), size.width()))));
+        return size;
+    }
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QLabel::resizeEvent(event);
+        if (event->oldSize().width() != event->size().width()) updateGeometry();
+    }
+};
+
 class Window : public QWidget {
     QSettings prefs;
     QWidget *fleetPage=new QWidget;
@@ -1120,6 +1137,12 @@ class Window : public QWidget {
     std::shared_ptr<Reader> reader = std::make_shared<Reader>();
     QFutureWatcher<Snapshot> watcher;
     bool testing;
+    bool previewTilesFit = false;
+    static bool tilesFit(const QList<QLabel *> &items) {
+        return items.size() == 4 && std::all_of(items.cbegin(), items.cend(), [](const QLabel *tile) {
+            return tile->isVisible() && !tile->text().isEmpty() && tile->height() >= tile->sizeHint().height();
+        });
+    }
     QString chosen;
     QComboBox *view = new QComboBox;
     QLineEdit *agentSearch = new QLineEdit;
@@ -1449,7 +1472,7 @@ class Window : public QWidget {
         styleForm->addRow("Widget opacity",opacity);
         auto preview=new QGridLayout;
         auto iconPreview=new QLabel;
-        auto menuPreview=new QLabel;
+        auto menuPreview=new TrayPreviewLabel;
         styleForm->addRow("Live widget and tray preview",iconPreview);
         styleForm->addRow(preview);
         styleForm->addRow(menuPreview);
@@ -1562,8 +1585,9 @@ class Window : public QWidget {
             picks[1]->setCurrentIndex(31);
             badge->setCurrentIndex(1);
             auto prefix=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
-            QTimer::singleShot(0,&dialog,[&dialog,prefix] {
+            QTimer::singleShot(0,&dialog,[this,&dialog,&samples,menuPreview,prefix] {
                 if (!prefix.isEmpty()) dialog.grab().save(prefix+"-appearance.png");
+                previewTilesFit = tilesFit(samples) && menuPreview->height() >= menuPreview->heightForWidth(menuPreview->width());
                 dialog.accept();
             });
         });
@@ -3070,10 +3094,17 @@ public:
         if (!cards[1]->text().contains("Next hour") || !cards[3]->text().contains("API estimate")) return failure(__LINE__);
         navigate(Page::Agents);
         customize();
+        if (!previewTilesFit) return failure(__LINE__);
         if (!dense || accentColor!=tint(2) || !cpuBox->isHidden() || panelLayout!=2 ||
             !cards[0]->text().contains("API estimate") || !widgets[1]->text().contains("Cache reads") ||
             tray.icon().isNull()) return failure(__LINE__);
-        if (!render.isEmpty()) { panel.show(); qApp->processEvents(); panel.grab().save(render+"-widget.png"); panel.hide(); }
+        if (!render.isEmpty()) {
+            panel.show();
+            qApp->processEvents();
+            panel.grab().save(render+"-widget.png");
+            if (!tilesFit(widgets)) return failure(__LINE__);
+            panel.hide();
+        }
         prefs.setValue("tray0",9);
         prefs.setValue("widget3",-1);
         display(s);

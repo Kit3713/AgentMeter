@@ -291,10 +291,22 @@ jobs:
           else
             python3 Tests/benchmark.py --output benchmark.json .build/release/agentmeter build-desktop/agentmeter
           fi
+      - name: Reconcile one week of child writes and measure storage queries
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -B Tests/storage_benchmark.py build-desktop/Release/agentmeter.exe > storage-qt.json
+          else
+            python3 -B Tests/storage_benchmark.py .build/release/agentmeter > storage-swift.json
+            python3 -B Tests/storage_benchmark.py build-desktop/agentmeter > storage-qt.json
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: Synthetic-overhead-${{ runner.os }}
-          path: benchmark.json
+          path: |
+            benchmark.json
+            storage-qt.json
+            storage-swift.json
           if-no-files-found: error
           retention-days: 14
 

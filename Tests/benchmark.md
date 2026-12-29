@@ -41,6 +41,16 @@ Add `--chronological` to spread events evenly in ascending time order across the
 
 CPU time includes user and system time. A core percentage of 100 represents one logical core, and machine percentage divides this by the logical core count. Peak memory is maximum RSS on Unix or peak working set on Windows. macOS reports disk I/O charged to the process through `proc_pid_rusage`. Linux converts the storage counters returned by `wait4` using the [kernel’s 512-byte accounting units](https://github.com/torvalds/linux/blob/v7.0/include/linux/task_io_accounting_ops.h) and preserves unknowns on systems without measurable task I/O. Windows process transfers include pipes, files and other devices. The script samples the exited child before reaping it where the OS supports that accounting. A missing counter has zero known samples and null percentiles. The separate `consumedBytes` value is the JSONL cursor advance. Cached reads and database journal writes can make process counters quite different. These measurements cannot determine SSD wear.
 
+## Measure a week of build activity
+
+Run `python3 -B Tests/storage_benchmark.py PATH_TO_CLI` with a release build. To change the number of repetitions per view, set `--repeat` to a number from 1 through 10. CI includes the JSON reports in the corresponding `Synthetic-overhead` artifact.
+
+The [storage benchmark](storage_benchmark.py) prepares a fresh, isolated database of about 10 MiB. It simulates one agent and 168 compiler launches across 10,080 consecutive minutes. Each minute contains 4 MB of direct process activity, 196 MB from a compiler and an independent 400 MB host counter. The 2.016 TB of AI activity exists only as numbers in the fixture. Setup never performs that volume of writes.
+
+Each new CLI process reads the same week. The compact view, overview, process chains and individual runs must all report 98% indirect activity. The first 100 rows of the run view must retain totals for all 169 runs including the parent. Comparable counters give a process-to-host ratio of 50%. The Windows fixture uses process transfers and must leave that ratio unknown.
+
+Timings include launching the process and producing JSON. They exclude fixture setup. The test verifies an unchanged row count and database size. Read-only queries can still incur SQLite coordination writes. Windows process I/O includes the JSON pipe. Compare each platform with itself.
+
 ## Interpret regressions
 
 If a watcher fails, read the reported counters before repeating it. A nonzero `bytes` or `events` value means the fixture changed or work was repeated. A `partial` result can occur even when `samples` matches and both counters are zero. Check the reported budget, busy and file-state fields. The benchmark keeps the same pass criteria across saturated and quiet hosts.
