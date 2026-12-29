@@ -6,6 +6,7 @@ import {origin} from './server.mjs'
 import {headers} from './headers.mjs'
 import {download, files, release, repo, docs, version} from './release.mjs'
 
+const classic=version.startsWith('0.7.')
 let server, url
 const get = (path, options) => fetch(url+path, options)
 before(async()=>{
@@ -69,7 +70,7 @@ test('downloads point to one explicit stable release',async()=>{
   assert.match(stable,/x86-64 · X11 or XWayland/)
   assert.throws(()=>download('typo'))
 })
-test('stable Workspace guides keep old bookmarks and link to versioned documentation',async()=>{
+test('stable dashboard guides keep old bookmarks and link to versioned documentation',async()=>{
   const home=await (await get('/')).text()
   const support=await (await get('/support/')).text()
   assert.equal(docs,repo+'/blob/v'+version)
@@ -78,26 +79,74 @@ test('stable Workspace guides keep old bookmarks and link to versioned documenta
   assert.ok(home.includes('New in v'+version))
   assert.ok(home.includes('href="/support/#workspace"') && support.includes('id="workspace"'))
   assert.ok(home.includes('href="/support/#management"') && support.includes('id="management"'))
-  assert.ok(support.includes('Workspace → Analytics') && support.includes('Views → Show CLI query'))
+  assert.ok(support.includes((classic?'Workspace':'Usage')+' → Analytics') && support.includes('Views → Show CLI query'))
   assert.ok(support.includes('private filter values'))
-  assert.ok(support.includes('Workspace → Management') && support.includes('expiring permission'))
+  assert.ok(support.includes((classic?'Workspace':'Fleet')+' → Management') && support.includes('expiring permission'))
   assert.ok(support.includes('Install stable v'+version) && support.includes(download('SHA256SUMS')))
   for(const file of ['ROADMAP.md','METRICS.md','FLEET.md','Desktop/README.md','docs/history.md',
     'docs/analytics.md','docs/execution.md','docs/diagnostics.md','docs/laboratory.md','docs/finance.md',
-    'docs/fleet-management.md']) {
+    'docs/fleet-management.md',...(classic ? [] : ['docs/storage.md','docs/storage-folders.md',
+    'docs/storage-health.md','docs/storage-audit.md','docs/fleet-tools-ui.md','docs/fleet-tools.md',
+    'docs/fleet-coverage.md','docs/quotas.md','docs/storage-linux.md'])]) {
     assert.ok((home+support).includes('href="'+docs+'/'+file),file)
     assert.ok(readFileSync(new URL('../'+file,import.meta.url),'utf8').length>0)
   }
 })
-test('all six Workspace examples are read-only commands from the matching guide',async()=>{
+test('the storage guide and permissions match the published desktop generation',async()=>{
+  const [home,support,privacy]=await Promise.all(['/','/support/','/privacy/'].map(async path=>(await get(path)).text()))
+  if (classic) {
+    assert.doesNotMatch(home+support+privacy,/storage\.png|\/docs\/storage|agentmeter storage|opaque IDs|#storage"/)
+    for(const image of ['storage','storage-chain','storage-fleet'])
+      assert.equal((await get('/'+image+'.png')).status,404)
+    return
+  }
+  assert.doesNotMatch(home+support,/Workspace/)
+  for(const term of ['Largest increase','agentmeter fleet watch --history','agentmeter claude --json',
+                      'agentmeter quotas --account CC --latest --json','No 5h cap'])
+    assert.ok(support.includes(term),term)
+  for(const section of ['Activity','Usage','Performance','Storage','Local AI','Fleet','Diagnostics'])
+    assert.ok(support.includes(section),section)
+  assert.ok(home.includes('href="/#storage"') && home.includes('href="/support/#storage"'))
+  assert.match(home, /src="\/storage.png" width="\d+" height="\d+"/)
+  for(const id of ['overview','build','fleet']){
+    assert.ok(home.includes('aria-controls="'+id+'-example"'))
+    assert.ok(home.includes('<figure id="'+id+'-example">'))
+  }
+  for(const image of ['storage','storage-chain','storage-fleet']){
+    const response=await get('/'+image+'.png')
+    assert.equal(response.status,200)
+    assert.match(response.headers.get('content-type'),/^image\/png/)
+    await response.arrayBuffer()
+  }
+  assert.ok(home.includes('Windows process transfers can include network traffic'))
+  assert.ok(home.includes('completed disk requests'))
+  assert.ok(support.includes('Storage → Overview') && support.includes('Live I/O'))
+  assert.ok(support.includes('Show runs') && support.includes('agentmeter storage writers --since 7d --by chain --labels --json'))
+  assert.ok(support.includes('Measure AI data') && support.includes('Check now'))
+  assert.ok(support.includes('Check disk writes') && support.includes('machine-wide sample'))
+  assert.ok(support.includes('Windows process transfers can include network traffic'))
+  assert.ok(support.includes('Usage → Analytics → Fleet usage') && support.includes('opaque IDs'))
+  assert.ok(support.includes('manage inspect studio storage writers') && support.includes('Read cache'))
+  assert.ok(privacy.includes('audit receipt') && privacy.includes('private paths'))
+  assert.ok(privacy.includes('Storage measurements') && privacy.includes('opaque IDs'))
+})
+test('terminal examples are read-only commands from the matching guide',async()=>{
   const home=await (await get('/')).text()
   const support=await (await get('/support/')).text()
   const examples=[...home.matchAll(/data-command="([^"]+)" data-summary="([^"]+)">([^<]+)<\/button>/g)]
   const sections=['Analytics','Execution tree','Incidents','Model lab','Costs','Management']
   const guides=['analytics','execution','diagnostics','laboratory','finance','fleet-management']
+  if (!classic) {
+    sections.push('Performance','Storage','Drive health')
+    guides.push('diagnostics','storage','storage-health')
+    assert.ok(support.includes('<code>agentmeter storage --since 7d --json</code>'))
+    assert.equal(examples[6][1],'agentmeter impact --since 1h --json')
+    assert.equal(examples[7][1],'agentmeter storage --since 7d --json')
+    assert.equal(examples[8][1],'agentmeter storage health --json')
+  }
   assert.deepEqual(examples.map(match=>match[3]),sections)
   for(const [i,[,command,summary]] of examples.entries()) {
-    assert.match(command,/^agentmeter (analytics|tree|incidents|lab|finance|manage list) [A-Za-z0-9 -]*--json$/)
+    assert.match(command,/^agentmeter (analytics|tree|incidents|lab|finance|manage list|impact|storage) [A-Za-z0-9 -]*--json$/)
     assert.doesNotMatch(command,/--apply|--labels|--scan|--refresh|--sync/)
     assert.ok(summary.length>20)
     const guide=readFileSync(new URL('../docs/'+guides[i]+'.md',import.meta.url),'utf8')
@@ -125,16 +174,17 @@ test('mobile links separate signed downloads from public beta invitations', asyn
   for(const link of [mobile.apk,mobile.apkChecksums,mobile.phoneSource,...[testFlight,playTest].filter(Boolean)])
     assert.ok(page.includes('href="'+link+'"'),link)
   assert.doesNotMatch(page,/appstoreconnect\.apple\.com|play\.google\.com\/console|\.aab"|\.ipa"/)
-  assert.match(betaLinks('','').iosAction,/Awaiting Apple review/)
+  assert.match(betaLinks('','').iosAction,/TestFlight invitation unavailable/)
+  assert.doesNotMatch(page,/awaits Google approval|after Apple review|iPadOS 26\+ · Build \d+/)
   const invitation='https://testflight.apple.com/join/ABcd1234'
   const pending=betaLinks(invitation,'',false,'')
   const optIn='https://play.google.com/apps/testing/io.github.kit3713.agentmeter.mobile'
-  assert.match(pending.playEnrollment,/awaits Google approval/)
+  assert.match(pending.playEnrollment,/Check back for the Play opt-in link/)
   assert.doesNotMatch(pending.playEnrollment,/href=/)
   const enrolled=betaLinks(invitation,'',false,optIn)
   assert.ok(enrolled.playEnrollment.includes('href="'+optIn+'"'))
   assert.match(enrolled.playEnrollment,/Opt in on Google Play/)
-  assert.doesNotMatch(enrolled.playEnrollment,/awaits Google approval/)
+  assert.doesNotMatch(enrolled.playEnrollment,/Check back for/)
   assert.throws(()=>betaLinks(invitation,'',false,'https://play.google.com/apps/testing/another.app'))
   assert.equal(page.includes('href="'+optIn+'"'),Boolean(playTest || closedTest))
   assert.equal(page.includes('id="play-test"'),!playTest)
@@ -144,11 +194,11 @@ test('mobile links separate signed downloads from public beta invitations', asyn
     assert.match(page,/12 Android testers/)
     assert.match(page,/14 consecutive days/)
     assert.match(page,/Join group/)
-    assert.equal(page.includes('awaits Google approval'),!closedTest)
+    assert.equal(page.includes('Check back for the Play opt-in link'),!closedTest)
     assert.equal(page.includes('2. Opt in on Google Play'),Boolean(closedTest))
   }
   assert.match(pending.iosAction,/View TestFlight invite/)
-  assert.match(pending.iosStatus,/after Apple review/)
+  assert.match(pending.iosStatus,/Check availability in TestFlight/)
   assert.ok(pending.playAction.includes(mobile.apk))
   const open=betaLinks(invitation,optIn,true)
   assert.match(open.iosAction,/Join TestFlight/)

@@ -55,9 +55,9 @@ Type the address in the app, for example `monitor.example.ts.net`.
 
 ## Install on Android
 
-For the updated per-machine views, build the Android app from this repository using the steps below. The earlier standalone release is available for the original relay. Download [AI-Pocket-Monitor-1.0.apk](https://github.com/abc3-Mac/ai-pocket-monitor/releases/download/v1.0/AI-Pocket-Monitor-1.0.apk)
-on the phone and open it (Android 10 or later). Android asks you to allow installing from your browser, because it is not
-from the Play Store. There is no iPhone download: build that one yourself, below.
+On Android 10 or later, get the signed standalone APK from [AgentMeter mobile downloads](https://kit3713.github.io/AgentMeter/#mobile). Check its SHA-256 against the accompanying checksum, then open the file on your device. This installation is separate from Google Play testing. The [original relay app](https://github.com/abc3-Mac/ai-pocket-monitor/releases/tag/v1.0) is an earlier project.
+
+For iPhone and iPad, open the [AgentMeter invitation](https://testflight.apple.com/join/r7gJ2RHW) with TestFlight installed. TestFlight displays current availability. You can also [build from source](#build-the-apps).
 
 ## Private testing
 

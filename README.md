@@ -43,6 +43,27 @@ Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/rele
 
 Open **Usage → Quotas → Connect usage… → Connect Claude quotas**, then use your signed-in Claude Code terminal normally. AgentMeter preserves existing status lines and shows whether Claude has sent fresh limits. A token count from Claude Desktop alone does not confirm a subscription report. [Setup details](Desktop/README.md)
 
+## Trace a build
+
+In **Storage → Overview**, select a spike, open **Explore** and group by **Process chain**. Choose **Show runs** to distinguish a single large build from repeated builds. Use **Build folders** to measure space before and after a build. Files that get overwritten can cause heavy writes with little change in disk usage.
+
+```sh
+agentmeter storage --since 7d --compact --json
+agentmeter storage writers --since 7d --by chain --labels --json
+agentmeter manage inspect studio storage writers --since 7d --by chain --source cached --json
+```
+
+Use `--labels` to see tool names privately on this computer. Omit it before sharing output. Replace `studio` with an enrolled alias. The last command reads a previously authorized report. [Request a live report](docs/storage.md#inspect-a-managed-machine) when you need current data. Check the report's coverage before comparing it with [disk activity](docs/storage-audit.md) or [drive health](docs/storage-health.md).
+
+<details>
+<summary>View a sample Storage report</summary>
+
+![Sample report comparing host writes, tool folder growth, compiler activity and drive health](Desktop/screenshots/windows-storage.png)
+
+*The same synthetic workload runs across clients. Windows process transfers can include network traffic. A short disk check can separately measure completed disk requests.*
+
+</details>
+
 ## Explore a model
 
 Select **Compare with** to see two models over the same interval. Check reporting counts for each measurement. [Compare models in the dashboard or CLI](METRICS.md#compare-two-models).
@@ -336,7 +357,7 @@ Each app has a Home Screen widget. The apps only read. They connect to your own 
 
 *The iPhone app with made-up sample readings.*
 
-**Get the app.** [Build either one from source](Phone/README.md#build-the-apps). There is an [earlier Android download](Phone/README.md#install-on-android) for the original relay. The iPhone app has no public download yet.
+**Try the mobile beta.** The [mobile downloads page](https://kit3713.github.io/AgentMeter/#mobile) links to the signed standalone Android APK, the Android tester group and the [TestFlight invitation](https://testflight.apple.com/join/r7gJ2RHW). Check availability on your device. Installing the APK does not enroll you in Google Play testing. You can also [build either app from source](Phone/README.md#build-the-apps).
 
 **Connect it.** Both apps read one private HTTPS feed. On a Mac, Windows computer or Linux server, enable the [built-in aggregator](FLEET.md#private-phone-connection) for fleet totals, individual machines, limits and savings. The aggregator listens only on loopback. Configure a private HTTPS proxy to reach it from the phone. Keep the full address private.
 

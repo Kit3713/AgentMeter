@@ -2,7 +2,7 @@
 <div class="kicker">Support · v{{v}}</div><h1>Getting started</h1>
 <p>Choose a <a href="/#download">desktop download</a>, then open AgentMeter and review the sources it found. The first scan builds a local index of available usage records. Larger histories can take a few passes.</p>
 <div class="guide-links" role="navigation" aria-label="Support topics">
-  <a href="#install">Installation</a><a href="#workspace">Workspace</a><a href="#management">Fleet access</a>
+  <a href="#install">Installation</a><a href="#workspace">{{guide}}</a>{{#unified}}<a href="#storage">Storage</a>{{/unified}}<a href="#management">Fleet access</a>
   <a href="#phone">Mobile beta</a><a href="#missing">Missing readings</a>
 </div>
 <h2 id="install">Install stable v{{v}}</h2>
@@ -14,10 +14,13 @@
 </ul>
 <p>For a server, extract the Windows or Linux CLI archive and keep its files together. In the directory containing the executable, use <code>.\agentmeter.exe --help</code> in PowerShell or <code>./agentmeter --help</code> on Linux. Without a dashboard, <a href="{{docs}}/docs/history.md#start-or-resume-an-import">start a local import</a> before querying history.</p>
 <section id="workspace" aria-labelledby="engine-preview">
-<h2 id="engine-preview">Explore Workspace</h2>
-<p>The desktop apps and CLI use a shared Swift engine for local history, cost estimates and analysis. Open <strong>Workspace</strong> in the sidebar. On a narrow window, choose a section from the menu at the top.</p>
+{{#classic}}<h2 id="engine-preview">Explore Workspace</h2>
+<p>The desktop apps and CLI use a shared Swift engine for local history, cost estimates and analysis. Open <strong>Workspace</strong> in the sidebar. On a narrow window, choose a section from the menu at the top.</p>{{/classic}}
+{{#unified}}<h2 id="engine-preview">Explore the dashboard</h2>
+<p>Start in <strong>Activity</strong> for running agents, then open <strong>Performance</strong> for CPU and memory. Each sidebar section groups related views. Look under <strong>Usage</strong> for History, Analytics, Quotas and Costs.</p>
+<p>To find which session drove a spike, start with all providers and narrow the time range.</p>{{/unified}}
 <ol>
-  <li>Choose <strong>Workspace → Analytics</strong>, then <strong>This machine</strong> and <strong>Provider</strong>. Select the last seven days and enable <strong>Compare</strong>.</li>
+  <li>Choose <strong>{{usageArea}} → Analytics</strong>, then <strong>This machine</strong> and <strong>Provider</strong>. Select the last seven days and enable <strong>Compare</strong>.</li>
   <li>Select a busy hour on the heatmap. Follow a provider into an account, model and session. Check the reporting counts. A dash marks an unavailable value. A zero can be a measured result.</li>
   <li>Save the view to reuse the filters. CSV and JSON exports mask names by default. <strong>Views → Show CLI query</strong> shows the exact time boundaries and can include private filter values.</li>
 </ol>
@@ -26,24 +29,70 @@
 <p>Use <a href="{{docs}}/docs/analytics.md">the Analytics guide</a> to interpret gaps and compare agent lifetimes. Review <a href="{{docs}}/docs/history.md">history and recovery</a> before changing retention. Source logs, backups and exports have separate lifetimes.</p>
 <h2 id="investigate">Investigate a change</h2>
 <ul>
-  <li><a href="{{docs}}/docs/execution.md">Execution tree</a> separates a session’s own usage from its branch total. A helper’s usage already counts toward that branch.</li>
-  <li><a href="{{docs}}/docs/diagnostics.md">Incidents</a> compares recent observations with a baseline. Check the evidence and sample counts before deciding what caused a spike.</li>
-  <li><a href="{{docs}}/docs/laboratory.md">Model lab</a> reads timing records from a Local AI usage folder. Compare similar workloads on the same machine. A running model server alone supplies no request timings.</li>
-  <li><a href="{{docs}}/docs/finance.md">Costs</a> separates estimated API charges from subscriptions and bills you enter. These amounts can overlap.</li>
+  <li><a href="{{docs}}/docs/execution.md">{{#unified}}Activity → {{/unified}}Execution tree</a> separates a session’s own usage from its branch total. A helper’s usage already counts toward that branch.</li>
+  <li><a href="{{docs}}/docs/diagnostics.md">{{#unified}}Diagnostics → {{/unified}}Incidents</a> compares recent observations with a baseline. Check the evidence and sample counts before deciding what caused a spike.</li>
+  <li><a href="{{docs}}/docs/laboratory.md">{{#unified}}Local AI → {{/unified}}Model lab</a> reads timing records from a Local AI usage folder. Compare similar workloads on the same machine. A running model server alone supplies no request timings.</li>
+  <li><a href="{{docs}}/docs/finance.md">{{#unified}}Usage → {{/unified}}Costs</a> separates API estimates from the bills and subscriptions you enter. A bill can include a plan fee, so adding the figures can count a cost twice. A missing price stays unknown.</li>
 </ul>
-<p><a href="/#cli">Try the Workspace commands</a> or <a href="/#download">get the desktop app</a>.</p>
+<p><a href="/#cli">Try the terminal commands</a> or <a href="/#download">get the desktop app</a>.</p>
 </section>
+{{#unified}}
+<section id="storage" aria-labelledby="storage-guide">
+<h2 id="storage-guide">Investigate disk writes and growth</h2>
+<p>Open <strong>Storage → Overview</strong>. Start with the last seven days and check both host and app coverage. Gaps count as missing time. Use <strong>Live I/O</strong> for what is happening now.</p>
+<ol>
+  <li><strong>Trace a spike.</strong> Select a bar, open <strong>Explore</strong> and group by <strong>Process chain</strong>. Select the compiler and choose <strong>Show runs</strong> to see whether repeated builds drove the spike. Older history can have totals without writer names.</li>
+  <li><strong>Find what grew.</strong> Choose <strong>Measure AI data</strong> to check known folders for models, worktrees, caches and logs on your home volume. After two complete scans, <strong>Largest increase</strong> names the folder that gained the most space. Use <strong>Add folder</strong> for a project and <strong>Scan now</strong> before and after the next build. Growth in a shared project cannot tell you who created a file.</li>
+  <li><strong>Check the SSD.</strong> Choose <strong>Check now</strong> and open <strong>Details</strong>. Supported drives can report lifetime host writes and the manufacturer’s estimate of endurance used. Check the same drive again later to see changes when AgentMeter can match the readings. Device support and permissions vary.</li>
+</ol>
+<p>For a read-only summary, use the following command. It reads saved measurements without starting a scan or checking drive health.</p>
+<pre class="guide-query"><code>agentmeter storage --since 7d --json</code></pre>
+<details><summary>Which tools did an agent launch?</summary>
+<p>Rank the recorded chains for the same period. Compare direct writes with child activity, then use the <a href="{{docs}}/docs/storage.md#trace-a-write-spike">run filter</a> to inspect an individual build.</p>
+<pre class="guide-query"><code>agentmeter storage writers --since 7d --by chain --labels --json</code></pre>
+<p>Use <code>--labels</code> only for private local inspection. Omit it when sharing output. Check <strong>Coverage</strong> for gaps. A tool that starts and finishes between polls can go unobserved. On Windows the ranking can include non-disk transfers.</p>
+</details>
+<details><summary>How do I check what reached the disk during a build?</summary>
+<p>While the build is running, choose <strong>Check disk writes</strong>. Review the scope, allow one machine-wide sample and start the check. It runs for 1 to 30 seconds using your existing permissions.</p>
+<ul>
+  <li><strong>macOS</strong> compares process counters, system disk activity and available NVMe host writes.</li>
+  <li><strong>Windows</strong> can match completed disk requests to threads that belong to your AI processes throughout the check.</li>
+  <li><strong>Linux</strong> compares whole-disk activity with writes charged to eligible groups containing only AI processes and their children. A shared terminal or missing <code>io.stat</code> can prevent attribution. Check the <a href="{{docs}}/docs/storage-linux.md">Linux counter guide</a> for the meaning of each result.</li>
+</ul>
+<p>Check the coverage notes. Delayed writes and short-lived tools can escape the sample. If the system withholds a counter, AgentMeter leaves it unknown. See <a href="{{docs}}/docs/storage-audit.md">how the disk check works</a>.</p>
+</details>
+<details><summary>Why did writes exceed the space I lost?</summary><p>Replacing a 2 GB file ten times can generate about 20 GB of writes while leaving just one 2 GB file. Temporary builds can also disappear after a job. Compare scans of the same folders. Shared blocks and snapshots can affect how much space a cleanup frees.</p></details>
+<details><summary>Can I assign a percentage of SSD wear to AI?</summary><p>A drive reports numbers for all workloads together. App counters can differ because of caching, deferred writes and activity on other volumes. Windows process transfers can include network traffic. Compare the same time window and check coverage. A process-to-host ratio cannot tell you an app’s share of drive wear.</p></details>
+<details><summary>How do I catch the next spike?</summary><p>Set a weekly write alert in Storage. It flags 80% of the limit you choose over the latest seven days. For ongoing comparisons, you can schedule folder scans and health checks separately every six or 24 hours. Both start in manual mode. A drive check can wake a sleeping device.</p></details>
+<p>See <a href="{{docs}}/docs/storage.md">write measurements and weekly alerts</a>, <a href="{{docs}}/docs/storage-folders.md">project scans</a> and <a href="{{docs}}/docs/storage-health.md">drive health and SMART imports</a>.</p>
+</section>
+{{/unified}}
 <h2 id="management">Manage Fleet access</h2>
-<p>Start with <a href="{{docs}}/FLEET.md">Fleet monitoring</a>. In <strong>Workspace → Management</strong>, check the machine, route and age of the cached report. A stale report cannot establish current activity.</p>
+<p>Start with <a href="{{docs}}/FLEET.md">Fleet monitoring</a>. In <strong>{{managementArea}} → Management</strong>, check the machine, route and age of the cached report. A stale report cannot establish current activity.</p>
+{{#unified}}<p>In the sidebar, choose <strong>This computer</strong> and select a directly enrolled machine. Check the host, source, age and coverage. <strong>Read cache</strong> uses the most recent authorized answer to that same question. Review a live read to request a new report. A cache miss means there is no matching snapshot.</p>
+<p>For example, to investigate repeated builds on a server, select <strong>Storage → Write attribution</strong>, group by run and open a process chain. The CLI uses the same reports. Replace <code>studio</code> with your enrolled machine.</p>
+<pre class="guide-query"><code>agentmeter manage tools studio --json
+agentmeter manage inspect studio storage writers --by chain --since 7d --source live --json</code></pre>
+<p>See <a href="{{docs}}/docs/fleet-tools-ui.md">desktop tools</a>, <a href="{{docs}}/docs/fleet-tools.md">CLI filters</a> and <a href="{{docs}}/docs/fleet-coverage.md">permissions and saved views</a>. Inspections run on the selected machine. A disk check, scheduled scan or budget change requires a separate preview and approval.</p>
+<details><summary>How do I keep history on a server without a dashboard?</summary>
+<p>On the server, run <code>agentmeter fleet watch --history</code> as the reporting user. Leave it running for ongoing samples. It also polls configured Fleet connections. With the right grants, a controller can read archived tokens, write history and the latest saved folder scans. A missing live session count stays unknown.</p>
+<p>See <a href="{{docs}}/docs/fleet-management.md#recover-missing-history">history collection and recovery</a> before setting up a second collector.</p></details>
+<p>For a historical breakdown, the reporting machine grants read-only access to resources, usage and opaque IDs. The controller must also opt in and synchronize those details. Open <strong>Usage → Analytics → Fleet usage</strong> and select a machine. Follow the provider and account to the model, session and helper. <strong>Unassigned</strong> can mean an older reporter or incomplete permission coverage.</p>
+<p><a href="{{docs}}/docs/fleet-management.md#inspect-a-machines-historical-usage">Set up detailed history</a> on a direct connection. Identifiers can link activity over time, so keep exports private.</p>{{/unified}}
 <p>Monitoring gives no control rights. Remote changes require separate enrollment over a restricted SSH connection and an expiring permission on the target. Review the machine identity and proposed change before approval. The <a href="{{docs}}/docs/fleet-management.md">management guide</a> covers access, audit history and revocation.</p>
 <h2 id="phone">Try the mobile beta</h2>
 <p>For Google Play, see <a href="/#mobile">Android testing</a>. During closed testing, join the tester group and opt in on Play with the same Google account. If you see “App unavailable” after enrollment opens, check which account is active in the Play Store.</p>
 <p>Check <a href="/#mobile">mobile downloads</a> for current availability. On Android 10 or later, download the signed APK from the project’s GitHub release. Compare its SHA-256 with the release checksum before opening it. If prompted, allow installation from that source only for this install. Get updates here. The APK installs separately from Google Play and does not enroll you in a Play test.</p>
-<p>On iPhone and iPad, install Apple’s <a href="https://apps.apple.com/app/testflight/id899247664">TestFlight</a> first. Open the <a href="/#ios">AgentMeter invitation</a> and tap Accept when enrollment opens. If TestFlight says the beta is unavailable, check back after Apple approves the build.</p>
+<p>On iPhone and iPad, install Apple’s <a href="https://apps.apple.com/app/testflight/id899247664">TestFlight</a> first. Open the <a href="/#ios">AgentMeter invitation</a> on that device. TestFlight shows whether you can join and which build is available.</p>
 <p>Tap <strong>Explore a sample fleet</strong> to try the dashboard offline. For real activity, follow the <a href="{{phoneSource}}">private feed setup</a>. Never post your feed URL or unredacted screenshots in a bug report.</p>
 <h2 id="missing">Missing readings?</h2>
 <details open><summary>My agent is running but shows no usage</summary><p>Check Diagnostics for the log folders and timestamps. Run a normal task in the provider’s own app. A running process can exist without recent token records. On Windows, a tool running inside WSL may need a Linux reporter.</p></details>
-<details><summary>I see tokens but no subscription limits</summary><p>Check that the provider CLI is signed in to your subscription. In Quotas, connect Claude Code’s status line or enable the supported provider checks in Settings. An eligible response may be needed. A missing percentage means the provider has not supplied a fresh reading.</p></details>
+<details id="subscription-check"><summary>I see tokens but no subscription limits</summary><p>Check that the provider CLI is signed in to your subscription. In Quotas, connect Claude Code’s status line or enable the supported provider checks in Settings. An eligible response may be needed. A missing percentage means the provider has not supplied a fresh reading.</p>
+{{#unified}}<p>For the default Claude profile, compare today’s token counts with the latest saved plan reading. Both commands read local data.</p>
+<pre class="guide-query"><code>agentmeter claude --json
+agentmeter quotas --account CC --latest --json</code></pre>
+<p>A weekly-only plan can show <strong>No 5h cap</strong> with a valid seven-day percentage. If the weekly value disappeared at year-end, update AgentMeter to a build that reads reset dates with an explicit year. See <a href="{{docs}}/docs/quotas.md">subscription limits and troubleshooting</a>.</p>{{/unified}}
+</details>
 <details><summary>How do I connect my phone?</summary><p>Enable the aggregator in Fleet on your desktop or server. Install the <a href="/#mobile">phone companion</a> and enter the private HTTPS feed address. Keep the feed on your private network. The public website and the download packages above do not provide a hosted fleet service.</p></details>
 <h2 id="feedback">Share feedback</h2><p>Use <a href="{{repo}}/discussions">Discussions</a> for setup questions or <a href="{{repo}}/issues/new/choose">file an issue</a> with your operating system, version and steps to reproduce. Use made-up data. Remove names, paths, session IDs, credentials and private URLs. Report sensitive issues <a href="{{repo}}/security/advisories/new">privately</a>.</p>
 </section>

@@ -59,7 +59,76 @@ Exit 0 means all workload checks passed and no comparable threshold was exceeded
 
 To collect pre-bridge evidence on macOS or Linux, add `--legacy` when generating the baseline. The previous native helper requires a synthetic SQLite archive and snapshot seeded before timing. The previous Qt helper rescans logs with an explicit date range. Neither supports the index or watch command. The report marks comparisons between different query methods as informational. Only like-for-like phases contribute to a regression decision. Legacy Windows profiles cannot be isolated by changing HOME, so the harness declines that mode on Windows.
 
-CI stores one synthetic report for each desktop OS with the workflow artifacts. These runs check accounting invariants. Differences across separate hosted machines do not establish a performance change.
+CI stores index and storage reports for each desktop OS with the workflow artifacts. These runs check accounting invariants. Differences across separate hosted machines do not establish a performance change.
+
+## 0.8.0 on three physical machines
+
+These trials used the same Apple M5 Max, Windows 11 laptop and Ryzen 7 Linux server as the [earlier trials](#physical-systems-during-070-development). They ran at reduced priority alongside other work. The Mac used the signed native helper. Windows used the desktop package's console executable and Linux used its standalone CLI. The 0.8.0 clients came from `88f7e4c` and `41a17ae` with identical CLI and shared-engine sources. Separate Windows builds had distinct executable digests.
+
+### Short queries and an unchanged index
+
+Each row shows the median of six runs. A run used 2,000 distinct events, five warm repetitions and a five-poll watcher. Each version went first in three pairs. Idle CPU and I/O cover the entire watcher, including startup. Windows measures transfers, including pipes. The other systems measure process storage I/O.
+
+| Client | Launch ms | Import ms | Query ms | Query peak MiB | Idle CPU ms | Idle reads B | Idle writes B |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Mac 0.7.0 | 12.0 | 154.8 | 24.7 | 9.55 | 13.9 | 10,240 | 36,864 |
+| Mac 0.8.0 | 12.0 | 130.8 | 28.1 | 9.82 | 14.1 | 4,096 | 36,864 |
+| Windows 0.7.0 | 41.4 | 185.7 | 86.4 | 24.46 | 70.3 | 90,632 | 295 |
+| Windows 0.8.0 | 47.5 | 157.0 | 93.6 | 24.71 | 85.9 | 90,632 | 295 |
+| Linux 0.7.0 | 20.2 | 344.9 | 46.3 | 38.50 | 29.4 | 0 | 32,768 |
+| Linux 0.8.0 | 22.4 | 324.8 | 48.9 | 39.04 | 31.6 | 0 | 32,768 |
+
+Earlier standalone runs flagged 13 Mac, 11 Windows and 17 Linux measurements against saved release baselines. In the six paired trials, none of the 50 comparisons on either Unix system crossed the threshold. Windows retained one flag. Median CPU time for a new process checking an unchanged index rose from 54.7 to 70.3 ms. An additional 32 alternating checks per version on two identically seeded profiles recorded medians of 62.5 and 78.125 CPU ms. The Windows CPU samples move in 15.625 ms increments. Wall time rose from 59.0 to 62.7 ms. Both versions transferred 49,352 bytes in and 252 out per request and imported zero new events.
+
+The Windows check above includes launching a process for each request. In another alternating comparison, 12 launches of each version took a median 43.7 and 44.7 ms respectively. Two persistent watchers per version each polled 60 times, one second apart. All four advanced the cursor by zero bytes and transferred 298 bytes out. Mean CPU time over 60 polls was 164 ms in 0.7.0 and 156 ms in 0.8.0. These samples help distinguish startup and reindex costs from continuous monitoring. Two observations per version are too few to establish a steady-state improvement.
+
+### A week of compiler activity
+
+The [weekly benchmark](#measure-a-week-of-build-activity) reconciled all 10,080 minutes on each system. The database was 10,465,280 bytes. We used the signed Mac helper and the Windows and Linux packages from [the release run](https://github.com/Kit3713/AgentMeter/actions/runs/52599259578). Times are medians of three new CLI processes per view. Memory is the median peak during the overview query.
+
+| Client | Compact ms | Overview ms | Chains ms | Runs ms | Overview peak MiB |
+|---|---:|---:|---:|---:|---:|
+| Mac | 153 | 293 | 239 | 236 | 17.42 |
+| Windows | 892 | 1,583 | 1,322 | 1,370 | 25.24 |
+| Linux | 220 | 464 | 382 | 383 | 41.47 |
+
+The median overview recorded 36 KiB of process writes on the Mac and 80 KiB on Linux. The earlier Linux run recorded 32 KiB. On Windows it transferred 9,837 bytes out, including the report. Each query opened the existing archive. Folder scans, device queries, inference and real build workloads were outside this test.
+
+### Half a million events and 60 polls
+
+Each Qt console indexed 106,205,558 bytes of synthetic data spanning 24 hours. The long trials used `91ac08b` on the Mac and `88f7e4c` on Windows and Linux. Cold import is one observation. Query and launch times are medians of seven. We collected all 60 polls one minute apart. No watcher consumed a new source byte or inserted a record. The CPU and I/O columns cover the entire watcher process, including startup.
+
+| System | Cold import s | Warm launch ms | Query ms | Idle CPU ms | Idle peak MiB | Idle reads B | Idle writes B |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| macOS | 8.58 | 19.3 | 710 | 70.0 | 14.44 | 827,392 | 4,096 |
+| Windows | 17.96 | 46.6 | 1,969 | 265.6 | 25.02 | 94,728 | 301 |
+| Linux | 15.64 | 17.4 | 1,102 | 84.7 | 38.39 | 78,749,696 | 32,768 |
+
+The comparison with the [earlier development builds](#physical-systems-during-070-development) flagged 10 Mac measurements, three on Windows and 15 on Linux. Windows watcher CPU rose from 187.5 to 265.6 ms over 59 minutes. Its transfer counts were unchanged. The one-minute load average on Linux was 15.33 at the start and 15.86 at the end on 16 logical CPUs. Linux charged 75.1 MiB of reads to the watcher, even though it consumed zero log bytes. Its process counters include program and database I/O. These measurements cannot identify which files accounted for the reads.
+
+### Linux comparison with the previous stable release
+
+On the same 16-CPU Linux server, we gave 0.7.0 and 0.8.0 separate temporary databases and byte-identical copies of the two logs. Each client imported all 500,000 events once. Both then read both archives in alternating order. The one-minute load average was 20.29 at the start and 19.07 at the end.
+
+| Linux CLI | Import wall s | Import CPU s | Import writes MiB | Median query ms | Query writes KiB |
+|---|---:|---:|---:|---:|---:|
+| 0.7.0 | 13.88 | 7.14 | 287.92 | 800.3 | 80 |
+| 0.8.0 | 15.59 | 7.07 | 285.82 | 804.9 | 80 |
+
+Each of the 16 model queries returned 14.5 million tokens and both indexes passed integrity checks. The 0.8.0 import took 12.3% longer in this pair. One import per version under load cannot separate storage wait and scheduling effects from a change to the program. Five unchanged polls used 29.2 and 23.0 ms of CPU respectively and recorded 80 KiB of writes each. Neither watcher advanced its cursor.
+
+### Recheck on a single large archive
+
+The Mac Qt query took 710 ms in the long trial compared with 546 ms in the [earlier development run](#physical-systems-during-070-development). We repeated it on a single temporary index shared by the Qt CLIs and signed Mac helpers. The 0.7.0 Qt reader imported 500,000 events spanning 24 hours. Every reader reconciled the same 14.5 million tokens. After a warm-up, eight rounds rotated the order so each reader took each position twice. The one-minute load average was 13.26 before and 13.16 afterward on 18 logical CPUs.
+
+| Mac client | Median query ms | Median CPU ms | Process writes per query |
+|---|---:|---:|---:|
+| Qt 0.7.0 | 581.8 | 567.9 | 36 KiB |
+| Qt 0.8.0 | 601.9 | 587.3 | 36 KiB |
+| Signed helper 0.7.0 | 610.8 | 596.2 | 36 KiB |
+| Signed helper 0.8.0 | 613.1 | 595.4 | 36 KiB |
+
+The larger elapsed-time difference did not recur in this comparison. Foreground activity, the filesystem cache and the number of records matching a real query can change results.
 
 ## Development measurements
 

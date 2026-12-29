@@ -4,7 +4,8 @@
     <div class="pitch">
       <a class="version" href="{{release}}"><i></i> Stable v{{v}} <span></span> Release notes {{icon:arrow}}</a>
       <h1 id="headline">Task Manager<br>for <em>AI</em></h1>
-      <p>Find the session behind a token spike. Check estimated costs, plan limits and the processes using your CPU and memory.</p>
+      {{#classic}}<p>Find the session behind a token spike. Check estimated costs, plan limits and the processes using your CPU and memory.</p>{{/classic}}
+      {{#unified}}<p>Find the session behind a token spike. Check cost estimates and plan limits. See which tools are writing to disk and where the files pile up.</p>{{/unified}}
       <div class="actions">
         <a class="button primary" href="#download">{{icon:download}} Download</a>
         <a class="button" href="{{repo}}">{{icon:github}} View on GitHub</a>
@@ -49,20 +50,60 @@
       <article>{{icon:cpu}}<div><h3>Compare local models</h3><p>Use Model lab to compare time to first token and generation speed across versions. Check sample counts and see which workloads match.</p></div></article>
       <a class="text-link" href="{{docs}}/METRICS.md">How measurements work {{icon:external}}</a>
     </div>
-    <figure><a href="/agents.png" aria-label="Open full-size Windows dashboard screenshot"><img loading="lazy" src="/agents.png" width="1028" height="749" alt="Windows dashboard with example agent sessions, usage rings and CPU measurements"></a><figcaption>Windows dashboard · Sample data</figcaption></figure>
+    <figure><a href="/agents.png" aria-label="Open full-size Windows dashboard screenshot"><img loading="lazy" src="/agents.png" {{agentsSize}} alt="Windows dashboard with sample agent activity and resource measurements"></a><figcaption>Windows dashboard · Sample data</figcaption></figure>
   </div>
   <aside id="preview" aria-labelledby="preview-title">
     <div>
       <div class="kicker">New in v{{v}}</div>
-      <h3 id="preview-title">One Swift engine for desktop and CLI</h3>
-      <p>On macOS, Windows and Linux, the app and CLI calculate token usage and API estimates from the same local history. Open Workspace to save filters or see the exact query behind an Analytics chart.</p>
+      {{#classic}}<h3 id="preview-title">One Swift engine for desktop and CLI</h3>
+      <p>On macOS, Windows and Linux, the app and CLI calculate token usage and API estimates from the same local history. Open Workspace to save filters or see the exact query behind an Analytics chart.</p>{{/classic}}
+      {{#unified}}<h3 id="preview-title">One layout across macOS, Windows and Linux</h3>
+      <p>Follow a job in Activity, check its resource use in Performance and open Usage to compare token counts, quotas and costs. The desktop and CLI use the same Swift engine and local history.</p>{{/unified}}
     </div>
     <div class="actions">
-      <a class="text-link" href="/support/#workspace">Workspace guide {{icon:arrow}}</a>
+      <a class="text-link" href="/support/#workspace">{{guide}} guide {{icon:arrow}}</a>
       <a class="text-link" href="{{docs}}/ROADMAP.md">Roadmap {{icon:external}}</a>
     </div>
   </aside>
 </section>
+{{#unified}}
+<section id="storage" class="wrap block split" aria-labelledby="storage-title">
+  <div>
+    <div class="kicker">Storage</div>
+    <h2 id="storage-title">What filled the drive?</h2>
+    <p>A compiler can rewrite the same files all day. Check both the volume of writes and the size of the files it leaves behind.</p>
+    <dl>
+      <dt>Space</dt><dd>Measure local models, logs and worktrees. Track changes in the build folders you choose.</dd>
+      <dt>Writes</dt><dd>Pick a spike and follow the agent through its build tools to the compiler. Compare direct and child activity with host writes.</dd>
+      <dt>Wear</dt><dd>Check endurance and lifetime writes where the SSD reports them. Wear applies to the whole drive.</dd>
+    </dl>
+    <div class="actions"><a class="text-link" href="/support/#storage">Trace a spike {{icon:arrow}}</a><a class="text-link" href="{{docs}}/docs/storage-health.md">Drive health {{icon:external}}</a></div>
+  </div>
+  <div class="storage-gallery">
+    <div class="storage-views" role="group" aria-label="Sample storage reports">
+      <input type="radio" id="overview-shot" name="sample" aria-controls="overview-example" checked>
+      <label for="overview-shot">Overview</label>
+      <input type="radio" id="build-shot" name="sample" aria-controls="build-example">
+      <label for="build-shot">Build chain</label>
+      <input type="radio" id="fleet-shot" name="sample" aria-controls="fleet-example">
+      <label for="fleet-shot">Fleet</label>
+      <figure id="overview-example">
+        <a href="/storage.png" aria-label="Open full-size storage overview"><img loading="lazy" src="/storage.png" {{storageSize}} alt="Storage overview with sample host writes, AI tool folders and drive readings"></a>
+        <figcaption>Four compiler runs wrote 314 GB. The build folder grew by 35.2 GB.</figcaption>
+      </figure>
+      <figure id="build-example">
+        <a href="/storage-chain.png" aria-label="Open full-size build chain"><img loading="lazy" src="/storage-chain.png" {{chainSize}} alt="AgentMeter follows Claude through xcodebuild to the clang compiler"></a>
+        <figcaption>Claude started xcodebuild. Its compiler accounted for all 314 GB in this chain.</figcaption>
+      </figure>
+      <figure id="fleet-example">
+        <a href="/storage-fleet.png" aria-label="Open full-size managed report"><img loading="lazy" src="/storage-fleet.png" {{fleetSize}} alt="A cached report from a Linux machine shows process chains, its age and partial coverage"></a>
+        <figcaption>Inspect a Linux build from Windows. Check the age and coverage of the cached report before acting.</figcaption>
+      </figure>
+    </div>
+    <p>Sample data. Windows process transfers can include network traffic. Use a disk check for completed disk requests.</p>
+  </div>
+</section>
+{{/unified}}
 <section id="fleet" class="tint">
   <div class="wrap block split fleet">
     <div class="phones"><img loading="lazy" src="/fleet.png" alt="AgentMeter companion showing a sample fleet" width="722" height="1568"><img loading="lazy" src="/models.png" alt="Phone view of sample local model speeds and savings" width="722" height="1568"></div>
@@ -70,7 +111,8 @@
       <div class="kicker">Fleet</div>
       <h2>Your machines,<br>one view.</h2>
       <p>Check usage and resource load across desktops and servers. Read reports over SSH, from a private shared folder or through a linked aggregator.</p>
-      <p class="control-note">Fleet starts with monitoring. Remote changes require separate enrollment and permission from the target machine. Review one machine at a time before applying a change.</p>
+      {{#classic}}<p class="control-note">Fleet starts with monitoring. Remote changes require separate enrollment and permission from the target machine. Review one machine at a time before applying a change.</p>{{/classic}}
+      {{#unified}}<p class="control-note">Select an enrolled machine to inspect its agents, limits, costs, drive health or build activity. Save the view or export a report, even for a headless server. Changes need separate permission and approval.</p>{{/unified}}
       <aside><b>Mobile companions</b><p>Explore a sample fleet offline, or connect to your own AgentMeter server over LAN or VPN. Keep your HTTPS feed address private.</p></aside>
       <div class="actions"><a class="text-link" href="{{docs}}/FLEET.md">Fleet setup {{icon:external}}</a><a class="text-link" href="/support/#management">Access controls {{icon:arrow}}</a><a class="text-link" href="#mobile">Mobile beta {{icon:arrow}}</a></div>
     </div>
@@ -79,8 +121,8 @@
 <section class="wrap block split cli" id="cli" aria-labelledby="cli-title">
   <div>
     <div class="kicker">Command line</div>
-    <h2 id="cli-title">From Workspace to terminal</h2>
-    <p>Choose a Workspace section to see a matching command. Each example reads local history or cached reports without calling a model.</p>
+    <h2 id="cli-title">From {{#classic}}Workspace{{/classic}}{{#unified}}dashboard{{/unified}} to terminal</h2>
+    <p>Choose a view to see its command. Each example reads local data or cached reports without calling a model.</p>
     <a class="text-link" href="{{docs}}/README.md#dashboard-and-command-line">CLI reference {{icon:external}}</a>
   </div>
   <div class="terminal">
@@ -89,13 +131,16 @@
       <code id="command">agentmeter --help</code>
       <p id="example">List commands and filters for your installed version.</p>
     </div>
-    <div class="cmds" role="group" aria-label="Workspace commands">
+    <div class="cmds" role="group" aria-label="{{guide}} commands">
       <button aria-pressed="true" data-command="agentmeter analytics --since 7d --by provider --compare --heatmap --json" data-summary="Compare seven days of provider activity with the preceding period and inspect the hourly heatmap.">Analytics</button>
       <button aria-pressed="false" data-command="agentmeter tree --since 1h --json" data-summary="Follow the last hour of sessions, helpers and linked jobs. Each branch total includes its children.">Execution tree</button>
       <button aria-pressed="false" data-command="agentmeter incidents --severity warning --details --json" data-summary="Check warnings against earlier measurements. Review the sample counts and suggested next step.">Incidents</button>
       <button aria-pressed="false" data-command="agentmeter lab --since 24h --json" data-summary="Review the past day of local requests. Latency and speed need timing data from your runtime.">Model lab</button>
       <button aria-pressed="false" data-command="agentmeter finance --compact --json" data-summary="Review this month’s API estimate alongside the bills and subscription fees you entered. The amounts can overlap.">Costs</button>
       <button aria-pressed="false" data-command="agentmeter manage list --json" data-summary="List cached machines and check the age of their reports. This command makes no remote connection.">Management</button>
+      {{#unified}}<button aria-pressed="false" data-command="agentmeter impact --since 1h --json" data-summary="Check average CPU use and peak memory over the last hour. The coverage fields show how much of the hour was measured.">Performance</button>
+      <button aria-pressed="false" data-command="agentmeter storage --since 7d --json" data-summary="Review seven days of measured writes, coverage and saved folder sizes. Windows process transfers can include network traffic.">Storage</button>
+      <button aria-pressed="false" data-command="agentmeter storage health --json" data-summary="Check free space and read the last saved drive counters without starting a new health check. Look at the capture time before comparing readings.">Drive health</button>{{/unified}}
     </div>
   </div>
 </section>
@@ -125,7 +170,7 @@
     </article>
     <article id="ios">
       {{icon:mac}}<h3>iPhone &amp; iPad</h3>
-      <p>iOS or iPadOS 26+ · Build 3<br>{{iosStatus}}</p>
+      <p>iOS or iPadOS 26+<br>{{iosStatus}}</p>
       {{iosAction}}
       <a href="{{phoneSource}}/ios">Browse iOS source {{icon:external}}</a>
     </article>

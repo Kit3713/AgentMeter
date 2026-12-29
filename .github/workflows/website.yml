@@ -2,9 +2,9 @@ name: AgentMeter website
 on:
   workflow_dispatch:
   push:
-    paths: ['website/**', '.github/workflows/website.yml', 'Packaging/AgentMeter.png', 'Desktop/screenshots/windows-agents.png', 'Phone/docs/iphone-*.png', 'Logos/**', 'LICENSE']
+    paths: ['website/**', '.github/workflows/website.yml', 'Packaging/AgentMeter.png', 'Desktop/screenshots/windows-agents.png', 'Desktop/screenshots/windows-storage*.png', 'Phone/docs/iphone-*.png', 'Logos/**', 'LICENSE']
   pull_request:
-    paths: ['website/**', '.github/workflows/website.yml', 'Packaging/AgentMeter.png', 'Desktop/screenshots/windows-agents.png', 'Phone/docs/iphone-*.png', 'Logos/**', 'LICENSE']
+    paths: ['website/**', '.github/workflows/website.yml', 'Packaging/AgentMeter.png', 'Desktop/screenshots/windows-agents.png', 'Desktop/screenshots/windows-storage*.png', 'Phone/docs/iphone-*.png', 'Logos/**', 'LICENSE']
 permissions:
   contents: read
 jobs:

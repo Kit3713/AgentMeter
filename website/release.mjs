@@ -1,5 +1,5 @@
 // Only change this after the public release has the complete set of downloads.
-export const version = '0.7.0'
+export const version = '0.8.0'
 export const repo = 'https://github.com/Kit3713/AgentMeter'
 export const release = repo + '/releases/tag/v' + version
 export const docs = repo + '/blob/v' + version
@@ -40,10 +40,10 @@ export function betaLinks(ios,play,approved=false,closed=closedTest) {
     groupButton: closed ? 'button' : 'button primary',
     playEnrollment: closed
       ? '<a class="button primary" href="'+closed+'">2. Opt in on Google Play</a>'
-      : '<p class="review">Play opt-in awaits Google approval</p>',
-    playStep: closed ? 'Use the same account to opt in on Google Play and install AgentMeter.' : 'Return here after Google approves the test to opt in on Play with the same account.',
-    iosStatus: ios && approved ? 'Open to testers on TestFlight' : 'Enrollment opens after Apple review',
-    iosAction: ios ? '<a class="button'+(approved?' primary':'')+'" href="'+ios+'">'+(approved?'Join TestFlight':'View TestFlight invite')+'</a>' : '<p class="pending">TestFlight · Awaiting Apple review</p>',
+      : '<p class="review">Check back for the Play opt-in link</p>',
+    playStep: closed ? 'Use the same account to opt in on Google Play and install AgentMeter.' : 'When the opt-in link appears here, open it with the same account to enroll on Google Play.',
+    iosStatus: ios && approved ? 'Open to testers on TestFlight' : ios ? 'Check availability in TestFlight' : 'Invitation pending',
+    iosAction: ios ? '<a class="button'+(approved?' primary':'')+'" href="'+ios+'">'+(approved?'Join TestFlight':'View TestFlight invite')+'</a>' : '<p class="pending">TestFlight invitation unavailable</p>',
     playStatus: play ? 'Choose Google Play or the standalone APK' : 'Standalone APK · Separate from Google Play',
     playAction: play ? '<a class="button primary" href="'+play+'">Join Google Play beta</a>' : '<a class="button primary" href="'+mobile.apk+'">Download beta APK</a>',
     androidExtra: play ? '<a href="'+mobile.apk+'">Download APK</a>' : '<a href="'+mobile.androidNotes+'">Release notes</a>'

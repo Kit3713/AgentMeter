@@ -4,6 +4,9 @@
 !Logos/*.svg
 !Packaging/AgentMeter.png
 !Desktop/screenshots/windows-agents.png
+!Desktop/screenshots/windows-storage.png
+!Desktop/screenshots/windows-storage-chain.png
+!Desktop/screenshots/windows-storage-fleet.png
 !Phone/docs/iphone-fleet.png
 !Phone/docs/iphone-models.png
 !website/*.mjs
