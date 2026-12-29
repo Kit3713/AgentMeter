@@ -1,6 +1,6 @@
 #ifndef AGENT_METER_CORE_H
 #define AGENT_METER_CORE_H
-#define AM_VERSION "0.7.0"
+#define AM_VERSION "0.8.0-dev.1"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -8,8 +8,10 @@
 #include "FleetSetup.h"
 #include "FleetHealth.h"
 #include "FleetRuntime.h"
+#include "FleetPrivacy.h"
 #include "Discovery.h"
 #include "LabGPU.h"
+#include "StorageDevice.h"
 #include "Pricing.h"
 #include "ModelProfile.h"
 #include "EngineTypes.h"
@@ -202,4 +204,5 @@ double am_gpu_sample(AMGPUState *state, AMGPUProcess *processes, size_t count, d
 #ifdef __cplusplus
 }
 #endif
+#include "StorageFolders.h"
 #endif

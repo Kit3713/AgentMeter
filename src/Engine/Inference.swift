@@ -2,7 +2,7 @@
 // uses fixed-width scalars, no allocated buffers, and -1 for missing data.
 // Round non-negative measurements to nearest, ties up, without converting
 // accumulated counts to floating point or overflowing tokens * 1000.
-private func roundedRatio(_ value: Int64, _ scale: Int64, _ divisor: Int64) -> Int64 {
+func roundedRatio(_ value: Int64, _ scale: Int64, _ divisor: Int64) -> Int64 {
   guard value >= 0, divisor > 0 else { return -1 }
   let product = UInt64(value).multipliedFullWidth(by: UInt64(scale))
   let denominator = UInt64(divisor)

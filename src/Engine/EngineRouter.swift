@@ -30,6 +30,7 @@ enum EngineRouter {
     "wait": Report.waitGuide,
     "impact": ProcessReport.guide,
     "disk": ProcessReport.guide,
+    "storage": StorageCommand.help,
     "diagnose": ProcessReport.guide,
     "incidents": DiagnosticsCommand.help,
     "lab": LabCommand.help,
@@ -93,6 +94,7 @@ enum EngineRouter {
     case "quota-bridge": return try QuotaBridge.run(flags, now:now, payload:payload)
     case "resource-bridge": return try ProcessReport.bridge(flags, now:now, payload:payload)
     case "impact", "disk", "diagnose": return try ProcessReport.run(args, now:now)
+    case "storage": return try StorageCommand.run(flags, now:now)
     case "incidents": return try DiagnosticsCommand.run(flags, now:now)
     case "finance": return try FinanceCommand.run(flags, now:now)
     case "savings": return try SavingsCommand.run(flags, now:now)
@@ -174,6 +176,7 @@ enum EngineRouter {
       }
       if name == "discover" { return DiscoveryCommand.text(result) }
       if name == "tree" { return ExecutionCommand.table(result) }
+      if name == "storage", let line = StorageCommand.text(result) { return line }
       if name == "lab" { return LabCommand.table(result) }
       if name == "quotas" { return QuotaCommand.table(result) }
       if name == "wait" { return QuotaWait.table(result) }

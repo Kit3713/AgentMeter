@@ -92,7 +92,7 @@ final class Collector {
     h.setRetention(days, cutoff: cutoff)
     h.names = archive.names()
     trend.removeAll { $0.t < cutoff }
-    window.removeAll { $0.t < cutoff }
+    storageWindow.exclude(before:cutoff)
     // Republish through the ordinary sampling loop, including its live status
     // and hardware readings. Do not create another collector or timer.
     lastMinute = 0
@@ -488,12 +488,7 @@ final class Collector {
       busy()
       if wasBusy != Set(h.lastSeen.values.filter { $0.running }.map { $0.id }) { dirty = true }
       var data = h.snapshot(reuseTimeline: h.now / 60 == lastMinute)
-      data.meter.waiting = waiting
-      if !waiting.isEmpty {
-        let ids = Set(waiting.map(\.id))
-        data.meter.recent.removeAll { ids.contains($0.id) }
-        data.meter.quietReview?.removeAll { ids.contains($0.id) }
-      }
+      data.applyWaiting(waiting)
       data.meter.checks = checked
       data.indexing = queueFiles.count
       data.scanned = scanned
@@ -513,14 +508,14 @@ final class Collector {
         if l.seconds > 0 && l.seconds <= 95 {
           trend.append(l)
           trend.removeAll { $0.t < h.now - 3600 }
-          window.append(l)
-          if window.reduce(0, { $0 + $1.seconds }) >= 60 {
-            let minute = Self.average(window)
-            samples.append(minute)
-            window.removeAll()
-          }
         }
         impact.includeChildren = defaults.bool(forKey: "children")
+        storageWindow.observe(impact, profile:support)
+        if !storageWindow.pending.isEmpty {
+          samples.append(contentsOf:storageWindow.pending)
+          if samples.count > 60 { samples.removeFirst(samples.count-60) }
+          storageWindow.committed()
+        }
         impact.thresholds = ResourceThresholds(
           cpu: defaults.integer(forKey: "cpu"), memory: defaults.integer(forKey: "ram"),
           writes: defaults.integer(forKey: "writes"))
@@ -530,7 +525,9 @@ final class Collector {
       } else {
         if !probe.tracker.last.isEmpty { probe = MacProbe(); dirty = true }
         trend.removeAll()
-        window.removeAll()
+        storageWindow.flush()
+        samples.append(contentsOf:storageWindow.pending)
+        storageWindow.committed()
       }
       if h.now - lastWrite >= max(defaults.bool(forKey:"lowWrite") ? 60 : 15, interval) || (dirty && queueFiles.isEmpty) {
         commit()
@@ -561,44 +558,6 @@ final class Collector {
     queue.asyncAfter(deadline: .now() + Double(interval)) { self.run() }
   }
   var batchRunning = false
-  var window = [Load]()
-  static func average(_ items: [Load]) -> Load {
-    var result = items.last!
-    func total(_ key: KeyPath<Load, Int?>) -> Int? { measuredSum(items.map { $0[keyPath: key] }) }
-    func mean(_ key: KeyPath<Load, Double?>) -> Double? {
-      let known = items.filter { $0[keyPath: key] != nil }
-      let dt = known.reduce(0) { $0 + $1.seconds }
-      return dt > 0 ? known.reduce(0) { $0 + ($1[keyPath: key] ?? 0) * $1.seconds } / dt : nil
-    }
-    result.seconds = items.reduce(0) { $0 + $1.seconds }
-    result.cpu = mean(\.cpu)
-    result.sampleSkew = items.contains { $0.sampleSkew == true } ? true : result.cpu.map { _ in false }
-    result.systemGPUPercent = mean(\.systemGPUPercent)
-    result.runtimeGPUMsPerSecond = mean(\.runtimeGPUMsPerSecond)
-    result.aiGPUMsPerSecond = mean(\.aiGPUMsPerSecond)
-    result.runtimeGPUProcesses = nil
-    result.workerProcesses = nil
-    // Integrate only measured intervals. A measured zero is different from a gap.
-    let observed = items.reduce(0.0) { $0 + ($1.runtimeObservedSeconds ?? 0) }
-    let cpuTime = items.reduce(0.0) { $0 + ($1.runtimeCPU ?? 0) * ($1.runtimeObservedSeconds ?? 0) }
-    result.runtimeObservedSeconds = observed
-    result.runtimeCPU = observed > 0 ? cpuTime / observed : nil
-    result.runtimeRead = total(\.runtimeRead)
-    result.runtimeWritten = total(\.runtimeWritten)
-    result.directCPU = mean(\.directCPU)
-    result.childCPU = mean(\.childCPU)
-    result.peakCPUPercent = items.compactMap { $0.machineShare }.max()
-    result.peakMemoryBytes = items.compactMap { $0.memory }.max()
-    result.systemCPU = mean(\.systemCPU)
-    result.read = total(\.read)
-    result.written = total(\.written)
-    result.direct = total(\.direct)
-    result.children = total(\.children)
-    result.other = total(\.other)
-    result.diskRead = total(\.diskRead)
-    result.diskWrite = total(\.diskWrite)
-    result.monitorCPU = mean(\.monitorCPU)
-    result.monitorWrites = total(\.monitorWrites)
-    return result
-  }
+  private var storageWindow = StorageWindow()
+  static func average(_ items: [Load]) -> Load { Load.rollup(items) }
 }

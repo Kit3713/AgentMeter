@@ -3,6 +3,53 @@ import SwiftUI
 // Run the real dashboard state and background history reader with a temporary HOME.
 // No application delegate, provider login, polling or desktop windows are started.
 @main struct DashboardTests {
+  static func navigation() {
+    let primary = DashboardArea.primary
+    precondition(primary.map(\.title) == ["Activity","Usage","Performance","Storage","Local AI","Fleet","Diagnostics"])
+    let pages = primary.flatMap(\.pages)
+    precondition(pages.map(\.rawValue) == [2,11,0,9,3,12,1,10,5,7,13,8,14,4,15])
+    precondition(pages.count == DashboardPage.allCases.count - 1)
+    for area in primary {
+      for page in area.pages {
+        precondition(page.area == area && DashboardPage.launch(page.rawValue) == page)
+        precondition(page.adjacent(1).adjacent(-1) == page)
+      }
+      precondition(area.pages.first!.adjacent(-1) == area.pages.last!)
+    }
+    precondition(DashboardPage.launch(6) == .agents && DashboardPage.launch(100) == .agents)
+    let store = Store()
+    precondition(store.page == .agents)
+    store.show(9)
+    precondition(store.page == .analytics && store.page.area == .usage)
+    store.cycleSection(1)
+    precondition(store.page == .quotas)
+    store.navigate(.storage)
+    precondition(store.page.area == .storage && !store.isResourcePage)
+    store.cycleSection(1)
+    precondition(store.page == .liveIO && store.tab == 5 && store.isResourcePage &&
+                 store.span == "Live" && store.sorting == "Writes")
+    store.frozen = History().snapshot()
+    store.cycleSection(-1)
+    precondition(store.page == .storage && store.frozen == nil)
+    store.show(1)
+    precondition(store.sorting == "CPU")
+    store.navigate(.settings)
+    store.cycleSection(1)
+    precondition(store.tab == 6)
+    store.requestSessionSearch()
+    precondition(store.page == .agents && store.findRequested)
+    store.navigate(.storage)
+    precondition(!store.findRequested)
+    let inspector = Store()
+    inspector.group = "Live agents"
+    store.inspector = inspector
+    store.requestSessionSearch()
+    precondition(inspector.findRequested && store.inspector === inspector && !store.findRequested)
+    inspector.group = "Models"
+    store.requestSessionSearch()
+    precondition(store.inspector == nil && store.findRequested && store.page == .agents)
+    print("PASS • stable launch IDs, contextual navigation, keyboard search, cycling and separate Storage / Live I/O")
+  }
   static func offlineActivity(_ fixture:URL) throws {
     let root = fixture.appendingPathComponent("offline-activity")
     let context = EngineContext(home:root,support:root.appendingPathComponent("storage"),sources:Source.defaults)
@@ -220,6 +267,13 @@ import SwiftUI
     precondition(chart.pointLabel((now,-1)) == "Unknown")
     let empty = Plot("Cache reads",.white,[(now,-1)],"n",bars:true)
     precondition(empty.peakLabel == "Unknown")
+    precondition(empty.nextIndex(from:nil,forward:false) == 0)
+    precondition(Plot("Missing",.white,[],"n").nextIndex(from:nil,forward:true) == nil)
+    let gaps = Plot("Activity",.white,[(2,5),(3,7),(100,10)],"n",selected:3)
+    precondition(gaps.nextIndex(from:nil,forward:false) == 0)
+    precondition(gaps.nextIndex(from:nil,forward:true) == 2)
+    precondition(gaps.nextIndex(from:2,forward:true) == 2)
+    precondition(gaps.nextIndex(from:0,forward:false) == 0)
     store.value = "Cache reads"
     let view = HistoryView(store:store)
     var period = Period()
@@ -244,6 +298,7 @@ import SwiftUI
     let fixture = URL(fileURLWithPath:CommandLine.arguments[1]).resolvingSymlinksInPath()
     precondition(home.resolvingSymlinksInPath().path == fixture.path)
     try ensureSupport()
+    navigation()
     cacheDisplays()
     try retention(fixture)
     try offlineActivity(fixture)
@@ -404,7 +459,19 @@ import SwiftUI
     precondition(table.visibleAgents.map(\.id)==[sample.agents[0].id])
     inspect.filter="child-x"
     precondition(table.visibleAgents.count==1)
-    print("PASS • 31 terminal jobs, child search and optional busy-first ranking")
+    var waiting = sample
+    let session = sample.agents.first { $0.provider == 1 }!
+    waiting.applyWaiting([Agent(signal:"Permission",processID:8500,id:session.id,
+                                provider:session.provider,model:session.model,last:time)])
+    inspect.filter = ""
+    inspect.agentView = "waiting"
+    let waits = LiveTable(store:inspect,d:waiting)
+    precondition(waits.visibleAgents.map(\.id) == [session.id])
+    precondition(waits.visibleAgents.first?.activityState(now:time) == "waiting")
+    precondition(waits.visibleAgents.first?.counts.total == session.counts.total)
+    inspect.agentView = "recent"
+    precondition(!waits.visibleAgents.contains { $0.id == session.id })
+    print("PASS • 31 terminal jobs, child search, verified waits and optional busy-first ranking")
     root.show(3)
     root.compare("Providers")
     let all = root.comparison!

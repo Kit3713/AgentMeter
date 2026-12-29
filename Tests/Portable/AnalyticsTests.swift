@@ -192,7 +192,10 @@ final class AnalyticsTests: XCTestCase {
     for flags in [["--since", "all", "--compare"], ["--until", String(end + 2)], ["--by", "unknown"],
                   ["--compare-since", "today"], ["--since", "2026-02-30"], ["--json", "--csv"],
                   ["--timezone", "Missing/Place"], ["--weekday", "0"], ["--hour", "24"],
-                  ["--limit", "1", "--limit", "2"], ["--metric", "bad"], ["--fleet", "--by", "session"],
+                  ["--limit", "1", "--limit", "2"], ["--metric", "bad"], ["--fleet", "--by", "project"],
+                  ["--fleet", "--metric", "cpu-pct", "--by", "session"], ["--fleet", "--session", "CC-local"],
+                  ["--fleet", "--helper", "CC-local/test"], ["--fleet", "--model", "local-secret"],
+                  ["--fleet", "--exact-model", "local-secret"], ["--unassigned-model"], ["--unassigned-session"],
                   ["--fleet", "--by", "agent"], ["--fleet", "--agent", "CX-one"], ["--fleet", "--unassigned-agent"],
                   ["--agent", "CX-one", "--unassigned-agent"],
                   ["--fleet", "--metric", "cpu-pct", "--provider", "Claude"], ["--labels", "--labels"]] {
@@ -663,10 +666,11 @@ extension AnalyticsTests {
     let sample = FleetTimeline.Usage(minute: start, provider: "Claude", account: "CC", fresh: 9, cached: 3,
                                     output: 4, records: 2, partial: false)
     var flags = arguments + ["--fleet", "--metric", "cached"]
-    for group in ["machine", "provider", "account", "day"] {
+    for group in ["machine", "provider", "account", "model", "session", "helper", "hour"] {
       let query = try AnalyticsQuery(flags + ["--labels"], now: end, interactive: true)
       let report = AnalyticsReport(query)
-      try report.readFleet(now: end, hosts: { _, _, _ in [host] }, usage: { _, _, _ in [sample] })
+      try report.readFleet(now: end, hosts: { _, _, _ in [host] }, usage: { _, _, _ in [sample] },
+                           details: { _, _, _ in [.init(usage: sample, detail: nil)] })
       var result = report.result()
       try AnalyticsWorkspace.attach(to: &result, report: report, saved: [])
       let panel = try workspace(result)
@@ -680,6 +684,11 @@ extension AnalyticsTests {
         XCTAssertEqual(target["--provider"], "Claude")
         XCTAssertEqual(target["--account"], "CC")
         XCTAssertTrue((panel["scopeNote"] as? String ?? "").contains("reporting machine"))
+      }
+      if AnalyticsQuery.fleetDetailGroups.contains(group) {
+        XCTAssertEqual(row["unassigned"] as? Bool, true)
+        XCTAssertEqual(target["--unassigned-" + group], "")
+        XCTAssertEqual(row["state"] as? String, "partial")
       }
       flags = target.flatMap { key, value in value.isEmpty ? [key] : [key, value] }
     }

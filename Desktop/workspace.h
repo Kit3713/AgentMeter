@@ -6,89 +6,194 @@
 #include "fleetcontrol.h"
 #include "incidentspanel.h"
 #include "labpanel.h"
+#include "storagepanel.h"
 #include <QtWidgets>
 #include <functional>
+#include <utility>
 
-// Create a page on demand. A hidden page retains the user's selections,
-// but never dictates the visible page's minimum size or starts a new scan.
-class AnalysisWorkspace final : public QWidget {
-    Q_DISABLE_COPY_MOVE(AnalysisWorkspace)
-    QVBoxLayout *body = new QVBoxLayout(this);
-    QTabBar *topics = new QTabBar(this);
+namespace Dashboard {
+
+enum class Page {
+    Agents, Execution, History, Analytics, Quotas, Costs, Performance, Storage, IO,
+    Local, Lab, Machines, Management, Diagnostics, Incidents,
+};
+
+struct Destination {
+    Page page;
+    const char *title;
+};
+
+struct Section {
+    const char *name;
+    QList<Destination> tabs;
+};
+
+// The sidebar, section selector, shortcuts and deep links share these routes.
+// The first tab is the landing view when a sidebar entry is activated.
+inline const QList<Section> &sections()
+{
+    static const QList<Section> items = {
+        {"Activity", {{Page::Agents, "Agents"}, {Page::Execution, "Execution tree"}}},
+        {"Usage", {{Page::History, "History"}, {Page::Analytics, "Analytics"},
+                   {Page::Quotas, "Quotas"}, {Page::Costs, "Costs"}}},
+        {"Performance", {{Page::Performance, "Performance"}}},
+        {"Storage", {{Page::Storage, "Overview"}, {Page::IO, "Live I/O"}}},
+        {"Local AI", {{Page::Local, "Overview"}, {Page::Lab, "Model lab"}}},
+        {"Fleet", {{Page::Machines, "Machines"}, {Page::Management, "Management"}}},
+        {"Diagnostics", {{Page::Diagnostics, "Overview"}, {Page::Incidents, "Incidents"}}},
+    };
+    return items;
+}
+
+inline int sectionOf(Page page)
+{
+    const auto &items = sections();
+    for (int i = 0; i < items.size(); ++i)
+        for (const auto &entry : items.at(i).tabs)
+            if (entry.page == page) return i;
+    Q_UNREACHABLE();
+}
+
+// Keep the familiar direct shortcuts to all six tools, even when a different
+// section is visible. The compact picker is a second view of the same tabs.
+class SectionTabs final : public QWidget {
+    Q_DISABLE_COPY_MOVE(SectionTabs)
+    QTabBar *tabs = new QTabBar(this);
     QComboBox *chooser = new QComboBox(this);
-    QList<QWidget *> tools;
-    int active = -1;
+    int section = -1;
 
-    static QWidget *create(int index) {
-        switch (index) {
-        case 0: return new AnalyticsPanel;
-        case 1: return new ExecutionPanel;
-        case 2: return new IncidentsPanel;
-        case 3: return new LabPanel;
-        case 4: return new FinancePanel;
-        case 5: return new FleetControlPanel;
-        }
-        return nullptr;
-    }
-
-    void fitNavigation() {
-        const bool compact=width()<topics->sizeHint().width()+12;
-        topics->setVisible(!compact);
+    void fit()
+    {
+        const bool compact = tabs->sizeHint().width() > width();
+        const bool restoreFocus = tabs->hasFocus() || chooser->hasFocus();
+        tabs->setVisible(!compact);
         chooser->setVisible(compact);
+        if (restoreFocus) (compact ? static_cast<QWidget *>(chooser) : tabs)->setFocus();
+    }
+    void select(int index)
+    {
+        if (section < 0) return;
+        const auto &entries = sections().at(section).tabs;
+        if (index >= 0 && index < entries.size() && activated) activated(entries.at(index).page);
     }
 
 public:
-    std::function<void()> sectionChanged;
+    std::function<void(Page)> activated;
+    explicit SectionTabs(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        auto *row = new QHBoxLayout(this);
+        row->setContentsMargins(0, 0, 0, 0);
+        tabs->setObjectName("dashboardTabs");
+        tabs->setProperty("segmented",true);
+        tabs->setExpanding(false);
+        tabs->setDrawBase(false);
+        tabs->setUsesScrollButtons(false);
+        tabs->setFocusPolicy(Qt::StrongFocus);
+        chooser->setObjectName("dashboardChooser");
+        chooser->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        chooser->setMinimumContentsLength(6);
+        chooser->setMaximumWidth(240);
+        row->addWidget(tabs);
+        row->addWidget(chooser);
+        row->addStretch();
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        connect(tabs, &QTabBar::currentChanged, this, &SectionTabs::select);
+        connect(chooser, &QComboBox::currentIndexChanged, this, &SectionTabs::select);
+    }
 
-    explicit AnalysisWorkspace(QWidget *parent = nullptr) : QWidget(parent) {
-        body->setContentsMargins(0,0,0,0);
-        body->setSpacing(12);
-        topics->setAccessibleName("Workspace section");
-        topics->setObjectName("workspaceTopics");
-        topics->setExpanding(false);
-        topics->setUsesScrollButtons(true);
-        chooser->setAccessibleName("Workspace section");
-        chooser->setObjectName("workspaceChooser");
-        chooser->setMaximumWidth(260);
-        for (const auto *title : {"Analytics","Execution tree","Incidents","Model lab","Costs","Management"}) {
-            const int index = topics->addTab(title);
-            chooser->addItem(title);
-            tools.append(nullptr);
-            auto *shortcut = new QShortcut(QKeySequence("Ctrl+Shift+" + QString::number(index + 1)), this);
-            shortcut->setAutoRepeat(false);
-            const auto keys = shortcut->key().toString(QKeySequence::NativeText);
-            topics->setTabToolTip(index, QString::fromLatin1(title) + "   " + keys);
-            chooser->setItemData(index, keys, Qt::ToolTipRole);
-            connect(shortcut, &QShortcut::activated, this, [this, index] { select(index); });
+    void display(Page page)
+    {
+        const QSignalBlocker quietTabs(tabs), quietChooser(chooser);
+        const auto next = sectionOf(page);
+        const auto &entry = sections().at(next);
+        if (next != section) {
+            section = next;
+            const auto name = QString::fromLatin1(entry.name) + tr(" views");
+            tabs->setAccessibleName(name);
+            chooser->setAccessibleName(name);
+            while (tabs->count()) tabs->removeTab(0);
+            chooser->clear();
+            for (const auto &tab : entry.tabs) {
+                const auto title = QString::fromLatin1(tab.title);
+                tabs->addTab(title);
+                chooser->addItem(title);
+            }
         }
-        body->addWidget(topics);
-        body->addWidget(chooser,0,Qt::AlignLeft);
-        connect(topics,&QTabBar::currentChanged,this,&AnalysisWorkspace::select);
-        connect(chooser,&QComboBox::currentIndexChanged,this,&AnalysisWorkspace::select);
-    }
-    void select(int index) {
-        if (index<0 || index>=tools.size() || active==index) return;
-        if (active>=0) tools.at(active)->hide();
-        active=index;
-        topics->setCurrentIndex(index);
-        chooser->setCurrentIndex(index);
-        if (!tools.at(index)) {
-            tools[index]=create(index);
-            tools[index]->setProperty("workspaceSection", index);
-            body->addWidget(tools.at(index),1);
+        for (int i = 0; i < entry.tabs.size(); ++i) {
+            if (entry.tabs.at(i).page != page) continue;
+            tabs->setCurrentIndex(i);
+            chooser->setCurrentIndex(i);
+            break;
         }
-        tools.at(index)->show();
-        fitNavigation();
-        if (sectionChanged) sectionChanged();
+        setVisible(entry.tabs.size() > 1);
+        fit();
     }
+
+    void advance(int delta)
+    {
+        const int count = tabs->count();
+        if (count > 1) select((tabs->currentIndex() + delta + count) % count);
+    }
+
 protected:
-    void showEvent(QShowEvent *event) override {
-        QWidget::showEvent(event);
-        if (active<0) select(0);
-        fitNavigation();
-    }
-    void resizeEvent(QResizeEvent *event) override {
+    void resizeEvent(QResizeEvent *event) override
+    {
         QWidget::resizeEvent(event);
-        fitNavigation();
+        fit();
     }
 };
+
+// Build the heavier views only on their first visit. Unlike a stacked layout,
+// a hidden panel does not contribute to the minimum size of another page.
+class Panels final : public QWidget {
+    Q_DISABLE_COPY_MOVE(Panels)
+    QVBoxLayout *body = new QVBoxLayout(this);
+    QMap<Page, QWidget *> views;
+    QWidget *active = nullptr;
+
+    QWidget *create(Page page)
+    {
+        switch (page) {
+        case Page::Analytics: return new AnalyticsPanel(this);
+        case Page::Execution: return new ExecutionPanel;
+        case Page::Incidents: return new IncidentsPanel(this);
+        case Page::Lab: return new LabPanel;
+        case Page::Costs: return new FinancePanel;
+        case Page::Management: return new FleetControlPanel;
+        case Page::Storage: return new StoragePanel(this);
+        case Page::Agents:
+        case Page::History:
+        case Page::Quotas:
+        case Page::Performance:
+        case Page::IO:
+        case Page::Local:
+        case Page::Machines:
+        case Page::Diagnostics: return nullptr;
+        }
+        Q_UNREACHABLE();
+    }
+
+public:
+    explicit Panels(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        body->setContentsMargins(0, 0, 0, 0);
+    }
+
+    void display(Page page)
+    {
+        auto *next = views.value(page);
+        if (!next) {
+            next = create(page);
+            if (next) {
+                next->setProperty("dashboardTool", int(page));
+                views.insert(page, next);
+                body->addWidget(next);
+            }
+        }
+        if (active && active != next) active->hide();
+        active = next;
+        if (active) active->show();
+        setVisible(active != nullptr);
+    }
+};
+}

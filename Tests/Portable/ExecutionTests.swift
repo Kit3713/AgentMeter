@@ -56,6 +56,17 @@ final class ExecutionTests: XCTestCase {
     try XCTUnwrap(rows.first { $0["id"] as? String == key })
   }
 
+  func testRecentIncludesTwoMinuteBoundaryAndExcludesOlderSessions() throws {
+    try fixture { db in
+      let facts = [120,121].map { age in
+        ("response-\(age)",Fact(time:now-age,source:0,model:"demo",session:"CX-\(age)",counts:Counts(fresh:1)))
+      }
+      try db.save(facts,changes:[:],samples:[])
+      let rows = try nodes(query(["--state","recent"]))
+      XCTAssertEqual(rows.compactMap { $0["id"] as? String },["CX-120"])
+    }
+  }
+
   func testMixedProviderReconciliationAndBranchSelection() throws {
     try fixture { db in
       let parent = Fact(time: now - 45, source: 1, model: "claude-opus-5-6", session: "CC-root",

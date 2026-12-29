@@ -14,6 +14,7 @@ private struct AnalyticsSnapshot {
   var peak = 1.0
   var cellPeak = 1.0
   var prior: Bool { workspace["baseline"] != nil }
+  var detailExpiry: Int? { workspace["detailExpiresAt"] as? Int }
   var saved: [String] { workspace["saved"] as? [String] ?? [] }
   var warnings: [String] {
     let baseline = result["comparison"] as? AnalyticsRow
@@ -41,6 +42,7 @@ private struct AnalyticsSnapshot {
   @Published var loading = false
   @Published var issue = ""
   @Published var path = [AnalyticsOptions]()
+  private(set) var recovery = AnalyticsOptions()
   private var token = UUID()
   private var pending: DispatchWorkItem?
   private let queue = DispatchQueue(label: "AgentMeter.analytics", qos: .userInitiated)
@@ -56,6 +58,12 @@ private struct AnalyticsSnapshot {
     pending?.cancel()
     pending = nil
     loading = false
+  }
+  func discardFleetDetails() {
+    guard let fallback = current.workspace["detailFallback"] as? AnalyticsOptions else { return }
+    recovery = fallback
+    path.removeAll()
+    current = AnalyticsSnapshot()
   }
   func navigate(_ options: AnalyticsOptions, back: Bool = false, save: String? = nil, open: String? = nil) {
     let work = ["analytics", "workspace"] + (open.map { ["open", $0] } ?? arguments(options)) + ["--labels"]
@@ -79,12 +87,19 @@ private struct AnalyticsSnapshot {
         self.pending = nil
         switch outcome {
         case .success(let snapshot):
+          if let expiry = snapshot.detailExpiry, expiry <= epoch() {
+            self.discardFleetDetails()
+            self.issue = "Fleet detail permission expired. Check the current grant."
+            return
+          }
           if back { _ = self.path.popLast() }
           else if !previous.isEmpty && previous != snapshot.selection {
             self.path = Array((self.path + [previous]).suffix(40))
           }
           self.current = snapshot
+          self.recovery = [:]
         case .failure(let error):
+          self.discardFleetDetails()
           self.issue = (error as? EngineFailure)?.message ?? "Unable to refresh analytics."
         }
       }
@@ -297,7 +312,7 @@ struct AnalyticsView: View {
     return Button { if let target { model.navigate(target) } } label: {
       HStack {
         VStack(alignment: .leading, spacing: 3) {
-          Text(verbatim: title).lineLimit(1).truncationMode(.middle)
+          Text(verbatim: row["displayKey"] as? String ?? title).lineLimit(1).truncationMode(.middle)
           if let detail = row["detail"] as? String, !detail.isEmpty {
             Text(verbatim: detail).font(.caption).foregroundStyle(soft).lineLimit(1)
           }
@@ -325,7 +340,7 @@ struct AnalyticsView: View {
         HStack {
           Text(verbatim: model.issue).foregroundStyle(.orange)
           Spacer()
-          Button("Reset") { model.navigate([:]) }
+          Button(model.recovery.isEmpty ? "Reset" : "Back to Fleet totals") { model.navigate(model.recovery) }
         }
       }
       if !report.isEmpty {
@@ -361,7 +376,25 @@ struct AnalyticsView: View {
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .overlay { if model.loading { ProgressView("Reading history…").padding().modifier(Panel()) } }
-      .onAppear { model.navigate(options) }.onDisappear { model.stop() }
+      .onAppear { model.navigate(options.isEmpty ? model.recovery : options) }
+      .onDisappear {
+        model.stop()
+        model.discardFleetDetails()
+      }
+      .task(id: snapshot.detailExpiry) {
+        guard let expiry = snapshot.detailExpiry else { return }
+        do {
+          try await Task.sleep(for: .seconds(max(0, Double(expiry) - Date().timeIntervalSince1970)))
+        } catch { return }
+        guard !Task.isCancelled, snapshot.detailExpiry == expiry else { return }
+        showingQuery = false
+        filtering = false
+        editor = false
+        saving = false
+        model.stop()
+        model.discardFleetDetails()
+        model.issue = "Fleet detail permission expired. Check the current grant."
+      }
       .sheet(isPresented: $showingQuery) {
         if let replay = controls["replay"] as? AnalyticsRow {
           VStack(alignment: .leading, spacing: 14) {

@@ -5,7 +5,7 @@ permissions:
 jobs:
   test:
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,6 +31,11 @@ jobs:
       - run: '"$PACKAGED_CLI" --help'
       - run: python3 Tests/engine.py "$PACKAGED_CLI"
       - run: python3 Tests/analytics_parity.py "$PACKAGED_CLI"
+      - run: python3 Tests/measurement_parity.py --expect-digest f6d2862a5218a4cb2126beaf4668ba9546230a7c82626c6c814fb1d6840e7a34 "$PACKAGED_CLI"
+      - run: python3 Tests/execution_parity.py "$PACKAGED_CLI"
+      - run: python3 Tests/storage.py "$PACKAGED_CLI"
+      - run: python3 Tests/storage_devices.py "$PACKAGED_CLI"
+      - run: python3 Tests/devices.py "$PACKAGED_CLI"
       - run: python3 Tests/packaged_sqlite.py "$PACKAGED_CLI"
       - run: python3 Tests/fleet_management.py "$PACKAGED_CLI"
       - name: Upgrade from the published Mac helper with a disposable profile
@@ -44,7 +49,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4-openssl-dev
+      - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4-openssl-dev libssl-dev
       - run: python3 -B Tests/benchmark_test.py
       - run: python3 -B Tests/packaging_test.py
       - run: bash Tests/fleet_runtime_http.sh
@@ -73,7 +78,7 @@ jobs:
         shell: pwsh
         run: ./Packaging/Qt/install-swift.ps1
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4-openssl-dev patchelf libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth desktop-file-utils
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4-openssl-dev libssl-dev patchelf libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth desktop-file-utils
       - run: swift --version
       - uses: jurplel/install-qt-action@v4
         with:
@@ -108,6 +113,16 @@ jobs:
           python Tests/report_cli.py $cli
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/analytics_parity.py $cli
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/measurement_parity.py --expect-digest f6d2862a5218a4cb2126beaf4668ba9546230a7c82626c6c814fb1d6840e7a34 $cli
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/execution_parity.py $cli --qt-panels build-desktop/Release/panel_tests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/storage.py $cli
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/storage_devices.py $cli
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/devices.py $cli
       # Keep independent diagnostics available after a failed fixture. Every
       # failure still blocks the release archives. Two isolated tests run last.
       - name: Exercise desktop, engine ABI, resources and IPC
@@ -150,7 +165,7 @@ jobs:
             if ($p.ExitCode -or !(Test-Path "$env:AGENTMETER_TEST_VIEW-narrow.png")) { throw "Native preview failed at $scale" }
             & ./build-desktop/Release/panel_tests.exe
             if ($LASTEXITCODE) { throw "Panel test failed at $scale" }
-            foreach ($view in 'analytics', 'execution', 'incidents', 'finance', 'laboratory', 'management') {
+            foreach ($view in 'analytics', 'execution', 'incidents', 'finance', 'laboratory', 'management', 'storage') {
               foreach ($size in 'narrow', 'wide') {
                 if (!(Test-Path "$env:AGENTMETER_TEST_VIEW-$view-$size.png")) {
                   throw "Missing $size $view preview at $scale"
@@ -193,7 +208,11 @@ jobs:
           python3 Tests/fleet_pair.py --local-pair --run --controller-cli "$qt" --target-cli "$native"
       - name: Compare chart drill-downs with CLI, JSON and CSV in both clients
         if: runner.os == 'macOS' || runner.os == 'Linux'
-        run: python3 Tests/analytics_parity.py .build/release/agentmeter build-desktop/agentmeter
+        run: |
+          python3 Tests/analytics_parity.py .build/release/agentmeter build-desktop/agentmeter
+          python3 Tests/execution_parity.py .build/release/agentmeter build-desktop/agentmeter --qt-panels build-desktop/panel_tests
+          python3 Tests/measurement_parity.py --expect-digest f6d2862a5218a4cb2126beaf4668ba9546230a7c82626c6c814fb1d6840e7a34 .build/release/agentmeter build-desktop/agentmeter
+          python3 Tests/storage.py .build/release/agentmeter build-desktop/agentmeter
       - name: Measure synthetic launch, indexing, cached queries and idle polls
         shell: bash
         run: |
@@ -231,6 +250,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/analytics_parity.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python Tests/measurement_parity.py --expect-digest f6d2862a5218a4cb2126beaf4668ba9546230a7c82626c6c814fb1d6840e7a34 "$target/AgentMeter-CLI/agentmeter.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python Tests/execution_parity.py "$target/AgentMeter-CLI/agentmeter.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python Tests/storage.py "$target/AgentMeter-CLI/agentmeter.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python Tests/storage_devices.py "$target/AgentMeter-CLI/agentmeter.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/packaged_sqlite.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/fleet_management.py "$target/AgentMeter-CLI/agentmeter.exe"
@@ -249,6 +276,11 @@ jobs:
           python3 Tests/package_upgrade.py "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/engine.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/analytics_parity.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/measurement_parity.py --expect-digest f6d2862a5218a4cb2126beaf4668ba9546230a7c82626c6c814fb1d6840e7a34 "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/execution_parity.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/storage.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/storage_devices.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/devices.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/packaged_sqlite.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_management.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
       - name: Exercise the packaged controller and reporter over restricted loopback SSH

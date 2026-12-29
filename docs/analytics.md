@@ -81,11 +81,39 @@ Select an **Earlier only** row to inspect its comparison data even when the curr
 agentmeter analytics --fleet --since 24h --by machine --metric cpu-pct --heatmap --json
 agentmeter analytics --fleet --machine studio --since 7d --by provider --json
 agentmeter analytics --fleet --machine studio --provider claude --by account --labels
+agentmeter analytics --fleet --machine studio --provider claude --account CC --by model --compare --heatmap --json
+agentmeter analytics --fleet --machine studio --by session --unassigned-model --json
+agentmeter analytics --fleet --machine studio --by helper --csv
 ```
 
 **Fleet resources** reads cached samples. `cpu-pct` and `runtime-cpu-pct` use the reporting host's total processor capacity. `memory-bytes` and `write-bps` use the host's process counters. Windows transfers can include network and device activity. A multi-host resource reading is the arithmetic mean of measured host-minute samples. It cannot establish physical storage writes or combined capacity. A sleeping computer can retain historical samples. Inspect its reported state separately from the sample values.
 
-**Fleet usage** reads synchronized provider totals for complete minute buckets only. It requires explicit enrollment and usage synchronization. Older summaries, current-day cumulative counters, revoked devices and clock-skewed observations cannot supply missing minute history. Missing accounts remain unassigned. Use `--unassigned-account` to inspect those minutes. Filter by machine and provider to disambiguate account keys across computers. Remote model, project, session and helper details are unavailable from this aggregate feed. Open the reporter's own archive for deeper inspection.
+**Fleet usage** reads previously synchronized usage for complete minutes only. A period from 10:00:15 through 10:03:00 includes the two whole minutes starting at 10:01 and 10:02. A current-day counter cannot fill gaps. The controller keeps up to 30 days of observations. Analytics reads this history locally and never contacts the reporter.
+
+### Follow a Fleet spike
+
+1. Open **Workspace → Analytics → Fleet usage**. Select a heatmap cell or choose a date range. Turn on **Compare** to keep the corresponding earlier period alongside the current one.
+2. Start at **Machine**. Select a row to move through **Provider → Account → Model → Session → Helper**. Select a helper to inspect hourly usage. The app carries the machine identity, provider, account and selected keys forward. An account key can occur on more than one machine.
+3. Check attribution coverage before interpreting a low total. A minute contributes either its complete breakdown or its aggregate once. A helper's usage already contributes to the session. **No linked helper** includes direct session traffic, conflicting helper links and records without a usable breakdown.
+
+Detailed history needs [separate Fleet permission](fleet-management.md). The reporter grants `history,usage,details` to the controller. The controller enrolls the specific machine with `--sync manual-details` for on-request synchronization or `--sync details` for automatic catch-up. A manual `manage sync` requests `--sync details`. Enabling the Analytics view, using `--labels` or asking for `analytics --details` cannot grant access. The latter option selects statistical profiles for local queries.
+
+The reporter supplies opaque model, session and helper IDs scoped to this connection and profile. Names, original session IDs, titles and helper names stay on the reporter. The dashboard abbreviates the IDs. Use **Views → Show CLI query** or the `drill` arguments from a local `--labels --json` result for the full filters. Use `--exact-model` or `--session` with the corresponding 32-character lowercase hexadecimal ID. The `--helper` filter takes the session and helper IDs joined by a slash. Model substring search, project and task allocations, direct-agent lifetimes and request timings require the reporter’s own archive.
+
+An older reporter, a missing permission or an incomplete breakdown can leave a minute with only aggregate usage. These records remain visible under **Unassigned**. Use `--unassigned-account`, `--unassigned-model`, `--unassigned-session` or `--unassigned-helper` to isolate a missing association. An exact filter excludes records with no matching key. An asterisk marks partial coverage, and differences across partially covered intervals stay blank.
+
+| Coverage field | Interpretation |
+|---|---|
+| `coverage.usage.scopeRecords` | Records in the selected time, clock, machine, provider and account scope before applying model, session and helper filters. |
+| `observedMinutes`, `firstMinute`, `lastMinute` | Distinct UTC minutes containing records and their outer timestamps. Empty minutes may reflect inactivity or a synchronization gap. |
+| `offlineRecords`, `partialRecords` | Records from currently stale or missing reporters, and records with partial source coverage. These sets can overlap. |
+| `unlinkedAccountRecords`, `excludedUnlinkedRecords` | Records in scope with no account, and unknown-account records excluded by an exact account filter. |
+| `detailRecords`, `aggregateOnlyRecords` | Records with an authorized breakdown and records available only in the parent total. Detailed queries report both counts. |
+| `missingModelRecords`, `missingSessionRecords`, `unlinkedHelperRecords`, `conflictingHelperRecords` | Missing associations within detailed records. Conflicting links are a subset of records with no linked helper. |
+
+The comparison has its own `comparison.coverage`. CSV repeats the coverage of each period on each row. Use those fields once per period. The normal `known` and `records` columns describe the selected measurement, independently of attribution.
+
+If a machine disconnects, its authorized history stays readable until the recorded grant expires. A stale report contributes no live measurement. Resynchronizing a complete minute updates that minute in place. Revoked devices and clock-skewed reports are excluded. An offline controller cannot learn of a new denial until it reconnects. Local revocation blocks the enrollment immediately. On expiry the desktop clears a detailed selection, and a saved filter cannot restore access. Aggregate-only history can remain available under its own policy. Keep any earlier exports and saved filters private.
 
 ## Review retention
 

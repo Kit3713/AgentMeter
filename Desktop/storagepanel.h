@@ -1,0 +1,1009 @@
+#pragma once
+
+#include "engine.h"
+#include "dashboardtheme.h"
+#include <QtConcurrent/QtConcurrentRun>
+#include <QtWidgets>
+#include <algorithm>
+#include <cmath>
+#include <functional>
+
+// Present the engine's counters without converting application activity into
+// device wear, extrapolating gaps, or walking directories from the UI.
+namespace DiskWidgets {
+
+inline QString number(double n, int precision = 1)
+{
+    QLocale locale;
+    auto formatted = locale.toString(n, 'f', precision);
+    if (precision > 0) {
+        while (formatted.endsWith(locale.zeroDigit())) formatted.chop(locale.zeroDigit().size());
+        if (formatted.endsWith(locale.decimalPoint())) formatted.chop(locale.decimalPoint().size());
+    }
+    return formatted;
+}
+
+inline QString bytes(const QJsonValue &value)
+{
+    if (!value.isDouble() || value.toDouble() < 0) return QStringLiteral("—");
+    static const QStringList units{"B","KB","MB","GB","TB","PB","EB"};
+    auto n = value.toDouble();
+    int index = 0;
+    while (n >= 1000 && index + 1 < units.size()) { n /= 1000; ++index; }
+    return number(n, n < 10 ? 2 : 1) + " " + units.at(index);
+}
+
+inline QString percent(const QJsonValue &value)
+{
+    if (!value.isDouble()) return QStringLiteral("—");
+    const auto n = value.toDouble();
+    return (n > 0 && n < 0.1 ? "<" + number(0.1) : number(n)) + QLocale().percent();
+}
+
+inline QString deviceWrites(const QJsonObject &reading)
+{
+    const auto value = reading.value("hostBytesWritten");
+    const auto exact = reading.value("hostBytesWrittenExact").toString();
+    return value.isDouble() || exact.isEmpty() ? bytes(value) : exact + " B";
+}
+
+inline QString duration(const QJsonValue &value)
+{
+    const auto n = value.toDouble();
+    if (n <= 0) return QCoreApplication::translate("StoragePanel", "No time measured");
+    if (n < 60) return number(n) + " s";
+    if (n < 3600) return number(n / 60) + " min";
+    return number(n / 3600) + " h";
+}
+
+inline QString date(const QJsonValue &value)
+{
+    if (!value.isDouble()) return QStringLiteral("—");
+    return QLocale().toString(QDateTime::fromSecsSinceEpoch(value.toInteger()), QLocale::ShortFormat);
+}
+
+class History final : public QWidget {
+    Q_DECLARE_TR_FUNCTIONS(History)
+    QList<QJsonObject> rows;
+    bool hourly = false;
+    int selected = -1, hot = -1, picked = -1;
+    QString appSeries;
+    double maximum = 0;
+    bool known = false;
+
+    int hit(qreal x) const {
+        if (rows.isEmpty() || x < 0 || x >= width()) return -1;
+        auto i = int(x * rows.size() / width());
+        return isRightToLeft() ? int(rows.size()) - i - 1 : i;
+    }
+    QString label(int i, bool full = false) const {
+        const auto time = QDateTime::fromSecsSinceEpoch(rows[i].value("from").toInteger());
+        if (full) return hourly ? QLocale().toString(time, QLocale::ShortFormat)
+                                : QLocale().toString(time.date(), QLocale::ShortFormat);
+        if (hourly) return QLocale().toString(time.time(), QLocale::ShortFormat);
+        if (rows.size() <= 8) return QLocale().dayName(time.date().dayOfWeek(), QLocale::ShortFormat);
+        return QLocale().toString(time.date(), QLocale::ShortFormat);
+    }
+    void describe() {
+        const auto i = hot >= 0 ? hot : selected >= 0 ? selected : picked;
+        QString detail, evidence;
+        if (i >= 0 && i < rows.size()) {
+            const auto &row = rows[i];
+            detail = tr("%1 · Host %2 · %3 %4").arg(label(i,true),bytes(row.value("hostWriteBytes")),
+                                                    appSeries,bytes(row.value("aiWriteBytes")));
+            evidence = tr("Direct %1 · Child %2\nHost coverage %3 · App coverage %4")
+                .arg(bytes(row.value("directWriteBytes")),bytes(row.value("childWriteBytes")),
+                     percent(row.value("coveragePct")),percent(row.value("observerCoveragePct")));
+        } else if (!rows.isEmpty()) {
+            detail = date(rows.first().value("from")) + " – " + date(rows.last().value("until").toInteger() - 1);
+        } else {
+            detail = tr("No recorded intervals");
+        }
+        const auto instructions = tr("Select a bar or press Enter to filter writers. Escape clears the filter. Dots mark missing readings.");
+        setAccessibleDescription(evidence.isEmpty() ? detail : detail + '\n' + evidence);
+        setToolTip(accessibleDescription() + '\n' + instructions);
+        if (onInspect) onInspect(detail);
+        update();
+    }
+    void choose(int i) {
+        picked = picked == i ? -1 : i;
+        selected = picked;
+        hot = -1;
+        describe();
+        if (onChoose) onChoose(picked);
+    }
+public:
+    std::function<void(const QString &)> onInspect;
+    std::function<void(int)> onChoose;
+    explicit History(QWidget *parent) : QWidget(parent) {
+        setObjectName("storageChart");
+        setFocusPolicy(Qt::StrongFocus);
+        setMouseTracking(true);
+        setMinimumHeight(88);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    }
+    void clearSelection() { picked = selected = hot = -1; describe(); }
+    void set(const QJsonArray &values, bool hours, const QString &app) {
+        rows.clear();
+        hot = selected = picked = -1;
+        appSeries = app;
+        hourly = hours;
+        maximum = 0;
+        known = false;
+        for (const auto &item : values) {
+            rows.append(item.toObject());
+            for (const auto &key : {"hostWriteBytes","aiWriteBytes"}) {
+                const auto amount = rows.last().value(key);
+                if (!amount.isDouble()) continue;
+                known = true;
+                maximum = (std::max)(maximum, amount.toDouble());
+            }
+        }
+        setAccessibleName((hours ? tr("Host writes and %1 by hour") : tr("Host writes and %1 by day")).arg(appSeries));
+        setMinimumHeight(70 + fontMetrics().height());
+        describe();
+    }
+protected:
+    void mouseMoveEvent(QMouseEvent *event) override {
+        const int i = hit(event->position().x());
+        if (i != hot) { hot = i; describe(); }
+    }
+    void leaveEvent(QEvent *) override { hot = -1; describe(); }
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton && known) choose(hit(event->position().x()));
+    }
+    void keyPressEvent(QKeyEvent *event) override {
+        if (!known) { QWidget::keyPressEvent(event); return; }
+        const int last = int(rows.size()) - 1;
+        if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) {
+            const bool forward = (event->key() == Qt::Key_Right) != isRightToLeft();
+            selected = selected < 0 ? (forward ? 0 : last) : qBound(0, selected + (forward ? 1 : -1), last);
+        } else if (event->key() == Qt::Key_Home) selected = 0;
+        else if (event->key() == Qt::Key_End) selected = last;
+        else if (event->key() == Qt::Key_Escape) { choose(-1); return; }
+        else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            if (selected >= 0) choose(selected);
+            return;
+        }
+        else { QWidget::keyPressEvent(event); return; }
+        hot = -1;
+        describe();
+    }
+    void focusInEvent(QFocusEvent *) override { update(); }
+    void focusOutEvent(QFocusEvent *) override { update(); }
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        if (hasFocus()) {
+            p.setPen(Dashboard::activeColor());
+            p.drawRoundedRect(rect().adjusted(1,1,-1,-1), 4, 4);
+        }
+        if (!known) {
+            p.setPen(Dashboard::muted);
+            p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap, tr("No write measurements in this period."));
+            return;
+        }
+        const auto count = int(rows.size());
+        const auto step = qreal(width()) / count;
+        const auto h = height() - fontMetrics().height() - 8;
+        const auto bar = qBound(0.25, step * 0.34, 30.0);
+        const auto offset = (bar + qMin(3.0,step * 0.08)) / 2;
+        p.setPen(QColor(255,255,255,34));
+        for (int y : {2, h/2, h}) p.drawLine(0,y,width(),y);
+        int caption = 0;
+        for (int i=0; i<count; ++i) caption = qMax(caption, fontMetrics().horizontalAdvance(label(i)) + 4);
+        const int stride = qMax(1, qCeil(caption / step));
+        const auto active = hot >= 0 ? hot : selected >= 0 ? selected : picked;
+        for (int i=0; i<count; ++i) {
+            const auto center = (isRightToLeft() ? count - 1 - i : i) * step + step / 2;
+            p.setPen(Qt::NoPen);
+            for (int side=0; side<2; ++side) {
+                const auto value = rows[i].value(side ? "aiWriteBytes" : "hostWriteBytes");
+                const auto x = center + ((side == 1) != isRightToLeft() ? offset : -offset);
+                if (!value.isDouble()) {
+                    p.setBrush(Dashboard::muted);
+                    p.drawEllipse(QPointF(x,h-2),qMin(2.0,bar/2),2.0);
+                    continue;
+                }
+                auto color = side ? QColor("#83B6FC") : Dashboard::activeColor();
+                if (active >= 0 && active != i) color.setAlpha(115);
+                p.setBrush(color);
+                const auto bh = qMax(2.0, (h-2) * value.toDouble() / qMax(1.0, maximum));
+                p.drawRoundedRect(QRectF(x-bar/2,h-bh,bar,bh), qMin(4.0,bar/3), qMin(4.0,bar/3));
+            }
+            if (i % stride == 0) {
+                p.setPen(Dashboard::muted);
+                const auto left = qBound(0, qRound(center - caption / 2.0), qMax(0,width()-caption));
+                p.drawText(QRect(left,h+4,caption,fontMetrics().height()), Qt::AlignCenter, label(i));
+            }
+        }
+    }
+};
+}
+
+class StoragePanel final : public QWidget {
+    Q_DISABLE_COPY_MOVE(StoragePanel)
+    Q_DECLARE_TR_FUNCTIONS(StoragePanel)
+public:
+    using Query = std::function<QJsonObject(const QStringList &)>;
+    explicit StoragePanel(QWidget *parent = nullptr, Query request = {})
+        : QWidget(parent), query(std::move(request)) {
+        if (!query) query = [](const QStringList &args) { return Engine::query(args); };
+        setObjectName("storageOverview");
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+        setStyleSheet(QString::fromUtf8(R"(
+            QWidget#storageOverview, QWidget#storageChart { background:transparent; }
+            QFrame#storageSurface { background:#181E26; border:1px solid #2B3541; border-radius:12px; }
+            QFrame#storageSurface QLabel { color:#EDF2F8; background:transparent; }
+            QLabel[role="muted"] { color:#A6B2C2; }
+            QFrame#storageSurface QLabel[role="muted"] { color:#A6B2C2; }
+            QFrame#storageSurface QLabel[role="title"] { font-weight:600; }
+            QFrame#storageSurface QLabel[role="value"] { font-size:@metricpx; font-weight:600; }
+            QFrame#storageSurface QLabel[role="host"] { color:@accent; font-size:@metricpx; font-weight:600; }
+            QPushButton, QComboBox, QDateEdit { border:1px solid #364352; border-radius:6px; padding:5px 9px; background:#242D38; }
+            QComboBox { padding-right:20px; }
+            QPushButton[link="true"] { background:transparent; border-color:transparent; color:@accent; padding:3px; }
+            QPushButton:focus, QComboBox:focus, QDateEdit:focus, QPushButton:hover { border-color:@accent; }
+            QProgressBar { border:none; border-radius:3px; background:#35414F; }
+            QProgressBar::chunk { background:#83B6FC; border-radius:3px; }
+        )").replace("@metric",QString::number(Dashboard::typeSize(26))).replace("@accent",Dashboard::activeColor().name()));
+        auto layout = new QVBoxLayout(this);
+        layout->setSizeConstraint(QLayout::SetNoConstraint);
+        layout->setContentsMargins(0,0,0,0);
+        layout->setSpacing(8);
+        auto tools = line(layout);
+        period = new QComboBox(this);
+        period->setObjectName("storagePeriod");
+        period->setAccessibleName(tr("Storage period"));
+        period->addItem(tr("24 hours"),"24h");
+        period->addItem(tr("7 days"),"7d");
+        period->addItem(tr("30 days"),"30d");
+        period->addItem(tr("90 days"),"90d");
+        period->addItem(tr("Custom dates"),"custom");
+        period->setCurrentIndex(1);
+        tools->addWidget(period);
+        ranges = new QWidget(this);
+        auto *segments = new QHBoxLayout(ranges);
+        segments->setContentsMargins(0,0,0,0);
+        segments->setSpacing(3);
+        auto *group = new QButtonGroup(ranges);
+        for (int i=0; i<period->count(); ++i) {
+            auto *b = new QPushButton(i == 4 ? tr("Custom") : period->itemText(i),ranges);
+            b->setCheckable(true);
+            b->setChecked(i == period->currentIndex());
+            b->setStyleSheet("QPushButton:checked { color:"+Dashboard::activeColor().name()+"; background:#213E3E; }");
+            group->addButton(b,i);
+            segments->addWidget(b);
+        }
+        connect(group,&QButtonGroup::idClicked,period,&QComboBox::setCurrentIndex);
+        connect(period,&QComboBox::currentIndexChanged,this,[group](int i) {
+            if (auto *button = group->button(i)) button->setChecked(true);
+        });
+        tools->addWidget(ranges);
+        tools->addStretch();
+        alert = button(tools, tr("Weekly alert"), "storageBudget");
+        reload = button(tools, tr("Refresh"), "storageRefresh");
+        reload->setToolTip(tr("Read saved history without scanning folders or checking devices."));
+        dates = new QWidget(this);
+        auto calendar = new QHBoxLayout(dates);
+        calendar->setContentsMargins(0,0,0,0);
+        since = new QDateEdit(QDate::currentDate().addDays(-6), dates);
+        through = new QDateEdit(QDate::currentDate(), dates);
+        since->setObjectName("storageSince");
+        through->setObjectName("storageThrough");
+        for (auto *field : {since,through}) {
+            field->setCalendarPopup(true);
+            field->setDateRange(QDate(1970,1,1), QDate::currentDate());
+            field->setDisplayFormat(QLocale().dateFormat(QLocale::ShortFormat));
+            calendar->addWidget(field);
+        }
+        since->setAccessibleName(tr("First day"));
+        through->setAccessibleName(tr("Last day, inclusive"));
+        auto apply = button(calendar,tr("Apply dates"),"storageApply");
+        layout->addWidget(dates);
+        dates->hide();
+        message = label(layout,{}, "muted", "storageStatus");
+        message->hide();
+        grid = new QGridLayout;
+        grid->setSpacing(10);
+        layout->addLayout(grid);
+        auto history = surface();
+        auto head = line(history);
+        caption(head,tr("Measured host writes"),"muted",1);
+        coverage = caption(head,{}, "muted",0,"storageCoverage");
+        auto values = line(history);
+        host = caption(values,{}, "host",1,"storageHostWrites");
+        measured = caption(values,{}, "muted");
+        auto *legend = line(history);
+        auto *hostLegend = caption(legend,tr("■ Host"),"muted");
+        hostLegend->setStyleSheet("color:" + Dashboard::activeColor().name());
+        appLegend = caption(legend,{},"muted",1,"storageAppLegend");
+        appLegend->setStyleSheet("color:#83B6FC");
+        appCoverage = caption(legend,{},"muted",0,"storageAppCoverage");
+        chart = new DiskWidgets::History(this);
+        history->addWidget(chart,1);
+        inspected = label(history,{}, "muted","storageDate");
+        chart->onInspect = [this](const QString &value){ inspected->setText(value); };
+        chart->onChoose = [this](int index){ filterWriters(index); };
+        auto footprint = surface();
+        auto size = line(footprint);
+        caption(size,tr("AI data on disk"),"title",1);
+        footprintDetails = button(size,tr("Details"),"storageDataDetails",true);
+        auto total = line(footprint);
+        occupied = caption(total,{}, "value",1,"storageFootprint");
+        proportion = caption(total,{}, "muted",0,"storageProportion");
+        footprintBar = gauge();
+        footprint->addWidget(footprintBar);
+        capacity = label(footprint,{}, "muted","storageCapacity");
+        change = label(footprint,{}, "muted","storageGrowth");
+        auto scan = line(footprint);
+        measure = button(scan,tr("Measure AI data"),"storageMeasure");
+        measure->setToolTip(tr("Read sizes of supported AI data folders on this computer. No files are changed."));
+        sample = caption(scan,{}, "muted",1,"storageMeasuredAt");
+        sample->setWordWrap(true);
+        auto sources = surface();
+        auto kind = line(sources);
+        activity = caption(kind,{}, "title",1);
+        ai = caption(kind,{}, "title",0,"storageAI");
+        direct = reading(sources,tr("Direct apps"),"storageDirect");
+        child = reading(sources,tr("Child processes"),"storageChildren");
+        auto *divider = new QFrame;
+        divider->setFixedHeight(1);
+        divider->setStyleSheet("background:#35414F");
+        sources->addWidget(divider);
+        monitor = reading(sources,tr("AgentMeter"),"storageMonitor");
+        match = label(sources,{}, "muted","storageMatch");
+        auto table = surface();
+        auto writers = line(table);
+        writerTitle = caption(writers,{}, "title",1);
+        more = button(writers,tr("Show all"),"storageMore",true);
+        auto *scope = line(table);
+        writerDates = caption(scope,{}, "muted",1,"storageWriterDates");
+        writerDates->setWordWrap(true);
+        allDates = button(scope,tr("All dates"),"storageAllDates",true);
+        writerDates->hide();
+        allDates->hide();
+        ranked = new QVBoxLayout;
+        ranked->setSpacing(7);
+        table->addLayout(ranked);
+        peak = label(table,{}, "muted","storagePeak");
+        auto health = surface();
+        auto device = line(health);
+        caption(device,tr("Drive health"),"title",1);
+        examine = button(device,tr("Check now"),"storageHealth");
+        auto healthInfo = button(device,tr("Details"),"storageHealthDetails",true);
+        examine->setToolTip(tr("Read device counters once without elevation or a disk test."));
+        healthState = label(health,{}, "muted","storageHealthState");
+        label(health,tr("Wear is device-wide. Per-app wear is unavailable."),"muted","storageWear");
+        auto folders = surface();
+        auto controls = line(folders);
+        folderTitle = caption(controls,tr("Build folders"),"title",1);
+        folderTitle->setWordWrap(true);
+        rescan = button(controls,tr("Scan now"),"storageScan");
+        auto add = button(controls,tr("Add folder…"),"storageAddFolder");
+        auto detail = line(folders);
+        folder = new QComboBox(this);
+        folder->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        folder->setMinimumContentsLength(5);
+        folder->setAccessibleName(tr("Development folder"));
+        folder->setObjectName("storageFolder");
+        detail->addWidget(folder,1);
+        folderDetails = button(detail,tr("Details"),"storageFolderDetails",true);
+        sizeOnDisk = label(folders,{}, "muted","storageFolderSize");
+        auto noteRow = line(layout);
+        auto note = button(noteRow,tr("Measurement details"),"storageNotes",true);
+        noteRow->addStretch();
+        layout->addStretch();
+        connect(period,&QComboBox::currentIndexChanged,this,[this] {
+            const bool custom = period->currentData() == "custom";
+            dates->setVisible(custom);
+            if (custom) status(tr("Apply dates to update the report."));
+            else load();
+        });
+        for (auto *field : {since,through}) connect(field,&QDateEdit::dateChanged,this,[this] {
+            if (dates->isVisible()) status(tr("Apply dates to update the report."));
+        });
+        connect(apply,&QPushButton::clicked,this,[this]{ load(); });
+        connect(reload,&QPushButton::clicked,this,[this]{ load(); });
+        connect(alert,&QPushButton::clicked,this,[this]{ budgetEditor(); });
+        connect(measure,&QPushButton::clicked,this,[this]{
+            load({"footprint","scan"},tr("Measuring local AI data…"));
+        });
+        connect(footprintDetails,&QPushButton::clicked,this,[this]{ dataInfo(); });
+        connect(more,&QPushButton::clicked,this,[this]{ allWriters = !allWriters; listWriters(); });
+        connect(allDates,&QPushButton::clicked,this,[this]{ filterWriters(-1); });
+        connect(examine,&QPushButton::clicked,this,[this]{
+            load({"health","--refresh"},tr("Reading device health…"));
+        });
+        connect(healthInfo,&QPushButton::clicked,this,[this]{ deviceInfo(); });
+        connect(add,&QPushButton::clicked,this,[this]{ chooseFolder(); });
+        connect(rescan,&QPushButton::clicked,this,[this]{
+            const auto id = folder->currentData().toString();
+            if (!id.isEmpty()) load({"folders","scan","--id",id,"--labels"},tr("Measuring folder sizes…"));
+        });
+        connect(folder,&QComboBox::currentIndexChanged,this,[this]{ folderSummary(); });
+        connect(folderDetails,&QPushButton::clicked,this,[this]{ folderInfo(); });
+        connect(note,&QPushButton::clicked,this,[this]{ measurementInfo(); });
+        arrange(true);
+    }
+
+    QSize minimumSizeHint() const override {
+        const int height = layout()->hasHeightForWidth() ? layout()->minimumHeightForWidth(qMax(360,width())) : layout()->minimumSize().height();
+        return {320,qMax(height,layout()->minimumSize().height())};
+    }
+protected:
+    void showEvent(QShowEvent *event) override { QWidget::showEvent(event); load(); }
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        const bool narrow = event->size().width() < Dashboard::typeSize(730);
+        if (narrow != compact) arrange(narrow);
+        const bool segmented = event->size().width() >= Dashboard::typeSize(680);
+        ranges->setVisible(segmented);
+        period->setVisible(!segmented);
+    }
+private:
+    Query query;
+    QJsonObject report, writerReport;
+    QGridLayout *grid = nullptr;
+    QList<QFrame *> cards;
+    QVBoxLayout *ranked = nullptr;
+    DiskWidgets::History *chart = nullptr;
+    QComboBox *period = nullptr, *folder = nullptr;
+    QDateEdit *since = nullptr, *through = nullptr;
+    QWidget *dates = nullptr, *ranges = nullptr;
+    QLabel *folderTitle = nullptr;
+    QLabel *message = nullptr, *coverage = nullptr, *host = nullptr, *measured = nullptr, *inspected = nullptr;
+    QLabel *appLegend = nullptr, *appCoverage = nullptr, *writerDates = nullptr;
+    QLabel *occupied = nullptr, *proportion = nullptr, *capacity = nullptr, *change = nullptr, *sample = nullptr;
+    QLabel *activity = nullptr, *ai = nullptr, *direct = nullptr, *child = nullptr, *monitor = nullptr;
+    QLabel *match = nullptr, *writerTitle = nullptr, *peak = nullptr, *healthState = nullptr, *sizeOnDisk = nullptr;
+    QProgressBar *footprintBar = nullptr;
+    QPushButton *alert = nullptr, *reload = nullptr, *measure = nullptr, *footprintDetails = nullptr;
+    QPushButton *more = nullptr, *examine = nullptr, *rescan = nullptr, *folderDetails = nullptr;
+    QPushButton *allDates = nullptr;
+    bool compact = false, running = false, allWriters = false;
+    QStringList displayed;
+
+    void arrange(bool stacked) {
+        compact = stacked;
+        for (auto *box : cards) grid->removeWidget(box);
+        for (int i=0; i<cards.size(); ++i) grid->addWidget(cards[i],stacked ? i : i/2,stacked ? 0 : i%2);
+        grid->setColumnStretch(0,1);
+        grid->setColumnStretch(1,stacked ? 0 : 1);
+        grid->setHorizontalSpacing(stacked ? 0 : 10);
+        folderTitle->setText(stacked ? tr("Development folders") : tr("Build folders"));
+        updateGeometry();
+    }
+    QVBoxLayout *surface() {
+        auto *box = new QFrame(this);
+        box->setObjectName("storageSurface");
+        auto *layout = new QVBoxLayout(box);
+        layout->setContentsMargins(14,12,14,12);
+        layout->setSpacing(7);
+        cards.append(box);
+        return layout;
+    }
+    static QHBoxLayout *line(QBoxLayout *layout) {
+        auto *row = new QHBoxLayout;
+        row->setSpacing(8);
+        layout->addLayout(row);
+        return row;
+    }
+    static QLabel *caption(QBoxLayout *row, const QString &value, const char *role, int stretch = 0, const char *name = "") {
+        auto *item = new QLabel(value);
+        item->setTextFormat(Qt::PlainText);
+        item->setObjectName(name);
+        item->setProperty("role", role);
+        row->addWidget(item, stretch);
+        return item;
+    }
+    static QLabel *label(QBoxLayout *row, const QString &value, const char *role, const char *name) {
+        auto *item = caption(row,value,role,0,name);
+        item->setWordWrap(true);
+        return item;
+    }
+    static QLabel *reading(QVBoxLayout *box, const QString &text, const char *key) {
+        auto *row = line(box);
+        caption(row,text,"muted",1);
+        return caption(row,{},"reading",0,key);
+    }
+    static QPushButton *button(QBoxLayout *layout, const QString &text, const char *name, bool link = false) {
+        auto *item = new QPushButton(text);
+        item->setObjectName(name);
+        item->setProperty("link",link);
+        layout->addWidget(item);
+        return item;
+    }
+    static QProgressBar *gauge() {
+        auto *bar = new QProgressBar;
+        bar->setRange(0,1000);
+        bar->setTextVisible(false);
+        bar->setFixedHeight(6);
+        return bar;
+    }
+    static QString difference(const QJsonValue &value) {
+        if (!value.isDouble()) return tr("Change unavailable");
+        if (!value.toDouble()) return tr("No net change");
+        return (value.toDouble() > 0 ? tr("%1 added") : tr("%1 freed")).arg(DiskWidgets::bytes(qAbs(value.toDouble())));
+    }
+    void status(const QString &text, bool failure = false) {
+        message->setStyleSheet(failure ? "color:#FFC473" : "color:#A6B2C2");
+        message->setText(text);
+        message->setVisible(!text.isEmpty());
+    }
+    void setBusy(bool active) {
+        running = active;
+        for (auto *button : findChildren<QPushButton *>()) button->setEnabled(!active);
+        for (auto *box : {period,folder}) box->setEnabled(!active);
+        dates->setEnabled(!active);
+        chart->setEnabled(!active);
+    }
+
+    void filterWriters(int index) {
+        if (running) return;
+        const auto series = report.value("series").toArray();
+        allWriters = false;
+        writerReport = {};
+        if (index < 0 || index >= series.size()) {
+            chart->clearSelection();
+            listWriters();
+            return;
+        }
+        const auto row = series[index].toObject();
+        const QStringList args{"storage","--labels","--json","--since",QString::number(row.value("from").toInteger()),
+                               "--until",QString::number(row.value("until").toInteger()),"--bucket","hour"};
+        setBusy(true);
+        status(tr("Reading writers for this interval…"));
+        auto *watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher] {
+            const auto value = watcher->result();
+            watcher->deleteLater();
+            setBusy(false);
+            if (value.contains("error") || !value.value("writers").isArray()) {
+                chart->clearSelection();
+                status(value.value("error").toString(tr("No writer report available.")),true);
+            } else {
+                status({});
+                writerReport = value;
+            }
+            listWriters();
+            chart->setFocus(Qt::OtherFocusReason);
+        });
+        watcher->setFuture(QtConcurrent::run([read=query,args]{ return read(args); }));
+    }
+
+    void load(QStringList action = {}, QString progress = {}) {
+        if (running) return;
+        QStringList args{"storage","--labels","--json","--since"};
+        if (period->currentData() == "custom") {
+            if (since->date() > through->date()) {
+                status(tr("Choose an end date on or after the start date."),true);
+                return;
+            }
+            if (since->date().daysTo(through->date()) >= 366) {
+                status(tr("Choose a range of 366 days or less."),true);
+                return;
+            }
+            args << since->date().toString(Qt::ISODate);
+            if (through->date() < QDate::currentDate()) args << "--until" << through->date().addDays(1).toString(Qt::ISODate);
+        } else args << period->currentData().toString();
+        setBusy(true);
+        const auto selected = folder->currentData().toString();
+        status(progress.isEmpty() ? tr("Reading storage history…") : progress);
+        auto watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,args,selected] {
+            auto value = watcher->result();
+            watcher->deleteLater();
+            setBusy(false);
+            if (value.contains("error") || !value.value("summary").isObject()) {
+                status(value.value("error").toString(tr("Storage history unavailable.")),true);
+                if (displayed != args) { report = {}; displayReport({}); }
+                return;
+            }
+            displayed = args;
+            status(value.take("_issue").toString(),true);
+            const auto id = value.take("_added").toString(selected);
+            report = value;
+            displayReport(id);
+        });
+        watcher->setFuture(QtConcurrent::run([read=query,action,args] {
+            QString issue, added;
+            if (!action.isEmpty()) {
+                const auto response = read(QStringList{"storage"} + action + QStringList{"--json"});
+                issue = response.value("error").toString();
+                if (issue.isEmpty() && action.value(0) == "folders" && action.value(1) == "add") {
+                    if (response.value("added").toBool()) added = response.value("id").toString();
+                    if (added.isEmpty()) issue = tr("Could not confirm the new folder.");
+                    else issue = read({"storage","folders","scan","--id",added,"--labels","--json"}).value("error").toString();
+                }
+            }
+            auto updated = read(args);
+            if (!issue.isEmpty()) updated["_issue"] = issue;
+            if (!added.isEmpty()) updated["_added"] = added;
+            return updated;
+        }));
+    }
+
+    static QString condition(const QJsonObject &item) {
+        const auto state = item.value("state").toString();
+        if (state == "denied") return tr("Access denied");
+        if (state == "unavailable") return tr("Unavailable");
+        const auto health = item.value("health").toString();
+        const auto label = health == "passed" ? tr("Passed") : health == "failed" ? tr("Failed") :
+            health == "warning" ? tr("Warning") : health == "no-warning" ? tr("No warning") : tr("Unknown");
+        return label + (state == "stale" ? tr(" · Stale") : QString());
+    }
+    static QString nativeState(const QJsonObject &disk) {
+        const auto state = disk.value("native").toObject().value("state").toString();
+        if (state == "denied") return tr("Device access denied");
+        if (state == "unavailable") return tr("Device counters unavailable");
+        if (state == "timeout") return tr("Device check timed out");
+        if (state == "not-checked") return tr("No device check yet");
+        if (state == "partial") return tr("Some devices could not be checked");
+        if (state == "stale") return tr("Last device check is stale");
+        return {};
+    }
+    void displayReport(const QString &id) {
+        using namespace DiskWidgets;
+        const auto summary = report.value("summary").toObject();
+        const auto budget = report.value("budget").toObject();
+        const bool warning = budget.value("warning").toBool();
+        const bool storage = report.value("ioKind") == "storage";
+        const bool aiAlert = storage && budget.value("aiPct").toDouble(-1) > budget.value("hostPct").toDouble(-1);
+        alert->setText(!warning ? tr("Weekly alert") : aiAlert ? tr("AI alert · %1").arg(percent(budget.value("aiPct")))
+                                                             : tr("Host alert · %1").arg(percent(budget.value("hostPct"))));
+        alert->setToolTip(tr("Weekly write alert · %1").arg(budget.value("weeklyBytes").isDouble()
+                              ? bytes(budget.value("weeklyBytes")) : tr("Off")));
+        alert->setStyleSheet(warning ? "color:#FFC473;" : "");
+        host->setText(bytes(summary.value("hostWriteBytes")));
+        coverage->setText(tr("%1 coverage").arg(percent(summary.value("coveragePct"))));
+        measured->setText(duration(summary.value("measuredSeconds")));
+        const bool transfers = report.value("ioKind") == "transfer";
+        const auto app = transfers ? tr("AI transfers") : storage ? tr("AI writes") : tr("AI activity");
+        appLegend->setText("■ " + app);
+        appCoverage->setText(tr("App coverage %1").arg(percent(summary.value("observerCoveragePct"))));
+        chart->set(report.value("series").toArray(),report.value("bucket") == "hour",app);
+        const auto data = report.value("footprint").toObject();
+        const bool partial = data.value("state") == "partial"
+            || (data.value("partial").toBool() && data.value("allocatedBytes").isDouble());
+        const auto share = data.value("sharePct");
+        const auto disk = report.value("devices").toObject();
+        QJsonObject system;
+        for (const auto &v : disk.value("volumes").toArray()) if (v.toObject().value("role") == "system") system = v.toObject();
+        occupied->setText(bytes(data.value("allocatedBytes")));
+        proportion->setText(!partial && share.isDouble() ? tr("%1 of used space").arg(percent(share)) :
+                            partial ? tr("Partial scan") : data.value("state") == "not-scanned"
+                                ? tr("Known AI folders") : tr("Share unknown"));
+        footprintBar->setVisible(!partial && share.isDouble());
+        footprintBar->setValue(qRound(qBound(0.0,share.toDouble(),100.0)*10));
+        footprintBar->setAccessibleName(proportion->text());
+        capacity->setText(tr("%1 available of %2").arg(bytes(system.value("availableBytes")),bytes(system.value("totalBytes"))));
+        change->setText(tr("System space used · %1").arg(difference(summary.value("spaceChangeBytes"))));
+        change->setToolTip(tr("Change in available space between the first and last readings in this period."));
+        sample->setText(data.value("at").isDouble() ? (data.value("stale").toBool() ? tr("Stale · ") : QString()) + date(data.value("at")) :
+                        data.value("state") == "unavailable" ? tr("Unavailable") : tr("No scan yet"));
+        activity->setText(transfers ? tr("AI app transfers") : storage ? tr("AI app writes") : tr("AI app activity"));
+        writerTitle->setText(transfers ? tr("Top transfers") : storage ? tr("Top writers") : tr("Top processes"));
+        ai->setText(bytes(summary.value("aiWriteBytes")));
+        direct->setText(bytes(summary.value("directWriteBytes")));
+        child->setText(bytes(summary.value("childWriteBytes")));
+        monitor->setText(bytes(summary.value("monitorWriteBytes")));
+        const auto pct = summary.value("aiSharePct");
+        const auto mode = summary.value("comparison").toString();
+        if (transfers) match->setText(tr("Transfers can include network traffic. Disk share is unavailable."));
+        else if (mode == "different-scopes") match->setText(tr("The process and host counters cover different activity."));
+        else if (mode == "no-host-writes") match->setText(tr("No host writes in the matched intervals."));
+        else if (storage && report.value("comparable").toBool() && pct.isDouble())
+            match->setText((mode == "legacy-window" ? tr("Process / host writes · %1 · %2 in older windows")
+                                                    : tr("Process / host writes · %1 · %2 matched"))
+                           .arg(percent(pct),duration(summary.value("matchedSeconds"))));
+        else match->setText(tr("No comparable host and process samples."));
+        writerReport = {};
+        listWriters();
+        const auto devices = disk.value("devices").toArray();
+        QString status = nativeState(disk);
+        if (status.isEmpty()) status = tr("No device reading");
+        if (devices.size() == 1) {
+            const auto item = devices.first().toObject();
+            status = (item.value("origin") == "imported" ? tr("Imported · ") : QString()) + condition(item);
+            if (item.value("percentUsed").isDouble()) status += tr(" · %1 endurance used").arg(percent(item.value("percentUsed")));
+        } else if (!devices.isEmpty()) status = tr("%1 device readings").arg(QLocale().toString(int(devices.size())));
+        healthState->setText(status);
+        {
+            QSignalBlocker guard(folder);
+            folder->clear();
+            for (const auto &v : report.value("folders").toObject().value("folders").toArray()) {
+                const auto entry = v.toObject();
+                if (!entry.value("id").toString().isEmpty())
+                    folder->addItem(entry.value("alias").toString(tr("Folder")),entry.value("id").toString());
+            }
+            if (folder->count()) folder->setCurrentIndex(qMax(0,folder->findData(id)));
+        }
+        folderSummary();
+    }
+
+    void listWriters() {
+        using namespace DiskWidgets;
+        while (auto *item = ranked->takeAt(0)) { delete item->widget(); delete item; }
+        const bool filtered = !writerReport.isEmpty();
+        const auto &source = filtered ? writerReport : report;
+        const auto values = source.value("writers").toArray();
+        writerDates->setVisible(filtered);
+        allDates->setVisible(filtered);
+        if (filtered) writerDates->setText(date(source.value("from")) + " – " + date(source.value("until").toInteger() - 1));
+        const auto summary = source.value("summary").toObject();
+        peak->setText(summary.value("peakWriteBps").isDouble() ?
+            tr("Peak %1/s · %2").arg(bytes(summary.value("peakWriteBps")),date(summary.value("peakAt"))) : QString());
+        peak->setVisible(!peak->text().isEmpty());
+        more->setVisible(values.size() > 3);
+        more->setText(allWriters ? tr("Show fewer") : tr("Show all"));
+        double largest = 0;
+        for (const auto &v : values) largest = qMax(largest,v.toObject().value("writeBytes").toDouble());
+        if (values.isEmpty()) label(ranked,tr("No attributed processes in this period."),"muted","storageNoWriters");
+        for (int i=0; i<values.size() && (allWriters || i < 3); ++i) {
+            const auto data = values.at(i).toObject();
+            const auto written = data.value("writeBytes");
+            auto *container = new QWidget;
+            container->setStyleSheet("background:transparent");
+            auto *row = new QHBoxLayout(container);
+            row->setContentsMargins(0,0,0,0);
+            row->setSpacing(6);
+            const auto name = data.value("name").toString(tr("Unknown"));
+            const auto provider = data.value("provider").toString();
+            const auto display = data.value("role") == "child" && !provider.isEmpty() ? name + " · " + provider : name;
+            auto *item = caption(row,display,"reading",1,"storageWriter");
+            item->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            item->setWordWrap(true);
+            item->setToolTip(Qt::convertFromPlainText(provider + " · " + name));
+            caption(row,data.value("role") == "child" ? tr("Child") : tr("Direct"),"muted");
+            auto *bar = gauge();
+            bar->setFixedWidth(54);
+            bar->setAccessibleName(name + " · " + bytes(written));
+            bar->setValue(largest > 0 && written.isDouble() ? qRound(1000 * written.toDouble() / largest) : 0);
+            row->addWidget(bar);
+            auto *amount = caption(row,bytes(written),"reading");
+            amount->setMinimumWidth(fontMetrics().horizontalAdvance("999.9 GB"));
+            amount->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            ranked->addWidget(container);
+        }
+    }
+
+    QJsonObject currentFolder() const {
+        for (const auto &v : report.value("folders").toObject().value("folders").toArray())
+            if (v.toObject().value("id") == folder->currentData().toString()) return v.toObject();
+        return {};
+    }
+    void folderSummary() {
+        using namespace DiskWidgets;
+        const auto current = currentFolder();
+        const auto present = !current.isEmpty();
+        for (QWidget *w : QList<QWidget *>{folder,rescan,folderDetails}) w->setVisible(present);
+        if (!present) {
+            sizeOnDisk->setText(tr("Choose a build folder to track growth. Scans are manual by default."));
+            return;
+        }
+        const auto state = current.value("state").toString();
+        folder->setToolTip(Qt::convertFromPlainText(folder->currentText()));
+        if (state == "unavailable") sizeOnDisk->setText(tr("Unavailable"));
+        else if (current.value("partial").toBool()) sizeOnDisk->setText(tr("Partial scan"));
+        else if (state == "unscanned") sizeOnDisk->setText(tr("Not scanned"));
+        else if (state == "outsideRange") sizeOnDisk->setText(tr("No scan in this period."));
+        else sizeOnDisk->setText((state == "stale" ? tr("Stale · ") : QString())
+            + tr("%1 on disk · %2").arg(bytes(current.value("allocatedBytes")),difference(current.value("allocatedGrowthBytes"))));
+        if (current.value("scheduled").toBool()) {
+            sizeOnDisk->setText(sizeOnDisk->text() + tr(" · Every %1 h").arg(current.value("everyHours").toInt()));
+        }
+    }
+    void chooseFolder() {
+        auto *dialog = new QFileDialog(this,tr("Measure a development folder"));
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setFileMode(QFileDialog::Directory);
+        dialog->setOption(QFileDialog::ShowDirsOnly);
+        dialog->setLabelText(QFileDialog::Accept,tr("Add and scan"));
+        connect(dialog,&QFileDialog::fileSelected,this,[this](const QString &path) {
+            if (!path.isEmpty()) load({"folders","add","--path",path,"--apply"},tr("Adding and scanning folder…"));
+        });
+        dialog->open();
+    }
+    QDialogButtonBox *details(const QString &title, const QStringList &lines) {
+        auto *dialog = new QDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(title);
+        auto *layout = new QVBoxLayout(dialog);
+        auto *body = new QPlainTextEdit(dialog);
+        body->setPlainText(lines.join('\n'));
+        body->setAccessibleName(title);
+        body->setReadOnly(true);
+        body->setTabChangesFocus(true);
+        body->setObjectName("storageDetailsText");
+        layout->addWidget(body);
+        auto *actions = new QDialogButtonBox(QDialogButtonBox::Close,dialog);
+        connect(actions,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+        layout->addWidget(actions);
+        dialog->resize(445,305);
+        dialog->open();
+        return actions;
+    }
+    void dataInfo() {
+        using namespace DiskWidgets;
+        const auto data = report.value("footprint").toObject();
+        QStringList lines{tr("Measured allocation · %1").arg(bytes(data.value("allocatedBytes"))),
+            tr("Used on disk · %1").arg(bytes(data.value("usedBytes"))),
+            tr("Logical size · %1").arg(bytes(data.value("logicalBytes"))),
+            tr("Since previous scan · %1").arg(difference(data.value("growthBytes"))),
+            tr("Last scan · %1").arg(date(data.value("at"))),QString()};
+        for (const auto &v : data.value("rows").toArray()) {
+            const auto row = v.toObject();
+            lines << tr("%1 · %2").arg(row.value("label").toString(),bytes(row.value("allocatedBytes")))
+                  << tr("%1 · %2 · %3").arg(row.value("category").toString(),difference(row.value("growthBytes")),
+                                             row.value("state").toString()) << QString();
+        }
+        lines << QString() << data.value("note").toString(tr("Scan supported AI data and caches on this computer. Development folders are tracked separately."));
+        details(tr("AI data on disk"), lines);
+    }
+    void deviceInfo() {
+        using namespace DiskWidgets;
+        const auto disk = report.value("devices").toObject();
+        QStringList lines;
+        if (!nativeState(disk).isEmpty()) lines << nativeState(disk);
+        for (const auto &v : disk.value("volumes").toArray()) {
+            const auto item = v.toObject();
+            lines << tr("%1 volume · %2 available").arg(item.value("role").toString(),bytes(item.value("availableBytes")));
+        }
+        for (const auto &v : disk.value("devices").toArray()) {
+            const auto item = v.toObject();
+            lines << QString() << item.value("scope").toString() + " · " + condition(item)
+                  << tr("Last reading · %1").arg(date(item.value("sampledAt")))
+                  << tr("Lifetime host writes · %1").arg(deviceWrites(item))
+                  << tr("Endurance used · %1").arg(percent(item.value("percentUsed")))
+                  << tr("Available spare · %1").arg(percent(item.value("availableSparePct")))
+                  << tr("Media errors · %1").arg(item.value("mediaErrors").isDouble() ? number(item.value("mediaErrors").toDouble(),0) : "—");
+            if (item.value("temperatureC").isDouble())
+                lines << tr("Temperature · %1 °C").arg(number(item.value("temperatureC").toDouble()));
+            const auto delta = item.value("change").toObject();
+            if (delta.value("state") == "measured") {
+                lines << tr("Since %1 · %2 written").arg(date(delta.value("previousAt")),deviceWrites(delta));
+                if (delta.value("percentUsedPoints").isDouble())
+                    lines << tr("Endurance change · %1 percentage points").arg(number(delta.value("percentUsedPoints").toDouble()));
+            } else if (delta.value("state") == "baseline") lines << tr("Check this drive again to measure change.");
+        }
+        lines << QString() << disk.value("note").toString(tr("Device counters cannot attribute SSD wear to an application."));
+        lines << QString() << tr("Import up to 16 local smartctl JSON files. The new set replaces the previous imported readings.");
+        auto *footer = details(tr("Drive health"), lines);
+        auto *choose = footer->addButton(tr("Import JSON…"),QDialogButtonBox::ActionRole);
+        choose->setObjectName("storageImportHealth");
+        connect(choose,&QPushButton::clicked,this,[this,footer] {
+            footer->window()->close();
+            auto *dialog = new QFileDialog(this,tr("Import smartctl reports"));
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            dialog->setFileMode(QFileDialog::ExistingFiles);
+            dialog->setNameFilter(tr("JSON reports (*.json)"));
+            dialog->setLabelText(QFileDialog::Accept,tr("Replace imported readings"));
+            connect(dialog,&QFileDialog::filesSelected,this,[this](const QStringList &paths) {
+                if (paths.isEmpty()) return;
+                if (paths.size() > 16) { status(tr("Select up to 16 smartctl JSON files."),true); return; }
+                QStringList action{"health"};
+                for (const auto &path : paths) action << "--import" << path;
+                load(action,tr("Importing device readings…"));
+            });
+            dialog->open();
+        });
+    }
+    void folderInfo() {
+        using namespace DiskWidgets;
+        const auto current = currentFolder();
+        const auto id = current.value("id").toString();
+        if (id.isEmpty()) return;
+        QStringList lines{tr("Last scan · %1").arg(date(current.value("lastScan"))),
+            tr("Logical size · %1").arg(bytes(current.value("logicalBytes"))),
+            tr("On disk · %1").arg(bytes(current.value("allocatedBytes"))),
+            tr("Logical change · %1").arg(difference(current.value("growthBytes"))),
+            tr("On-disk change across period · %1").arg(difference(current.value("windowAllocatedGrowthBytes")))};
+        if (current.value("partial").toBool() && current.value("observedLogicalBytes").isDouble())
+            lines << tr("Observed at least %1").arg(bytes(current.value("observedLogicalBytes")));
+        if (current.value("files").isDouble()) lines << tr("Files · %1").arg(QLocale().toString(current.value("files").toInteger()));
+        for (const auto &issue : current.value("issues").toArray()) lines << issue.toString();
+        for (const auto &key : {QString("categories"),QString("largest")}) {
+            const auto rows = current.value(key).toArray();
+            if (!rows.isEmpty()) lines << QString() << (key == "categories" ? tr("Categories") : tr("Largest entries"));
+            for (const auto &v : rows) {
+                const auto row = v.toObject();
+                lines << tr("%1 · %2 · %3").arg(row.value("name").toString(),bytes(row.value("logicalBytes")),difference(row.value("growthBytes")));
+            }
+        }
+        lines << QString() << tr("Folder sizes change between scans, independently of application write activity.");
+        if (current.value("nextScan").isDouble())
+            lines << tr("Next scheduled scan · %1").arg(date(current.value("nextScan")));
+        auto *footer = details(current.value("alias").toString(tr("Folder details")),lines);
+        auto *layout = qobject_cast<QVBoxLayout *>(footer->window()->layout());
+        auto *settings = new QVBoxLayout;
+        layout->insertLayout(layout->count()-1,settings);
+        label(settings,tr("Scheduled scans run only while the dashboard is open."),"muted","");
+        auto *controls = line(settings);
+        auto *schedule = new QComboBox;
+        schedule->setObjectName("storageSchedule");
+        schedule->setAccessibleName(tr("Folder scan schedule"));
+        schedule->addItem(tr("Manual only"),"off");
+        schedule->addItem(tr("Every 6 hours"),"6");
+        schedule->addItem(tr("Every 24 hours"),"24");
+        const auto hours = current.value("everyHours");
+        const auto saved = hours.isDouble() ? QString::number(hours.toInt()) : QStringLiteral("off");
+        schedule->setCurrentIndex(schedule->findData(saved));
+        controls->addWidget(schedule,1);
+        auto *save = button(controls,tr("Save schedule"),"storageSaveSchedule");
+        save->setEnabled(false);
+        connect(schedule,&QComboBox::currentIndexChanged,save,[save,schedule,saved]{
+            save->setEnabled(schedule->currentData().toString() != saved);
+        });
+        connect(save,&QPushButton::clicked,this,[this,footer,id,schedule]{
+            const auto value = schedule->currentData().toString();
+            footer->window()->close();
+            load({"folders","schedule","--id",id,"--every-hours",value,"--apply"},tr("Updating scan schedule…"));
+        });
+        footer->window()->resize(480,450);
+        auto *stop = footer->addButton(tr("Stop tracking…"),QDialogButtonBox::ActionRole);
+        connect(stop,&QPushButton::clicked,this,[this,id,footer]{
+            footer->window()->close();
+            auto *confirm = new QMessageBox(QMessageBox::Question,tr("Stop tracking this folder?"),
+                tr("Only AgentMeter’s saved measurements will be removed. Your files stay in place."),
+                QMessageBox::Cancel,this);
+            confirm->setAttribute(Qt::WA_DeleteOnClose);
+            auto *forget = confirm->addButton(tr("Stop tracking"),QMessageBox::AcceptRole);
+            connect(confirm,&QMessageBox::buttonClicked,this,[this,id,forget](QAbstractButton *clicked) {
+                if (clicked == forget) load({"folders","remove","--id",id,"--apply"},tr("Updating tracked folders…"));
+            });
+            confirm->open();
+        });
+    }
+    void measurementInfo() {
+        using namespace DiskWidgets;
+        const auto summary = report.value("summary").toObject();
+        QStringList lines{tr("Host reads · %1").arg(bytes(summary.value("hostReadBytes"))),
+            tr("AI app reads · %1").arg(bytes(summary.value("aiReadBytes"))),
+            tr("App coverage · %1").arg(duration(summary.value("observerSeconds")))};
+        if (report.value("ioKind") == "storage") {
+            lines << tr("Matched host writes · %1").arg(bytes(summary.value("matchedHostWriteBytes")))
+                  << tr("Matched AI writes · %1").arg(bytes(summary.value("matchedAIWriteBytes")))
+                  << tr("Unattributed difference · %1").arg(bytes(summary.value("otherWriteBytes")));
+        }
+        lines << QString() << report.value("diskSource").toString() << report.value("ioSource").toString();
+        for (const auto &note : report.value("notes").toArray()) lines << note.toString();
+        lines << tr("App counters do not measure physical SSD wear. Missing readings appear as a dash.");
+        details(tr("Measurement details"), lines);
+    }
+    void budgetEditor() {
+        using namespace DiskWidgets;
+        const auto budget = report.value("budget").toObject();
+        auto *dialog = new QDialog(this);
+        dialog->setWindowTitle(tr("Weekly write alert"));
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        auto *layout = new QVBoxLayout(dialog);
+        label(layout,tr("The alert appears at 80% of the limit over the last seven days, independent of the selected period."),"muted","");
+        label(layout,tr("Host writes · %1 over %2").arg(bytes(budget.value("hostBytes")),duration(budget.value("measuredSeconds"))),"title","");
+        if (report.value("ioKind") == "storage")
+            label(layout,tr("AI app writes · %1 over %2").arg(bytes(budget.value("aiBytes")),duration(budget.value("observerSeconds"))),"title","");
+        if (budget.value("partial").toBool())
+            label(layout,tr("Partial coverage. Missing time is excluded."),"muted","");
+        auto *amount = new QDoubleSpinBox(dialog);
+        amount->setObjectName("storageBudgetAmount");
+        amount->setAccessibleName(tr("Weekly limit in terabytes"));
+        amount->setDecimals(3);
+        amount->setRange(0.001,100000);
+        amount->setSuffix(tr(" TB per week"));
+        amount->setValue(budget.value("weeklyBytes").toDouble(1e12) / 1e12);
+        layout->addWidget(amount);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel,dialog);
+        auto *off = buttons->addButton(tr("Turn off"),QDialogButtonBox::ActionRole);
+        off->setEnabled(budget.value("weeklyBytes").isDouble());
+        connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+        const auto set = [this,dialog](const QString &value) {
+            dialog->accept();
+            load({"budget","--weekly-tb",value,"--apply"},tr("Saving weekly alert…"));
+        };
+        connect(off,&QPushButton::clicked,this,[set]{ set("off"); });
+        connect(buttons,&QDialogButtonBox::accepted,this,[set,amount]{ set(QString::number(amount->value(),'f',3)); });
+        layout->addWidget(buttons);
+        dialog->resize(405,155);
+        dialog->open();
+    }
+};

@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "fleet.h"
+#include "live.h"
 #include "quotaschedule.h"
 #include <cstdio>
 #ifdef Q_OS_WIN
@@ -8,6 +9,119 @@
 #endif
 
 #define CHECK(expr) do { if (!(expr)) { qCritical()<<"Resource check failed on line"<<__LINE__<<#expr; return 1; } } while(false)
+
+// Mirrors Tests/Portable/AgentPolicyTests.swift, including the original
+// dashboard IDs and the old fallback format lacking an attention list.
+static int agentPolicy(const QString &directory, bool standalone)
+{
+    Snapshot s;
+    s.now=10000;
+    s.preparedFindings=QJsonArray{};
+    const QString job="Claude Code · short";
+    const auto review=QJsonObject{{"flagged",true},{"failed",1}};
+    s.lastSeen={{job,9880},{"quiet",9879},{"old",9100},{"just",9101},{"wait",9999},
+                {"local",10000},{"future",10001},{"long",6000}};
+    for (auto [key,last] : std::as_const(s.lastSeen).asKeyValueRange())
+        s.activity[key]=QJsonObject{{"review",review},{"last",last}};
+    s.busy["long"]=6000;
+    s.activity["local"]["localSession"]=true;
+    s.activity["wait"]["waiting"]=true;
+    s.sessionNames[job]="Orchard";
+    s.sessionModels[job]="Éclair";
+    s.agentPIDs[job]=412;
+    s.subagents[job]["alias"]=9999;
+    s.jobs[job]=QJsonArray{QJsonObject{{"id","compiling"},{"pid",723},{"tools",QJsonArray{"Wrapper"}}}};
+    s.activity[job]["childModels"]=QJsonObject{{"alias","mini"}};
+    s.activity[job]["signal"]="Claude busy status";
+    s.activity[job]["reviewSummary"]="1 failed";
+    s.activity[job]["sourceKey"]="CC";
+    s.sessions[job].records=1;
+    s.sessions["local"].records=1;
+    const auto recent=s.agents(), attention=s.agents("attention");
+    CHECK(recent.size()==2 && recent.contains(job) && recent.contains("long"));
+    CHECK(attention.size()==4 && attention.contains("quiet") && attention.contains("just"));
+    CHECK(!attention.contains("old") && !attention.contains("local") && !attention.contains("wait"));
+    CHECK(s.agents("running").keys()==QStringList{"long"});
+    CHECK(s.agents("waiting").keys()==QStringList{"wait"});
+    CHECK(s.agents("today").contains("local") && s.agents("all").contains(job));
+    CHECK(s.agentState("wait")=="waiting" && s.agentState(job)=="recent" && s.agentState("long")=="busy");
+    CHECK(s.agentState("quiet")=="quiet" && s.agentState("future")=="unknown");
+    const auto info=s.agentInfo(job);
+    for (const char *term : {"  ÉCLAIR  ","  ","cc","claude","412","723","orchard","alias","mini",
+                             "compiling","wrapper","busy status","failed","short"})
+        CHECK(Snapshot::matchesAgent(job,info,QString::fromUtf8(term)));
+    CHECK(!Snapshot::matchesAgent(job,info,"unmatched"));
+    CHECK(Snapshot::inScope("recent",s.now,info));
+    CHECK(!Snapshot::inScope("attention",s.now,s.agentInfo("old")));
+    s.engineMeter["updated"]=s.now;
+    CHECK(s.agents("attention").keys()==attention.keys());
+
+    Metrics m;
+    m.fresh=12; m.output=5; m.records=2; m.peak=13; m.writesKnown=1;
+    m.sums={{"cache-known",1},{"ttft-ms",5},{"reported-tps",23500},{"decode-tps",4},
+            {"decode-tps-duration",100},{"limited",0}};
+    m.samples={{"ttft-ms",2},{"reported-tps",1},{"decode-tps",1},{"limited",1}};
+    m.priced=1;
+    m.inputUSD=0.0000125;
+    CHECK(detailNames().size()>=26 && detailNames()[4]=="turn-ms" && detailNames().contains("queue-ms"));
+    CHECK(outcomes().contains("limited") && !outcomes().contains("queue-ms"));
+    CHECK(m.metric(0)==17 && m.metric(2)==0 && m.metric(6)==0 && m.metric(7)==-1);
+    CHECK(m.metric(8)==13 && m.metric(10)==0 && m.metric(11)==3);
+    CHECK(m.metric(17)==3 && m.metric(22)==40 && m.metric(24)==24);
+    CHECK(m.metric(12+detailNames().size())==13);
+    CHECK(m.json()["limited"]==0 && !m.json().contains("blocked"));
+    m.sums.remove("decode-tps-duration");
+    CHECK(m.metric(22)==-1 && m.json()["decode-tps"].isNull());
+    CHECK(Metrics{}.json()["peakUncached"].isNull());
+    const auto path=directory+"/summary.json";
+    if (standalone) {
+        // Exercise the real fallback writer in a disposable home without
+        // calling any process sampler, external provider or live collector.
+        QFile marker(directory+"/.agentmeter-test");
+        CHECK(marker.open(QIODevice::WriteOnly));
+        marker.close();
+        CHECK(qputenv("AGENTMETER_TEST_HOME",directory.toUtf8()) && TestProfile::initialize(false));
+        CHECK(saveSummary(s,path));
+        const auto saved=readSummary("attention","",path)["attention"].toObject();
+        CHECK(saved.size()==4 && saved.contains("just") && saved.contains("quiet"));
+        CHECK(readSummary("agents","mini",path)["agents"].toObject().size()==1);
+
+        const auto stamp=QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        auto write=[&](const QString &name, const QJsonObject &row) {
+            QFile file(directory+"/"+name);
+            const auto data=QJsonDocument(row).toJson(QJsonDocument::Compact)+'\n';
+            return QDir().mkpath(QFileInfo(file).absolutePath()) && file.open(QIODevice::WriteOnly) &&
+                   file.write(data)==data.size();
+        };
+        const QJsonObject usage{{"input_tokens",20},{"cached_input_tokens",0},{"output_tokens",2}};
+        const QJsonObject payload{{"response_id","private-request"},{"model","demo"},{"usage",usage}};
+        CHECK(write(".codex/sessions/private-id.jsonl",{{"type","token_usage_record"},{"timestamp",stamp},{"payload",payload}}));
+        CHECK(write("local/test.jsonl",{{"id","private-local"},{"model","local-demo"},{"timestamp",stamp},
+                                       {"input",11},{"output",10}}));
+        auto reader=Reader::usageFixture();
+        const auto live=reader.scan(directory,directory+"/local",true);
+        CHECK(live.collectionError.isEmpty() && live.engineMeter["recent"].toArray().size()==1);
+        CHECK(live.agents().size()==1 && live.activity.size()==2);
+        const auto projected=live.json("agents"," CX ");
+        CHECK(projected["agents"].toObject().size()==1);
+        const auto codex=projected["agents"].toObject().constBegin().value().toObject();
+        CHECK(codex["last15mCachePct"]==0 && codex["last15mCacheKnown"]==1);
+        CHECK(codex["last15mCachePartial"].isBool() && !codex["last15mCachePartial"].toBool());
+        CHECK(!QJsonDocument(projected).toJson().contains("private-"));
+    }
+    QJsonObject sessions;
+    for (const auto &key : s.lastSeen.keys()) sessions[key]=s.agentInfo(key);
+    const QJsonObject legacy{{"asOf",s.now},{"agents",QJsonObject{}},{"sessions",sessions},
+                             {"testProfile",TestProfile::active()}};
+    QFile old(path);
+    CHECK(old.open(QIODevice::WriteOnly|QIODevice::Truncate));
+    CHECK(old.write(QJsonDocument(legacy).toJson())>0);
+    old.close();
+    const auto restored=readSummary("attention","",path)["attention"].toObject();
+    CHECK(restored.size()==4 && restored.contains(job) && !restored.contains("old"));
+    qInfo()<<"PASS shared agent policy, legacy fallback and measured dashboard values";
+    return 0;
+}
 
 static int resourceBridge(const QString &directory)
 {
@@ -198,6 +312,9 @@ int main(int argc,char **argv)
     QCoreApplication app(argc,argv);
     QTemporaryDir dir;
     CHECK(dir.isValid());
+    const bool policyOnly=app.arguments().contains("--agent-policy");
+    CHECK(agentPolicy(dir.path(),policyOnly)==0);
+    if (policyOnly) return 0;
     CHECK(resourceBridge(dir.path())==0);
     CHECK(refreshPolicy()==0);
     CHECK(processAttribution() == 0);

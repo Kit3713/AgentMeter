@@ -7,9 +7,11 @@
 #include "../Desktop/executionpanel.h"
 #include "../Desktop/financepanel.h"
 #include "FinanceWidgets.h"
+#include "ExecutionFinancePanels.h"
 #include "../Desktop/fleetcontrol.h"
 #include "../Desktop/incidentspanel.h"
 #include "../Desktop/labpanel.h"
+#include "../Desktop/storagepanel.h"
 #include "../Desktop/usagechart.h"
 #include "../Desktop/modelprofile.h"
 
@@ -554,6 +556,182 @@ bool timeline()
     return first==noon.toSecsSinceEpoch()/60-4 && until==first+5;
 }
 
+bool storage()
+{
+    // The isolated profile has indexed events but has never been scanned.
+    // Check the real bridge before supplying the deterministic visual fixture.
+    const auto empty = Engine::query({"storage", "--labels", "--json", "--since", "7d"});
+    if (empty.value("source") != "archive" || !empty.value("summary").isObject() ||
+        empty.value("footprint").toObject().value("state") != "not-scanned" ||
+        !empty.value("folders").toObject().value("folders").toArray().isEmpty()) return false;
+    QFile file(QString::fromUtf8(STORAGE_PANEL_FIXTURE));
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const auto sample = QJsonDocument::fromJson(file.readAll()).object();
+    if (sample.value("series").toArray().size() != 7) return false;
+    const auto id = sample.value("folders").toObject().value("folders").toArray().first().toObject().value("id").toString();
+    struct Calls {
+        std::atomic<int> reads{0}, actions{0}, custom{0}, intervals{0};
+        std::atomic<bool> unexpected{false};
+    };
+    const auto calls = std::make_shared<Calls>();
+    const auto query = [sample, calls, id](const QStringList &args) -> QJsonObject {
+        const QStringList root{"storage","--labels","--json","--since"};
+        if (args == root + QStringList{"7d"}) { ++calls->reads; return sample; }
+        for (const int i : {0,6}) {
+            const auto item = sample.value("series").toArray().at(i).toObject();
+            const auto from = item.value("from");
+            const auto until = item.value("until");
+            if (args != root + QStringList{QString::number(from.toInteger()),"--until",
+                    QString::number(until.toInteger()),"--bucket","hour"}) continue;
+            ++calls->intervals;
+            const auto child = QJsonObject{{"name",i == 0 ? "First" : "Last"},{"provider","Claude"},
+                {"role","child"},{"writeBytes",item.value("childWriteBytes")}};
+            return {{"from",from},{"until",until},{"summary",item},{"writers",QJsonArray{child}}};
+        }
+        if (args == root + QStringList{"2025-01-01","--until","2025-01-04"}) {
+            ++calls->custom;
+            return sample;
+        }
+        if (args == root + QStringList{"24h"}) {
+            // Even a stale ratio in a transfer report must be suppressed.
+            QJsonObject transfer = sample;
+            auto totals = sample.value("summary").toObject();
+            totals["hostWriteBytes"] = QJsonValue::Null;
+            totals["monitorWriteBytes"] = 0;
+            auto footprint = sample.value("footprint").toObject();
+            footprint["partial"] = true;
+            footprint["state"] = "partial";
+            transfer["summary"] = totals;
+            transfer["ioKind"] = "transfer";
+            transfer["footprint"] = footprint;
+            return transfer;
+        }
+        const QList<QStringList> expected{
+            {"storage","footprint","scan","--json"},
+            {"storage","health","--refresh","--json"},
+            {"storage","folders","scan","--id",id,"--labels","--json"},
+            {"storage","budget","--weekly-tb","1.555","--apply","--json"},
+            {"storage","folders","schedule","--id",id,"--every-hours","6","--apply","--json"}
+        };
+        const int i = calls->actions++;
+        if (i >= expected.size() || args != expected[i]) calls->unexpected = true;
+        return {};
+    };
+    QScrollArea scroll;
+    scroll.setWidgetResizable(true);
+    auto *panel = new StoragePanel(nullptr,query);
+    scroll.setWidget(panel);
+    const auto button = [panel](const char *name) { return panel->findChild<QPushButton *>(name); };
+    const auto field = [panel](const char *name) {
+        const auto label = panel->findChild<QLabel *>(name);
+        return label ? label->text() : QString();
+    };
+    const auto refresh = button("storageRefresh");
+    const auto periods = panel->findChild<QComboBox *>("storagePeriod");
+    const auto chart = panel->findChild<QWidget *>("storageChart");
+    const auto start = panel->findChild<QDateEdit *>("storageSince");
+    const auto end = panel->findChild<QDateEdit *>("storageThrough");
+    if (!refresh || !periods || !chart || !start || !end) return false;
+    const auto ready = [&] { return refresh->isEnabled() && !calls->unexpected; };
+    scroll.resize(440,625);
+    scroll.show();
+    if (!waitFor(ready) || calls->reads != 1 || calls->actions != 0 ||
+        field("storageHostWrites") != DiskWidgets::bytes(2400000000000LL) ||
+        field("storageFootprint") != DiskWidgets::bytes(393600000000LL) ||
+        !field("storageProportion").contains(DiskWidgets::percent(24.96)) ||
+        !field("storageMatch").contains(DiskWidgets::percent(55)) ||
+        !field("storageHealthState").contains(DiskWidgets::percent(8))) return false;
+    const auto prefix = qEnvironmentVariable("AGENTMETER_TEST_VIEW");
+    for (const int width : {440,640,1050}) {
+        scroll.resize(width,650);
+        QCoreApplication::processEvents();
+        if (scroll.horizontalScrollBar()->maximum() || panel->width() > width) return false;
+        if (width == 440) continue;
+        QPixmap image((panel->size() + QSize(24,24)) * panel->devicePixelRatioF());
+        image.setDevicePixelRatio(panel->devicePixelRatioF());
+        image.fill(QColor("#11151C"));
+        panel->render(&image,QPoint(12,12));
+        const auto suffix = width == 640 ? "-narrow.png" : "-wide.png";
+        if (image.isNull() || (!prefix.isEmpty() && !image.save(prefix + "-storage" + suffix))) return false;
+    }
+    QKeyEvent first(QEvent::KeyPress,Qt::Key_Home,Qt::NoModifier);
+    QApplication::sendEvent(chart,&first);
+    const auto allDates = button("storageAllDates");
+    if (!allDates || allDates->isVisible() ||
+        !chart->accessibleDescription().contains(DiskWidgets::bytes(172000000000LL)) ||
+        !chart->accessibleDescription().contains(DiskWidgets::bytes(52000000000LL)) ||
+        !chart->accessibleDescription().contains(DiskWidgets::bytes(12000000000LL)) ||
+        !chart->accessibleDescription().contains(DiskWidgets::percent(94))) return false;
+    QKeyEvent inspect(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+    QApplication::sendEvent(chart,&inspect);
+    if (!waitFor(ready) || calls->intervals != 1 || !allDates->isVisible() ||
+        field("storageWriter") != "First · Claude" || field("storageHostWrites") != DiskWidgets::bytes(2400000000000LL))
+        return false;
+    QKeyEvent last(QEvent::KeyPress,Qt::Key_End,Qt::NoModifier);
+    QApplication::sendEvent(chart,&last);
+    if (!chart->accessibleDescription().contains(DiskWidgets::bytes(368000000000LL))) return false;
+    QApplication::sendEvent(chart,&inspect);
+    if (!waitFor(ready) || calls->intervals != 2 || field("storageWriter") != "Last · Claude") return false;
+    allDates->click();
+    if (allDates->isVisible() || field("storageWriter") != "Codex") return false;
+
+    refresh->click();
+    if (!waitFor(ready) || calls->reads != 2 || calls->actions != 0) return false;
+    periods->setCurrentIndex(periods->findData("24h"));
+    if (!waitFor(ready) || field("storageHostWrites") != "—" || field("storageMonitor") != DiskWidgets::bytes(0) ||
+        !field("storageMatch").contains("network") || field("storageMatch").contains(DiskWidgets::percent(55)) ||
+        !field("storageAppLegend").contains("transfers") || field("storageProportion") != "Partial scan") return false;
+    periods->setCurrentIndex(periods->findData("custom"));
+    start->setDate(QDate(2025,1,1));
+    end->setDate(QDate(2025,1,3));
+    const auto apply = button("storageApply");
+    if (!apply || !apply->isVisible()) return false;
+    apply->click();
+    if (!waitFor(ready) || calls->custom != 1 || calls->actions != 0) return false;
+    periods->setCurrentIndex(periods->findData("7d"));
+    if (!waitFor(ready)) return false;
+    int actions = 0;
+    for (const char *name : {"storageMeasure","storageHealth","storageScan"}) {
+        const auto action = button(name);
+        if (!action || !action->isVisible()) return false;
+        action->click();
+        if (!waitFor(ready) || calls->actions != ++actions) return false;
+    }
+    const auto alert = button("storageBudget");
+    if (!alert) return false;
+    alert->click();
+    const auto amount = panel->findChild<QDoubleSpinBox *>("storageBudgetAmount");
+    if (!amount || !amount->isVisible()) return false;
+    amount->setLocale(QLocale(QLocale::German));
+    amount->setValue(1.555);
+    auto *buttons = amount->window()->findChild<QDialogButtonBox *>();
+    if (!buttons || !buttons->button(QDialogButtonBox::Save)) return false;
+    buttons->button(QDialogButtonBox::Save)->click();
+    if (!waitFor(ready) || calls->actions != 4 || calls->reads != 7) return false;
+    for (const auto &check : QList<QPair<QString,QString>>{
+             {"storageNotes","Unattributed difference"}, {"storageDataDetails","Local models"},
+             {"storageHealthDetails","Endurance change"}}) {
+        const auto details = panel->findChild<QPushButton *>(check.first);
+        if (!details) return false;
+        details->click();
+        const auto active = QApplication::activeModalWidget();
+        const auto text = active ? active->findChild<QPlainTextEdit *>("storageDetailsText") : nullptr;
+        if (!text || !text->toPlainText().contains(check.second)) return false;
+        active->close();
+        QCoreApplication::processEvents();
+    }
+    const auto folders = button("storageFolderDetails");
+    if (!folders) return false;
+    folders->click();
+    const auto schedule = panel->findChild<QComboBox *>("storageSchedule");
+    const auto save = button("storageSaveSchedule");
+    if (!schedule || !save || save->isEnabled() || schedule->currentData() != "off") return false;
+    schedule->setCurrentIndex(schedule->findData("6"));
+    if (!save->isEnabled() || calls->actions != 4) return false;
+    save->click();
+    return waitFor(ready) && calls->actions == 5 && calls->reads == 8;
+}
+
 int run()
 {
     const auto status = Engine::query({"index", "status"});
@@ -572,6 +750,7 @@ int run()
     if (!discovery()) return 10;
     if (!FinanceWidgets::run()) return 12;
     if (!timeline()) return 13;
+    if (!storage()) return 14;
     if (!retention()) return 11;
     return 0;
 }
@@ -579,15 +758,18 @@ int run()
 
 int main(int argc, char **argv)
 {
-    if (argc == 2 && QByteArray(argv[1]) == "--isolated") {
+    const bool mixed = argc == 2 && QByteArray(argv[1]) == "--execution-parity";
+    if (mixed || (argc == 2 && QByteArray(argv[1]) == "--isolated")) {
         const auto home = qEnvironmentVariable("AGENTMETER_TEST_HOME");
         if (home.isEmpty() || !QFileInfo::exists(home + "/.agentmeter-test")) return 1;
+        if (mixed && !TestProfile::initialize(false)) return 1;
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home);
         QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
         QApplication app(argc, argv);
         app.setStyle(new DashboardStyle);
         app.setStyleSheet(dashboardTheme());
+        if (mixed) return ExecutionFinancePanels::check([](auto ready){ return waitFor(ready); }) ? 0 : 15;
         const int result = run();
         if (result) qWarning() << "Panel test failed at stage" << result;
         return result;

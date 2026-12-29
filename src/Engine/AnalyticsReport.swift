@@ -18,6 +18,7 @@ struct AnalyticsKey {
   var interval: Range<Int>?
   var selector: String?
   var agentKind: String?
+  var unassigned = false
 
   static func named(_ field: String, _ value: String?, display: String? = nil, masked: Bool = true) -> Self {
     guard let value, !value.isEmpty else {
@@ -84,12 +85,12 @@ private struct AnalyticsBucket {
     return n.map { NSNumber(value: $0) }
   }
 
-  func fields(_ q: AnalyticsQuery, compact: Bool, details: Bool = false) -> [String: Any] {
+  func fields(_ q: AnalyticsQuery, compact: Bool, details: Bool = false, scopePartial: Bool = false) -> [String: Any] {
     let result = value(q)
     let samples = q.hostMetric ? measured : (q.fleet ? records : values.known(q.metric))
     let known = result == nil ? 0 : samples
     let state = records == 0 ? "empty" : result == nil ? "unknown" :
-      (partial || known < records ? "partial" : "observed")
+      (partial || scopePartial || known < records ? "partial" : "observed")
     var row: [String: Any] = ["value": result as Any? ?? NSNull(), "records": records, "known": known, "state": state]
     if q.hostMetric { return row }
     row["total"] = records > 0 ? values.counts.total as Any : NSNull()
@@ -138,6 +139,13 @@ final class AnalyticsPeriod {
   var coverage = [String: Any]()
   var warnings = [String]()
   var hostStates = [String: String]()
+  var scopePartial = false
+  var detailExpiresAt: Int?
+  func matchesClock(_ time: Int) -> Bool {
+    if query.hour == nil && query.weekday == nil { return true }
+    let slot = clock.slot(time)
+    return (query.hour == nil || query.hour == slot.hour) && (query.weekday == nil || query.weekday == slot.weekday)
+  }
   func include(_ key: AnalyticsKey) { keys[key.id] = key.resolved() }
   func matching(_ key: AnalyticsKey) -> AnalyticsKey? {
     if let own = keys[key.id] { return own }
@@ -204,6 +212,10 @@ final class AnalyticsReport {
   let current: AnalyticsPeriod
   let previous: AnalyticsPeriod?
   var periods: [AnalyticsPeriod] { [current, previous].compactMap { $0 } }
+  var detailExpiresAt: Int? { periods.compactMap(\.detailExpiresAt).min() }
+  var hiddenFleetSelection: Bool {
+    query.fleetDetails && detailExpiresAt == nil && AnalyticsQuery.fleetIDs.contains { query.filters[$0] != nil }
+  }
 
   init(_ query: AnalyticsQuery) {
     self.query = query
@@ -297,9 +309,10 @@ final class AnalyticsReport {
   private func joined(_ current: AnalyticsBucket?, _ previous: AnalyticsBucket?, compact: Bool, overall: Bool = false) -> [String: Any] {
     let empty = AnalyticsBucket()
     let expanded = !compact && (overall ? query.overallDetails : query.details)
-    var row = (current ?? empty).fields(query, compact: compact, details: expanded)
+    var row = (current ?? empty).fields(query, compact: compact, details: expanded, scopePartial: self.current.scopePartial)
     if query.comparison != nil {
-      let prior = (previous ?? empty).fields(query, compact: compact, details: expanded)
+      let prior = (previous ?? empty).fields(query, compact: compact, details: expanded,
+                                             scopePartial: self.previous?.scopePartial == true)
       row["previous"] = prior
       if row["state"] as? String == "observed", prior["state"] as? String == "observed",
          let now = row["value"] as? NSNumber, let then = prior["value"] as? NSNumber {
@@ -349,6 +362,9 @@ final class AnalyticsReport {
       item["key"] = privateLabel ? q.group.capitalized + " " + String(index + 1) : displayed.label
       if !privateLabel, !displayed.drill.isEmpty { item["drill"] = displayed.drill }
       if let kind = key.agentKind { item["agentKind"] = kind }
+      if q.fleet && (q.group == "account" || AnalyticsQuery.fleetDetailGroups.contains(q.group)) {
+        item["unassigned"] = key.unassigned
+      }
       if let status = current.hostStates[key.id] { item["hostState"] = status }
       if let prior = before?.interval {
         item["previousFrom"] = prior.lowerBound

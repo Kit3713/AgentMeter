@@ -19,7 +19,12 @@ enum AnalyticsCommand {
     Use query metrics or span-seconds. --details includes timing percentile buckets.
     --compact limits each row to the selected value, token total and reporting coverage.
     Use --unassigned-project, --unassigned-task or --unassigned-helper for missing allocations.
-    --unassigned-account selects unlinked synchronized Fleet usage.
+    For synchronized Fleet usage, --by model, session or helper uses separately
+    authorized details. --exact-model ID and --session ID use opaque 32-digit
+    lowercase hex keys. --helper takes SESSION/HELPER with two such keys.
+    --unassigned-account, --unassigned-model, --unassigned-session and
+    --unassigned-helper include records without the corresponding link.
+    Aggregate-only minutes and missing links stay unassigned. Check coverage.
     Dashboard names accept 1–48 lowercase letters, digits, hyphens and underscores.
     Labels are local identifiers. A saved view cannot enable --labels automatically.
     Use --since all --by agent for observed lifetimes. An agent is one session's
@@ -81,6 +86,7 @@ enum AnalyticsCommand {
       }
     }
     let query = try AnalyticsQuery(options, now: now, interactive: interactive)
+    let started = ProcessInfo.processInfo.systemUptime
     let report = AnalyticsReport(query)
     if query.fleet {
       try report.readFleet(now: now)
@@ -99,12 +105,15 @@ enum AnalyticsCommand {
       }
       try AnalyticsWorkspace.attach(to: &result, report: report, saved: saved ?? [])
     }
-    if let opened, query.labels {
+    if let opened, query.labels && !report.hiddenFleetSelection {
       result["dashboard"] = opened
       result["options"] = options.filter { !["--json", "--csv", "--labels"].contains($0) }
     }
-    if query.csv { return ["csv": AnalyticsExport.csv(result)] }
-    return result
+    let output = query.csv ? ["csv": AnalyticsExport.csv(result)] : result
+    if let expiry = report.detailExpiresAt, expiry <= now + Int(ProcessInfo.processInfo.systemUptime - started) {
+      throw EngineFailure("Fleet detail permission expired. Check the current grant and refresh the view.", 2)
+    }
+    return output
   }
 }
 
@@ -113,6 +122,11 @@ struct AnalyticsQuery {
                        "session", "agent", "helper", "day", "hour", "weekday", "heatmap"]
   static let hostMetrics = ["cpu-pct", "memory-bytes", "write-bps", "runtime-cpu-pct"]
   static let syncedMetrics = ["total", "input", "cached", "output", "uncached", "responses"]
+  static let fleetDetailGroups = ["model", "session", "helper"]
+  static let fleetScopes = ["machine", "all", "hour", "day", "weekday", "heatmap"]
+  static let fleetUsageScopes = fleetScopes + ["provider", "account"] + fleetDetailGroups
+  static let fleetIDs = ["--exact-model", "--session", "--helper"]
+  static let detailSelectors = fleetIDs + ["--unassigned-model", "--unassigned-session", "--unassigned-helper"]
   private static let values: Set<String> = [
     "--since", "--until", "--compare-since", "--compare-until", "--timezone", "--by", "--metric",
     "--limit", "--offset", "--machine", "--provider", "--account", "--model", "--exact-model",
@@ -120,7 +134,8 @@ struct AnalyticsQuery {
   ]
   private static let switches: Set<String> = [
     "--json", "--csv", "--details", "--compact", "--compare", "--heatmap", "--labels", "--fleet",
-    "--unassigned-project", "--unassigned-task", "--unassigned-agent", "--unassigned-helper", "--unassigned-account"
+    "--unassigned-project", "--unassigned-task", "--unassigned-agent", "--unassigned-helper", "--unassigned-account",
+    "--unassigned-model", "--unassigned-session"
   ]
 
   let period: Range<Int>
@@ -134,6 +149,7 @@ struct AnalyticsQuery {
   let weekday: Int?
   let hour: Int?
   let fleet: Bool
+  let fleetDetails: Bool
   let hostMetric: Bool
   let interactive: Bool
   let heatmap: Bool
@@ -159,9 +175,10 @@ struct AnalyticsQuery {
       options[key] = raw
     }
     guard options["--model"] == nil || options["--exact-model"] == nil,
+          options["--exact-model"] == nil || options["--unassigned-model"] == nil,
           options["--compact"] == nil || options["--details"] == nil,
           options["--json"] == nil || options["--csv"] == nil,
-          ["project", "task", "agent", "helper", "account"].allSatisfy({
+          ["project", "task", "agent", "helper", "account", "session", "model"].allSatisfy({
             options["--" + $0] == nil || options["--unassigned-" + $0] == nil
           }) else { throw EngineFailure("Conflicting analytics options.") }
     let selectedZone: TimeZone
@@ -198,17 +215,29 @@ struct AnalyticsQuery {
     guard Self.groups.contains(selectedGroup) else { throw EngineFailure("Unknown analytics grouping.") }
     let resource = Self.hostMetrics.contains(selectedMetric)
     if options["--fleet"] != nil {
-      let supported = ["machine", "all", "hour", "day", "weekday", "heatmap"] + (resource ? [] : ["provider", "account"])
-      var unsupported = ["--model", "--exact-model", "--session", "--agent", "--unassigned-agent", "--helper", "--unassigned-helper",
+      let supported = resource ? Self.fleetScopes : Self.fleetUsageScopes
+      var unsupported = ["--model", "--agent", "--unassigned-agent",
                          "--task", "--project", "--unassigned-project", "--unassigned-task"]
-      if resource { unsupported += ["--account", "--unassigned-account", "--provider"] }
+      if resource { unsupported += ["--account", "--unassigned-account", "--provider"] + Self.detailSelectors }
       guard supported.contains(selectedGroup), resource || Self.syncedMetrics.contains(selectedMetric),
             !unsupported.contains(where: { options[$0] != nil }) else {
         throw EngineFailure("The selected Fleet reports do not expose this filter, grouping or metric.")
       }
+      for key in Self.fleetIDs {
+        guard let raw = options[key] else { continue }
+        let parts = raw.components(separatedBy: "/")
+        guard parts.count == (key == "--helper" ? 2 : 1), parts.allSatisfy(FleetID.valid) else {
+          throw EngineFailure("Use the opaque Fleet key from --labels. A helper key is SESSION/HELPER.")
+        }
+        if key == "--helper" && (options["--unassigned-session"] != nil ||
+                                  options["--session"].map({ $0 != parts[0] }) == true) {
+          throw EngineFailure("The Fleet helper must belong to the selected session.")
+        }
+      }
     } else {
       guard options["--machine"] == nil || options["--machine"] == "local",
-            options["--unassigned-account"] == nil, Report.metrics.contains(selectedMetric) || selectedMetric == "span-seconds"
+            options["--unassigned-account"] == nil, options["--unassigned-model"] == nil,
+            options["--unassigned-session"] == nil, Report.metrics.contains(selectedMetric) || selectedMetric == "span-seconds"
       else { throw EngineFailure("Use local query metrics or select a remote machine with --fleet.") }
     }
     func number(_ key: String, _ allowed: ClosedRange<Int>) throws -> Int? {
@@ -229,6 +258,8 @@ struct AnalyticsQuery {
     zone = selectedZone
     filters = options
     fleet = options["--fleet"] != nil
+    fleetDetails = fleet && (Self.fleetDetailGroups.contains(selectedGroup) ||
+      Self.detailSelectors.contains { options[$0] != nil })
     hostMetric = resource
     heatmap = interactive || options["--heatmap"] != nil
     labels = options["--labels"] != nil

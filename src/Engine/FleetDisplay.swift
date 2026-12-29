@@ -11,9 +11,16 @@ enum FleetDisplay {
   }
 
   private static func field(_ label: String, _ flag: String = "", default value: String = "",
-                            choices: [String] = [], optional: Bool = false) -> Fields {
-    ["label":label,"flag":flag,"value":value,"choices":choices,"optional":optional]
+                            choices: [String] = [], labels:[String:String] = [:], optional: Bool = false) -> Fields {
+    ["label":label,"flag":flag,"value":value,"choices":choices,"labels":labels,"optional":optional]
   }
+
+  private static let historyChoices = ["history":"Resources", "usage":"Resources and usage",
+                                       "details":"Usage with opaque IDs"]
+  private static let syncChoices = ["off":"Off", "history":"Automatic resources",
+    "usage":"Automatic resources and usage", "manual-details":"Manual with opaque IDs",
+    "details":"Automatic with opaque IDs"]
+  private static let privacy = "Details group complete minutes by opaque model, session and helper IDs. IDs can link activity over time. Names and prompts stay private."
 
   private static func form(_ title: String, _ args: [String], _ message: String,
                            _ fields: [Fields] = []) -> Fields {
@@ -95,6 +102,13 @@ enum FleetDisplay {
       let identity = host["machineID"] as? String ?? "No installation ID"
       var access = host["controlRoute"] as? Bool == true ? "Live review required" : "Read only"
       if let retry = host["retryAt"] as? Int, retry > now { access += "  ·  Retry in " + duration(retry - now) }
+      if let detail = host["detailAccess"] as? String {
+        if detail == "authorized", let expiry = host["detailsUntil"] as? Int {
+          access += "\nDetail grant expires " + moment(expiry)
+        } else {
+          access += detail == "expired" ? "\nDetail grant expired" : "\nHistorical details need a successful sync"
+        }
+      }
       machines.append([
         "timeline":timeline(host["timeline"] as? [[Int]] ?? [],start:start),
         "id":alias, "cells":[alias,state.replacingOccurrences(of:"-",with:" ").capitalized,route,installed,
@@ -163,11 +177,19 @@ enum FleetDisplay {
       forms += controls("@local",capabilities:grant.allow,linux:linux,suspended:policy.suspended)
     }
     forms.append(form("Grant controller access",["grant"],
-                      "Enter this operator’s controller ID or self for local changes. Use comma-separated permissions from history, usage, configuration, maintenance, runtime and update. Remote access requires a separately restricted SSH key.",
+                      "Enter a controller ID or self. Choose permissions separated by commas from history, usage, details, configuration, maintenance, runtime and update. Each grant replaces the previous grant for that controller.",
                       [field("Controller ID",default:"self"),
                        field("Maximum role","--role",default:"observer",choices:roles),
                        field("Permissions","--allow",default:"history"),
                        field("Hours","--hours",default:"24",choices:["1","4","24","72","168","720"])]))
+    forms.append(form("Grant read-only history",["grant","--role","observer"],
+                      "Replace one controller’s permissions with read-only history access. Use a dedicated restricted SSH key. " + privacy,
+                      [field("Controller ID"),
+                       field("History access","--allow",default:"history",
+                             choices:["history","history,usage","history,usage,details"],
+                             labels:["history":"Resources only","history,usage":"Resources and usage",
+                                     "history,usage,details":"Resources, usage and opaque IDs"]),
+                       field("Hours","--hours",default:"1",choices:["1","4","24","72","168","720"])]))
     #if os(Linux) && arch(x86_64)
     forms.append(form("Approve staged package",["approve-update"],
                       "Review and verify the complete local release before approving it. The launcher stays unchanged.",
@@ -190,17 +212,21 @@ enum FleetDisplay {
     var forms = [Fields]()
     if let device, host["controlRoute"] as? Bool == true {
       forms += controls(alias,capabilities:device.role.maximum,linux:host["platform"] as? String == "Linux")
+      let permitted = device.synchronization.permitsDetails
       forms.append(form("Synchronize history",["sync",alias],
-                        "Contact this host to copy recent minute samples. Usage also includes provider and opaque account totals.",
-                        [field("Data","--sync",default:"history",choices:["history","usage"])]))
+                        "Contact \(alias) for recent minute samples. Usage adds provider and opaque account totals. " +
+                          (permitted ? privacy : "Enable opaque IDs in enrollment to request more detail."),
+                        [field("Data","--sync",default:"history",choices:permitted ? ["history","usage","details"] : ["history","usage"],
+                               labels:historyChoices)]))
     }
     if host["enrollable"] as? Bool == true, let id = host["machineID"] as? String {
       let title = device?.revoked == false ? "Edit enrollment" : "Enroll this machine"
       forms.append(form(title,["enroll",alias,"--id",id],
-                        "Verify installation ID \(id) independently. Enter the SSH alias bound to a dedicated restricted key. The target must grant each permission.",
+                        "Verify installation ID \(id) independently. Use the alias bound to a restricted SSH key. The target grants access separately. " + privacy,
                         [field("Restricted alias","--channel",default:device?.channel ?? ""),
                          field("Maximum role","--role",default:device?.role.rawValue ?? "observer",choices:roles),
-                         field("Automatic sync","--sync",default:device?.synchronization.rawValue ?? "off",choices:["off","history","usage"])]))
+                         field("History sync","--sync",default:device?.synchronization.rawValue ?? "off",
+                               choices:["off","history","usage","manual-details","details"],labels:syncChoices)]))
     }
     if device?.revoked == true {
       forms.append(form("Clear enrollment block",["forget",alias],
@@ -224,15 +250,22 @@ enum FleetDisplay {
     case "grant", "enroll", "deny", "label", "revoke", "forget", "approve-update", "withdraw-update", "disable":
       var lines = [String]()
       for (key,label) in [("host","Machine"),("target","Installation"),("controller","Controller"),
-                          ("version","Version"),("role","Role"),("channel","SSH alias"),("sync","Automatic sync"),
+                          ("version","Version"),("role","Role"),("channel","SSH alias"),("sync","History sync"),
                           ("group","Group"),("manifest","Manifest")] {
-        if let text = value[key] as? String { lines.append(label + "  " + text) }
+        if let text = value[key] as? String {
+          lines.append(label + "  " + (key == "sync" ? syncChoices[text] ?? text : text))
+        }
       }
       for key in ["allow","tags"] {
         if let labels = value[key] as? [String] { lines.append((key == "allow" ? "Permissions" : "Tags") + "  " + labels.joined(separator:", ")) }
       }
       if let expires = value["expires"] as? Int { lines.append("Expires  " + moment(expires)) }
       if let effect = value["effect"] as? String { lines.append(effect) }
+      if (value["allow"] as? [String])?.contains("details") == true ||
+          ["manual-details","details"].contains(value["sync"] as? String ?? "") { lines.append(privacy) }
+      if value["detailCleanupPending"] as? Bool == true {
+        lines.append("Access is blocked. Some cached records still await removal.")
+      }
       return lines.joined(separator:"\n")
     case "preview", "recover", "status", "apply":
       var lines = [value["effect"] as? String ?? ""]
@@ -271,9 +304,18 @@ enum FleetDisplay {
       return "\(rows.count) sampled minutes  ·  Latest \(moment(time))  ·  AI CPU \(cpu)\nOpen Analytics to compare longer periods."
     case "sync":
       let state = value["partial"] as? Bool == true ? "Partial coverage" : "Synchronized"
-      return "\(state)  ·  \(value["points"] ?? 0) / \(value["minutes"] ?? 0) sampled minutes  ·  \(value["usageRows"] ?? 0) usage rows"
+      var summary = "\(state)  ·  \(value["points"] ?? 0) / \(value["minutes"] ?? 0) sampled minutes  ·  \(value["usageRows"] ?? 0) usage rows"
         + ((value["usagePartial"] as? Bool) == true ? "\nThe source usage index is incomplete. Retry once indexing finishes." : "")
         + ((value["hasMore"] as? Bool) == true ? "\nMore history is available. Synchronize again to continue." : "")
+      if value["detailCoverage"] as? String == "unsupported" {
+        summary += "\nThis reporter returned aggregate usage only."
+      } else if let count = value["detailRows"] as? Int, let expiry = value["detailsUntil"] as? Int {
+        summary += "\n\(count) detail rows  ·  Grant expires " + moment(expiry)
+        if let omitted = value["omittedDetailMinutes"] as? Int, omitted > 0 {
+          summary += "\n\(omitted) dense minutes contain aggregate usage only."
+        }
+      }
+      return summary
     default: return "Local settings verified."
     }
   }

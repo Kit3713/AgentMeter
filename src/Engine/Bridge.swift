@@ -39,7 +39,7 @@ enum EngineBridge {
       report = try MachineCommand.Options(values)
     }
     let metadataOnly = (report.map { !$0.details && !$0.tokens } ?? false) ||
-      args.first == "quota-bridge" || args.first == "account-catalog" ||
+      args.first == "quota-bridge" || args.first == "account-catalog" || args.first == "storage" ||
       fleetMetadataOnly(args,payload:payload,folder:spec["fleetFolder"] != nil) ||
       (args.first == "resource-bridge" && ["findings", "prepare", "dashboard"].contains(args.dropFirst().first ?? ""))
     let context = try EngineContext.fixture() ?? EngineContext(desktop:spec, quotasOnly:metadataOnly,

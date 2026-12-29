@@ -118,7 +118,8 @@ final class Store: ObservableObject {
       if tab == 3 { comparison?.data = data }
     }
   }
-  @Published var workspaceTool = WorkspaceTool.analytics
+  @Published var compactSidebar = false
+  @Published var findRequested = false
   let labSession = LabSession()
   @Published var tab = 2 {
     didSet {
@@ -261,11 +262,20 @@ final class Store: ObservableObject {
       }
     }
   }
-  func explore(_ tool:WorkspaceTool) {
-    workspaceTool = tool
-    show(9)
+  func requestSessionSearch() {
+    if let inspector, inspector.group == "Live agents" {
+      inspector.findRequested = true
+      return
+    }
+    if page != .agents || inspector != nil { navigate(.agents) }
+    // The collector's first snapshot may arrive after the menu action.
+    // Leave focus pending until the search field is on screen.
+    findRequested = true
   }
   func show(_ n: Int) {
+    guard DashboardPage(rawValue:n) != nil else { return }
+    if findRequested { findRequested = false }
+    if tab != n && loading { ticket += 1; loading = false }
     inspector = nil
     comparison = nil
     let wasSystem = tab == 1 || tab == 5
@@ -283,9 +293,9 @@ final class Store: ObservableObject {
 }
 struct Panel: ViewModifier {
   func body(content: Content) -> some View {
-    content.padding(UserDefaults.standard.bool(forKey:"denseCards") ? 9 : 15).background(
-      Color.white.opacity(0.049), in: RoundedRectangle(cornerRadius: 15)
-    ).overlay(RoundedRectangle(cornerRadius: 15).stroke(Color.white.opacity(0.08)))
+    content.padding(UserDefaults.standard.bool(forKey:"denseCards") ? 9 : 14)
+      .background(panelSurface,in:RoundedRectangle(cornerRadius:10))
+      .overlay(RoundedRectangle(cornerRadius:10).stroke(panelEdge))
   }
 }
 struct RingCard: View {
@@ -391,30 +401,57 @@ struct UsageRow: View {
 }
 struct LiveControls: View {
   @ObservedObject var store: Store
+  @FocusState private var searching: Bool
+  private let sorts = ["15m excl. reads", "Largest increase", "Last activity", "Today’s total", "15m output", "15m records", "Busy duration"]
+
+  private var search: some View {
+    HStack(spacing:7) {
+      Image(systemName:"magnifyingglass").font(.system(size:12,weight:.medium)).foregroundStyle(soft)
+      TextField("Search sessions",text:$store.filter).textFieldStyle(.plain)
+        .focused($searching)
+        .accessibilityLabel("Search sessions by title, provider, model, PID, job or subagent")
+        .onExitCommand {
+          if !store.filter.isEmpty { store.filter = "" } else { searching = false }
+        }
+        .onChange(of:store.findRequested, initial:true) { _,requested in
+          if requested { searching = true; store.findRequested = false }
+        }
+      if !store.filter.isEmpty {
+        Button { store.filter = ""; searching = true } label: { Image(systemName:"xmark.circle.fill") }
+          .buttonStyle(.plain).foregroundStyle(soft).accessibilityLabel("Clear search")
+      } else if !searching {
+        Text("⌘F").font(.caption).foregroundStyle(soft).accessibilityHidden(true)
+      }
+    }.padding(.horizontal,10).frame(minWidth:160,maxWidth:.infinity,minHeight:29)
+      .background(Color.black.opacity(0.16),in:RoundedRectangle(cornerRadius:7))
+      .overlay(RoundedRectangle(cornerRadius:7).stroke(searching ? accent : Color.white.opacity(0.13)))
+      .help("Search by title, provider, model, PID, job or subagent")
+  }
+
   var body: some View {
-    HStack {
-      TextField("Search title, provider, model, PID, job or subagent", text: $store.filter).textFieldStyle(
-        .roundedBorder)
-      Picker("Sessions",selection:$store.agentView) {
-        Text("Busy or recent").tag("recent")
+    HStack(spacing:12) {
+      Picker("Filter sessions",selection:$store.agentView) {
+        Text("Active").tag("recent")
         Text("Running").tag("running")
-        Text("Needs attention").tag("attention")
-        Text("All sessions").tag("all")
-      }.labelsHidden().frame(width:145)
-      Toggle("Busy first",isOn:$store.busyFirst)
-        .help("Turn off to rank busy and quiet sessions together.")
-      Picker("Rank by", selection: $store.order) {
-        Text("15m excluding cache").tag(0)
-        Text("Largest increase").tag(1)
-        Text("Last activity").tag(2)
-        Text("Today’s total").tag(3)
-        Text("15m output").tag(4)
-        Text("15m records").tag(5)
-        Text("Busy duration").tag(6)
-      }.frame(width: 228)
-    }.padding(.vertical, 6)
-    if store.agentView=="attention" {
-      Text("Recent failures, blocked or limited responses, sharp cache drops and sessions busy for ≥15 min. A long run can be healthy.")
+        Text("Waiting").tag("waiting")
+        Text("Review").tag("attention")
+        Text("All").tag("all")
+      }.pickerStyle(.segmented).labelsHidden().fixedSize()
+        .help("Active includes busy and recent sessions. Review shows signals that may need attention.")
+      Spacer(minLength:0)
+      search.frame(maxWidth:310)
+      Menu {
+        Picker("Sort by",selection:$store.order) {
+          ForEach(sorts.indices,id:\.self) { i in Text(sorts[i]).tag(i) }
+        }
+        Divider()
+        Toggle("Busy first",isOn:$store.busyFirst)
+      } label: {
+        Label("Sort",systemImage:"arrow.up.arrow.down")
+      }.fixedSize().help("Sort by \(sorts[store.order])" + (store.busyFirst ? " · Busy first" : ""))
+    }.controlSize(.regular)
+    if store.agentView == "attention" {
+      Text("Recent failures, blocked or limited responses, sharp cache drops and sessions busy for 15 minutes or more. Long runs can be healthy.")
         .font(.caption).foregroundStyle(soft)
     }
   }
@@ -524,88 +561,191 @@ struct LiveTable: View {
     default: return v.current.counts.uncached
     }
   }
-  func row(
-    _ state: String, _ model: String, _ fresh: String, _ change: String, _ hits: String,
-    _ total: String
-  ) -> some View {
-    HStack(spacing: 10) {
-      Text(state).frame(width: 109, alignment: .leading)
-      Text(model).frame(maxWidth: .infinity, alignment: .leading).truncationMode(.middle)
-      Text(fresh).frame(width: 115, alignment: .trailing)
-      Text(change).frame(width: 108, alignment: .trailing)
-      Text(hits).frame(width: 78, alignment: .trailing)
-      Text(total).frame(width: 112, alignment: .trailing)
-    }.lineLimit(1).monospacedDigit().padding(.horizontal, 6)
+  private func header(_ count: Int, trend: Bool, model: Bool) -> some View {
+    HStack(spacing:10) {
+      Text("Sessions  ·  \(count)").frame(maxWidth:.infinity,alignment:.leading)
+      if model { Text("Model").frame(width:166,alignment:.leading) }
+      Text("Status").frame(width:84,alignment:.leading)
+      if trend {
+        Text("Activity").frame(width:85).help("Uncached volume over the last 15 clock minutes, scaled per session")
+      }
+      heading("15m excl.",width:86,order:0,hint:"Input excluding cache reads, plus output")
+      heading("Change",width:78,order:1,hint:"Difference from the previous 15 minutes, excluding cache reads")
+      Text("Cache hit").frame(width:71,alignment:.trailing).help("Recorded share of input read from cache in 15 minutes")
+      heading("Today",width:90,order:3,hint:"All tokens since local midnight")
+    }.font(.system(size:11,weight:.medium)).foregroundStyle(soft)
+      .padding(.horizontal,14).frame(height:32)
+      .background(panelSurface)
+      .overlay(alignment:.bottom) { Divider() }
+      .accessibilityAddTraits(.isHeader)
   }
-  var body: some View {
-    let now = d.meter.updated
-    let agents = visibleAgents
-    row(
-      "Last activity", "Session · model · ID", "15m uncached", "Δ vs prior 15m",
-      "Cache hit", "Total today"
-    ).font(.caption).foregroundStyle(.secondary).padding(.vertical, 5)
-    if agents.isEmpty {
-      Text(store.agentView=="attention" ? "No matching review signals in the available records." : "No matching sessions. Check Settings for source availability.").foregroundStyle(
-        .secondary
-      )
-      .padding()
+
+  private func heading(_ title:String,width:CGFloat,order:Int,hint:String) -> some View {
+    Button { store.order = order } label: {
+      HStack(spacing:4) {
+        if store.order == order { Image(systemName:"arrow.down").font(.system(size:9,weight:.bold)) }
+        Text(title)
+      }.foregroundStyle(store.order == order ? primaryText:soft)
+        .frame(width:width,alignment:.trailing).contentShape(Rectangle())
+    }.buttonStyle(.plain).help(hint + ". Click to rank highest first.")
+      .accessibilityLabel("Rank by " + title).accessibilityAddTraits(store.order == order ? .isSelected:[])
+  }
+
+  private func identity(_ agent:Agent, expanded:Bool, model:Bool) -> some View {
+    let title = d.names[agent.id]
+    let provider = providers[agent.provider]
+    let jobs = agent.jobs?.count ?? 0
+    let children = agent.children?.count ?? 0
+    return HStack(spacing:9) {
+      Image(systemName:"chevron.right").font(.system(size:10,weight:.medium))
+        .rotationEffect(.degrees(expanded ? 90:0)).foregroundStyle(soft).frame(width:8)
+      Brand(index:agent.provider,compact:true)
+        .frame(width:29,height:29)
+        .background(palette[agent.provider].opacity(0.085),in:RoundedRectangle(cornerRadius:8))
+      VStack(alignment:.leading,spacing:3) {
+        HStack(spacing:5) {
+          Text(title ?? agent.id).font(.system(size:13,weight:.medium)).truncationMode(.middle)
+          if jobs > 0 { Label(String(jobs),systemImage:"terminal").help("Terminal jobs") }
+          if children > 0 { Label(String(children),systemImage:"arrow.triangle.branch").help("Subagents") }
+        }.font(.caption)
+        Text(model ? (title == nil ? provider : provider + " · " + agent.id) : provider + " · " + agent.model)
+          .font(.system(size:11)).foregroundStyle(soft).truncationMode(.middle)
+      }.frame(maxWidth:.infinity,alignment:.leading)
     }
-    ForEach(agents) { a in
-      let live = d.activity[a.id] ?? Activity()
-      let selected = store.focus == a.id
-      let status = a.running ? "Busy" : (a.last >= now - 120 ? "Recent" : "Quiet")
-      let counts = live.current.counts
-      Button {
-        store.focus = selected ? nil : a.id
-      } label: {
-        row(
-          status + " · " + duration(now - a.last),
-          sessionTitle(a), counts.uncached.formatted(),
-          (live.delta > 0 ? "+" : "") + live.delta.formatted(),
-          live.current.cacheLabel,
-          a.counts.total.formatted()
-        )
-        .padding(.vertical, 8).foregroundStyle(Color.primary)
-        .background(
-          selected ? Color.white.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 5)
-        ).contentShape(Rectangle())
-      }.buttonStyle(.plain).help((d.names[a.id].map { $0 + " · " } ?? "") + a.model + " · " + a.id)
+  }
+
+  private func session(_ a:Agent, trend:Bool, model:Bool) -> some View {
+    let now = d.meter.updated
+    let live = d.activity[a.id] ?? Activity()
+    let expanded = store.focus == a.id
+    let delta = (live.delta > 0 ? "+" : "") + live.delta.formatted()
+    let status = a.activityState(now:now).capitalized
+    let stateColor = a.running ? accent : status == "Waiting" ? Color.orange : status == "Recent" ? palette[0] : soft
+    return VStack(alignment:.leading,spacing:0) {
+      Button { store.focus = expanded ? nil:a.id } label: {
+        HStack(spacing:10) {
+          identity(a,expanded:expanded,model:model)
+          if model {
+            Text(a.model).frame(width:166,alignment:.leading).truncationMode(.middle).foregroundStyle(soft)
+          }
+          VStack(alignment:.leading,spacing:3) {
+            HStack(spacing:6) {
+              Circle().fill(stateColor).frame(width:6,height:6)
+              Text(status).font(.system(size:12,weight:.medium))
+            }.foregroundStyle(stateColor)
+            Text(now - a.last <= 2 ? "Now" : duration(now-a.last) + " ago")
+              .font(.system(size:10).monospacedDigit()).foregroundStyle(soft)
+          }.frame(width:84,alignment:.leading)
+          if trend { SessionTrend(activity:live,now:now,color:stateColor).frame(width:85,height:22) }
+          Text(live.current.counts.uncached.formatted()).frame(width:86,alignment:.trailing)
+          Text(delta).foregroundStyle(live.delta > 0 ? accent : soft).frame(width:78,alignment:.trailing)
+          Text(live.current.cacheLabel).foregroundStyle(soft).frame(width:71,alignment:.trailing)
+          Text(a.counts.total.formatted()).frame(width:90,alignment:.trailing)
+        }.font(.system(size:12).monospacedDigit()).foregroundStyle(primaryText)
+          .lineLimit(1).minimumScaleFactor(0.79)
+          .padding(.horizontal,14).frame(height:store.settings.bool(forKey:"denseCards") ? 43:53)
+          .contentShape(Rectangle())
+      }.buttonStyle(SessionRowStyle(selected:expanded))
+        .help(sessionTitle(a))
+        .accessibilityLabel(sessionTitle(a))
+        .accessibilityValue("\(status), \(live.current.counts.uncached) tokens excluding reads in 15 minutes, change \(delta), cache hit \(live.current.cacheLabel), \(a.counts.total) today")
+        .accessibilityHint(expanded ? "Collapse session details" : "Expand session details")
+        .accessibilityAddTraits(expanded ? .isSelected:[])
       if let review=a.review, review.flagged {
-        HStack {
+        HStack(spacing:6) {
           Image(systemName:"exclamationmark.circle")
           Text(review.summary)
           Spacer()
           Text("\(review.reported) reported stops · 15 min")
-        }.foregroundStyle(.orange).font(.caption.monospacedDigit()).padding(.horizontal,6)
+        }.foregroundStyle(.orange).font(.caption.monospacedDigit()).padding(.horizontal,14).padding(.bottom,7)
       }
-      if selected {
-        VStack(alignment: .leading, spacing: 5) {
-          Text(a.id + "  •  " + a.model + "  •  last 15 minutes").bold()
-          AgentDetail(a:a, live:live, now:now)
-          if let jobs = a.jobs, !jobs.isEmpty {
-            TerminalJobsView(jobs:jobs,now:now,partial:a.jobsPartial == true)
-          }
-          if sources[a.provider].kind==1 { HelperBreakdown(agent:a,now:now) }
-          if let children = a.children {
-            Text("Recent subagents · included in parent totals").bold()
-            ForEach(children,id:\.id) { c in
-              Text(c.id + " · " + c.model + " · " + duration(now-c.time) + " ago")
-            }
-          }
-          Text(
-            "\(live.current.requests) usage records    •    \(counts.fresh.formatted()) input    •    \(CacheReading(live.current).label) cache reads    •    \(counts.output.formatted()) output"
-          ).help(CacheReading(live.current).coverageLabel)
-          Text(
-            "Excluding reads, \(counts.uncached.formatted()) vs \(live.previous.counts.uncached.formatted()) in the previous 15 min."
-          ).foregroundStyle(.secondary)
-          UsageRow(label: "Today", c: nil, color: .secondary)
-          UsageRow(label: "All models", c: a.counts, color: .white)
-        }.font(.callout).padding(.vertical, 6)
+      if expanded { details(a,live:live,now:now) }
+      Divider().padding(.horizontal,14)
+    }
+  }
+
+  private func details(_ a:Agent,live:Activity,now:Int) -> some View {
+    let counts = live.current.counts
+    return VStack(alignment:.leading,spacing:8) {
+      Text(a.id + "  ·  " + a.model + "  ·  last 15 minutes").bold()
+      AgentDetail(a:a,live:live,now:now)
+      if let jobs = a.jobs, !jobs.isEmpty {
+        TerminalJobsView(jobs:jobs,now:now,partial:a.jobsPartial == true)
+      }
+      if sources[a.provider].kind == 1 { HelperBreakdown(agent:a,now:now) }
+      if let children = a.children {
+        Text("Recent subagents · included in parent totals").bold()
+        ForEach(children,id:\.id) { c in
+          Text(c.id + " · " + c.model + " · " + duration(now-c.time) + " ago")
+        }
+      }
+      Text("\(live.current.requests) usage records    •    \(counts.fresh.formatted()) input    •    \(CacheReading(live.current).label) cache reads    •    \(counts.output.formatted()) output")
+        .help(CacheReading(live.current).coverageLabel)
+      Text("Excluding reads, \(counts.uncached.formatted()) vs \(live.previous.counts.uncached.formatted()) in the previous 15 min.")
+        .foregroundStyle(soft)
+      UsageRow(label:"Today",c:nil,color:.secondary)
+      UsageRow(label:"All models",c:a.counts,color:.white)
+    }.font(.callout).textSelection(.enabled).padding(14)
+      .frame(maxWidth:.infinity,alignment:.leading).background(ink.opacity(0.65))
+  }
+
+  private var empty: some View {
+    let filtered = !store.filter.isEmpty
+    let quiet = !d.agents.isEmpty
+    let title = filtered ? "No matching sessions" : store.agentView == "attention" ? "No review signals" :
+      store.agentView == "waiting" ? "No sessions waiting" :
+      store.agentView == "running" ? "No running sessions" : quiet ? "No active sessions" : "Waiting for usage"
+    return VStack(spacing:10) {
+      Image(systemName:filtered ? "magnifyingglass" : "waveform.path.ecg").font(.title2).foregroundStyle(soft)
+      Text(title).font(.headline)
+      if filtered { Button("Clear search") { store.filter = "" } }
+      else if quiet && store.agentView != "all" { Button("Show all sessions") { store.agentView = "all" } }
+      else if store.pinnedSource == nil { Button("Manage sources…",action:store.manageSources) }
+    }.padding(.vertical,28).frame(maxWidth:.infinity)
+  }
+
+  var body: some View {
+    let agents = visibleAgents
+    GeometryReader { bounds in
+      let trend = bounds.size.width >= 770
+      let model = bounds.size.width >= 995
+      ScrollView {
+        LazyVStack(spacing:0,pinnedViews:[.sectionHeaders]) {
+          Section {
+            if agents.isEmpty { empty }
+            ForEach(agents) { agent in session(agent,trend:trend,model:model) }
+          } header: { header(agents.count,trend:trend,model:model) }
+        }
       }
     }
-    Text(
-      "Cache hit is the recorded share of input read from cache in 15 min. * Partial reporting. — Unknown. Quiet means no recent event."
-    ).font(.caption).foregroundStyle(.secondary).padding(.top, 8)
+    .background(panelSurface,in:RoundedRectangle(cornerRadius:10))
+    .clipShape(RoundedRectangle(cornerRadius:10))
+    .overlay(RoundedRectangle(cornerRadius:10).stroke(panelEdge))
+  }
+}
+
+private struct SessionRowStyle: ButtonStyle {
+  let selected: Bool
+  func makeBody(configuration:Configuration) -> some View {
+    configuration.label.background(configuration.isPressed ? accent.opacity(0.17) : selected ? accent.opacity(0.09) : Color.clear)
+  }
+}
+
+private struct SessionTrend: View {
+  let activity: Activity
+  let now: Int
+  let color: Color
+  var body: some View {
+    let bins = (0..<15).map { activity.minutes[now/60-14+$0]?.uncached ?? 0 }
+    let peak = bins.max() ?? 0
+    Canvas { context,size in
+      let slot = size.width / CGFloat(bins.count)
+      for (index,value) in bins.enumerated() {
+        let height = value > 0 ? max(2,size.height * CGFloat(value) / CGFloat(max(1,peak))) : 1
+        let box = CGRect(x:CGFloat(index)*slot,y:size.height-height,width:max(1,slot-2),height:height)
+        context.fill(Path(roundedRect:box,cornerRadius:1.4),with:.color(value > 0 ? color.opacity(0.80):soft.opacity(0.32)))
+      }
+    }.accessibilityHidden(true)
   }
 }
 
@@ -637,14 +777,16 @@ struct Period {
     last = max(last, f.time)
   }
 }
-let ink = Color(red: 0.055, green: 0.067, blue: 0.09)
-var accent: Color { Glance.tint(UserDefaults.standard.integer(forKey:"accentIndex")) }
-let soft = Color.white.opacity(0.55)
-let pages = ["History", "Performance", "Agents", "Quotas", "Diagnostics", "Disk I/O", "Settings", "Local AI", "Fleet", "Workspace"]
-let symbols = [
-  "chart.bar.xaxis", "cpu", "square.stack.3d.up", "gauge.with.dots.needle.50percent",
-  "waveform.path.ecg", "internaldrive", "gearshape", "server.rack", "network", "rectangle.3.group",
-]
+let ink = Color(red:17/255,green:21/255,blue:28/255)
+let panelSurface = Color(red:24/255,green:30/255,blue:38/255)
+let panelEdge = Color.white.opacity(0.075)
+let primaryText = Color(red:237/255,green:242/255,blue:248/255)
+let soft = Color(red:166/255,green:178/255,blue:194/255)
+var accent: Color {
+  let selected = UserDefaults.standard.integer(forKey:"accentIndex")
+  return selected == 0 ? Color(red:85/255,green:215/255,blue:191/255) : Glance.tint(selected)
+}
+
 private struct ReadingStatus: View {
   @ObservedObject var store: Store
   func status(_ now: Int, _ data: ViewData) -> (String, Color) {
@@ -656,7 +798,7 @@ private struct ReadingStatus: View {
     if store.isResourcePage && store.span == "Live" && data.impact?.load.seconds == 0 {
       return ("Sampling", soft)
     }
-    return ("Updated", accent)
+    return ("Live", accent)
   }
   var body: some View {
     if let d = store.frozen ?? store.data {
@@ -682,172 +824,215 @@ private struct ReadingStatus: View {
     }
   }
 }
-struct Dashboard: View {
+private struct Sidebar: View {
   @ObservedObject var store: Store
-  var body: some View {
-    HStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: 5) {
-        HStack(spacing: 9) {
-          Image(nsImage:NSApplication.shared.applicationIconImage).resizable().frame(width:44,height:44).accessibilityHidden(true)
-          VStack(alignment: .leading, spacing: 3) {
-            Text("AgentMeter").font(.system(size: 17, weight: .bold, design: .rounded))
-            Text("Task Manager for AI").font(.caption).foregroundStyle(soft)
+  let compactMode: Bool
+  let canExpand: Bool
+  @AppStorage("desktopPanel") private var desktopPanel = false
+
+  private var brand: some View {
+    HStack(spacing:10) {
+      Image(nsImage:NSApplication.shared.applicationIconImage).resizable().scaledToFit()
+        .frame(width:32,height:32).accessibilityHidden(true)
+      if !compactMode {
+        Text("AgentMeter").font(.system(size:17,weight:.semibold)).tracking(-0.35)
+        Spacer(minLength:0)
+      }
+    }
+    .frame(maxWidth:.infinity,alignment:compactMode ? .center : .leading)
+    .padding(.horizontal,compactMode ? 0:8)
+    .frame(height:46)
+  }
+
+  private func nav(_ area: DashboardArea) -> some View {
+    let selected = store.inspector == nil && store.page.area == area
+    let shortcut = DashboardArea.primary.firstIndex(of:area).map { "   ⌘\($0 + 1)" } ?? "   ⌘,"
+    let warning = area == .diagnostics && store.data?.resourceFindings.contains { $0.severity == "warning" } == true
+    return Button { store.navigate(area.pages[0]) } label: {
+      HStack(spacing:11) {
+        Image(systemName:area.symbol).font(.system(size:15,weight:.medium)).frame(width:20)
+          .accessibilityHidden(true)
+        if !compactMode {
+          Text(area.title).font(.system(size:13,weight:selected ? .semibold:.medium))
+          Spacer(minLength:4)
+          if warning { Circle().fill(.orange).frame(width:6,height:6) }
+        }
+      }
+      .padding(.horizontal,compactMode ? 0:12).frame(maxWidth:.infinity,minHeight:35)
+      .foregroundStyle(selected ? accent : primaryText.opacity(0.86))
+      .background(selected ? accent.opacity(0.13) : .clear,in:RoundedRectangle(cornerRadius:7))
+      .overlay(alignment:.leading) {
+        if selected { Capsule().fill(accent).frame(width:3,height:18) }
+      }
+      .contentShape(Rectangle())
+    }.buttonStyle(.plain)
+      .accessibilityLabel(area.title + (warning ? ", warning" : ""))
+      .accessibilityAddTraits(selected ? .isSelected:[])
+      .help(area.title + shortcut)
+  }
+
+  private func provider(_ i: Int, _ meter: Meter) -> some View {
+    let selected = store.inspector?.pinnedSource == i
+    let left = meter.tightest(i)
+    return Button { store.openSource(i) } label: {
+      HStack(spacing:8) {
+        Brand(index:i,compact:true).frame(width:21)
+        if !compactMode {
+          VStack(alignment:.leading,spacing:3) {
+            Text(providers[i]).font(.system(size:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
+            Text(compact(meter.today[i].total) + " tokens")
+              .font(.system(size:11).monospacedDigit()).foregroundStyle(soft).lineLimit(1)
           }
-        }.padding(.bottom, 22).padding(.leading, 7)
-        Text("MONITOR").font(.caption2.bold()).tracking(1.4).foregroundStyle(soft).padding(
-          .leading, 10)
-        ForEach([2, 1, 5, 7, 8, 4, 0, 3, 9], id: \.self) { nav($0) }
-        Divider().padding(.vertical, 12)
-        HStack {
-          Text("TOKENS TODAY  ·  QUOTA LEFT").font(.caption2.bold()).tracking(1).foregroundStyle(soft)
-          Spacer()
-          Button(action:store.manageSources) { Image(systemName:"plus.circle") }
-            .buttonStyle(.plain).help("Add a provider or account").accessibilityLabel("Add a provider or account")
-        }.padding(.horizontal,6)
-        if let m = store.data?.meter {
-          ScrollView {
-            VStack(spacing: 3) {
-              ForEach(m.visible, id: \.self) { i in
-                let selected = store.inspector?.pinnedSource == i
-                Button { store.openSource(i) } label: {
-                  HStack(spacing:4) {
-                    HStack(spacing: 6) {
-                      Brand(index: i)
-                      VStack(alignment:.leading,spacing:1) {
-                        Text(i == 3 ? "C / GPT" : i == 2 ? "Gemini" : providers[i]).lineLimit(1).minimumScaleFactor(0.78)
-                        Text(compact(m.today[i].total)).font(.caption.monospacedDigit())
-                          .foregroundStyle(palette[i]).lineLimit(1)
-                      }
-                      Spacer()
-                    }.font(.callout)
-                    let v = left(m, i)
-                    HStack(spacing:6) {
-                      VStack(alignment:.trailing,spacing:1) {
-                        ForEach([300,10080],id: \.self) { minutes in
-                          let l = m.limit(i,minutes)
-                          let fresh = l?.valid(m.updated) == true
-                          HStack(spacing:4) {
-                            Text(minutes == 300 ? "5h" : "7d").font(.system(size:9))
-                            let plan = minutes == 300 ? m.noFiveHourCap(i,at:m.updated) : nil
-                            Text(plan.map { $0 + " ∞" } ?? (fresh ? String(l?.remaining ?? 0) + "%" : "—"))
-                              .font(.system(size:11,weight:.medium).monospacedDigit())
-                          }.foregroundStyle(fresh ? Color.primary : (minutes == 300 && m.noFiveHourCap(i,at:m.updated) != nil ? palette[i] : soft))
-                        }
-                      }
-                      if let v {
-                        ZStack {
-                          Circle().stroke(.white.opacity(0.12), lineWidth: 3)
-                          Circle().trim(from:0,to:CGFloat(v)/100).stroke(palette[i],style:StrokeStyle(lineWidth:3,lineCap:.round))
-                            .rotationEffect(.degrees(-90))
-                        }.frame(width:15,height:15)
-                      } else { Image(systemName:"questionmark.circle").foregroundStyle(soft).frame(width:15) }
-                    }.contentShape(Rectangle())
-                  }.padding(.vertical,6).padding(.horizontal,5).contentShape(Rectangle())
-                    .background(selected ? palette[i].opacity(0.14) : Color.clear,in:RoundedRectangle(cornerRadius:8))
-                }.buttonStyle(.plain).help(m.providerPreview(i))
-                  .accessibilityLabel("Inspect " + providers[i] + " usage")
-                  .accessibilityValue(m.providerPreview(i))
-              }
-            }.padding(.vertical,6)
+          Spacer(minLength:0)
+          if let left {
+            VStack(alignment:.trailing,spacing:3) {
+              Text("\(left.remaining)%").font(.system(size:12,weight:.medium).monospacedDigit())
+                .foregroundStyle(left.remaining <= 10 ? .orange : primaryText)
+              Text(left.window + " left").font(.system(size:10)).foregroundStyle(soft)
+            }
           }
         }
-        Spacer()
-        if let d = store.data, d.indexing > 0 {
-          ProgressView(value: Double(d.scanned), total: Double(max(1, d.indexing + d.scanned)))
-            .tint(accent)
+      }
+      .padding(.horizontal,compactMode ? 0:10).frame(maxWidth:.infinity,minHeight:compactMode ? 28:43)
+      .contentShape(Rectangle())
+      .background(selected ? accent.opacity(0.12):.clear,in:RoundedRectangle(cornerRadius:7))
+    }.buttonStyle(.plain).help(meter.providerPreview(i))
+      .accessibilityLabel("Inspect " + providers[i]).accessibilityValue(meter.providerPreview(i))
+      .accessibilityAddTraits(selected ? .isSelected:[])
+  }
+
+  private var sourcesList: some View {
+    VStack(spacing:5) {
+      HStack {
+        if !compactMode {
+          Text("Providers today").font(.system(size:11,weight:.semibold)).foregroundStyle(soft)
+          Spacer()
+        }
+        Button(action:store.manageSources) {
+          Image(systemName:"plus").font(.system(size:12,weight:.medium)).frame(width:22,height:22).contentShape(Rectangle())
+        }.buttonStyle(.plain).help("Manage providers and accounts").accessibilityLabel("Manage providers and accounts")
+      }.padding(.horizontal,compactMode ? 0:10)
+      if let meter = store.data?.meter {
+        let ids = meter.visible
+        if ids.isEmpty && !compactMode {
+          Button("Connect a source…",action:store.manageSources)
+            .buttonStyle(.plain).foregroundStyle(accent).frame(maxWidth:.infinity,alignment:.leading)
+            .padding(.horizontal,10).padding(.top,6)
+        }
+        if compactMode {
+          LazyVGrid(columns:[GridItem(.flexible(),spacing:1),GridItem(.flexible())],spacing:4) {
+            ForEach(ids,id:\.self) { i in provider(i,meter) }
+          }
+        } else {
+          ForEach(ids,id:\.self) { i in provider(i,meter) }
+        }
+      }
+    }
+  }
+
+  var body: some View {
+    VStack(spacing:10) {
+      brand
+      VStack(spacing:3) {
+        ForEach(DashboardArea.primary) { area in nav(area) }
+      }
+      Divider().padding(.horizontal,6)
+      ScrollView { sourcesList }
+        .scrollIndicators(compactMode ? .hidden:.automatic)
+      if let d = store.data, d.indexing > 0 {
+        ProgressView(value:Double(d.scanned),total:Double(max(1,d.indexing+d.scanned)))
+          .accessibilityLabel("Indexing usage files")
+        if !compactMode {
           Text("Indexing · \(d.indexing) files left").font(.caption).foregroundStyle(soft)
         }
-        Divider().padding(.vertical, 5)
-        HStack {
-          nav(6)
-          Button {
-            NSApp.terminate(nil)
-          } label: {
-            Image(systemName: "power")
-          }.buttonStyle(.plain).help("Quit AgentMeter")
-        }
-      }.padding(.horizontal, 13).padding(.vertical, 18).frame(width: 245).background(
-        .white.opacity(0.038))
-      Divider()
-      VStack(alignment: .leading, spacing: 16) {
-        if let page = store.inspector, let i = page.pinnedSource, let d = store.data {
-          ProviderView(page:page,i:i,d:d) { store.inspector = nil }.id(i)
-        } else {
-          HStack(spacing: 10) {
-            Text(pages[store.tab]).font(.system(size: 24, weight: .semibold, design: .rounded))
-            Spacer()
-            if [0, 1, 5].contains(store.tab) {
-              if store.loading { ProgressView().controlSize(.small) }
-              PeriodPicker(store:store)
+      }
+      Divider().padding(.horizontal,6)
+      VStack(spacing:2) {
+        Button { desktopPanel.toggle() } label: {
+          HStack(spacing:11) {
+            Image(systemName:"rectangle.on.rectangle").frame(width:20)
+            if !compactMode {
+              Text("Desktop panel").font(.system(size:13,weight:.medium))
+              Spacer()
+              Image(systemName:desktopPanel ? "checkmark.circle.fill":"circle")
+                .foregroundStyle(desktopPanel ? accent:soft.opacity(0.55))
             }
-            if store.tab != 9 {
-              Menu {
-                ForEach(WorkspaceTool.allCases,id:\.self) { tool in
-                  Button { store.explore(tool) } label: { Label(tool.title,systemImage:tool.symbol) }
-                }
-              } label: { Label("Explore",systemImage:"rectangle.3.group") }
-              .fixedSize().help("Explore indexed history and diagnostics")
-            }
-            ReadingStatus(store: store)
-          }
-          if [0, 1, 5].contains(store.tab) { PeriodDates(store:store) }
-          if let d = store.data {
-            if store.tab == 2 {
-              SessionView(store: store, d: d)
-            } else if store.tab == 1 || store.tab == 5 {
-              SystemView(store: store, d: store.frozen ?? d, disk: store.tab == 5)
-            } else if store.tab == 0 {
-              HistoryView(store: store)
-            } else if store.tab == 9 {
-              OperationsView(selection:$store.workspaceTool, collector:store.retentionCollector, lab:store.labSession)
-            } else if store.tab == 8 {
-              MachineList(now:d.meter.updated,state:store.inventory,local:d)
-            } else if store.tab == 7 {
-              LocalView(store:store,d:d)
-            } else if store.tab == 6 {
-              SettingsView(store: store)
-            } else if store.tab == 3 {
-              QuotaWorkspace(store:store,d:d)
-            } else {
-              DiagnosticsView(store: store, d: d)
-            }
-          } else {
-            Spacer()
-            ProgressView("Opening local index…").frame(maxWidth: .infinity)
-            Spacer()
-          }
-        }
-      }.padding(.horizontal, 24).padding(.vertical, 18).frame(
-        maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }.frame(minWidth: 1020, minHeight: 650).background(ink).preferredColorScheme(.dark).tint(accent)
+          }.frame(maxWidth:.infinity,minHeight:32).padding(.horizontal,compactMode ? 0:12)
+            .contentShape(Rectangle()).foregroundStyle(desktopPanel ? accent : primaryText.opacity(0.86))
+        }.buttonStyle(.plain).help(desktopPanel ? "Hide the desktop panel" : "Show the desktop panel")
+          .accessibilityLabel("Desktop panel").accessibilityValue(desktopPanel ? "Shown" : "Hidden")
+        nav(.settings)
+      }
+      if canExpand {
+        Button { store.compactSidebar.toggle() } label: {
+          HStack(spacing:11) {
+            Image(systemName:"sidebar.left").frame(width:20)
+            if !compactMode { Text("Collapse sidebar"); Spacer() }
+          }.font(.callout).foregroundStyle(soft).frame(maxWidth:.infinity,minHeight:28)
+            .padding(.horizontal,compactMode ? 0:12).contentShape(Rectangle())
+        }.buttonStyle(.plain).help(compactMode ? "Expand sidebar" : "Collapse sidebar")
+          .accessibilityLabel(compactMode ? "Expand sidebar" : "Collapse sidebar")
+      }
+    }.padding(.vertical,14).padding(.horizontal,compactMode ? 7:12)
+      .frame(width:compactMode ? 66:218).background(Color.black.opacity(0.14))
+  }
+}
+
+struct Dashboard: View {
+  @ObservedObject var store: Store
+
+  private var header: some View {
+    let area = store.page.area
+    return HStack(spacing:14) {
+      Text(area.title).font(.system(size:23,weight:.semibold)).tracking(-0.45)
+        .lineLimit(1).accessibilityAddTraits(.isHeader)
+      if area.pages.count > 1 {
+        Picker(area.title + " section",selection:Binding(get:{ store.page },set:store.navigate)) {
+          ForEach(area.pages) { page in Text(page.title).tag(page) }
+        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+      }
+      Spacer(minLength:4)
+      if store.page == .history || store.isResourcePage {
+        if store.loading { ProgressView().controlSize(.small) }
+        PeriodPicker(store:store)
+      }
+      ReadingStatus(store:store)
+    }.frame(minHeight:35)
+  }
+
+  @ViewBuilder private var content: some View {
+    if let page = store.inspector, let i = page.pinnedSource, let d = store.data {
+      ProviderView(page:page,i:i,d:d) { store.inspector = nil }.id(i)
+    } else {
+      header
+      if store.page == .history || store.isResourcePage { PeriodDates(store:store) }
+      if let data = store.data {
+        OperationsView(store:store,data:data)
+      } else {
+        ProgressView("Opening local index…").frame(maxWidth:.infinity,maxHeight:.infinity)
+      }
+    }
+  }
+
+  var body: some View {
+    GeometryReader { frame in
+      let canExpand = frame.size.width >= 1048
+      let rail = !canExpand || store.compactSidebar
+      HStack(spacing:0) {
+        Sidebar(store:store,compactMode:rail,canExpand:canExpand)
+        Rectangle().fill(panelEdge).frame(width:1)
+        VStack(alignment:.leading,spacing:frame.size.height < 710 ? 10:14) {
+          content
+        }.padding(.horizontal,rail ? 16:22).padding(.vertical,16)
+          .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+      }
+    }.frame(minWidth:890,minHeight:610).background(ink)
+      .preferredColorScheme(.dark).tint(accent)
       .onChange(of: store.data?.meter.updated) { _, now in
         let store = store.inspector ?? store.comparison ?? store
         if store.group == "Live agents" { return }
         let finished = store.span == "Custom" && midnight(stamp(store.to),1) <= store.loadedAt && store.data?.indexing == 0
         if let now, now - store.loadedAt >= 60 && !store.loading && !finished { store.reload() }
       }
-  }
-  func nav(_ index: Int) -> some View {
-    Button {
-      store.show(index)
-    } label: {
-      HStack(spacing: 9) {
-        Image(systemName: symbols[index]).frame(width: 19)
-        Text(pages[index]).fontWeight(.medium)
-        Spacer()
-        if index == 2, let n = store.data?.meter.estimatedAgents {
-          Text("≈"+String(n)).font(.caption.monospacedDigit())
-        }
-        if index == 4, let d = store.data,
-          d.resourceFindings.contains(where: { $0.severity == "warning" })
-        {
-          Circle().fill(.orange).frame(width: 6, height: 6)
-        }
-      }.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
-        .foregroundStyle(store.inspector == nil && index == store.tab ? accent : Color.white.opacity(0.82))
-        .background(
-          store.inspector == nil && index == store.tab ? accent.opacity(0.13) : Color.clear,
-          in: RoundedRectangle(cornerRadius: 8))
-    }.buttonStyle(.plain)
   }
 }

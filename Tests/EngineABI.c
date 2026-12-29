@@ -1,6 +1,7 @@
 #include <AgentMeterEngine.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 static void count_bucket(void *context, const AMBucketV1 *bucket) {
     if (context && bucket) ++*(int *)context;
@@ -10,6 +11,32 @@ static void count_bucket(void *context, const AMBucketV1 *bucket) {
  * in optimized builds if the loaded binary has the wrong ABI or scalar widths. */
 int main(void) {
     static const uint8_t query[] = "query";
+    static const uint8_t session[] = "{\"lastModel\":\"example\"}";
+    const int32_t attention = am_engine_v1_agent_scope("attention");
+    AMBucketV1 bucket = {0};
+    bucket.fresh = 9;
+    bucket.output = 5;
+    bucket.records = 2;
+    char detail[64];
+    if (!attention || am_engine_v1_agent_scope("invalid") ||
+        !am_engine_v1_agent_visible(attention, 1000, 101, 0, 1, 0, 0, 0) ||
+        am_engine_v1_agent_visible(attention, 1000, 100, 0, 1, 0, 0, 0) ||
+        strcmp((const char *)am_engine_v1_agent_state(1000, 900, 0, 0), "recent") ||
+        !am_engine_v1_agent_matches("alias", " EXAMPLE ", session, sizeof session-1) ||
+        am_engine_v1_agent_matches("alias", "EXAMPLE", session, INT64_MAX) ||
+        !am_engine_v1_detail_name(4,detail,sizeof detail) || strcmp(detail,"turn-ms") ||
+        am_engine_v1_detail_name(4,detail,1) ||
+        am_engine_v1_bucket_metric(&bucket,11,0,0,0,0) != 3 ||
+        am_engine_v1_bucket_metric(&bucket,16,0,5,2,0) != 3 ||
+        am_engine_v1_bucket_metric(NULL,0,0,0,0,0) != -1 ||
+        am_engine_v1_cache_evidence(0,0,1) != 0 ||
+        am_engine_v1_cache_evidence(4,-1,-1) != 1 ||
+        am_engine_v1_cache_evidence(0,1,1) != 2 ||
+        am_engine_v1_cache_rate(10,0,0,1) != -1 ||
+        am_engine_v1_cache_rate(10,0,1,1) != 0) {
+        fputs("AgentMeterEngine activity and measurement ABI mismatch\n", stderr);
+        return 1;
+    }
     if (am_engine_v1_version() != 1 ||
         am_engine_v1_handles(query, sizeof query - 1) != 1 ||
         am_engine_v1_handles(NULL, 0) != 0 ||

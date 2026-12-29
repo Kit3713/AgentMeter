@@ -70,6 +70,7 @@ struct FinanceDisplay {
       notes.append("A projection needs three consecutive prior days with priced activity.")
     }
     let caption = quantity(totals,"records", "record") + "   ·   " + count(totals,"unpricedRecords") + " unpriced   ·   " +
+      count(totals,"assumedRecords") + " with pricing assumptions   ·   " +
       count(totals,"localRecords") + " local   ·   " + quantity(coverage, "activeDays", "active day")
     let usage = usageRows(report, totals: totals)
     let budgets = budgetRows(report)
@@ -97,6 +98,7 @@ struct FinanceDisplay {
     }
     return rows.map { row in
       let detail = components(row) + "\nCache effect " + dollars(row["cacheEffectUSD"]) + "   ·   " +
+        count(row, "assumedRecords") + " with pricing assumptions   ·   " +
         count(row, "unpricedRecords") + " unpriced   ·   " + count(row, "localRecords") + " local"
       let info = quantity(row, "total", "token") + "   ·   " + count(row,"pricedRecords") + " of " +
         count(row,"records") + " priced"

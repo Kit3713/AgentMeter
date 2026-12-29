@@ -113,6 +113,7 @@ import SwiftUI
 
   @MainActor static func run() throws {
     let args = CommandLine.arguments
+    if args.dropFirst().elementsEqual(["--execution-parity"]) { return try executionFinance() }
     guard args.count == 3, let id = UUID(uuidString: args[1]),
           home.lastPathComponent == id.uuidString, EngineContext.active == nil,
           ProcessInfo.processInfo.environment["AGENTMETER_TEST_HOME"] == nil,
@@ -120,15 +121,26 @@ import SwiftUI
           (try? fm.contentsOfDirectory(atPath: home.path))?.isEmpty == true else { throw Failure.profile }
     let destination = URL(fileURLWithPath: args[2], isDirectory: true)
     try seed(epoch())
+    // No host device probe, directory scan or saved preference is needed
+    // to compare the same seven-day Storage report on both front ends.
+    let storageFile = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("storage-panel.fixture")
+    guard let example = try JSONSerialization.jsonObject(with: Data(contentsOf: storageFile)) as? [String: Any],
+          (example["series"] as? [[String: Any]])?.count == 7 else { throw Failure.records }
+    let storage = StorageView { args in
+      guard args == ["storage", "--labels", "--json", "--since", "7d"] else { throw Failure.records }
+      return example
+    }
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     for (name, page) in [
       ("analytics", AnyView(AnalyticsView())), ("execution", AnyView(ExecutionView())),
       ("finance", AnyView(FinanceView())), ("incidents", AnyView(IncidentsView())),
       ("laboratory", AnyView(LabView())), ("management", AnyView(FleetControlView())),
+      ("storage", AnyView(storage)),
     ] {
       try capture(name, page, destination: destination)
     }
-    print("PASS • six native workspaces at two sizes using synthetic readings")
+    print("PASS • seven native workspaces at two sizes using synthetic readings")
   }
 }

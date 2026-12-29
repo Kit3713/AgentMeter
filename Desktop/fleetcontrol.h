@@ -176,6 +176,14 @@ private:
                 table->setItem(i,j,item);
             }
         }
+        auto *header = table->horizontalHeader();
+        header->setSectionResizeMode(QHeaderView::Stretch);
+        if (section == 0 && titles.size() == 5) {
+            // Keep the machine selector legible even at laptop widths. The
+            // status and role vocabularies are bounded, unlike host aliases.
+            header->setSectionResizeMode(1,QHeaderView::ResizeToContents);
+            header->setSectionResizeMode(4,QHeaderView::ResizeToContents);
+        }
         if (!rows.isEmpty()) table->setCurrentCell(chosen,0);
         updateSelection();
     }
@@ -245,10 +253,14 @@ private:
                 body.addRow(name,input);
             } else {
                 auto *input=new QComboBox(&dialog);
-                for (const auto &choice : choices) input->addItem(choice.toString());
-                input->setCurrentText(value);
+                const auto labels=field.value("labels").toObject();
+                for (const auto &choice : choices) {
+                    const auto id=choice.toString();
+                    input->addItem(labels.value(id).toString(id),id);
+                }
+                input->setCurrentIndex(input->findData(value));
                 input->setAccessibleName(name);
-                readers.append([input] { return input->currentText(); });
+                readers.append([input] { return input->currentData().toString(); });
                 body.addRow(name,input);
             }
         }
@@ -361,7 +373,6 @@ public:
         table->setSelectionMode(QAbstractItemView::SingleSelection);
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         table->setAlternatingRowColors(true);
-        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         table->verticalHeader()->hide();
         body->addWidget(table,1);
         body->addWidget(coverage);

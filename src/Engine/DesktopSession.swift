@@ -13,7 +13,7 @@ final class DesktopSession {
   private var priorLive = false
   private var priorLocalOnly = false
   private var nextEvent: Int?
-  private var nextMinute = 0
+  private var storageWindow = StorageWindow()
   private var lastPublish = 0
   private let savingsReader = Savings.Reader()
   private var firstLocal: Int?
@@ -80,12 +80,12 @@ final class DesktopSession {
     guard !archiveOnly || (!current && !localOnly && input["collect"] as? Bool != true) else {
       throw EngineFailure("Select an archive range or a live collection.")
     }
-    let sample = collecting && now >= nextMinute && impact.load.seconds > 0
+    if collecting { storageWindow.observe(impact, profile:context.support) }
     var update = IndexResult(now:now)
     if !archiveOnly {
       update = try UsageIndex.update(now:now, budgetMS:input["unlimited"] as? Bool == true ? 0 : 400,
-                                     localOnly:localOnly, samples:sample ? [impact.load] : [], cache:indexCache)
-      if sample && !update.busy { nextMinute = now - now%60 + 60 }
+                                     localOnly:localOnly, samples:collecting ? storageWindow.pending : [], cache:indexCache)
+      if collecting && !update.busy { storageWindow.committed() }
     }
     let db = try Archive(resolveSessions:!localOnly)
     var response: ObjectMap = ["index":update.json, "impact":try object(impact)]
@@ -183,18 +183,15 @@ final class DesktopSession {
           response["quotas"] = try QuotaBridge.local(input["quotas"] as? ObjectMap ?? [:],now:now,
                                                      samples:limits,history:h)
           let waiting = try Self.applySignals(h, db:db, signals:input["signals"] as? [ObjectMap] ?? [], impact:impact)
-          let view = h.snapshot(reuseTimeline:true,activityOnly:true)
+          var view = h.snapshot(reuseTimeline:true,activityOnly:true)
+          view.applyWaiting(waiting)
           var meter = view.meter
-          meter.waiting = waiting
-          if !waiting.isEmpty {
-            let ids = Set(waiting.map(\.id))
-            meter.recent.removeAll { ids.contains($0.id) }
-            meter.quietReview?.removeAll { ids.contains($0.id) }
-          }
           meter.attach(impact)
           response["meter"] = try object(meter)
           response["estimates"] = meter.estimatedByProvider
-          response["active"] = try active(view, meter:meter)
+          var waits = [ObjectMap]()
+          response["active"] = try active(view, meter:meter, waits:&waits)
+          response["waiting"] = waits
           response["localRates"] = rates(view.localRates)
           if collecting && !update.busy && (now-lastPublish >= 15 || now < lastPublish) {
             do {
@@ -256,10 +253,11 @@ final class DesktopSession {
     return waiting
   }
 
-  private func active(_ view:ViewData, meter:Meter) throws -> [ObjectMap] {
+  private func active(_ view:ViewData, meter:Meter, waits:inout [ObjectMap]) throws -> [ObjectMap] {
     let live = Set(meter.recent.map(\.id))
     return try view.agents.compactMap { a in
-      guard live.contains(a.id) || a.last >= meter.updated-1800 || a.review?.flagged == true else { return nil }
+      guard live.contains(a.id) || a.reportedWait == true || a.last >= meter.updated-1800 ||
+            a.review?.flagged == true else { return nil }
       let detail = view.activity[a.id]
       var row:ObjectMap = ["provider":sources[a.provider].desktopName, "id":String(a.id.dropFirst(keys[a.provider].count+1)),
         "busy":a.running, "last":a.last, "model":a.model,
@@ -268,6 +266,14 @@ final class DesktopSession {
         "last15mRecords":detail?.current.requests ?? 0,
         "delta15mUncached":detail?.delta ?? 0]
       row["name"] = names[a.id]
+      row["sourceKey"] = keys[a.provider]
+      row["localSession"] = sources[a.provider].kind == 6
+      row["signal"] = a.signal
+      row["waiting"] = a.reportedWait
+      row["reviewSummary"] = a.review?.summary
+      row["last15mCachePct"] = detail?.current.cacheRate as Any? ?? NSNull()
+      row["last15mCacheKnown"] = detail?.current.cacheKnown ?? 0
+      row["last15mCachePartial"] = detail?.current.cachePartial ?? false
       row["pid"] = a.processID
       row["since"] = a.busySince
       row["ended"] = a.signal == "Codex turn ended"
@@ -278,6 +284,7 @@ final class DesktopSession {
       }
       if let jobs = a.jobs { row["jobs"] = try jobs.map(object) }
       if let children = a.children { row["children"] = try children.map(object) }
+      if a.reportedWait == true { waits.append(row); return nil }
       return row
     }
   }

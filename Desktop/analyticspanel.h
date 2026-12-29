@@ -12,7 +12,8 @@
 #include <utility>
 
 // All data, period boundaries, comparisons, drill targets, column units and
-// export snapshots come from the shared engine. No timer or polling on this page.
+// export snapshots come from the shared engine. The expiry timer clears
+// sensitive detail without polling or contacting another machine.
 class AnalyticsPanel final : public QWidget
 {
     Q_DISABLE_COPY_MOVE(AnalyticsPanel)
@@ -94,6 +95,7 @@ class AnalyticsPanel final : public QWidget
     QTableWidget *timings = new QTableWidget(this);
     QJsonObject report, workspace, options;
     QList<QJsonObject> history;
+    QTimer *detailTimer = new QTimer(this);
     quint64 revision = 0;
     bool loading = false;
 
@@ -133,7 +135,8 @@ class AnalyticsPanel final : public QWidget
             if (!isVisible()) return;
             if (ticket != revision) { select(options); return; }
             if (result.contains("error") || !result.value("workspace").isObject()) {
-                if (!report.isEmpty()) render();
+                if (workspace.contains("detailExpiresAt")) discardFleetDetails();
+                else if (!report.isEmpty()) render();
                 message->setText(result.value("error").toString(tr("Analytics unavailable.")));
                 message->show();
                 return;
@@ -142,6 +145,7 @@ class AnalyticsPanel final : public QWidget
             report = result;
             workspace = report.value("workspace").toObject();
             options = workspace.value("selection").toObject();
+            if (!scheduleExpiry()) return;
             if (goBack && !history.isEmpty()) history.removeLast();
             else if (!previous.isEmpty() && previous != options) {
                 if (history.size() == 40) history.removeFirst();
@@ -154,6 +158,36 @@ class AnalyticsPanel final : public QWidget
             return Engine::query(QStringList{"analytics", "workspace"} + requested + QStringList{"--labels"});
         };
         watcher->setFuture(QtConcurrent::run(query));
+    }
+
+    void discardFleetDetails()
+    {
+        if (!workspace.contains("detailExpiresAt")) return;
+        detailTimer->stop();
+        ++revision;
+        const auto dialogs = findChildren<QDialog *>(Qt::FindDirectChildrenOnly);
+        for (auto *dialog : dialogs) if (dialog->isVisible()) dialog->reject();
+        history.clear();
+        options = workspace.value("detailFallback").toObject();
+        report = {};
+        workspace = {};
+        render();
+    }
+
+    bool scheduleExpiry()
+    {
+        detailTimer->stop();
+        if (!workspace.contains("detailExpiresAt")) return true;
+        const auto expiry = workspace.value("detailExpiresAt").toInteger();
+        const auto remaining = expiry * 1000 - QDateTime::currentMSecsSinceEpoch();
+        if (remaining > 0) {
+            detailTimer->start(int((std::min)(remaining, qint64(86400000))));
+            return true;
+        }
+        discardFleetDetails();
+        message->setText(tr("Fleet detail permission expired. Refresh to return to Fleet totals."));
+        message->show();
+        return false;
     }
 
     // A write has one outcome, even if its page is hidden while it runs.
@@ -621,8 +655,9 @@ class AnalyticsPanel final : public QWidget
         for (int row = 0; row < rows.size(); ++row) {
             const auto entry = rows.at(row).toObject();
             const auto hint = entry.value("key").toString() + "\n" + entry.value("hint").toString();
-            int column = 0;
-            for (const auto key : {"key", "reading", "earlier", "change", "reporting", "detail"})
+            put(rank, row, 0, entry.value("displayKey").toString(entry.value("key").toString()), hint);
+            int column = 1;
+            for (const auto key : {"reading", "earlier", "change", "reporting", "detail"})
                 put(rank, row, column++, entry.value(key).toString(), hint);
             if (!entry.value("detail").toString().isEmpty()) hasDetails = true;
             rank->item(row, 0)->setData(Qt::UserRole, entry.value("destination").toObject());
@@ -707,6 +742,7 @@ protected:
     void hideEvent(QHideEvent *event) override
     {
         ++revision;
+        discardFleetDetails();
         const auto dialogs = findChildren<QDialog *>(Qt::FindDirectChildrenOnly);
         for (auto *dialog : dialogs) if (dialog->isVisible()) dialog->reject();
         QWidget::hideEvent(event);
@@ -715,6 +751,9 @@ protected:
 public:
     explicit AnalyticsPanel(QWidget *parent = nullptr) : QWidget(parent)
     {
+        detailTimer->setSingleShot(true);
+        detailTimer->setTimerType(Qt::PreciseTimer);
+        connect(detailTimer, &QTimer::timeout, this, [this] { scheduleExpiry(); });
         auto *layout = new QVBoxLayout(this);
         layout->setSpacing(8);
         layout->setContentsMargins(0, 0, 0, 0);

@@ -31,21 +31,38 @@ enum AnalyticsExport {
     }
     let comparison = report["comparison"] as? [String: Any]
     let agent = report["by"] as? String == "agent"
-    var headings = metadata + ["key", "bucketFrom", "bucketUntil"] + (agent ? ["agentKind"] : []) + fields
+    let fleet = report["source"] as? String == "fleet-usage"
+    let scoped = fleet && (["account"] + AnalyticsQuery.fleetDetailGroups).contains(report["by"] as? String ?? "")
+    let scope = fleet ? ["scopeRecords", "observedMinutes", "firstMinute", "lastMinute", "partialRecords",
+                         "offlineRecords", "unlinkedAccountRecords", "excludedUnlinkedRecords",
+                         "detailRecords", "aggregateOnlyRecords", "missingModelRecords", "missingSessionRecords",
+                         "unlinkedHelperRecords", "conflictingHelperRecords"] : []
+    func counts(_ result: [String: Any]?) -> [String] {
+      let coverage = result?["coverage"] as? [String: Any]
+      let usage = coverage?["usage"] as? [String: Any]
+      return scope.map { field(usage?[$0]) }
+    }
+    var headings = metadata + scope + ["key", "bucketFrom", "bucketUntil"]
+    if agent { headings.append("agentKind") }
+    if scoped { headings.append("unassigned") }
+    headings += fields
     if comparison != nil {
       headings += ["compareFrom", "compareUntil", "previousBucketFrom", "previousBucketUntil", "delta"]
-      headings += fields.map { "previous." + $0 }
+      headings += (scope + fields).map { "previous." + $0 }
     }
     var text = headings.joined(separator: ",") + "\r\n"
-    let prefix = metadata.map { field(report[$0]) }
+    let prefix = metadata.map { field(report[$0]) } + counts(report)
+    let priorScope = counts(comparison)
     for row in rows {
       var values = prefix + ["key", "from", "until"].map { field(row[$0]) }
       if agent { values.append(field(row["agentKind"])) }
+      if scoped { values.append(field(row["unassigned"])) }
       values += fields.map { field(row[$0]) }
       if let comparison {
         let previous = row["previous"] as? [String: Any]
         values += [field(comparison["from"]), field(comparison["until"])]
         values += ["previousFrom", "previousUntil", "delta"].map { field(row[$0]) }
+        values += priorScope
         values += fields.map { field(previous?[$0]) }
       }
       text += values.joined(separator: ",") + "\r\n"

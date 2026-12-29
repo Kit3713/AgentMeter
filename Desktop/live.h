@@ -98,7 +98,14 @@ inline bool saveSummary(const Snapshot &s, const QString &path = snapshotPath())
         if (data.isEmpty()) data = row;
         else data[group] = row[group];
     }
-    if (TestProfile::interactive()) data["testProfile"] = true;
+    // Shortly after midnight a quiet review can be older than two minutes
+    // and have no row today. Preserve only those otherwise missing rows.
+    auto reviews=s.json("attention").value("attention").toObject();
+    const auto recent=data.value("agents").toObject(), sessions=data.value("sessions").toObject();
+    for (const auto &key : reviews.keys())
+        if (recent.contains(key) || sessions.contains(key)) reviews.remove(key);
+    if (!reviews.isEmpty()) data["quietReviews"]=reviews;
+    if (TestProfile::active()) data["testProfile"] = true;
     const auto raw = QJsonDocument(data).toJson(QJsonDocument::Compact);
     if (raw.size()>4194304 || !QDir().mkpath(QFileInfo(path).absolutePath())) return false;
     QSaveFile file(path);
@@ -117,17 +124,26 @@ inline QJsonObject readSummary(QString group, QString filter, const QString &pat
     if (!document.isObject() || document.object().value("testProfile").toBool() != TestProfile::active()) return {};
     auto data = document.object();
     if (group=="attention" && data.contains("sessions") && data.contains("agents")) {
-        auto rows=data["sessions"].toObject();
+        auto rows=data["quietReviews"].toObject();
+        const auto sessions=data["sessions"].toObject();
+        for (auto i=sessions.begin();i!=sessions.end();++i) rows[i.key()]=i.value();
         auto recent=data["agents"].toObject();
         for (auto i=recent.begin();i!=recent.end();++i) rows[i.key()]=i.value();
         data[group]=rows;
     }
+    data.remove("quietReviews");
     if (!data.contains(group)) return {};
     for (const QString &key : {"providers","models","agents","sessions"})
         if (key!=group) data.remove(key);
     auto items = data[group].toObject();
-    for (const auto &key : items.keys())
-        if (!key.contains(filter,Qt::CaseInsensitive)) items.remove(key);
+    for (const auto &key : items.keys()) {
+        if (group=="attention" || group=="agents") {
+            const auto row=items.value(key).toObject();
+            const auto scope=group=="agents" ? QString("recent") : group;
+            if (!Snapshot::inScope(scope,data.value("asOf").toInteger(),row) ||
+                !Snapshot::matchesAgent(key,row,filter)) items.remove(key);
+        } else if (!key.contains(filter,Qt::CaseInsensitive)) items.remove(key);
+    }
     data[group] = items;
     data["liveDashboard"] = false;
     data["snapshotFallback"] = true;

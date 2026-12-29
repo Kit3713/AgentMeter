@@ -72,7 +72,7 @@ agentmeter manage preview studio interval 120
 
 | Role ceiling | Possible permissions |
 |---|---|
-| `observer` | `history` for resource samples, `usage` for aggregate traffic |
+| `observer` | `history` for resource samples, `usage` for aggregate traffic, `details` for opaque model, session and helper groups |
 | `operator` | Observer permissions plus `configuration` for polling interval, `maintenance` for suspend and resume, `runtime` for guarded model residency |
 | `administrator` | Operator permissions plus `update` for approved CLI slots |
 
@@ -83,7 +83,7 @@ The remote control request uses a fixed SSH command prefix and a bounded encoded
 ### Retire a controller or machine
 
 - On the target, `manage deny CONTROLLER_ID --apply` removes the grant. Have the administrator remove the dedicated SSH key as well. An in-flight operation may finish.
-- On the controller, `manage revoke studio --apply` blocks monitoring and control for that enrollment, including alternate routes carrying the same ID. Cached history stays on disk under its retention policy. Removing an enrolled Fleet registration also revokes the local enrollment.
+- On the controller, `manage revoke studio --apply` blocks monitoring and control for that enrollment, including alternate routes carrying the same ID. The controller withdraws access to detailed groups immediately. Resource and aggregate usage history stay on disk under their retention policy. Removing an enrolled Fleet registration also revokes the local enrollment.
 - To remove a block, first disconnect with `fleet remove studio`, then run `manage forget studio --apply`. Folder and linked observations may become visible again. A fresh direct registration and explicit enrollment are required to resume control.
 - To stop sharing the installation ID in new reports and withdraw all local grants and enrollments, review `manage disable` and add `--apply`. Older reports can retain the ID. Re-enabling identity reuses the existing ID without restoring grants.
 - A revoked grant is separate from the owner's regular SSH login, SSH export and phone feed. Rotate or disable those separately if needed.
@@ -100,13 +100,40 @@ agentmeter manage sync studio --sync usage --since 12h
 agentmeter analytics --fleet --machine studio --by provider --since 12h --json
 ~~~
 
-Sync contacts only the selected, enrolled target. It reads that host’s own archive. A request for `usage` requires both history and usage permissions. It adds aggregate input, cached input, output and record counts by complete minute, provider and opaque account key when available. It excludes model and session names, prompts, tool arguments, filenames and linked machines. Use local analysis on the reporter for finer detail.
+Sync contacts only the selected, enrolled target. It reads that host’s own archive. A request for `usage` requires both history and usage permissions. It adds aggregate input, cached input, output and record counts by complete minute, provider and opaque account key when available. It excludes model and session names, prompts, tool arguments, filenames and linked machines.
 
 The first sync starts with the previous day unless given a custom interval. Pages are limited to one day, 1,440 resource samples, 12,000 usage rows and a bounded SSH response. Large profiles can produce shorter pages. Check `hasMore` and use the returned `until` as the next Unix-second start if requesting a custom range. A normal sync resumes from its saved cursor with a short overlap to catch late events.
 
 Compare `points`, `minutes` and `missingMinutes` for resource coverage. Sleep and offline intervals stay visible as gaps. A missing resource sample does not prevent the cursor advancing. `usagePartial` means the target’s usage index is incomplete and the cursor stays available for retry. Complete usage pages replace only the covered interval transactionally. If the target already removed an older interval, `availableFrom` identifies the retained start and the controller keeps its earlier observations. `partial` flags gaps, incomplete usage or a shortened retention window.
 
 Automatic history sync is off by default. Enroll with `--sync history` or `--sync usage` to opt in to catch-up after automatic polls. Up-to-date peers are checked about every 15 minutes. After sleep, expired grants or a missing archive, verify the direct route, clock, source coverage and grant before retrying. The phone and federated exports never forward this history.
+
+## Inspect a machine’s historical usage
+
+Both owners must opt in. Existing usage grants and ordinary Fleet reports provide no detailed groups. In **Management** on the reporter, select **This computer → Grant read-only history**. Enter the verified controller ID, choose **Resources, usage and opaque IDs**, and set the shortest suitable duration. A grant replaces that controller’s previous permissions. On the controller, edit the direct machine’s enrollment and choose **Manual with opaque IDs**. Then choose **Synchronize history → Usage with opaque IDs**. For automatic catch-up instead, enroll with **Automatic with opaque IDs** (`--sync details`).
+
+The following example uses a dedicated restricted alias from the setup above. Review the grant on the reporter and the enrollment on the controller first. Repeat each with `--apply` to accept it before synchronizing.
+
+~~~sh
+# Reporter
+agentmeter manage grant CONTROLLER_ID --role observer --allow history,usage,details --hours 1
+
+# Controller
+agentmeter manage enroll studio --id TARGET_ID --channel studio-control --role observer --sync manual-details
+agentmeter manage sync studio --sync details --since 12h --json
+agentmeter analytics --fleet --machine studio --by model --since 12h --json
+~~~
+
+In Analytics, drill through machine, provider, account, model, session and helper. The CLI also accepts `--by session` or `--by helper`. `--labels` reveals the opaque Fleet IDs for filtering. The reporter keeps the original names, prompts, paths, session IDs and tool arguments private. Opaque IDs still let the recipient link activity over time. Treat timings, counts and IDs as private information.
+
+The reporter derives each ID with HMAC-SHA-256 using a private, randomly generated key in `fleet-privacy.key`. Each 32-character ID is specific to the reporting installation, controller, source profile and type of group. A helper ID also belongs to one session. Changing the key breaks continuity. The implementation uses CommonCrypto on macOS, Windows CNG or a system OpenSSL 3 library on Linux. If a private key or supported provider is unavailable, detail export fails. Ordinary resource and usage sync remain available.
+
+### Check coverage and access
+
+- `detailCoverage` describes the breakdown of the available usage. Each page holds up to 4,096 detail rows. A busy page can end early at a full minute. Follow `hasMore`. A single minute above the limit keeps its aggregate only and increments `omittedDetailMinutes`. Check `usagePartial`, `availableFrom` and `missingMinutes` for separate source and resource gaps.
+- If an older reporter returns only aggregates, coverage is `unsupported`. A partial index supplies no new groups. Analytics counts each provider and account minute once, using a complete breakdown when its counts match the aggregate. Otherwise it shows unassigned usage. Inspect `coverage.usage.detailRecords` and `aggregateOnlyRecords`. A later complete `--sync usage` replaces the overlapping breakdown with aggregate totals.
+- `manage list --host studio --json` shows `detailAccess` and the last accepted grant’s `detailsUntil`. During an outage, previously authorized data stays available as history until that deadline, subject to the 30-day retention limit. Stale machines contribute nothing to live totals. The controller checks the enrollment and a matching local receipt on every detail read.
+- A reporter’s `manage deny` blocks new requests immediately. An offline controller learns about a withdrawal on its next authenticated detail request or stops showing groups at expiry, whichever comes first. To block access on the controller immediately, revoke its enrollment there too. A changed enrollment or replacement grant requires a new sync. If the cache is busy, `detailCleanupPending` can indicate deferred deletion. Previously exported files are outside these controls.
 
 ## Controlled runtime changes
 

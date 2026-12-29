@@ -1,0 +1,199 @@
+import AgentMeterCore
+import Foundation
+
+/// An explicit, local inventory of managed data, distinct from process
+/// throughput and from the user's shared development directories.
+enum StorageFootprint {
+  struct Root {
+    let label: String
+    let category: String
+    let url: URL
+  }
+  struct Row: Codable {
+    let label: String
+    let category: String
+    let state: String
+    let files: Int
+    let logical: Int?
+    let allocated: Int?
+    let growth: Int?
+    let skippedLinks: Int
+    let shared: Int
+    let placeholders: Int
+
+    var json: ObjectMap {
+      ["label":label,"category":category,"state":state,"files":files,
+       "logicalBytes":logical as Any? ?? NSNull(),"allocatedBytes":allocated as Any? ?? NSNull(),
+       "growthBytes":growth as Any? ?? NSNull(),"skippedLinks":skippedLinks,
+       "sharedLinks":shared,"placeholders":placeholders]
+    }
+  }
+
+  struct Record: Codable {
+    var schema = 1
+    var at: Int
+    var rows: [Row] = []
+    var used: Int?
+    var logical: Int?
+    var allocated: Int?
+    var partial = false
+    var growth: Int?
+    var comparedAt: Int?
+    var durationMs = 0
+
+    var valid: Bool {
+      schema == 1 && at > 0 && at < 253_402_300_799 && rows.count <= 64 &&
+      [used,logical,allocated].compactMap { $0 }.allSatisfy { $0 >= 0 } &&
+      Set(rows.map(\.label)).count == rows.count &&
+      rows.allSatisfy { row in
+        row.files >= 0 && row.label.utf8.count <= 96 && row.category.utf8.count <= 48 &&
+        [row.logical,row.allocated].compactMap { $0 }.allSatisfy { $0 >= 0 }
+      }
+    }
+    func render(now:Int) -> ObjectMap {
+      var pct:Double?
+      if let used, used > 0, let allocated, allocated <= used { pct = 100 * Double(allocated) / Double(used) }
+      let state = allocated == nil ? "unavailable" : partial ? "partial" : "reported"
+      let note = "Known AI data directories on the home volume. Filesystem allocations may share blocks. Project folders are measured separately. A partial scan reports only observed files."
+      return ["schema":1,"at":at,"state":state,"usedBytes":used as Any? ?? NSNull(),
+        "allocatedBytes":allocated as Any? ?? NSNull(),"logicalBytes":logical as Any? ?? NSNull(),
+        "sharePct":pct as Any? ?? NSNull(),"growthBytes":growth as Any? ?? NSNull(),
+        "baselineAt":comparedAt as Any? ?? NSNull(),"durationMs":durationMs,
+        "partial":partial,"stale":at > now+5 || now-at > 86400,
+        "rows":rows.map(\.json),"note":note]
+    }
+  }
+
+  static var file:URL { support.appendingPathComponent("storage-footprint.json") }
+
+  /// An allowlist only. Do not infer ownership from arbitrary filenames,
+  /// repositories, generic package caches or a file's modification time.
+  static var roots: [Root] {
+    var result = [Root(label:"AgentMeter",category:"Monitoring data",url:support)]
+    func add(_ name:String, _ kind:String, _ relative:String) {
+      result.append(Root(label:name, category:kind, url:home.appendingPathComponent(relative)))
+    }
+    add("Ollama","Models",".ollama/models")
+    add("LM Studio","Models",".lmstudio/models")
+    add("Hugging Face","Model cache",".cache/huggingface/hub")
+    add("Codex sessions","Session history",".codex/sessions")
+    add("Codex archive","Session history",".codex/archived_sessions")
+    add("Codex logs","Logs",".codex/log")
+    add("Codex worktrees","Worktrees",".codex/worktrees")
+    add("Claude Code","Session history",".claude/projects")
+    add("Claude file history","File history",".claude/file-history")
+    add("Claude debug logs","Logs",".claude/debug")
+    add("Claude versions","Tool versions",".local/share/claude/versions")
+    add("Antigravity","App data",".gemini/antigravity")
+    add("Antigravity CLI","Session history",".gemini/antigravity-cli/conversations")
+    add("Gemini CLI","App data",".gemini/tmp")
+    add("Grok","Session history",".grok/sessions")
+    add("AgentMeter feeds","Usage logs",".agentmeter/feeds")
+    #if os(macOS)
+    let appSupport = "Library/Application Support"
+    let cache = "Library/Caches"
+    #elseif os(Windows)
+    let appSupport = "AppData/Roaming"
+    let cache = "AppData/Local"
+    #else
+    let appSupport = ".config"
+    let cache = ".cache"
+    #endif
+    for name in ["Codex","Claude","LM Studio","Antigravity","Cursor"] {
+      add(name + " desktop","App data",appSupport + "/" + name)
+    }
+    #if os(macOS)
+    add("Codex cache","App cache",cache + "/com.openai.codex")
+    add("Claude cache","App cache",cache + "/com.anthropic.claudefordesktop")
+    add("Ollama cache","App cache",cache + "/com.electron.ollama")
+    #else
+    for name in ["Codex","Claude","Ollama"] { add(name + " cache","App cache",cache + "/" + name + "/Cache") }
+    #endif
+    return result
+  }
+
+  /// Read just the identity of the home directory. Skip every descendant.
+  static func volume(_ base:URL) -> UInt64? {
+    guard let path = try? StorageFolderPath.normalized(base.path) else { return nil }
+    var id: UInt64 = 0, outcome = AMStorageScan()
+    am_storage_walk(path,300,256,1,&id,{ ptr, entry in
+      guard let ptr, let entry else { return -1 }
+      if entry.pointee.depth < 0 { return 1 }
+      if entry.pointee.depth == 0 { ptr.assumingMemoryBound(to:UInt64.self).pointee = entry.pointee.volume }
+      return 0
+    }, &outcome)
+    return id == 0 ? nil : id
+  }
+
+  static func scan(_ roots:[Root], now:Int, prior:Record?, budgetMS:Int = 10000,
+                   entryLimit:Int = 250000) throws -> Record {
+    let start = ProcessInfo.processInfo.systemUptime
+    let walker = StorageFolderWalk(budgetMS:budgetMS,entryLimit:entryLimit)
+    var record = Record(at:now)
+    guard let volume = volume(home) else { throw EngineFailure("Home volume is unavailable for measurement.",2) }
+    var v = AMStorageVolume()
+    if !StorageDevices.isolated, am_storage_volume(home.path,&v) == AM_STORAGE_REPORTED,
+       v.freeBytes >= 0, v.totalBytes >= v.freeBytes { record.used = Int(v.totalBytes - v.freeBytes) }
+    for root in roots {
+      let r = try walker.measure(root.url.path)
+      guard r.state != "missing" else { continue }
+      let same = r.volume == volume
+      let logical = same ? r.observedUniqueLogicalBytes : nil
+      let allocated = same ? r.observedUniqueAllocatedBytes : nil
+      let complete = !r.partial && same && allocated != nil
+      let old = prior?.rows.first { $0.label == root.label && $0.state == "reported" }
+      var growth: Int?
+      if complete, let current = allocated, let previous = old?.allocated, (prior?.at ?? now) < now {
+        growth = current - previous
+      }
+      let state = complete ? "reported" : r.volume != nil && !same ? "other-volume" :
+        r.state == "ready" ? "partial" : r.state
+      record.rows.append(.init(label:root.label,category:root.category,state:state,files:r.files,
+        logical:logical,allocated:allocated,growth:growth,skippedLinks:r.symlinks,
+        shared:r.hardLinks+r.sharedWithEarlier,placeholders:r.placeholders))
+      if !complete { record.partial = true }
+    }
+    // An empty, completed scan is genuine zero in this scope. Failed reads
+    // or a timeout before the first file provide no such information.
+    record.logical = record.rows.isEmpty ? 0 : measuredSum(record.rows.map(\.logical))
+    record.allocated = record.rows.isEmpty ? 0 : measuredSum(record.rows.map(\.allocated))
+    if record.allocated == nil { record.partial = true }
+    if let old = prior, old.at < now, old.valid, !old.partial, !record.partial,
+       let before = old.allocated, let after = record.allocated {
+      record.growth = after - before
+      record.comparedAt = old.at
+    }
+    record.rows.sort {
+      if $0.allocated != $1.allocated { return ($0.allocated ?? -1) > ($1.allocated ?? -1) }
+      return $0.label < $1.label
+    }
+    record.durationMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+    return record
+  }
+
+  static func report(now:Int) -> ObjectMap {
+    do {
+      if let value = try StorageFile.read(Record.self,from:file), value.valid { return value.render(now:now) }
+      if !fm.fileExists(atPath:file.path) {
+        return ["schema":1,"state":"not-scanned","partial":true,"rows":[ObjectMap](),
+                "note":"Choose Measure AI data to scan known local tool folders by metadata."]
+      }
+    } catch {}
+    return ["schema":1,"state":"unavailable","partial":true,"rows":[ObjectMap](),
+            "note":"Saved AI allocation readings are unavailable."]
+  }
+
+  static func action(_ args:[String], now:Int) throws -> ObjectMap {
+    var options = args
+    if let i = options.firstIndex(of:"--json") { options.remove(at:i) }
+    if options.isEmpty { return report(now:now) }
+    guard options == ["scan"] else { throw EngineFailure(StorageCommand.help) }
+    try IndexDatabase.ensureDirectory(support)
+    return try IndexLease.withLock(file) {
+      let previous = try StorageFile.read(Record.self,from:file)
+      let value = try scan(roots,now:now,prior:previous?.valid == true ? previous : nil)
+      try StorageFile.write(value,to:file)
+      return value.render(now:now)
+    }
+  }
+}

@@ -4,6 +4,29 @@
 #include "testprofile.h"
 #include <algorithm>
 
+namespace {
+struct DetailColumns {
+    QStringList names, outcomes;
+    DetailColumns() {
+        char buffer[96];
+        for (int i=0; ; ++i) {
+            const auto kind=am_engine_v1_detail_name(i,buffer,sizeof buffer);
+            if (!kind) break;
+            names.append(QString::fromUtf8(buffer));
+            if (kind==2) outcomes.append(names.constLast());
+        }
+    }
+};
+const DetailColumns &columns()
+{
+    static const DetailColumns values;
+    return values;
+}
+}
+
+const QStringList &detailNames() { return columns().names; }
+const QStringList &outcomes() { return columns().outcomes; }
+
 QJsonObject Bucket::distributions() const
 {
     QJsonObject result;
@@ -49,30 +72,18 @@ void Bucket::combine(const Bucket &b)
 
 qint64 Bucket::metric(int index) const
 {
-    if (index==12+detailNames().size()) return priced ? qRound64(usd()*1e6) : -1;
+    AMBucketV1 row{};
     if (index>=12 && index-12<detailNames().size()) {
-        const auto key = detailNames()[index-12];
-        if (!samples.value(key)) return -1;
-        if (key=="reported-tps") return am_engine_v1_reported_rate(sums.value(key),samples.value(key));
-        if (key=="decode-tps" || key=="prefill-tps") {
-            return am_engine_v1_timed_rate(sums.value(key),sums.value(key+"-duration"));
-        }
-        return key.endsWith("-ms") ? qRound64(double(sums.value(key))/samples.value(key)) : sums.value(key);
+        const auto &key=detailNames().at(index-12);
+        const auto count=samples.value(key);
+        if (!count) return -1;
+        return am_engine_v1_bucket_metric(&row,index,0,sums.value(key),count,sums.value(key+"-duration"));
     }
-    switch (index) {
-    case 1: return fresh;
-    case 2: return hasCacheReads() ? cached : -1;
-    case 3: return output;
-    case 4: return fresh + output;
-    case 5: return records;
-    case 6: return writesKnown ? write : -1;
-    case 7: return thinkingKnown ? thinking : -1;
-    case 8: return peak;
-    case 9: return longInput;
-    case 10: return qRound64(cacheRate());
-    case 11: return records ? qRound64(double(output)/records) : -1;
-    default: return total();
-    }
+    row.fresh=fresh; row.cached=cached; row.output=output; row.records=records;
+    row.write=write; row.thinking=thinking; row.writesKnown=writesKnown; row.thinkingKnown=thinkingKnown;
+    row.peak=peak; row.longInput=longInput; row.priced=priced; row.assumed=assumed;
+    row.inputUSD=inputUSD; row.cachedUSD=cachedUSD; row.outputUSD=outputUSD; row.writeUSD=writeUSD;
+    return am_engine_v1_bucket_metric(&row,index,sums.value("cache-known",-1),0,0,0);
 }
 
 Metrics Metrics::slice(qint64 first, qint64 end) const
@@ -105,17 +116,18 @@ QJsonObject Metrics::json() const
     for (auto [minute, n] : minutes.asKeyValueRange())
         if (n.total() > burst) { burst = n.total(); at = minute * 60; }
     QJsonObject row{{"last",last},{"total",total()}, {"input",fresh}, {"cached",cached}, {"output",output},
-            {"uncached",fresh + output}, {"records",records}, {"peakUncached",peak},
+            {"uncached",fresh + output}, {"records",records}, {"peakUncached",records ? QJsonValue(peak) : QJsonValue::Null},
             {"write",writesKnown ? QJsonValue(write) : QJsonValue::Null}, {"writeKnown",writesKnown},
             {"thinking",thinkingKnown ? QJsonValue(thinking) : QJsonValue::Null}, {"thinkingKnown",thinkingKnown},
-            {"activeMinutes",qint64(minutes.size())}, {"peakMinute",burst},
+            {"activeMinutes",qint64(minutes.size())}, {"peakMinute",minutes.isEmpty() ? QJsonValue::Null : QJsonValue(burst)},
             {"peakMinuteAt",burst ? QJsonValue(at) : QJsonValue::Null},
             {"longInput",longInput}, {"cacheKnown",cacheKnown()},
             {"cachePct",cacheRate() >= 0 ? QJsonValue(cacheRate()) : QJsonValue::Null}};
     for (int i=0;i<detailNames().size();++i) {
         const auto name = detailNames()[i];
         if (!samples.value(name)) continue;
-        row[name] = metric(12+i);
+        const auto value = metric(12+i);
+        row[name] = value < 0 ? QJsonValue::Null : QJsonValue(value);
         row[name+"Known"] = samples.value(name);
     }
     auto money = [this](double v){return priced ? QJsonValue(qRound64(v*1e9)/1e9) : QJsonValue(QJsonValue::Null);};
@@ -138,8 +150,12 @@ QJsonObject Snapshot::agentReview(const QString &key) const
 
 QJsonObject Snapshot::agentInfo(const QString &key) const
 {
+    const auto detail=activity.value(key);
     QJsonObject row{{"busy",busy.contains(key)},{"review",agentReview(key)},
                     {"recentSubagents",qint64(subagents.value(key).size())}};
+    for (const auto *field : {"sourceKey","signal","reviewSummary","waiting","localSession","childModels"})
+        if (detail.contains(field)) row[field]=detail.value(field);
+    row["state"]=agentState(key);
     if (sessionNames.contains(key)) row["name"]=sessionNames.value(key);
     if (agentPIDs.contains(key)) row["pid"]=agentPIDs.value(key);
     if (busy.contains(key)) row["busySince"]=busy.value(key);
@@ -150,30 +166,52 @@ QJsonObject Snapshot::agentInfo(const QString &key) const
     return row;
 }
 
+QString Snapshot::agentState(const QString &key) const
+{
+    const auto label=am_engine_v1_agent_state(now,lastSeen.value(key),busy.contains(key),
+                                              activity.value(key).value("waiting").toBool());
+    return QString::fromUtf8(reinterpret_cast<const char *>(label));
+}
+
 bool Snapshot::matchesAgent(const QString &key,const QJsonObject &row,const QString &text)
 {
-    const auto term=text.trimmed();
-    auto hit=[&](const QString &s){ return s.contains(term,Qt::CaseInsensitive); };
-    if (hit(key) || hit(row["name"].toString()) || hit(row["lastModel"].toString()) || hit(row["pid"].toVariant().toString())) return true;
-    for (const auto &id : row["children"].toArray()) if (hit(id.toString())) return true;
-    for (QJsonValue job : row["jobs"].toArray()) {
-        if (hit(job["id"].toString()) || hit(job["pid"].toVariant().toString())) return true;
-        for (const auto &tool : job["tools"].toArray()) if (hit(tool.toString())) return true;
-    }
-    return false;
+    if (text.isEmpty()) return true;
+    const auto fields=QJsonDocument(row).toJson(QJsonDocument::Compact);
+    return am_engine_v1_agent_matches(key.toUtf8().constData(),text.toUtf8().constData(),
+        reinterpret_cast<const uint8_t *>(fields.constData()),fields.size());
+}
+
+bool Snapshot::inScope(const QString &view,qint64 now,const QJsonObject &row)
+{
+    const auto scope=am_engine_v1_agent_scope(view.toUtf8().constData());
+    return am_engine_v1_agent_visible(scope,now,row["lastActivity"].toInteger(row["last"].toInteger()),
+        row["busy"].toBool(),row["review"]["flagged"].toBool(),row["waiting"].toBool(),
+        row["localSession"].toBool(),row["records"].toInteger()>0);
 }
 
 QMap<QString,Metrics> Snapshot::agents(const QString &view) const
 {
     QMap<QString,Metrics> list;
-    if (view=="today") list=sessions;
-    if (view!="running") {
-        for (auto [id,t] : lastSeen.asKeyValueRange())
-            if (view=="attention" ? t>=now-900 && agentReview(id)["flagged"].toBool() : t>=now-120)
-                list.insert(id,sessions.value(id));
+    const auto scope=am_engine_v1_agent_scope(view.toUtf8().constData());
+    if (!scope) return list;
+    if (scope==am_engine_v1_agent_scope("all")) list=sessions;
+    auto include=[&](const QString &id,qint64 last,bool running) {
+        const auto detail=activity.value(id);
+        if (am_engine_v1_agent_visible(scope,now,last,running,detail["review"]["flagged"].toBool(),
+                                      detail["waiting"].toBool(),detail["localSession"].toBool(),false))
+            list.insert(id,sessions.value(id));
+    };
+    if (engineMeter.contains("updated")) {
+        // The Swift live projection already bounded this list to current
+        // evidence. Avoid rescanning every historical session on each edit.
+        for (auto [id,row] : activity.asKeyValueRange())
+            include(id,row.value("last").toInteger(),busy.contains(id));
+    } else {
+        for (auto [id,t] : lastSeen.asKeyValueRange()) include(id,t,busy.contains(id));
     }
-    for (const auto &id : busy.keys())
-        if (view!="attention" || agentReview(id)["flagged"].toBool()) list.insert(id,sessions.value(id));
+    for (auto [id,t] : busy.asKeyValueRange()) {
+        if (!lastSeen.contains(id)) include(id,t,true);
+    }
     return list;
 }
 
@@ -188,7 +226,11 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
                        group=="models" ? models : providers;
     QJsonObject groups;
     for (auto [key,m] : items.asKeyValueRange()) {
-        if (!filter.isEmpty() && !key.contains(filter,Qt::CaseInsensitive)) continue;
+        if (!filter.isEmpty()) {
+            if (group=="agents" || group=="attention") {
+                if (!matchesAgent(key,agentInfo(key),filter)) continue;
+            } else if (!key.contains(filter,Qt::CaseInsensitive)) continue;
+        }
         QJsonObject row = (minutes ? m.slice(now/60+1-minutes,now/60+1) : m).json();
         if (group=="helpers") {
             if (!row["records"].toInteger()) continue;
@@ -213,8 +255,9 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
             const auto info=agentInfo(key);
             for (auto i=info.begin();i!=info.end();++i) row[i.key()]=i.value();
             const auto detail = activity.value(key);
-            for (const auto *name : {"last15mUncached","last15mOutput","last15mRecords","delta15mUncached"})
-                row[name] = detail.value(name).toInteger();
+            for (const auto *name : {"last15mUncached","last15mOutput","last15mRecords","delta15mUncached",
+                                     "last15mCachePct","last15mCacheKnown","last15mCachePartial"})
+                row[name] = detail.contains(name) ? detail.value(name) : QJsonValue::Null;
         }
         groups[key] = row;
     }
@@ -431,9 +474,8 @@ void refreshActivity(Snapshot &target, const QJsonArray &rows)
     target.agentPIDs.clear();
     target.subagents.clear();
     for (const auto &item : rows) {
-        const auto row=item.toObject();
+        auto row=item.toObject();
         const auto key=row.value("provider").toString()+" · "+opaqueLabel(row.value("id").toString());
-        target.activity.insert(key,row);
         updateIfChanged(target.lastSeen,key,row.value("last").toInteger());
         updateIfChanged(target.sessionModels,key,row.value("model").toString());
         if (row.contains("name")) updateIfChanged(target.sessionNames,key,row.value("name").toString());
@@ -441,8 +483,16 @@ void refreshActivity(Snapshot &target, const QJsonArray &rows)
         if (row.value("ended").toBool()) target.ended[key]=target.lastSeen.value(key);
         if (row.contains("pid")) target.agentPIDs[key]=row.value("pid").toInteger();
         if (row.contains("jobs")) target.jobs[key]=row.value("jobs").toArray();
-        for (const QJsonValue child : row.value("children").toArray())
-            target.subagents[key][opaqueLabel(child["id"].toString())]=child["time"].toInteger();
+        QJsonObject models;
+        for (const QJsonValue child : row.value("children").toArray()) {
+            const auto alias=opaqueLabel(child["id"].toString());
+            target.subagents[key][alias]=child["time"].toInteger();
+            models[alias]=child["model"];
+        }
+        if (!models.isEmpty()) row["childModels"]=models;
+        row.remove("id");
+        row.remove("children");
+        target.activity.insert(key,row);
     }
     // Expire transient signals without clearing searchable names and models
     // from the projected period or walking every inactive session.
@@ -680,7 +730,11 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     result.quotas=answer.value("quotas").toObject();
     result.estimated=answer.value("estimates").toObject();
     result.localRates=answer.value("localRates").toObject();
-    refreshActivity(result,answer.value("active").toArray());
+    // Waiting rows stay out of the engine's active list. Keep their UI
+    // evidence for the Waiting and All views, with the shared scope flag.
+    auto displayRows=answer.value("active").toArray();
+    for (const auto &row : answer.value("waiting").toArray()) displayRows.append(row);
+    refreshActivity(result,displayRows);
     result.detected=result.providers.keys();
     for (const QJsonValue proc : std::as_const(clients)) {
         const auto name=proc["provider"].toString();

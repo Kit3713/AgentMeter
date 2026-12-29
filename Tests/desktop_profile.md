@@ -41,7 +41,7 @@ $dashboard = [Diagnostics.Process]::Start($launch)
 ```
 
 1. Confirm the **Test profile** window label and the gold **T** tray icon. If either is absent, stop the check. The normal dashboard and its tray icon should remain unchanged.
-2. Use Ctrl+1 through Ctrl+9 to visit the nine pages. In Workspace use Ctrl+Shift+1 through Ctrl+Shift+6. Resize the window, scroll to the bottom and change pages. Each new page should start at the top. Check both the tab strip and the compact section selector.
+2. Use Ctrl+1 through Ctrl+7 to visit Activity, Usage, Performance, Storage, Local AI, Fleet and Diagnostics. Ctrl+Shift+[ and Ctrl+Shift+] move between views in the current section. Ctrl+Shift+1 through Ctrl+Shift+6 open Analytics, Execution tree, Incidents, Model lab, Costs and Management directly. Check that Ctrl+8 opens Fleet and Ctrl+9 opens Analytics. Resize the window, scroll to the bottom and change views. Each view should open at the top. Check the tabs and their compact selector.
 3. Toggle the widget and check its test label. Close the test dashboard to the tray. Reopen it using the gold T. Close it to the tray again.
 4. In the same PowerShell session run `$second = [Diagnostics.Process]::Start($launch)`. The existing test window should return. The second process should exit. Check `$second.HasExited` and `$dashboard.HasExited` for true and false respectively.
 5. Use **Quit test profile** on the gold T menu. Verify the original personal dashboard is still running. Discard only the temporary profile after the test exits.

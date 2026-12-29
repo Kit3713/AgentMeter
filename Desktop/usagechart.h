@@ -1,4 +1,5 @@
 #pragma once
+#include "dashboardtheme.h"
 #include "meter.h"
 #include <QtWidgets>
 #include <algorithm>
@@ -8,15 +9,26 @@
 // labels may repeat on a clock change, so keep all selection arithmetic in UTC.
 class UsageChart final : public QWidget {
     Q_DECLARE_TR_FUNCTIONS(UsageChart)
+    Q_DISABLE_COPY_MOVE(UsageChart)
     QList<qint64> values;
     qint64 start = 0, until = 0;
     int step = 1, selected = -1, current = -1;
     QString unit;
     QList<Bucket> buckets;
+    bool overview = false;
+
+    int leftEdge() const { return overview && width() >= 305 ? Dashboard::typeSize(50) : 0; }
+    static QString tick(double amount)
+    {
+        static const QStringList units = {"","K","M","B","T"};
+        int i = 0;
+        while (i < 4 && amount >= 1000.) { ++i; amount /= 1000.; }
+        return QLocale().toString(amount,'f', i && amount < 100. ? 1 : 0) + units.at(i);
+    }
 
     int hit(qreal x) const {
-        if (values.isEmpty() || width()<=0 || x<0 || x>=width()) return -1;
-        return int(x*values.size()/width());
+        if (values.isEmpty() || width()<=leftEdge() || x<leftEdge() || x>=width()) return -1;
+        return int((x-leftEdge()) * values.size() / (width()-leftEdge()));
     }
     QString detail(int i) const {
         if (i<0 || i>=values.size()) return {};
@@ -51,11 +63,16 @@ class UsageChart final : public QWidget {
 public:
     std::function<void(qint64,qint64)> inspect;
     UsageChart() {
-        setMinimumHeight(115);
+        setMinimumHeight(100);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName(tr("Usage timeline"));
         describe();
+    }
+    void setOverview(bool enabled) { overview = enabled; }
+    qint64 peakValue() const
+    {
+        return values.isEmpty() ? 0 : (std::max<qint64>)(0,*std::max_element(values.cbegin(),values.cend()));
     }
     void clear() { selected=-1; describe(); update(); }
     void set(const Metrics &m, qint64 now, int interval, int metric, const QString &label, qint64 pinned, qint64 anchor)
@@ -76,8 +93,9 @@ public:
         selected = pinned>=start && pinned<until && pinned<start+count*step ? int((pinned-start)/step) : -1;
         buckets.fill(Bucket{},count);
         values.fill(0,count);
-        for (auto [minute,n] : m.minutes.asKeyValueRange())
-            if (minute >= start && minute < start+count*step && minute < until) buckets[(minute-start)/step].combine(n);
+        const auto finish = (std::min)(start + qint64(count)*step,until);
+        for (auto point = m.minutes.lowerBound(start); point != m.minutes.cend() && point.key() < finish; ++point)
+            buckets[(point.key() - start)/step].combine(point.value());
         for (int i=0;i<count;++i) values[i] = buckets[i].metric(metric);
         describe();
         update();
@@ -110,36 +128,66 @@ protected:
     {
         if (values.isEmpty()) return;
         QPainter p(this);
-        const int labelWidth = fontMetrics().horizontalAdvance(step>30 ? "30 MMM" : "00:00") + 6;
-        const double w = width()/double(values.size());
-        const double peak = (std::max<qint64>)(1,*std::max_element(values.cbegin(),values.cend()));
-        for (int j = 0; j < 4; ++j)
-            p.fillRect(0,5+j*(height()-28)/3,width(),1,QColor("#2c3948"));
+        auto type = font();
+        type.setPixelSize(Dashboard::typeSize(12));
+        p.setFont(type);
+        const int labelWidth = p.fontMetrics().horizontalAdvance(step>30 ? "30 MMM" : "00:00") + 12;
+        const int edge = leftEdge();
+        const int plotWidth = width() - edge;
+        const double w = plotWidth/double(values.size());
+        const double barWidth = (std::max)(1., w - (w > 6 ? 2.5 : 1.));
+        const double peak = (std::max<qint64>)(1, peakValue());
+        const int baseline = height() - p.fontMetrics().height() - 9;
+        p.setPen(Dashboard::muted);
+        for (int j = 0; j <= 4; ++j) {
+            const int y = 5 + j*(baseline-5)/4;
+            p.fillRect(edge,y,plotWidth,1,Dashboard::grid);
+            if (edge && j % 2 == 0 && peakValue())
+                p.drawText(QRect(0,y-7,edge-8,16),Qt::AlignVCenter|Qt::AlignRight,tick(peak * (4-j)/4.));
+        }
+        const auto accent = Dashboard::activeColor();
+        auto dim = accent;
+        dim.setAlpha(125);
+        QLinearGradient fill(0,5,0,baseline);
+        fill.setColorAt(0,accent);
+        fill.setColorAt(1,dim);
         for (int i = 0; i < values.size(); ++i) {
-            if (i==selected) p.fillRect(QRectF(w*i,0,w,height()-23),QColor("#344e64"));
-            const double h = (height()-28)*(std::max<qint64>)(0,values[i])/peak;
-            if (unit=="Total" && values[i]>0) {
-                double bottom = height()-23;
-                auto segment = [&](qint64 n,QColor color) {
-                    const double size = h*n/values[i];
+            if (i==selected) p.fillRect(QRectF(edge+w*i,0,w,baseline+2),QColor("#405266"));
+            const auto x = edge + w * i + (w - barWidth) / 2;
+            const double h = (baseline-5)*(std::max<qint64>)(0,values.at(i))/peak;
+            const auto &bucket = buckets.at(i);
+            if (overview && h > 0) {
+                p.fillRect(QRectF(x, baseline-h, barWidth, h),fill);
+            } else if (unit=="Total" && values.at(i)>0) {
+                double bottom = baseline;
+                const auto segment = [&](qint64 n, const QColor &color) {
+                    const double size = h*n/values.at(i);
                     bottom -= size;
-                    p.fillRect(QRectF(w*i,bottom,w-2,size),color);
+                    if (size > 0.) p.fillRect(QRectF(x,bottom,barWidth,size),color);
                 };
-                segment(buckets[i].fresh,QColor("#50cdb8"));
-                segment(buckets[i].cached,QColor("#9e92fa"));
-                segment(buckets[i].output,QColor("#f0b579"));
+                segment(bucket.fresh,Dashboard::fresh);
+                segment(bucket.cached,Dashboard::cached);
+                segment(bucket.output,Dashboard::output);
             } else {
-                p.fillRect(QRectF(w*i,height()-23-h,w-2,h),i==current ? QColor("#eab776") : QColor("#50cdb8"));
-                if (values[i]<0 && buckets[i].records) p.fillRect(QRectF(w*i,height()-26,w-2,3),QColor("#eab776"));
+                if (h>0) p.fillRect(QRectF(x,baseline-h,barWidth,h),i==current ? Dashboard::warning : Dashboard::fresh);
+                if (values.at(i)<0 && bucket.records)
+                    p.fillRect(QRectF(x,baseline-3,barWidth,3),Dashboard::warning);
             }
-            if ((i%(std::max)(1,int(values.size()/(width()<450?3:4)))==0 && i*w<width()-labelWidth-50) || i==values.size()-1) {
-                p.setPen(QColor("#acbdcd"));
-                p.drawText(i==values.size()-1 ? width()-labelWidth : int(i*w),height()-3,
-                           QDateTime::fromSecsSinceEpoch((start+i*step)*60).toString(step>30 ? "dd MMM" : "hh:mm"));
-            }
+            if (i == selected) p.fillRect(QRectF(x,0,barWidth,2),Dashboard::text);
+        }
+        const int labels = (std::min)(int(values.size()),std::clamp(plotWidth / (labelWidth + 20), 2, overview ? 3 : 5));
+        p.setPen(Dashboard::muted);
+        for (int i=0; i<labels; ++i) {
+            const int bin = labels == 1 ? 0 : int((values.size()-1)*i/(labels-1));
+            if (i && !bin) continue;
+            const auto local = QDateTime::fromSecsSinceEpoch((start + qint64(bin)*step)*60);
+            const auto text = QLocale().toString(local, step > 30 ? "dd MMM" : "HH:mm");
+            const int length = p.fontMetrics().horizontalAdvance(text);
+            const int offset = std::clamp(edge + int((bin+.5)*w)-length/2, 0, (std::max)(0,width()-length));
+            p.drawText(offset, height()-3, text);
         }
         if (hasFocus()) {
-            p.setPen(QPen(palette().highlight().color(),2));
+            p.setPen(QPen(Dashboard::activeColor(),2));
             p.drawRoundedRect(rect().adjusted(1,1,-1,-1),3,3);
         }
     }

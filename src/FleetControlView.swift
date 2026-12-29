@@ -249,12 +249,13 @@ private struct FleetReviewSheet: View {
             let field = review.fields[index]
             let label = field["label"] as? String ?? ""
             let choices = field["choices"] as? [String] ?? []
+            let labels = field["labels"] as? [String:String] ?? [:]
             GridRow {
               Text(label)
               if choices.isEmpty { TextField(label,text:$input[index]).textFieldStyle(.roundedBorder) }
               else {
                 Picker(label,selection:$input[index]) {
-                  ForEach(choices,id:\.self) { value in Text(value).tag(value) }
+                  ForEach(choices,id:\.self) { value in Text(labels[value] ?? value).tag(value) }
                 }.labelsHidden()
               }
             }

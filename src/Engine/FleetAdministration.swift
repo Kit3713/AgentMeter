@@ -111,6 +111,9 @@ extension FleetControlCommand {
           if scopes.contains(.usage) && !scopes.contains(.history) {
             throw EngineFailure("Usage sync also requires history. Use --allow history,usage.")
           }
+          if scopes.contains(.details) && !scopes.isSuperset(of:[.history,.usage]) {
+            throw EngineFailure("Detail sync requires --allow history,usage,details.")
+          }
           let grant = FleetGrant(role:role, allow:scopes, revision:FleetID.make(), expires:now + hours * 3600)
           guard scopes.count == names.count, grant.valid else {
             throw EngineFailure("Requested operations exceed the role or include an unknown or duplicate permission.")
@@ -153,6 +156,14 @@ extension FleetControlCommand {
       do {
         policy.revision = FleetID.make()
         try policy.save()
+        // A new enrollment revision (even for the same channel) requires a
+        // fresh grant receipt. Reads recheck policy even if cleanup is busy.
+        for (name, prior) in before.devices where prior.synchronization.permitsDetails && !prior.revoked {
+          if policy.devices[name]?.revision != prior.revision || policy.devices[name]?.revoked != false {
+            do { try FleetDetailReceipt.discard(key:prior.machineID,binding:prior.revision) }
+            catch { preview["detailCleanupPending"] = true }
+          }
+        }
         if action == "revoke" || action == "enroll" || action == "forget" {
           FleetRetry.clear(FleetPeer(host:alias,windows:false,models:false))
         }

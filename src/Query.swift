@@ -119,7 +119,7 @@ struct Report {
     Only a fresh percentage can wake it. Timeout exits 3 (default 86400, 0 checks once, max 604800).
     """
   static let commands = [
-    "-q", "query", "tokens", "models", "tps", "agents", "history", "disk", "impact", "diagnose", "resets",
+    "-q", "query", "tokens", "models", "tps", "agents", "history", "disk", "storage", "impact", "diagnose", "resets",
     "brief", "claude", "quotas", "wait", "helpers", "accounts", "prices", "report", "machines", "fleet", "phone", "savings", "alerts", "sources",
     "--json", "statusline",
   ]
@@ -163,6 +163,7 @@ struct Report {
       agentmeter --version [--json]    identify the installed helper
       agentmeter diagnose              resource warnings and session changes
       agentmeter disk                  host, client and child process writes
+      agentmeter storage [--since 7d] [--json]   Host and AI writes, space, disk health and folder growth
       agentmeter resets | alerts       fresh windows or attention needed
       agentmeter --json                complete usage snapshot
       agentmeter help --json           command schema for agents
@@ -237,7 +238,7 @@ struct Report {
         "helpers":"--json [--account KEY] [--session ID] [--limit N] today by Claude helper, including parent / unattributed",
         "wait":waitGuide,
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
-        "agents":"--view recent|running|attention, --filter TEXT, review counts, machine-wide totals, busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
+        "agents":"--view recent|running|attention|waiting, --filter TEXT, review counts, machine-wide totals, busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",
         "prices":"effective standard USD rates and overrides, --json",
         "savings":SavingsCommand.help,
@@ -370,7 +371,8 @@ struct Report {
     private var openMinute: Int?, minuteTokens = 0, minuteRecords = 0
     private var eligibleOutput = 0, eligibleInput = 0
     private(set) var activeMinutes = 0, peakMinute = 0, peakMinuteAt: Int?
-    private(set) var peakRecordsMinute = 0, longestGap: Int?, longInput = 0
+    private(set) var peakRecordsMinute = 0, longestGap: Int?
+    var longInput = 0
     private func ratio(_ n: Int?, _ d: Int) -> Double? {
       guard let n, d > 0, n >= 0, n <= d else { return nil }
       return 100 * Double(n) / Double(d)
@@ -378,19 +380,23 @@ struct Report {
     var outputShare: Double? { ratio(counts.output, counts.total) }
     var thinkingShare: Double? { ratio(counts.reasoning, eligibleOutput) }
     var writeShare: Double? { ratio(counts.write, eligibleInput) }
-    private func average(_ n: Int, _ d: Int) -> Int? {
-      d > 0 ? Int((Double(n) / Double(d)).rounded()) : nil
+    private static func average(_ n: Int, _ d: Int) -> Int? {
+      let value = roundedRatio(Int64(n),1,Int64(d))
+      return value >= 0 ? Int(value) : nil
     }
     // This is recorded cache traffic as a share of *all* input. Keep the
     // weighted denominator, and expose how many requests reported the field.
-    var cacheRate: Double? { cacheKnown > 0 ? counts.cachePercent : nil }
+    var cacheRate: Double? {
+      let value = measuredCacheRate(Int64(counts.fresh),Int64(counts.cached),Int64(cacheKnown),Int64(requests))
+      return value < 0 ? nil : value
+    }
     var cachePartial: Bool { cacheKnown > 0 && cacheKnown < requests }
     var cacheLabel: String { cacheRate.map { pct($0) + (cachePartial ? "*" : "") } ?? "—" }
     func share(of total: Int) -> Double? {
       total > 0 ? 100 * Double(counts.total) / Double(total) : nil
     }
     var averageUncached: Int? {
-      requests > 0 ? Int((Double(counts.uncached) / Double(requests)).rounded()) : nil
+      Self.average(counts.uncached,requests)
     }
     static let columns = ["key","total","sharePct","input","cached","output","uncached","records",
                           "cachePct","cacheKnown","avgUncached","peakUncached","write","writeKnown","thinking","thinkingKnown",
@@ -470,7 +476,7 @@ struct Report {
       peakInput = max(input,peakInput)
       peakOutput = max(c.output,peakOutput)
       if input > Int(AM_LONG_INPUT) { longPrompts += 1; longInput += input }
-      if c.cached > 0 { cacheReads += 1 }
+      if c.cached > 0 && c.cacheObserved { cacheReads += 1 }
       if c.cacheObserved { cacheKnown += 1 }
       if let fields = c.telemetry {
         for prefill in [true, false] {
@@ -517,12 +523,12 @@ struct Report {
       switch metric {
       case "api-microusd": return cost.micro
       case "active-minutes": return activeMinutes
-      case "tokens-per-active-minute": return average(counts.total, activeMinutes)
+      case "tokens-per-active-minute": return Self.average(counts.total, activeMinutes)
       case "peak-minute": return peakMinuteAt == nil ? nil : peakMinute
       case "peak-records-minute": return activeMinutes > 0 ? peakRecordsMinute : nil
       case "longest-gap": return longestGap
-      case "average-input": return average(counts.fresh + counts.cached, requests)
-      case "average-output": return average(counts.output, requests)
+      case "average-input": return Self.average(counts.fresh + counts.cached, requests)
+      case "average-output": return Self.average(counts.output, requests)
       case "long-input": return longInput
       case "output-share": return outputShare.map { Int($0.rounded()) }
       case "thinking-share": return thinkingShare.map { Int($0.rounded()) }
@@ -544,17 +550,23 @@ struct Report {
       default:
         if Report.extras.contains(metric) {
           guard let n = sums[metric] else { return nil }
-          if metric=="reported-tps" {
-            let rate = reportedRate(Int64(n), Int64(known(metric)))
-            return rate >= 0 ? Int(rate) : nil
-          }
-          if metric=="decode-tps" || metric=="prefill-tps" {
-            let rate = timedRate(Int64(n), Int64(sums[metric+"-duration"] ?? 0))
-            return rate >= 0 ? Int(rate) : nil
-          }
-          return metric.hasSuffix("-ms") ? average(n, known(metric)) : n
+          return Self.detail(metric,sum:n,samples:known(metric),duration:sums[metric+"-duration"] ?? 0)
         }
         return counts.total
+      }
+    }
+
+    static func detail(_ key:String, sum:Int, samples:Int, duration:Int) -> Int? {
+      guard samples > 0, sum >= 0 else { return nil }
+      switch key {
+      case "reported-tps":
+        let rate = reportedRate(Int64(sum),Int64(samples))
+        return rate < 0 ? nil : Int(rate)
+      case "decode-tps", "prefill-tps":
+        let rate = timedRate(Int64(sum),Int64(duration))
+        return rate < 0 ? nil : Int(rate)
+      default:
+        return key.hasSuffix("-ms") ? average(sum,samples) : sum
       }
     }
   }

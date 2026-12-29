@@ -160,22 +160,7 @@ struct AgentReview: Codable {
 }
 struct Agent: Codable, Identifiable {
   var review:AgentReview?
-  func matches(_ text:String, title:String = "") -> Bool {
-    let term=text.trimmingCharacters(in:.whitespacesAndNewlines)
-    if term.isEmpty { return true }
-    let fields=[providers[provider],keys[provider],id,model,title,signal ?? "",review?.summary ?? "",processID.map(String.init) ?? ""]
-    if fields.contains(where:{ $0.localizedCaseInsensitiveContains(term) }) { return true }
-    if jobs?.contains(where:{ "\($0.id) \($0.pid) \($0.label)".localizedCaseInsensitiveContains(term) }) == true { return true }
-    return children?.contains { "\($0.model) \($0.id)".localizedCaseInsensitiveContains(term) } == true
-  }
-  func visible(_ scope:String, now:Int) -> Bool {
-    switch scope {
-    case "running": return running
-    case "attention": return review?.flagged == true
-    case "all": return true
-    default: return running || last >= now-120
-    }
-  }
+  var reportedWait:Bool? = nil
   var jobs: [TerminalJob]? = nil
   var turnKey: String? = nil
   var processBorn: UInt64? = nil

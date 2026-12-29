@@ -329,7 +329,7 @@ final class ExecutionTree {
         if row.kind == .session, let end = sessionEnds[row.id], row.last == end {
           row.state = "finished"
           row.evidence = "turn-ended"
-        } else if query.live, let last = row.last, last > snapshot.now - 120 {
+        } else if query.live, let last = row.last, AgentActivity.isRecent(last,now:snapshot.now) {
           row.state = "recent"
         }
       }

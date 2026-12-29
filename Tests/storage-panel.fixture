@@ -1,0 +1,340 @@
+{
+  "schema": 1,
+  "from": 1797811200,
+  "until": 1798416000,
+  "source": "archive",
+  "ioSource": "Process counters",
+  "ioKind": "storage",
+  "diskSource": "Physical device counters",
+  "comparable": true,
+  "summary": {
+    "hostWriteBytes": 2400000000000,
+    "hostReadBytes": 1510000000000,
+    "aiWriteBytes": 1320000000000,
+    "aiReadBytes": 873000000000,
+    "directWriteBytes": 980000000000,
+    "childWriteBytes": 340000000000,
+    "monitorWriteBytes": 120400000,
+    "otherWriteBytes": 900000000000,
+    "aiSharePct": 55,
+    "peakWriteBps": 412000000,
+    "peakAt": 1798241800,
+    "samples": 8769,
+    "measuredSeconds": 526176,
+    "matchedSeconds": 486000,
+    "observerSeconds": 493200,
+    "coveragePct": 87,
+    "partial": true,
+    "startAvailableBytes": 549200000000,
+    "endAvailableBytes": 422800000000,
+    "spaceChangeBytes": 126400000000,
+    "comparison": "matched-intervals",
+    "matchedHostWriteBytes": 2000000000000,
+    "matchedAIWriteBytes": 1100000000000,
+    "observerCoveragePct": 81.5476
+  },
+  "series": [
+    {
+      "from": 1797811200,
+      "until": 1797897600,
+      "hostWriteBytes": 172000000000,
+      "coveragePct": 96,
+      "measuredSeconds": 82944,
+      "partial": true,
+      "aiWriteBytes": 64000000000,
+      "directWriteBytes": 52000000000,
+      "childWriteBytes": 12000000000,
+      "observerSeconds": 81216,
+      "observerCoveragePct": 94.0
+    },
+    {
+      "from": 1797897600,
+      "until": 1797984000,
+      "hostWriteBytes": 314000000000,
+      "coveragePct": 97,
+      "measuredSeconds": 83808,
+      "partial": true,
+      "aiWriteBytes": 155000000000,
+      "directWriteBytes": 115000000000,
+      "childWriteBytes": 40000000000,
+      "observerSeconds": 77760,
+      "observerCoveragePct": 90.0
+    },
+    {
+      "from": 1797984000,
+      "until": 1798070400,
+      "hostWriteBytes": 248000000000,
+      "coveragePct": 83,
+      "measuredSeconds": 71712,
+      "partial": true,
+      "aiWriteBytes": 164000000000,
+      "directWriteBytes": 132000000000,
+      "childWriteBytes": 32000000000,
+      "observerSeconds": 66528,
+      "observerCoveragePct": 77.0
+    },
+    {
+      "from": 1798070400,
+      "until": 1798156800,
+      "hostWriteBytes": 456000000000,
+      "coveragePct": 80,
+      "measuredSeconds": 69120,
+      "partial": true,
+      "aiWriteBytes": 234000000000,
+      "directWriteBytes": 164000000000,
+      "childWriteBytes": 70000000000,
+      "observerSeconds": 63072,
+      "observerCoveragePct": 73.0
+    },
+    {
+      "from": 1798156800,
+      "until": 1798243200,
+      "hostWriteBytes": 589000000000,
+      "coveragePct": 95,
+      "measuredSeconds": 82080,
+      "partial": true,
+      "aiWriteBytes": 424000000000,
+      "directWriteBytes": 292000000000,
+      "childWriteBytes": 132000000000,
+      "observerSeconds": 80352,
+      "observerCoveragePct": 93.0
+    },
+    {
+      "from": 1798243200,
+      "until": 1798329600,
+      "hostWriteBytes": 253000000000,
+      "coveragePct": 68,
+      "measuredSeconds": 58752,
+      "partial": true,
+      "aiWriteBytes": 91000000000,
+      "directWriteBytes": 71000000000,
+      "childWriteBytes": 20000000000,
+      "observerSeconds": 50976,
+      "observerCoveragePct": 59.0
+    },
+    {
+      "from": 1798329600,
+      "until": 1798416000,
+      "hostWriteBytes": 368000000000,
+      "coveragePct": 90,
+      "measuredSeconds": 77760,
+      "partial": true,
+      "aiWriteBytes": 188000000000,
+      "directWriteBytes": 154000000000,
+      "childWriteBytes": 34000000000,
+      "observerSeconds": 73296,
+      "observerCoveragePct": 84.8333
+    }
+  ],
+  "bucket": "day",
+  "writers": [
+    {
+      "name": "Codex",
+      "provider": "Codex",
+      "role": "direct",
+      "writeBytes": 482000000000,
+      "readBytes": 144600000000,
+      "samples": 1446
+    },
+    {
+      "name": "clang",
+      "provider": "Claude",
+      "role": "child",
+      "writeBytes": 314000000000,
+      "readBytes": 94200000000,
+      "samples": 942
+    },
+    {
+      "name": "Claude Code",
+      "provider": "Claude",
+      "role": "direct",
+      "writeBytes": 227000000000,
+      "readBytes": 68100000000,
+      "samples": 681
+    },
+    {
+      "name": "Ollama",
+      "provider": "Local AI",
+      "role": "direct",
+      "writeBytes": 195000000000,
+      "readBytes": 58500000000,
+      "samples": 585
+    }
+  ],
+  "devices": {
+    "schema": 1,
+    "sampledAt": 1798415970,
+    "volumes": [
+      {
+        "role": "system",
+        "state": "reported",
+        "source": "System volume",
+        "totalBytes": 2000000000000,
+        "freeBytes": 422800000000,
+        "availableBytes": 422800000000
+      }
+    ],
+    "devices": [
+      {
+        "source": "NVMe",
+        "scope": "NVMe controller",
+        "protocol": "NVMe",
+        "state": "fresh",
+        "sampledAt": 1798415970,
+        "health": "passed",
+        "hostBytesWritten": 78200000000000,
+        "hostBytesRead": 61000000000000,
+        "percentUsed": 8,
+        "availableSparePct": 100,
+        "spareThresholdPct": 10,
+        "temperatureC": 37,
+        "mediaErrors": 0,
+        "criticalWarning": 0,
+        "powerOnHours": 5200,
+        "change": {
+          "state": "measured",
+          "previousAt": 1798329600,
+          "seconds": 86370,
+          "hostBytesWritten": 368000000000,
+          "hostBytesRead": 213000000000,
+          "percentUsedPoints": 0,
+          "mediaErrors": 0
+        },
+        "origin": "native",
+        "hostBytesWrittenExact": "78200000000000"
+      }
+    ],
+    "native": {
+      "state": "fresh",
+      "readings": 1
+    }
+  },
+  "folders": {
+    "folders": [
+      {
+        "id": "5d10eea1-7024-4123-a000-000000000001",
+        "alias": "Build workspace",
+        "state": "ready",
+        "lastScan": 1798415910,
+        "ageSeconds": 90,
+        "logicalBytes": 177000000000,
+        "allocatedBytes": 154600000000,
+        "growthBytes": 35200000000,
+        "freedBytes": 0,
+        "files": 72840,
+        "directories": 1296,
+        "durationMs": 695,
+        "partial": false,
+        "issues": [],
+        "categories": [
+          {
+            "name": "Build products",
+            "logicalBytes": 71000000000,
+            "allocatedBytes": 71000000000,
+            "growthBytes": 28000000000
+          },
+          {
+            "name": "Dependencies",
+            "logicalBytes": 53000000000,
+            "allocatedBytes": 53000000000,
+            "growthBytes": 6000000000
+          },
+          {
+            "name": "Version control",
+            "logicalBytes": 14000000000,
+            "allocatedBytes": 14000000000,
+            "growthBytes": 1000000000
+          }
+        ],
+        "largest": [
+          {
+            "name": "build",
+            "logicalBytes": 71000000000,
+            "allocatedBytes": 71000000000,
+            "growthBytes": 28000000000
+          }
+        ],
+        "history": [
+          {
+            "at": 1798329510,
+            "logicalBytes": 141800000000,
+            "allocatedBytes": 119400000000,
+            "partial": false
+          },
+          {
+            "at": 1798415910,
+            "logicalBytes": 177000000000,
+            "allocatedBytes": 154600000000,
+            "partial": false
+          }
+        ],
+        "allocatedGrowthBytes": 35200000000,
+        "windowAllocatedGrowthBytes": 35200000000,
+        "everyHours": null,
+        "nextScan": null,
+        "scheduled": false,
+        "lastAutomatic": false
+      }
+    ]
+  },
+  "notes": [
+    "Only measured intervals contribute to the totals."
+  ],
+  "budget": {
+    "weeklyBytes": 2000000000000,
+    "hostBytes": 2400000000000,
+    "aiBytes": 1320000000000,
+    "hostPct": 120,
+    "aiPct": 66,
+    "days": 7,
+    "measuredSeconds": 526176,
+    "observerSeconds": 493200,
+    "warning": true,
+    "partial": true
+  },
+  "footprint": {
+    "state": "reported",
+    "at": 1798410600,
+    "usedBytes": 1577200000000,
+    "allocatedBytes": 393600000000,
+    "logicalBytes": 402000000000,
+    "sharePct": 24.96,
+    "growthBytes": 21800000000,
+    "partial": false,
+    "rows": [
+      {
+        "label": "Local models",
+        "category": "models",
+        "allocatedBytes": 310000000000,
+        "logicalBytes": 310000000000,
+        "growthBytes": 18000000000,
+        "state": "reported"
+      },
+      {
+        "label": "Build assistant cache",
+        "category": "cache",
+        "allocatedBytes": 46000000000,
+        "logicalBytes": 46000000000,
+        "growthBytes": 1900000000,
+        "state": "reported"
+      },
+      {
+        "label": "Provider history",
+        "category": "logs",
+        "allocatedBytes": 36000000000,
+        "logicalBytes": 36000000000,
+        "growthBytes": 1800000000,
+        "state": "reported"
+      },
+      {
+        "label": "AgentMeter",
+        "category": "monitor",
+        "allocatedBytes": 1600000000,
+        "logicalBytes": 1600000000,
+        "growthBytes": 100000000,
+        "state": "reported"
+      }
+    ],
+    "note": "Measured local data and caches. Shared development folders are separate."
+  }
+}

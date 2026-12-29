@@ -54,13 +54,8 @@ struct ProviderView: View {
       quota(10080)
     }.lineLimit(1).minimumScaleFactor(0.8)
     if live {
-      VStack(alignment:.leading,spacing:6) {
-        LiveControls(store:page)
-        Divider()
-        ScrollView {
-          LazyVStack(spacing:1) { LiveTable(store:page,d:scoped) }.textSelection(.enabled)
-        }
-      }.modifier(Panel())
+      LiveControls(store:page)
+      LiveTable(store:page,d:scoped)
     } else {
       PeriodDates(store:page)
       if d.indexing > 0 {

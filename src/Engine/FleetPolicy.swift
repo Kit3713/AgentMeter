@@ -18,7 +18,7 @@ enum FleetID {
 }
 
 enum FleetCapability: String, Codable, CaseIterable {
-  case history, usage, configuration, maintenance, runtime, update
+  case history, usage, details, configuration, maintenance, runtime, update
 }
 
 enum FleetRole: String, Codable {
@@ -26,8 +26,8 @@ enum FleetRole: String, Codable {
 
   var maximum: Set<FleetCapability> {
     switch self {
-    case .observer: return [.history, .usage]
-    case .operations: return [.history, .usage, .configuration, .maintenance, .runtime]
+    case .observer: return [.history, .usage, .details]
+    case .operations: return [.history, .usage, .details, .configuration, .maintenance, .runtime]
     case .administrator: return Set(FleetCapability.allCases)
     }
   }
@@ -42,6 +42,7 @@ struct FleetGrant: Codable, Equatable {
   var valid: Bool {
     FleetID.valid(revision) && !allow.isEmpty && allow.isSubset(of: role.maximum) &&
       (!allow.contains(.usage) || allow.contains(.history)) &&
+      (!allow.contains(.details) || allow.contains(.usage)) &&
       (1...4_102_444_800).contains(expires)
   }
 
@@ -58,7 +59,12 @@ struct FleetDevice: Codable, Equatable {
   var group: String?
   var tags: [String]
   var revoked: Bool
-  enum Sync: String, Codable { case off, history, usage }
+  enum Sync: String, Codable {
+    case off, history, usage, details, manualDetails = "manual-details"
+    var includesUsage: Bool { self == .usage || self == .details }
+    var permitsDetails: Bool { self == .details || self == .manualDetails }
+    var automatic: Bool { self != .off && self != .manualDetails }
+  }
   var sync: Sync? = nil
   var synchronization: Sync { sync ?? .off }
 

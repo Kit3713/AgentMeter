@@ -30,6 +30,12 @@ enum FleetTimeline {
   }
 
   struct Usage: Codable, Equatable {
+    struct Group: Hashable {
+      let minute: Int
+      let provider: String
+      let account: String?
+    }
+    var group: Group { Group(minute:minute,provider:provider,account:account) }
     let minute: Int
     let provider: String
     let account: String?
@@ -142,6 +148,7 @@ enum FleetTimeline {
 
   static func expire(_ db: IndexDatabase, now: Int) throws {
     let first = (now - retention) / 60 * 60
+    try FleetDetailReceipt.expire(db,before:first,now:now)
     try db.run("""
       DELETE FROM samples WHERE minute < \(first);
       DELETE FROM usage WHERE minute < \(first);
@@ -266,6 +273,10 @@ enum FleetTimeline {
   static func usage(key: String, since: Int, until: Int, file: URL = file, now: Int = epoch()) throws -> [Usage] {
     let lower = max(since,now - retention)
     guard FleetID.valid(key), lower < until, let db = try database(file, write: false) else { return [] }
+    return try usage(db,key:key,lower:lower,until:until)
+  }
+
+  static func usage(_ db:IndexDatabase, key:String, lower:Int, until:Int) throws -> [Usage] {
     let query = try db.prepare("""
       SELECT minute,provider,account,fresh,cached,output,records,partial FROM usage
       WHERE key=?1

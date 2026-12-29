@@ -1,0 +1,65 @@
+# Development folder storage
+
+Choose a working directory to see how much space it occupies and how that changes between scans. A build can grow because of a dependency install, a human edit, an agent or another process. Folder growth alone cannot identify the cause.
+
+For an explicit inventory of known AI tool data, use `agentmeter storage footprint scan --json`. It has its own scope and history. Avoid adding its result to project totals, since the same storage can appear in both.
+
+## Choose a folder and measure it
+
+```sh
+agentmeter storage folders add --path "$PWD" --alias Workspace --apply --json
+agentmeter storage folders scan --alias Workspace --labels --json
+agentmeter storage folders history --alias Workspace --json
+agentmeter storage folders list --labels --json
+```
+
+Registration saves a selection without walking the folder. Scans are manual by default. The dashboard's **Add and scan** action explicitly requests both operations. Refreshing a report reads saved data.
+
+- An absolute path must identify a directory below the volume root. Parent references and overlapping selections are rejected. AgentMeter's data directory and its parents cannot be selected.
+- Track up to eight folders. Use a unique alias of up to 48 characters and 120 UTF-8 bytes. Avoid controls, slashes and colons. When omitted, the alias is a suitable folder name or a generated label.
+- Select a saved folder using `--id` with the opaque ID from registration, or `--alias` with its case-insensitive name. To measure every registered folder in one pass, run `agentmeter storage folders scan --all --budget-ms 10000 --json`.
+- Omit `--apply` on add, schedule or remove for a preview. Manual scans run as soon as explicitly requested.
+
+## Optional dashboard schedule
+
+Enable a schedule separately for each project. Choose six or 24 hours. The first automatic measurement becomes due one interval after activation. A manual measurement restarts this interval. The following commands enable six-hour checks, show the next due time, then return the project to manual scans.
+
+```sh
+agentmeter storage folders schedule --alias Workspace --every-hours 6 --apply --json
+agentmeter storage folders list --labels --json
+agentmeter storage folders schedule --alias Workspace --every-hours off --apply --json
+```
+
+The dashboard checks for due measurements on its background queue while running. Each check attempts one enabled folder with a budget of two seconds and 50,000 entries. Missed intervals do not queue up. A partial or unavailable reading waits until the next interval. Run a longer manual scan if the automatic budget is too short. The schedule does not apply to built-in AI data inventories.
+
+To stop tracking a folder and forget its saved measurements, run the following command. This leaves its files in place.
+
+```sh
+agentmeter storage folders remove --alias Workspace --apply --json
+```
+
+## Interpret a reading
+
+| Field | Meaning |
+|---|---|
+| `logicalBytes` | Combined length of distinct regular files. An empty, fully measured directory reports zero. |
+| `allocatedBytes` | Space attributed to files by the filesystem, when available. Sparse allocation, compression and shared blocks can make this differ from logical size. |
+| `growthBytes` | Signed change in logical bytes since the last complete scan of this same directory identity. |
+| `allocatedGrowthBytes` | Signed change in allocation when both readings supplied it. |
+| `freedBytes` and `allocatedFreedBytes` | Magnitude of a net decrease in the corresponding measure. They cannot establish how much free space the volume recovered. |
+| `baselineAt` | Timestamp of the prior comparable full scan. The first reading and a replaced folder start a baseline. |
+| `windowGrowthBytes` | Change between the first and latest comparable complete readings in the selected interval. A partial latest scan has no growth result. |
+| `observedLogicalBytes` and `observedAllocatedBytes` | Measured subtotals when a scan stops early. Missing values are null. |
+| `durationMs`, `entries`, `truncated`, `issues` | Time spent walking, directory entries examined, whether a limit stopped the scan and coverage notes. |
+
+The categories include `.build`, `DerivedData`, `target`, `.git`, `node_modules`, `build`, `dist`, `Pods`, `.gradle`, `.venv` and `__pycache__`. The outermost matching directory owns a file, so nested caches do not increase the total twice. Files outside those groups appear in **Other**. Multiple hard links to one file contribute once per root. Links crossing categories appear in **Shared links**. Multiple roots can reference the same files, so the dashboard does not add separate folder measurements together.
+
+The largest list ranks up to twelve immediate subdirectories by logical size. Files directly at the root and hard links shared across different children stay outside child totals. A child's growth is unknown unless its same identity also appeared in the previous ranking. The ranking is omitted when there are more than 8,192 direct subdirectories. Earlier observations keep numeric history only.
+
+## Coverage and privacy
+
+A scan shares its work budget across all selected folders. The default is 5,000 ms. Choose 1 through 30,000 ms. The walker stops at 250,000 entries or 64 directory levels. It checks time between filesystem calls, so a slow system call can extend elapsed time. Each new scan starts a fresh measurement. A permission gap, skipped placeholder, unreadable entry, nested volume or limit prevents a complete measurement. Partial scans preserve the previous valid baseline. Readings older than a day are marked stale. Files can change during a scan.
+
+The walker checks directory metadata and regular-file lengths without reading file contents. Symbolic links, junctions, special files, cloud placeholders and nested mounts are excluded. The Unix adapter checks the operating system's mount table and opens directories relative to verified parents. Linux restricts the scan to recognized local filesystem types. Windows requires a fixed local NTFS or ReFS volume and uses [directory entry metadata](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_extd_dir_info) and [recall attributes](https://learn.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants). Unknown physical allocation remains unavailable.
+
+Reports omit aliases and child names unless `--labels` is requested. Even labeled results omit root paths, full descendant paths and individual filenames. The private `storage-folders.json` under AgentMeter's application data stores selected paths and aliases, opt-in schedules, the current breakdown, comparison baselines and up to 64 numeric observations per folder. Its size is bounded at 512 KiB. Keep this local file out of shared reports.

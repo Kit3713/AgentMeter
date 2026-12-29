@@ -40,6 +40,8 @@ struct Load: Codable {
   var sampleSkew: Bool? = nil
   // Host-reported available bytes. The sum of process footprints cannot supply this.
   var availableMemory: Int? = nil
+  // Local archive metadata only. Never attach to live or exported reports.
+  var storage: StorageEvidence? = nil
 }
 struct ClientLoad: Codable, Identifiable {
   var gpuMsPerSecond: Double?

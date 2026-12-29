@@ -123,6 +123,8 @@ endif()
 
 # Exercise the actual panel widgets against a temporary Swift history.
 qt_add_executable(panel_tests ../Tests/PanelTests.cpp)
+target_compile_definitions(panel_tests
+    PRIVATE STORAGE_PANEL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../Tests/storage-panel.fixture")
 target_link_libraries(panel_tests
     PRIVATE
         MeterEngine
@@ -143,3 +145,4 @@ target_compile_definitions(resource_tests
     PRIVATE PROCESS_ATTRIBUTION_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../Tests/process-attribution.tsv")
 target_link_libraries(resource_tests PRIVATE MeterEngine)
 add_test(NAME resources COMMAND resource_tests)
+add_test(NAME agent-policy COMMAND resource_tests --agent-policy)

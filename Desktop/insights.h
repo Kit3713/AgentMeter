@@ -1,82 +1,178 @@
 #pragma once
+#include "dashboardtheme.h"
 #include "limits.h"
 #include "savings.h"
 #include <QtWidgets>
 
-class ResourceTrend : public QWidget {
+class ResourceTrend final : public QWidget {
+    Q_DISABLE_COPY_MOVE(ResourceTrend)
     QList<QPair<qint64,double>> samples;
     QString unit, caption;
+    double peak = -1;
+    bool overview = false;
+
+    int leftEdge() const { return unit == "%" && width() >= 285 ? Dashboard::typeSize(46) : 0; }
+    int hit(double x) const
+    {
+        if (samples.isEmpty() || width() <= leftEdge() || x < leftEdge()) return -1;
+        return std::clamp(int((x - leftEdge()) * samples.size() / (width()-leftEdge())), 0, int(samples.size())-1);
+    }
+    QString timeAt(int i) const
+    {
+        return QLocale().toString(QDateTime::fromSecsSinceEpoch(samples.at(i).first), "HH:mm:ss");
+    }
+    QString amount(double value) const
+    {
+        return value < 0 ? QString("—") : QLocale().toString(value, 'f', 2) + unit;
+    }
+
 public:
-    qint64 selected=0;
+    qint64 selected = 0;
     std::function<void(qint64)> inspect;
-    ResourceTrend() {
-        setMinimumHeight(130);
+    ResourceTrend()
+    {
+        setMinimumHeight(120);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
-        setAccessibleName("Resource history. Select with arrow keys, Escape to resume.");
+        setAccessibleName("Resource history");
     }
-    void mousePressEvent(QMouseEvent *e) override {
-        if (!inspect || samples.isEmpty() || e->button()!=Qt::LeftButton) return;
-        const auto i=qBound(0,int(e->position().x()*samples.size()/width()),int(samples.size())-1);
-        inspect(samples[i].first==selected ? 0 : samples[i].first);
+    void setOverview()
+    {
+        overview = true;
+        setMinimumHeight(100);
     }
-    void keyPressEvent(QKeyEvent *e) override {
-        if (!inspect || samples.isEmpty()) return;
-        if (e->key()==Qt::Key_Escape) { inspect(0); return; }
-        if (e->key()!=Qt::Key_Left && e->key()!=Qt::Key_Right) { QWidget::keyPressEvent(e); return; }
-        int i=int(samples.size())-1;
-        if (selected) for (int k=0;k<samples.size();++k) if (samples[k].first==selected)
-            i=qBound(0,k+(e->key()==Qt::Key_Left ? -1 : 1),int(samples.size())-1);
-        inspect(samples[i].first);
-    }
-    void set(QList<QPair<qint64,double>> points,QString suffix,QString title="Latest 60 samples") {
-        caption=title;
+    void set(const QList<QPair<qint64,double>> &points, const QString &suffix,
+             const QString &title = "Latest 60 samples")
+    {
+        caption = title;
         samples = points;
         unit = suffix;
+        peak = -1;
+        QString current;
+        for (const auto &[time,value] : std::as_const(samples)) {
+            peak = (std::max)(peak,value);
+            if (time == selected) current = amount(value);
+        }
+        const auto text = current.isEmpty() ? caption + " · Peak " + amount(peak) : caption + " · " + current;
+        setAccessibleDescription(text);
         update();
     }
-    void mouseMoveEvent(QMouseEvent *e) override {
-        if (samples.isEmpty()) return;
-        const auto i = qBound(0,int(e->position().x()*samples.size()/width()),int(samples.size())-1);
-        const auto point = samples[i];
-        QToolTip::showText(e->globalPosition().toPoint(),QDateTime::fromSecsSinceEpoch(point.first).toString("hh:mm:ss")+
-            "   "+(point.second<0 ? "—" : QString::number(point.second,'f',2)+unit),this);
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        const auto i = hit(event->position().x());
+        if (inspect && i >= 0 && event->button() == Qt::LeftButton) {
+            const auto time = samples.at(i).first;
+            inspect(time == selected ? 0 : time);
+        } else QWidget::mousePressEvent(event);
     }
-    void paintEvent(QPaintEvent *) override {
+    void keyPressEvent(QKeyEvent *event) override
+    {
+        if (!inspect || samples.isEmpty()) { QWidget::keyPressEvent(event); return; }
+        const int last = int(samples.size())-1;
+        int index = last;
+        switch (event->key()) {
+        case Qt::Key_Escape: inspect(0); return;
+        case Qt::Key_Home: index = 0; break;
+        case Qt::Key_End: break;
+        case Qt::Key_Left:
+        case Qt::Key_Right:
+            for (int k = 0; k <= last; ++k) {
+                if (samples.at(k).first != selected) continue;
+                index = std::clamp(k + (event->key() == Qt::Key_Left ? -1 : 1), 0, last);
+                break;
+            }
+            break;
+        default: QWidget::keyPressEvent(event); return;
+        }
+        inspect(samples.at(index).first);
+    }
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        const int i = hit(event->position().x());
+        if (i >= 0) QToolTip::showText(event->globalPosition().toPoint(),
+                                      timeAt(i) + "   " + amount(samples.at(i).second), this);
+    }
+    void paintEvent(QPaintEvent *) override
+    {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        double top = -1;
-        for (auto item : samples) top = qMax(top,item.second);
-        p.setPen(QColor("#9fbace"));
-        if (top<0) { p.drawText(0,14,"No measured samples"); return; }
-        const QString peak="Peak   "+QString::number(top,'f',2)+unit;
-        const auto full=peak+"     ·     "+caption;
-        p.drawText(0,14,p.fontMetrics().horizontalAdvance(full)<=width() ? full : peak);
-        if (samples.isEmpty()) return;
-        if (unit=="%" && caption=="AI processes") {
-            const double step=double(width())/samples.size();
-            for (int i=0;i<4;++i) p.fillRect(0,24+i*(height()-29)/3,width(),1,QColor("#343843"));
-            p.setPen(QPen(QColor("#58d6be"),2.2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-            QPointF previous;
-            bool connected=false;
-            for (int i=0;i<samples.size();++i) {
-                if (samples[i].second<0) { connected=false; continue; }
-                const QPointF pt((i+.5)*step,height()-5-(height()-29)*qBound(0.,samples[i].second,100.)/100.);
-                if (connected) p.drawLine(previous,pt);
-                else p.drawEllipse(pt,2,2);
-                connected=true;
-                previous=pt;
-            }
-            return;
+        auto type = font();
+        type.setPixelSize(Dashboard::typeSize(12));
+        p.setFont(type);
+        p.setPen(Dashboard::muted);
+        const auto heading = overview ? QString() : "Peak " + amount(peak) + "    ·    " + caption;
+        if (!heading.isEmpty() && peak >= 0)
+            p.drawText(0, p.fontMetrics().ascent(), p.fontMetrics().elidedText(heading, Qt::ElideRight, width()));
+        const int top = overview ? 5 : p.fontMetrics().height() + 9;
+        const int bottom = height() - p.fontMetrics().height() - 9;
+        const int edge = leftEdge(), plotWidth = width() - edge;
+        const auto scale = (std::max)(unit == "%" ? 100. : .001, peak);
+        for (int j = 0; j <= 4; ++j) {
+            const int y = top+j*(bottom-top)/4;
+            p.fillRect(edge,y,plotWidth,1,Dashboard::grid);
+            if (edge && j % 2 == 0) p.drawText(QRect(0,y-7,edge-7,16),Qt::AlignVCenter|Qt::AlignRight,
+                                                QString::number(scale*(4-j)/4.,'f',0) + "%");
         }
-        double dx = double(width())/samples.size();
-        for (int i=0;i<samples.size();++i) {
-            if (samples[i].first==selected)
-                p.fillRect(QRectF(i*dx,19,dx,height()-19),QColor("#3d526e"));
-            const auto v = samples[i].second;
-            if (v<0) continue;
-            const auto h = 2+(height()-30)*v/qMax(0.001,top);
-            p.fillRect(QRectF(i*dx,height()-h,qMin(36.,dx*0.85),h),samples[i].first==selected ? QColor("#ffb76d") : QColor("#54d5bf"));
+        if (samples.isEmpty() || peak < 0) {
+            p.drawText(rect(),Qt::AlignCenter, tr("No measured samples yet"));
+        } else {
+            const double step = double(plotWidth) / samples.size();
+            const auto color = unit == "%" ? QColor("#54aeff") : Dashboard::activeColor();
+            QPolygonF line;
+            const auto flush = [&] {
+                if (line.isEmpty()) return;
+                if (line.size() > 1) {
+                    auto area = line;
+                    area << QPointF(line.constLast().x(), bottom) << QPointF(line.constFirst().x(), bottom);
+                    auto fade = color;
+                    fade.setAlpha(68);
+                    QLinearGradient fill(0,top,0,bottom);
+                    fill.setColorAt(0,fade);
+                    fade.setAlpha(4);
+                    fill.setColorAt(1,fade);
+                    p.setBrush(fill);
+                    p.setPen(Qt::NoPen);
+                    p.drawPolygon(area);
+                    p.setPen(QPen(color,2,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+                    p.drawPolyline(line);
+                }
+                p.setPen(Qt::NoPen);
+                p.setBrush(color);
+                p.drawEllipse(line.constLast(),3,3);
+                line.clear();
+            };
+            for (int i = 0; i < samples.size(); ++i) {
+                const auto &point = samples.at(i);
+                const bool chosen = point.first == selected;
+                if (chosen) p.fillRect(QRectF(edge+i*step,top,step,bottom-top),QColor("#354557"));
+                if (point.second < 0) { flush(); continue; }
+                const double x = edge + (i + .5) * step;
+                const double h = (bottom-top) * point.second / scale;
+                if (unit == "%") {
+                    line << QPointF(x,bottom-h);
+                } else {
+                    const double w = std::clamp(step*.72,1.,36.);
+                    p.fillRect(QRectF(x-w/2,bottom-(std::max)(2.,h),w,(std::max)(2.,h)),
+                               chosen ? Dashboard::warning : color);
+                }
+            }
+            flush();
+            p.setPen(Dashboard::muted);
+            if (samples.size() == 1) {
+                p.drawText(rect().adjusted(0,0,0,-2), Qt::AlignHCenter | Qt::AlignBottom, timeAt(0));
+            } else {
+                p.drawText(rect().adjusted(edge,0,0,-2), Qt::AlignLeft | Qt::AlignBottom, timeAt(0));
+                if (samples.size() >= 3 && plotWidth > 270)
+                    p.drawText(rect().adjusted(edge,0,0,-2),Qt::AlignHCenter | Qt::AlignBottom,timeAt(int(samples.size()/2)));
+                p.drawText(rect().adjusted(0,0,0,-2), Qt::AlignRight | Qt::AlignBottom, timeAt(int(samples.size()-1)));
+            }
+        }
+        if (hasFocus()) {
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(Dashboard::activeColor(),2));
+            p.drawRoundedRect(rect().adjusted(1,1,-1,-1),3,3);
         }
     }
 };
@@ -92,7 +188,12 @@ public:
     }
 };
 
-class Insights : public QWidget {
+class Insights final : public QWidget {
+    Q_DISABLE_COPY_MOVE(Insights)
+    QBoxLayout *header = new QBoxLayout(QBoxLayout::LeftToRight);
+    QVBoxLayout *content = new QVBoxLayout(this);
+    QLabel *comparisonLabel = new QLabel("Compare against");
+    QFrame *chart = new QFrame;
     QComboBox *metric = new QComboBox;
     QComboBox *reference = new QComboBox;
     QPushButton *compare = new QPushButton("Explore all usage");
@@ -191,7 +292,7 @@ class Insights : public QWidget {
     QList<QPair<qint64,QJsonObject>> pinned;
     Snapshot last;
     int page = 0;
-    void columns(QStringList names) {
+    void columns(const QStringList &names) {
         rows->setSortingEnabled(false);
         rows->setRowCount(0);
         rows->setColumnCount(int(names.size()));
@@ -204,7 +305,9 @@ class Insights : public QWidget {
         for (const auto &cell : cells) {
             auto item = new QTableWidgetItem;
             item->setData(Qt::DisplayRole,cell);
-            item->setToolTip(cell.toString());
+            item->setToolTip(Qt::convertFromPlainText(cell.toString()));
+            if ((page <= 3 && j > 0 && j < 6) || (page == 4 && (j == 2 || j == 3)))
+                item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             rows->setItem(i,j++,item);
         }
     }
@@ -215,26 +318,21 @@ class Insights : public QWidget {
         if (!page) return;
         if (page==4) {
             comparison();
-            QList<QPair<qint64,double>> points;
-            const auto first = QDateTime::fromSecsSinceEpoch(last.now).date().startOfDay().toSecsSinceEpoch()/60;
-            for (auto minute=qMax(first,last.now/60-59);minute<=last.now/60;++minute)
-                points.append({minute*60,double(last.all.minutes.value(minute).total())});
-            graph->set(points," tokens","All providers · tokens per minute today · last hour");
-            info->setText(QString("%1 tokens today   ·   %2 excl. reads   ·   Compare totals against")
-                .arg(QLocale().toString(last.all.total()),QLocale().toString(last.all.fresh+last.all.output)));
+            info->setText("Current quota windows   ·   Select an account to inspect its usage.");
             columns({"Provider","Window","Used","Left","Reset (local)","Source","Checked"});
             rows->horizontalHeader()->setMinimumSectionSize(86);
             rows->horizontalHeader()->setSectionResizeMode(3,QHeaderView::ResizeToContents);
             rows->horizontalHeader()->setSectionResizeMode(4,QHeaderView::ResizeToContents);
-            auto limits = Limits::fresh(last.quotas,QDateTime::currentSecsSinceEpoch());
+            const auto limits = Limits::fresh(last.quotas,QDateTime::currentSecsSinceEpoch());
+            const auto names = Limits::providers();
             for (int p=0;p<Accounts::all().size();++p) for (int m : {300,10080}) {
-                if (!last.detected.contains(Limits::providers()[p]) && !last.providers.contains(Limits::providers()[p]) && !limits.contains(Limits::key(p,300))
+                if (!last.detected.contains(names.at(p)) && !last.providers.contains(names.at(p)) && !limits.contains(Limits::key(p,300))
                     && !limits.contains(Limits::key(p,10080))) continue;
                 const auto q = limits.value(Limits::key(p,m)).toObject();
                 const auto reset = q["reset"].toInteger();
                 auto left = q["uncapped"].toBool() ? q["plan"].toString()+" · Unlimited" :
                      reset ? QString::number(q["remainingPct"].toDouble(),'f',1)+"%" : "—";
-                row({Limits::providers()[p],m==300 ? "5 hours" : "7 days",
+                row({names.at(p),m==300 ? "5 hours" : "7 days",
                     q["remainingPct"].isDouble() ? QString::number(100-q["remainingPct"].toDouble(),'f',1)+"%" : "—",left,
                     reset ? QDateTime::fromSecsSinceEpoch(reset).toString("ddd hh:mm") : "—",
                     q["source"].toString(q["uncapped"].toBool() ? "Weekly plan" : "Connect usage…"),reset ? QDateTime::fromSecsSinceEpoch(q["observed"].toInteger()).toString("hh:mm:ss") : "—"});
@@ -289,7 +387,7 @@ class Insights : public QWidget {
         for (const auto &point : visibleTrend) if (point.first==graph->selected) impact=point.second;
         const QStringList keys{"cpuPct","memoryBytes","readBps","writeBps","gpuMsPerSecond","diskReadBps","diskWriteBps","directWriteBps","childWriteBps"};
         int field = metric->currentData().toInt();
-        if (page==2 && diskSelection) diskSelection(impact);
+        if ((page == 1 || page == 2) && resourceSelection) resourceSelection(impact);
         const auto filter=findProcess->text().trimmed();
         auto matches=[&](const QJsonValue &p) {
             if (page==3 && !p["local"].toBool()) return false;
@@ -333,7 +431,7 @@ class Insights : public QWidget {
             series.append({point.first,known ? total/(field==1 ? 1e6 : 1.0) : -1});
         }
         const auto caption=graph->selected ? "Selected  "+QDateTime::fromSecsSinceEpoch(graph->selected).toString("HH:mm:ss")+
-            "   ·   Process readings below" : "Click a sample to inspect processes";
+            "   ·   Process readings below" : "Select a sample to inspect processes";
         QString unit=field==0 ? "%" : field==1 ? " MB" : field==4 ? " ms/s" : " B/s";
         if (unit==" B/s") {
             double peak=0;
@@ -376,10 +474,10 @@ class Insights : public QWidget {
         }
         rows->setSortingEnabled(!tree->isChecked());
         if (!tree->isChecked()) rows->sortByColumn(sort>=2 && sort<headers.size()-1 ? sort : rank+2,sort>=2 && sort<headers.size()-1 ? order : Qt::DescendingOrder);
-        QString hint = local ? QString("Local logs today   ·   %1 tokens   ·   %2 records   ·   Runtime processes below")
+        QString hint = local ? QString("Local logs today   ·   %1 tokens   ·   %2 responses")
             .arg(last.providers.value("Local AI").total()).arg(last.providers.value("Local AI").records)
             : page==2 ? "Per-process I/O counters. Windows includes non-disk transfers. These rates cannot measure SSD wear."
-            : "Share of machine capacity. Check Settings for child attribution. Warm-up and inaccessible counters show a dash.";
+            : "CPU is a share of machine capacity. A dash means the counter is unavailable.";
         if (page==2) {
             hint=impact["ioSource"].toString()+"   ·   "+impact["diskSource"].toString()+". Independent counters, not SSD wear.";
             context->setText(QString("Direct writes   %1     ·     Child writes   %2     ·     Read coverage   %3/%5     ·     Write coverage   %4/%5")
@@ -403,33 +501,56 @@ class Insights : public QWidget {
     }
 public:
     std::function<void(QString)> openProvider,inspectFinding;
-    std::function<void(QJsonObject)> diskSelection;
+    std::function<void(const QJsonObject &)> resourceSelection;
     void focusMetric(int field) { metric->setCurrentIndex(metric->findData(field)); }
+    void focusSearch() {
+        if (findProcess->isVisible()) {
+            findProcess->setFocus(Qt::ShortcutFocusReason);
+            findProcess->selectAll();
+        }
+    }
     std::function<void()> compareAll;
     Insights() {
-        auto layout = new QVBoxLayout(this);
-        auto header = new QHBoxLayout;
+        auto *layout = content;
+        layout->setContentsMargins(0,0,0,0);
+        layout->setSpacing(10);
+        auto *selection = new QHBoxLayout;
+        auto *actions = new QHBoxLayout;
+        header->addLayout(selection);
+        header->addLayout(actions);
         scope->addItems({"All linked","Direct only","Children only"});
         scope->setAccessibleName("Process scope");
         connect(scope,&QComboBox::currentIndexChanged,this,[this]{render();});
         info->setTextFormat(Qt::PlainText);
+        context->setTextFormat(Qt::PlainText);
+        for (auto *label : {info,context,comparisonLabel}) {
+            label->setObjectName("subtle");
+            label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+            label->setWordWrap(true);
+        }
         layout->addWidget(info);
         layout->addWidget(context);
         layout->addWidget(savings);
-        context->setWordWrap(true);
-        info->setWordWrap(true);
-        header->addWidget(scope);
-        reference->setMinimumWidth(198);
+        selection->addWidget(scope);
+        comparisonLabel->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
+        selection->addWidget(comparisonLabel);
+        reference->setMinimumWidth(150);
+        reference->setMaximumWidth(260);
+        reference->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         reference->setAccessibleName("Reference provider for token differences");
-        header->addWidget(reference);
-        header->addWidget(compare);
-        header->addWidget(metric);
-        header->addWidget(tree);
-        header->addStretch();
-        header->addWidget(resume);
+        selection->addWidget(reference);
+        metric->setAccessibleName("Resource metric");
+        selection->addWidget(metric);
+        selection->addWidget(tree);
+        selection->addStretch(1);
+        actions->addWidget(compare);
+        actions->addStretch(1);
+        actions->addWidget(resume);
         resume->hide();
         findProcess->setPlaceholderText("Search process, provider or PID");
         findProcess->setClearButtonEnabled(true);
+        findProcess->setAccessibleName("Search processes");
+        findProcess->setToolTip("Search processes   " + QKeySequence(QKeySequence::Find).toString(QKeySequence::NativeText));
         tree->setToolTip("Nearest recognized AI ancestor. Intermediate shells may be omitted. Siblings ranked by the selected metric.");
         connect(tree,&QCheckBox::toggled,this,[this]{render();});
         connect(findProcess,&QLineEdit::textChanged,this,[this]{render();});
@@ -442,7 +563,7 @@ public:
             render();
         };
         connect(resume,&QPushButton::clicked,this,[this]{graph->inspect(0);});
-        header->addWidget(freeze);
+        actions->addWidget(freeze);
         layout->addLayout(header);
         shares->setColumnCount(13);
         shares->setHorizontalHeaderLabels({"Provider","Today","Share","Excl. reads","Output","Hit rate","API est.","Difference","Fresh input","Cache reads","Cache writes","Thinking","Priced / total"});
@@ -450,18 +571,24 @@ public:
         shares->horizontalHeader()->setDefaultSectionSize(112);
         shares->setColumnWidth(0,155);
         shares->verticalHeader()->hide();
-        shares->verticalHeader()->setDefaultSectionSize(26);
+        shares->verticalHeader()->setDefaultSectionSize(Dashboard::typeSize(34));
         shares->setEditTriggers(QAbstractItemView::NoEditTriggers);
         shares->setSelectionBehavior(QAbstractItemView::SelectRows);
         shares->setAlternatingRowColors(true);
         shares->setToolTip("Click a provider to inspect its models, sessions, daily totals and live agents.");
-        connect(shares,&QTableWidget::cellClicked,this,[this](int i,int) {
-            if (openProvider && shares->item(i,0)) openProvider(shares->item(i,0)->text());
-        });
+        const auto selectProvider = [this](int i,int) {
+            if (page==4 && openProvider && shares->item(i,0)) openProvider(shares->item(i,0)->text());
+        };
+        connect(shares,&QTableWidget::cellClicked,this,selectProvider);
+        connect(shares,&QTableWidget::cellActivated,this,selectProvider);
         connect(reference,&QComboBox::currentTextChanged,this,[this]{comparison();});
         connect(compare,&QPushButton::clicked,this,[this]{if (compareAll) compareAll();});
         layout->addWidget(shares,1);
-        layout->addWidget(graph);
+        chart->setObjectName("chartBox");
+        auto *inset = new QVBoxLayout(chart);
+        inset->setContentsMargins(12,10,12,8);
+        inset->addWidget(graph);
+        layout->addWidget(chart);
         inference->setColumnCount(6);
         inference->setObjectName("localInference");
         inference->setAccessibleName("Local inference over the last 15 minutes");
@@ -478,16 +605,27 @@ public:
         layout->addWidget(inference);
         layout->addWidget(findProcess);
         layout->addWidget(rows,1);
-        connect(rows,&QTableWidget::cellClicked,this,[this](int i,int) {
+        for (auto *table : {rows, shares, inference}) {
+            table->setTabKeyNavigation(false);
+            table->setShowGrid(false);
+            table->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+            table->setSelectionMode(QAbstractItemView::SingleSelection);
+            table->setSelectionBehavior(QAbstractItemView::SelectRows);
+            table->setMouseTracking(true);
+        }
+        shares->setAccessibleName("Provider usage");
+        const auto inspectRow = [this](int i,int) {
             if (page==5 && inspectFinding && rows->item(i,0)) {
                 auto target=rows->item(i,0)->data(Qt::UserRole).toString();
                 if (!target.isEmpty()) inspectFinding(target);
                 return;
             }
             if (page==4 && openProvider && rows->item(i,0)) openProvider(rows->item(i,0)->text());
-        });
+        };
+        connect(rows,&QTableWidget::cellClicked,this,inspectRow);
+        connect(rows,&QTableWidget::cellActivated,this,inspectRow);
         rows->verticalHeader()->hide();
-        rows->verticalHeader()->setDefaultSectionSize(26);
+        rows->verticalHeader()->setDefaultSectionSize(Dashboard::typeSize(34));
         rows->setShowGrid(false);
         rows->setAlternatingRowColors(true);
         rows->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -517,7 +655,13 @@ public:
         return pinned.isEmpty() && rows->rowCount()==0;
     }
     void showPage(int id) {
+        if (page != id) {
+            content->removeWidget(rows);
+            if (id == 4) content->insertWidget(1,rows,1);
+            else content->addWidget(rows,1);
+        }
         page = id;
+        rows->setAccessibleName(id == 4 ? "Quota windows" : id == 5 ? "Diagnostics" : "Measured processes");
         QSignalBlocker block(metric),scopeBlock(scope),filterBlock(findProcess),freezeBlock(freeze);
         metric->clear();
         metric->addItem("AI CPU",0); metric->addItem("AI memory",1);
@@ -546,12 +690,17 @@ public:
         inference->hide();
         reference->setVisible(id==4);
         compare->setVisible(id==4);
-        graph->setVisible(id<=4);
+        comparisonLabel->setVisible(id == 4);
+        chart->setVisible(id >= 1 && id <= 3);
         metric->setVisible(id<4);
         freeze->setVisible(id<4);
 
         metric->setCurrentIndex(id==2 ? 3 : 0);
         render();
+    }
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        header->setDirection(width() < Dashboard::typeSize(680) ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     }
     void reading(const Snapshot &value) {
         last = value;

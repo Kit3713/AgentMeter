@@ -18,17 +18,26 @@ private let images: [String: NSImage] = {
 }()
 struct Brand: View {
   let index: Int
+  var compact = false
+  private var marks: [String] {
+    compact ? Array(badges[index].prefix(1)) : badges[index]
+  }
   var body: some View {
     HStack(spacing: 2) {
-      if badges[index].isEmpty {
-        Image(systemName:sources[index].kind == 6 ? "cpu" : "cloud")
+      if marks.isEmpty || !marks.contains(where: { images[$0] != nil }) {
+        Image(systemName:sources[index].kind == 6 ? "cpu" : marks.isEmpty ? "cloud" : "terminal")
           .foregroundStyle(palette[index]).frame(width:17,height:17).accessibilityHidden(true)
       }
-      ForEach(badges[index], id: \.self) { n in
+      ForEach(marks, id: \.self) { n in
         if let img = images[n] {
           Image(nsImage: img).resizable().scaledToFit().frame(width: 17, height: 17)
             .accessibilityHidden(true)
         }
+      }
+    }.overlay(alignment:.bottomTrailing) {
+      if compact, badges[index].count > 1, let name = badges[index].last, let img = images[name] {
+        Image(nsImage:img).resizable().scaledToFit().frame(width:10,height:10)
+          .background(ink,in:Circle()).offset(x:2,y:2).accessibilityHidden(true)
       }
     }
   }

@@ -347,6 +347,7 @@ public:
         account->addItem(tr("All accounts"));
         account->setAccessibleName(tr("Account key"));
         mode->addItems({tr("Branch"), tr("Direct")});
+        mode->setObjectName("executionCounterScope");
         mode->setAccessibleName(tr("Counter scope"));
         mode->setToolTip(tr("Branch includes descendants. Direct counts only this row."));
         const auto filter = [this] { showBranch({}); };
@@ -370,6 +371,9 @@ public:
             label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         }
         summary->setObjectName("tile");
+        summary->setAccessibleName(tr("Matched execution totals"));
+        detail->setObjectName("executionDetails");
+        detail->setAccessibleName(tr("Selected execution measurements"));
         detail->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         body->addWidget(summary);
         tree->setObjectName("executionTree");

@@ -2,7 +2,6 @@
 
 #include "../Desktop/testprofile.h"
 #include <QtWidgets>
-#include <algorithm>
 #include <chrono>
 
 // Only --test-dashboard, with a validated disposable profile and the
@@ -20,23 +19,59 @@ class DesktopExercise final : public QObject {
         qWarning("Isolated dashboard assertion failed at InteractiveDesktop.h line %d, step %d", line, step);
         QCoreApplication::exit(3);
     }
-    void press(int digit, bool shift = false) {
+    void press(int key, bool shift = false) {
         const auto mods = shift ? Qt::ControlModifier | Qt::ShiftModifier : Qt::KeyboardModifiers(Qt::ControlModifier);
-        QKeyEvent down(QEvent::KeyPress, Qt::Key_0 + digit, mods, QString::number(digit));
-        QKeyEvent up(QEvent::KeyRelease, Qt::Key_0 + digit, mods, QString::number(digit));
+        const auto text = QString(QChar(key));
+        QKeyEvent down(QEvent::KeyPress, key, mods, text);
+        QKeyEvent up(QEvent::KeyRelease, key, mods, text);
         QCoreApplication::sendEvent(window->windowHandle(), &down);
         QCoreApplication::sendEvent(window->windowHandle(), &up);
     }
+
+    struct Visit {
+        int key;
+        bool shift;
+        const char *section;
+        const char *tab;
+        bool hasPanel;
+    };
+    // Cover all landing pages and contextual views, plus the direct shortcuts
+    // supported before the navigation redesign. End on Management for reopen.
+    static constexpr Visit visits[] = {
+        {Qt::Key_1, false, "Activity", "Agents", false},
+        {Qt::Key_2, false, "Usage", "History", false},
+        {Qt::Key_3, false, "Performance", "Performance", false},
+        {Qt::Key_4, false, "Storage", "Overview", true},
+        {Qt::Key_BracketRight, true, "Storage", "Live I/O", false},
+        {Qt::Key_5, false, "Local AI", "Overview", false},
+        {Qt::Key_6, false, "Fleet", "Machines", false},
+        {Qt::Key_7, false, "Diagnostics", "Overview", false},
+        {Qt::Key_8, false, "Fleet", "Machines", false},
+        {Qt::Key_9, false, "Usage", "Analytics", true},
+        {Qt::Key_BracketRight, true, "Usage", "Quotas", false},
+        {Qt::Key_BracketLeft, true, "Usage", "Analytics", true},
+        {Qt::Key_1, true, "Usage", "Analytics", true},
+        {Qt::Key_2, true, "Activity", "Execution tree", true},
+        {Qt::Key_3, true, "Diagnostics", "Incidents", true},
+        {Qt::Key_4, true, "Local AI", "Model lab", true},
+        {Qt::Key_5, true, "Usage", "Costs", true},
+        {Qt::Key_6, true, "Fleet", "Management", true},
+    };
+
     void advance() {
         if (deadline.hasExpired()) return fail(__LINE__);
+        auto *heading = window->findChild<QLabel *>("heading");
+        auto *tabs = window->findChild<QTabBar *>("dashboardTabs");
+        auto *chooser = window->findChild<QComboBox *>("dashboardChooser");
+        if (!heading || !tabs || !chooser) return fail(__LINE__);
         if (step == 0) {
             if (!window->property("profileReady").toBool()) return;
             if (!window->windowTitle().contains("Test profile") || !window->isVisible()) return fail(__LINE__);
             auto *settings = window->findChild<QPushButton *>("dashboardSettings");
             auto *find = window->findChild<QPushButton *>("findReporters");
             if (!settings || settings->isEnabled() || !find || find->isEnabled()) return fail(__LINE__);
-            // Make even an empty Analytics page taller than the viewport.
-            // Scroll coverage must not depend on when its worker returns.
+            if (heading->text() != "Activity" || tabs->currentIndex() != 0 ||
+                window->findChildren<QPushButton *>("nav").size() != 7) return fail(__LINE__);
             window->resize(690, 300);
             window->activateWindow();
             ++step;
@@ -44,50 +79,49 @@ class DesktopExercise final : public QObject {
         }
         auto *navigation = window->findChild<QScrollArea *>("navigationScroll");
         auto *body = window->findChild<QScrollArea *>("dashboardScroll");
-        auto *pages = window->findChild<QTabBar *>("dashboardPages");
-        auto *topics = window->findChild<QTabBar *>("workspaceTopics");
-        auto *chooser = window->findChild<QComboBox *>("workspaceChooser");
-        if (!pages || !navigation || !body || !topics || !chooser || pages->count() != 9 ||
-            topics->count() != 6 || chooser->count() != 6) return fail(__LINE__);
-        if (step <= 9) {
-            if (pages->currentIndex() != (std::max)(0, step - 2)) return fail(__LINE__);
-            press(step++);
-            return;
-        }
-        if (pages->currentIndex() != 8) return fail(__LINE__);
-        if (step == 10) {
-            if (window->width() > 690 || window->height() > 420 || !navigation->verticalScrollBar()->value())
-                return fail(__LINE__);
-            if (!body->verticalScrollBar()->maximum()) return; // wait for Qt's layout pass
-        }
-        if (step < 22) {
-            const int index = (step - 10) % 6;
-            const bool wide = step >= 16;
-            const auto children = topics->parentWidget()->findChildren<QWidget *>(Qt::FindDirectChildrenOnly);
+        if (!navigation || !body) return fail(__LINE__);
+        constexpr auto count = int(std::size(visits));
+        const int index = step - 2;
+        if (index >= 0 && index < count * 2) {
+            const auto &expected = visits[index % count];
+            const bool wide = index >= count;
+            if (heading->text() != expected.section || tabs->tabText(tabs->currentIndex()) != expected.tab ||
+                chooser->currentText() != expected.tab || chooser->currentIndex() != tabs->currentIndex()) return fail(__LINE__);
+            const int shown = int(tabs->isVisible()) + int(chooser->isVisible());
+            if (shown != int(tabs->count() > 1) || (wide && chooser->isVisible())) return fail(__LINE__);
+            int active = 0;
+            for (auto *link : window->findChildren<QPushButton *>("nav")) {
+                if (!link->isChecked()) continue;
+                if (link->accessibleName() != expected.section) return fail(__LINE__);
+                ++active;
+            }
+            if (active != 1) return fail(__LINE__);
             int visible = 0;
-            for (const auto *panel : children) {
-                const auto section = panel->property("workspaceSection");
-                if (!section.isValid() || !panel->isVisible()) continue;
-                if (section.toInt() != index || panel->width() <= 0 || panel->height() <= 0) return fail(__LINE__);
+            for (const auto *panel : window->findChildren<QWidget *>()) {
+                if (!panel->property("dashboardTool").isValid() || !panel->isVisible()) continue;
+                if (panel->width() <= 0 || panel->height() <= 0) return fail(__LINE__);
                 ++visible;
             }
-            if (visible != 1 ||
-                topics->currentIndex() != index || chooser->currentIndex() != index ||
-                topics->isVisible() == chooser->isVisible()) return fail(__LINE__);
-            if (wide && (!topics->isVisible() || body->horizontalScrollBar()->maximum())) return fail(__LINE__);
+            if (visible != int(expected.hasPanel)) return fail(__LINE__);
+            if (wide && body->horizontalScrollBar()->maximum()) return fail(__LINE__);
             if (body->verticalScrollBar()->value() || body->horizontalScrollBar()->value()) return fail(__LINE__);
             if (!wide) {
+                if (window->width() > 690 || window->height() > 420) return fail(__LINE__);
+                if (expected.key == Qt::Key_7 && !navigation->verticalScrollBar()->value()) return fail(__LINE__);
                 for (auto *bar : {body->verticalScrollBar(), body->horizontalScrollBar()}) {
                     bar->setValue(bar->maximum());
                     scrolled |= bar->value() > 0;
                 }
             }
-            if (step == 15) window->resize(1360, 860);
-            if (step != 21) press((index + 1) % 6 + 1, true);
+        }
+        if (index + 1 < count * 2) {
+            if (index + 1 == count) window->resize(1360, 860);
+            const auto &next = visits[(index + 1) % count];
+            press(next.key, next.shift);
             ++step;
             return;
         }
-        if (step == 22) {
+        if (index == count * 2 - 1) {
             if (!scrolled) return fail(__LINE__);
             auto *toggle = window->findChild<QPushButton *>("toggleWidget");
             if (!toggle) return fail(__LINE__);
@@ -110,7 +144,8 @@ class DesktopExercise final : public QObject {
         }
         // A second process must reopen the original window through showDashboard.
         if (!window->isVisible()) return;
-        if (window->isMinimized() || topics->currentIndex() != 5) return fail(__LINE__);
+        if (window->isMinimized() || heading->text() != "Fleet" || chooser->currentText() != "Management")
+            return fail(__LINE__);
         timer.stop();
         QCoreApplication::quit();
     }

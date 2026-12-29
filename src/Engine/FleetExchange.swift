@@ -12,6 +12,10 @@ struct FleetRequest: Codable, Equatable {
   var since: Int?
   var until: Int?
   var usage = false
+  // Absent on v1 history and usage requests. Older reporters can still
+  // return their aggregate-only page when the extension is requested.
+  var details: Bool?
+  var wantsDetails: Bool { details == true }
 
   var valid: Bool {
     guard schema == 1, (1...4_102_444_800).contains(at),
@@ -19,9 +23,10 @@ struct FleetRequest: Codable, Equatable {
     if kind == .sync {
       guard let since, let until, since >= 0, until > since,
             until <= at, until - since <= 86_400, since % 60 == 0, until % 60 == 0 else { return false }
-      return change == nil && recover == nil && since >= at - FleetTimeline.retention - 60
+      return change == nil && recover == nil && since >= at - FleetTimeline.retention - 60 &&
+        (details == nil || (wantsDetails && usage))
     }
-    guard since == nil, until == nil, !usage else { return false }
+    guard since == nil, until == nil, !usage, details == nil else { return false }
     if kind == .preview {
       if let recover { return change == nil && FleetID.valid(recover) }
       return change?.valid == true
@@ -61,6 +66,7 @@ struct FleetResponse: Codable {
   let schema: Int, id: String, actor: String, target: String, at: Int
   var ticket: FleetTicket?
   var page: FleetSync.Page?
+  var detailDenied: Bool?
 
   init(_ request: FleetRequest, now: Int) {
     schema = 1
@@ -70,10 +76,20 @@ struct FleetResponse: Codable {
     at = now
   }
 
+  private func bound(to request:FleetRequest, now:Int) -> Bool {
+    schema == 1 && id == request.id && actor == request.actor && target == request.target &&
+      at >= request.at - 10 && at <= now + 10
+  }
+
+  func refusedDetails(_ request:FleetRequest, now:Int) -> Bool {
+    request.wantsDetails && detailDenied == true && page == nil && ticket == nil && bound(to:request,now:now)
+  }
+
   func matches(_ request: FleetRequest, now: Int) -> Bool {
-    guard schema == 1, id == request.id, actor == request.actor, target == request.target,
-          at >= request.at - 10, at <= now + 10 else { return false }
-    if request.kind == .sync { return ticket == nil && page?.matches(request) == true }
+    guard detailDenied == nil, bound(to:request,now:now) else { return false }
+    if request.kind == .sync {
+      return ticket == nil && page?.matches(request) == true && (page?.details?.expiresAt ?? Int.max) > max(now,at)
+    }
     guard let item = ticket, page == nil, item.valid,
           item.id == id, item.actor == actor, item.target == target else { return false }
     if request.kind == .preview {
@@ -107,11 +123,17 @@ enum FleetExchange {
       throw FleetOperator.denied
     }
     let request = try FleetRequest.read(command, actor:actor)
-    let reply = try FleetOperator.receive(request,boundActor:actor,now:now)
+    let reply = try answer(request,boundActor:actor,now:now)
     guard let data = try JSONSerialization.jsonObject(with:JSONEncoder().encode(reply)) as? [String:Any] else {
       throw FleetOperator.uncertain
     }
     return data
+  }
+
+  /// Distinguish a verified withdrawal from a broken connection. Only the
+  /// controller's own bound, well-formed detail request can get this reply.
+  static func answer(_ request:FleetRequest, boundActor:String, now:Int) throws -> FleetResponse {
+    try FleetOperator.receive(request,boundActor:boundActor,now:now,reportWithdrawal:true)
   }
 
   struct Destination {

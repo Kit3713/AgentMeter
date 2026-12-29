@@ -155,11 +155,16 @@ private struct FinanceAdjustment: View {
 }
 
 struct FinanceView: View {
+  private let presented: ((ObjectMap) -> Void)?
   @StateObject private var model = FinanceModel()
   @State private var selection = 0
   @State private var group = "provider"
   @State private var month = Self.currentMonth
   @State private var editing = false
+  init(group:String = "provider", presented: ((ObjectMap) -> Void)? = nil) {
+    _group = State(initialValue:group)
+    self.presented = presented
+  }
   private static var currentMonth: Int {
     let date = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: Date())
     return (date.year ?? 1970) * 12 + (date.month ?? 1) - 1
@@ -281,6 +286,9 @@ struct FinanceView: View {
       }
     }
     .onAppear { model.show(filters) }.onDisappear { model.hide() }
+    .onReceive(model.$panel) { panel in
+      if !panel.isEmpty { presented?(panel) }
+    }
     .onChange(of: filters) { _, options in model.show(options) }
     .sheet(isPresented: $editing) { FinanceAdjustment(start: key) { model.review($0) } }
     .sheet(isPresented: Binding(get: { model.backups != nil }, set: { if !$0 { model.backups = nil } })) {

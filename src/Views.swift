@@ -1,7 +1,27 @@
 import SwiftUI
 import ServiceManagement
 
+private struct StripMode: EnvironmentKey { static let defaultValue = false }
+private extension EnvironmentValues {
+  var inMetricStrip: Bool {
+    get { self[StripMode.self] }
+    set { self[StripMode.self] = newValue }
+  }
+}
+
+struct MetricStrip<Content: View>: View {
+  @ViewBuilder let content: () -> Content
+  var body: some View {
+    HStack(spacing:1,content:content)
+      .environment(\.inMetricStrip,true)
+      .background(panelEdge)
+      .clipShape(RoundedRectangle(cornerRadius:10))
+      .overlay(RoundedRectangle(cornerRadius:10).stroke(panelEdge))
+  }
+}
+
 struct Stat: View {
+  @Environment(\.inMetricStrip) private var inStrip
   let title: String, value: String, detail: String, color: Color
   init(_ title: String, _ value: String, _ detail: String, _ color: Color = accent) {
     self.title = title
@@ -10,13 +30,17 @@ struct Stat: View {
     self.color = color
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(title).font(.callout).foregroundStyle(.secondary)
-      Text(value).font(.system(size: 23, weight: .semibold, design: .rounded)).monospacedDigit()
-        .foregroundStyle(color)
-      Text(detail).font(.caption).foregroundStyle(soft)
-    }.lineLimit(1).minimumScaleFactor(0.75).frame(maxWidth: .infinity, alignment: .leading)
-      .modifier(Panel())
+    VStack(alignment:.leading,spacing:4) {
+      Text(title).font(.system(size:12,weight:.medium)).foregroundStyle(soft)
+      Text(value).font(.system(size:22,weight:.semibold)).monospacedDigit()
+        .tracking(-0.3).foregroundStyle(inStrip ? primaryText : color)
+      Text(detail).font(.system(size:11)).foregroundStyle(soft)
+    }.lineLimit(1).minimumScaleFactor(0.75)
+      .frame(maxWidth:.infinity,alignment:.leading)
+      .padding(.horizontal,14).frame(height:80)
+      .background(panelSurface,in:RoundedRectangle(cornerRadius:inStrip ? 0:10))
+      .overlay(RoundedRectangle(cornerRadius:10).stroke(inStrip ? Color.clear:panelEdge))
+      .accessibilityElement(children:.combine)
   }
 }
 // Samples arrive in time order. Keep the original values for precise inspection.
@@ -84,7 +108,8 @@ private struct PlotSurface: View, Equatable {
           let rect = CGRect(x: p.x - width / 2, y: p.y, width: width, height: h - p.y)
           bars.addRoundedRect(in: rect, cornerSize: CGSize(width: min(3, width / 4), height: min(3, width / 4)))
         }
-        ctx.fill(bars, with: .color(color.opacity(0.78)))
+        ctx.fill(bars, with: .linearGradient(Gradient(colors:[color,color.opacity(0.5)]),
+                                            startPoint:CGPoint(x:0,y:0),endPoint:CGPoint(x:0,y:h)))
         return
       }
       // Preserve extrema in each horizontal pixel. Never connect across unsampled periods.
@@ -131,14 +156,13 @@ private struct PlotSurface: View, Equatable {
   }
 }
 
-private final class PlotCursor: ObservableObject { @Published var x: Double? }
 struct Plot: View {
   let name: String, color: Color, style: String
   private let series: PlotSeries
   private let partial: Set<Int>
   private let select: ((Int) -> Void)?
   private let selected: Int?
-  @ObservedObject private var cursor = PlotCursor()
+  @State private var cursorX: Double?
   init(
     _ name: String, _ color: Color, _ points: [(Int, Double)], _ style: String, bars: Bool = false,
     selected: Int? = nil, partial: Set<Int> = [], select: ((Int) -> Void)? = nil
@@ -160,7 +184,13 @@ struct Plot: View {
     return Int(n).formatted()
   }
   func stampLabel(_ t: Int) -> String {
-    dateAt(t).formatted(date: .abbreviated, time: series.step < 60 ? .standard : .shortened)
+    dateAt(t).formatted(date:.abbreviated,time:series.step < 60 ? .standard:.shortened)
+  }
+  private func axisLabel(_ t: Int) -> String {
+    let date = dateAt(t)
+    if series.step >= 80_000 { return date.formatted(.dateTime.month(.abbreviated).day()) }
+    if series.span >= 86_400 { return date.formatted(.dateTime.weekday(.abbreviated).hour()) }
+    return date.formatted(date:.omitted,time:.shortened)
   }
   func pointLabel(_ point: (Int, Double)) -> String {
     label(point.1) + (partial.contains(point.0) ? " · partial" : "")
@@ -168,28 +198,50 @@ struct Plot: View {
   var peakLabel: String {
     label(series.peak) + (partial.isEmpty ? "" : " · partial reporting")
   }
+  // Walk actual samples so gaps in the time axis never trap keyboard or
+  // VoiceOver navigation on the same point.
+  func nextIndex(from current:Int?, forward:Bool) -> Int? {
+    let points = series.points
+    guard !points.isEmpty else { return nil }
+    let position = current ?? selected.flatMap { time in points.firstIndex { $0.0 == time } }
+    if forward { return min(points.count-1,(position ?? -1)+1) }
+    return max(0,(position ?? points.count)-1)
+  }
+  private func move(from index:Int?, forward:Bool) {
+    if let i = nextIndex(from:index,forward:forward) { cursorX = series.fraction(i) }
+  }
+  private func tick(_ value:Double) -> String {
+    if style == "%" { return String(Int(value)) + "%" }
+    if style == "n" { return compact(Int(value.rounded())) }
+    if value == 0 { return "0" }
+    return label(value)
+  }
   var body: some View {
     let points = series.points
-    let index = cursor.x.flatMap { series.nearest($0) }
+    let index = cursorX.flatMap { series.nearest($0) }
+    let reading = index.map { stampLabel(points[$0].0) + "  ·  " + pointLabel(points[$0]) }
+    let summary = (name.hasSuffix("· mean") ? "Peak mean  " : "Peak  ") + peakLabel
     VStack(alignment: .leading, spacing: 7) {
       HStack {
-        Text(name).font(.headline)
+        Circle().fill(color).frame(width:7,height:7).accessibilityHidden(true)
+        Text(name).font(.system(size:13,weight:.semibold))
         Spacer()
-        if let i = index {
-          Text(stampLabel(points[i].0) + "  ·  " + pointLabel(points[i])).foregroundStyle(color)
+        if let reading {
+          Text(reading).foregroundStyle(color)
         } else if !points.isEmpty {
-          Text((name.hasSuffix("· mean") ? "Peak mean  " : "Peak  ") + peakLabel).foregroundStyle(soft)
+          Text(summary).foregroundStyle(soft)
         }
       }.font(.caption).lineLimit(1).minimumScaleFactor(0.72)
       HStack(spacing: 6) {
-        if style == "%" {
+        if series.peak > 0 || style == "%" {
           VStack(alignment: .trailing, spacing: 0) {
-            Text("100%")
+            Text(tick(series.high))
             Spacer()
-            Text("50%")
+            if series.high >= 2 { Text(tick(series.high/2)) }
             Spacer()
-            Text("0%")
+            Text(tick(0))
           }.font(.caption2.monospacedDigit()).foregroundStyle(soft)
+            .lineLimit(1).minimumScaleFactor(0.75).frame(maxWidth:56,alignment:.trailing)
         }
         GeometryReader { proxy in
           PlotSurface(series: series, color: color).equatable()
@@ -208,20 +260,43 @@ struct Plot: View {
               if let select, let i = series.nearest(point.x / max(1,proxy.size.width)) { select(points[i].0) }
             }.onContinuousHover { phase in
               switch phase {
-              case .active(let p): cursor.x = p.x / max(1, proxy.size.width)
-              case .ended: cursor.x = nil
+              case .active(let p): cursorX = p.x / max(1, proxy.size.width)
+              case .ended: cursorX = nil
               }
             }
         }
       }.frame(minHeight: 55)
       HStack {
         if let a = points.first, let b = points.last {
-          Text(stampLabel(a.0))
+          Text(axisLabel(a.0))
+          if points.count > 5 {
+            Spacer()
+            Text(axisLabel(points[points.count/2].0))
+          }
           Spacer()
-          if a.0 != b.0 { Text(stampLabel(b.0)) }
+          if a.0 != b.0 { Text(axisLabel(b.0)) }
         }
-      }.font(.caption2).foregroundStyle(soft)
+      }.font(.caption2.monospacedDigit()).foregroundStyle(soft).lineLimit(1)
+        .padding(.leading,series.peak > 0 || style == "%" ? 36:0)
     }.modifier(Panel())
+      .focusable(!points.isEmpty)
+      .onKeyPress(.leftArrow) { move(from:index,forward:false); return .handled }
+      .onKeyPress(.rightArrow) { move(from:index,forward:true); return .handled }
+      .onKeyPress(.escape) { cursorX = nil; return .handled }
+      .onKeyPress(.return) {
+        guard let select, let index else { return .ignored }
+        select(points[index].0)
+        return .handled
+      }
+      .accessibilityElement(children:.ignore)
+      .accessibilityLabel(name)
+      .accessibilityValue(reading ?? (points.isEmpty ? "Waiting for samples" : summary))
+      .accessibilityAdjustableAction { move(from:index,forward:$0 == .increment) }
+      .accessibilityActions {
+        if let select, let index { Button("Inspect sample") { select(points[index].0) } }
+      }
+      .help(select == nil ? "Use the arrow keys to browse samples." :
+              "Use the arrow keys to browse samples and Return to inspect one.")
   }
 }
 
@@ -251,7 +326,9 @@ struct SessionView: View {
   func detail(_ i:Int) -> String {
     let m=d.meter
     switch i {
-    case 13: return "\(m.busyCount) busy · \(m.jobCount) jobs · \(m.childCount) subs"
+    case 13:
+      return "\(m.busyCount) busy · \(m.jobCount) " + (m.jobCount == 1 ? "job" : "jobs") +
+        " · \(m.childCount) " + (m.childCount == 1 ? "subagent" : "subagents")
     case 0: return compact(sum(m.today).uncached) + " excluding reads"
     case 3: return d.impact?.load.coreDetail ?? "Share of CPU capacity"
     case 4: return Glance.reading(18,d) + " direct processes"
@@ -268,38 +345,92 @@ struct SessionView: View {
     default: return "Current sample"
     }
   }
+  @State private var explain = false
+
+  private func symbol(_ i:Int) -> String {
+    switch i {
+    case 0,1,9,11,26,27,28: return "chart.bar"
+    case 2,13,15,16,17,18: return "point.3.connected.trianglepath.dotted"
+    case 3: return "cpu"
+    case 4: return "memorychip"
+    case 5,6: return "internaldrive"
+    case 7,19...22: return "gauge.with.dots.needle.50percent"
+    case 14: return "dollarsign.circle"
+    case 10,12,23: return "display"
+    default: return "chart.xyaxis.line"
+    }
+  }
+  private func summary(_ fields:[Int]) -> some View {
+    HStack(spacing:0) {
+      ForEach(fields,id:\.self) { i in
+        if i != fields.first { Divider().padding(.vertical,15) }
+        VStack(alignment:.leading,spacing:4) {
+          HStack(spacing:6) {
+            Image(systemName:symbol(i)).foregroundStyle(accent)
+            Text(Glance.labels[i]).foregroundStyle(soft)
+          }.font(.system(size:12,weight:.medium))
+          Text(Glance.reading(i,d)).font(.system(size:24,weight:.semibold)).tracking(-0.5)
+            .monospacedDigit().foregroundStyle(primaryText)
+          Text(detail(i)).font(.system(size:11).monospacedDigit()).foregroundStyle(soft)
+        }.lineLimit(1).minimumScaleFactor(0.72).frame(maxWidth:.infinity,alignment:.leading)
+          .padding(.horizontal,16)
+          .accessibilityElement(children:.combine)
+          .help(Glance.labels[i]+" · "+detail(i))
+      }
+    }.frame(height:86)
+      .background(panelSurface,in:RoundedRectangle(cornerRadius:10))
+      .overlay(RoundedRectangle(cornerRadius:10).stroke(panelEdge))
+  }
+
+  private var legend: some View {
+    HStack(spacing:8) {
+      Text("15m excl. omits cache reads. Change compares the prior 15 minutes. * Partial reporting. — Unknown.")
+        .lineLimit(1).minimumScaleFactor(0.82)
+      Spacer(minLength:4)
+      Button { explain.toggle() } label: {
+        Label("How activity is counted",systemImage:"info.circle")
+      }.buttonStyle(.plain).foregroundStyle(accent).fixedSize()
+        .popover(isPresented:$explain,arrowEdge:.top) {
+          VStack(alignment:.leading,spacing:10) {
+            Text("Activity estimates").font(.headline)
+            AgentEvidence(m:d.meter)
+            Divider()
+            Text("Busy uses a Codex turn, live Claude status or verified terminal job. Recent sessions have activity in the last two minutes. Subagents count toward their parent totals.")
+            Text("The small session chart compares uncached tokens across the last 15 clock minutes. Each row uses its own scale. Today includes cache reads.")
+            Text("Cache hit is the recorded share of input read from cache. An asterisk marks partial reporting.")
+          }.frame(width:336,alignment:.leading).fixedSize(horizontal:false,vertical:true)
+            .font(.callout).padding(16)
+        }
+    }.font(.caption).foregroundStyle(soft)
+  }
+
   var body: some View {
-    let m = d.meter
     let fields = Glance.selection("dashboard")
-    if !fields.isEmpty {
-      HStack(spacing:10) {
-        ForEach(Array(fields.enumerated()),id:\.offset) { index, i in
-          Stat(Glance.labels[i],Glance.reading(i,d),detail(i),[accent,palette[0],palette[3],palette[1]][index])
-            .help(Glance.labels[i]+" · "+detail(i))
+    let traffic = !store.settings.bool(forKey:"hideTraffic")
+    let processor = !store.settings.bool(forKey:"hideCPU")
+    GeometryReader { proxy in
+      let tight = proxy.size.height < 610
+      VStack(alignment:.leading,spacing:tight ? 10:14) {
+        if !fields.isEmpty { summary(fields) }
+        if traffic || processor {
+          HStack(spacing:12) {
+            if traffic {
+              Plot("Token traffic · 24h",accent,d.hourly.map { ($0.id,Double($0.value)) },"n",bars:true)
+                .accessibilityLabel("Hourly tokens, last 24 hours")
+            }
+            if processor {
+              Plot("AI CPU · \(store.chartMinutes)m",palette[0],store.liveTrend(d).compactMap { l in
+                l.machineShare.map { (l.t,$0) }
+              },"%")
+              .accessibilityLabel("AI share of CPU capacity over \(store.chartMinutes) minutes")
+            }
+          }.frame(height:tight ? 135:164)
         }
+        LiveControls(store:store)
+        LiveTable(store:store,d:d)
+        legend
       }
     }
-    if !store.settings.bool(forKey:"hideTraffic") || !store.settings.bool(forKey:"hideCPU") {
-      HStack {
-        if !store.settings.bool(forKey:"hideTraffic") {
-          Plot("Token traffic · 24 h",palette[0],d.hourly.map { ($0.id,Double($0.value)) },"n",bars:true)
-        }
-        if !store.settings.bool(forKey:"hideCPU") {
-          Plot("AI CPU · live",accent,store.liveTrend(d).compactMap { l in l.machineShare.map { (l.t,$0) } },"%")
-        }
-      }.frame(height:142)
-    }
-    VStack(alignment: .leading, spacing: 4) {
-      AgentEvidence(m:m)
-      LiveControls(store: store)
-      Divider()
-      ScrollView {
-        LazyVStack(spacing: 1) { LiveTable(store: store, d: d) }.textSelection(.enabled)
-      }
-    }.modifier(Panel())
-    Text(
-      "Busy uses a Codex turn, live Claude status or verified terminal job. Recent means activity within 2 min. Subagents count toward parent totals."
-    ).font(.caption).foregroundStyle(soft)
   }
 }
 private struct SampleInspector: View {
@@ -343,6 +474,7 @@ private struct SampleInspector: View {
 struct SystemView: View {
   @ObservedObject var store: Store
   let d: ViewData, disk: Bool
+  @State private var gpuExpanded = false
   func writeFraction(_ linked: Int?, _ other: Int?) -> String {
     guard let linked, let other, linked + other > 0 else { return "—" }
     return pct(100.0 * Double(linked) / Double(linked + other))
@@ -351,6 +483,16 @@ struct SystemView: View {
     samples.compactMap { l in perSecond(l[keyPath: key], l.seconds).map { (l.t, Double($0)) } }
   }
   var body: some View {
+    let more = !disk && store.span == "Live" && gpuExpanded
+    if store.selectedLoad != nil || more {
+      ScrollView {
+        VStack(alignment:.leading,spacing:12) { sections(expanded:true) }
+      }
+    } else {
+      sections(expanded:false)
+    }
+  }
+  @ViewBuilder private func sections(expanded:Bool) -> some View {
     let live = store.span == "Live"
     let samples = live ? store.liveTrend(d) : store.period.loads
     let l = store.selectedLoad ?? d.impact?.load
@@ -368,7 +510,7 @@ struct SystemView: View {
       Text("Resource monitoring is off. Enable it in Settings.").foregroundStyle(soft)
     } else {
       if disk {
-        HStack(spacing: 10) {
+        MetricStrip {
           Stat("AI clients", bytes(clients), "Direct writes")
           Stat("Child tools", bytes(tools), "Linked by parent PID", palette[3])
           Stat("Other sampled", bytes(other), "Other user processes", palette[1])
@@ -379,7 +521,7 @@ struct SystemView: View {
         HStack {
           Plot("AI reads", palette[0], series(samples, \.read), "B/s",selected:selection,select:pick)
           Plot("AI writes", accent, series(samples, \.written), "B/s",selected:selection,select:pick)
-        }.frame(height: 154)
+        }.frame(height:141)
         VStack(alignment: .leading, spacing: 7) {
           let all = Double(max(1, (writes ?? 0) + (other ?? 0)))
           HStack {
@@ -397,11 +539,11 @@ struct SystemView: View {
             }.clipShape(Capsule())
           }.frame(height: 7)
           Text(
-            "Client and child counters cover all volumes. Caching, system writes and short jobs make disk totals differ. These are not wear measurements."
+            "Process writes cover all volumes. System writes, caching and short jobs affect the separate disk total. Drive health is in Overview."
           ).font(.caption).foregroundStyle(soft)
         }.font(.callout)
       } else {
-        HStack(spacing: 10) {
+        MetricStrip {
           Stat(
             live ? "AI CPU · Mac" : "Peak AI CPU",
             pct(live ? l?.machineShare : samples.compactMap { $0.peakCPUPercent ?? $0.machineShare }.max()),
@@ -428,10 +570,10 @@ struct SystemView: View {
           Plot(
             "AI memory", palette[3], samples.compactMap { l in l.memory.map { (l.t, Double($0)) } },
             "B",selected:selection,select:pick)
-        }.frame(height: 150)
+        }.frame(height:141)
         if live, let l {
           CPUContext(load: l)
-          GPUContext(store:store, load:l, samples:samples)
+          GPUContext(store:store,load:l,samples:samples,expanded:$gpuExpanded)
         }
       }
       if let sample = store.selectedLoad {
@@ -441,7 +583,7 @@ struct SystemView: View {
           .font(.caption).foregroundStyle(soft)
       }
       if live, let impact = selection == nil ? d.impact : store.selectedImpact {
-        ProcessTable(store: store, impact: impact)
+        ProcessTable(store: store, impact: impact).frame(minHeight:expanded ? 360:0)
       } else if !live {
         HStack {
           Plot(
@@ -489,6 +631,7 @@ private struct GPUContext: View {
   @ObservedObject var store: Store
   let load: Load
   let samples: [Load]
+  @Binding var expanded: Bool
   var body: some View {
     let pick: (Int) -> Void = { t in
       store.selectResource(t == store.selectedLoad?.t ? nil : samples.first { $0.t == t })
@@ -498,7 +641,9 @@ private struct GPUContext: View {
     if load.systemGPUPercent != nil || load.aiGPUMsPerSecond != nil {
       VStack(alignment:.leading,spacing:6) {
         HStack {
-          Text("GPU").bold()
+          Button { expanded.toggle() } label: {
+            Label("GPU",systemImage:expanded ? "chevron.down":"chevron.right").bold()
+          }.buttonStyle(.plain).help(expanded ? "Hide GPU charts" : "Show GPU charts")
           Text("Whole Mac  " + pct(load.systemGPUPercent)).foregroundStyle(palette[0])
           Text("Linked apps & tools  " + gpuText(load.aiGPUMsPerSecond) + " ms/s").foregroundStyle(palette[3])
           Spacer()
@@ -510,14 +655,14 @@ private struct GPUContext: View {
             store.processSearch = ""
           }.controlSize(.small)
         }.monospacedDigit()
-        if !device.isEmpty || !linked.isEmpty {
+        if expanded && (!device.isEmpty || !linked.isEmpty) {
           HStack {
             if !device.isEmpty { Plot("Whole Mac · GPU busy",palette[0],device,"%",selected:store.selectedLoad?.t,select:pick) }
             if !linked.isEmpty { Plot("Linked processes · GPU time",palette[3],linked,"gpu",selected:store.selectedLoad?.t,select:pick) }
-          }.frame(height:124)
+          }.frame(height:141)
+          Text("Linked time includes app rendering and can overlap. See Local AI for named model workers.")
+            .font(.caption).foregroundStyle(soft)
         }
-        Text("Linked time includes app rendering and can overlap. See Local AI for named model workers.")
-          .font(.caption).foregroundStyle(soft)
       }
     }
   }
@@ -634,78 +779,83 @@ struct ProcessTable: View {
           Button("Clear") { store.processSearch = ""; store.processScope = "All"; store.provider = "All clients" }
         }
       }.controlSize(.small)
-      line(
-        "Client", store.grouped ? "Breakdown" : "Process", store.grouped ? "Count" : "PID", "CPU · Mac",
-        "Memory", "Read/s", "Write/s", store.sorting == "GPU" ? "GPU ms/s" : "Cores"
-      ).font(.caption)
-        .foregroundStyle(soft)
-      Divider()
       ScrollView {
-        LazyVStack(spacing: 2) {
-          if rows.isEmpty {
-            Text(impact.rows.isEmpty
-              ? "No AI processes detected. Add executable names in Settings."
-              : "No processes match your filters. Choose Clear to see all processes.")
-              .foregroundStyle(soft).padding()
-          }
-          if store.grouped {
-            let clients = selectedImpact.clients(store.sorting)
-            ForEach(clients) { c in
-              Button {
-                store.provider = c.id
-                store.grouped = false
-              } label: {
-                line(
-                  c.id, "\(c.count-c.tools) direct   ·   \(c.tools) children", String(c.count),
-                  pct(l.share(c.cpu)), bytes(c.memory), bytes(perSecond(c.read, l.seconds)),
-                  bytes(perSecond(c.written, l.seconds)), store.sorting == "GPU" ? gpuText(c.gpuMsPerSecond) : l.coreLabel(c.cpu)
-                )
-                .font(.callout).padding(.vertical, 9)
-                .background(alignment: .leading) {
-                  GeometryReader { g in
-                    Rectangle().fill(accent.opacity(0.13)).frame(
-                      width: g.size.width * max(0, c.rank(store.sorting))
-                        / max(1, clients.first?.rank(store.sorting) ?? 1))
-                  }
-                }.contentShape(Rectangle())
-              }.buttonStyle(.plain).help("Inspect " + c.id + " processes")
+        LazyVStack(spacing:2,pinnedViews:[.sectionHeaders]) {
+          Section {
+            if rows.isEmpty {
+              Text(impact.rows.isEmpty
+                ? "No AI processes detected. Add executable names in Settings."
+                : "No processes match your filters. Choose Clear to see all processes.")
+                .foregroundStyle(soft).padding()
             }
-          } else {
-            ForEach(rows) { r in
-              let selected = store.details == r.id && store.detailBirth == r.born
-              let depth = tree?.depth[r.id] ?? 0
-              let prefix = tree == nil ? (r.child ? "↳  " : "") : String(repeating:"   ",count:min(6,depth)) + (depth > 0 ? "↳ " : "")
-              Button {
-                store.detailBirth = r.born
-                store.details = selected ? nil : r.id
-              } label: {
-                line(
-                  r.provider, prefix + r.name, String(r.id), pct(l.share(r.cpu)),
-                  bytes(r.memory), bytes(perSecond(r.read, l.seconds)),
-                  bytes(perSecond(r.written, l.seconds)), store.sorting == "GPU" ? gpuText(r.gpuMsPerSecond) : l.coreLabel(r.cpu)
-                )
-                .font(.callout).padding(.vertical, 6)
-                .background(alignment: .leading) {
-                  GeometryReader { g in
-                    Rectangle().fill(accent.opacity(0.095)).frame(
-                      width: g.size.width * max(0, rank(r)) / max(1, ranked.first.map(rank) ?? 1))
+            if store.grouped {
+              let clients = selectedImpact.clients(store.sorting)
+              ForEach(clients) { c in
+                Button {
+                  store.provider = c.id
+                  store.grouped = false
+                } label: {
+                  line(
+                    c.id, "\(c.count-c.tools) direct   ·   \(c.tools) " + (c.tools == 1 ? "child" : "children"), String(c.count),
+                    pct(l.share(c.cpu)), bytes(c.memory), bytes(perSecond(c.read, l.seconds)),
+                    bytes(perSecond(c.written, l.seconds)), store.sorting == "GPU" ? gpuText(c.gpuMsPerSecond) : l.coreLabel(c.cpu)
+                  )
+                  .font(.callout).padding(.vertical, 9)
+                  .background(alignment: .leading) {
+                    GeometryReader { g in
+                      Rectangle().fill(accent.opacity(0.13)).frame(
+                        width: g.size.width * max(0, c.rank(store.sorting))
+                          / max(1, clients.first?.rank(store.sorting) ?? 1))
+                    }
+                  }.contentShape(Rectangle())
+                }.buttonStyle(.plain).help("Inspect " + c.id + " processes")
+              }
+            } else {
+              ForEach(rows) { r in
+                let selected = store.details == r.id && store.detailBirth == r.born
+                let depth = tree?.depth[r.id] ?? 0
+                let prefix = tree == nil ? (r.child ? "↳  " : "") : String(repeating:"   ",count:min(6,depth)) + (depth > 0 ? "↳ " : "")
+                Button {
+                  store.detailBirth = r.born
+                  store.details = selected ? nil : r.id
+                } label: {
+                  line(
+                    r.provider, prefix + r.name, String(r.id), pct(l.share(r.cpu)),
+                    bytes(r.memory), bytes(perSecond(r.read, l.seconds)),
+                    bytes(perSecond(r.written, l.seconds)), store.sorting == "GPU" ? gpuText(r.gpuMsPerSecond) : l.coreLabel(r.cpu)
+                  )
+                  .font(.callout).padding(.vertical, 6)
+                  .background(alignment: .leading) {
+                    GeometryReader { g in
+                      Rectangle().fill(accent.opacity(0.095)).frame(
+                        width: g.size.width * max(0, rank(r)) / max(1, ranked.first.map(rank) ?? 1))
+                    }
                   }
+                  .background(selected ? Color.white.opacity(0.075) : .clear).contentShape(
+                    Rectangle())
+                }.buttonStyle(.plain)
+                if selected {
+                  if let tree {
+                    let branch = ClientLoad("Branch",tree.branch(r.id))
+                    Text("Visible branch · \(branch.count) processes · \(pct(l.share(branch.cpu))) CPU · \(bytes(branch.memory)) RAM · \(bytes(perSecond(branch.written,l.seconds)))/s writes")
+                      .font(.callout.monospacedDigit()).foregroundStyle(.white)
+                  }
+                  Text(description(r)).font(.caption).foregroundStyle(accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 5).textSelection(.enabled)
                 }
-                .background(selected ? Color.white.opacity(0.075) : .clear).contentShape(
-                  Rectangle())
-              }.buttonStyle(.plain)
-              if selected {
-                if let tree {
-                  let branch = ClientLoad("Branch",tree.branch(r.id))
-                  Text("Visible branch · \(branch.count) processes · \(pct(l.share(branch.cpu))) CPU · \(bytes(branch.memory)) RAM · \(bytes(perSecond(branch.written,l.seconds)))/s writes")
-                    .font(.callout.monospacedDigit()).foregroundStyle(.white)
-                }
-                Text(description(r)).font(.caption).foregroundStyle(accent)
-                  .fixedSize(horizontal: false, vertical: true)
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                  .padding(.vertical, 5).textSelection(.enabled)
               }
             }
+          } header: {
+            VStack(spacing:6) {
+              line(
+                "Client", store.grouped ? "Breakdown" : "Process", store.grouped ? "Count" : "PID", "CPU · Mac",
+                "Memory", "Read/s", "Write/s", store.sorting == "GPU" ? "GPU ms/s" : "Cores"
+              ).font(.caption)
+                .foregroundStyle(soft)
+              Divider()
+            }.background(panelSurface)
           }
         }
       }
@@ -1097,7 +1247,7 @@ struct HistoryView: View {
       return lhs == rhs ? $0 < $1 : lhs > rhs
     }
     let peak = Double(max(1, values.values.map(score).max() ?? 0))
-    HStack(spacing: 10) {
+    MetricStrip {
       Stat("Total tokens", compact(total.total), p.overall.requests.formatted() + " records")
       Stat("Excluding reads", compact(total.uncached), "Input + output", palette[0])
       Stat(
@@ -1176,38 +1326,46 @@ struct HistoryView: View {
         ForEach(["Rank","Tokens","Cost","Efficiency","Coverage","Peaks","Pace","Mix"],id:\.self) { Text($0) }
       }.labelsHidden().frame(width:142)
       }
-      row(store.group,nil,total.total)
-      Divider()
       ScrollView {
-        LazyVStack(spacing: 3) {
-          if values.isEmpty {
-            Text(store.loading ? "Reading index…" : "No recorded activity in this range.")
-              .foregroundStyle(soft).padding()
-          }
-          ForEach(sorted, id: \.self) { key in
-            if let c = values[key] {
-              let id = store.usageScope + "/" + store.group + "/" + key
-              let open = store.expandedUsage == id
-              let title = store.group == "Sessions" ? store.data?.names[key] : nil
-              let display = title.map { $0 + " · " + key } ?? key
-              Button {
-                store.expandedUsage = open ? nil : id
-              } label: {
-                row((open ? "▾  " : "▸  ") + display,c,total.total).padding(.vertical,3)
-                  .background(alignment: .leading) {
-                    GeometryReader { g in
-                      RoundedRectangle(cornerRadius:5).fill(accent.opacity(open ? 0.22 : 0.10))
-                        .frame(width:g.size.width * Double(max(0,score(c))) / peak)
-                    }
-                  }.contentShape(Rectangle())
-              }.buttonStyle(.plain).help(open ? "Collapse " + key : "Inspect token mix for " + key)
-              if open { TokenMix(baseline:$store.comparisonModel,peers:store.group == "Models" ? values : nil,key:display,usage:c,total:total.total) }
+        LazyVStack(spacing:3,pinnedViews:[.sectionHeaders,.sectionFooters]) {
+          Section {
+            if values.isEmpty {
+              Text(store.loading ? "Reading index…" : "No recorded activity in this range.")
+                .foregroundStyle(soft).padding()
             }
+            ForEach(sorted, id: \.self) { key in
+              if let c = values[key] {
+                let id = store.usageScope + "/" + store.group + "/" + key
+                let open = store.expandedUsage == id
+                let title = store.group == "Sessions" ? store.data?.names[key] : nil
+                let display = title.map { $0 + " · " + key } ?? key
+                Button {
+                  store.expandedUsage = open ? nil : id
+                } label: {
+                  row((open ? "▾  " : "▸  ") + display,c,total.total).padding(.vertical,3)
+                    .background(alignment: .leading) {
+                      GeometryReader { g in
+                        RoundedRectangle(cornerRadius:5).fill(accent.opacity(open ? 0.22 : 0.10))
+                          .frame(width:g.size.width * Double(max(0,score(c))) / peak)
+                      }
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).help(open ? "Collapse " + key : "Inspect token mix for " + key)
+                if open { TokenMix(baseline:$store.comparisonModel,peers:store.group == "Models" ? values : nil,key:display,usage:c,total:total.total) }
+              }
+            }
+          } header: {
+            VStack(spacing:4) {
+              row(store.group,nil,total.total)
+              Divider()
+            }.background(panelSurface)
+          } footer: {
+            VStack(spacing:4) {
+              Divider()
+              row("Total",p.overall,total.total).bold().textSelection(.enabled)
+            }.background(panelSurface)
           }
         }
       }
-      Divider()
-      row("Total",p.overall,total.total).bold().textSelection(.enabled)
       if let key = metricKey {
         let reading = key == "api-microusd" ? p.overall.cost.label : (p.overall.value(key)?.formatted() ?? "—")
         let coverage = "\(p.overall.known(key)) of \(p.overall.requests)"
@@ -1248,9 +1406,9 @@ struct QuotasView: View {
     let m = d.meter
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
-        HStack {
+        MetricStrip {
           Stat("Tokens today",compact(m.totalToday),compact(sum(m.today).uncached) + " excl. reads",palette[0])
-          Stat("Next hour", compact(m.projectedHour), "Based on the last hour")
+          Stat("Previous hour",compact(m.projectedHour),"60 complete minutes")
           Stat("Tokens / min", compact(m.perMinute), "Last 15 full minutes", palette[0])
           Stat("API estimate today",m.apiCost.label,m.apiCost.coverage,palette[3])
             .help("Equivalent at published token rates in USD. * Partial coverage. Subscription fees excluded.")
@@ -1437,7 +1595,7 @@ struct DiagnosticsView: View {
         let writes = l.flatMap { reading in
           (0.1...95).contains(reading.seconds) ? reading.monitorWrites.map { Double($0) / reading.seconds } : nil
         }
-        HStack {
+        MetricStrip {
           Stat("CPU · Mac", pct(l.flatMap { $0.share($0.monitorCPU) }), cores ?? "Share of total capacity")
           Stat("Memory", bytes(l?.monitorMemory), "Physical footprint", palette[3])
           Stat("Writes", IncidentDisplay.measurement(writes, "bytes/s"), "Last sampling interval", palette[0])
@@ -1641,8 +1799,8 @@ struct SettingsView: View {
             Text("Open on")
             Spacer()
             Picker("Start page", selection:integer("startPage")) {
-              ForEach([2,1,5,7,8,4,0,3,9],id: \.self) { Text(pages[$0]).tag($0) }
-            }.labelsHidden().frame(width:185)
+              ForEach(DashboardPage.launchPages) { page in Text(page.menuTitle).tag(page.rawValue) }
+            }.labelsHidden().frame(width:214)
           }
           HStack {
             Text("Live chart window")

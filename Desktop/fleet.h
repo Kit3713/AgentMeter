@@ -11,10 +11,11 @@ namespace Fleet {
 inline QString cacheReadsLabel(const QJsonObject &row, const QString &formatted = {}) {
     const auto cached = row.contains("values") ? row.value("values").toObject().value("cached") : row.value("cached");
     if (!cached.isDouble() || cached.toInteger(-1)<0) return QString("—");
-    const auto known = row.value("cacheKnown").toInteger(-1);
-    if (!known || (!cached.toInteger() && known<0)) return QString("—");
+    const auto records = row.value("records").toInteger(row.value("values").toObject().value("records").toInteger(-1));
+    const auto evidence = am_engine_v1_cache_evidence(cached.toInteger(),row.value("cacheKnown").toInteger(-1),records);
+    if (!evidence) return QString("—");
     const auto text = formatted.isEmpty() ? QLocale().toString(cached.toInteger()) : formatted;
-    return known>0 && known==row.value("records").toInteger(-1) ? text : text+"*";
+    return evidence==2 ? text : text+"*";
 }
 
 inline bool valid(const QString &name) {

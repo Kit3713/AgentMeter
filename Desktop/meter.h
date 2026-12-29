@@ -7,18 +7,8 @@
 
 int runQuery(int argc, char **argv);
 
-inline const QStringList &outcomes()
-{
-    static const QStringList names{"completed","limited","tool-stop","blocked","failed","other-stop"};
-    return names;
-}
-
-inline const QStringList &detailNames()
-{
-    static const QStringList names = QStringList{"cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms",
-        "decode-tps","prefill-tps","reported-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"} + outcomes() + QStringList{"queue-ms"};
-    return names;
-}
+const QStringList &outcomes();
+const QStringList &detailNames();
 
 struct Bucket {
     double inputUSD=0, cachedUSD=0, outputUSD=0, writeUSD=0;
@@ -33,21 +23,22 @@ struct Bucket {
     qint64 last = 0;
     QMap<QString,qint64> sums, samples;
     qint64 cacheKnown() const { return sums.value("cache-known"); }
-    bool hasCacheReads() const { return cacheKnown()>0 || (cached>0 && !sums.contains("cache-known")); }
+    int cacheEvidence() const { return am_engine_v1_cache_evidence(cached,sums.value("cache-known",-1),records); }
+    bool hasCacheReads() const { return cacheEvidence()!=0; }
     QString cacheReadsLabel(const QString &formatted = {}) const {
-        const auto reported = cacheKnown();
-        if (!hasCacheReads()) return QString("—");
-        return (formatted.isEmpty() ? QLocale().toString(cached) : formatted) +
-               (reported < records || !reported ? "*" : "");
+        const auto evidence = cacheEvidence();
+        if (!evidence) return QString("—");
+        return (formatted.isEmpty() ? QLocale().toString(cached) : formatted) + (evidence==1 ? "*" : "");
     }
     QString cacheCoverage() const {
+        if (cached>0 && !sums.contains("cache-known")) return QString("Recorded reads only. Coverage is unknown.");
         return QString("Cache reads reported in %1 of %2 records").arg(cacheKnown()).arg(records);
     }
-    double cacheRate() const { return cacheKnown() ? am_cache_percent(fresh,cached) : -1; }
+    double cacheRate() const { return am_engine_v1_cache_rate(fresh,cached,sums.value("cache-known",-1),records); }
     QString cacheLabel() const {
         const auto hit = cacheRate();
         if (hit < 0) return QString("—");
-        return QString::number(hit,'f',1) + (cacheKnown() < records ? "%*" : "%");
+        return QString::number(hit,'f',1) + (cacheEvidence()==1 ? "%*" : "%");
     }
     // One implicitly shared profile on model groups only. Copies detach when updated.
     QList<AMModelProfile> shape;
@@ -171,8 +162,10 @@ struct Snapshot {
     Metrics all;
     QJsonObject json(QString group = "providers", QString filter = {}, int minutes = 0) const;
     QJsonObject agentReview(const QString &key) const;
+    QString agentState(const QString &key) const;
     QMap<QString,Metrics> agents(const QString &view = "recent") const;
     static bool matchesAgent(const QString &key, const QJsonObject &row, const QString &text);
+    static bool inScope(const QString &view, qint64 now, const QJsonObject &row);
     QJsonObject agentInfo(const QString &key) const;
 };
 

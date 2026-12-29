@@ -53,7 +53,8 @@ enum FleetBridge {
       if let folder = MachineReport.folder { try FleetTimeline.recordFolder(folder, now: now) }
       return ["recorded": true]
     case "watchHistory":
-      let load = try? decode(Load.self, payload["load"])
+      let reading = try? decode(Impact.self, payload["impact"])
+      let load = reading?.storageReading(capacity:true) ?? (try? decode(Load.self, payload["load"]))
       return FleetSync.observe(load, now:now, indexedPartial:payload["indexedPartial"] as? Bool)
     case "inventory":
       return try summary(MachineReport.combined(MachineReport.folder, now: now), now: now,

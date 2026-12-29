@@ -42,12 +42,13 @@ struct RootView: View {
     NotificationCenter.default.addObserver(self, selector: #selector(updateMenu),
       name: UserDefaults.didChangeNotification, object: nil)
     window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 1170, height: 760),
+      contentRect: NSRect(x: 0, y: 0, width: 1210, height: 790),
       styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false
     )
-    window.title = "AgentMeter · Task Manager for AI"
+    window.title = "AgentMeter"
     window.titleVisibility = .visible
-    window.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.067, blue: 0.09, alpha: 1)
+    window.backgroundColor = NSColor(ink)
+    window.contentMinSize = NSSize(width:890,height:610)
     window.titlebarAppearsTransparent = true
     window.appearance = NSAppearance(named: .darkAqua)
     window.isReleasedWhenClosed = false
@@ -97,7 +98,7 @@ struct RootView: View {
       guard let self else { return }
       self.collector.start()
       let page = self.store.settings.integer(forKey:"startPage")
-      self.store.show(((0...5).contains(page) || page == 7 || page == 8 || page == 9) ? page : 2)
+      self.store.navigate(.launch(page))
     }
     if !store.setup { store.begin?() }
     let tool = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter")
@@ -145,8 +146,24 @@ struct RootView: View {
     edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
     edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
+    let view = submenu("View")
+    for (offset,area) in DashboardArea.primary.enumerated() {
+      let item = view.addItem(withTitle:area.title,action:#selector(openArea(_:)),keyEquivalent:String(offset+1))
+      item.tag = area.pages[0].rawValue
+      item.target = self
+    }
+    view.addItem(.separator())
+    for (label,key,step) in [("Previous Section","[",-1),("Next Section","]",1)] {
+      let item = view.addItem(withTitle:label,action:#selector(nextSection(_:)),keyEquivalent:key)
+      item.keyEquivalentModifierMask = [.command,.shift]
+      item.target = self
+      item.tag = step
+    }
+    view.addItem(withTitle:"Find Session…",action:#selector(findSession),keyEquivalent:"f").target = self
+    view.addItem(withTitle:"Back to Dashboard",action:#selector(closeInspector),keyEquivalent:"[").target = self
+
     let windows = submenu("Window")
-    windows.addItem(withTitle: "Show Dashboard", action: #selector(show), keyEquivalent: "1").target = self
+    windows.addItem(withTitle: "Show Dashboard", action: #selector(show), keyEquivalent: "").target = self
     windows.addItem(withTitle: "Show or Hide Desktop Panel", action: #selector(togglePanel), keyEquivalent: "").target = self
     windows.addItem(withTitle: "Save Desktop Panel Snapshot", action: #selector(savePanel), keyEquivalent: "").target = self
     windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
@@ -160,8 +177,28 @@ struct RootView: View {
     store.settings.set(!store.settings.bool(forKey: "desktopPanel"), forKey: "desktopPanel")
   }
   @objc private func savePanel() { panel?.snapshot() }
+  @objc private func openArea(_ item:NSMenuItem) {
+    if !store.setup { store.show(item.tag) }
+    show()
+  }
+  @objc private func nextSection(_ item:NSMenuItem) { store.cycleSection(item.tag) }
+  @objc private func closeInspector() { store.inspector = nil }
+  @objc private func findSession() {
+    guard !store.setup else { return }
+    store.requestSessionSearch()
+    show()
+  }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
-    item.action != #selector(savePanel) || store.settings.bool(forKey: "desktopPanel")
+    if item.action == #selector(openArea(_:)) {
+      item.state = !store.setup && store.inspector == nil && store.page.area.pages[0].rawValue == item.tag ? .on:.off
+      return !store.setup || item.tag == DashboardPage.agents.rawValue
+    }
+    if item.action == #selector(nextSection(_:)) {
+      return !store.setup && store.inspector == nil && store.page.area.pages.count > 1
+    }
+    if item.action == #selector(findSession) { return !store.setup }
+    if item.action == #selector(closeInspector) { return store.inspector != nil }
+    return item.action != #selector(savePanel) || store.settings.bool(forKey: "desktopPanel")
   }
   @objc private func openSettings() {
     if !store.setup { store.show(6) }

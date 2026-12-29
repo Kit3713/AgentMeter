@@ -11,13 +11,13 @@ enum FleetControlCommand {
     agentmeter manage history HOST [--since TIME] [--until TIME] [--limit 1..43200]
     agentmeter manage panel | grants | audit [--request ID] [--limit 1..4096]
     agentmeter manage enroll HOST --id MACHINE --channel SSH_ALIAS [--role ROLE]
-      [--group GROUP] [--tags first,second] [--sync off|history|usage] [--apply]
+      [--group GROUP] [--tags first,second] [--sync off|history|usage|manual-details|details] [--apply]
     agentmeter manage label HOST [--group NAME|-] [--tags first,second|-] [--apply]
     agentmeter manage revoke HOST [--apply]
     agentmeter manage forget HOST [--apply]   Clear a block after removing its Fleet registration
     agentmeter manage grant self|CONTROLLER --role ROLE --allow OP[,OP] [--hours 1..720] [--apply]
     agentmeter manage deny self|CONTROLLER [--apply]
-    agentmeter manage sync HOST [--since TIME] [--until TIME] [--sync history|usage]
+    agentmeter manage sync HOST [--since TIME] [--until TIME] [--sync history|usage|details]
     agentmeter manage approve-update VERSION [--manifest DIGEST --apply]   Review a staged Linux CLI slot
     agentmeter manage withdraw-update VERSION [--apply]  Withdraw local package approval
     agentmeter manage preview HOST interval 60..900 | suspend | resume | activate VERSION
@@ -29,9 +29,12 @@ enum FleetControlCommand {
     Identity --apply creates an opaque installation ID for new reports. It grants no rights.
     Enroll only a live, direct SSH registration. The channel requires a separately
     provisioned restricted SSH key bound to the controller ID on the target.
-    Observer permits history and usage. Operator adds configuration, maintenance and
+    Observer permits history, usage and details. Operator adds configuration, maintenance and
     runtime. Administrator adds update. Grant only explicit operations. Sync usage
     requires both history and usage. Grant duration defaults to 24 hours.
+    Sync details requires --allow history,usage,details on the reporter and enrollment
+    with --sync manual-details (on request) or --sync details (automatic). It adds
+    opaque model, session and helper IDs without sending their names.
     Times accept Unix seconds, ISO dates or durations such as 1d. List, identity,
     grants, history and audit read only local data. Sync, preview, apply, status
     and recover contact the selected target. Preview expires in two minutes or less.
@@ -164,7 +167,9 @@ enum FleetControlCommand {
         }
       }
     }
-    let rows = entries.compactMap { host -> [String: Any]? in
+    let detailStore = policy?.devices.values.contains(where: { !$0.revoked && $0.synchronization.permitsDetails }) == true
+      ? try FleetTimeline.database(FleetTimeline.file,write:false) : nil
+    let rows = try entries.compactMap { host -> [String: Any]? in
       let alias = host.id.lowercased()
       let device = policy?.devices[alias]
       if let key = options.values["--host"], key.lowercased() != alias && key != host.machineID { return nil }
@@ -185,6 +190,14 @@ enum FleetControlCommand {
       ]
       if timeline {
         row["timeline"] = host.history
+      }
+      if let device, !device.revoked, device.synchronization.permitsDetails, device.machineID == host.machineID {
+        row["detailAccess"] = "needs-sync"
+        if let detailStore, let receipt = try FleetDetailReceipt.load(detailStore,key:device.machineID),
+           receipt.actor == policy?.publicID, receipt.binding == device.revision, receipt.issued <= now+10 {
+          row["detailAccess"] = receipt.expiresAt > now ? "authorized" : "expired"
+          row["detailsUntil"] = receipt.expiresAt
+        }
       }
       if let peer {
         row["paused"] = FleetHub.paused(peer)

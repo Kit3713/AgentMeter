@@ -40,7 +40,7 @@ enum MonitorCommand {
           guard let text = it.next(), !text.hasPrefix("--"), !text.isEmpty, text.utf8.count <= 256 else { throw invalid }
           filter = text
         case "--view" where name == "agents":
-          guard let value = it.next(), ["attention","running","recent","waiting"].contains(value) else { throw invalid }
+          guard let value = it.next(), let scope = AgentScope(value), scope != .all else { throw invalid }
           view = value
         case "--limit" where name == "agents":
           guard let text = it.next(), let n = Int(text), (1...1000).contains(n) else { throw invalid }
@@ -116,12 +116,19 @@ enum MonitorCommand {
       if !opts.json { result["text"] = lines.joined(separator:"\n") }
       return result
     }
-    func counts(_ c:Counts) -> ObjectMap {
-      ["input":c.fresh,"cached":c.cached,"output":c.output,"total":c.total,"uncached":c.uncached,
+    func counts(_ c:Counts, _ reading:CacheReading? = nil) -> ObjectMap {
+      let observed = reading ?? c.cacheReading
+      var fields:ObjectMap = ["input":c.fresh,"cached":c.cached,"output":c.output,"total":c.total,"uncached":c.uncached,
        "write":c.write as Any? ?? NSNull(),"thinking":c.reasoning as Any? ?? NSNull()]
+      fields["cacheKnown"] = observed.known
+      fields["records"] = observed.records
+      fields["cachePct"] = observed.value.flatMap { _ in c.cachePercent } as Any? ?? NSNull()
+      return fields
     }
-    func details(_ c:Counts) -> String {
-      "input:\(c.fresh) cached:\(c.cached) out:\(c.output) total:\(c.total) excl-cache:\(c.uncached) of-input-write:\(c.write.map(String.init) ?? "?") of-out-thinking:\(c.reasoning.map(String.init) ?? "?")"
+    func details(_ c:Counts, _ reading:CacheReading? = nil) -> String {
+      let observed = reading ?? c.cacheReading
+      let cached = observed.value.map { String($0) + (observed.partial ? "*" : "") } ?? "?"
+      return "input:\(c.fresh) cached:\(cached) out:\(c.output) total:\(c.total) excl-cache:\(c.uncached) of-input-write:\(c.write.map(String.init) ?? "?") of-out-thinking:\(c.reasoning.map(String.init) ?? "?")"
     }
     switch name {
     case "agents":
@@ -146,16 +153,16 @@ enum MonitorCommand {
       return finish([flags + "Claude Code today · all enabled accounts · " + details(total)] + lines + [state])
     case "tokens":
       let all = sum(s.today), week = sum(s.week)
-      result["today"] = counts(all)
+      result["today"] = counts(all,s.cacheReads())
       result["week"] = counts(week)
       result["projectedHour"] = s.projectedHour
       result["rows"] = s.visible.map { i -> ObjectMap in
-        var row = counts(s.today[i])
+        var row = counts(s.today[i],s.cacheReads(i))
         row["key"] = keys[i]
         return row
       }
-      return finish(s.visible.map { keys[$0] + " " + details(s.today[$0]) } +
-        ["ALL " + details(all), "\(flags)today \(all.total)  7d \(week.total)  next hour ~\(s.projectedHour)"])
+      return finish(s.visible.map { keys[$0] + " " + details(s.today[$0],s.cacheReads($0)) } +
+        ["ALL " + details(all,s.cacheReads()), "\(flags)today \(all.total)  7d \(week.total)  next hour ~\(s.projectedHour)"])
     case "history":
       let history = try series(s,view?.time,interval:opts.interval,json:opts.json,flags:flags)
       result.merge(history) { _,new in new }
@@ -208,7 +215,7 @@ enum MonitorCommand {
     let candidates = opts.view == "waiting" ? s.waiting ?? [] : s.recent + (opts.view == "attention" ? s.quietReview ?? [] : [])
     let names = opts.compact && opts.filter.isEmpty ? [:] : (try? Archive(resolveSessions:false))?.names() ?? [:]
     let matches = candidates.filter { a in
-      sources[a.provider].kind != 6 && (opts.view == "waiting" || a.visible(opts.view,now:s.updated)) &&
+      a.visible(opts.view,now:s.updated,waiting:opts.view == "waiting") &&
         a.matches(opts.filter,title:names[a.id] ?? "")
     }.sorted { $0.last == $1.last ? $0.id < $1.id : $0.last > $1.last }
     let shown = Array(matches.prefix(opts.limit ?? matches.count))
@@ -216,7 +223,7 @@ enum MonitorCommand {
       "estimatedAgents":s.estimatedAgents,"recentSubagents":s.childCount,"terminalJobs":s.jobCount,
       "view":opts.view,"matches":matches.count,"truncated":shown.count < matches.count]
     func state(_ a: Agent) -> String {
-      opts.view == "waiting" ? "waiting" : a.running ? "busy" : a.last >= s.updated-120 ? "recent" : "quiet"
+      a.activityState(now:s.updated,waiting:opts.view == "waiting")
     }
     if opts.compact {
       result["sessions"] = shown.map { a -> ObjectMap in

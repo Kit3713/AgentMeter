@@ -248,9 +248,9 @@ def exercise(client, reporter, minute, fingerprints):
     transport_error = "restricted SSH channel"
     change = ("preview", "station", "interval", "120")
 
-    def enroll(channel, role="operator"):
+    def enroll(channel, role="operator", mode="off"):
         args = ("enroll", "station", "--id", reporter.id, "--channel", channel,
-                "--role", role, "--sync", "off", "--group", "lab")
+                "--role", role, "--sync", mode, "--group", "lab")
         check(not ctl(*args)["applied"] and ctl(*args, "--apply")["applied"],
               "Enrollment or preview failed")
 
@@ -332,6 +332,34 @@ def exercise(client, reporter, minute, fingerprints):
                          "--metric", "total", *window)["overall"]
     check(totals["total"] == 35 and totals["records"] == 1, "Usage replay duplicated a record")
 
+    print("Checking separate consent for opaque historical breakdowns", flush=True)
+    enroll("control", mode="manual-details")
+    details = ("sync", "station", "--sync", "details", *window)
+    ctl(*details, denied="no current grant")
+    refusal = reporter.audit()[0]
+    check(refusal["operation"] == "details" and refusal["outcome"] == "rejected",
+          "A usage grant authorized more than aggregate usage")
+    target("grant", client.id, "--role", "operator", "--allow", "history,usage,configuration,details",
+           "--hours", "1", "--apply")
+    for _ in range(2):
+        page = ctl(*details)
+        check(page["detailCoverage"] == "complete" and page["usageRows"] == page["detailRows"] == 1
+              and page["omittedDetailMinutes"] == 0 and page["detailsUntil"] > time.time(),
+              "Detail replay or coverage failed")
+        check(client.outcomes(page["request"]) == ["received"]
+              and reporter.outcomes(page["request"]) == ["exported"], "Missing detail receipts")
+
+    def model_coverage():
+        report = client.call("analytics", "--fleet", "--machine", reporter.id, "--by", "model",
+                             "--metric", "total", *window)
+        check(report["overall"]["total"] == 35 and report["overall"]["records"] == 1
+              and "private-test" not in json.dumps(report), "Unexpected disclosure or duplicated usage")
+        return report["coverage"]["usage"]
+
+    coverage = model_coverage()
+    check(coverage["detailRecords"] == 1 and coverage["aggregateOnlyRecords"] == 0,
+          "Authorized detail was unavailable")
+
     print("Checking revoked grant, uncertain delivery and local device revocation", flush=True)
     pending = ctl(*change)["request"]
     target("deny", client.id, "--apply")
@@ -339,6 +367,10 @@ def exercise(client, reporter, minute, fingerprints):
     check(target("identity")["intervalSeconds"] == 60 and not target("grants")["rows"]
           and reporter.outcomes(pending)[0] == "rejected" and client.outcomes(pending)[0] == "uncertain",
           "Revocation or interrupted delivery was not accounted for")
+    ctl(*details, denied="no current grant")
+    coverage = model_coverage()
+    check(coverage["detailRecords"] == 0 and coverage["aggregateOnlyRecords"] == 1,
+          "An authenticated withdrawal retained private detail or lost aggregate history")
     ctl("revoke", "station", "--apply")
     count = accepted("control")
     ctl(*change, denied="unavailable, paused, unenrolled")
@@ -348,7 +380,8 @@ def exercise(client, reporter, minute, fingerprints):
     return dict(client=client.package["client"], version=client.package["version"],
                 authenticatedControlSessions=count, interval=[60, 120, 60],
                 synchronizedUsageRecords=1, synchronizedTokens=35, historyReplay=True,
-                identityDeduplication=True, rejectedMismatchedActor=True, revokedGrantAndDevice=True)
+                identityDeduplication=True, rejectedMismatchedActor=True, revokedGrantAndDevice=True,
+                opaqueHistoricalDetails=True)
 
 
 def main():

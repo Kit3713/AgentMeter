@@ -10,8 +10,11 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 source Packaging/engine.sh
 compile_engine_support "$scratch"
 swiftc -I SharedCore/include "${engine_objects[@]}" -framework IOKit -swift-version 5 \
-  "${engine_sources[@]}" "${dashboard_sources[@]}" Tests/PanelPreviews.swift -o "$scratch/previews"
+  "${engine_sources[@]}" "${dashboard_sources[@]}" Tests/PanelPreviews.swift Tests/ExecutionFinancePanels.swift -o "$scratch/previews"
 id=$(uuidgen)
 mkdir "$scratch/$id"
 unset CODEX_HOME CLAUDE_CONFIG_DIR AGENTMETER_TEST_HOME
 HOME="$scratch/$id" CFFIXED_USER_HOME="$scratch/$id" TZ=UTC "$scratch/previews" "$id" "$output"
+if [[ $# -ge 2 ]]; then
+  python3 Tests/execution_parity.py "$2" --swift-panels "$scratch/previews"
+fi

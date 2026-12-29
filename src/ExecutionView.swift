@@ -1,10 +1,11 @@
 import SwiftUI
 
 /// Read-only projection of the same document as agentmeter tree --details.
-private struct ExecutionPage: Decodable, Sendable {
-  struct Totals: Decodable, Sendable {
+struct ExecutionPage: Decodable, Sendable {
+  struct Totals: Decodable, Sendable, Equatable {
     let records: Int, processes: Int
     let total: Int?, pricedRecords: Int?, estimatedUSD: Double?
+    let inputUSD: Double?, cachedUSD: Double?, writeUSD: Double?, outputUSD: Double?, assumedRecords: Int?
     let cpuPercent: Double?, cpuCores: Double?, memoryBytes: Int?, writtenBytes: Int?, readBytes: Int?
     let failed: Int?, blocked: Int?, toolCalls: Int?, stopKnown: Int?, toolCallsKnown: Int?
     let cpuKnown: Int?, writtenKnown: Int?
@@ -21,6 +22,7 @@ private struct ExecutionPage: Decodable, Sendable {
     let provider: String?, explanation: String?, outcome: String?, model: String?
     let started: Int?, elapsedSeconds: Int?, idleSeconds: Int?, sinceActivitySeconds: Int?
     let direct: Totals, inclusive: Totals
+    func values(direct only:Bool) -> Totals { only ? direct : inclusive }
     var icon: String {
       switch kind {
       case "turn": return "arrow.turn.down.right"
@@ -65,6 +67,8 @@ private struct ExecutionPage: Decodable, Sendable {
 
 struct ExecutionView: View {
   private static let pageSize = 100
+  private let context: EngineContext?
+  private let presented: ((ExecutionPage, Bool) -> Void)?
   @State private var interval = "1h"
   @State private var state = ""
   @State private var account = ""
@@ -76,6 +80,12 @@ struct ExecutionView: View {
   @State private var page: ExecutionPage?
   @State private var problem: String?
   @State private var loading = false
+
+  init(direct: Bool = false, presented: ((ExecutionPage, Bool) -> Void)? = nil) {
+    context = EngineContext.active
+    self.presented = presented
+    _direct = State(initialValue:direct)
+  }
 
   private var command: [String] {
     var args = ["tree", "--details", "--since", interval, "--limit", String(Self.pageSize),
@@ -139,7 +149,7 @@ struct ExecutionView: View {
   }
 
   private func values(_ row: ExecutionPage.Row) -> ExecutionPage.Totals {
-    direct ? row.direct : row.inclusive
+    row.values(direct:direct)
   }
 
   private func rows(_ data: [ExecutionPage.Row], width: CGFloat) -> some View {
@@ -247,12 +257,12 @@ struct ExecutionView: View {
       }
     }
     .task(id: command + [String(refresh)]) {
-      let args = command
+      let args = command, profile = context
       loading = true
       try? await Task.sleep(for: .milliseconds(90))
       guard !Task.isCancelled else { return }
       let result = await Task.detached(priority: .userInitiated) {
-        Result { try ExecutionPage.read(args) }
+        Result { try EngineContext.$active.withValue(profile) { try ExecutionPage.read(args) } }
       }.value
       guard !Task.isCancelled else { return }
       loading = false
@@ -261,6 +271,7 @@ struct ExecutionView: View {
         page = content
         problem = nil
         if !content.rows.contains(where: { $0.id == selection }) { selection = content.rows.first?.id }
+        presented?(content,direct)
       case .failure(let error):
         page = nil
         problem = error.localizedDescription

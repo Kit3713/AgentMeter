@@ -98,7 +98,7 @@ public:
             // projection. The shared archive writer takes care of ingestion.
             current=scanner->scan(QDir::homePath(),QSettings().value("local").toString(),false,config.isEmpty());
             if (history) {
-                QJsonObject payload{{"fleetAction","watchHistory"},{"load",current.engineImpact.value("load")}};
+                QJsonObject payload{{"fleetAction","watchHistory"},{"impact",current.engineImpact}};
                 if (!config.isEmpty()) payload["indexedPartial"]=current.partial || current.unreadable>0;
                 *history=Engine::query({"manage"},payload,current.engineContext);
                 if (config.isEmpty()) return {};

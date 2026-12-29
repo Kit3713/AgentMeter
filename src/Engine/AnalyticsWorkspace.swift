@@ -23,6 +23,11 @@ enum AnalyticsWorkspace {
   private static func choices(_ values: [String]) -> [[String: String]] {
     values.map { ["id": $0, "title": title($0)] }
   }
+  private static func fleetBadge(_ value: String) -> String {
+    value.components(separatedBy: "/").map {
+      FleetID.valid($0) ? String($0.prefix(8)) + "…" + String($0.suffix(4)) : $0
+    }.joined(separator: "/")
+  }
   /// Each field supplies a query with incompatible selectors removed.
   /// The front ends append only the single value entered by the user.
   private static func refinements(_ query: AnalyticsQuery, selection: [String: String]) -> [[String: Any]] {
@@ -32,6 +37,13 @@ enum AnalyticsWorkspace {
       fields += [
         ("provider", "Provider", "Provider family, e.g. Codex or Claude"),
         ("account", "Account", query.fleet ? "Synchronized account key" : "Account key or label")
+      ]
+    }
+    if query.fleet && !query.hostMetric {
+      fields += [
+        ("exact-model", "Model ID", "Full opaque model ID from a synchronized row"),
+        ("session", "Session ID", "Full opaque session ID from a synchronized row"),
+        ("helper", "Helper key", "Opaque session ID followed by / and the helper ID")
       ]
     }
     if !query.fleet {
@@ -55,6 +67,14 @@ enum AnalyticsWorkspace {
       if id == "model" || id == "exact-model" {
         base["--model"] = nil
         base["--exact-model"] = nil
+        base["--unassigned-model"] = nil
+      }
+      if query.fleet {
+        if id == "session" { base["--helper"] = nil }
+        if id == "helper" {
+          base["--unassigned-session"] = nil
+          base["--session"] = nil
+        }
       }
       return ["id": key, "title": label, "hint": hint, "value": selection[key] ?? "", "options": base]
     }
@@ -117,6 +137,18 @@ enum AnalyticsWorkspace {
     row["reading"] = text
     row["reporting"] = reporting
     var info: [String] = []
+    if query.fleet, AnalyticsQuery.fleetDetailGroups.contains(query.group),
+       let key = row["key"] as? String {
+      let parts = key.components(separatedBy: " · ")
+      if let id = parts.first, row["unassigned"] as? Bool == false {
+        let pair = id.components(separatedBy: "/")
+        row["displayKey"] = title(query.group) + " " + fleetBadge(pair.last ?? id)
+        if pair.count == 2 && query.filters["--session"] == nil {
+          info.append("Session " + fleetBadge(pair[0]))
+        }
+      } else { row["displayKey"] = parts.first }
+      if parts.count > 1 { info.append(parts.dropFirst().joined(separator: " · ")) }
+    }
     if let host = row["hostState"] as? String { info.append(host.capitalized) }
     if let kind = row["agentKind"] as? String {
       info.append(kind == "direct" ? "Direct session" : kind == "helper" ? "Linked helper" : "Conflicting links")
@@ -181,6 +213,9 @@ enum AnalyticsWorkspace {
 
   static func attach(to result: inout [String: Any], report: AnalyticsReport, saved: [String]) throws {
     let query = report.query
+    guard !report.hiddenFleetSelection else {
+      throw EngineFailure("No authorized Fleet detail matches this selection. Check the sync and grant, or return to Fleet totals.", 2)
+    }
     var selection = query.filters.filter { !["--labels", "--json", "--details", "--heatmap", "--compact"].contains($0.key) }
     selection["--by"] = query.group
     selection["--metric"] = query.metric
@@ -188,8 +223,7 @@ enum AnalyticsWorkspace {
     let dimension = query.hostMetric ? "resources" : query.fleet ? "usage" : "local"
     let groups = AnalyticsQuery.groups.filter { name in
       if !query.fleet { return true }
-      if !query.hostMetric, name == "provider" || name == "account" { return true }
-      return ["all", "machine", "day", "hour", "weekday", "heatmap"].contains(name)
+      return (query.hostMetric ? AnalyticsQuery.fleetScopes : AnalyticsQuery.fleetUsageScopes).contains(name)
     }
     let metrics = query.hostMetric ? AnalyticsQuery.hostMetrics : query.fleet ? AnalyticsQuery.syncedMetrics :
       Report.metrics + ["span-seconds"]
@@ -205,7 +239,8 @@ enum AnalyticsWorkspace {
       }
     let activeFilters = selection.keys.sorted().filter { !basicOptions.contains($0) }
     let chips = activeFilters.map { key -> [String: Any] in
-      let value = selection[key] ?? ""
+      let raw = selection[key] ?? ""
+      let value = query.fleet ? fleetBadge(raw) : raw
       let label = title(String(key.dropFirst(2))) + (value.isEmpty ? "" : " · " + value)
       var options = selection
       options[key] = nil
@@ -222,6 +257,14 @@ enum AnalyticsWorkspace {
       "replay": try replay(query, selection)
     ]
     if let action = lifetimes(query, selection) { workspace["lifetimes"] = action }
+    if let expiry = report.detailExpiresAt {
+      workspace["detailExpiresAt"] = expiry
+      // A hidden or expired view can safely return to its aggregate scope.
+      var fallback = selection
+      for key in AnalyticsQuery.detailSelectors + ["--offset"] { fallback[key] = nil }
+      fallback["--by"] = "account"
+      workspace["detailFallback"] = fallback
+    }
     let coverage = report.current.coverage
     if !query.fleet && coverage["retentionDays"] != nil {
       let days = coverage["retentionDays"] as? Int
@@ -252,8 +295,16 @@ enum AnalyticsWorkspace {
          let dates = observations(total, formatter: formatter), let active = total["activeMinutes"] as? Int {
         notes.append(dates + "  ·  \(active) active min")
       }
-      if query.fleet && !query.hostMetric && (selection["--account"] != nil || query.group == "account") {
-        notes.append("Synced history stops at account totals. Open Analytics on the reporting machine for model, session and helper details.")
+      if query.fleet && !query.hostMetric {
+        if query.fleetDetails, let scope = coverage["usage"] as? [String: Int] {
+          let records = scope["scopeRecords"] ?? 0, linked = scope["detailRecords"] ?? 0
+          notes.append("Detail available for \(linked.formatted()) of \(records.formatted()) records before ID filters. IDs apply to this connection.")
+          if query.group == "helper" && (scope["unlinkedHelperRecords"] ?? 0) + (scope["aggregateOnlyRecords"] ?? 0) > 0 {
+            notes.append("No linked helper includes direct session activity and records without a reliable link.")
+          }
+        } else if query.group == "account" {
+          notes.append("Select an account to inspect models. This needs separate detail permission on the reporting machine.")
+        }
       }
       if !notes.isEmpty { workspace["scopeNote"] = notes.joined(separator: "\n") }
     }
@@ -353,7 +404,11 @@ enum AnalyticsWorkspace {
     }
     var it = drill.makeIterator()
     while let key = it.next() {
-      if key == "--exact-model" { next["--model"] = nil }
+      if key == "--exact-model" {
+        next["--model"] = nil
+        next["--unassigned-model"] = nil
+      }
+      if key == "--unassigned-model" { next["--exact-model"] = nil }
       if key.hasPrefix("--unassigned-") {
         next["--" + key.dropFirst("--unassigned-".count)] = nil
         next[key] = ""
@@ -367,7 +422,7 @@ enum AnalyticsWorkspace {
     switch query.group {
     case "machine": next["--by"] = query.hostMetric ? "hour" : "provider"
     case "provider": next["--by"] = "account"
-    case "account": next["--by"] = query.fleet ? "day" : "model"
+    case "account": next["--by"] = "model"
     case "model", "task": next["--by"] = "session"
     case "project": next["--by"] = "task"
     case "agent": next["--by"] = next["--exact-model"] == nil ? "model" : "hour"

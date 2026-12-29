@@ -57,7 +57,7 @@ private struct RuntimePanel: View {
     let clients = impact.localClients("memory")
     let cpu = samples.compactMap { s in s.share(s.runtimeCPU).map { (s.t,$0) } }
     let ram = samples.compactMap { s in s.runtimeMemory.map { (s.t,Double($0)) } }
-    HStack(spacing:10) {
+    MetricStrip {
       Stat("Runtime CPU",pct(l.share(l.runtimeCPU)),l.coreLabel(l.runtimeCPU) + " cores")
       Stat("Runtime RAM",bytes(l.runtimeMemory),"Process footprints",palette[3])
       Stat("Reads / sec",bytes(perSecond(l.runtimeRead,l.seconds)),"All volumes",palette[0])
@@ -482,7 +482,7 @@ private struct FleetOverview: View {
   var body: some View {
     VStack(alignment:.leading,spacing:8) {
       Text(summary.label).font(.headline).foregroundStyle(accent)
-      HStack {
+      MetricStrip {
         Stat("AI CPU",pct(summary.aiCPUPercent),"Weighted by host cores")
         Stat("Memory",bytes(summary.memoryBytes),"Reported AI memory",palette[0])
         Stat("Writes / sec",bytes(summary.writeBps),"Measured hosts",palette[3])

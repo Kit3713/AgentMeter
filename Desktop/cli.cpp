@@ -282,8 +282,7 @@ int runQuery(int argc, char **argv)
         auto rows=result.take(request).toObject();
         for (const auto &key : rows.keys()) {
             const auto row=rows.value(key).toObject();
-            if ((view=="attention" && !row["review"]["flagged"].toBool()) ||
-                (view=="running" && !row["busy"].toBool()) ||
+            if (!Snapshot::inScope(view,result.value("asOf").toInteger(),row) ||
                 !Snapshot::matchesAgent(key,row,parser.value("filter"))) rows.remove(key);
         }
         result[group]=rows;

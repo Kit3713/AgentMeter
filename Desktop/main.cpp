@@ -1,4 +1,5 @@
 #include "dashboardtheme.h"
+#include "activitydelegate.h"
 #include "workspace.h"
 #include "discoverypanel.h"
 #include "hub.h"
@@ -28,20 +29,17 @@ QString compact(qint64 n)
 
 
 
-const QStringList accents{"#5fe1ca","#73baff","#c4a1ff","#ffb570","#ff91b5"};
+const QStringList accents = {Dashboard::accent, "#73baff", "#c4a1ff", "#ffb570", "#ff91b5"};
 QString tint(int n) { return accents.value(n,accents.first()); }
 
 void applyAppearance(int color, bool compactCards)
 {
-    static const QString original=qApp->styleSheet();
-    QString css=original;
-    for (const auto &value : {"#5fe1ca","#5ce1ca","#67d6c2","#60e4c7","#55c6b3","#52bba9"})
-        css.replace(value,tint(color));
-    const auto selection=QColor(tint(color)).darker(420).name();
-    css.replace("#1e3534",selection).replace("#203938",selection);
-    if (compactCards) css.replace("padding:13px","padding:8px").replace("padding:9px 12px","padding:6px 10px");
-    if (css!=qApp->styleSheet()) qApp->setStyleSheet(css);
+    const auto chosen = tint(color);
+    qApp->setProperty("dashboardAccent", QColor(chosen));
+    const auto css = dashboardTheme(chosen, compactCards);
+    if (css != qApp->styleSheet()) qApp->setStyleSheet(css);
 }
+
 QIcon icon(int percent = -1, QString color=accents.first(), bool ringOnly=false)
 {
     if (percent<0 && !TestProfile::interactive()) return QIcon(":/AgentMeter.png");
@@ -170,7 +168,15 @@ QString reading(int id, const Snapshot &s)
 class Window : public QWidget {
     QSettings prefs;
     QWidget *fleetPage=new QWidget;
-    AnalysisWorkspace *analysis = new AnalysisWorkspace;
+    using Page = Dashboard::Page;
+    Page currentPage = Page::Agents;
+    Dashboard::SectionTabs *sectionTabs = new Dashboard::SectionTabs;
+    Dashboard::Panels *details = new Dashboard::Panels;
+    QGridLayout *toolbar = new QGridLayout;
+    QScrollArea *navigation = new QScrollArea;
+    QPushButton *connection = new QPushButton("Connect usage…");
+    bool navigating = false;
+    bool stackedToolbar = false;
     QComboBox *costHost=new QComboBox;
     QMap<QString,QJsonObject> comparisons;
     CostComparison *costTable=new CostComparison;
@@ -345,6 +351,7 @@ class Window : public QWidget {
     QString registrationError;
     quint64 registrationRevision=0;
     bool changingRegistration=false, readingRegistrations=false;
+    QWidget *connectionControls = new QWidget;
     QComboBox *connections=new QComboBox;
     QLabel *connectionState=new QLabel;
     QPushButton *addConnection=new QPushButton("Add via SSH…");
@@ -358,6 +365,7 @@ class Window : public QWidget {
     }
     void connectionButtons() {
         const auto host=connections->currentText();
+        connectionControls->setVisible(connections->count() > 0);
         const bool enabled=!host.isEmpty() && !changingRegistration;
         const bool paused=pollingPaused(host);
         addConnection->setEnabled(!changingRegistration);
@@ -477,7 +485,7 @@ class Window : public QWidget {
         },"Check the alias, permissions or 16-host limit.");
     }
     void refreshFleet() {
-        if (TestProfile::interactive() || tabs->currentIndex()!=7) return;
+        if (TestProfile::interactive() || currentPage!=Page::Machines) return;
         if (readingFleet) { readAgain=true; return; }
         readingFleet=true;
         const auto folder=prefs.value("fleetFolder").toString();
@@ -500,7 +508,7 @@ class Window : public QWidget {
         }));
     }
     void renderFleet(const FleetView &view) {
-        if (tabs->currentIndex()!=7) return;
+        if (currentPage!=Page::Machines) return;
         const auto error=Hub::inventoryError(view.inventory);
         const auto f=error.isEmpty() ? view.inventory : QJsonObject{};
         const auto live=f["hosts"].toInt();
@@ -510,14 +518,13 @@ class Window : public QWidget {
             f["estimatedLabel"].toString("—")};
         const QStringList notes{"Weighted by cores",QString("%1 live machines").arg(live),
             QString("%1 shell jobs").arg(f["jobs"].toInteger()),QString("%1 / %2 priced").arg(f["priced"].toInteger()).arg(f["records"].toInteger())};
-        const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
         for (int i=0;i<cards.size();++i) {
             const auto note=!error.isEmpty() ? QString("Unavailable") : live ? notes[i] : QString("No live remotes");
-            cards[i]->setText(titles[i]+"<br><span style='font-size:21px;color:"+colors[i]+"'><b>"+
-                values[i].toHtmlEscaped()+"</b></span><br>"+note);
-            cards[i]->setToolTip(error.isEmpty() ? "Fresh remote reports only · "+notes[i] : error);
-            cards[i]->show();
+            setReading(i, titles.at(i), values.at(i), note);
+            cards.at(i)->setVisible(live > 0);
+            cards.at(i)->setToolTip(error.isEmpty() ? "Fresh remote reports only · "+notes[i] : error);
         }
+        arrangeReadings();
         QSet<QString> expanded;
         for (int i=0;i<hosts->topLevelItemCount();++i)
             if (hosts->topLevelItem(i)->isExpanded()) expanded.insert(hosts->topLevelItem(i)->text(0));
@@ -553,6 +560,7 @@ class Window : public QWidget {
             return Fleet::cacheReadsLabel(row.toObject(),size(value));
         };
         const auto &path=view.folder;
+        folderState->setVisible(!path.isEmpty());
         disconnectFolder->setVisible(!path.isEmpty());
         folderState->setText(path.isEmpty() ? "No folder connected" : view.folderAvailable ? QDir(path).dirName() : "Folder unavailable");
         folderState->setToolTip(path);
@@ -680,7 +688,6 @@ class Window : public QWidget {
         if (histories.contains(selectedHost)) fleetHost->setCurrentText(selectedHost);
         drawHistory();
     }
-    QTabBar *tabs = new QTabBar;
     QList<QPushButton*> links;
     QList<ProviderButton*> providers;
     QVBoxLayout *providerLayout=new QVBoxLayout;
@@ -690,10 +697,91 @@ class Window : public QWidget {
         workspace->horizontalScrollBar()->setValue(0);
         workspace->verticalScrollBar()->setValue(0);
     }
-    void highlight() {
-        for (int i=0;i<links.size();++i) links[i]->setChecked(source.isEmpty() && tabs->currentIndex()==i);
-        for (auto *button : providers) button->setChecked(source==button->text());
-        heading->setText(source.isEmpty() ? tabs->tabText(tabs->currentIndex()) : source);
+    void highlight()
+    {
+        const int active = Dashboard::sectionOf(currentPage);
+        for (int i = 0; i < links.size(); ++i) links.at(i)->setChecked(i == active);
+        for (auto *button : std::as_const(providers)) button->setChecked(source == button->text());
+        heading->setText(QString::fromLatin1(Dashboard::sections().at(active).name));
+    }
+    bool showsUsage() const
+    {
+        return currentPage == Page::Agents || currentPage == Page::History;
+    }
+    void navigate(Page next, const QString &provider = {})
+    {
+        if (navigating) return;
+        {
+            const QScopedValueRollback<bool> changing(navigating, true);
+            const QSignalBlocker quietSource(sources), quietGroup(group), quietTable(table);
+            const bool keepRange = currentPage == Page::History && next == Page::History;
+            currentPage = next;
+            source = next == Page::History ? provider : QString();
+            sources->setCurrentIndex(source.isEmpty() ? 0 : sources->findData(source));
+            sources->setToolTip(sources->currentText());
+            highlight();
+            sectionTabs->display(next);
+            connection->setVisible(next == Page::Quotas);
+            traffic->setVisible(showsUsage());
+            fleetPage->setVisible(next == Page::Machines);
+            details->display(next);
+            const int insight = next == Page::Performance ? 1 : next == Page::IO ? 2 :
+                                next == Page::Local ? 3 : next == Page::Quotas ? 4 :
+                                next == Page::Diagnostics ? 5 : 0;
+            insights->setVisible(insight != 0);
+            // Never show counters from a previous view while a new sample loads.
+            for (auto *card : std::as_const(cards)) card->hide();
+            metrics->hide();
+            insights->showPage(insight);
+            if (showsUsage()) {
+                if (!keepRange) period->setCurrentIndex(0);
+                const bool home = next == Page::Agents;
+                datesPanel->setVisible(!home);
+                group->setItemText(0, source.isEmpty() ? "Providers" : "Daily");
+                group->setCurrentIndex(home ? 3 : source.isEmpty() ? 0 : 1);
+                table->clearSelection();
+                chosen.clear();
+                first = end = -1;
+                bars->clear();
+            }
+        }
+        if (next == Page::Machines) refreshFleet();
+        arrangeDashboard();
+        updateCards();
+        fill();
+        resetScroll();
+    }
+
+    void openSection(int section)
+    {
+        const auto &entry = Dashboard::sections().at(section);
+        navigate(entry.tabs.constFirst().page);
+        navigation->ensureWidgetVisible(links.at(section), 0, 2);
+    }
+    void installShortcuts()
+    {
+        const auto shortcut = [this](const QKeySequence &key, auto run) {
+            auto *action = new QShortcut(key, this);
+            action->setAutoRepeat(false);
+            connect(action, &QShortcut::activated, this, run);
+        };
+        const auto direct = {Page::Analytics, Page::Execution, Page::Incidents, Page::Lab, Page::Costs, Page::Management};
+        int index = 0;
+        for (Page page : direct)
+            shortcut(QKeySequence("Ctrl+Shift+" + QString::number(++index)), [this, page] { navigate(page); });
+        shortcut(QKeySequence("Ctrl+8"), [this] { openSection(Dashboard::sectionOf(Page::Machines)); });
+        shortcut(QKeySequence("Ctrl+9"), [this] { navigate(Page::Analytics); });
+        shortcut(QKeySequence("Ctrl+Shift+["), [this] { sectionTabs->advance(-1); });
+        shortcut(QKeySequence("Ctrl+Shift+]"), [this] { sectionTabs->advance(1); });
+        shortcut(QKeySequence("Ctrl+,"), [this] { customize(); });
+        shortcut(QKeySequence::Find, [this] {
+            if (agentSearch->isVisible()) {
+                agentSearch->setFocus(Qt::ShortcutFocusReason);
+                agentSearch->selectAll();
+            } else if (insights->isVisible()) {
+                insights->focusSearch();
+            }
+        });
     }
     Insights *insights = new Insights;
     QWidget *traffic = new QWidget;
@@ -778,6 +866,7 @@ class Window : public QWidget {
         accentColor=tint(color);
         dense=prefs.value("denseCards",false).toBool();
         applyAppearance(color,dense);
+        for (int i = 0; i < links.size(); ++i) links.at(i)->setIcon(sectionIcon(i));
         panelLayout=qBound(0,prefs.value("panelLayout",0).toInt(),2);
         panel.setWindowOpacity(qBound(60,prefs.value("panelOpacity",94).toInt(),100)/100.);
         metricGrid->setSpacing(panelLayout==2 ? 3 : 7);
@@ -804,44 +893,177 @@ class Window : public QWidget {
         return fields[k]+(layout==0?"<br>":"  ·  ")+QString("<span style='color:%1;font-size:%2px'><b>%3</b></span>")
             .arg(color).arg(layout==0 ? 22 : layout==1 ? 19 : 15).arg(reading(k,data).toHtmlEscaped());
     }
-    QList<QLabel*> cards, widgets;
+    QList<SummaryReading *> cards;
+    QList<QLabel*> widgets;
     QWidget *rail = new QWidget;
     QLabel *brandName = new QLabel;
+    QPushButton *settingsAction = new QPushButton;
+    QPushButton *widgetAction = new QPushButton;
+    QPushButton *collapseAction = new QPushButton;
+    bool collapsed = false;
+    int warningCount = 0;
+    QTabBar *scopeTabs = new QTabBar;
     QLabel *providerCaption = nullptr;
-    QGridLayout *strip = new QGridLayout;
-    int tileColumns = 0;
-    void fitOverview() {
-        if (columns->currentIndex()!=0 || table->columnCount()==0) return;
-        auto h=table->horizontalHeader();
-        // Leave the model/session readable. Narrow viewports scroll other fields.
-        const int available=table->viewport()->width()-(h->length()-h->sectionSize(0));
-        table->setColumnWidth(0,qMax(215,available));
+    QFrame *metrics = new QFrame;
+    QGridLayout *strip = new QGridLayout(metrics);
+    QWidget *datesPanel = new QWidget;
+    QBoxLayout *dateControls = new QBoxLayout(QBoxLayout::LeftToRight, datesPanel);
+    QVBoxLayout *body = new QVBoxLayout(traffic);
+    QWidget *graphPanel = new QWidget;
+    QBoxLayout *filters = new QBoxLayout(QBoxLayout::LeftToRight);
+    QBoxLayout *charts = new QBoxLayout(QBoxLayout::LeftToRight);
+    int tileColumns = 0, visibleReadings = 0;
+    void fitOverview()
+    {
+        if (fittingOverview || columns->currentIndex()!=0 || table->columnCount() <= chartColumn) return;
+        const QScopedValueRollback<bool> fitting(fittingOverview,true);
+        auto *header = table->horizontalHeader();
+        const int space = table->viewport()->width();
+        const bool sessions = group->currentIndex() >= 2 && !historic();
+        table->setColumnHidden(modelColumn, !sessions || space < Dashboard::typeSize(1030));
+        table->setColumnHidden(14, !sessions || space < Dashboard::typeSize(645));
+        table->setColumnHidden(statusColumn, !sessions || space < Dashboard::typeSize(735));
+        table->setColumnHidden(chartColumn, !sessions || first >= 0 || space < Dashboard::typeSize(840));
+        // Inline hidden status and model labels in the session column. Keep
+        // other measurements available by scrolling inside the table.
+        const int available = space - (header->length() - header->sectionSize(0));
+        const int minimum = sessions ? Dashboard::typeSize(220) : 215;
+        table->setColumnWidth(0, (std::max)(minimum, available));
     }
     bool eventFilter(QObject *obj,QEvent *event) override {
-        if (event->type()==QEvent::Resize && obj==table->viewport()) fitOverview();
+        if (event->type()==QEvent::Resize && obj==table->viewport()) {
+            fitOverview();
+            emptyState->setGeometry(table->viewport()->rect());
+        }
         return QWidget::eventFilter(obj,event);
     }
-    void resizeEvent(QResizeEvent *event) override {
-        QWidget::resizeEvent(event);
-        // Use logical pixels. Windows display scaling can leave only 680 available.
-        const bool narrow=width()<1100;
-        rail->setFixedWidth(narrow ? 182 : 280);
-        brandName->setText(TestProfile::interactive() ? "<b>AgentMeter</b><br><b style='color:#ffc65b'>TEST PROFILE</b>" :
-            narrow ? "<b style='font-size:16px'>AgentMeter</b>" :
-            "<b style='font-size:19px'>AgentMeter</b><br><span style='color:#a4a8b4'>Task Manager for AI</span>");
-        providerCaption->setText(narrow ? "TOKENS TODAY" : "TOKENS TODAY   ·   QUOTA LEFT");
-        const int count=width()-rail->width()<815 ? 2 : 4;
-        if (tileColumns==count) return;
-        tileColumns=count;
-        for (auto card : cards) strip->removeWidget(card);
-        for (int i=0;i<4;++i) {
-            strip->setColumnStretch(i,i<count ? 1 : 0);
-            strip->addWidget(cards[i],i/count,i%count);
+    void setReading(int i, const QString &title, const QString &value, const QString &note)
+    {
+        auto *label = cards.at(i);
+        const int symbol = title.contains("CPU") ? 2 : title.contains("memory") ? 9 :
+                           title.contains("agent") ? 5 : title.contains("/ s") || title.startsWith("Disk") ? 3 : 1;
+        label->display(symbol, title, value, note, dense);
+        label->show();
+    }
+    void arrangeReadings()
+    {
+        const int available = width() - rail->width() - 60;
+        const int count = available < 4 * Dashboard::typeSize(171) ? 2 : 4;
+        int visible = 0;
+        for (int i = 0; i < cards.size(); ++i)
+            if (!cards.at(i)->isHidden()) visible |= 1 << i;
+        const bool changed = tileColumns != count || visibleReadings != visible;
+        if (changed) {
+            for (auto *card : std::as_const(cards)) strip->removeWidget(card);
+            tileColumns = count;
+            visibleReadings = visible;
         }
+        int position = 0;
+        for (auto *card : std::as_const(cards)) {
+            if (card->isHidden()) continue;
+            card->setCompact(height() < 590);
+            if (changed) {
+                card->setDivider(position % count != 0);
+                strip->addWidget(card, position / count, position % count);
+            }
+            ++position;
+        }
+        if (changed)
+            for (int i = 0; i < 4; ++i) strip->setColumnStretch(i, i < count && i < position ? 1 : 0);
+        metrics->setVisible(position > 0);
+    }
+    void diagnosticsBadge()
+    {
+        auto *diagnostics = links.at(Dashboard::sectionOf(Page::Diagnostics));
+        diagnostics->setText(collapsed ? QString() : warningCount ?
+                             QString("  Diagnostics  (%1)").arg(warningCount) : QString("  Diagnostics"));
+        diagnostics->setAccessibleDescription(QString("%1 warnings").arg(warningCount));
+        diagnostics->setToolTip(QString("Diagnostics · %1 warnings   ").arg(warningCount) +
+                                QKeySequence("Ctrl+7").toString(QKeySequence::NativeText));
+    }
+
+    void arrangeSidebar()
+    {
+        const bool automatic = width() < Dashboard::typeSize(960);
+        const bool compact = automatic || prefs.value("collapseSidebar",false).toBool();
+        collapseAction->setVisible(!automatic);
+        if (compact != collapsed || settingsAction->accessibleName().isEmpty()) {
+            collapsed = compact;
+            brandName->setVisible(!compact);
+            providerCaption->setVisible(!compact);
+            for (auto *link : std::as_const(links)) {
+                link->setText(compact ? QString() : "  " + link->accessibleName());
+                link->setStyleSheet(compact ? "QPushButton#nav { padding:8px 2px; text-align:center; }" : "");
+            }
+            const auto action = [compact](QPushButton *button, int symbol, const QString &label) {
+                button->setIcon(sectionIcon(symbol));
+                button->setIconSize(QSize(19,19));
+                button->setText(compact ? QString() : "  " + label);
+                button->setAccessibleName(label);
+                button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+                button->setStyleSheet(compact ?
+                    "QPushButton { padding:6px 2px; border:1px solid transparent; text-align:center; }" :
+                    "QPushButton { padding:6px 10px; border:1px solid transparent; text-align:left; }");
+            };
+            action(settingsAction,7,"Settings");
+            action(widgetAction,8,"Desktop widget");
+            action(collapseAction,10,compact ? "Expand sidebar" : "Collapse sidebar");
+            collapseAction->setToolTip(collapseAction->accessibleName());
+            diagnosticsBadge();
+        }
+        rail->setFixedWidth(compact ? 70 : width() < 1110 ? 202 : 228);
+    }
+
+    void arrangeFilters()
+    {
+        const int room = width() - rail->width() - 55;
+        const int controls = columns->sizeHint().width() + (clear->isHidden() ? 0 : clear->sizeHint().width()+8);
+        const bool wide = room > scopeTabs->sizeHint().width() + controls + Dashboard::typeSize(235);
+        scopeTabs->setVisible(wide);
+        view->setVisible(!wide);
+        filters->setDirection(room < controls + Dashboard::typeSize(290) ?
+                              QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        agentSearch->setPlaceholderText(room < 680 ? "Search" : "Search sessions");
+    }
+
+    void arrangeDashboard()
+    {
+        arrangeSidebar();
+        const int room = width() - rail->width();
+        const bool stacked = room < Dashboard::typeSize(currentPage == Page::Agents ? 565 : 750);
+        if (stacked != stackedToolbar) {
+            stackedToolbar = stacked;
+            toolbar->removeWidget(sectionTabs);
+            toolbar->removeWidget(heading);
+            toolbar->addWidget(heading, 0, 0, 1, stacked ? 2 : 1);
+            if (stacked) toolbar->addWidget(sectionTabs, 1, 0, 1, 4);
+            else toolbar->addWidget(sectionTabs, 0, 1);
+        }
+        const auto direction = room < Dashboard::typeSize(695) ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+        dateControls->setDirection(direction);
+        arrangeFilters();
+        footnote->setVisible(currentPage != Page::Agents || width() >= 920);
+        const int plotHeight = currentPage == Page::Agents && height() < 580 ? 62 : height() < 740 ? 86 : 100;
+        cpu->setMinimumHeight(plotHeight);
+        bars->setMinimumHeight(plotHeight);
+        arrangeReadings();
+    }
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QWidget::resizeEvent(event);
+        arrangeDashboard();
     }
     QList<QAction*> lines;
     QLabel *status = new QLabel, *summary = new QLabel, *panelState = new QLabel;
     QTableWidget *table = new QTableWidget;
+    const int modelColumn = 24 + int(detailNames().size());
+    const int statusColumn = modelColumn + 1, chartColumn = modelColumn + 2;
+    const int recentColumn = modelColumn - 4;
+    ActivityDelegate *activityCells = new ActivityDelegate(table,modelColumn);
+    QWidget *emptyState = new QWidget(table->viewport());
+    QLabel *emptyTitle = new QLabel(emptyState);
+    QPushButton *showAll = new QPushButton("Show all sessions", emptyState);
+    bool fittingOverview = false;
     QLabel *footnote=new QLabel;
     QPushButton *clear=new QPushButton("Clear filters");
     QComboBox *columns=new QComboBox;
@@ -876,8 +1098,7 @@ class Window : public QWidget {
         if (a["longRun"].toBool()) parts<<"Busy ≥15 min";
         return parts.join(" · ");
     }
-    QTabBar *sources = new QTabBar;
-    QTabBar *breakdown = new QTabBar;
+    QComboBox *sources = new QComboBox;
     QString source;
     QMap<QString,Metrics> scoped;
     Metrics sourceTotal;
@@ -901,39 +1122,37 @@ class Window : public QWidget {
         QStringList names = data.providers.keys();
         for (const auto &name : data.detected) if (!names.contains(name)) names << name;
         for (const auto &name : past.providers.keys()) if (!names.contains(name)) names << name;
-        for (int i=0;i<Accounts::all().size();++i) {
-            const auto name = Limits::providers()[i];
+        const auto order = Limits::providers();
+        for (int i = 0; i < order.size(); ++i) {
+            const auto &name = order.at(i);
             if (!names.contains(name) && (data.quotas.contains(Limits::key(i,300)) ||
                                           data.quotas.contains(Limits::key(i,10080)))) names << name;
         }
         if (!source.isEmpty() && !names.contains(source)) names << source;
         names.sort();
-        const auto order=Limits::providers();
         for (int i=order.size()-1;i>=0;--i) if (names.removeOne(order[i])) names.prepend(order[i]);
         while (providers.size()>names.size()) delete providers.takeLast();
         while (providers.size()<names.size()) {
             auto button=new ProviderButton;
             providerLayout->addWidget(button);
             providers<<button;
-            connect(button,&QAbstractButton::clicked,this,[this,button]{
-                sources->setCurrentIndex(providers.indexOf(button)+1);
-                highlight();
+            connect(button, &QAbstractButton::clicked, this, [this,button] {
+                navigate(Page::History,button->text());
             });
         }
-        QSignalBlocker block(sources);
-        while (sources->count()>names.size()+1) sources->removeTab(sources->count()-1);
+        const QSignalBlocker block(sources);
+        while (sources->count()>names.size()+1) sources->removeItem(sources->count()-1);
         for (int j=0;j<names.size();++j) {
-            const auto name = names[j];
-            if (j+1==sources->count()) sources->addTab("");
-            sources->setTabData(j+1,name);
-            const auto id = Limits::providers().indexOf(name);
-            const auto quota = id>=0 && id<4 ? reading(16+id,data) : QString("—");
-            sources->setTabText(j+1,QString(name).replace("&","&&")+"  "+compact(data.providers.value(name).total())+
-                (quota=="—" ? QString() : "   "+quota));
-            sources->setTabToolTip(j+1,providerTip(name));
+            const auto &name = names.at(j);
+            if (j+1==sources->count()) sources->addItem(name,name);
+            else if (sources->itemData(j+1)!=name) {
+                sources->setItemData(j+1,name);
+                sources->setItemText(j+1,name);
+            }
             const bool known=data.providers.contains(name);
             const QString hint=known ? providerTip(name) : name+" detected. No token records today. Check the log location and quota connections in Settings.";
-            providers[j]->refresh(name,known ? compact(data.providers.value(name).total()) : QString("No logs"),data.quotas,hint);
+            sources->setItemData(j+1,Qt::convertFromPlainText(hint),Qt::ToolTipRole);
+            providers.at(j)->refresh(name,known ? compact(data.providers.value(name).total()) : QString("No logs"),data.quotas,hint);
         }
         sources->setCurrentIndex(source.isEmpty() ? 0 : names.indexOf(source)+1);
         highlight();
@@ -1362,23 +1581,26 @@ class Window : public QWidget {
         display(data);
     }
     void plot() {
+        if (navigating || !showsUsage()) return;
         const auto &groups = scoped;
         auto it = groups.constFind(chosen);
         const bool live=group->currentIndex()==3 && !historic();
         triage->setVisible(live);
-        detailPane->setVisible(live && (it!=groups.cend() || groups.isEmpty() || view->currentIndex()==2));
+        detailPane->setVisible(live && it != groups.cend());
         if (live) {
             QStringList lines;
-            if (it==groups.cend()) {
-                lines << (groups.isEmpty() ? "No matching sessions in this sample." : QString("%1 matches · Select a session to inspect its activity.").arg(groups.size()));
-                if (groups.isEmpty() && !data.sessions.isEmpty() && view->currentIndex()==0 && agentSearch->text().isEmpty())
-                    lines=QStringList{"No busy or recent sessions. Select All sessions today to see earlier usage."};
-                if (view->currentIndex()==2) lines<<"Recent stops, sharp cache drops and long runs. A long run can be healthy.";
-            } else {
+            if (it != groups.cend()) {
                 const auto info=data.agentInfo(chosen);
                 if (data.sessionNames.contains(chosen)) lines<<data.sessionNames.value(chosen);
                 lines<<chosen;
                 if (info.contains("pid")) lines<<"PID "+QString::number(info["pid"].toInteger());
+                if (info.contains("signal")) lines << info["signal"].toString();
+                if (table->isColumnHidden(14)) {
+                    const auto rate = data.activity.value(chosen).value("last15mCachePct");
+                    const bool partial = data.activity.value(chosen).value("last15mCachePartial").toBool();
+                    lines << "15m cache hit " + (rate.isDouble() ?
+                        QLocale().toString(rate.toDouble(),'f',1) + (partial ? "%*" : "%") : QString("—"));
+                }
                 if (info.contains("lastActivity")) lines<<"Last activity "+QDateTime::fromSecsSinceEpoch(info["lastActivity"].toInteger()).toString("hh:mm:ss");
                 if (!reviewLabel(chosen).isEmpty()) lines<<reviewLabel(chosen);
                 lines<<QString("%1 reported stops in 15 min").arg(info["review"]["reported"].toInt());
@@ -1389,8 +1611,10 @@ class Window : public QWidget {
             auto text=lines.join("   ·   ");
             const auto prefix=chosen+"/";
             QStringList ids;
-            for (auto i=data.helpers.lowerBound(prefix); i!=data.helpers.end() && i.key().startsWith(prefix); ++i)
-                ids<<i.key();
+            const auto &helpers = std::as_const(data.helpers);
+            if (it != groups.cend())
+                for (auto i = helpers.lowerBound(prefix); i != helpers.end() && i.key().startsWith(prefix); ++i)
+                    ids << i.key();
             if (it!=groups.cend() && !ids.isEmpty()) {
                 std::sort(ids.begin(),ids.end(),[&](const QString &a,const QString &b){
                     return data.helpers.constFind(a)->total()>data.helpers.constFind(b)->total();
@@ -1417,16 +1641,23 @@ class Window : public QWidget {
         if (first<0 && group->currentIndex()==1 && !historic() && !period->currentIndex())
             selection->setText(profile->comparing() ? "Today  ·  choose No comparison to restore timeline" : "Today  ·  select a bar or row");
         // Reuse the timeline area for comparisons on compact displays.
-        const bool home=tabs->currentIndex()==0;
+        const bool home = currentPage == Page::Agents;
         usageBox->setVisible(!profile->comparing() && (!home || !prefs.value("hideTraffic").toBool()));
-        trafficHeading->setVisible(home);
+        trafficHeading->setVisible(!profile->comparing());
         cpuBox->setVisible(home && !prefs.value("hideCPU").toBool());
-        group->setVisible(!home && source.isEmpty());
+        group->setVisible(!home);
         bars->setVisible(!profile->comparing());
         legend->setVisible(!profile->comparing() && !home);
         summary->setVisible(!home);
-        footnote->setVisible(!home);
-        clear->setVisible(!home || first>=0 || !chosen.isEmpty() || !agentSearch->text().isEmpty());
+        graphPanel->setVisible(!home || !usageBox->isHidden() || !cpuBox->isHidden());
+        footnote->setVisible(!home || width() >= 920);
+        footnote->setText(home ? "15m excl. omits cache reads. Change compares the prior 15 minutes.   * Partial reporting    — Unknown" :
+                              "An asterisk marks partial reporting. A dash means the value is unavailable.");
+        clear->setVisible(first>=0 || !chosen.isEmpty() || (live && !agentSearch->text().isEmpty()));
+        selection->setVisible(!home || first >= 0);
+        if (home && view->currentData() == "attention")
+            footnote->setText("Review includes recent failures, blocked or limited responses, sharp cache drops and long runs. A long run can be healthy.");
+        arrangeFilters();
         metric->setVisible(!home && !profile->comparing());
         range->setVisible(!profile->comparing() && !period->currentIndex() && (!home || !prefs.value("hideTraffic").toBool()));
         const auto endAt = historic() ? qMin(past.now,through->date().addDays(1).startOfDay().toSecsSinceEpoch()-1) : data.now;
@@ -1437,12 +1668,15 @@ class Window : public QWidget {
         legend->setText(metric->currentIndex()==0
             ? "<span style='color:#50cdb8'>● Fresh input</span>　<span style='color:#9e92fa'>● Cache reads</span>　<span style='color:#f0b579'>● Output</span>　 ·　Hover for precise values"
             : "Clock intervals today    ·    Amber marks the current interval or missing data    ·    Hover for details");
-        bars->set(m,endAt,step,home?0:metric->currentIndex(),home?"Total":metric->currentText(),first,historic() ? rangeStart/60 : -1);
-        trafficHeading->setText((chosen.isEmpty() ? QString("Token traffic") : QString("Selected session"))+
-            "   ·   "+QStringList{"last hour","last 5 hours","today"}.value(range->currentIndex()));
-        summary->setText((it==groups.cend() ? (source.isEmpty() ? QString("All sources") : source) : chosen) + "    ·    " +
-            QLocale().toString(m.total()) + (historic() ? " in range    ·    " : " today    ·    ") + QString::number(m.minutes.size()) +
-            " active min    ·    " + compact(m.peakMinute()) + " peak/min   ·   API est. "+m.money());
+        bars->setOverview(home);
+        if (!usageBox->isHidden())
+            bars->set(m,endAt,step,home?0:metric->currentIndex(),home?"Total":metric->currentText(),first,historic() ? rangeStart/60 : -1);
+        trafficHeading->setText(home ? (chosen.isEmpty() ? QString("Token traffic") : QString("Selected session")) :
+                                metric->currentIndex() == 0 ? QString("Token traffic") : metric->currentText());
+        const auto focus = it == groups.cend() ? QString() : chosen + "    ·    " +
+            QLocale().toString(m.total()) + (historic() ? " in range    ·    " : " today    ·    ");
+        summary->setText(focus + QString::number(m.minutes.size()) + " active min    ·    " +
+                         compact(m.peakMinute()) + " peak/min");
         if (historic() && !past.collectionError.isEmpty()) {
             summary->setText("Range unavailable · "+past.collectionError);
             selection->setText("Could not read the selected range");
@@ -1455,14 +1689,14 @@ class Window : public QWidget {
         if (historic()) selection->setToolTip(selection->text()+"\n"+summary->text());
     }
     void fill() {
-        if (tabs->currentIndex()==8) return;
+        if (navigating || !showsUsage()) return;
         rebuildScope();
         const auto &groups = scoped;
         QSignalBlocker block(table);
         table->setSortingEnabled(false);
         table->clearSelection();
         const auto scope = first<0 ? sourceTotal : sourceTotal.slice(first,end);
-        if (tabs->currentIndex()==5) {
+        if (currentPage == Page::History) {
             // Scope every number in the header to the selected provider and range.
             const bool known=scope.records>0;
             auto amount=[&](qint64 n){ return known ? compact(n) : QString("—"); };
@@ -1474,14 +1708,10 @@ class Window : public QWidget {
             const QStringList notes{known ? compact(scope.fresh+scope.output)+" excluding reads" : QString(missing),
                 amount(scope.output)+" output",scope.cacheRate() >= 0 ? scope.cacheLabel()+" input hit rate" : "Cache rate unknown",
                 QString("%1 / %2 priced").arg(scope.priced).arg(scope.records)};
-            const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
-            for (int i=0;i<cards.size();++i) {
-                cards[i]->setText(names[i]+"<br><span style='font-size:22px;color:"+colors[i]+"'><b>"+
-                    values[i].toHtmlEscaped()+"</b></span><br><span style='font-size:12px;color:#a7a8b3'>"+notes[i]+"</span>");
-                cards[i]->setToolTip(names[i]+" · "+values[i]+" · "+notes[i]);
-                if (i==2) cards[i]->setToolTip(cards[i]->toolTip()+"\n"+scope.cacheCoverage());
-                cards[i]->show();
-            }
+            for (int i = 0; i < cards.size(); ++i)
+                setReading(i, names.at(i), values.at(i), notes.at(i));
+            cards.at(2)->setToolTip(cards.at(2)->toolTip()+"\n"+scope.cacheCoverage());
+            arrangeReadings();
         }
         selection->setText(first<0 ? (historic() ? QString("Range  ·  %1  ·  %2")
                            .arg(scope.records==1 ? QString("1 record") : QString("%1 records").arg(scope.records),
@@ -1490,15 +1720,27 @@ class Window : public QWidget {
                            QLocale().toString(scope.total())+" tokens   ·   "+QString::number(scope.records)+" records");
         if (historic() && past.partial && past.collectionError.isEmpty())
             selection->setText("Partial range   ·   "+selection->text());
-        if (group->currentIndex()==3 && !historic()) {
+        if (group->currentIndex()==3 && !historic() && first < 0) {
             const auto estimates=data.estimates();
             QStringList counts;
             for (auto it=estimates.begin();it!=estimates.end();++it) counts<<it.key()+" "+QString::number(it.value().toInt());
-            if (source.isEmpty()) selection->setText(counts.isEmpty() ? "No active agents detected" : "Estimated active   ·   "+counts.join("   ·   "));
-            selection->setToolTip("Larger of recent or busy sessions plus recent subagents, or nested AI commands per provider. Waiting commands can count.");
+            if (source.isEmpty()) {
+                const auto count = counts.isEmpty() ? QString("No active agents detected") :
+                                   "Estimated active   ·   " + counts.join("   ·   ");
+                selection->setText(count);
+                if (currentPage == Page::Agents && !cards.isEmpty() && slotId("dashboard",0)==25)
+                    cards.constFirst()->setToolTip(Qt::convertFromPlainText(count +
+                        "\nFor each provider, use the larger of active sessions plus subagents in the past minute "
+                        "or nested AI commands. The Active filter includes two minutes of activity."));
+            }
         }
         table->setRowCount(int(groups.size()));
         const bool liveSession = !historic() && group->currentIndex()>=2;
+        const bool rollingCache = currentPage == Page::Agents && first < 0 && columns->currentIndex() == 0;
+        table->horizontalHeaderItem(14)->setToolTip(rollingCache ?
+            "Share of input read from cache in the last 15 minutes" : "Share of input read from cache for this row");
+        if (liveSession && first < 0) activityCells->setTrends(groups, data.now);
+        else activityCells->setTrends({}, 0);
         const int prices=15+int(detailNames().size()), live=prices+5;
         auto header=table->horizontalHeader();
         for (int j=0;j<table->columnCount();++j) {
@@ -1512,81 +1754,183 @@ class Window : public QWidget {
             case 4: show|=j>=prices && j<live; break;
             default: show=true;
             }
+            if (j >= modelColumn) show = liveSession && (columns->currentIndex() == 0 || columns->currentIndex() == 5)
+                                              && (j != chartColumn || first < 0);
             table->setColumnHidden(j,!show || (!liveSession && j>=live));
         }
         header->setSectionResizeMode(0,columns->currentIndex()==0 ? QHeaderView::Fixed : QHeaderView::Interactive);
         fitOverview();
         table->horizontalHeaderItem(0)->setTextAlignment(Qt::AlignLeft|Qt::AlignVCenter);
-        table->horizontalHeaderItem(0)->setText(liveSession ? "Activity   ·   model   ·   session" : !source.isEmpty() && group->currentIndex()==0 ? "Day" : group->currentText());
-        table->verticalHeader()->setDefaultSectionSize(liveSession ? (dense?42:50) : (dense?30:38));
+        table->horizontalHeaderItem(0)->setText(!source.isEmpty() && group->currentIndex()==0 ? "Day" : group->currentText());
+        table->horizontalHeaderItem(1)->setText(first >= 0 ? "Selected" : historic() ? "Total" : "Today");
+        table->verticalHeader()->setDefaultSectionSize(Dashboard::typeSize(liveSession ? (dense?46:58) : (dense?32:40)));
         if (table->isColumnHidden(header->sortIndicatorSection())) table->sortByColumn(1,Qt::DescendingOrder);
         int r = 0;
         for (auto [name,source] : groups.asKeyValueRange()) {
             const auto m = first < 0 ? source : source.slice(first,end);
             if (first>=0 && !m.records) continue;
+            const auto activity = liveSession ? data.activity.value(name) : QJsonObject{};
             auto title = new QTableWidgetItem(name);
             title->setData(Qt::UserRole,name);
             if (!historic() && group->currentIndex()>=2) {
                 const auto busy = data.busy.contains(name);
                 const auto t = busy ? data.busy.value(name) : data.lastSeen.value(name);
-                auto state = busy ? "Busy" : t>=data.now-120 ? "Recent" : "Quiet";
+                auto state = data.agentState(name);
+                if (!state.isEmpty()) state[0] = state.at(0).toUpper();
                 auto detail = QString("%1 · %2s · %3 · %4").arg(state).arg(qMax<qint64>(0,data.now-t))
                     .arg(data.sessionModels.value(name,"—"),name);
                 if (data.jobs.contains(name)) detail.prepend(QString("%1 jobs · ").arg(data.jobs.value(name).size()));
                 if (!data.subagents.value(name).isEmpty()) detail.prepend(QString("%1 subs · ").arg(data.subagents.value(name).size()));
                 const auto reasons=reviewLabel(name);
                 if (!reasons.isEmpty()) detail.prepend(reasons+" · ");
-                const auto displayName=data.sessionNames.contains(name) ? data.sessionNames.value(name)+" · "+name : name;
-                if (data.sessionNames.contains(name)) detail.prepend(data.sessionNames.value(name)+" · ");
-                title->setText(QString("%1 · %2s    %3").arg(state).arg(qMax<qint64>(0,data.now-t))
-                    .arg(data.sessionModels.value(name,"—"))+"\n"+displayName+(reasons.isEmpty()?QString():"  ·  "+reasons));
-                title->setData(Qt::UserRole+1,detail);
-                title->setForeground(QColor(!reasons.isEmpty() ? "#f4be76" : busy ? "#62ddbd" : "#abc5dd"));
+                const auto label = data.sessionNames.value(name);
+                const auto model = data.sessionModels.value(name, "—");
+                const auto seconds = (std::max)(qint64(0), data.now - t);
+                const auto age = !t ? QString() : seconds >= 3600 ? QString("%1h %2m").arg(seconds / 3600).arg(seconds % 3600 / 60) :
+                                 seconds >= 60 ? QString("%1m").arg(seconds / 60) : QString("%1s").arg(seconds);
+                const auto caption = label.isEmpty() ? name.section(" · ",0,0) : label;
+                QStringList sub;
+                if (!age.isEmpty()) sub << (age + (busy ? " busy" : " ago"));
+                if (!reasons.isEmpty()) sub << reasons;
+                sub << (label.isEmpty() ? name.section(" · ",1) : name);
+                if (!label.isEmpty()) detail.prepend(label+" · ");
+                title->setText(caption);
+                title->setData(ActivityDelegate::State, state);
+                title->setData(ActivityDelegate::Subtitle, sub.join("   ·   "));
+                title->setData(ActivityDelegate::Attention, !reasons.isEmpty());
+                title->setData(Qt::AccessibleTextRole, detail);
+                title->setData(Qt::UserRole+1, detail);
+                auto *modelItem = new QTableWidgetItem(model);
+                modelItem->setToolTip(Qt::convertFromPlainText(model));
+                table->setItem(r,modelColumn,modelItem);
+                auto *statusItem = new QTableWidgetItem(state);
+                statusItem->setData(ActivityDelegate::State,state);
+                statusItem->setData(ActivityDelegate::Attention,!reasons.isEmpty());
+                statusItem->setToolTip(Qt::convertFromPlainText(detail));
+                table->setItem(r,statusColumn,statusItem);
+                auto *plotItem = new QTableWidgetItem;
+                plotItem->setData(Qt::UserRole,name);
+                plotItem->setData(ActivityDelegate::State,state);
+                plotItem->setData(ActivityDelegate::Attention,!reasons.isEmpty());
+                const auto recent = activity.value("last15mRecords");
+                if (recent.isDouble()) plotItem->setData(Qt::DisplayRole,recent.toInteger());
+                const auto activityTip = "Fresh input and output per clock minute, including this minute. Sort by responses in the last 15 minutes.";
+                plotItem->setData(Qt::AccessibleTextRole,activityTip);
+                plotItem->setToolTip(activityTip);
+                table->setItem(r,chartColumn,plotItem);
             }
             QStringList hints{liveSession ? title->data(Qt::UserRole+1).toString() : title->text()};
             for (QJsonValue job : data.jobs.value(name))
                 hints<<QString("%1 · PID %2 · %3").arg(job["id"].toString()).arg(job["pid"].toInt()).arg(job["tools"].toArray().toVariantList().isEmpty() ? "Shell" : job["tools"].toVariant().toStringList().join(" + "));
-            title->setToolTip(hints.join("\n"));
+            if (liveSession && first < 0) hints << "Bars show fresh input and output per clock minute, including this minute.";
+            title->setToolTip(Qt::convertFromPlainText(hints.join("\n")));
             table->setItem(r,0,title);
             int c = 1;
             auto cell = [&](qint64 n, qint64 known = -1) {
+                // Build the requested column set. Responsive session fields
+                // remain populated so a resize can reveal them immediately.
+                if (table->isColumnHidden(c)) { ++c; return; }
                 auto item = new QTableWidgetItem;
                 item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
                 if (known==0 || n<0) item->setText("—");
                 else item->setData(Qt::DisplayRole,n);
                 if (known>=0) {
                     item->setToolTip(QString("%1 of %2 records report this field").arg(known).arg(m.records));
-                    if (known<m.records) item->setForeground(QColor("#f4be76"));
+                    if (known<m.records) {
+                        item->setForeground(Dashboard::warning);
+                        item->setData(ActivityDelegate::Partial, true);
+                    }
                 }
                 table->setItem(r,c++,item);
             };
-            cell(m.total()); cell(m.fresh); cell(m.cached,m.cacheKnown()); cell(m.output); cell(m.fresh+m.output);
+            auto cacheCell = [&](bool percentage) {
+                if (table->isColumnHidden(c) && !(percentage && liveSession && columns->currentIndex()==0)) {
+                    ++c;
+                    return;
+                }
+                auto *item = new QTableWidgetItem;
+                item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
+                if (percentage) item->setData(ActivityDelegate::Format,ActivityDelegate::Percentage);
+                bool partial;
+                if (percentage && rollingCache) {
+                    const auto rate = activity.value("last15mCachePct");
+                    if (rate.isDouble()) item->setData(Qt::DisplayRole,rate.toDouble());
+                    else item->setText("—");
+                    partial = activity.value("last15mCachePartial").toBool();
+                    const auto records = activity.value("last15mRecords").toInteger();
+                    item->setToolTip(records ? QString("Cache reads reported in %1 of %2 records in the last 15 minutes")
+                        .arg(activity.value("last15mCacheKnown").toInteger()).arg(records) :
+                        QString("No cache measurements in the last 15 minutes"));
+                } else {
+                    const auto evidence = m.cacheEvidence();
+                    partial = evidence == 1;
+                    if (!evidence || (percentage && m.cacheRate() < 0)) item->setText("—");
+                    else if (percentage) item->setData(Qt::DisplayRole,m.cacheRate());
+                    else item->setData(Qt::DisplayRole,m.cached);
+                    item->setToolTip(m.cacheCoverage());
+                }
+                if (partial) {
+                    item->setForeground(Dashboard::warning);
+                    item->setData(ActivityDelegate::Partial,true);
+                }
+                table->setItem(r,c++,item);
+            };
+            cell(m.total()); cell(m.fresh); cacheCell(false); cell(m.output); cell(m.fresh+m.output);
             cell(m.records); cell(m.write,m.writesKnown); cell(m.thinking,m.thinkingKnown);
-            cell(m.minutes.size()); cell(m.peakMinute()); cell(m.peak); cell(m.longInput);
-            cell(m.metric(11)); cell(m.metric(10),m.cacheKnown());
-            for (int k=0;k<detailNames().size();++k) cell(m.metric(k+12),m.samples.value(detailNames()[k]));
+            cell(m.minutes.size());
+            if (table->isColumnHidden(c)) ++c;
+            else cell(m.peakMinute());
+            cell(m.peak); cell(m.longInput);
+            cell(m.metric(11)); cacheCell(true);
+            for (int k = 0; k < detailNames().size(); ++k) {
+                if (table->isColumnHidden(c)) ++c;
+                else cell(m.metric(k+12),m.samples.value(detailNames().at(k)));
+            }
             for (double dollars : {m.usd(),m.inputUSD,m.cachedUSD,m.writeUSD,m.outputUSD}) {
+                if (table->isColumnHidden(c)) { ++c; continue; }
                 auto price=new QTableWidgetItem;
                 if (m.priced) price->setData(Qt::DisplayRole,qRound64(dollars*1e9)/1e9);
                 else price->setText("—");
-                if (m.priced<m.records) price->setForeground(QColor("#f4be76"));
-                price->setToolTip(QString("Standard API equivalent in USD · %1/%2 priced · %3 assumptions · excludes plan fees").arg(m.priced).arg(m.records).arg(m.assumed));
+                price->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                price->setData(ActivityDelegate::Format, ActivityDelegate::Dollars);
+                if (m.priced<m.records) {
+                    price->setForeground(Dashboard::warning);
+                    price->setData(ActivityDelegate::Partial, true);
+                }
+                price->setToolTip(QString("Standard API equivalent in USD · %1/%2 priced · %3 assumptions · excludes plan fees")
+                    .arg(m.priced).arg(m.records).arg(m.assumed) + (m.priced ? "\n$" + QLocale().toString(dollars,'g',9) : QString()));
                 table->setItem(r,c++,price);
             }
             if (liveSession) {
-                const auto activity = data.activity.value(name);
-                cell(activity.value("last15mUncached").toInteger());
-                cell(activity.value("last15mOutput").toInteger());
-                cell(activity.value("last15mRecords").toInteger());
+                cell(activity.value("last15mUncached").toInteger(-1));
+                cell(activity.value("last15mOutput").toInteger(-1));
+                cell(activity.value("last15mRecords").toInteger(-1));
                 auto delta = new QTableWidgetItem;
-                delta->setData(Qt::DisplayRole,activity.value("delta15mUncached").toInteger());
+                const auto change = activity.value("delta15mUncached");
+                if (change.isDouble()) delta->setData(Qt::DisplayRole, change.toInteger());
+                else delta->setText("—");
                 delta->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
+                delta->setData(ActivityDelegate::Format, ActivityDelegate::Delta);
                 table->setItem(r,c,delta);
             }
             ++r;
         }
         table->setRowCount(r);
         table->setSortingEnabled(true);
+        table->setAccessibleName(liveSession ? QString("Sessions, %1 shown").arg(r) : group->currentText());
+        if (liveSession) table->horizontalHeaderItem(0)->setText(QString("Sessions  ·  %1").arg(QLocale().toString(r)));
+        if (!r && liveSession) {
+            const auto scope = view->currentData().toString();
+            const auto title = !agentSearch->text().isEmpty() || first >= 0 ? "No matching sessions" :
+                               scope == "attention" ? "No review signals" : scope == "waiting" ? "No waiting sessions" :
+                               scope == "running" ? "No running sessions" : scope == "today" ? "No sessions recorded today" :
+                               "No active sessions";
+            emptyTitle->setText(data.collectionError.isEmpty() ? title : "Collection unavailable");
+            showAll->setVisible(!data.sessions.isEmpty() || first >= 0 || !agentSearch->text().isEmpty());
+            emptyState->setGeometry(table->viewport()->rect());
+            emptyState->raise();
+        }
+        emptyState->setVisible(!r && liveSession);
         if (period->currentIndex() && !historic())
             selection->setText(history.isRunning() ? "Reading history…   ·   Today shown" : "Today shown   ·   Load range to apply dates");
         if (!groups.contains(chosen)) chosen.clear();
@@ -1620,18 +1964,24 @@ public:
         shell->setSpacing(0);
         shell->setContentsMargins(0,0,0,0);
         rail->setObjectName("rail");
-        rail->setFixedWidth(280);
+        rail->setFixedWidth(240);
         shell->addWidget(rail);
         auto side=new QVBoxLayout(rail);
-        side->setContentsMargins(12,17,12,12);
+        side->setContentsMargins(10,18,10,12);
+        side->setSpacing(8);
         auto brand=new QHBoxLayout;
         auto logo=new QLabel;
-        logo->setPixmap(icon().pixmap(38,38));
-        brand->addSpacing(5);
+        logo->setPixmap(icon().pixmap(34,34));
+        brandName->setObjectName("brand");
+        brandName->setText(TestProfile::interactive()
+            ? "AgentMeter<br><span style='font-size:12px;color:#ffc65b'>TEST PROFILE</span>" : "AgentMeter");
+        brandName->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        brand->setSpacing(9);
+        brand->addSpacing(3);
         brand->addWidget(logo);
         brand->addWidget(brandName,1);
         side->addLayout(brand);
-        auto scroll=new QScrollArea;
+        auto *scroll = navigation;
         scroll->setObjectName("navigationScroll");
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
@@ -1649,44 +1999,48 @@ public:
             nav->addWidget(caption);
             return caption;
         };
-        section("MONITOR");
-        // The two tab models retain selection and handle keyboard shortcuts.
-        tabs->setParent(this);
-        tabs->setObjectName("dashboardPages");
-        sources->setParent(this);
-        tabs->hide(); sources->hide();
-        for (QString page : {"Agents","Performance","Disk I/O","Local AI","Diagnostics","History","Quotas","Fleet","Workspace"}) {
-            int i=tabs->addTab(page);
-            auto link=new QPushButton(sectionIcon(i),"  "+page);
+        nav->addSpacing(3);
+        const auto &sections = Dashboard::sections();
+        for (int i = 0; i < sections.size(); ++i) {
+            const auto label = QString::fromLatin1(sections.at(i).name);
+            auto *link = new QPushButton(sectionIcon(i),"  " + label);
             link->setObjectName("nav");
+            link->setAccessibleName(label);
             link->setCheckable(true);
-            link->setIconSize(QSize(19,19));
+            link->setIconSize(QSize(20,20));
+            link->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
             link->setCursor(Qt::PointingHandCursor);
-            auto shortcut=new QShortcut(QKeySequence("Ctrl+"+QString::number(i+1)),this);
-            link->setToolTip(page+"   "+shortcut->key().toString(QKeySequence::NativeText));
+            auto *shortcut = new QShortcut(QKeySequence("Ctrl+" + QString::number(i+1)), this);
+            link->setToolTip(label + "   " + shortcut->key().toString(QKeySequence::NativeText));
             shortcut->setAutoRepeat(false);
             connect(shortcut,&QShortcut::activated,link,&QPushButton::click);
-            links<<link;
+            links << link;
             nav->addWidget(link);
-            connect(link,&QPushButton::clicked,this,[this,i,scroll,link]{
-                if (!source.isEmpty()) sources->setCurrentIndex(0);
-                tabs->setCurrentIndex(i);
-                scroll->ensureWidgetVisible(link,0,2);
-                highlight();
-            });
+            connect(link,&QPushButton::clicked,this,[this,i] { openSection(i); });
         }
-        nav->addSpacing(10);
-        providerCaption=section("TOKENS TODAY   ·   QUOTA LEFT");
+        nav->addSpacing(13);
+        providerCaption = section("PROVIDERS TODAY");
+        providerLayout->setSpacing(2);
         nav->addLayout(providerLayout);
         nav->addStretch();
-        auto settings=new QPushButton("Settings");
+        auto *settings = settingsAction;
         settings->setObjectName("dashboardSettings");
         settings->setEnabled(!TestProfile::interactive());
-        auto widget=new QPushButton("Widget");
+        auto *widget = widgetAction;
         widget->setObjectName("toggleWidget");
-        auto actions=new QHBoxLayout;
-        actions->addWidget(settings,1);
-        actions->addWidget(widget,1);
+        auto *actions = new QVBoxLayout;
+        actions->setSpacing(2);
+        settings->setToolTip("Settings   " + QKeySequence("Ctrl+,").toString(QKeySequence::NativeText));
+        widget->setToolTip("Show or hide the floating usage widget");
+        actions->addWidget(widget);
+        actions->addWidget(settings);
+        actions->addWidget(collapseAction);
+        collapseAction->setObjectName("toggleSidebar");
+        collapseAction->setCursor(Qt::PointingHandCursor);
+        connect(collapseAction,&QPushButton::clicked,this,[this] {
+            prefs.setValue("collapseSidebar", !collapsed);
+            arrangeDashboard();
+        });
         side->addLayout(actions);
         connect(widget,&QPushButton::clicked,this,&Window::toggleWidget);
         connect(settings,&QPushButton::clicked,this,&Window::customize);
@@ -1699,59 +2053,77 @@ public:
         auto layout = new QVBoxLayout(page);
         layout->setContentsMargins(20,16,20,14);
         layout->setSpacing(12);
-        auto head=new QHBoxLayout;
         heading->setObjectName("heading");
         heading->setTextFormat(Qt::PlainText);
-        heading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-        head->addWidget(heading,1);
+        heading->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
         status->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
-        status->setMinimumWidth(68);
+        status->setTextFormat(Qt::RichText);
+        status->setMinimumWidth(100);
+        status->setMaximumWidth(295);
+        status->setWordWrap(false);
+        status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         status->setObjectName("status");
-        auto connection=new QPushButton("Connect usage…");
         connection->setEnabled(!TestProfile::interactive());
         connection->setToolTip("Connect Claude Code, Codex and Antigravity usage in Settings");
         connect(connection,&QPushButton::clicked,this,&Window::customize);
-        connect(tabs,&QTabBar::currentChanged,connection,[connection](int index){connection->setVisible(index==6);});
         connection->hide();
-        head->addWidget(connection);
-        head->addWidget(status);
-        layout->addLayout(head);
-        strip->setHorizontalSpacing(10);
+        sectionTabs->activated = [this](Page selected) { navigate(selected); };
+        toolbar->setHorizontalSpacing(18);
+        toolbar->setVerticalSpacing(8);
+        toolbar->addWidget(heading,0,0);
+        toolbar->addWidget(sectionTabs,0,1);
+        toolbar->addWidget(connection,0,2);
+        toolbar->addWidget(status,0,3);
+        toolbar->setColumnStretch(1,1);
+        layout->addLayout(toolbar);
+        metrics->setObjectName("metrics");
+        strip->setContentsMargins(3,10,3,10);
+        strip->setSpacing(6);
         for (int i=0;i<4;++i) {
-            auto label = new QLabel;
-            label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-            label->setMinimumWidth(174);
-            label->setObjectName("tile");
-            label->setWordWrap(true);
+            auto *label = new SummaryReading(metrics);
             strip->addWidget(label,0,i);
             cards.append(label);
         }
-        layout->addLayout(strip);
-        sources->setAccessibleName("Usage by provider today");
-        sources->addTab("All sources");
-        sources->setExpanding(false);
-        sources->setUsesScrollButtons(true);
+        layout->addWidget(metrics);
+        sources->setObjectName("historyProvider");
+        sources->setAccessibleName("Usage provider");
+        sources->addItem("All providers", QString());
+        sources->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        sources->setMinimumContentsLength(7);
+        sources->setMaximumWidth(260);
 
-        for (const auto &label : {"Daily","Models","Sessions","Live agents"}) breakdown->addTab(label);
-        breakdown->setAccessibleName("Provider breakdown");
-        breakdown->hide();
         layout->addWidget(insights,1);
         layout->addWidget(traffic,1);
         auto fleetLayout=new QVBoxLayout(fleetPage);
+        fleetLayout->setContentsMargins(0,0,0,0);
         auto fleetHead=new QHBoxLayout;
-        auto chooseFolder=new QPushButton("Choose reports folder…");
+        auto chooseFolder=new QPushButton("Reports folder…");
         fleetHead->addWidget(fleetBanner,1);
-        auto methods=new QHBoxLayout;
-        auto folders=new QHBoxLayout;
+        auto *methods = new QHBoxLayout;
+        auto *folders = new QHBoxLayout;
+        auto *options = new QPushButton("More…");
+        options->setAccessibleName("More connection options");
+        options->setToolTip("Remote setup, aggregator settings and reporter discovery");
+        options->setCheckable(true);
         methods->addWidget(addConnection);
-        auto setupButton=new QPushButton("Remote setup…");
-        methods->addWidget(setupButton);
-        connect(setupButton,&QPushButton::clicked,this,&Window::remoteSetup);
-        auto hubButton=new QPushButton("Aggregator…");
-        methods->addWidget(hubButton);
-        connect(hubButton,&QPushButton::clicked,this,&Window::configureHub);
+        methods->addWidget(chooseFolder);
         methods->addStretch();
-        folders->addWidget(chooseFolder);
+        methods->addWidget(options);
+        auto *extra = new QWidget;
+        auto *tools = new QVBoxLayout(extra);
+        tools->setContentsMargins(0,0,0,0);
+        auto *setup = new QHBoxLayout;
+        auto *setupButton = new QPushButton("Remote setup…");
+        setup->addWidget(setupButton);
+        connect(setupButton,&QPushButton::clicked,this,&Window::remoteSetup);
+        auto *hubButton = new QPushButton("Aggregator…");
+        setup->addWidget(hubButton);
+        setup->addStretch();
+        tools->addLayout(setup);
+        tools->addWidget(new DiscoveryPanel(extra));
+        extra->hide();
+        connect(hubButton,&QPushButton::clicked,this,&Window::configureHub);
+        connect(options,&QPushButton::toggled,extra,&QWidget::setVisible);
         folders->addWidget(folderState,1);
         folderState->setTextFormat(Qt::PlainText);
         folderState->setMinimumWidth(0);
@@ -1760,11 +2132,18 @@ public:
         connect(disconnectFolder,&QPushButton::clicked,this,[this]{prefs.remove("fleetFolder");refreshFleet();});
         fleetLayout->addLayout(methods);
         fleetLayout->addLayout(folders);
-        fleetLayout->addWidget(new DiscoveryPanel(fleetPage));
+        fleetLayout->addWidget(extra);
         fleetBanner->setTextFormat(Qt::PlainText);
         fleetBanner->setWordWrap(true);
         fleetLayout->addLayout(fleetHead);
-        auto manage=new QHBoxLayout;
+        auto *manage = new QHBoxLayout(connectionControls);
+        manage->setContentsMargins(0,0,0,0);
+        for (auto *label : {fleetBanner, connectionState, folderState}) {
+            label->setObjectName("subtle");
+            label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        }
+        folderState->hide();
+        disconnectFolder->hide();
 
         connections->setAccessibleName("SSH hosts");
         connect(connections,&QComboBox::currentTextChanged,this,&Window::connectionButtons);
@@ -1779,7 +2158,7 @@ public:
         connectionButtons();
         connections->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         manage->addWidget(connections,1); manage->addWidget(retryPolling); manage->addWidget(pausePolling); manage->addWidget(forgetConnection);
-        fleetLayout->addLayout(manage);
+        fleetLayout->addWidget(connectionControls);
         connectionState->setWordWrap(true);
         connectionState->setTextFormat(Qt::PlainText);
         fleetLayout->addWidget(connectionState);
@@ -1802,7 +2181,12 @@ public:
         hosts->setColumnWidth(1,145);
         hosts->setColumnWidth(2,105);
         hosts->setColumnWidth(3,68);
-        hosts->setMinimumHeight(150);
+        hosts->setMinimumHeight(165);
+        hosts->setAccessibleName("Machines and connected providers");
+        hosts->setAlternatingRowColors(true);
+        hosts->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        hosts->setMouseTracking(true);
+        fleetLayout->addWidget(hosts,1);
         auto trendControls=new QHBoxLayout;
         fleetHost->setAccessibleName("History host");
         fleetField->addItems({"AI CPU","AI memory","AI write rate","Runtime CPU"});
@@ -1815,7 +2199,6 @@ public:
         fleetLayout->addWidget(costHost);
         fleetLayout->addWidget(costTable);
         connect(costHost,&QComboBox::currentIndexChanged,this,[this]{costTable->load(comparisons.value(costHost->currentData().toString()));});
-        fleetLayout->addWidget(hosts,1);
         connect(fleetHost,&QComboBox::currentIndexChanged,this,[this]{drawHistory();});
         connect(fleetField,&QComboBox::currentIndexChanged,this,[this]{drawHistory();});
         drawHistory();
@@ -1825,9 +2208,8 @@ public:
             fleetBanner->setText("Test profile  ·  Discovery and remote access are disabled.");
         }
         fleetPage->hide();
-        layout->addWidget(analysis,1);
-        analysis->sectionChanged = [this] { resetScroll(); };
-        analysis->hide();
+        layout->addWidget(details,1);
+        details->hide();
         connect(chooseFolder,&QPushButton::clicked,this,[this] {
             auto path=QFileDialog::getExistingDirectory(this,"Private Fleet reports folder");
             if (!path.isEmpty()) { prefs.setValue("fleetFolder",path); refreshFleet(); }
@@ -1838,12 +2220,21 @@ public:
             if (view.folder==prefs.value("fleetFolder").toString()) renderFleet(view);
             if (readAgain) { readAgain=false; refreshFleet(); }
         });
-        auto body = new QVBoxLayout(traffic);
-        body->setSpacing(8);
+        body->setSpacing(10);
         body->setContentsMargins(0,0,0,0);
-        auto dates = new QHBoxLayout;
+        dateControls->setContentsMargins(0,0,0,0);
+        auto *dateScope = new QHBoxLayout;
+        auto *dates = new QHBoxLayout;
         period->addItems({"Today","7 days","Month","30 days","All time","Custom"});
-        dates->addWidget(period);
+        period->setAccessibleName("History period");
+        from->setAccessibleName("First date");
+        through->setAccessibleName("Last date");
+        dateScope->addWidget(sources, 2);
+        dateScope->addWidget(period);
+        dateScope->addWidget(group);
+        dateScope->addStretch(1);
+        dateControls->addLayout(dateScope);
+        dateControls->addLayout(dates);
         for (auto *date : {from,through}) {
             date->setCalendarPopup(true);
             date->setDisplayFormat("yyyy-MM-dd");
@@ -1853,13 +2244,16 @@ public:
         load->setToolTip("Read saved measurements for the selected dates. The live collector keeps importing in the background.");
         dates->addWidget(load);
         dates->addStretch();
-        body->addLayout(dates);
-        body->addWidget(breakdown);
-        auto chartHead = new QHBoxLayout;
+        body->addWidget(datesPanel);
+        auto *graphs = new QVBoxLayout(graphPanel);
+        graphs->setContentsMargins(0,0,0,0);
+        auto *chartHead = new QHBoxLayout;
         summary->setTextFormat(Qt::PlainText);
         selection->setTextFormat(Qt::PlainText);
         summary->setMinimumWidth(120);
         summary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        summary->setWordWrap(true);
+        summary->setObjectName("subtle");
         chartHead->addWidget(summary,1);
         metric->addItems({"Total","Fresh input","Cache reads","Output","Excl. reads","Records","Writes","Thinking","Max excl.","Long input","Cache hit %","Avg output"});
         metric->addItems({"5m cache writes","1h cache writes","Web searches","Web fetches","Mean turn (ms)","Mean first token (ms)",
@@ -1867,11 +2261,18 @@ public:
         metric->addItems({"Decode tok/s","Prefill tok/s","Mean reported tok/s","Audio input","Audio output","Prediction accepted","Prediction rejected","Tool prompt tokens",
                           "Tool calls","Normal stops","Limit stops","Tool stops","Safety stops","Failed records","Other stops","Mean queue (ms)"});
         metric->addItem("API cost");
-        chartHead->addWidget(metric);
-        range->addItems({"Last hour  ·  1 min","Last 5 hours  ·  5 min","Today  ·  30 min"});
-        chartHead->addWidget(range);
-        body->addLayout(chartHead);
-        auto charts=new QHBoxLayout;
+        metric->setAccessibleName("Timeline measure");
+        metric->setMinimumContentsLength(8);
+        metric->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        metric->setMaximumWidth(210);
+        range->addItems({"1h · 1 min","5h · 5 min","Day · 30 min"});
+        range->setMaximumWidth(136);
+        range->setAccessibleName("Timeline range and interval");
+        legend->setObjectName("subtle");
+        legend->setWordWrap(true);
+        range->setToolTip("Last hour, last 5 hours or today, by clock interval");
+        chartHead->addWidget(metric,1);
+        graphs->addLayout(chartHead);
         auto left=new QVBoxLayout(usageBox);
         auto right=new QVBoxLayout(cpuBox);
         for (auto box : {usageBox,cpuBox}) {
@@ -1883,45 +2284,91 @@ public:
             title->setWordWrap(true);
             title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         }
-        left->addWidget(trafficHeading);
+        auto *trendTitle = new QHBoxLayout;
+        trendTitle->addWidget(trafficHeading, 1);
+        trendTitle->addWidget(range);
+        left->addLayout(trendTitle);
         left->addWidget(legend);
         left->addWidget(bars);
         right->addWidget(cpuHeading);
         right->addWidget(cpu);
-        cpu->setMinimumHeight(110);
+        cpu->setOverview();
+        cpuHeading->setMinimumHeight(range->sizeHint().height());
         cpu->setAccessibleName("AI CPU history. Click a sample to inspect performance.");
-        cpu->inspect=[this](qint64){ tabs->setCurrentIndex(1); };
-        body->addLayout(charts);
+        cpu->inspect=[this](qint64){ navigate(Page::Performance); };
+        graphs->addLayout(charts);
+        graphPanel->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Maximum);
+        body->addWidget(graphPanel);
         selection->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         selection->setMinimumWidth(65);
-        auto controls = new QHBoxLayout;
         group->addItems({"Providers","Models","Sessions","Live agents"});
-        controls->addWidget(group);
-        controls->addWidget(selection);
+        group->setAccessibleName("Usage breakdown");
+        selection->setObjectName("subtle");
+        selection->setWordWrap(true);
         bars->inspect = [this](qint64 lo,qint64 hi){first=lo; end=hi; if (group->currentIndex()!=1) chosen.clear(); fill();};
-        controls->setStretchFactor(selection,1);
         columns->addItems({"Overview","Tokens","Timing","Outcomes","Cost","All columns"});
         columns->setAccessibleName("Table columns");
+        columns->setMaximumWidth(160);
         if (!testing) columns->setCurrentIndex(qBound(0,prefs.value("columnSet",0).toInt(),5));
-        controls->addWidget(columns);
         connect(columns,&QComboBox::currentIndexChanged,this,[this](int i){
             if (!testing) prefs.setValue("columnSet",i);
+            table->clearContents();
             fill();
         });
-        controls->addWidget(clear);
-        body->addLayout(controls);
-        auto filters=new QHBoxLayout(triage);
-        filters->setContentsMargins(0,0,0,0);
-        view->addItem("Busy or recent","recent");
+        auto *scopeControls = new QHBoxLayout;
+        scopeControls->addStretch(0);
+        scopeControls->addWidget(selection,1);
+        scopeControls->addWidget(columns);
+        scopeControls->addWidget(clear);
+        auto *searchControls = new QHBoxLayout(triage);
+        searchControls->setContentsMargins(0,0,0,0);
+        view->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        view->setMinimumContentsLength(12);
+        view->setAccessibleName("Agent filter");
+        view->setObjectName("agentView");
+        view->addItem("Active","recent");
         view->addItem("Running","running");
+        view->addItem("Waiting","waiting");
         view->addItem("Needs attention","attention");
         view->addItem("All sessions today","today");
-        if (!testing) view->setCurrentIndex(qBound(0,prefs.value("agentView",0).toInt(),3));
-        agentSearch->setPlaceholderText("Search provider, model, session, PID, job or child");
+        view->setItemData(0,"Busy now or active in the last two minutes",Qt::ToolTipRole);
+        if (!testing) {
+            // Older dashboards saved the row number before Waiting was added.
+            static const QStringList legacy = {"recent","running","attention","today"};
+            const auto scope = prefs.value("agentScope",legacy.value(prefs.value("agentView",0).toInt())).toString();
+            view->setCurrentIndex((std::max)(0,view->findData(scope)));
+        }
+        agentSearch->setObjectName("agentSearch");
+        agentSearch->setAccessibleName("Search sessions");
+        agentSearch->setPlaceholderText("Search sessions");
+        agentSearch->setMinimumWidth(92);
+        agentSearch->setToolTip("Search by provider, model, session, PID, job or child   " +
+                                QKeySequence(QKeySequence::Find).toString(QKeySequence::NativeText));
         agentSearch->setClearButtonEnabled(true);
-        filters->addWidget(view);
-        filters->addWidget(agentSearch);
-        body->addWidget(triage);
+        scopeTabs->setObjectName("agentChoices");
+        scopeTabs->setProperty("segmented",true);
+        scopeTabs->setAccessibleName("Agent filter");
+        scopeTabs->setDrawBase(false);
+        scopeTabs->setExpanding(false);
+        scopeTabs->setUsesScrollButtons(false);
+        scopeTabs->setFocusPolicy(Qt::StrongFocus);
+        const QStringList choices = {"Active", "Running", "Waiting", "Review", "All"};
+        for (int i = 0; i < choices.size(); ++i) {
+            scopeTabs->addTab(choices.at(i));
+            scopeTabs->setTabToolTip(i, view->itemData(i,Qt::ToolTipRole).toString().isEmpty() ?
+                                     view->itemText(i) : view->itemData(i,Qt::ToolTipRole).toString());
+        }
+        scopeTabs->setCurrentIndex(view->currentIndex());
+        connect(scopeTabs,&QTabBar::currentChanged,view,&QComboBox::setCurrentIndex);
+        connect(view,&QComboBox::currentIndexChanged,scopeTabs,&QTabBar::setCurrentIndex);
+        agentSearch->addAction(sectionIcon(11), QLineEdit::LeadingPosition);
+        searchControls->addWidget(scopeTabs);
+        searchControls->addWidget(view);
+        searchControls->addWidget(agentSearch,1);
+        filters->addWidget(triage,2);
+        filters->addLayout(scopeControls);
+        body->addLayout(filters);
+        evidence->setObjectName("subtle");
         evidence->setTextFormat(Qt::PlainText);
         evidence->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);
         evidence->setWordWrap(true);
@@ -1930,17 +2377,36 @@ public:
         detailPane->setWidget(evidence);
         detailPane->setMaximumHeight(76);
         detailPane->setMinimumHeight(50);
-        body->addWidget(detailPane);
         connect(view,&QComboBox::currentIndexChanged,this,[this](int i){
-            if (!testing) prefs.setValue("agentView",i);
+            if (!testing) prefs.setValue("agentScope", view->itemData(i));
             resetSlice();
         });
         connect(agentSearch,&QLineEdit::textChanged,this,[this]{fill();});
         profile->onComparison([this]{ plot(); });
         body->addWidget(profile);
-        table->setMinimumHeight(145);
+        auto *emptyLayout = new QVBoxLayout(emptyState);
+        emptyTitle->setObjectName("chartTitle");
+        emptyState->setObjectName("emptySessions");
+        showAll->setObjectName("showAllSessions");
+        emptyLayout->addStretch();
+        emptyLayout->addWidget(emptyTitle,0,Qt::AlignCenter);
+        emptyLayout->addWidget(showAll,0,Qt::AlignCenter);
+        emptyLayout->addStretch();
+        emptyState->hide();
+        connect(showAll,&QPushButton::clicked,this,[this] {
+            const QSignalBlocker quiet(agentSearch);
+            agentSearch->clear();
+            chosen.clear();
+            if (group->currentIndex() != 3) group->setCurrentIndex(3);
+            if (view->currentData() == "today") resetSlice();
+            else view->setCurrentIndex(view->findData("today"));
+        });
+        table->setObjectName("usageRows");
+        table->setItemDelegate(activityCells);
+        table->setMinimumHeight(165);
         table->viewport()->installEventFilter(this);
         body->addWidget(table,1);
+        body->addWidget(detailPane);
         table->verticalHeader()->hide();
         table->verticalHeader()->setDefaultSectionSize(37);
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -1948,27 +2414,53 @@ public:
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setShowGrid(false);
         table->setAlternatingRowColors(true);
-        table->setColumnCount(24+int(detailNames().size()));
+        table->setColumnCount(chartColumn+1);
         table->setHorizontalHeaderLabels(QStringList{"Source","Total","Fresh input","Cache reads","Output","Excl. reads",
-            "Records","Writes","Thinking","Active min","Peak / min","Max excl.","Long input","Avg output","Cache hit %"}+detailNames()+QStringList{"API est. $","Input $","Read $","Write $","Output $","15m excl.","15m output","15m records","Δ 15m excl."});
-        table->horizontalHeader()->moveSection(15+int(detailNames().size()),2);
+            "Records","Writes","Thinking","Active min","Peak / min","Max excl.","Long input","Avg output","Cache hit %"}+detailNames()+QStringList{"API est. $","Input $","Read $","Write $","Output $","15m excl.","15m output","15m records","Change","Model","Status","Activity"});
         table->setColumnWidth(0,205);
         table->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
-        table->horizontalHeader()->setDefaultSectionSize(112);
+        table->setTabKeyNavigation(false);
+        table->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        table->setMouseTracking(true);
+        table->setWordWrap(false);
+        table->horizontalHeader()->setDefaultSectionSize(Dashboard::typeSize(123));
+        table->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
+        table->horizontalHeaderItem(chartColumn)->setToolTip("Fresh input and output over 15 clock minutes, scaled per session");
+        table->horizontalHeaderItem(recentColumn)->setToolTip("Fresh input and output during the last 15 minutes");
+        table->horizontalHeaderItem(recentColumn+3)->setToolTip("Change from the previous 15 minutes, excluding cache reads");
         table->horizontalHeader()->setSectionsMovable(true);
-        table->sortByColumn(1,Qt::DescendingOrder);
-        for (int j=0;j<4;++j) table->horizontalHeader()->moveSection(table->columnCount()-1,1);
+        auto *head = table->horizontalHeader();
+        // Keep the logical indices for stored table layouts and numerical
+        // sorting. New overview fields follow the session name when visible.
+        int position = 1;
+        for (int logical : {modelColumn,statusColumn,chartColumn,recentColumn,recentColumn+3,
+                            recentColumn+1,recentColumn+2,14,1,recentColumn-5})
+            head->moveSection(head->visualIndex(logical),position++);
+        for (int logical : {recentColumn, recentColumn + 3, 14, 1})
+            table->setColumnWidth(logical,Dashboard::typeSize(110));
+        table->setColumnWidth(modelColumn,Dashboard::typeSize(170));
+        table->setColumnWidth(statusColumn,Dashboard::typeSize(96));
+        table->setColumnWidth(chartColumn,Dashboard::typeSize(108));
+        table->setColumnWidth(14,Dashboard::typeSize(104));
+        table->setColumnWidth(1,Dashboard::typeSize(102));
+        table->setColumnWidth(recentColumn+3,Dashboard::typeSize(98));
+        table->sortByColumn(recentColumn,Qt::DescendingOrder);
         auto note=footnote;
-        note->setText("Amber or * means partial reporting. Hover over a value to see coverage.");
         note->setWordWrap(true);
-        note->setStyleSheet("color:#a6b9ca");
+        note->setObjectName("subtle");
         body->addWidget(note);
         connect(table,&QTableWidget::itemSelectionChanged,this,[this]{
             int i = table->currentRow();
             if (i >= 0 && table->item(i,0)) chosen = table->item(i,0)->data(Qt::UserRole).toString();
             plot();
         });
-        connect(clear,&QPushButton::clicked,this,[this]{ table->clearSelection(); chosen.clear(); agentSearch->clear(); resetSlice(); });
+        connect(clear,&QPushButton::clicked,this,[this]{
+            const QSignalBlocker quietSearch(agentSearch), quietTable(table);
+            table->clearSelection();
+            chosen.clear();
+            agentSearch->clear();
+            resetSlice();
+        });
         connect(group,&QComboBox::currentIndexChanged,this,[this]{
             chosen.clear();
             table->clearSelection();
@@ -1977,100 +2469,61 @@ public:
         });
         connect(range,&QComboBox::currentIndexChanged,this,[this]{ resetSlice(); });
         connect(metric,&QComboBox::currentIndexChanged,this,[this]{ plot(); });
-        insights->diskSelection=[this](QJsonObject sample) {
-            if (tabs->currentIndex()!=2) return;
+        insights->resourceSelection=[this](const QJsonObject &sample) {
+            if (currentPage == Page::Performance) {
+                const auto cpu = sample.value("cpuPct");
+                const auto processes = sample.value("linkedProcesses").toInt();
+                const auto coverage = [&](const QString &key) {
+                    return QString("%1 / %2 measured").arg(sample.value(key).toInt()).arg(processes);
+                };
+                setReading(0,"AI CPU",cpu.isDouble() ? QLocale().toString(cpu.toDouble(),'f',1)+"%" : "—",
+                           coverage("cpuSamples"));
+                setReading(1,"AI memory",byteLabel(sample.value("memoryBytes")),coverage("memorySamples"));
+                setReading(2,"AI reads / s",byteLabel(sample.value("readBps"),true),coverage("readSamples"));
+                setReading(3,"AI writes / s",byteLabel(sample.value("writeBps"),true),coverage("writeSamples"));
+                arrangeReadings();
+                return;
+            }
+            if (currentPage != Page::IO) return;
             const QStringList keys{"readBps","writeBps","diskReadBps","diskWriteBps"};
             const QStringList labels{"AI reads","AI writes","Disk reads","Disk writes"};
-            const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
             for (int i=0;i<cards.size();++i) {
                 auto n=sample.value(keys[i]);
                 QString caption=i>=2 ? "Whole machine" : sample.value("includeChildren").toBool() ? "Clients + tools" : "Direct clients";
                 if (!n.isDouble()) caption=sample.value("sampleSeconds").toDouble()<0.1 ? "Warming up" :
                     (i<2 && !sample.value("linkedProcesses").toInt()) ? "No AI processes" : "No paired data";
-                cards[i]->setText(labels[i]+"<br><span style='font-size:21px;color:"+colors[i]+"'><b>"+
-                    byteLabel(n,true)+"</b></span><br><span style='font-size:12px;color:#a7a8b3'>"+caption+"</span>");
-                cards[i]->setToolTip(sample.value(i<2 ? "ioSource" : "diskSource").toString());
-                cards[i]->show();
+                setReading(i, labels.at(i), byteLabel(n,true), caption);
+                cards.at(i)->setToolTip(sample.value(i<2 ? "ioSource" : "diskSource").toString());
             }
+            arrangeReadings();
         };
         insights->inspectFinding=[this](const QString &target) {
             if (target=="settings") { customize(); return; }
             if (target=="agents") {
-                tabs->setCurrentIndex(0); agentSearch->clear(); view->setCurrentIndex(view->findData("attention"));
-            } else if (target=="history") tabs->setCurrentIndex(5);
-            else if (target=="quotas") tabs->setCurrentIndex(6);
-            else if (target=="disk") tabs->setCurrentIndex(2);
-            else { tabs->setCurrentIndex(1); insights->focusMetric(target=="ram" ? 1 : 0); }
+                navigate(Page::Agents);
+                agentSearch->clear();
+                view->setCurrentIndex(view->findData("attention"));
+            } else if (target=="history") navigate(Page::History);
+            else if (target=="quotas") navigate(Page::Quotas);
+            else if (target=="disk") navigate(Page::IO);
+            else { navigate(Page::Performance); insights->focusMetric(target=="ram" ? 1 : 0); }
         };
         insights->openProvider = [this](const QString &name) {
-            for (int i=1;i<sources->count();++i) if (sources->tabData(i).toString()==name) {
-                sources->setCurrentIndex(i);
-                return;
-            }
+            if (sources->findData(name) > 0) navigate(Page::History, name);
         };
         insights->compareAll = [this]{
-            tabs->setCurrentIndex(5);
-            group->setCurrentIndex(0);
+            navigate(Page::History);
             metric->setCurrentIndex(0);
         };
-        connect(sources,&QTabBar::currentChanged,this,[this](int index) {
-            if (index<0) return;
-            const auto name = sources->tabData(index).toString();
-            if (tabs->currentIndex()!=5) tabs->setCurrentIndex(5);
-            source = name;
-            highlight();
-            updateCards();
-            resetScroll();
-            { QSignalBlocker block(sources); sources->setCurrentIndex(index); }
-            chosen.clear();
-            group->setVisible(source.isEmpty());
-            breakdown->setVisible(!source.isEmpty());
-            breakdown->setCurrentIndex(1);
-            group->setCurrentIndex(source.isEmpty() ? 0 : 1);
-            resetSlice();
+        connect(sources,&QComboBox::currentIndexChanged,this,[this](int index) {
+            if (index >= 0) navigate(Page::History, sources->itemData(index).toString());
         });
-        connect(breakdown,&QTabBar::currentChanged,this,[this](int index) {
-            if (source.isEmpty()) return;
-            if (index==3) period->setCurrentIndex(0);
-            group->setCurrentIndex(index);
-            resetSlice();
-        });
-        connect(table,&QTableWidget::cellClicked,this,[this](int row,int) {
-            if (!source.isEmpty() || group->currentIndex()!=0 || !table->item(row,0)) return;
-            const auto name = table->item(row,0)->data(Qt::UserRole).toString();
-            for (int i=1;i<sources->count();++i) if (sources->tabData(i).toString()==name) {
-                sources->setCurrentIndex(i);
-                return;
-            }
-        });
-        connect(tabs,&QTabBar::currentChanged,this,[this](int page) {
-            QSignalBlocker block(sources);
-            source.clear();
-            highlight();
-            updateCards();
-            resetScroll();
-            sources->setCurrentIndex(0);
-            breakdown->hide();
-            group->show();
-            const bool usage = page==0 || page==5;
-            traffic->setVisible(usage);
-            fleetPage->setVisible(page==7);
-            insights->setVisible(!usage && page!=7 && page!=8);
-            analysis->setVisible(page==8);
-            if (page==8) {
-                for (auto *card : std::as_const(cards)) card->hide();
-                insights->showPage(0);
-                return;
-            }
-            if (page==7) { insights->showPage(0); refreshFleet(); return; }
-            insights->showPage(QList<int>{0,1,2,3,5,0,4}[page]);
-            if (usage) {
-                period->setCurrentIndex(0);
-                period->setVisible(page==5);
-                group->setCurrentIndex(page==0 ? 3 : 0);
-                resetSlice();
-            }
-        });
+        const auto drillProvider = [this](int row, int) {
+            if (currentPage != Page::History || !source.isEmpty() || group->currentIndex()!=0 || !table->item(row,0)) return;
+            insights->openProvider(table->item(row,0)->data(Qt::UserRole).toString());
+        };
+        connect(table, &QTableWidget::cellClicked, this, drillProvider);
+        connect(table, &QTableWidget::cellActivated, this, drillProvider);
         connect(period,&QComboBox::currentIndexChanged,this,[this](int index){
             ++rangeRevision;
             const auto today = QDate::currentDate();
@@ -2088,7 +2541,6 @@ public:
             past = {};
             if (index>0 && group->currentIndex()==3) {
                 group->setCurrentIndex(0);
-                breakdown->setCurrentIndex(0);
             }
             if (index>0) {
                 group->removeItem(3);
@@ -2140,9 +2592,9 @@ public:
             }
             display(data);
         });
-        tabs->setCurrentIndex(5);
+        installShortcuts();
         from->hide(); through->hide(); load->hide();
-        tabs->setCurrentIndex(0);
+        navigate(Page::Agents);
         resize(1260,810);
         panel.setWindowTitle(TestProfile::interactive() ? "AgentMeter  ·  Test profile widget" : "AgentMeter  ·  Today");
         panel.setWindowIcon(icon());
@@ -2220,6 +2672,10 @@ public:
             recentCPU.append({data.now,data.impact.value("cpuPct").toDouble(-1)});
             if (recentCPU.size()>60) recentCPU.removeFirst();
             cpu->set(recentCPU,"%","AI processes");
+            double high = -1;
+            for (const auto &point : std::as_const(recentCPU)) high = (std::max)(high,point.second);
+            cpuHeading->setText(high < 0 ? QString("AI CPU") : "AI CPU   ·   Peak " +
+                                QLocale().toString(high,'f',1)+"%");
         }
         refreshFleet();
         updateSources();
@@ -2237,12 +2693,20 @@ public:
             : data.files ? QString("%1 local files").arg(data.files) : QString("No logs today · see Settings");
         status->setToolTip(!reason.isEmpty() ? reason : !server.isListening() && !testing
                            ? QString("Live dashboard IPC is unavailable. Reading cached counts.") : QString());
-        status->setText("●  "+state+"    ·    "+description);
+        const bool live = data.now && reason.isEmpty() && data.collectionError.isEmpty();
+        const auto descriptionText = state + "   ·   " + description;
+        const auto statusColor = live ? accentColor : Dashboard::warning.name();
+        const auto message = live ? QString("Live") : status->fontMetrics().elidedText(state,Qt::ElideRight,210);
+        const auto time = live ? QLocale().toString(QDateTime::fromSecsSinceEpoch(data.now).time(), QLocale::ShortFormat) : QString();
+        status->setText("<span style='color:" + statusColor + "'>●  " + message.toHtmlEscaped() +
+                        "</span>  " + time.toHtmlEscaped());
+        status->setAccessibleName("Collection status. " + descriptionText);
+        if (status->toolTip().isEmpty()) status->setToolTip(Qt::convertFromPlainText(descriptionText));
         if (TestProfile::interactive()) setProperty("profileReady",data.now && data.collectionError.isEmpty());
         int flags=0;
         for (QJsonValue note:data.diagnostics()) if (note["severity"]=="warning") ++flags;
-        links[4]->setText(flags ? QString("  Diagnostics     %1").arg(flags) : "  Diagnostics");
-        links[0]->setText("  Agents     "+reading(25,data));
+        warningCount = flags;
+        diagnosticsBadge();
         panelState->setText((TestProfile::interactive() ? "AgentMeter test profile   /   " : "AgentMeter   /   ") + state);
         updatePanelCosts();
         QStringList tooltip{(TestProfile::interactive() ? "AgentMeter test profile  ·  " : "AgentMeter  ·  ")+state};
@@ -2263,20 +2727,26 @@ public:
         tray.setIcon(trayImage(badge,accentColor,prefs.value("ringOnly").toBool()));
 
         const auto impact = data.impact;
-        if (tabs->currentIndex()!=5) updateCards();
+        updateCards();
         noteCoverage(impact);
         fill();
     }
     void updateCards() {
-        if (tabs->currentIndex()==2 || tabs->currentIndex()==7 || tabs->currentIndex()==8) return;
-        const bool quotas=tabs->currentIndex()==6;
-        for (int i=0;i<cards.size();++i) {
-            const QStringList colors{accentColor,"#60b6ff","#bb94fc","#ff9e70"};
-            static const QStringList details{"Including cache reads","Fresh input and output","Share of input","15 complete minutes",
+        const bool quotas = currentPage == Page::Quotas;
+        if (currentPage != Page::Agents && !quotas) return;
+        for (int i = 0; i < cards.size(); ++i) {
+            static const QStringList notes{"Including cache reads","Fresh input and output","Share of input","15 complete minutes",
                 "Share of CPU capacity","AI processes","AI processes","AI processes"};
-            int k=quotas ? QList<int>{0,31,3,26}[i] : slotId("dashboard",i);
-            auto note=details.value(k,k>=16 && k<=19 ? "Remaining" : "Current sample");
-            if (k==25) note=reading(20,data)+" busy · "+reading(27,data)+" jobs · "+reading(28,data)+" subs";
+            static constexpr int quotaFields[] = {0,31,3,26};
+            const int k = quotas ? quotaFields[i] : slotId("dashboard",i);
+            if (k < 0) { cards.at(i)->hide(); continue; }
+            auto note=notes.value(k,k>=16 && k<=19 ? "Remaining" : "Current sample");
+            if (k==25) {
+                const auto jobs = reading(27,data);
+                const auto children = reading(28,data);
+                note = reading(20,data)+" busy · "+jobs+(jobs=="1" ? " job · " : " jobs · ")+
+                       children+(children=="1" ? " subagent" : " subagents");
+            }
             if (k==0) note=reading(1,data)+" excluding reads";
             if (k==4 && data.impact.value("cpuPct").isDouble()) {
                 const int cores=qMax(1,QThread::idealThreadCount());
@@ -2286,12 +2756,14 @@ public:
             if (k==31) note="Last full 60 minutes";
             if (k==26) note=QString("%1 / %2 priced").arg(data.all.priced).arg(data.all.records);
             if (k==12 || k==13) note="Reported records only";
-            if (k>=0) cards[i]->setText((quotas && i==1 ? QString("Next hour") : fields[k])+"<br><span style='font-size:22px;color:"+colors[i]+"'><b>"+
-                reading(k,data).toHtmlEscaped()+"</b></span><br><span style='font-size:12px;color:#a7a8b3'>"+
-                note+"</span>");
-            cards[i]->setVisible(k>=0);
-            if (k>=0) cards[i]->setToolTip(fields[k]+" · "+reading(k,data)+" · "+note);
+            if (k==6 || k==7) {
+                const int sampled = data.impact.value(k==6 ? "readSamples" : "writeSamples").toInt();
+                note = QString("%1 / %2 measured").arg(sampled).arg(reading(8,data));
+            }
+            const auto title = quotas && i==1 ? QString("Next hour") : fields.at(k);
+            setReading(i, title, reading(k,data), note);
         }
+        arrangeReadings();
     }
     void noteCoverage(const QJsonObject &v) {
         const auto info = QString("Linked processes: %1. Measured CPU %2, memory %3, reads %4, writes %5.")
@@ -2317,7 +2789,7 @@ public:
         if (panelCosts->isHidden() || !panelCosts->text().contains("Month") ||
             !panelCosts->text().contains("Opus")) return failure(__LINE__);
         show();
-        if (tabs->currentIndex()!=0 || group->currentIndex()!=3) return failure(__LINE__);
+        if (currentPage != Page::Agents || group->currentIndex()!=3) return failure(__LINE__);
         const auto render=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
         if (!render.isEmpty()) {
             qApp->processEvents(); grab().save(render+"-agents.png");
@@ -2336,18 +2808,34 @@ public:
             resize(1260,810);
         }
         if (providers.isEmpty() || icon().pixmap(32,32).isNull() || !cards.first()->text().contains("Est. active agents")) return failure(__LINE__);
+        resize(1360,850);
+        qApp->processEvents();
+        if (scopeTabs->count()!=5 || scopeTabs->isHidden() || !view->isHidden()) return failure(__LINE__);
+        collapseAction->click();
+        if (!collapsed || rail->width()>100 || links.first()->accessibleName()!="Activity") return failure(__LINE__);
+        collapseAction->click();
+        if (collapsed || rail->width()<150) return failure(__LINE__);
+        scopeTabs->setCurrentIndex(view->findData("waiting"));
+        if (view->currentData()!="waiting" || table->rowCount()!=s.agents("waiting").size()) return failure(__LINE__);
+        agentSearch->setText("unmatched-zzzz");
+        if (emptyState->isHidden() || showAll->isHidden()) return failure(__LINE__);
+        showAll->click();
+        if (!agentSearch->text().isEmpty() || view->currentData()!="today" ||
+            scopeTabs->currentIndex()!=view->currentIndex() || !emptyState->isHidden()) return failure(__LINE__);
+        scopeTabs->setCurrentIndex(0);
+        resize(1260,810);
         const auto shortcuts=findChildren<QShortcut*>();
         for (int page : {1,0,4,0}) {
             const auto key=QKeySequence("Ctrl+"+QString::number(page+1));
             for (auto shortcut : shortcuts) if (shortcut->key()==key)
                 QMetaObject::invokeMethod(shortcut,"activated",Qt::DirectConnection);
-            if (tabs->currentIndex()!=page) return failure(__LINE__);
+            if (currentPage != Dashboard::sections().at(page).tabs.first().page) return failure(__LINE__);
         }
         for (auto button : providers) if (button->accessibleName().isEmpty()) return failure(__LINE__);
         providers.first()->click();
-        if (source!=providers.first()->text() || tabs->currentIndex()!=5) return failure(__LINE__);
+        if (source!=providers.first()->text() || currentPage!=Page::History) return failure(__LINE__);
         links.first()->click();
-        if (!source.isEmpty() || tabs->currentIndex()!=0) return failure(__LINE__);
+        if (!source.isEmpty() || currentPage!=Page::Agents) return failure(__LINE__);
         for (int i=0;i<columns->count();++i) {
             columns->setCurrentIndex(i);
             if (table->isColumnHidden(0) || table->isColumnHidden(1)) return failure(__LINE__);
@@ -2361,14 +2849,16 @@ public:
             }
         }
         columns->setCurrentIndex(0);
-        for (const int index : {0,1,2,3,4,6,7,5}) {
-            links.at(index)->click();
+        for (const Page selected : {Page::Agents, Page::Performance, Page::IO, Page::Local, Page::Diagnostics,
+                                    Page::Quotas, Page::Machines, Page::History}) {
+            navigate(selected);
             qApp->processEvents();
-            if (heading->text()!=tabs->tabText(index)) return failure(__LINE__);
-            if (index==7) {
+            const auto section = Dashboard::sectionOf(selected);
+            if (heading->text()!=Dashboard::sections().at(section).name || !links.at(section)->isChecked()) return failure(__LINE__);
+            if (selected==Page::Machines) {
                 fleetReader.waitForFinished();
                 qApp->processEvents();
-                if (!cards[0]->text().contains("No live remotes")) return failure(__LINE__);
+                if (!cards[0]->text().contains("No live remotes") || !metrics->isHidden()) return failure(__LINE__);
                 if (costHost->count()!=2 || hosts->topLevelItemCount()!=1) return failure(__LINE__);
                 const auto complete=fleetReader.result();
                 auto failed=complete;
@@ -2415,32 +2905,34 @@ public:
                 if (costTable->isHidden() || costTable->rowCount()!=12) return failure(__LINE__);
                 qApp->processEvents();
             }
-            if (!render.isEmpty() && (index==1 || index==2 || index==3 || index==4 || index==7))
-                grab().save(render+"-page"+QString::number(index)+".png");
+            // Preserve the established preview file names used by packaging.
+            const auto previewNumber = QList<Page>{Page::Agents,Page::Performance,Page::IO,Page::Local,
+                                                   Page::Diagnostics,Page::History,Page::Quotas,Page::Machines}.indexOf(selected);
+            if (!render.isEmpty()) grab().save(render+"-page"+QString::number(previewNumber)+".png");
         }
         panel.show();
         qApp->processEvents();
         if (table->rowCount()!=s.providers.size()) return failure(__LINE__);
         table->selectRow(0);
         if (chosen.isEmpty()) return failure(__LINE__);
-        if (sources->count()<2 || sources->tabToolTip(1).isEmpty()) return failure(__LINE__);
-        tabs->setCurrentIndex(6);
+        if (sources->count()<2 || sources->itemData(1,Qt::ToolTipRole).toString().isEmpty()) return failure(__LINE__);
+        navigate(Page::Quotas);
         const auto preview = qEnvironmentVariable("AGENTMETER_TEST_VIEW");
         if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-quota.png"); }
-        tabs->setCurrentIndex(1);
+        navigate(Page::Performance);
         if (!insights->checkSelection()) return failure(__LINE__);
-        tabs->setCurrentIndex(6);
+        navigate(Page::Quotas);
         insights->openProvider("Grok");
         if (!preview.isEmpty()) { qApp->processEvents(); grab().save(preview+"-provider.png"); }
-        if (!cards[0]->text().contains(">9</b>") || !cards[1]->text().contains("Fresh input")) return failure(__LINE__);
+        if (cards[0]->value() != "9" || !cards[1]->text().contains("Fresh input")) return failure(__LINE__);
         if (source!="Grok" || sources->currentIndex()<=0 || sourceTotal.total()!=9) return failure(__LINE__);
-        tabs->setCurrentIndex(6);
+        navigate(Page::Quotas);
         insights->compareAll();
-        if (tabs->currentIndex()!=5 || sourceTotal.total()!=s.all.total()) return failure(__LINE__);
-        for (int i=1;i<sources->count();++i) if (sources->tabData(i).toString()=="Claude Code") sources->setCurrentIndex(i);
-        if (source!="Claude Code" || breakdown->isHidden() || sourceTotal.total()!=s.providers.value(source).total()) return failure(__LINE__);
+        if (currentPage!=Page::History || sourceTotal.total()!=s.all.total()) return failure(__LINE__);
+        for (int i=1;i<sources->count();++i) if (sources->itemData(i).toString()=="Claude Code") sources->setCurrentIndex(i);
+        if (source!="Claude Code" || group->isHidden() || sourceTotal.total()!=s.providers.value(source).total()) return failure(__LINE__);
         for (int index : {1,2,0,3}) {
-            breakdown->setCurrentIndex(index);
+            group->setCurrentIndex(index);
             if (!index && table->horizontalHeaderItem(0)->text()!="Day") return failure(__LINE__);
             qint64 sum = 0;
             for (const auto &item : std::as_const(scoped)) sum+=item.total();
@@ -2473,7 +2965,9 @@ public:
         agentSearch->setText("unmatched-zzzz");
         if (table->rowCount()) return failure(__LINE__);
         agentSearch->clear();
-        view->setCurrentIndex(2);
+        view->setCurrentIndex(view->findData("waiting"));
+        if (table->rowCount()!=s.agents("waiting").size()) return failure(__LINE__);
+        view->setCurrentIndex(view->findData("attention"));
         if (table->rowCount()!=s.agents("attention").size()) return failure(__LINE__);
         view->setCurrentIndex(0);
         group->setCurrentIndex(0);
@@ -2499,9 +2993,9 @@ public:
             !summary->text().contains("Display limit reached") || !selection->toolTip().contains("Partial"))
             return failure(__LINE__);
         period->setCurrentIndex(0);
-        tabs->setCurrentIndex(6);
+        navigate(Page::Quotas);
         if (!cards[1]->text().contains("Next hour") || !cards[3]->text().contains("API estimate")) return failure(__LINE__);
-        tabs->setCurrentIndex(0);
+        navigate(Page::Agents);
         customize();
         if (!dense || accentColor!=tint(2) || !cpuBox->isHidden() || panelLayout!=2 ||
             !cards[0]->text().contains("API estimate") || !widgets[1]->text().contains("Cache reads") ||

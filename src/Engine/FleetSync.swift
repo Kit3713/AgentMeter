@@ -47,6 +47,32 @@ enum FleetSync {
     catch { return skipped("unavailable") }
   }
 
+  struct Breakdown: Codable {
+    let schema: Int
+    let grant: String
+    var expiresAt: Int
+    let rows: [FleetTimeline.Partition]
+    let omittedMinutes: [Int]
+    static let limit = 4096
+
+    func matches(_ request:FleetRequest, page:Page) -> Bool {
+      guard request.wantsDetails, request.usage, schema == 1, FleetID.valid(grant),
+            expiresAt > request.at - 10, expiresAt <= request.at + 720*3600 + 30,
+            rows.count <= Self.limit, omittedMinutes.count <= 1440 else { return false }
+      if page.partial { return rows.isEmpty && omittedMinutes.isEmpty }
+      let omitted = Set(omittedMinutes)
+      guard omitted.count == omittedMinutes.count, omitted.isSubset(of:Set(page.usage.map(\.minute))) else {
+        return false
+      }
+      var groups = Dictionary(grouping:rows,by: { $0.usage.group })
+      for total in page.usage where !omitted.contains(total.minute) {
+        guard let parts = groups.removeValue(forKey:total.group),
+              FleetTimeline.reconciles(parts,with:total) else { return false }
+      }
+      return groups.isEmpty
+    }
+  }
+
   struct Page: Codable {
     let from: Int, until: Int
     let points: [[Int]]
@@ -55,6 +81,7 @@ enum FleetSync {
     // A target may have pruned the beginning of this interval. A missing
     // source prefix must never erase the controller's earlier observations.
     var availableFrom: Int?
+    var details: Breakdown?
     var covered: Int { availableFrom ?? from }
 
     func matches(_ request: FleetRequest) -> Bool {
@@ -79,18 +106,19 @@ enum FleetSync {
               seen.insert(key + ":" + (row.account ?? "")).inserted else { return false }
         breakdown[key] = named
       }
-      return true
+      return details?.matches(request,page:self) ?? true
     }
   }
 
-  static func export(_ request: FleetRequest, now: Int) throws -> Page {
+  static func export(_ request:FleetRequest, now:Int, grant:FleetGrant? = nil) throws -> Page {
     guard request.valid, let start = request.since, let requestedEnd = request.until else { throw FleetOperator.denied }
+    if request.wantsDetails, grant?.permits(.details,now:now) != true { throw FleetOperator.denied }
     // Bound even a dense, many-account export before allocating aggregates.
     let distinct = min(40, sources.filter { $0.kind == 0 || $0.kind == 1 }.count + 4)
     let span = request.usage ? min(1440, 12_000 / max(1,distinct)) : 1440
-    let end = min(requestedEnd, now/60*60, start + span*60)
+    var end = min(requestedEnd, now/60*60, start + span*60)
     guard end > start else { throw FleetOperator.changed }
-    let db = try Archive(resolveSessions:false)
+    let db = try Archive(resolveSessions:request.wantsDetails)
     return try db.withSnapshot {
       let coverage = try db.coverage()
       // lastIndexed is the most recent change. A quiet but complete
@@ -105,32 +133,69 @@ enum FleetSync {
                               perSecond(load.written,load.seconds) ?? -1, tenths(load.share(load.runtimeCPU))]
       }
       var rows = [String:FleetTimeline.Usage]()
+      var breakdown:FleetSync.Breakdown?
       if request.usage {
         let providers = ["Codex", "Claude", "Antigravity", "Antigravity", "Grok", "Other", "Local AI"]
-        var invalid = false
-        try db.visit(covered,end) { _, fact in
-          guard !invalid, sources.indices.contains(fact.source) else { return }
+        var privacy = request.wantsDetails && !partial ? try FleetPrivacy(actor:request.actor,target:request.target) : nil
+        var partitions = [FleetTimeline.Usage.Group:[FleetTimeline.Dimensions:FleetTimeline.Usage]]()
+        var detailCount = 0, omitted = Set<Int>()
+        enum Limit: Error { case stop(Int) }
+        func add(_ fact:Fact) throws {
+          guard sources.indices.contains(fact.source) else { throw FleetOperator.unavailable }
           let source = sources[fact.source]
-          guard providers.indices.contains(source.kind) else { invalid = true; return }
+          guard providers.indices.contains(source.kind) else { throw FleetOperator.unavailable }
           let provider = providers[source.kind]
           let account = source.kind <= 1 ? source.fleetID ?? source.key : nil
           let minute = fact.time / 60 * 60
           let key = "\(minute):\(provider):\(account ?? "")"
           let c = fact.counts
           guard [c.fresh,c.cached,c.output].allSatisfy({ (0...100_000_000_000).contains($0) }) else {
-            invalid = true; return
+            throw FleetOperator.unavailable
           }
-          var row = rows[key] ?? FleetTimeline.Usage(minute:minute, provider:provider, account:account,
-                                fresh:0, cached:0, output:0, records:0, partial:partial)
-          row.fresh += c.fresh; row.cached += c.cached; row.output += c.output; row.records += 1
-          guard row.valid else { invalid = true; return }
-          rows[key] = row
+          let empty = FleetTimeline.Usage(minute:minute,provider:provider,account:account,
+                                         fresh:0,cached:0,output:0,records:0,partial:partial)
+          func sum(_ prior:FleetTimeline.Usage?) throws -> FleetTimeline.Usage {
+            var row = prior ?? empty
+            row.fresh += c.fresh; row.cached += c.cached; row.output += c.output; row.records += 1
+            guard row.valid else { throw FleetOperator.unavailable }
+            return row
+          }
+          rows[key] = try sum(rows[key])
+          guard !omitted.contains(minute), let detail = try privacy?.dimensions(fact,source:source) else { return }
+          let prior = partitions[empty.group]?[detail]
+          if prior == nil {
+            guard detailCount < Breakdown.limit else {
+              // Never split a minute. If that minute alone is too dense,
+              // retain its totals but explicitly omit its entire breakdown.
+              guard minute == covered else { throw Limit.stop(minute) }
+              omitted.insert(minute)
+              partitions.removeAll()
+              detailCount = 0
+              return
+            }
+            detailCount += 1
+          }
+          partitions[empty.group,default:[:]][detail] = try sum(prior)
         }
-        guard !invalid else { throw FleetOperator.unavailable }
+        do {
+          try db.visit(covered,end,helpers:privacy != nil) { _, fact in try add(fact) }
+        } catch Limit.stop(let boundary) {
+          end = boundary
+          rows = rows.filter { $0.value.minute < boundary }
+          points = points.filter { $0.key < boundary/60 }
+          partitions = partitions.filter { $0.key.minute < boundary }
+        }
+        if request.wantsDetails, let grant {
+          let items = partitions.values.flatMap { group in
+            group.map { FleetTimeline.Partition(usage:$0.value,detail:$0.key) }
+          }
+          breakdown = Breakdown(schema:1,grant:grant.revision,expiresAt:grant.expires,
+                                rows:items,omittedMinutes:omitted.sorted())
+        }
       }
       let result = Page(from:start, until:end, points:points.keys.sorted().compactMap { points[$0] },
                         usage:rows.keys.sorted().compactMap { rows[$0] }, partial:partial,
-                        availableFrom:covered > start ? covered : nil)
+                        availableFrom:covered > start ? covered : nil,details:breakdown)
       guard result.matches(request), try JSONEncoder().encode(result).count <= 3_900_000 else {
         throw FleetOperator.unavailable
       }
@@ -138,38 +203,51 @@ enum FleetSync {
     }
   }
 
-  static func cursor(key: String, usage: Bool, file: URL = FleetTimeline.file) throws -> Int? {
+  static func cursor(key: String, usage: Bool, details: Bool = false, file: URL = FleetTimeline.file) throws -> Int? {
     guard let db = try FleetTimeline.database(file,write:false),
           try db.scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='synced'") == 1 else { return nil }
     let query = try db.prepare("SELECT through FROM synced WHERE key=?1 AND usage=?2")
     defer { sqlite3_finalize(query) }
     try db.check(db.bind(query,1,key))
-    try db.check(db.bind(query,2,usage ? 1 : 0))
+    try db.check(db.bind(query,2,details ? 2 : usage ? 1 : 0))
     var through: Int?
     try db.rows(query) { row in through = db.int(row,0) }
     return through
   }
 
-  private static func retryAfter(_ key: String, usage: Bool) throws -> Int? {
+  private static func retryAfter(_ key: String, usage: Bool, details:Bool) throws -> Int? {
     guard let db = try FleetTimeline.database(FleetTimeline.file,write:false),
           try db.scalar("SELECT count(*) FROM sqlite_master WHERE name='retry_sync' AND type='table'") == 1 else { return nil }
     let query = try db.prepare("SELECT retry FROM retry_sync WHERE key=?1 AND usage=?2")
     defer { sqlite3_finalize(query) }
     try db.check(db.bind(query,1,key))
-    try db.check(db.bind(query,2,usage ? 1:0))
+    try db.check(db.bind(query,2,details ? 2 : usage ? 1:0))
     var retry:Int?
     try db.rows(query) { row in retry = db.int(row,0) }
     return retry
   }
 
   @discardableResult
-  static func ingest(_ page: Page, request: FleetRequest, report: MachineReport, now: Int,
-                     file: URL = FleetTimeline.file) throws -> Bool {
+  static func ingest(_ page: Page, request: FleetRequest, report: MachineReport, now: Int, binding:String? = nil,
+                     file: URL = FleetTimeline.file) throws -> FleetDetailReceipt? {
+    if request.wantsDetails {
+      guard let policy = try FleetPolicy.load(), policy.publicID == request.actor,
+            let device = policy.devices[report.id.lowercased()], device.machineID == request.target,
+            !device.revoked, device.revision == binding, device.synchronization.permitsDetails else {
+        throw FleetOperator.denied
+      }
+    }
     guard request.valid, page.matches(request), report.machineID == request.target, report.valid,
-          report.fresh(now), let db = try FleetTimeline.database(file,write:true) else {
+          report.fresh(now) else {
       throw FleetOperator.changed
     }
     let key = request.target
+    if request.wantsDetails, let binding {
+      // A replacement grant or a legacy reporter cannot reaffirm a prior
+      // receipt, even when a competing writer delays the cache transaction.
+      try FleetDetailReceipt.invalidate(key:key,binding:binding,keeping:page.details?.grant,file:file)
+    }
+    guard let db = try FleetTimeline.database(file,write:true) else { throw FleetOperator.changed }
     try db.withTransaction {
       try db.run("""
         CREATE TABLE IF NOT EXISTS synced (
@@ -193,6 +271,7 @@ enum FleetSync {
       try db.step(entry)
       try FleetTimeline.savePoints(db,key:key,points:page.points,now:now)
       if request.usage {
+        try FleetDetailReceipt.save(db,request:request,page:page,binding:binding,now:now)
         // Complete pages replace the same span atomically, so a late record
         // or newly linked account cannot be counted under two identities.
         let predicate = page.partial ? " AND partial=1" : ""
@@ -225,8 +304,9 @@ enum FleetSync {
       let retry = try db.prepare("INSERT OR REPLACE INTO retry_sync VALUES(?,?,?)")
       defer { sqlite3_finalize(retry) }
       try db.check(db.bind(retry,1,key))
-      try db.check(db.bind(retry,2,request.usage ? 1:0))
-      try db.check(db.bind(retry,3,page.partial ? now + 900 : 0))
+      let unsupported = request.wantsDetails && page.details == nil
+      try db.check(db.bind(retry,2,request.wantsDetails ? 2 : request.usage ? 1:0))
+      try db.check(db.bind(retry,3,page.partial || unsupported ? now + 900 : 0))
       try db.step(retry)
       if !page.partial {
         let cursor = try db.prepare("""
@@ -236,26 +316,31 @@ enum FleetSync {
           """)
         defer { sqlite3_finalize(cursor) }
         try db.check(db.bind(cursor,1,key))
-        try db.check(db.bind(cursor,2,request.usage ? 1 : 0))
         try db.check(db.bind(cursor,3,page.until))
         try db.check(db.bind(cursor,4,page.from))
-        try db.step(cursor)
+        for lane in page.details != nil ? [1,2] : [request.usage ? 1:0] {
+          try db.check(db.bind(cursor,2,lane))
+          try db.step(cursor)
+        }
       }
       try db.run("DELETE FROM retry_sync WHERE retry <= \(now)")
       try FleetTimeline.expire(db,now:now)
       try db.run("DELETE FROM synced WHERE through < \(now - FleetTimeline.retention)")
     }
-    return true
+    return page.details != nil ? try FleetDetailReceipt.confirm(db,key:key) : nil
   }
 
   static func run(_ options: FleetControlCommand.Options, now: Int, automatic: Bool = false,
                   revision: String? = nil, transport: FleetExchange.Transport = FleetExchange.send) throws -> [String:Any] {
     try options.check(1, ["--since","--until","--sync"])
-    guard let mode = FleetDevice.Sync(rawValue: options.values["--sync"] ?? "history"), mode != .off else {
+    guard let mode = FleetDevice.Sync(rawValue: options.values["--sync"] ?? "history"), mode.automatic else {
       throw EngineFailure(FleetControlCommand.help)
     }
     let target = try FleetExchange.Destination(options.positional[0],now:now,mutation:false)
     guard let device = target.device, let report = target.report else { throw FleetOperator.unavailable }
+    guard mode != .details || device.synchronization.permitsDetails else {
+      throw EngineFailure("Enroll this machine with manual-details or details before requesting a breakdown.",2)
+    }
     // Serialize response acquisition and ingestion per installation. A
     // late reply must not replace a newer page written by another watcher.
     let lock = support.appendingPathComponent("fleet-sync-" + device.machineID)
@@ -273,18 +358,27 @@ enum FleetSync {
                                   device: FleetDevice, report: MachineReport, now: Int, automatic: Bool,
                                   mode: FleetDevice.Sync, revision: String?,
                                   transport: FleetExchange.Transport) throws -> [String:Any] {
-    let usage = mode == .usage
+    let usage = mode.includesUsage
+    let details = mode == .details
     let end = now / 60 * 60
-    let prior = try cursor(key:device.machineID,usage:usage)
+    var prior = try cursor(key:device.machineID,usage:usage,details:details)
+    var continuing = false
+    if details, prior != nil {
+      if let db = try FleetTimeline.database(FleetTimeline.file,write:false),
+         let receipt = try FleetDetailReceipt.load(db,key:device.machineID),
+         receipt.actor == target.actor, receipt.binding == device.revision, receipt.expiresAt > now {
+        continuing = receipt.continuing
+      } else { prior = nil }
+    }
     if automatic {
       guard !target.suspended, mode == device.synchronization, revision == device.revision else {
         throw FleetOperator.changed
       }
-      let retry = try retryAfter(device.machineID,usage:usage)
-      if (prior ?? 0) > end - 900 || (retry ?? 0) > now { return ["current":true] }
+      let retry = try retryAfter(device.machineID,usage:usage,details:details)
+      if (!continuing && (prior ?? 0) > end - 900) || (retry ?? 0) > now { return ["current":true] }
     }
     let earliest = end - FleetTimeline.retention
-    var start = max(earliest, (prior ?? (end - 86_400)) - (prior == nil ? 0 : 300))
+    var start = max(earliest, (prior ?? (end - 86_400)) - (prior == nil || continuing ? 0 : 300))
     if let raw = options.values["--since"] {
       guard let t = FleetControlCommand.moment(raw,now:now), t >= 0, t <= end else { throw EngineFailure(FleetControlCommand.help) }
       start = max(earliest,(t + 59) / 60 * 60)
@@ -296,28 +390,48 @@ enum FleetSync {
     }
     guard until > start else { throw EngineFailure("Select at least one complete minute.") }
     let request = FleetRequest(kind:.sync, id:FleetID.make(), actor:target.actor, target:target.target,
-                               at:now, since:start, until:min(until,start + 86_400), usage:usage)
+                               at:now, since:start, until:min(until,start + 86_400), usage:usage,
+                               details:details ? true:nil)
     let journal = try FleetJournal()
     let began = ProcessInfo.processInfo.systemUptime
+    var refused = false
     do {
       try target.checkBinding(now:now, mutation:false, automatic:automatic)
       let response = try transport(device.channel,request)
       let finish = now + Int(ProcessInfo.processInfo.systemUptime - began)
-      guard response.matches(request,now:finish), let page = response.page else { throw FleetOperator.changed }
-      try IndexLease.withLock(FleetPolicy.file) {
-        try target.checkBinding(now:finish, mutation:false, automatic:automatic)
-        try ingest(page,request:request,report:report,now:finish)
+      if response.refusedDetails(request,now:finish) {
+        refused = true
+        try FleetDetailReceipt.discard(key:device.machineID,binding:device.revision)
+        throw FleetOperator.denied
       }
-      try journal.audit("sync","received",actor:target.actor,target:device.machineID,request:request.id,now:finish)
+      guard response.matches(request,now:finish), var page = response.page else { throw FleetOperator.changed }
+      // Never grant the controller extra time when the reporter clock is
+      // ahead. Conservatively include outbound transit in that difference.
+      page.details?.expiresAt -= max(0,response.at - request.at)
+      let receipt = try IndexLease.withLock(FleetPolicy.file) {
+        try target.checkBinding(now:finish, mutation:false, automatic:automatic)
+        return try ingest(page,request:request,report:report,now:finish,binding:device.revision)
+      }
+      try journal.audit(details ? "details":"sync","received",actor:target.actor,target:device.machineID,request:request.id,now:finish)
       let minutes = (page.until - page.from)/60
       let gaps = minutes - page.points.count
-      return ["host":target.alias, "from":page.from, "until":page.until, "points":page.points.count,
+      var result:[String:Any] = ["host":target.alias, "from":page.from, "until":page.until, "points":page.points.count,
               "minutes":minutes, "missingMinutes":gaps, "usagePartial":page.partial,
               "usageRows":page.usage.count, "partial":page.partial || page.covered > page.from || gaps > 0,
               "availableFrom":page.covered, "hasMore":page.until < until,
               "request":request.id]
+      if details {
+        result["detailRows"] = page.details?.rows.count ?? 0
+        result["detailsUntil"] = receipt?.expiresAt
+        result["omittedDetailMinutes"] = page.details?.omittedMinutes.count ?? 0
+        let state = page.details == nil ? "unsupported" :
+          page.partial || page.details?.omittedMinutes.isEmpty == false ? "partial" : "complete"
+        result["detailCoverage"] = state
+        if state != "complete" { result["partial"] = true }
+      }
+      return result
     } catch {
-      try? journal.audit("sync","unavailable",actor:target.actor,target:device.machineID,request:request.id,now:now)
+      try? journal.audit(details ? "details":"sync",refused ? "rejected":"unavailable",actor:target.actor,target:device.machineID,request:request.id,now:now)
       throw error
     }
   }

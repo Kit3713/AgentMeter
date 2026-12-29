@@ -418,7 +418,7 @@ enum FleetHub {
     do { try FleetRetry.record(peer,success:received,now:epoch(),cadence:policy?.pollSeconds ?? 60) }
     catch { return .failure(.storage) }
     // A failed or denied history channel cannot slow down live observation.
-    if received, automatic, peer.hub != true, let device = policy?.devices[peer.id], device.synchronization != .off,
+    if received, automatic, peer.hub != true, let device = policy?.devices[peer.id], device.synchronization.automatic,
        FleetRetry.load(peer,sync:true)?.delayed(at:epoch()) != true {
       do {
         let options = try FleetControlCommand.Options(["sync", peer.id, "--sync", device.synchronization.rawValue])

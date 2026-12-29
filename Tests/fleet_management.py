@@ -94,7 +94,39 @@ def check(binary: Path) -> None:
         panel = invoke("manage", "panel")
         assert len(panel["sections"]) == 3 and "private-value" not in json.dumps(panel)
         assert home.as_posix() not in json.dumps(panel)
-        print("PASS", binary.name, "isolated Fleet policy, preview, recovery, revocation and identity deduplication")
+
+        def action(view, identifier, title):
+            row = next(row for row in view["sections"][0]["rows"] if row["id"] == identifier)
+            return next(form for form in row["actions"] if form["title"] == title)
+
+        # Only the explicit, third observer preset grants detail access.
+        preset = action(panel, "@local", "Grant read-only history")
+        assert preset["arguments"] == ["grant", "--role", "observer"]
+        allow = next(f for f in preset["fields"] if f["flag"] == "--allow")
+        assert allow["choices"] == ["history", "history,usage", "history,usage,details"]
+        assert allow["value"] == "history" and "opaque" in allow["labels"][allow["choices"][-1]]
+        preview = invoke("manage", *preset["arguments"], "2"*32,
+                         "--allow", allow["choices"][-1], "--hours", "1")
+        assert not preview["applied"] and not invoke("manage", "grants")["rows"]
+
+        # Register the synthetic file as a direct report, without starting a
+        # poll. Both desktop panels must default to ordinary resource history.
+        connections = data / "FleetConnections"
+        connections.mkdir(exist_ok=True)
+        (connections / "alias.json").write_text(
+            json.dumps(dict(host="alias", windows=False, models=False)), encoding="utf-8")
+        for mode in ("usage", "manual-details"):
+            enrolled = invoke("manage", "enroll", "alias", "--id", "1"*32, "--role", "observer",
+                              "--channel", "restricted", "--sync", mode, "--apply")
+            assert enrolled["sync"] == mode and enrolled["applied"]
+            panel = invoke("manage", "panel")
+            sync = action(panel, "alias", "Synchronize history")["fields"][0]
+            assert sync["value"] == "history"
+            assert ("details" in sync["choices"]) == (mode == "manual-details")
+            device = invoke("manage", "list", "--host", "alias")["rows"][0]
+            assert device.get("detailAccess") == ("needs-sync" if mode == "manual-details" else None)
+        assert invoke("manage", "revoke", "alias", "--apply")["applied"]
+        print("PASS", binary.name, "isolated Fleet policy, detail consent, recovery, revocation and deduplication")
 
 
 if __name__ == "__main__":

@@ -176,7 +176,7 @@ def verify(desktop, cli):
                     window.wait(timeout=5)
                 window.stderr.close()
         assert initial == {f.relative_to(outer): f.read_bytes() for f in outer.rglob("*") if f.is_file()}
-    print("PASS  Two private Qt windows, six workspace pages, scrolling, live CLI and second launches")
+    print("PASS  Two private Qt windows, seven sections and fifteen views, scrolling, live CLI and second launches")
 
 
 if __name__ == "__main__":

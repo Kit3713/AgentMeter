@@ -16,7 +16,7 @@ struct Activity {
     if fact.time > now || fact.time <= now - 1800 { return }
     let measured = fact.counts.withCacheObservation()
     minutes[fact.time / 60, default:Counts()] += measured
-    if fact.time > now - 900 {
+    if AgentActivity.inReviewWindow(fact.time,now:now) {
       current.add(fact.counts)
       byModel[fact.model,default:Counts()] += measured
     } else { previous.add(fact.counts) }
@@ -299,7 +299,7 @@ final class History {
     var localRates=[String:Report.Values]()
     for f in recentFacts {
       activity[f.session, default: Activity()].add(f, now: now)
-      if f.time > now-900 && f.time <= now && sources[f.source].kind == 6 {
+      if AgentActivity.inReviewWindow(f.time,now:now) && sources[f.source].kind == 6 {
         localRates[keys[f.source]+" "+f.model,default:Report.Values()].add(f.counts)
       }
     }
@@ -356,9 +356,10 @@ final class History {
     let days = Dictionary(uniqueKeysWithValues: daily.map { (dayKey($0.id), $0.value) })
     var meter = Meter(
       updated: now, today: daily[6].rows, week: week,
-      recent: agents.filter { sources[$0.provider].kind != 6 && ($0.last >= now - 120 || $0.running) }, perMinute: pace / 15,
+      recent: agents.filter { $0.visible("recent",now:now) }, perMinute: pace / 15,
       projectedHour: forecast, limits: limits, exhaust: risks, days: days, models: models,
-      problems: issues.sorted(),quietReview:agents.filter { sources[$0.provider].kind != 6 && !$0.running && $0.last < now-120 && $0.review?.flagged == true },costs:costs,fiveHourTokens:fiveHours)
+      problems: issues.sorted(),quietReview:agents.filter { $0.review?.flagged == true &&
+        $0.visible("attention",now:now) && !$0.visible("recent",now:now) },costs:costs,fiveHourTokens:fiveHours)
     meter.profileKeys=keys
     meter.cacheKnownToday = cacheKnown
     meter.usageIncrease = EngineDiagnostics.usageIncrease(activity, agents: lastSeen)

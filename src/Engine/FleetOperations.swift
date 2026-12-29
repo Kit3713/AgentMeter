@@ -155,6 +155,7 @@ enum FleetOperator {
 
   static func receive(_ request: FleetRequest, boundActor: String, now: Int,
                       runtime: FleetRuntime = .local,
+                      reportWithdrawal: Bool = false,
                       uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) throws -> FleetResponse {
     guard request.valid, boundActor == request.actor,
           request.at >= now - 30, request.at <= now + 10 else { throw denied }
@@ -171,15 +172,24 @@ enum FleetOperator {
     return try IndexLease.withLock(FleetPolicy.file) {
       guard let policy = try FleetPolicy.load(), policy.machineID == request.target else { throw unavailable }
       let journal = try FleetJournal()
+      if reportWithdrawal, request.wantsDetails,
+         policy.grants[boundActor]?.permits(.details,now:now) != true {
+        try journal.audit("details","rejected",actor:boundActor,target:policy.machineID,
+                          request:request.id,now:now)
+        var reply = FleetResponse(request,now:now)
+        reply.detailDenied = true
+        return reply
+      }
       do {
         guard let grant = policy.grants[boundActor], grant.expires > now else { throw denied }
         var response = FleetResponse(request, now:now)
         switch request.kind {
         case .sync:
-          guard grant.permits(.history, now:now), !request.usage || grant.permits(.usage, now:now) else { throw denied }
-          response.page = try FleetSync.export(request, now:now)
+          guard grant.permits(.history, now:now), !request.usage || grant.permits(.usage, now:now),
+                !request.wantsDetails || grant.permits(.details, now:now) else { throw denied }
+          response.page = try FleetSync.export(request, now:now, grant:grant)
           guard grant.expires > current() else { throw denied }
-          try journal.audit("sync", "exported", actor:boundActor, target:policy.machineID,
+          try journal.audit(request.wantsDetails ? "details" : "sync", "exported", actor:boundActor, target:policy.machineID,
                             request:request.id, now:now)
         case .preview:
           let change: FleetChange
@@ -229,7 +239,7 @@ enum FleetOperator {
         }
         return response
       } catch {
-        try? journal.audit(request.kind.rawValue, "rejected", actor:boundActor,
+        try? journal.audit(request.wantsDetails ? "details" : request.kind.rawValue, "rejected", actor:boundActor,
                            target:policy.machineID, request:request.id, now:now)
         throw error
       }
