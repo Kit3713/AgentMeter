@@ -83,7 +83,7 @@ enum StorageMacAudit {
     return result
   }
 
-  static func run(seconds:Int, now:Int) -> ObjectMap {
+  static func run(seconds:Int, now:Int, labels:Bool = false) -> ObjectMap {
     let unavailable = base(seconds,now,"unavailable",["A regular local macOS profile is required."])
     #if TESTING
     return unavailable
@@ -102,7 +102,9 @@ enum StorageMacAudit {
       let before = StorageDevices.refresh(now:epoch(),transientKey:key)
       let clock = ProcessInfo.processInfo
       let start = clock.systemUptime
-      _ = probe.sample(epoch(),children:true)
+      var tracker = StorageWorkTracker()
+      let writers = StorageAuditWriters()
+      _ = tracker.observe(probe.sample(epoch(),children:true),matchFolders:false)
       var samples = [Impact]()
       for second in 1...seconds {
         let deadline = start + Double(second)
@@ -113,12 +115,21 @@ enum StorageMacAudit {
         guard !gate.cancelled() else { return cancelled }
         let measurement = probe.sample(epoch(),children:true)
         samples.append(measurement)
+        let batch = tracker.observe(measurement,matchFolders:false)
+        for item in batch.leading {
+          writers.add(provider:item.id.provider,chain:item.id.chain,child:item.id.child,bytes:item.write,count:item.count)
+        }
         if measurement.load.seconds <= 0 { break }
       }
       let elapsed = clock.systemUptime-start
       guard !gate.cancelled() else { return cancelled }
       let after = StorageDevices.refresh(now:epoch(),transientKey:key)
-      return summarize(seconds:seconds,now:now,elapsed:elapsed,samples:samples,before:before,after:after)
+      var report = summarize(seconds:seconds,now:now,elapsed:elapsed,samples:samples,before:before,after:after)
+      if report["aiWriteBytes"] is Int {
+        writers.render(into:&report,direct:report["directWriteBytes"] as? Int ?? 0,
+                       children:report["childWriteBytes"] as? Int ?? 0,countKey:"samples",labels:labels)
+      }
+      return report
     }()
     return gate.cancelled(finish:true) ? cancelled : value
     #endif
@@ -131,6 +142,10 @@ enum StorageMacAudit {
     if let ms = result["elapsedMs"] as? Int {
       lines.append("Over \(ms) ms · disk0 \(value("observedWriteBytes")) · NVMe host writes \(value("controllerWriteBytes"))")
       lines.append("AI processes \(value("aiWriteBytes")) · Direct \(value("directWriteBytes")) · Children \(value("childWriteBytes"))")
+      for row in result["writers"] as? [ObjectMap] ?? [] {
+        let chain = (row["chain"] as? [String] ?? []).joined(separator:" → ")
+        lines.append("\(chain) · \(bytes(row["writeBytes"] as? Int))")
+      }
     }
     return (lines + (result["notes"] as? [String] ?? [])).joined(separator:"\n")
   }

@@ -8,11 +8,14 @@ enum StorageFolders {
     agentmeter storage folders add --path ABSOLUTE [--alias NAME] [--every-hours 6|24|off] [--apply] [--json]
     agentmeter storage folders scan (--id ID | --alias NAME | --all) [--budget-ms N] [--labels] [--json]
     agentmeter storage folders schedule (--id ID | --alias NAME) --every-hours 6|24|off [--apply] [--json]
+    agentmeter storage folders context (--id ID | --alias NAME) --working-directory on|off [--apply] [--json]
     agentmeter storage folders history [--id ID | --alias NAME] [--labels] [--json]
     agentmeter storage folders remove (--id ID | --alias NAME) [--apply] [--json]
 
     Manual by default. Each enabled schedule runs only with the dashboard open.
     Manual scans accept a 1–30000 ms budget (default 5000).
+    Working directory matching is off by default. On Mac and Linux it can
+    associate a tool with a selected folder. File destinations remain unknown.
     Names stay hidden without --labels. Remove forgets saved measurements only.
     """
   static var file:URL { support.appendingPathComponent("storage-folders.json") }
@@ -122,7 +125,8 @@ enum StorageFolders {
         Portion(key,size:m.categories[key] ?? StorageFolderSize(),
                 against:prior.map { $0.groups[key] ?? StorageFolderSize() })
       }.sorted {
-        if $0.size.logicalBytes != $1.size.logicalBytes { return $0.size.logicalBytes > $1.size.logicalBytes }
+        if $0.size.ranksBefore($1.size) { return true }
+        if $1.size.ranksBefore($0.size) { return false }
         return ($0.name ?? "") < ($1.name ?? "")
       }
       largest = m.largest.map { child in
@@ -169,6 +173,7 @@ enum StorageFolders {
     var details:Detail?
     var samples = [Point]()
     var schedule:Schedule?
+    var workConsent:StorageWorkFolder.Consent?
 
     mutating func append(_ m:StorageFolderMeasurement, now:Int, automatic:Bool = false) {
       let same = reference?.id == m.identity
@@ -217,6 +222,8 @@ enum StorageFolders {
         "baselineAt":value(point?.baselineAt),"history":selected.map(\.row)]
       if labels { result["alias"] = alias }
       result["scheduled"] = schedule != nil
+      result["workingDirectorySupported"] = StorageWorkFolder.supported
+      result["workingDirectoryEnabled"] = workConsent != nil && StorageWorkFolder.supported
       result["everyHours"] = value(schedule?.hours)
       result["nextScan"] = value(schedule?.next)
       result["lastAutomatic"] = samples.last?.automatic == true
@@ -271,10 +278,12 @@ enum StorageFolders {
     func checked() throws {
       guard version == 1, folders.count <= maxFolders,
             Set(folders.map(\.id)).count == folders.count,
+            Set(folders.compactMap { $0.workConsent?.token }).count == folders.compactMap(\.workConsent).count,
             Set(folders.map { $0.alias.lowercased() }).count == folders.count else { throw unavailable }
       for (i,f) in folders.enumerated() {
         let states = ["ready","partial","denied","unavailable","missing","blocked","budget"]
         guard UUID(uuidString:f.id) != nil, StorageFolderPath.safeName(f.alias) == f.alias,
+              f.workConsent?.valid != false,
               f.schedule?.valid != false,
               (try? StorageFolderPath.normalized(f.path)) == f.path,
               (try? StorageFolders.validate(f.path)) != nil,
@@ -354,6 +363,13 @@ enum StorageFolders {
     return render(try load().folders,now:now,since:since,until:until,labels:labels)
   }
 
+  static func workDirectories() throws -> [StorageWorkFolder.Selection] {
+    try load().folders.compactMap { folder in
+      guard let consent = folder.workConsent else { return nil }
+      return StorageWorkFolder.Selection(path:folder.path,alias:folder.alias,consent:consent)
+    }
+  }
+
   /// Called only from the dashboard's low-priority collector. Recheck the
   /// selection under the writer lock so two open clients cannot both run it.
   /// One attempt consumes the interval, even if the result is partial.
@@ -380,6 +396,7 @@ enum StorageFolders {
     var all = false
     var budget = 5_000
     var hours:Int?
+    var workingDirectory:Bool?
 
     init(_ args:[String]) throws {
       action = args.first.flatMap { $0.hasPrefix("--") ? nil : $0 } ?? "list"
@@ -393,7 +410,7 @@ enum StorageFolders {
         case "--apply": apply = true
         case "--labels": labels = true
         case "--all": all = true
-        case "--alias","--id","--path","--budget-ms","--every-hours":
+        case "--alias","--id","--path","--budget-ms","--every-hours","--working-directory":
           guard let raw = input.popFirst(), !raw.hasPrefix("--") else { throw invalid }
           switch option {
           case "--alias":
@@ -409,6 +426,9 @@ enum StorageFolders {
           case "--every-hours":
             guard ["6","24","off"].contains(raw) else { throw invalid }
             hours = Int(raw)
+          case "--working-directory":
+            guard raw == "on" || raw == "off" else { throw invalid }
+            workingDirectory = raw == "on"
           default:
             guard let n = Int(raw), (1...30_000).contains(n) else { throw invalid }
             budget = n
@@ -428,6 +448,11 @@ enum StorageFolders {
         allowed = ["--alias","--id","--apply","--every-hours"]
         guard seen.contains("--every-hours"), id != nil || alias != nil else {
           throw EngineFailure("Choose one folder and --every-hours 6, 24 or off.")
+        }
+      case "context":
+        allowed = ["--alias","--id","--apply","--working-directory"]
+        guard workingDirectory != nil, id != nil || alias != nil else {
+          throw EngineFailure("Choose one folder and --working-directory on or off.")
         }
       case "scan":
         allowed = ["--alias","--id","--all","--budget-ms"]
@@ -502,6 +527,33 @@ enum StorageFolders {
         return ["schema":1,"at":now,"id":store.folders[i].id,"applied":options.apply,"scanned":false,
                 "previousHours":value(old?.hours),"everyHours":value(schedule?.hours),
                 "scheduled":schedule != nil,"nextScan":value(schedule?.next)]
+      }
+    case "context":
+      guard let desired = options.workingDirectory else { throw invalid }
+      guard !desired || StorageWorkFolder.supported else {
+        throw EngineFailure("Working directory matching is unavailable on this system.",2)
+      }
+      return try edit(apply:options.apply) { store in
+        guard let i = store.folders.firstIndex(where:options.matches) else {
+          throw EngineFailure("No matching tracked folder. Use storage folders list --labels.")
+        }
+        let previous = store.folders[i].workConsent
+        if options.apply {
+          if desired {
+            guard let root = StorageWorkFolder.identity(store.folders[i].path) else {
+              throw EngineFailure("Choose an existing, accessible local folder without symbolic links.",2)
+            }
+            guard previous == nil || previous?.identity == root else {
+              throw EngineFailure("Folder identity changed. Turn matching off and re-enable it for the new folder.",2)
+            }
+            if previous == nil {
+              store.folders[i].workConsent = .init(token:UUID().uuidString.lowercased(),identity:root)
+            }
+          } else { store.folders[i].workConsent = nil }
+        }
+        return ["schema":1,"at":now,"id":store.folders[i].id,"applied":options.apply,"scanned":false,
+                "workingDirectorySupported":StorageWorkFolder.supported,
+                "previouslyEnabled":previous != nil,"workingDirectoryEnabled":desired]
       }
     case "remove":
       return try edit(apply:options.apply) { store in

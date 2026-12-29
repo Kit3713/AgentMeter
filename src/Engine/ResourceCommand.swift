@@ -139,6 +139,8 @@ enum ProcessReport {
   }
 
   static func text(_ result: ObjectMap, topic: String) -> String {
+    let legacyWarning = result["legacyProcessIO"] as? Bool == true
+      ? ["Earlier Linux process counters may include child I/O again after the parent waits."] : []
     if topic == "diagnose" {
       let notes = result["notes"] as? [String] ?? []
       return notes.isEmpty ? "No active warnings in measured data" : notes.joined(separator: "\n")
@@ -152,7 +154,7 @@ enum ProcessReport {
       for key in amounts.keys.sorted(by: {
         amounts[$0] == amounts[$1] ? $0 < $1 : amounts[$0, default: 0] > amounts[$1, default: 0]
       }) { lines.append("\(key) \(amounts[key, default: 0])") }
-      return lines.joined(separator: "\n")
+      return (lines + legacyWarning).joined(separator: "\n")
     }
     if let seconds = result["observedSeconds"] as? Double {
       var lines = ["Observed \(duration(Int(seconds))) · Average CPU \(pct(result["averageCPUPercent"] as? Double)) · Peak CPU \(pct(result["peakCPUPercent"] as? Double)) · Peak memory \(bytes(result["peakMemoryBytes"] as? Int))",
@@ -170,7 +172,7 @@ enum ProcessReport {
           lines.append("Check CPU timing for \(n) samples with inconsistent counters.")
         }
       }
-      return lines.joined(separator: "\n")
+      return (lines + legacyWarning).joined(separator: "\n")
     }
     guard let impact = result["impact"] as? ObjectMap else { return "Resource counters unavailable" }
     func rate(_ field: String, in row: ObjectMap) -> String {

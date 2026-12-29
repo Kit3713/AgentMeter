@@ -241,6 +241,35 @@ static int processAttribution()
     CHECK(changed["childWriteBps"].isNull() && changed["memoryBytes"] == 500);
     CHECK(changed["cpuPct"].isNull() && changed["readBps"].isNull());
     CHECK(rates(to,to,2,4)["childWriteBps"] == 0);
+#if defined(Q_OS_LINUX)
+    // A waited-on compiler increases the parent's inclusive PID counter.
+    // Only the parent's own surviving thread pairs can increase its total.
+    Processes first{{10,{"codex",77,0,100,0,0}}};
+    first[10].taskSample=true;
+    first[10].taskIO={{10,77,0,0,10},{12,81,0,0,100}};
+    auto second=first;
+    second[10].written=65536;
+    second[10].taskIO[1].written=110;
+    CHECK(rates(first,second,2,4)["writeBps"] == 5);
+    second[10].taskIO[1].generation=90;
+    CHECK(rates(first,second,2,4)["taskIOPartial"].toBool());
+    CHECK(rates(first,second,2,4)["writeBps"] == 0);
+    second[10].taskIO.clear();
+    CHECK(rates(first,second,2,4)["writeBps"].isNull());
+    HostCounters zero, latest;
+    zero.diskSample=latest.diskSample=true;
+    zero.disks={{1,81,42,0,100},{2,82,51,0,100}};
+    latest.disks={{1,81,42,0,0},{2,82,51,0,220}};
+    QJsonObject disk;
+    attachHost(disk,zero,latest,2);
+    CHECK(disk["diskWriteBps"].isNull());
+    latest.disks[0].written=100;
+    attachHost(disk,zero,latest,2);
+    CHECK(disk["diskWriteBps"]==60);
+    latest.disks[0].generation=91;
+    attachHost(disk,zero,latest,2);
+    CHECK(disk["diskWriteBps"].isNull());
+#endif
     from = to;
     graph[3].parent = 2;
     to = attributeProcesses(graph,900,true);

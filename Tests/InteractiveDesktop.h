@@ -2,6 +2,7 @@
 
 #include "../Desktop/testprofile.h"
 #include "../Desktop/workspace.h"
+#include <QRawFont>
 #include <QtWidgets>
 #include <chrono>
 
@@ -15,12 +16,29 @@ class DesktopExercise final : public QObject {
     int step = 0;
     bool scrolled = false;
 
+    static bool realGlyphs(const QTabBar *tabs) {
+        // A fontless offscreen platform gives all characters the same box.
+        // Distinct glyphs also work for legitimate fixed-width fonts.
+        const auto font = QRawFont::fromFont(tabs->font(), QFontDatabase::Latin);
+        const auto ids = font.glyphIndexesForString(QStringLiteral("Wi"));
+        return ids.size() == 2 && ids.first() && ids.last() && ids.first() != ids.last();
+    }
+
     void fail(int line) {
         timer.stop();
         // A Windows GUI application may send Qt warnings to the debugger
         // instead of the console. Record only this fixed message and numbers.
-        const auto message = QByteArray("Isolated dashboard assertion failed at InteractiveDesktop.h line ")
-                           + QByteArray::number(line) + ", step " + QByteArray::number(step);
+        auto message = QByteArray("Isolated dashboard assertion failed at InteractiveDesktop.h line ")
+                     + QByteArray::number(line) + ", step " + QByteArray::number(step);
+        const auto *tabs = window->findChild<QTabBar *>("dashboardTabs");
+        const auto *picker = window->findChild<QComboBox *>("dashboardChooser");
+        if (tabs && picker && tabs->parentWidget()) {
+            message += ", selectors " + QByteArray::number(int(tabs->isVisible())) + "/"
+                     + QByteArray::number(int(picker->isVisible()))
+                     + ", room " + QByteArray::number(tabs->parentWidget()->width())
+                     + ", hint " + QByteArray::number(tabs->sizeHint().width())
+                     + ", fonts " + QByteArray::number(int(realGlyphs(tabs)));
+        }
         QFile report(TestProfile::data() + "/window-failure");
         if (report.open(QIODevice::WriteOnly | QIODevice::NewOnly)) report.write(message);
         qWarning("%s", message.constData());
@@ -112,6 +130,7 @@ class DesktopExercise final : public QObject {
             if (!settings || settings->isEnabled() || !find || find->isEnabled()) return fail(__LINE__);
             if (heading->text() != "Activity" || tabs->currentIndex() != 0 ||
                 window->findChildren<QPushButton *>("nav").size() != 7) return fail(__LINE__);
+            if (!realGlyphs(tabs)) return fail(__LINE__);
             if (!checkSelectorResize()) return fail(__LINE__);
             window->resize(690, 300);
             window->activateWindow();
@@ -129,7 +148,9 @@ class DesktopExercise final : public QObject {
             if (heading->text() != expected.section || tabs->tabText(tabs->currentIndex()) != expected.tab ||
                 chooser->currentText() != expected.tab || chooser->currentIndex() != tabs->currentIndex()) return fail(__LINE__);
             const int shown = int(tabs->isVisible()) + int(chooser->isVisible());
-            if (shown != int(tabs->count() > 1) || (wide && chooser->isVisible())) return fail(__LINE__);
+            if (shown != int(tabs->count() > 1)) return fail(__LINE__);
+            if (wide && chooser->isVisible()) return fail(__LINE__);
+            if (tabs->isVisible() && tabs->width() < tabs->sizeHint().width()) return fail(__LINE__);
             int active = 0;
             for (auto *link : window->findChildren<QPushButton *>("nav")) {
                 if (!link->isChecked()) continue;

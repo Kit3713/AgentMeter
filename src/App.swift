@@ -182,7 +182,10 @@ struct RootView: View {
     show()
   }
   @objc private func nextSection(_ item:NSMenuItem) { store.cycleSection(item.tag) }
-  @objc private func closeInspector() { store.inspector = nil }
+  @objc private func closeInspector() {
+    if store.fleetTools != nil { store.fleetTools = nil }
+    else { store.inspector = nil }
+  }
   @objc private func findSession() {
     guard !store.setup else { return }
     store.requestSessionSearch()
@@ -197,7 +200,7 @@ struct RootView: View {
       return !store.setup && store.inspector == nil && store.page.area.pages.count > 1
     }
     if item.action == #selector(findSession) { return !store.setup }
-    if item.action == #selector(closeInspector) { return store.inspector != nil }
+    if item.action == #selector(closeInspector) { return store.inspector != nil || store.fleetTools != nil }
     return item.action != #selector(savePanel) || store.settings.bool(forKey: "desktopPanel")
   }
   @objc private func openSettings() {
@@ -206,6 +209,7 @@ struct RootView: View {
   }
   @objc func updateVisibility() {
     let visible = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+    if !window.isVisible || window.isMiniaturized { store.fleetTools = nil }
     if visible { store.data = latest }
     collector.queue.async { self.collector.hidden = !visible }
   }

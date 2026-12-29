@@ -45,8 +45,9 @@ def windows_shared_directory(folder):
 
 
 def diagnostic(log):
-    # Surface only fixed failure labels and line numbers, never paths or plugin output.
+    # Surface only fixed labels and numeric test state, never paths or plugin output.
     match = re.search(r"Isolated dashboard (?:assertion failed at InteractiveDesktop\.h line \d+, step \d+"
+                      r"(?:, selectors [01]/[01], room \d+, hint \d+, fonts [01])?"
                       r"|startup failed at (?:profile-validation|offscreen-request|offscreen-plugin|"
                       r"engine-profile|instance-reopen|instance-lock))", log.decode(errors="replace"))
     return match.group() if match else ""
@@ -73,10 +74,19 @@ def seed(folder, name, tokens):
 
 
 def profile_env(root, fallback):
-    return dict(os.environ, AGENTMETER_TEST_HOME=str(root), QT_QPA_PLATFORM="offscreen",
-                XDG_CONFIG_HOME=str(fallback), XDG_DATA_HOME=str(fallback),
-                HOME=str(fallback), CFFIXED_USER_HOME=str(fallback),
-                CODEX_HOME=str(fallback / "provider-sentinel"), CLAUDE_CONFIG_DIR=str(fallback / "provider-sentinel"))
+    env = dict(os.environ, AGENTMETER_TEST_HOME=str(root), QT_QPA_PLATFORM="offscreen",
+               XDG_CONFIG_HOME=str(fallback), XDG_DATA_HOME=str(fallback),
+               HOME=str(fallback), CFFIXED_USER_HOME=str(fallback),
+               CODEX_HOME=str(fallback / "provider-sentinel"), CLAUDE_CONFIG_DIR=str(fallback / "provider-sentinel"))
+    if os.name == "nt":
+        # Qt 6.8 offscreen uses FreeType and otherwise looks for Qt/lib/fonts.
+        # Missing fonts turn each label into full-em blocks, which changes
+        # the width of the Quotas toolbar. Use the installed desktop fonts.
+        fonts = Path(os.environ["SystemRoot"]) / "Fonts"
+        if not fonts.is_dir() or not any(fonts.glob("*.ttf")):
+            raise AssertionError("Windows system fonts unavailable for the isolated layout check")
+        env["QT_QPA_FONTDIR"] = str(fonts)
+    return env
 
 
 def child(binary, args, env, expected=0):

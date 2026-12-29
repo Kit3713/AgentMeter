@@ -48,6 +48,7 @@ enum StorageDevices {
 
   static func report(now: Int) -> ObjectMap {
     var devices = [ObjectMap]()
+    var currentAlerts = 0, historicalAlerts = 0
     var result: ObjectMap = ["schema":1,"sampledAt":now,"volumes":volumes()]
     for imported in [false,true] {
       let field = imported ? "import" : "native"
@@ -57,10 +58,19 @@ enum StorageDevices {
           continue
         }
         result[field] = log.status(now,imported:imported)
-        for reading in log.current { devices.append(log.snapshot(reading,now:now)) }
+        for reading in log.current {
+          devices.append(log.snapshot(reading,now:now))
+          if reading.health == "warning" || reading.health == "failed" {
+            if reading.fresh(now) { currentAlerts += 1 }
+            else { historicalAlerts += 1 }
+          }
+        }
       } catch { result[field] = ["state":"unavailable"] }
     }
     result["devices"] = devices
+    // Counts describe readings, since a native check and an import may
+    // refer to the same device. Never hide an alert past the preview rows.
+    result["alerts"] = ["current":currentAlerts,"historical":historicalAlerts]
     let latest = (result["native"] as? ObjectMap)?["sampledAt"] as? Int
     result["schedule"] = StorageSchedule.status(.health,latest:latest)
     result["note"] = "Volumes can share free space. Never add overlapping device totals. Host writes cover all workloads and exclude internal flash writes. Wear is a device estimate and can exceed 100%."
@@ -194,7 +204,13 @@ extension StorageDevices {
       guard let source = row["source"] as? String, let scope = row["scope"] as? String,
             let at = row["sampledAt"] as? Int else { continue }
       let instant = date.string(from:Date(timeIntervalSince1970:Double(at)))
-      let health = row["state"] as? String == "stale" ? "stale" : row["health"] as? String ?? "unknown"
+      var health = row["health"] as? String ?? "unknown"
+      if row["state"] as? String == "stale" {
+        health = "stale · current health unknown"
+        if let prior = row["observedHealth"] as? String, prior == "warning" || prior == "failed" {
+          health += " · last observed " + prior
+        }
+      }
       lines.append("\(source) · \(scope) · \(health) · \(instant)")
       let limit = row["percentUsedAtLeast"] as? Bool == true ? "≥" : ""
       let used = (row["percentUsed"] as? Int).map { "\(limit)\($0)%" } ?? "unknown"
@@ -206,7 +222,8 @@ extension StorageDevices {
       if let mask = row["criticalWarning"] as? Int, mask != 0 { detail.append("Warning mask \(mask)") }
       if !detail.isEmpty { lines.append("  " + detail.joined(separator:" · ")) }
       if let delta = row["change"] as? ObjectMap, let state = delta["state"] as? String {
-        if state == "measured", let seconds = delta["seconds"] as? Int {
+        if state == "measured" || state == "historical", let seconds = delta["seconds"] as? Int {
+          if state == "historical" { lines.append("  Historical interval ending \(instant)") }
           var parts = [String]()
           if delta["hostBytesWrittenExact"] is String {
             parts.append(bytes(delta,"hostBytesWritten") + " host writes")

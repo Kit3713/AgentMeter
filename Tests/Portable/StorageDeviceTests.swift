@@ -270,6 +270,73 @@ extension StorageDeviceTests {
     }
   }
 
+  func testScheduledChecksKeepCompletedIntervalButExpireCurrentHealth() throws {
+    try isolated {
+      func point(_ at:Int, _ units:String, tag:UInt8 = 1, warning:Int = 0) -> Reading {
+        var sample = Reading(source:.apple,transport:.nvme,sampledAt:at)
+        sample.localTag = Data(repeating:tag,count:32)
+        sample.unitsWritten = StorageCounter(units)
+        sample.criticalWarning = warning
+        return sample
+      }
+      let old = point(now-21600,"100")
+      let new = point(now,"150",warning:1)
+      try StorageDeviceStore.save(.init(sampledAt:old.sampledAt,current:[old]),imported:false)
+      try StorageDeviceStore.save(.init(sampledAt:now,current:[
+        point(now,"21",tag:2),point(now,"22",tag:3),new]),imported:false)
+      let recent = try run([],900)
+      XCTAssertEqual((recent["alerts"] as? [String:Int])?["current"],1)
+      let expired = try run([],901)
+      XCTAssertEqual((expired["alerts"] as? [String:Int])?["current"],0)
+      XCTAssertEqual((expired["alerts"] as? [String:Int])?["historical"],1)
+      let sample = try XCTUnwrap(rows(expired).last)
+      XCTAssertEqual(sample["state"] as? String,"stale")
+      XCTAssertEqual(sample["health"] as? String,"unknown")
+      XCTAssertEqual(sample["observedHealth"] as? String,"warning")
+      let delta = try XCTUnwrap(sample["change"] as? ObjectMap)
+      XCTAssertEqual(delta["state"] as? String,"historical")
+      XCTAssertEqual(delta["previousAt"] as? Int,old.sampledAt)
+      XCTAssertEqual(delta["seconds"] as? Int,21600)
+      XCTAssertEqual(delta["hostBytesWritten"] as? Int,50*512_000)
+      let text = StorageDevices.text(expired)
+      XCTAssertTrue(text.contains("current health unknown"))
+      XCTAssertTrue(text.contains("last observed warning"))
+      XCTAssertTrue(text.contains("Historical interval ending"))
+      XCTAssertTrue(text.contains("25.600 MB host writes"))
+      XCTAssertEqual(new.change(from:old,now:now-1)["state"] as? String,"stale")
+      XCTAssertNil(new.change(from:old,now:now-1)["hostBytesWritten"])
+      for invalid in [point(now,"1"),point(now,"120",tag:2)] {
+        XCTAssertNil(invalid.change(from:old,now:now+901)["hostBytesWritten"])
+      }
+    }
+  }
+
+  func testSnapshotMergeAndClearShareALeaseAndLateChecksCannotRewindHistory() throws {
+    try isolated {
+      let url = StorageDeviceStore.file(imported:true)
+      let original = try store("one.json",raw(now,10))
+      let replacement = try store("two.json",raw(now+1,20))
+      _ = try run(["--import",original])
+      let cached = try Data(contentsOf:url)
+      try IndexLease.withLock(url) {
+        XCTAssertThrowsError(try run(["--clear"]))
+        XCTAssertThrowsError(try run(["--import",replacement],1))
+        XCTAssertEqual(try Data(contentsOf:url),cached)
+      }
+      _ = try run(["--import",replacement],1)
+      XCTAssertNotEqual(try Data(contentsOf:url),cached)
+      _ = try run(["--clear"])
+      XCTAssertFalse(fm.fileExists(atPath:url.path))
+      var native = Reading(source:.apple,transport:.nvme,sampledAt:now)
+      native.percentUsed = 3
+      try StorageDeviceStore.save(.init(sampledAt:now,current:[native]),imported:false)
+      native = Reading(source:.apple,transport:.nvme,sampledAt:now-20)
+      native.percentUsed = 1
+      XCTAssertThrowsError(try StorageDeviceStore.save(.init(sampledAt:now-20,current:[native]),imported:false))
+      XCTAssertEqual(try StorageDeviceStore.read(imported:false)?.current.first?.percentUsed,3)
+    }
+  }
+
   func testBatchImportIsAtomicAndDoesNotExposeNamesOrCorrelationTags() throws {
     try isolated {
       let one = try store("private-first.json",raw(now-10,24))

@@ -107,6 +107,13 @@ struct StorageFolderSize:Codable,Equatable {
   private(set) var allocatedBytes:Int? = 0
   private(set) var files = 0
 
+  // Rank the same number displayed by the dashboards. A sparse or
+  // compressed file's logical length can dwarf its actual allocation.
+  func ranksBefore(_ other:Self) -> Bool {
+    if allocatedBytes != other.allocatedBytes { return (allocatedBytes ?? -1) > (other.allocatedBytes ?? -1) }
+    return logicalBytes > other.logicalBytes
+  }
+
   fileprivate mutating func add(_ logical:Int, _ allocated:Int, removing:Bool = false) -> Bool {
     let sign = removing ? -1 : 1
     let (value,overflow) = logicalBytes.addingReportingOverflow(logical * sign)
@@ -357,7 +364,8 @@ final class StorageFolderWalk {
       for (kind,size) in categories where size.files > 0 { measurement.categories[kind.rawValue] = size }
       if measurement.largestComplete {
         measurement.largest = Array(children.sorted {
-          if $0.size.logicalBytes != $1.size.logicalBytes { return $0.size.logicalBytes > $1.size.logicalBytes }
+          if $0.size.ranksBefore($1.size) { return true }
+          if $1.size.ranksBefore($0.size) { return false }
           return ($0.name ?? "") < ($1.name ?? "")
         }.prefix(12))
       }

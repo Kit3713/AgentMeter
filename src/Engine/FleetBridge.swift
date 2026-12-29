@@ -54,7 +54,7 @@ enum FleetBridge {
       return ["recorded": true]
     case "watchHistory":
       let reading = try? decode(Impact.self, payload["impact"])
-      let load = reading?.storageReading(capacity:true) ?? (try? decode(Load.self, payload["load"]))
+      let load = reading.map(StorageWatch.shared.reading) ?? (try? decode(Load.self, payload["load"]))
       return FleetSync.observe(load, now:now, indexedPartial:payload["indexedPartial"] as? Bool)
     case "inventory":
       return try summary(MachineReport.combined(MachineReport.folder, now: now), now: now,

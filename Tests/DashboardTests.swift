@@ -51,6 +51,17 @@ import SwiftUI
     print("PASS • stable launch IDs, contextual navigation, keyboard search, cycling and separate Storage / Live I/O")
   }
   @MainActor static func storageDisplays() throws {
+    let folderID = UUID().uuidString.lowercased()
+    var chosen: [String: Any] = ["id":folderID,"workingDirectoryEnabled":false]
+    precondition(StorageWorkingDirectoryControl(folder:chosen).action == nil)
+    chosen["workingDirectorySupported"] = true
+    precondition(StorageWorkingDirectoryControl(folder:chosen).action ==
+      ["folders","context","--id",folderID,"--working-directory","on","--apply"])
+    chosen["workingDirectoryEnabled"] = true
+    precondition(StorageWorkingDirectoryControl(folder:chosen).action ==
+      ["folders","context","--id",folderID,"--working-directory","off","--apply"])
+    chosen["workingDirectorySupported"] = false
+    precondition(StorageWorkingDirectoryControl(folder:chosen).action == nil)
     let url = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("storage-panel.fixture")
     guard let report = try JSONSerialization.jsonObject(with:Data(contentsOf:url)) as? [String:Any],
           let hardware = report["devices"] as? [String:Any],
@@ -75,6 +86,18 @@ import SwiftUI
     let fallback = StorageDriveDisplay(item:device)
     precondition(fallback.endurance == "≥" + DiskFormat.percent(255))
     precondition(fallback.observationRows.contains { $0.0 == "AI transfers" } && fallback.observationNote.contains("network"))
+    device["state"] = "stale"
+    device["health"] = "unknown"
+    device["observedHealth"] = "warning"
+    delta["state"] = "historical"
+    device["change"] = delta
+    let prior = StorageDriveDisplay(item:device)
+    precondition(prior.historical && prior.needsAttention && prior.status.contains("Warning at last check"))
+    precondition(prior.status.contains(DiskFormat.date(device["sampledAt"])))
+    precondition(prior.interval?.contains("Last interval") == true && !prior.observationRows.isEmpty)
+    let alerts = StorageDriveDisplay.alerts(["alerts":["current":1,"historical":2]])
+    precondition(alerts?.contains("1 current") == true && alerts?.contains("2 historical") == true)
+    precondition(StorageDriveDisplay.alerts(["alerts":["current":0,"historical":0]]) == nil)
     delta["state"] = "counter-reset"
     device["change"] = delta
     let reset = StorageDriveDisplay(item:device)
@@ -87,6 +110,56 @@ import SwiftUI
       while !ready() && Date() < limit { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.01)) }
       precondition(ready())
     }
+    guard let writers = report["writerDetails"] as? [String:Any],
+          let route = StorageWriterRoute(report),
+          let finding = report["writerFinding"] as? [String:Any],
+          let first = (report["series"] as? [[String:Any]])?.first,
+          let period = StorageWriterRoute(first) else { fatalError("Missing writer fixture") }
+    let root = ["storage","writers","--since","1797811200","--until","1798416000","--by"]
+    let end = ["--labels","--limit","100","--json"]
+    precondition(route.arguments == root + ["chain"] + end)
+    precondition(period.from == 1797811200 && period.until == 1797897600)
+    precondition(StorageWriterDocument(writers,route:period) == nil)
+    let cached = StorageWriterModel(route:route,cached:writers) { _ in fatalError("Unexpected reread") }
+    cached.load(route)
+    precondition(!cached.busy && cached.report?.rows.count == 2)
+    precondition(StorageWriterRoute(report,finding:finding)?.remoteArguments ==
+      root + ["chain","--limit","100","--json","--filter-by","tool","--filter","1234567890abcdef"])
+    precondition(route.focusing(["key":"--labels"]) == nil && StorageWriterRoute.Group.allCases.count == 8)
+    let queries = DispatchSemaphore(value:0)
+    let writerView = StorageWriterModel(route:route) { args in
+      precondition(!Thread.isMainThread && args.contains("--labels"))
+      var result = writers
+      result["by"] = args[7]
+      queries.signal()
+      return result
+    }
+    writerView.load(route)
+    wait { !writerView.busy }
+    guard let rows = writerView.report?.rows, rows.count == 2,
+          let focus = route.focusing(rows[1]) else { fatalError("Missing writer rows") }
+    precondition(queries.wait(timeout:.now()) == .success)
+    precondition(focus.arguments == root + ["run"] + end + ["--filter-by","chain","--filter","0026ff3035d8a2f3"])
+    writerView.selected = 1
+    writerView.load(focus)
+    wait { !writerView.busy }
+    precondition(queries.wait(timeout:.now()) == .success && writerView.route == focus)
+    writerView.back()
+    precondition(!writerView.busy && writerView.route == route && writerView.selected == 1)
+    precondition(queries.wait(timeout:.now()) == .timedOut)
+    var remote: [[String]] = []
+    var transfer = writers
+    transfer["ioKind"] = "transfer"
+    let snapshot = StorageWriterModel(snapshot:transfer) { remote.append($0) }
+    precondition(snapshot.report?.caveat.contains("network") == true)
+    snapshot.selected = 1
+    snapshot.load(route)
+    precondition(remote.isEmpty)
+    snapshot.group(.job)
+    precondition(remote == [root + ["job","--limit","100","--json"]] && snapshot.route == route)
+    precondition(queries.wait(timeout:.now()) == .timedOut)
+    print("PASS • writer filters, time boundaries, cached backtracking and immutable Fleet reports")
+
     let audit = StorageAuditController()
     audit.start { _ in fatalError("No consent") }
     precondition(audit.started == nil)
@@ -104,9 +177,20 @@ import SwiftUI
     precondition(result.readings.map(\.value).suffix(5) == [DiskFormat.bytes(30_000_000),"—",DiskFormat.bytes(20_000_000),
                                                           DiskFormat.bytes(0),DiskFormat.bytes(20_000_000)])
     audit.start { _ in fatalError("Consent reused") }
+    audit.allowed = true
+    audit.showNames = true
+    audit.start { args in
+      precondition(args.last == "--labels")
+      let linked: [String:Any] = ["provider":"Claude","chain":["Claude","clang"],"writeBytes":318000,"samples":5]
+      return ["state":"reported","writers":[linked]]
+    }
+    wait { audit.started == nil }
+    precondition(!audit.showNames && audit.result?.writers.first?.label.contains("Claude → clang") == true)
+    precondition(audit.result?.writers.first?.value.contains(DiskFormat.bytes(318000)) == true)
     let started = DispatchSemaphore(value:0)
     audit.allowed = true
-    audit.start { _ in
+    audit.start { args in
+      precondition(!args.contains("--labels"))
       started.signal()
       let limit = Date(timeIntervalSinceNow:5)
       while !Task.isCancelled && Date() < limit { Thread.sleep(forTimeInterval:0.005) }
@@ -368,6 +452,7 @@ import SwiftUI
     precondition(home.resolvingSymlinksInPath().path == fixture.path)
     try ensureSupport()
     navigation()
+    try MainActor.assumeIsolated { try managedTools() }
     try MainActor.assumeIsolated { try storageDisplays() }
     cacheDisplays()
     try retention(fixture)

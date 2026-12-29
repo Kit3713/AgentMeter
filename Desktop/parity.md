@@ -11,7 +11,7 @@ AgentMeter 0.7.0 uses the [shared Swift engine](../docs/engine.md) and SQLite ar
 | Remote API comparison | Fleet, CLI, desktop panel | Fleet, CLI | Fleet, CLI |
 | Connect machines | SSH, private folder | Same | Same |
 | [Discover names](../docs/discovery.md) on request | Bonjour | Windows DNS-SD | Optional Avahi |
-| [Workspace](../docs/engine.md) | Analytics, Execution, Incidents, Lab, Finance, Management | Same | Same |
+| [Dashboard](../README.md#dashboard-and-command-line) | Seven sections and fifteen views | Same | Same |
 | [Scoped management](../docs/fleet-management.md) | Controller and approved targets | Same | Same, plus activation of approved headless packages |
 | [Fleet aggregator and private phone summary](../FLEET.md) | Desktop, CLI | Desktop, CLI | Desktop, CLI |
 | Remote setup and hub links | Desktop, CLI | Desktop, CLI | Desktop, CLI |
@@ -19,6 +19,9 @@ AgentMeter 0.7.0 uses the [shared Swift engine](../docs/engine.md) and SQLite ar
 | Original Python phone relay sender | Settings, CLI | — | — |
 | AI process impact | Direct and child processes | Direct and child processes | Direct and child processes |
 | Machine disk counters | disk0 | PhysicalDisk total | Whole device-backed block devices |
+| [Space in AI tool folders and build directories](../docs/storage.md) | Local metadata scans | Same | Same |
+| [SSD health](../docs/storage-health.md) | IOKit NVMe | System volume NVMe or reliability counters | NVMe, smartd or temperature only |
+| [Foreground disk check](../docs/storage-audit.md) | Process, disk0 and NVMe counters | Completed disk requests where permitted | Eligible cgroup v2 charges and host disk counters |
 | Per-process I/O | macOS storage counters | File, network and device transfers | Process storage counters |
 | Memory basis | Physical footprint | Working set | RSS |
 | [Device readings](../docs/laboratory.md#hardware-coverage) | Supported Apple accelerators | NVIDIA NVML | NVIDIA NVML and AMDGPU |
@@ -30,7 +33,7 @@ AgentMeter 0.7.0 uses the [shared Swift engine](../docs/engine.md) and SQLite ar
 
 ## Verify an estimate
 
-Connect a dedicated usage folder for a local runtime. A running server alone provides no token counts. Each completed record needs a timestamp, usage and a stable ID. Open **Local AI** to compare the workload with Claude API list prices. In **Fleet**, inspect a machine or the remote total. The current machine stays separate. In Qt, choose **Compare local AI savings by machine**. On the Mac expand the savings section. Use the widget for calendar periods, where the week starts on Monday and the month starts on the first.
+Connect a dedicated usage folder for a local runtime. A running server alone provides no token counts. Each completed record needs a timestamp, usage and a stable ID. Open **Local AI → Overview** to compare the workload with Claude API list prices. In **Fleet → Machines**, inspect a machine or the remote total. The current machine stays separate. In Qt, choose **Compare local AI savings by machine**. On the Mac expand the savings section. Use the widget for calendar periods, where the week starts on Monday and the month starts on the first.
 
 ```sh
 agentmeter savings --json
@@ -48,11 +51,12 @@ Detailed reporters can include three numeric usage summaries, including an all-r
 
 ## Diagnose a busy machine
 
-Open **Disk I/O** to compare reads and writes. Compare direct AI writes and linked child writes with the independent host counters. A compiler can dominate writes even while the launching assistant is waiting. Process counters and device counters have different scopes. Dividing them cannot establish an exact share of SSD writes or drive wear.
+Open **Storage → Live I/O** to compare reads and writes. Use [Storage → Overview](../docs/storage.md) to inspect writer history, allocated space and drive health. Compare direct AI writes and linked child writes with the independent host counters. A compiler can dominate writes even while the launching assistant is waiting. Process counters and device counters have different scopes. Dividing them cannot establish an exact share of SSD writes or drive wear.
 
-In Qt use **Diagnostics** to check thresholds, missing counters, unreadable logs, agent warnings and stale quotas. Review the largest measured contributor and click a finding to inspect it. A rate needs two samples. A gap, reset or new process can leave a reading unavailable. Shared memory may be counted more than once.
+In Qt use **Diagnostics → Overview** to check thresholds, missing counters, unreadable logs, agent warnings and stale quotas. Review the largest measured contributor and click a finding to inspect it. A rate needs two samples. A gap, reset or new process can leave a reading unavailable. Shared memory may be counted more than once.
 
 ```sh
+agentmeter storage --since 7d --json
 agentmeter disk --json
 agentmeter impact --by provider --sort write --json
 agentmeter diagnose --json

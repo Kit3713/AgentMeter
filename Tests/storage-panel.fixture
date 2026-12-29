@@ -17,6 +17,7 @@
     "monitorWriteBytes": 120400000,
     "otherWriteBytes": 900000000000,
     "aiSharePct": 55,
+    "indirectPct": 25.757576,
     "peakWriteBps": 412000000,
     "peakAt": 1798241800,
     "samples": 8769,
@@ -161,6 +162,159 @@
       "samples": 585
     }
   ],
+  "writerFinding": {
+    "by": "tool",
+    "key": "1234567890abcdef",
+    "title": "Repeated compiler runs",
+    "detail": "Claude started four clang runs. Inspect the process chains behind these writes.",
+    "writeBytes": 314000000000
+  },
+  "writerDetails": {
+    "schema": 1,
+    "from": 1797811200,
+    "until": 1798416000,
+    "by": "chain",
+    "ioKind": "storage",
+    "rows": [
+      {
+        "key": "0d474ad3cc497bb0",
+        "title": "Codex",
+        "subtitle": "Direct agent activity",
+        "chain": [
+          "Codex"
+        ],
+        "provider": "Codex",
+        "category": "Agent",
+        "role": "direct",
+        "writeBytes": 482000000000,
+        "directWriteBytes": 482000000000,
+        "childWriteBytes": 0,
+        "readBytes": 144600000000,
+        "sharePct": 60.553,
+        "peakWriteBps": 213000000,
+        "peakAt": 1798241800,
+        "samples": 1446,
+        "runs": 2,
+        "firstAt": 1797811260,
+        "lastAt": 1798415820,
+        "evidence": "Directly observed agent process."
+      },
+      {
+        "key": "0026ff3035d8a2f3",
+        "title": "Claude → xcodebuild → clang",
+        "subtitle": "Compiler · 4 runs",
+        "chain": [
+          "Claude",
+          "xcodebuild",
+          "clang"
+        ],
+        "provider": "Claude",
+        "category": "Compiler",
+        "role": "child",
+        "writeBytes": 314000000000,
+        "directWriteBytes": 0,
+        "childWriteBytes": 314000000000,
+        "readBytes": 94200000000,
+        "sharePct": 39.447,
+        "peakWriteBps": 213000000,
+        "peakAt": 1798241800,
+        "samples": 942,
+        "runs": 4,
+        "firstAt": 1797811260,
+        "lastAt": 1798415820,
+        "evidence": "Recorded process ancestry across consecutive samples."
+      }
+    ],
+    "matches": 2,
+    "limited": false,
+    "bucket": "day",
+    "series": [
+      {
+        "from": 1797811200,
+        "until": 1797897600,
+        "hostWriteBytes": 172000000000,
+        "writeBytes": 60000000000,
+        "directWriteBytes": 48000000000,
+        "childWriteBytes": 12000000000
+      },
+      {
+        "from": 1797897600,
+        "until": 1797984000,
+        "hostWriteBytes": 314000000000,
+        "writeBytes": 108000000000,
+        "directWriteBytes": 68000000000,
+        "childWriteBytes": 40000000000
+      },
+      {
+        "from": 1797984000,
+        "until": 1798070400,
+        "hostWriteBytes": 248000000000,
+        "writeBytes": 106000000000,
+        "directWriteBytes": 74000000000,
+        "childWriteBytes": 32000000000
+      },
+      {
+        "from": 1798070400,
+        "until": 1798156800,
+        "hostWriteBytes": 456000000000,
+        "writeBytes": 152000000000,
+        "directWriteBytes": 85000000000,
+        "childWriteBytes": 67000000000
+      },
+      {
+        "from": 1798156800,
+        "until": 1798243200,
+        "hostWriteBytes": 589000000000,
+        "writeBytes": 282000000000,
+        "directWriteBytes": 159000000000,
+        "childWriteBytes": 123000000000
+      },
+      {
+        "from": 1798243200,
+        "until": 1798329600,
+        "hostWriteBytes": 253000000000,
+        "writeBytes": 42000000000,
+        "directWriteBytes": 26000000000,
+        "childWriteBytes": 16000000000
+      },
+      {
+        "from": 1798329600,
+        "until": 1798416000,
+        "hostWriteBytes": 368000000000,
+        "writeBytes": 46000000000,
+        "directWriteBytes": 22000000000,
+        "childWriteBytes": 24000000000
+      }
+    ],
+    "summary": {
+      "aiWriteBytes": 1320000000000,
+      "hostWriteBytes": 2400000000000,
+      "coveragePct": 87,
+      "observerCoveragePct": 81.5476,
+      "partial": true,
+      "trackedWriteBytes": 796000000000,
+      "selectedWriteBytes": 796000000000,
+      "selectedDirectWriteBytes": 482000000000,
+      "selectedChildWriteBytes": 314000000000,
+      "breakdownPct": 60.30303,
+      "unlinkedWriteBytes": 524000000000,
+      "runs": 6,
+      "legacySamples": 1424,
+      "indirectPct": 25.757576
+    },
+    "notes": [
+      "Earlier samples can have totals without individual process names."
+    ],
+    "findings": [
+      {
+        "by": "tool",
+        "key": "1234567890abcdef",
+        "title": "Repeated compiler runs",
+        "detail": "Claude started four clang runs. Inspect the process chains behind these writes.",
+        "writeBytes": 314000000000
+      }
+    ]
+  },
   "devices": {
     "schema": 1,
     "sampledAt": 1798415970,

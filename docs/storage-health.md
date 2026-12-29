@@ -11,7 +11,15 @@ agentmeter storage health --refresh --json
 
 The first command reads current filesystem space and saved observations. The second requests one local health check and saves a private snapshot. In the desktop Storage view, **Check now** performs the same request. **Details** shows the source, capture time and available counters.
 
-An ordinary overview, collector or chart refresh never runs a SMART check. The collector can sample filesystem availability independently. AgentMeter never requests elevated access, reads disk sectors, runs a drive test, changes drive settings or installs tools. An explicit health query may wake a sleeping device.
+Opening or refreshing a chart reads saved observations. The collector samples filesystem availability independently. SMART checks are manual by default. To check every six or 24 hours while the collector runs, use **Drive health → Details → Drive checks** and save the schedule. These checks can wake a sleeping device. AgentMeter never requests elevated access, reads disk sectors, runs a drive test, changes drive settings or installs tools.
+
+The following commands preview daily checks, save the preference, then return to manual checks.
+
+```sh
+agentmeter storage health schedule --every-hours 24 --json
+agentmeter storage health schedule --every-hours 24 --apply --json
+agentmeter storage health schedule --every-hours off --apply --json
+```
 
 | Platform | Evidence from an explicit check |
 | --- | --- |
@@ -51,9 +59,12 @@ Use `agentmeter storage health --clear --json` to forget imported readings and t
 
 - **Endurance used** is the device or provider's estimate. The [NVMe specification fields](https://learn.microsoft.com/en-us/windows/win32/api/nvme/ns-nvme-nvme_health_info_log) allow readings beyond 100%. A value of 255 means at least 255%. Windows [Wear](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/msft-storagereliabilitycounter) is also a percentage used. A reading of 100% is an estimate of rated endurance consumed. It does not predict a failure date. AgentMeter never calculates a remaining-life percentage or attributes wear to individual apps.
 - **Host writes and reads** use the [NVMe data unit definitions](https://github.com/linux-nvme/libnvme/blob/master/src/nvme/types.h#L3442-L3472). Each reported unit represents 1,000 × 512 bytes rounded up by the device. A zero data-unit field means unreported. A zero wear or media-error field can be a measured zero. Internal NAND writes, write amplification and device metadata are outside these host counters. For example, a change of 2,000,000 data units represents 1.024 decimal TB, with the rounding uncertainty of the endpoint counters.
-- **Changes** refer to the actual interval between captures. Check `change.previousAt` and `change.seconds` before treating a difference as a week's writes. The history stops at a decreasing lifetime counter. Missing identity, replacement, resets or a stale latest sample suppress numerical differences. Never add rows from different sources or scopes, which can describe the same drive.
+- **Changes** refer to the actual interval between captures. Check `change.previousAt`, `sampledAt` and `change.seconds` before treating a difference as a week's writes. The history stops at a decreasing lifetime counter. Missing identity, replacement, resets or a future timestamp suppress numerical differences. Never add rows from different sources or scopes, which can describe the same drive.
 - **Health** distinguishes an explicit SMART pass or failure, an active warning, a clear NVMe warning mask and unknown status. A clear mask is not a guarantee of future reliability. Available spare is the device's reserve percentage. It differs from free filesystem space. Critical warning bits, media errors, unsafe shutdowns and powered hours remain separate measurements.
-- **Age** uses the source capture time. Direct readings are fresh for 15 minutes, smartd records for one hour and imports for 24 hours. After that, `health` becomes `unknown`. The historical fields and `observedHealth` remain visible with `state: stale`. Each batch reports missing, unavailable, denied, partial, timeout, stale or fresh evidence as applicable.
+- **Age** uses the source capture time. Direct readings are fresh for 15 minutes, smartd records for one hour and imports for 24 hours. After that, `health` becomes `unknown`. The last `observedHealth` remains visible with `state: stale`. A valid pair keeps its completed interval with `change.state` set to `historical` instead of `measured`. No writes are assumed after the second reading. Each batch reports missing, unavailable, denied, partial, timeout, stale or fresh evidence as applicable.
+- **Alerts** count warnings and failures across all readings, including those beyond the two shown on the overview. `alerts.current` counts fresh alerts. `alerts.historical` counts alerts from stale readings. A single drive can have both native and imported readings. Open **Details** to check the source and timestamp.
+
+For example, a scheduled check at 12:00 can measure 85 GB of drive writes since 06:00. At 14:00 that six-hour interval is still visible as historical. Check again for current health. For a native device, `change.observed` can show host and AI process counters from the same interval with separate coverage. These counters can span multiple drives. Imported reports may come from other computers and never acquire local process totals.
 
 The health result contains `volumes`, `devices`, `native` and `import`. The full storage overview nests this result at `devices`. Each device row includes `origin`, `source`, `scope`, `protocol` and `sampledAt`. Missing values are null. Decimal `…Exact` strings preserve the full reported count or byte conversion even when the numeric field exceeds the signed 64-bit range. The conversion preserves device rounding. `percentUsedAtLeast` marks saturated NVMe wear.
 

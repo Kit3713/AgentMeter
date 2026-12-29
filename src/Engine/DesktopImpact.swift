@@ -63,7 +63,8 @@ extension Impact {
       return ImpactRow(born:(m["born"] as? String).flatMap(UInt64.init), launchedBy:m["launchedBy"] as? String,
         parentAI:ancestor > 0 ? ancestor : nil, gpuMsPerSecond:number(m["gpuMsPerSecond"]), id:pid, parent:count(m["parent"]) ?? ancestor,
         root:child ? ancestor : pid, name:name, provider:provider, child:child, cpu:cpu(m),
-        memory:count(m["memoryBytes"]), read:bytes(m["readBps"]), written:bytes(m["writeBps"]))
+        memory:count(m["memoryBytes"]), read:bytes(m["readBps"]), written:bytes(m["writeBps"]),
+        taskIOPartial:m["taskIOPartial"] as? Bool)
     }
     load.linked = rows.count
     load.directCPU = cpuSum(rows.filter { !$0.child })
@@ -77,6 +78,9 @@ extension Impact {
     load.peakCPUPercent = load.machineShare
     load.peakMemoryBytes = load.memory
     var notes = [snapshot["ioSource"] as? String, snapshot["diskSource"] as? String].compactMap { $0 }
+    if rows.contains(where:{ $0.taskIOPartial == true }) {
+      notes.append("Some threads changed, were unreadable or exceeded the sampling limit. Only stable task pairs contribute.")
+    }
     load.checkSampleSkew(&notes)
     return Impact(load:load, rows:rows.sorted { $0.id < $1.id }, notes:notes,
                   thresholds:ResourceThresholds(snapshot["thresholds"] as? ObjectMap),

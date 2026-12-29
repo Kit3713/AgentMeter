@@ -19,6 +19,9 @@ enum FleetID {
 
 enum FleetCapability: String, Codable, CaseIterable {
   case history, usage, details, configuration, maintenance, runtime, update
+  // Independent of history synchronization. An existing grant never
+  // acquires permission to read a new family of reports.
+  case storage, insights, costs
 }
 
 enum FleetRole: String, Codable {
@@ -26,8 +29,8 @@ enum FleetRole: String, Codable {
 
   var maximum: Set<FleetCapability> {
     switch self {
-    case .observer: return [.history, .usage, .details]
-    case .operations: return [.history, .usage, .details, .configuration, .maintenance, .runtime]
+    case .observer: return [.history, .usage, .details, .storage, .insights, .costs]
+    case .operations: return FleetRole.observer.maximum.union([.configuration, .maintenance, .runtime])
     case .administrator: return Set(FleetCapability.allCases)
     }
   }

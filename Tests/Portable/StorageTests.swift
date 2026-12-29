@@ -23,7 +23,7 @@ final class StorageTests: XCTestCase {
                     direct:direct,children:child,other:nil,visible:11,sampled:9)
     load.linked = 2
     load.monitorWrites = 2
-    return Impact(load:load,rows:rows,notes:[],includeChildren:include)
+    return Impact(load:load,rows:rows,notes:[],ioSource:ResourceSource.io,includeChildren:include)
   }
   private func storageRequest(_ args:[String] = []) throws -> ObjectMap {
     try EngineRouter.query(["storage"]+args+["--json"],now:now)

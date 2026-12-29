@@ -131,6 +131,18 @@ jobs:
         run: ctest --test-dir build-desktop -C Release --output-on-failure -E '^(quota-terminal|isolated-desktop)$'
         env:
           AGENTMETER_TEST_VIEW: ${{ github.workspace }}/build-desktop/preview
+      - name: Keep the isolated process fixture separate from the release
+        if: runner.os != 'macOS' && steps.build_desktop.outcome == 'success' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Synthetic-processes-${{ runner.os }}
+          path: |
+            build-desktop/storage_process_probe
+            build-desktop/storage_process_worker
+            build-desktop/Release/storage_process_probe.exe
+            build-desktop/Release/storage_process_worker.exe
+          retention-days: 2
+          if-no-files-found: error
       - name: Verify Windows aggregation
         if: runner.os == 'Windows' && steps.build_desktop.outcome == 'success' && !cancelled()
         run: python Tests/aggregator.py build-desktop/Release/agentmeter.exe

@@ -1,6 +1,7 @@
 #include "dashboardtheme.h"
 #include "activitydelegate.h"
 #include "workspace.h"
+#include "fleettools.h"
 #include "discoverypanel.h"
 #include "hub.h"
 #include "claudeconnection.h"
@@ -172,6 +173,8 @@ class Window : public QWidget {
     Page currentPage = Page::Agents;
     Dashboard::SectionTabs *sectionTabs = new Dashboard::SectionTabs;
     Dashboard::Panels *details = new Dashboard::Panels;
+    FleetToolsPanel *managedTools = nullptr;
+    QPushButton *machineChoice = new QPushButton;
     QGridLayout *toolbar = new QGridLayout;
     QScrollArea *navigation = new QScrollArea;
     QPushButton *connection = new QPushButton("Connect usage…");
@@ -708,9 +711,37 @@ class Window : public QWidget {
     {
         return currentPage == Page::Agents || currentPage == Page::History;
     }
+    void closeTools()
+    {
+        if (!managedTools) return;
+        managedTools->hide();
+        managedTools->deleteLater();
+        managedTools = nullptr;
+        rail->show();
+        workspace->show();
+        arrangeDashboard();
+        machineChoice->setFocus(Qt::OtherFocusReason);
+    }
+    void openTools(const QString &machine = {})
+    {
+        if (managedTools || TestProfile::interactive()) return;
+        const auto origin = currentPage == Page::Management ? Page::Storage : currentPage;
+        const auto &section = Dashboard::sections().at(Dashboard::sectionOf(origin));
+        QString title;
+        for (const auto &tab : section.tabs) if (tab.page==origin) title = QString::fromLatin1(tab.title);
+        managedTools = new FleetToolsPanel(this,machine,QString::fromLatin1(section.name),title,[this](bool manage) {
+            closeTools();
+            if (manage) navigate(Page::Management);
+        });
+        rail->hide();
+        workspace->hide();
+        layout()->addWidget(managedTools);
+        managedTools->show();
+    }
     void navigate(Page next, const QString &provider = {})
     {
         if (navigating) return;
+        closeTools();
         {
             const QScopedValueRollback<bool> changing(navigating, true);
             const QSignalBlocker quietSource(sources), quietGroup(group), quietTable(table);
@@ -1006,6 +1037,7 @@ class Window : public QWidget {
                     "QPushButton { padding:6px 10px; border:1px solid transparent; text-align:left; }");
             };
             action(settingsAction,7,"Settings");
+            action(machineChoice,4,"This computer");
             action(widgetAction,8,"Desktop widget");
             action(collapseAction,10,compact ? "Expand sidebar" : "Collapse sidebar");
             collapseAction->setToolTip(collapseAction->accessibleName());
@@ -1944,6 +1976,7 @@ class Window : public QWidget {
         prefs.setValue("shown",panel.isVisible());
     }
     void closeEvent(QCloseEvent *e) override {
+        closeTools();
         if (!testing && tray.isVisible() && QSystemTrayIcon::isSystemTrayAvailable()) {
             e->ignore();
             hide();
@@ -1981,6 +2014,14 @@ public:
         brand->addWidget(logo);
         brand->addWidget(brandName,1);
         side->addLayout(brand);
+        machineChoice->setObjectName("dashboardMachine");
+        machineChoice->setEnabled(!TestProfile::interactive());
+        machineChoice->setToolTip("Choose a Fleet machine to inspect its reports");
+        machineChoice->setAccessibleDescription(machineChoice->toolTip());
+        machineChoice->setCursor(Qt::PointingHandCursor);
+        connect(machineChoice,&QPushButton::clicked,this,[this] { openTools(); });
+        details->inspect = [this](const QString &host) { openTools(host); };
+        side->addWidget(machineChoice);
         auto *scroll = navigation;
         scroll->setObjectName("navigationScroll");
         scroll->setWidgetResizable(true);

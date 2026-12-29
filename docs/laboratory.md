@@ -1,6 +1,6 @@
 # Local AI laboratory
 
-The laboratory reads indexed records from enabled **Local AI** sources. One record is a completed request or an explicit lifecycle observation. A running server, allocated GPU memory or an active GPU cannot establish that a request was served. No command below calls a provider or starts a benchmark.
+Open **Local AI → Overview** for recent runtime activity and **Local AI → Model lab** for indexed requests from enabled local sources. One record is a completed request or an explicit lifecycle observation. A running server, allocated GPU memory or an active GPU cannot establish that a request was served. No command below calls a provider or starts a benchmark.
 
 ## Inspect a workload
 

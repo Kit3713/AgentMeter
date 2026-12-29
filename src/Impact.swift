@@ -21,6 +21,8 @@ struct ImpactRow: Codable, Identifiable {
   var gpuMsPerSecond: Double?
   var id: Int, parent: Int, root: Int, name: String, provider: String, child: Bool
   var cpu: Double?, memory: Int?, read: Int?, written: Int?
+  // A partial Linux reading contains only paired, stable task lifetimes.
+  var taskIOPartial: Bool? = nil
 }
 struct Load: Codable {
   var systemGPUPercent: Double?, aiGPUMsPerSecond: Double?, runtimeGPUMsPerSecond: Double?
@@ -109,6 +111,7 @@ func diffCounter(_ a: Int?, _ b: Int?) -> Int? {
   return a - b
 }
 struct ProcessTracker {
+  typealias IntervalIO = (read:Int?, written:Int?, partial:Bool)
   // PID and the OS's raw birth stamp identify one lifetime. A child can
   // outlive its owner, so keep that lifetime as well for interval accounting.
   private struct Owner {
@@ -123,7 +126,8 @@ struct ProcessTracker {
   }
 
   mutating func update(
-    _ records: [Int: Counter], load: Load, monitor: Int, children: Bool, extra: Set<String> = []
+    _ records: [Int: Counter], load: Load, monitor: Int, children: Bool, extra: Set<String> = [],
+    pairedIO: ((Counter, Bool) -> IntervalIO)? = nil
   ) -> Impact {
     var l = load
     var rows = [ImpactRow]()
@@ -132,8 +136,13 @@ struct ProcessTracker {
     var owners = [Int:Owner]()
     // One index and one catalog lookup per observed process. The shared C
     // walker owns ancestry, wrapper and monitor exclusion rules for both UIs.
-    let sample: [Counter] = records.compactMap { pid, item in
+    var sample: [Counter] = records.compactMap { pid, item in
       pid > 0 && pid == item.pid ? item : nil
+    }
+    // Under a bounded task budget both Linux clients sample the monitor
+    // first, then linked processes in stable PID order.
+    if pairedIO != nil {
+      sample.sort { ($0.pid == monitor ? 0 : $0.pid) < ($1.pid == monitor ? 0 : $1.pid) }
     }
     var indices = [Int:Int32](minimumCapacity: sample.count)
     for (index, item) in sample.enumerated() { indices[item.pid] = Int32(exactly:index) }
@@ -164,7 +173,11 @@ struct ProcessTracker {
         let paired = am_process_pair(l.seconds,old?.born ?? 0,r.born,old?.name == r.name,
           Int64(previous?.pid ?? 0),Int64(owner?.pid ?? 0),previous?.born ?? 0,owner?.born ?? 0,
           previous?.provider == owner?.provider)
-        let writes = paired ? delta(r.written,old?.written) : nil
+        // Only read task files after ownership has been established. A
+        // missing task pair must never fall back to inclusive process I/O.
+        let io = (route.owner >= 0 || r.pid == monitor) ? pairedIO?(r,paired) : nil
+        let writes = paired ? (io == nil ? delta(r.written,old?.written) : io?.written) : nil
+        let reads = paired ? (io == nil ? delta(r.read,old?.read) : io?.read) : nil
         if writes != nil { l.sampled += 1 }
         var percent: Double?
         if paired, let current = r.cpu, let prior = old?.cpu {
@@ -186,7 +199,7 @@ struct ProcessTracker {
           born:r.born == 0 ? nil : r.born, launchedBy:launcher,
           parentAI:route.ancestor < 0 ? nil : sample[Int(route.ancestor)].pid, id:r.pid, parent:r.parent,
           root:owner?.pid ?? r.pid, name:r.name, provider:brand, child:child, cpu:percent,
-          memory:r.memory, read:paired ? delta(r.read,old?.read) : nil, written:writes))
+          memory:r.memory, read:reads, written:writes, taskIOPartial:io?.partial == true ? true : nil))
       }
     }
     priorOwners = owners
@@ -200,7 +213,8 @@ struct ProcessTracker {
     let tools = rows.filter { $0.child }
     l.direct = measuredSum(direct.map { $0.written })
     l.children = children ? measuredSum(tools.map { $0.written }) : nil
-    l.other = measuredSum(others)
+    // The selective task reader does not observe unrelated process I/O.
+    l.other = pairedIO == nil ? measuredSum(others) : nil
     l.directCPU = cpuSum(direct)
     l.childCPU = cpuSum(tools)
     l.linked = rows.count
@@ -217,7 +231,7 @@ struct ProcessTracker {
     if rows.isEmpty {
       notes.append("No recognized client process. Session logs may still be active.")
     }
-    if !rows.isEmpty && rows.filter({ $0.written == nil }).count * 5 > rows.count {
+    if !rows.isEmpty && rows.filter({ $0.written == nil || $0.taskIOPartial == true }).count * 5 > rows.count {
       notes.append(
         "Some counters are warming up or unavailable. Totals include measured processes only.")
     }

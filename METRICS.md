@@ -26,7 +26,7 @@ An explicit zero cache count is an observation. An omitted field or a legacy zer
 
 ## Compare two models
 
-In **History → Models**, select a model, then **Compare with**. Choose another model from the same time and source selection. Use all providers to compare across tools. Select a time bar before choosing a baseline to compare just that interval. On Qt select **No comparison** to restore the timeline.
+In **Usage → History → Models**, select a model, then **Compare with**. Choose another model from the same time and source selection. Use all providers to compare across tools. Select a time bar before choosing a baseline to compare just that interval. On Qt select **No comparison** to restore the timeline.
 
 For native macOS, copy two exact keys from `agentmeter models --json` and use `account-model`. To combine accounts by model name, use `model` instead. On Qt, use the full keys from the `models` object. Substitute your own keys in these examples.
 
@@ -50,7 +50,7 @@ The sample count is the number of contributing records. Each row scales its two 
 
 ## Model profiles
 
-In a provider’s **Models** view, expand a row on macOS or select a row in Qt. History and Quotas also expose model comparisons. Pick input including cache reads, output, tokens excluding reads, time to first token, turn, total, model load, prefill, decode or queue duration, or prefill, decode or reported speed. Select a time interval to narrow the records. Hover over a bin to see its share.
+In a provider’s **Models** view, expand a row on macOS or select a row in Qt. Under **Usage**, both **History** and **Quotas** offer model comparisons. Pick input including cache reads, output, tokens excluding reads, time to first token, turn, total, model load, prefill, decode or queue duration, or prefill, decode or reported speed. Select a time interval to narrow the records. Hover over a bin to see its share.
 
 **Records** shows how often a size occurs. **Tokens** shows how much volume those records contributed to that measure. For instance, nineteen 1,000-token inputs and one 100,501-token input put just 5% of records above 100,000, yet that one record accounts for over 84% of input tokens. Median and P95 always describe the record distribution. They identify a range, while the minimum and maximum are exact.
 
@@ -93,11 +93,17 @@ For Claude Code, the first indexed usage for a message supplies the token charge
 
 ## Investigating a spike
 
-Both CLIs return `peakCPUSampleEnd` in `agentmeter impact --since 1h --json` when CPU was measured. Pass that Unix second to `agentmeter impact --at UNIX --json`. The selected rollup includes the peak, while the returned CPU percentage describes the interval mean. For a sample ending at second T and lasting N rounded seconds, the usage lookup spans [T+1−N, T+1). A gap produces an unavailable result. Records can arrive late or be written only at completion. Process identities are absent from archived rollups.
+Both CLIs return `peakCPUSampleEnd` in `agentmeter impact --since 1h --json` when CPU was measured. Pass that Unix second to `agentmeter impact --at UNIX --json`. The selected rollup includes the peak, while the returned CPU percentage describes the interval mean. For a sample ending at second T and lasting N rounded seconds, the usage lookup spans [T+1−N, T+1). A gap produces an unavailable result. Records can arrive late or be written only at completion. Archived rollups omit process IDs. The [Storage report](docs/storage.md) retains a bounded ranking of writer groups for new samples.
 
 `agentmeter impact --tree --pid 1234 --limit 50 --json` includes the selected process and visible descendants in parent-first order. Each row reports its own counters. The `matched` object totals the selected branch before the limit. Scope and provider filters apply before building the tree. A known AI ancestor can bridge an omitted wrapper. With child tracking off, only recognized processes appear. PID changes, missing permissions and short-lived jobs can leave gaps. See [live resource diagnostics](docs/diagnostics.md#live-resource-diagnostics) for coverage and output fields.
 
 Fleet leaders compare fresh hosts only. CPU is a share of the individual host’s capacity. Memory accounting varies by OS, and Windows I/O includes transfers beyond disk. Zero is a measurement, but no host is named as a leader for a metric when all readings are zero or missing. Each reporting count shows how many fresh hosts supplied that metric. No additional network services or persistent process history are required.
+
+### Storage and drive health
+
+Open **Storage → Overview** or run `agentmeter storage --since 7d --json` for the previous 168 hours. **Storage → Live I/O** shows current rates. When an agent launches a shell that runs a compiler, the compiler can appear as a child writer. Child writes are already part of the AI total. Check the host and process coverage separately. Windows process transfers can include network traffic.
+
+[Folder scans](docs/storage-folders.md) measure the space still allocated to files. [Drive health](docs/storage-health.md) reports available controller counters and device-wide endurance. The [foreground check](docs/storage-audit.md) compares a short workload against the strongest available OS evidence. No process ratio establishes a share of flash wear.
 
 ## Native CLI
 
@@ -148,13 +154,13 @@ Price the fresh input, cache reads, separately priced writes and output once eac
 
 ### Override a rate
 
-Use Settings → API prices or Qt Customize → API prices. Enter USD per million tokens using a decimal point. Zero in Short write bills cache creation at the ordinary input rate. The long-input threshold counts cached and fresh input. Above that threshold the two multipliers apply to all input-side rates and output. Zero disables the tier. The −1 setting uses the DeepSeek schedule. For model-specific deals, use the model ID from a log. Custom rates apply on this machine across all accounts that report the same ID. No credentials are needed.
+Use **Settings → API prices** on Mac or **Settings → Sources and pricing → API prices** in Qt. Enter USD per million tokens using a decimal point. Zero in Short write bills cache creation at the ordinary input rate. The long-input threshold counts cached and fresh input. Above that threshold the two multipliers apply to all input-side rates and output. Zero disables the tier. The −1 setting uses the DeepSeek schedule. For model-specific deals, use the model ID from a log. Custom rates apply on this machine across all accounts that report the same ID. No credentials are needed.
 
 Both editors use `~/.agentmeter/prices.json` for undated overrides. Add effective dates in `~/.agentmeter/price-history.json`. Use `agentmeter prices --json` to inspect current rates, revision IDs and explicit exclusions. New CLI invocations load the updated files. Reopen long-running clients to reprice the current day and history together. The catalog covers 92 standard text-token entries including selected legacy models. Dated GPT and Claude snapshots inherit the base model rate when recognized. Gemini 3.6 and 3.8 Flash use the published promotion through December 31, 2026 UTC. Models without a distinct cache-read rate use the standard input price. Local edits override built-in schedules for the chosen ID. Prices for other modalities, region-specific services, tool calls, and nonstandard service tiers require other billing information and are excluded.
 
 ### Compare monthly costs and local alternatives
 
-Run `agentmeter finance --compact --json` to see monthly API equivalents, user-entered charges, recurring fees, projected usage cost and local operating estimates. These amounts can overlap. See [monthly costs](docs/finance.md) for coverage, allocations, alerts, forecasts, and electricity and hardware assumptions.
+Open **Usage → Costs** or run `agentmeter finance --compact --json` to see monthly API equivalents, user-entered charges, recurring fees, projected usage cost and local operating estimates. These amounts can overlap. See [monthly costs](docs/finance.md) for coverage, allocations, alerts, forecasts, and electricity and hardware assumptions.
 
 The [local AI comparison](Desktop/parity.md#verify-an-estimate) keeps three built-in Claude list prices independent of custom paid rates. `agentmeter savings --json` reports today, the last seven calendar days and all retained events. Each prompt above 100,000 input tokens including reads contributes to a separate long-prompt subset. The same Swift calculation supplies the desktop table, Fleet, phone and widget estimates. Use `savings --calendar --json` to query the widget periods. Widget weeks begin on Monday at local midnight and months on the first. Remote reporters apply their own local dates.
 
@@ -162,7 +168,7 @@ Without a fresh dashboard, the local command gives incremental import a one-seco
 
 ## Agent review
 
-The Agents page defaults to busy or recently observed sessions (two minutes). Running requires a busy signal. Needs attention also includes recently quiet sessions. These stay outside active counts. Search by provider, model, session or child ID, or by job or PID where available. The native app also searches local session titles.
+**Activity → Agents** defaults to busy or recently observed sessions (two minutes). Running requires a busy signal. Needs attention also includes recently quiet sessions. These stay outside active counts. Search by provider, model, session or child ID, or by job or PID where available. The native app also searches local session titles.
 
 - A reported failure, block or length limit in the most recent 15 minutes qualifies. The count of reported stops indicates how much evidence is available. A missing stop gives no evidence of success.
 - An ongoing busy signal for at least 15 minutes qualifies. A healthy build or a pending prompt can do this.
@@ -203,6 +209,6 @@ The last example reports 60 total tokens, 200 processed prompt tokens per second
 
 ## Local AI laboratory
 
-The **Local AI** speed table uses records newer than 900 seconds ago through the current sample. This rolling interval can cross midnight. Calendar-day totals still start at local midnight. `agentmeter tps` uses the last complete clock minute. For the same rolling selection as the table, use `agentmeter query --provider local --since 15m --by account-model --details --json` at the same time.
+The **Local AI → Overview** speed table uses records newer than 900 seconds ago through the current sample. This rolling interval can cross midnight. Calendar-day totals still start at local midnight. `agentmeter tps` uses the last complete clock minute. For the same rolling selection as the table, use `agentmeter query --provider local --since 15m --by account-model --details --json` at the same time.
 
 The [laboratory](docs/laboratory.md) supports exact per-request ranks, version comparisons and device sensors. `agentmeter lab --details --json` shows sample counts, sparse timeline bins and measured P50, P90, P95 and P99 values. A request with no measurement contributes no sample. An explicit zero contributes one. The lab separates failures, out-of-memory events and restarts from completed request timings. A device utilization reading, worker memory allocation or running process alone cannot establish inference.

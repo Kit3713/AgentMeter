@@ -1,6 +1,6 @@
 # Incident review
 
-Open **Incidents**, choose this machine or **Fleet**, then select a finding. The chart compares measured values for the same scope. It shows the observation, baseline, sample sizes, possible explanation and a suggested check. **Replay** inspects archived evidence at a chosen time. Job and agent status require a fresh live snapshot and cannot be replayed.
+Open **Diagnostics → Incidents**, choose this machine or **Fleet**, then select a finding. The chart compares measured values for the same scope. It shows the observation, baseline, sample sizes, possible explanation and a suggested check. **Replay** inspects archived evidence at a chosen time. Job and agent status require a fresh live snapshot and cannot be replayed.
 
 **Refresh** reads the local index and cached reports. It never starts a benchmark, invokes an AI service, contacts another machine, stops a job or changes a model. A finding is a reason to investigate. Confidence describes the strength of the observation. It says nothing about which explanation is correct.
 
@@ -21,17 +21,20 @@ Choose **Fleet**, then a specific machine, or use `--host` to include provider t
 
 ## Live resource diagnostics
 
-The **Diagnostics** page and `agentmeter diagnose` use the same short-term checks. They look at the latest sample, including CPU and memory share, process writes, disk coverage, AgentMeter’s own measurements, source status, agent review signals and fresh quota windows. A low quota warning uses the rounded percentage remaining at or below 15% or a forecast before reset. The live token check compares fresh input plus output for a single session across adjacent 15-minute intervals. It requires three records in each, more than triple the earlier volume and an increase above 100,000 tokens. The summary contains only the number of affected sessions and the two counts for the largest change. A one-sample warning can disappear at the next reading. Historical incidents have separate evidence and recovery rules.
+**Diagnostics → Overview** and `agentmeter diagnose` use the same short-term checks. They look at the latest sample, including CPU and memory share, process writes, disk coverage, AgentMeter’s own measurements, source status, agent review signals and fresh quota windows. A low quota warning uses the rounded percentage remaining at or below 15% or a forecast before reset. The live token check compares fresh input plus output for a single session across adjacent 15-minute intervals. It requires three records in each, more than triple the earlier volume and an increase above 100,000 tokens. The summary contains only the number of affected sessions and the two counts for the largest change. A one-sample warning can disappear at the next reading. Historical incidents have separate evidence and recovery rules.
 
 ```sh
 agentmeter diagnose --json
 agentmeter impact --scope children --sort write --limit 10 --json
 agentmeter disk --by provider --json
+agentmeter storage --since 24h --bucket hour --json
 agentmeter impact --since 1h --json
 agentmeter impact --at 1798320000 --json
 ```
 
-The native CLI uses the local cache. Qt first requests a reading from the open dashboard, then tries the cache. When neither provides a recent pair of readings, Qt can sample OS counters once without starting a background collector or importing logs. On either client `--sample` explicitly requests this pair. It can measure resource use without a usage snapshot. In that case `diagnose` marks the usage view partial. Resource samples older than 90 seconds or more than five seconds ahead are unavailable. A historical query reads the local archive even when the dashboard is closed.
+Use [Storage → Overview](storage.md) to inspect saved writer groups and disk coverage. **Storage → Live I/O** shows the most recent interval.
+
+For live resource queries the native CLI uses the local cache. Qt first requests a reading from the open dashboard, then tries the cache. When neither provides a recent pair of readings, Qt can sample OS counters once without starting a background collector or importing logs. On either client `--sample` explicitly requests this pair. It can measure resource use without a usage snapshot. In that case `diagnose` marks the usage view partial. Resource samples older than 90 seconds or more than five seconds ahead are unavailable. A historical query reads the local archive even when the dashboard is closed.
 
 The results distinguish three scopes. `load` and `impact` cover all linked processes, `matched` covers the selected processes before the limit, and `rows` contains the ranked process measurements. `--by provider` groups rows into `clients`. The Qt names `processes` and `providers` remain available. The default limit is five. Use `--compact` to omit the lists.
 

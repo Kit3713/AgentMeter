@@ -57,7 +57,7 @@ final class StorageDiskAuditTests: XCTestCase {
     }
     for bad in [[],["--start"],["--seconds","1"],["--start","--seconds"],
                 args+["--start"],args+["--seconds","1"],args+["--json"],
-                args+["--labels"],args+["--apply"],args+["--follow"]] {
+                args+["--labels","--labels"],args+["--apply"],args+["--follow"]] {
       XCTAssertThrowsError(try StorageDiskAudit.action(bad,now:0,capture:never))
     }
     for value in ["-1","+1","0","31","01","1.5","30s",""," 1","999999999999999"] {
@@ -253,5 +253,127 @@ final class StorageDiskAuditTests: XCTestCase {
     XCTAssertTrue(report["aiWriteBytes"] is NSNull)
     XCTAssertEqual(report["unassignedWriteBytes"] as? Int,100)
     XCTAssertEqual(am_disk_audit_cancel(),0)
+  }
+
+  func testVerifiedCompilerRequestsAcrossThreadsAndLabelConsent() throws {
+    let t = try XCTUnwrap(am_disk_audit_begin(100,200))
+    for (id,amount) in [(11,100),(12,250),(13,320),(14,30)] {
+      let tid = UInt32(id)
+      XCTAssertEqual(am_disk_audit_target(t,tid,id == 11 ? direct : child),1)
+      event(t,110,tid,UInt64(tid))
+      event(t,120,tid,UInt64(tid),bytes:UInt32(amount))
+      // Both compiler threads report into a single process. The fourth
+      // process did not survive the window and cannot enter the ranking.
+      if id != 14 { am_disk_audit_confirm_writer(t,tid,id == 11 ? 0 : 1) }
+    }
+    event(t,130,99,45,bytes:25)
+    var totals = AMDiskAuditTotals()
+    var counts = [AMDiskAuditCount](repeating:AMDiskAuditCount(),count:3)
+    let quality = AMDiskAuditQuality(eventsLost:0,buffersLost:0,hostBracketBytes:900,elapsedMs:2000,incomplete:0)
+    am_disk_audit_finish_writers(t,quality,&totals,&counts,3)
+    XCTAssertEqual(counts[0].bytes,100)
+    XCTAssertEqual(counts[1].bytes,570)
+    XCTAssertEqual(counts[1].completed,2)
+    XCTAssertEqual(counts[2].bytes,0)
+    let writers = StorageAuditWriters()
+    let ctx = Unmanaged.passUnretained(writers).toOpaque()
+    "codex.exe".withCString { owner in
+      "powershell.exe".withCString { shell in
+        "rustc.exe".withCString { compiler in
+          let chain:[UnsafePointer<CChar>?] = [owner,shell,compiler]
+          chain.withUnsafeBufferPointer {
+            StorageDiskAudit.receiveWriter(ctx,"Codex",$0.baseAddress,1,direct,counts[0].bytes,counts[0].completed)
+            StorageDiskAudit.receiveWriter(ctx,"Codex",$0.baseAddress,3,child,counts[1].bytes,counts[1].completed)
+          }
+        }
+      }
+    }
+    for labels in [false,true] {
+      let result = try StorageDiskAudit.action(args+(labels ? ["--labels"] : []),now:1,
+                                               writers:writers) { _,_,value in
+        value = totals
+        return Int32(AM_DISK_AUDIT_REPORTED)
+      }
+      XCTAssertEqual(result["state"] as? String,"partial")
+      XCTAssertEqual(result["observedWriteBytes"] as? Int,725)
+      XCTAssertEqual(result["aiWriteBytes"] as? Int,670)
+      XCTAssertEqual(result["unassignedWriteBytes"] as? Int,55)
+      XCTAssertEqual(result["otherWriterBytes"] as? Int,0)
+      XCTAssertEqual(result["writersTruncated"] as? Bool,false)
+      let rows = try XCTUnwrap(result["writers"] as? [ObjectMap])
+      XCTAssertEqual(rows.count,2)
+      let top = try XCTUnwrap(rows.first)
+      let names = labels ? ["codex.exe","powershell.exe","rustc.exe"] : ["Tool 1","Tool 2","Tool 3"]
+      XCTAssertEqual(top["chain"] as? [String],names)
+      XCTAssertEqual(top["name"] as? String,names.last)
+      XCTAssertEqual(top["provider"] as? String,labels ? "Codex" : "Provider 1")
+      XCTAssertEqual(top["role"] as? String,"child")
+      XCTAssertEqual(top["completedWrites"] as? Int,2)
+      XCTAssertEqual(top["writeBytes"] as? Int,570)
+      XCTAssertEqual(rows.last?["role"] as? String,"direct")
+      XCTAssertEqual(rows.last?["writeBytes"] as? Int,100)
+      let text = try XCTUnwrap(StorageDiskAudit.text(result))
+      XCTAssertTrue(text.contains(names.joined(separator:" → ")))
+      let json = String(decoding:try JSONSerialization.data(withJSONObject:result),as:UTF8.self)
+      for needle in ["Codex","powershell.exe","rustc.exe"] {
+        XCTAssertEqual(text.contains(needle),labels)
+        XCTAssertEqual(json.contains(needle),labels)
+      }
+    }
+  }
+
+  func testRankingsAreWithheldOnLossOrCancellation() throws {
+    let t = try XCTUnwrap(am_disk_audit_begin(100,200))
+    XCTAssertEqual(am_disk_audit_target(t,17,child),1)
+    event(t,110,17,404)
+    event(t,120,17,404,bytes:440)
+    am_disk_audit_confirm_writer(t,17,0)
+    var totals = AMDiskAuditTotals()
+    var count = AMDiskAuditCount(bytes:9,completed:4)
+    let quality = AMDiskAuditQuality(eventsLost:0,buffersLost:1,hostBracketBytes:450,elapsedMs:2000,incomplete:0)
+    am_disk_audit_finish_writers(t,quality,&totals,&count,1)
+    XCTAssertEqual(count.bytes,0)
+    XCTAssertEqual(count.completed,0)
+    let writers = StorageAuditWriters()
+    writers.add(provider:"Claude",chain:["claude.exe","compiler.exe"],child:true,bytes:440,count:1)
+    for code in [AM_DISK_AUDIT_REPORTED, AM_DISK_AUDIT_CANCELLED, AM_DISK_AUDIT_DENIED] {
+      let report = try StorageDiskAudit.action(args+["--labels"],now:0,writers:writers) { _,_,value in
+        value = totals
+        return Int32(code)
+      }
+      XCTAssertTrue(report["aiWriteBytes"] is NSNull)
+      XCTAssertTrue(report["otherWriterBytes"] is NSNull)
+      XCTAssertEqual((report["writers"] as? [ObjectMap])?.count,0)
+      let json = String(decoding:try JSONSerialization.data(withJSONObject:report),as:UTF8.self)
+      XCTAssertFalse(json.contains("compiler"))
+    }
+  }
+
+  func testBoundedChainsReconcileWithUnrankedWriters() throws {
+    let writers = StorageAuditWriters()
+    var report = ObjectMap()
+    for i in 1...15 {
+      writers.add(provider:"Claude",chain:["claude","swiftc","compiler\(i)"],child:true,bytes:i,count:1)
+    }
+    writers.add(provider:"Claude",chain:["claude","swiftc","compiler15"],child:true,bytes:10,count:1)
+    for invalid in [[],["claude"],["claude","C:\\private.exe"],["claude","/private"],
+                    ["claude","private\nvalue"],["claude","private:stream"],["claude",".."],
+                    Array(repeating:"private",count:51)] {
+      writers.add(provider:"Claude",chain:invalid,child:true,bytes:5,count:1)
+    }
+    writers.render(into:&report,direct:0,children:170,countKey:"samples",labels:true)
+    let rows = try XCTUnwrap(report["writers"] as? [ObjectMap])
+    XCTAssertEqual(rows.count,12)
+    XCTAssertEqual(rows.first?["name"] as? String,"compiler15")
+    XCTAssertEqual(rows.first?["writeBytes"] as? Int,25)
+    XCTAssertEqual(rows.first?["samples"] as? Int,2)
+    XCTAssertEqual(report["otherWriterBytes"] as? Int,46)
+    XCTAssertEqual(report["writersTruncated"] as? Bool,true)
+    let json = String(decoding:try JSONSerialization.data(withJSONObject:report),as:UTF8.self)
+    XCTAssertFalse(json.contains("private"))
+    // The same byte count with conflicting role totals must be rejected.
+    writers.render(into:&report,direct:170,children:0,countKey:"completedWrites",labels:true)
+    XCTAssertEqual((report["writers"] as? [ObjectMap])?.count,0)
+    XCTAssertEqual(report["otherWriterBytes"] as? Int,170)
   }
 }

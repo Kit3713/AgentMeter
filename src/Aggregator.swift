@@ -230,7 +230,7 @@ final class Aggregator {
       var observed: Impact?
       if !gui, let history {
         observed = measure()
-        history(FleetSync.observe(observed?.storageReading(capacity:true), now:epoch()))
+        history(FleetSync.observe(observed.map(StorageWatch.shared.reading), now:epoch()))
       }
       guard let role=HubRole.load() else { completion(""); return }
       if role.phone && !self.serving {

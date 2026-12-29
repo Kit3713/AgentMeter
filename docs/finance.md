@@ -1,6 +1,6 @@
 # Monthly costs
 
-Open **Finance** and choose a month. Use **Breakdown** to find the largest API estimates, **Budgets** to check limits, **Plans** to inspect shared subscriptions and **Local AI** to compare the same recorded workload with alternative API prices. Select a row in Qt or expand it on the Mac to inspect its components.
+Open **Usage → Costs** and choose a month. Use **Breakdown** to find the largest API estimates, **Budgets** to check limits, **Plans** to inspect shared subscriptions and **Local AI** to compare the same recorded workload with alternative API prices. Select a row in Qt or expand it on the Mac to inspect its components.
 
 The desktop and CLI read the same [local archive](history.md). No model calls, account lookups or external billing services are involved. Use the compact query for a quick monthly check.
 
@@ -33,7 +33,7 @@ Each report covers a local Gregorian calendar month, through the current second 
 
 ## Configure a budget and local costs
 
-Use **Finance → Set budget and local costs**. A blank field preserves the previous value. The CLI accepts USD using a decimal point. The following commands preview the result without applying it.
+In **Usage → Costs**, choose **Finance → Set budget and local costs**. A blank field preserves the previous value. The CLI accepts USD using a decimal point. The following commands preview the result without applying it.
 
 ```sh
 agentmeter finance set --api-budget 125.50

@@ -17,17 +17,32 @@ public func cancelDiskAudit() -> Int32 {
 enum StorageDiskAudit {
   @TaskLocal static var foregroundCLI = false
   static let help = """
-    agentmeter storage audit --seconds 1..30 --start [--json]
+    agentmeter storage audit --seconds 1..30 --start [--labels] [--json]
     Start one foreground, machine-wide sample with existing permissions.
     macOS compares process writes with available drive counters.
     Linux compares eligible AI cgroup charges and whole-disk writes.
     Windows matches completed disk events to your AI threads active for the full window.
-    No trace file, filenames or command lines are requested. Delayed system writes
+    --labels reveals provider names and executable basenames in the Mac and Windows
+    writer list. No trace file, written paths or command lines are requested. Delayed writes
     can remain unassigned. These observations cannot measure application-specific SSD wear.
     """
   typealias Capture = (Int32, Bool, inout AMDiskAuditTotals) -> Int32
 
-  private static func native(_ seconds:Int32, _ cli:Bool, _ totals:inout AMDiskAuditTotals) -> Int32 {
+  static let receiveWriter:AMDiskAuditWriterSink = { context, provider, chain, depth, role, bytes, count in
+    guard let context, let provider, let chain, let label = String(validatingUTF8:provider),
+          depth > 0, depth <= AM_PROCESS_MAX_ANCESTORS + 1,
+          role == AM_DISK_DIRECT || role == AM_DISK_CHILD, bytes >= count, count > 0 else { return }
+    var names = [String]()
+    for i in 0..<Int(depth) {
+      guard let name = chain[i], let value = String(validatingUTF8:name) else { return }
+      names.append(value)
+    }
+    let writers = Unmanaged<StorageAuditWriters>.fromOpaque(context).takeUnretainedValue()
+    writers.add(provider:label,chain:names,child:role == AM_DISK_CHILD,bytes:Int(bytes),count:Int(count))
+  }
+
+  private static func native(_ seconds:Int32, _ cli:Bool, _ totals:inout AMDiskAuditTotals,
+                             _ writers:StorageAuditWriters) -> Int32 {
     #if os(Windows) && !TESTING
     // Desktop requests may provide an alternate data directory. A simulated
     // profile must never observe the computer running the test.
@@ -36,7 +51,10 @@ enum StorageDiskAudit {
           context.support.standardizedFileURL.path.caseInsensitiveCompare(EngineContext.location(context.home).standardizedFileURL.path) == .orderedSame else {
       return Int32(AM_DISK_AUDIT_UNAVAILABLE)
     }
-    return am_disk_audit_run(seconds,cli ? 1 : 0,{ Task.isCancelled ? 1 : 0 },&totals)
+    return withExtendedLifetime(writers) {
+      am_disk_audit_run_ranked(seconds,cli ? 1 : 0,{ Task.isCancelled ? 1 : 0 },&totals,
+                               receiveWriter,Unmanaged.passUnretained(writers).toOpaque())
+    }
     #else
     return Int32(AM_DISK_AUDIT_UNAVAILABLE)
     #endif
@@ -47,20 +65,24 @@ enum StorageDiskAudit {
     #if os(Linux)
       return StorageLinuxAudit.run(seconds:try duration(args),now:now)
     #elseif os(macOS)
-      return StorageMacAudit.run(seconds:Int(try duration(args)),now:now)
+      return StorageMacAudit.run(seconds:Int(try duration(args)),now:now,labels:args.contains("--labels"))
     #else
-      return try action(args,now:now,capture:native)
+      let writers = StorageAuditWriters()
+      return try action(args,now:now,writers:writers) { seconds, cli, totals in
+        native(seconds,cli,&totals,writers)
+      }
     #endif
   }
 
   static func duration(_ args:[String]) throws -> Int32 {
     var seconds:Int32?
-    var start = false, json = false
+    var start = false, json = false, labels = false
     var options = args.makeIterator()
     while let option = options.next() {
       switch option {
       case "--start" where !start: start = true
       case "--json" where !json: json = true
+      case "--labels" where !labels: labels = true
       case "--seconds" where seconds == nil:
         guard let raw = options.next(), raw.utf8.count <= 2,
               let value = Int32(raw), String(value) == raw,
@@ -73,14 +95,14 @@ enum StorageDiskAudit {
     return seconds
   }
 
-  static func action(_ args:[String], now:Int, capture:Capture) throws -> ObjectMap {
+  static func action(_ args:[String], now:Int, writers:StorageAuditWriters? = nil, capture:Capture) throws -> ObjectMap {
     if args == ["--help"] || args == ["-h"] { return ["help":help] }
     let seconds = try duration(args)
     var totals = AMDiskAuditTotals()
     let status = Task.isCancelled ? Int32(AM_DISK_AUDIT_CANCELLED) : capture(seconds,foregroundCLI,&totals)
     var result:ObjectMap = ["schema":1,"kind":"disk-audit","requestedAt":now,
       "requestedSeconds":Int(seconds),"source":"Windows ETW DiskIo","platform":"Windows","confidence":"audit-only",
-      "partial":true]
+      "partial":true,"writers":[ObjectMap](),"writersTruncated":false,"otherWriterBytes":NSNull()]
     for key in ["elapsedMs","observedWriteBytes","aiWriteBytes","directWriteBytes","childWriteBytes",
                 "unassignedWriteBytes","hostBracketBytes","completedWrites","unmatchedWrites",
                 "eventsLost","buffersLost","invalidEvents"] { result[key] = NSNull() }
@@ -131,6 +153,8 @@ enum StorageDiskAudit {
         result["directWriteBytes"] = Int(direct)
         result["childWriteBytes"] = Int(child)
         result["unassignedWriteBytes"] = Int(observed - direct - child)
+        (writers ?? StorageAuditWriters()).render(into:&result,direct:Int(direct),children:Int(child),
+          countKey:"completedWrites",labels:args.contains("--labels"))
       }
     }
     var notes = [String]()
@@ -166,6 +190,15 @@ enum StorageDiskAudit {
       lines.append("Observed \(bytes("observedWriteBytes")) in \(elapsed) ms · AI-linked \(bytes("aiWriteBytes")) · Unassigned \(bytes("unassignedWriteBytes"))")
       lines.append("Direct \(bytes("directWriteBytes")) · Children \(bytes("childWriteBytes"))")
       lines.append("Host counter change \(bytes("hostBracketBytes")) · Lost events \(result["eventsLost"] as? Int ?? 0) · Lost buffers \(result["buffersLost"] as? Int ?? 0)")
+      for row in result["writers"] as? [ObjectMap] ?? [] {
+        guard let chain = row["chain"] as? [String], let provider = row["provider"] as? String,
+              let role = row["role"] as? String, let n = row["writeBytes"] as? Int,
+              let requests = row["completedWrites"] as? Int else { continue }
+        lines.append("\(provider) · \(chain.joined(separator:" → ")) · \(role) · \(n) B · \(requests) writes")
+      }
+      if let other = result["otherWriterBytes"] as? Int, other > 0 {
+        lines.append("Other verified writers \(other) B")
+      }
     }
     return (lines + (result["notes"] as? [String] ?? [])).joined(separator:"\n")
   }

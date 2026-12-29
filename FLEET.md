@@ -1,19 +1,19 @@
 # Fleet setup · AgentMeter 0.6
 
-Start with [diagnostics and polling controls](FLEET-DIAGNOSTICS.md). For host identity, tags, history sync, access grants, approvals and recovery, see [Fleet management](docs/fleet-management.md). Monitoring a machine does not enroll it for control.
+Start with [diagnostics and polling controls](FLEET-DIAGNOSTICS.md). Open **Fleet → Machines** for connections and live readings. Use [Fleet → Management](docs/fleet-management.md) for host identity, tags, history sync, access grants, approvals and recovery. Monitoring a machine does not enroll it for control.
 
 Choose one always-on machine as your aggregator. A Mac, Windows desktop or Linux server can collect its own readings plus reports from trusted SSH peers and a shared folder. The desktop and CLI share settings for the same user. The phone reads one private HTTPS feed. If a laptop sleeps, its row ages out and the server keeps collecting other machines.
 
 ## Set up from any desktop
 
-1. Open **Fleet → Remote setup**. Choose a computer you administer using its existing SSH alias. Select the target OS. Review the plan before applying. Repeat only for specific machines you want to administer.
+1. Open **Fleet → Machines**. Choose **Remote setup…** on Mac or **More… → Remote setup…** in Qt. Choose a computer you administer using its existing SSH alias. Select the target OS. Review the plan before applying. Repeat only for specific machines you want to administer.
 2. For a fresh installation, select **Install matching release**. The target downloads the published version matching the controller, checks SHA256SUMS over HTTPS and installs for the SSH user. This requires GitHub access from the target. Existing installations are preserved. For upgrades, use the normal installer or replace a stopped CLI manually.
 3. Give the aggregator a unique name. Choose phone summary, SSH export or both. Saving phone settings generates a new private address. Use a neutral alias because names appear in reports.
 4. Enter a peer alias **as configured on the target**. The target must already be able to run SSH without a password prompt and trust the peer's host key. Choose reporter for a single host or linked aggregator for a whole fleet. Enable Windows for a Windows peer. Repeat for additional peers, leaving installation, role and login task unchecked to keep the existing settings.
 5. Run the dashboard there or select **Start watcher at user login** once for a background collector. The first watcher owns automatic polling. A second dashboard reads the shared cache. Do not run two watchers under different users.
-6. On your laptop, choose **Fleet → Add via SSH** (Mac **Add computer or server**), select the aggregator option and give this computer's name on the aggregator under Exclude. Once verified, disconnect any redundant direct polls from the laptop. The aggregator will still collect them. The desktop shows local data separately from remote totals.
+6. On your laptop, open **Fleet → Machines**. Choose **Add computer or server…** on Mac or **Add via SSH…** in Qt. Select the aggregator option and give this computer's name on the aggregator under Exclude. Once verified, disconnect any redundant direct polls from the laptop. The aggregator will still collect them. The desktop shows local data separately from remote totals.
 
-The **Fleet aggregator** controls also work locally. Turning off the role stops the phone endpoint and SSH export. It leaves existing direct Fleet connections intact.
+For local sharing, use **Fleet → Machines → Fleet aggregator** on Mac or **Fleet → Machines → More… → Aggregator…** in Qt. Turning off the role stops the phone endpoint and SSH export. It leaves existing direct Fleet connections intact.
 
 ## Set up from any CLI
 

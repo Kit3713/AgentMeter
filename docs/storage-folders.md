@@ -2,7 +2,7 @@
 
 Choose a working directory to see how much space it occupies and how that changes between scans. A build can grow because of a dependency install, a human edit, an agent or another process. Folder growth alone cannot identify the cause.
 
-For an explicit inventory of known AI tool data, use `agentmeter storage footprint scan --json`. It has its own scope and history. Avoid adding its result to project totals, since the same storage can appear in both.
+For an explicit inventory of known AI tool data, use `agentmeter storage footprint scan --json`. It has its own scope and history. Avoid adding its result to project totals, since the same storage can appear in both. Incomplete inventories report measured subtotals and leave `sharePct` unknown.
 
 ## Choose a folder and measure it
 
@@ -54,7 +54,7 @@ agentmeter storage folders remove --alias Workspace --apply --json
 
 The categories include `.build`, `DerivedData`, `target`, `.git`, `node_modules`, `build`, `dist`, `Pods`, `.gradle`, `.venv` and `__pycache__`. The outermost matching directory owns a file, so nested caches do not increase the total twice. Files outside those groups appear in **Other**. Multiple hard links to one file contribute once per root. Links crossing categories appear in **Shared links**. Multiple roots can reference the same files, so the dashboard does not add separate folder measurements together.
 
-The largest list ranks up to twelve immediate subdirectories by logical size. Files directly at the root and hard links shared across different children stay outside child totals. A child's growth is unknown unless its same identity also appeared in the previous ranking. The ranking is omitted when there are more than 8,192 direct subdirectories. Earlier observations keep numeric history only.
+The largest list ranks up to twelve immediate subdirectories by allocated bytes. Categories use the same order. A large sparse file can occupy very little space. Logical size breaks ties and orders entries without a known allocation after measured entries. Files directly at the root and hard links shared across different children stay outside child totals. A child's growth is unknown unless its same identity also appeared in the previous ranking. The ranking is omitted when there are more than 8,192 direct subdirectories. Earlier observations keep numeric history only.
 
 ## Coverage and privacy
 

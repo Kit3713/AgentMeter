@@ -48,6 +48,30 @@ final class StorageFolderTests:XCTestCase {
     try row(invoke(["scan","--id",id,"--labels"],seconds))
   }
 
+  func testPartialInventoryNeverPublishesAnAllocationShare() {
+    var scan = StorageFootprint.Record(at:now)
+    scan.used = 100
+    scan.allocated = 70
+    scan.partial = true
+    let partial = scan.render(now:now)
+    XCTAssertEqual(partial["allocatedBytes"] as? Int,70)
+    XCTAssertTrue(partial["sharePct"] is NSNull)
+    scan.partial = false
+    XCTAssertEqual(scan.render(now:now)["sharePct"] as? Double,70)
+  }
+
+  func testAllocationRankingKeepsUnknownBehindMeasuredThenBreaksTiesByLength() throws {
+    func size(_ length:Int, _ allocated:Int?) throws -> StorageFolderSize {
+      let value:ObjectMap = ["logicalBytes":length,"allocatedBytes":allocated as Any? ?? NSNull(),"files":1]
+      return try JSONDecoder().decode(StorageFolderSize.self,from:JSONSerialization.data(withJSONObject:value))
+    }
+    let missing = try size(9_000_000,nil)
+    let hole = try size(5_000_000,4096)
+    let full = try size(8192,8192)
+    let small = try size(32,4096)
+    XCTAssertEqual([missing,hole,full,small].sorted { $0.ranksBefore($1) },[full,hole,small,missing])
+  }
+
   func testNoImplicitWalkOrWritesOnPreviewAndRead() throws {
     try isolated { base in
       let root = base.appendingPathComponent("NotCreatedYet")
@@ -241,6 +265,30 @@ final class StorageFolderTests:XCTestCase {
   }
 
   #if !os(Windows)
+  func testSparseChildrenCannotDisplaceTheLargestAllocatedDirectory() throws {
+    try isolated { base in
+      let root = base.appendingPathComponent("project")
+      for index in 0..<12 {
+        let sparse = try write(root,"hole-\(index)/sparse",0)
+        let handle = try FileHandle(forWritingTo:sparse)
+        try handle.truncate(atOffset:2*1024*1024)
+        try handle.close()
+      }
+      try write(root,"target/solid",128*1024)
+      let folder = try scan(add(root))
+      let children = try XCTUnwrap(folder["largest"] as? [ObjectMap])
+      let groups = try XCTUnwrap(folder["categories"] as? [ObjectMap])
+      XCTAssertEqual(children.count,12)
+      let solid = try XCTUnwrap(groups.first { $0["name"] as? String == "target" }?["allocatedBytes"] as? Int)
+      let holes = try XCTUnwrap(groups.first { $0["name"] as? String == "Other" }?["allocatedBytes"] as? Int)
+      guard solid > holes else {
+        throw XCTSkip("This filesystem did not allocate the sparse fixture as holes.")
+      }
+      XCTAssertEqual(children.first?["name"] as? String,"target")
+      XCTAssertEqual(groups.first?["name"] as? String,"target")
+    }
+  }
+
   func testLinksSpecialFilesAndSparseAllocation() throws {
     try isolated { base in
       let root = base.appendingPathComponent("project")

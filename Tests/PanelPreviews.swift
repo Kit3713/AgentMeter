@@ -131,6 +131,12 @@ import SwiftUI
       guard args == ["storage", "--labels", "--json", "--since", "7d"] else { throw Failure.records }
       return example
     }
+    guard let route = StorageWriterRoute(example), let writerReport = example["writerDetails"] as? [String: Any]
+    else { throw Failure.records }
+    let writers = StorageWriterView(route: route) { args in
+      guard args == route.arguments else { throw Failure.records }
+      return writerReport
+    }
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     for (name, page) in [
@@ -138,9 +144,10 @@ import SwiftUI
       ("finance", AnyView(FinanceView())), ("incidents", AnyView(IncidentsView())),
       ("laboratory", AnyView(LabView())), ("management", AnyView(FleetControlView())),
       ("storage", AnyView(storage)),
+      ("storage-writers", AnyView(writers)),
     ] {
       try capture(name, page, destination: destination)
     }
-    print("PASS • seven native workspaces at two sizes using synthetic readings")
+    print("PASS • eight native pages at two sizes using synthetic readings")
   }
 }

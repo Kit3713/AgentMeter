@@ -8,7 +8,7 @@ Use the open-source shared Qt build with Core, Network, Widgets and Concurrent. 
 
 **Settings → Appearance** controls the four Agents cards, visible charts, accent, density, panel layout and opacity. **Widget and tray** selects independent readings for the floating panel and tray menu. Use a logo or a live percentage with optional digits. The dial returns when there is no current percentage. Save applies your changes. Reset appearance only touches display options.
 
-The provider page and History cards follow the loaded range and any selected bar. Focus the usage timeline and use the arrow keys to inspect intervals. Home and End jump to the first or latest available interval. Escape clears the selection. The Quotas cards show all-provider totals, the last hour as a forecast, the last 15 full minutes as a rate and the API estimate with record coverage. Scroll across the comparison table for fresh input, cache reads and writes, thinking and pricing coverage. Cache writes and thinking can be subsets of other counts. Hover for coverage. A dash indicates an unavailable reading. An asterisk beside a cache count marks partial or unknown coverage. Model comparisons omit the difference in cache percentage if either side has incomplete coverage.
+Provider and **Usage → History** cards follow the loaded range and any selected bar. Focus the usage timeline and use the arrow keys to inspect intervals. Home and End jump to the first or latest available interval. Escape clears the selection. **Usage → Quotas** cards show all-provider totals, the last hour as a forecast, the last 15 full minutes as a rate and the API estimate with record coverage. Scroll across the comparison table for fresh input, cache reads and writes, thinking and pricing coverage. Cache writes and thinking can be subsets of other counts. Hover for coverage. A dash indicates an unavailable reading. An asterisk beside a cache count marks partial or unknown coverage. Model comparisons omit the difference in cache percentage if either side has incomplete coverage.
 
 <details>
 <summary>Preview the Appearance settings on Windows</summary>
@@ -19,9 +19,9 @@ The provider page and History cards follow the loaded range and any selected bar
 
 ## Fleet and local models
 
-Run `agentmeter.exe report --name workstation --folder D:\Reports --every 30 --history` with an existing private folder. Select the same folder under **Fleet** on the receiving machine. Choose a host and measurement above the chart. Query `agentmeter.exe machines --folder D:\Reports --json` for the full report. The AppImage accepts the same options with a Linux path.
+Run `agentmeter.exe report --name workstation --folder D:\Reports --every 30 --history` with an existing private folder. Select the same folder under **Fleet → Machines** on the receiving machine. Choose a host and measurement above the chart. Query `agentmeter.exe machines --folder D:\Reports --json` for the full report. The AppImage accepts the same options with a Linux path.
 
-**Local AI** shows recent model activity when a dedicated usage folder supplies records. Prefill and decode rates each include the number of timed observations. A runtime process alone cannot establish that a model is generating tokens.
+**Local AI → Overview** shows recent model activity when a dedicated usage folder supplies records. Prefill and decode rates each include the number of timed observations. A runtime process alone cannot establish that a model is generating tokens.
 
 **Local AI savings** shows three alternative API prices for local inference. Hover over a model for rates and a dollar cell for the input, cache and output components. Scroll for request counts and long-input subsets. Use **Settings → Widget and tray** to show calendar totals. On a headless Qt host, configure the log folder using the same account that runs the reporter.
 
@@ -36,9 +36,12 @@ agentmeter savings --fleet --json
 
 ## Investigate disk activity
 
-Choose **Disk I/O** for AI reads and writes, direct and child activity, and independent host disk counters. Choose a point to inspect that sample. In **Diagnostics**, select a warning to inspect its source. Adjust the CPU, memory and write thresholds in Settings.
+In [Storage → Overview](../docs/storage.md), select a spike to see the top writers. A build tool that an agent launches through a shell can contribute more writes than the agent itself. **Measure AI data** checks space allocated to known tool folders. Add a build folder to track project growth separately. **Drive health → Check now** requests available SSD counters. A drive's wear estimate covers all workloads.
+
+Open **Storage → Live I/O** for current AI reads and writes, direct and child activity, and independent host disk counters. Choose a point to inspect that sample. In **Diagnostics → Overview**, select a warning to inspect its source. Adjust the CPU, memory and write thresholds in Settings.
 
 ```sh
+agentmeter storage --since 7d --json
 agentmeter disk --json
 agentmeter impact --by provider --sort write --json
 agentmeter diagnose --json
@@ -46,7 +49,9 @@ agentmeter diagnose --json
 
 ## Investigate a session
 
-The dashboard opens on **Agents**. Select a provider in the sidebar to see its model, daily, session and live views. Select **History** to return to all providers. Ctrl+1 through Ctrl+8 switch monitor pages. Ctrl+9 opens **Workspace** for analytics, execution trees, incidents, the model lab, finance and management. **Settings** contains separate source and widget controls.
+The dashboard opens on **Activity → Agents**. Use **Execution tree** to follow a job and its helpers. Select a provider in the sidebar to see its model, daily, session and live views. Choose **Usage → History** to return to all providers.
+
+Ctrl+1 through Ctrl+7 open [the seven sections](../README.md#dashboard-and-command-line). Use `Ctrl+Shift+[` and `Ctrl+Shift+]` to cycle through views in a section. Ctrl+Shift+1 through Ctrl+Shift+6 open Analytics, Execution tree, Incidents, Model lab, Costs and Management, respectively. Ctrl+8 opens Fleet and Ctrl+9 opens Analytics. Ctrl+, opens Settings.
 
 Choose **Needs attention** and select a row to inspect it. Use the column menu to compare timing, cost or outcomes. The same review is available with `agentmeter --json --by agents --view attention --compact`. See [how review signals work](../METRICS.md#agent-review).
 
@@ -81,7 +86,7 @@ See [Windows regression checks](windows-verification.md) for the original report
 
 Use **Compare with** on a model row or pass two exact model group keys to the CLI with `--json --by models --left KEY --right KEY`. See the [comparison guide](../METRICS.md#compare-two-models).
 
-Select a provider, switch to Models and select a row. Compare records and token volume, then hover over a range for its share. Latency ranges include only records with the corresponding field. The [measurement guide](../METRICS.md#model-profiles-in-042) explains how to interpret those samples. From the bundled CLI, use `--json --by models --filter NAME --minutes 15` with the dashboard open or add `--scan` to read local logs.
+Select a provider, switch to Models and select a row. Compare records and token volume, then hover over a range for its share. Latency ranges include only records with the corresponding field. The [measurement guide](../METRICS.md#model-profiles) explains how to interpret those samples. From the bundled CLI, use `--json --by models --filter NAME --minutes 15` with the dashboard open or add `--scan` to read local logs.
 
 To repeat a headless check in a disposable user profile, run this from the folder with the executable AppImage.
 
@@ -146,21 +151,21 @@ These commands verify filenames and bytes locally. Follow the [signing and relea
 
 ## First run
 
-1. Start AgentMeter. It reads existing Codex, Claude Code, Grok and Antigravity activity from the standard user directories. Open Diagnostics to check file count, errors, driver availability and field coverage. First readings may be partial until indexing catches up.
-2. Open Settings. Set four dashboard/widget readings and four independent tray menu readings. Choose a tray badge, refresh interval, floating behavior and optional local AI log folder. Click **Widget** to show the panel. The system tray or menu bar provides Open, Customize and Quit. If your Linux desktop has no [supported tray](https://doc.qt.io/qt-6/qsystemtrayicon.html), keep the window minimized. Closing quits when no tray host is available.
+1. Start AgentMeter. It reads existing Codex, Claude Code, Grok and Antigravity activity from the standard user directories. Open **Diagnostics → Overview** to check file count, errors, driver availability and field coverage. First readings may be partial until indexing catches up.
+2. Open Settings. Set four dashboard/widget readings and four independent tray menu readings. Choose a tray badge, refresh interval, floating behavior and optional local AI log folder. Click **Desktop widget** to show the panel. The system tray or menu bar provides Open, Customize and Quit. If your Linux desktop has no [supported tray](https://doc.qt.io/qt-6/qsystemtrayicon.html), keep the window minimized. Closing quits when no tray host is available.
 3. Enable signed-in Codex and Antigravity checks if desired. The app launches independent codex app-server and agy usage processes about every three minutes. Requires actual CLI executables on PATH. It never types into an existing session. No API keys are requested.
-4. Open **Quotas → Connect usage… → Connect Claude quotas**. Approve adding the local helper to your personal Claude Code status line. If a custom command already exists, AgentMeter preserves it. Open a new Claude Code terminal signed into your subscription and use it normally. Check the receipt in Settings after the first response. Claude Desktop logs can show tokens without sending CLI quota windows. Each window updates independently. A missing report stays unknown.
+4. Open **Usage → Quotas → Connect usage… → Connect Claude quotas**. Approve adding the local helper to your personal Claude Code status line. If a custom command already exists, AgentMeter preserves it. Open a new Claude Code terminal signed into your subscription and use it normally. Check the receipt in Settings after the first response. Claude Desktop logs can show tokens without sending CLI quota windows. Each window updates independently. A missing report stays unknown.
 5. For agents, run `agentmeter.exe --claude-connection status` to see the configuration and fresh windows. Use `connect` or `disconnect` in place of `status` to change only AgentMeter’s status line. On Linux use your installed AppImage path instead of agentmeter.exe. Keep the app in a stable location. Windows paths use forward slashes for [Claude Code](https://code.claude.com/docs/en/statusline). No passwords or API keys are involved.
 
 Use `agentmeter quotas --latest --json` to inspect cached quota windows and independent status-line receipts. This command never starts a provider process. Check the source, observation time and reset before relying on a reading.
 
 6. For multiple Claude or Codex profiles, choose **Manage Claude and Codex accounts**. Select a separate log directory for each login. Reopen after changes and connect the status line for each Claude profile. See [CLI setup and Fleet linking](../README.md#multiple-accounts).
 7. To import additional services, choose **Settings → Sources and pricing → Add provider** to create a new feed directory, or open the existing API usage folders. Put JSONL files under ~/.agentmeter/feeds/ProviderName/ using one directory per provider or account. Choose a dedicated, non-overlapping folder for Ollama or other local inference logs. See [formats and field meanings](../METRICS.md).
-8. Hover over a provider in the strip for its token mix and quota, then click it to open Models, Sessions, Daily or Live agents in the main window. Grok and custom feeds can appear before their first record. Use **Quotas** for today's totals and select a reference provider to compare shares and differences. **Explore all usage** opens the all-source charts. Use History for providers, models and sessions. Choose a measure, click a row to chart it, or click a bar to narrow the table. **Load range** reads a snapshot of indexed history while the tray, resource views and widget stay live. If indexing is incomplete, load the range again after the collector catches up. Narrow the dates if the display limit is reached.
+8. Hover over a provider in the strip for its token mix and quota, then click it to open Models, Sessions, Daily or Live agents in the main window. Grok and custom feeds can appear before their first record. Use **Usage → Quotas** for today's totals and select a reference provider to compare shares and differences. **Explore all usage** opens the all-source charts. Use **Usage → History** for providers, models and sessions. Choose a measure, click a row to chart it, or click a bar to narrow the table. **Load range** reads a snapshot of indexed history while the tray, resource views and widget stay live. If indexing is incomplete, load the range again after the collector catches up. Narrow the dates if the display limit is reached.
 
 ## Inspect a resource spike
 
-Open Performance or Disk I/O. Select a sample to hold its process table while collection continues. Use Left and Right to move between points, then Escape or Clear selection to return to live readings. The dashboard keeps 60 recent samples in memory. Search by process name, provider or PID. Enable Tree to group recognized AI processes under their nearest recognized ancestor. Linked jobs appear when child tracking is enabled and ancestry can be established. Siblings are ranked by the selected resource.
+Open **Performance** or **Storage → Live I/O**. Select a sample to hold its process table while collection continues. Use Left and Right to move between points, then Escape or Clear selection to return to live readings. The dashboard keeps 60 recent samples in memory. Search by process name, provider or PID. Enable Tree to group recognized AI processes under their nearest recognized ancestor. Linked jobs appear when child tracking is enabled and ancestry can be established. Siblings are ranked by the selected resource.
 
 ## Agent queries
 
@@ -207,12 +212,12 @@ See [platform coverage](parity.md) and [private reporter discovery](../docs/disc
 
 ## Fleet and costs
 
-Choose **Fleet → Add via SSH** to register a trusted SSH host. Reports refresh every minute while AgentMeter runs. The same user needs SSH access without password prompts and AgentMeter v0.4.7 or later on the remote host. Use OpenSSH in the standard system location. Direct reports include model names unless disabled. Each report includes available process impact, usage, recent agent counters and current quota windows. Select a machine and expand a group to inspect its data.
+Choose **Fleet → Machines → Add via SSH** to register a trusted SSH host. Reports refresh every minute while AgentMeter runs. The same user needs SSH access without password prompts and AgentMeter v0.4.7 or later on the remote host. Use OpenSSH in the standard system location. Direct reports include model names unless disabled. Each report includes available process impact, usage, recent agent counters and current quota windows. Select a machine and expand a group to inspect its data.
 
-Open **Fleet → Remote setup** to preview a per-user install or configure an existing host. Open **Aggregator** to share readings from this computer. The [fleet setup guide](../FLEET.md) covers linked fleets, optional startup, private phone access and uninstallation. On a headless host use the [same CLI commands](../README.md#one-local-query-for-the-fleet). Start `agentmeter fleet watch` to collect. The first watcher owns automatic polling. Use `agentmeter fleet --by agents --limit 3 --json` for a short cached answer.
+Choose **Fleet → Machines → More…** for **Remote setup…**, **Aggregator…** and reporter discovery. Review a per-user install or configure an existing host through Remote setup. Use **Fleet → Management** for individually approved operations. The [fleet setup guide](../FLEET.md) covers linked fleets, optional startup, private phone access and uninstallation. On a headless host use the [same CLI commands](../README.md#one-local-query-for-the-fleet). Start `agentmeter fleet watch` to collect. The first watcher owns automatic polling. Use `agentmeter fleet --by agents --limit 3 --json` for a short cached answer.
 
 For shared folders, open Fleet and select a private directory. Give each host a unique label. `agentmeter report --name HOST --folder DIR --every 30` publishes aggregate resource counters and runtime families. Add `--tokens` for provider totals counted from local JSONL files in memory. Add `--details` for tool activity and cost, `--models` for up to 24 model identifiers, or `--snapshot` for numeric detail on standard output. The last two imply details. Omit `--folder` and `--every` when using `--snapshot`.
 
 `agentmeter machines --folder DIR --json` returns a machine list and a nested `fleet` summary. Use `--name HOST` for an exact match or `--compact` to omit machine rows. The legacy `--machines` form keeps its flat JSON summary. The legacy `--report HOST` form still requests a detailed dashboard report or an indexed scan. See [machine reports](../README.md#machine-reports).
 
-Set per-model rates in **Settings → Sources and pricing → API prices…**. Use **Restore Defaults** to remove the selected override. Restart the desktop app or reporter after making changes. The CLI displays the effective catalog with --prices. Select API cost in the chart picker or sort by API est. $. Hover for coverage. The JSON includes a component breakdown in USD. See [measurement notes](../METRICS.md). Agents shows estimates from activity and nested commands. Performance identifies the launching tool where supported. Mac Claude terminal job rows have additional hover details.
+Set per-model rates in **Settings → Sources and pricing → API prices…**. Use **Restore Defaults** to remove the selected override. Restart the desktop app or reporter after making changes. The CLI displays the effective catalog with --prices. Select API cost in the chart picker or sort by API est. $. Hover for coverage. The JSON includes a component breakdown in USD. See [measurement notes](../METRICS.md). **Activity → Agents** shows estimates from activity and nested commands. Performance identifies the launching tool where supported. Mac Claude terminal job rows have additional hover details.

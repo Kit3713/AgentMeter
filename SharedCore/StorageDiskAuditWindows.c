@@ -6,6 +6,12 @@ int32_t am_disk_audit_run(int32_t seconds, int32_t foregroundCLI,
     (void)seconds; (void)foregroundCLI; (void)cancelled; (void)totals;
     return AM_DISK_AUDIT_UNAVAILABLE;
 }
+int32_t am_disk_audit_run_ranked(int32_t seconds, int32_t foregroundCLI,
+    AMDiskAuditCancelled cancelled, AMDiskAuditTotals *totals,
+    AMDiskAuditWriterSink sink, void *context) {
+    (void)sink; (void)context;
+    return am_disk_audit_run(seconds,foregroundCLI,cancelled,totals);
+}
 int32_t am_disk_audit_cancel(void) { return 0; }
 #else
 #ifndef _WIN32_WINNT
@@ -61,7 +67,7 @@ static int status_for(ULONG error) {
     }
 }
 
-enum { maxProcesses = 8192, maxInspectedThreads = 131072 };
+enum { maxProcesses = AM_DISK_AUDIT_MAX_PROCESSES, maxInspectedThreads = 131072 };
 typedef struct {
     DWORD tid;
     int32_t process;
@@ -71,6 +77,8 @@ typedef struct {
     AMProcessNode nodes[maxProcesses];
     HANDLE processes[maxProcesses];
     int32_t owners[maxProcesses];
+    char names[maxProcesses][97];
+    AMDiskAuditCount counts[maxProcesses];
     Target threads[AM_DISK_AUDIT_MAX_THREADS];
     int32_t count, targets, incomplete;
 } Inventory;
@@ -109,7 +117,7 @@ static int alive(HANDLE handle) {
 // provider catalog, then use its normal process-tree and exclusion rules.
 // The first pass admits only potential targets for ownership and birth
 // checks. The second pass uses real lifetime data and current-user SIDs.
-static int inventory(Inventory *list, AMDiskAuditCancelled check) {
+static int inventory(Inventory *list, AMDiskAuditCancelled check, int ranked) {
     AMProcessOwner mine;
     if (!am_process_owner(GetCurrentProcess(),&mine)) return AM_DISK_AUDIT_DENIED;
     const DWORD self = GetCurrentProcessId();
@@ -160,6 +168,20 @@ static int inventory(Inventory *list, AMDiskAuditCancelled check) {
         list->owners[i] = list->processes[i] ?
             am_process_route(list->nodes,(size_t)list->count,i,self,true).owner : -1;
 
+    // Revisit the SAME immutable snapshot. Copy only basenames belonging to
+    // this account's verified AI tree. Never query paths or retain unowned
+    // executables. Missing or oversized labels simply omit the ranking row.
+    process.dwSize = sizeof process;
+    if (ranked && Process32FirstW(snapshot,&process)) {
+        do {
+            int32_t i = process_index(list,process.th32ProcessID);
+            if (i < 0 || list->owners[i] < 0 || wcspbrk(process.szExeFile,L"\\/:")) continue;
+            if (!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,process.szExeFile,-1,
+                                      list->names[i],sizeof list->names[i],NULL,NULL))
+                list->names[i][0] = 0;
+        } while (Process32NextW(snapshot,&process));
+    }
+
     THREADENTRY32 entry = {.dwSize = sizeof entry};
     if (!Thread32First(snapshot,&entry)) goto done;
     int inspected = 0;
@@ -186,6 +208,50 @@ done:
     CloseHandle(snapshot);
     SecureZeroMemory(&mine,sizeof mine);
     return status;
+}
+
+// Check each held process handle and parent lifetime through the nearest
+// recognized owner. A missing intermediate is never replaced by a guessed
+// or shortened chain. The same ordering is used for direct and child rows.
+static int chain_for(const Inventory *list, int index, const char **chain) {
+    if (index < 0 || index >= list->count) return 0;
+    int owner = list->owners[index];
+    for (int depth = 0; depth <= AM_PROCESS_MAX_ANCESTORS; ++depth) {
+        if (index < 0 || index >= list->count || !alive(list->processes[index]) ||
+            !list->nodes[index].born || list->owners[index] != owner) return 0;
+        if (chain) {
+            if (!list->names[index][0] || strpbrk(list->names[index],"\\/:")) return 0;
+            chain[depth] = list->names[index];
+        }
+        if (index == owner) {
+            if (!list->nodes[index].provider) return 0;
+            if (chain) for (int i = 0; i < (depth+1)/2; ++i) {
+                const char *swap = chain[i];
+                chain[i] = chain[depth-i];
+                chain[depth-i] = swap;
+            }
+            return depth+1;
+        }
+        int parent = list->nodes[index].parent;
+        if (parent < 0 || parent >= list->count || list->nodes[parent].born > list->nodes[index].born)
+            return 0;
+        index = parent;
+    }
+    return 0;
+}
+
+static void emit_writers(const Inventory *list, AMDiskAuditWriterSink sink, void *context) {
+    if (!sink) return;
+    for (int i = 0; i < list->count; ++i) {
+        const AMDiskAuditCount *value = &list->counts[i];
+        if (value->bytes <= 0 || value->completed <= 0) continue;
+        const char *chain[AM_PROCESS_MAX_ANCESTORS+1];
+        int depth = chain_for(list,i,chain);
+        if (!depth) continue;
+        int owner = list->owners[i];
+        sink(context,list->nodes[owner].provider,chain,depth,
+             owner == i ? AM_DISK_DIRECT : AM_DISK_CHILD,value->bytes,value->completed);
+    }
 }
 
 typedef struct {
@@ -362,11 +428,10 @@ static int capture(Reader *reader, Inventory *list, int32_t seconds,
         for (int i = 0; i < list->targets; ++i) {
             Target *target = &list->threads[i];
             int32_t pid = target->process;
-            if (alive(target->thread) && alive(list->processes[pid]) &&
-                alive(list->processes[list->owners[pid]]))
-                am_disk_audit_confirm(reader->tracker,target->tid);
+            if (alive(target->thread) && chain_for(list,pid,NULL))
+                am_disk_audit_confirm_writer(reader->tracker,target->tid,pid);
         }
-        am_disk_audit_finish(reader->tracker,quality,totals);
+        am_disk_audit_finish_writers(reader->tracker,quality,totals,list->counts,list->count);
         reader->tracker = NULL;
     }
     if (query) PdhCloseQuery(query);
@@ -375,6 +440,11 @@ static int capture(Reader *reader, Inventory *list, int32_t seconds,
 
 int32_t am_disk_audit_run(int32_t seconds, int32_t foregroundCLI,
                           AMDiskAuditCancelled check, AMDiskAuditTotals *totals) {
+    return am_disk_audit_run_ranked(seconds,foregroundCLI,check,totals,NULL,NULL);
+}
+
+int32_t am_disk_audit_run_ranked(int32_t seconds, int32_t foregroundCLI,
+    AMDiskAuditCancelled check, AMDiskAuditTotals *totals, AMDiskAuditWriterSink sink, void *context) {
     if (!totals || seconds < 1 || seconds > AM_DISK_AUDIT_MAX_SECONDS) return AM_DISK_AUDIT_ERROR;
     if (InterlockedCompareExchange(&auditState,running,idle) != idle) return AM_DISK_AUDIT_BUSY;
     int status = AM_DISK_AUDIT_ERROR;
@@ -385,8 +455,9 @@ int32_t am_disk_audit_run(int32_t seconds, int32_t foregroundCLI,
         reader->refs = 1;
         reader->consumer = INVALID_PROCESSTRACE_HANDLE;
         if (list && (!foregroundCLI || handler) && !cancelled(check)) {
-            status = inventory(list,check);
+            status = inventory(list,check,sink != NULL);
             if (status == AM_DISK_AUDIT_REPORTED) status = capture(reader,list,seconds,check,totals);
+            if (status == AM_DISK_AUDIT_REPORTED && !cancelled(check)) emit_writers(list,sink,context);
         }
         release_reader(reader);
     }

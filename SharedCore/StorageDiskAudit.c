@@ -8,8 +8,8 @@
 enum { issuerCount = 2 * AM_DISK_AUDIT_MAX_THREADS, buckets = 4096, ways = 4 };
 typedef struct {
     uint32_t thread;
-    int32_t role, confirmed;
-    int64_t bytes;
+    int32_t role, confirmed, slot;
+    int64_t bytes, completed;
 } Issuer;
 typedef struct {
     uint64_t request, tick;
@@ -59,8 +59,19 @@ int32_t am_disk_audit_target(AMDiskAuditTracker *tracker, uint32_t thread, int32
 }
 
 void am_disk_audit_confirm(AMDiskAuditTracker *tracker, uint32_t thread) {
+    am_disk_audit_confirm_writer(tracker,thread,-1);
+}
+
+void am_disk_audit_confirm_writer(AMDiskAuditTracker *tracker, uint32_t thread, int32_t slot) {
     Issuer *entry = tracker ? issuer(tracker, thread) : NULL;
-    if (entry && entry->thread == thread) entry->confirmed = 1;
+    if (entry && entry->thread == thread) {
+        if (entry->confirmed && entry->slot != slot) {
+            entry->role = 0;
+            tracker->limited = 1;
+        }
+        entry->confirmed = 1;
+        entry->slot = slot;
+    }
 }
 
 void am_disk_audit_invalid(AMDiskAuditTracker *tracker) {
@@ -132,6 +143,7 @@ void am_disk_audit_event(AMDiskAuditTracker *tracker, AMDiskAuditEvent event) {
     if (event.request && event.thread && event.thread != UINT32_MAX) tracker->sawIssuer = 1;
     if (candidate && previous.issuer == candidate && event.tick >= previous.tick) {
         candidate->bytes += event.bytes;
+        ++candidate->completed;
     } else if (candidate || previous.issuer) {
         ++tracker->unmatched;
     }
@@ -139,6 +151,13 @@ void am_disk_audit_event(AMDiskAuditTracker *tracker, AMDiskAuditEvent event) {
 
 void am_disk_audit_finish(AMDiskAuditTracker *tracker, AMDiskAuditQuality quality,
                           AMDiskAuditTotals *totals) {
+    am_disk_audit_finish_writers(tracker,quality,totals,NULL,0);
+}
+
+void am_disk_audit_finish_writers(AMDiskAuditTracker *tracker, AMDiskAuditQuality quality,
+    AMDiskAuditTotals *totals, AMDiskAuditCount *counts, int32_t capacity) {
+    if (capacity <= 0 || capacity > AM_DISK_AUDIT_MAX_PROCESSES) counts = NULL;
+    if (counts) memset(counts,0,(size_t)capacity * sizeof *counts);
     if (!tracker) return;
     if (totals) {
         int32_t stable = 0;
@@ -163,6 +182,14 @@ void am_disk_audit_finish(AMDiskAuditTracker *tracker, AMDiskAuditQuality qualit
             (!incomplete || direct || child) && stable > 0 && !mismatch && !tracker->invalid &&
             !quality.eventsLost && !quality.buffersLost && quality.elapsedMs > 0 &&
             direct <= tracker->observed && child <= tracker->observed - direct;
+        if (usable && counts) {
+            for (size_t i = 0; i < issuerCount; ++i) {
+                const Issuer *entry = &tracker->candidates[i];
+                if (!entry->confirmed || !entry->role || entry->slot < 0 || entry->slot >= capacity) continue;
+                counts[entry->slot].bytes += entry->bytes;
+                counts[entry->slot].completed += entry->completed;
+            }
+        }
         *totals = (AMDiskAuditTotals){
             .observedWriteBytes = observed ? tracker->observed : -1,
             .directWriteBytes = usable ? direct : -1,

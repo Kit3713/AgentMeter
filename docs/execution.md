@@ -1,6 +1,6 @@
 # Execution trees
 
-Choose **Execution** in the desktop workspace. Start with the last hour, select a row to inspect its evidence, and choose **Focus branch** to follow a job and the tools beneath it. **Branch** includes descendants. **Direct** shows only measurements assigned to the row itself. Use **Refresh** to load another snapshot. The time under the table identifies the selection.
+Open **Activity → Execution tree**. Start with the last hour, select a row to inspect its evidence, and choose **Focus branch** to follow a job and the tools beneath it. **Branch** includes descendants. **Direct** shows only measurements assigned to the row itself. Use **Refresh** to load another snapshot. The time under the table identifies the selection.
 
 The CLI reads the same local index and snapshots. It does not contact a provider, enumerate processes or reach out to a fleet.
 
@@ -38,6 +38,6 @@ The period uses local calendar dates or ISO timestamps with an exclusive end. By
 
 Current counters use the last sample, which can cover a different interval than the usage query. `cpuPercent` is total host capacity and `cpuCores` is logical core equivalents. Reads and writes are process byte deltas over `sampleSeconds`. Windows can include network and device transfers. Linux can include I/O from completed children and process memory can include shared pages. No process sum measures physical SSD wear. Missing readings stay unavailable. Measured zero is retained. Read the per-counter known counts to check partial coverage.
 
-An explicit historical end omits live process measurements. Archived minute totals have no process identities. Elapsed time requires a verified start and either a matching end or a current busy signal. Idle time records an explicit waiting interval only. The time since the last logged signal cannot prove how long a process was idle. Activity and process snapshots older than 90 seconds or over five seconds ahead of the query clock are excluded.
+An explicit historical end omits live process measurements. Archived minute totals omit PIDs. For a tool such as a compiler launched through a build script, use [Storage → Overview](storage.md) to inspect recorded writer groups. **Storage → Live I/O** shows current counters. Elapsed time requires a verified start and either a matching end or a current busy signal. Idle time records an explicit waiting interval only. The time since the last logged signal cannot prove how long a process was idle. Activity and process snapshots older than 90 seconds or over five seconds ahead of the query clock are excluded.
 
 See [history and recovery](history.md) and [measurement definitions](../METRICS.md) for the underlying index, pricing and attribution limits.

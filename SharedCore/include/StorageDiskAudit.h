@@ -9,13 +9,14 @@ extern "C" {
 
 #define AM_DISK_AUDIT_MAX_SECONDS 30
 #define AM_DISK_AUDIT_MAX_THREADS 4096
+#define AM_DISK_AUDIT_MAX_PROCESSES 8192
 enum {
     AM_DISK_AUDIT_REPORTED = 1, AM_DISK_AUDIT_UNAVAILABLE = 0,
     AM_DISK_AUDIT_DENIED = -1, AM_DISK_AUDIT_BUSY = -2, AM_DISK_AUDIT_CANCELLED = -3,
     AM_DISK_AUDIT_NO_TARGETS = -4, AM_DISK_AUDIT_ERROR = -5, AM_DISK_AUDIT_STOP_FAILED = -6
 };
 
-// Only totals leave the collector. A negative byte count means unavailable.
+// A negative byte count means unavailable. Keep the totals-only API stable.
 typedef struct {
     int64_t observedWriteBytes, directWriteBytes, childWriteBytes;
     int64_t completedWrites, unmatchedWrites, invalidEvents;
@@ -25,6 +26,14 @@ typedef struct {
 typedef int32_t (*AMDiskAuditCancelled)(void);
 int32_t am_disk_audit_run(int32_t seconds, int32_t foregroundCLI,
                           AMDiskAuditCancelled cancelled, AMDiskAuditTotals *totals);
+// Optional, synchronous in-process breakdown. The provider and basename
+// chain (recognized owner through writer) are borrowed during the callback.
+// No paths, arguments, process IDs, thread IDs or request keys are exposed.
+typedef void (*AMDiskAuditWriterSink)(void *context, const char *provider,
+    const char *const *chain, int32_t depth, int32_t role, int64_t bytes, int64_t completed);
+int32_t am_disk_audit_run_ranked(int32_t seconds, int32_t foregroundCLI,
+    AMDiskAuditCancelled cancelled, AMDiskAuditTotals *totals,
+    AMDiskAuditWriterSink sink, void *context);
 int32_t am_disk_audit_cancel(void);
 
 // A portable streaming reducer, also used with synthetic input in tests.
@@ -51,6 +60,14 @@ void am_disk_audit_payload(AMDiskAuditTracker *tracker, uint64_t tick, uint32_t 
                            const uint8_t *data, uint32_t length);
 void am_disk_audit_invalid(AMDiskAuditTracker *tracker);
 void am_disk_audit_confirm(AMDiskAuditTracker *tracker, uint32_t thread);
+typedef struct {
+    int64_t bytes, completed;
+} AMDiskAuditCount;
+// Slots are local array indexes. Only confirmed pairs that pass the same
+// quality checks as the totals are accumulated in the supplied output.
+void am_disk_audit_confirm_writer(AMDiskAuditTracker *tracker, uint32_t thread, int32_t slot);
+void am_disk_audit_finish_writers(AMDiskAuditTracker *tracker, AMDiskAuditQuality quality,
+    AMDiskAuditTotals *totals, AMDiskAuditCount *counts, int32_t capacity);
 void am_disk_audit_finish(AMDiskAuditTracker *tracker, AMDiskAuditQuality quality,
                           AMDiskAuditTotals *totals);
 

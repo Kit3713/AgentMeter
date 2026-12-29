@@ -56,8 +56,11 @@ class FleetControlPanel final : public QWidget {
     Q_DISABLE_COPY_MOVE(FleetControlPanel)
 public:
     using Query = std::function<QJsonObject(const QStringList &)>;
+    using Inspect = std::function<void(QString)>;
 private:
     Query query;
+    Inspect onInspect;
+    QPushButton *inspect = new QPushButton("Tools…");
     QLabel *summary = new QLabel;
     QLabel *note = new QLabel;
     QLabel *detail = new QLabel;
@@ -83,6 +86,7 @@ private:
         const auto request = arguments.value(0) == "apply" ? arguments.value(2) : QString{};
         arguments.prepend("manage");
         busy = true;
+        inspect->setEnabled(false);
         refresh->setEnabled(false);
         review->setEnabled(false);
         if (!panel && !writing) {
@@ -193,6 +197,8 @@ private:
         const auto rows = sections.at(section).toObject().value("rows").toArray();
         const int index = table->currentRow();
         const auto row = index >= 0 && index < rows.size() ? rows.at(index).toObject() : QJsonObject{};
+        inspect->setVisible(onInspect && !TestProfile::interactive() && section==0);
+        inspect->setEnabled(!busy && !row.isEmpty());
         const auto fallback = sections.at(section).toObject().value("empty").toString("No entries here yet.");
         detail->setText(row.value("detail").toString(fallback));
         const auto timeline = row.value("timeline").toObject();
@@ -342,8 +348,8 @@ private:
         QWidget::hideEvent(event);
     }
 public:
-    explicit FleetControlPanel(QWidget *parent = nullptr, Query request = {})
-        : QWidget(parent), query(std::move(request)) {
+    explicit FleetControlPanel(QWidget *parent = nullptr, Query request = {}, Inspect inspectReport = {})
+        : QWidget(parent), query(std::move(request)), onInspect(std::move(inspectReport)) {
         if (!query) query = [](const QStringList &args) { return Engine::query(args,{{"display",true}}); };
         auto *body = new QVBoxLayout(this);
         body->setContentsMargins(12,12,12,12);
@@ -363,6 +369,17 @@ public:
         review->setObjectName("fleetReview");
         message->hide();
         top->addWidget(summary,1);
+        inspect->setObjectName("fleetInspect");
+        inspect->setToolTip("Inspect reports for this machine. Opening tools reads only the controller’s cache.");
+        inspect->hide();
+        top->addWidget(inspect);
+        connect(inspect,&QPushButton::clicked,this,[this] {
+            if (!onInspect || busy || tabs->currentIndex()!=0 || TestProfile::interactive()) return;
+            const auto *item = table->item(table->currentRow(),0);
+            if (!item) return;
+            const auto alias = item->data(Qt::UserRole).toString();
+            onInspect(alias=="@local" ? QString() : alias);
+        });
         top->addWidget(refresh);
         body->addLayout(top);
         body->addWidget(note);

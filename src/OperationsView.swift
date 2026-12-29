@@ -111,7 +111,9 @@ struct OperationsView: View {
     case .local: LocalView(store:store,d:data)
     case .lab: LabView(session:store.labSession)
     case .machines: MachineList(now:data.meter.updated,state:store.inventory,local:data)
-    case .management: FleetControlView()
+    case .management: FleetControlView { host in
+      store.fleetTools = FleetToolLaunch(host:host,page:.storage)
+    }
     case .diagnostics: DiagnosticsView(store:store,d:data)
     case .incidents: IncidentsView()
     case .settings: SettingsView(store:store)

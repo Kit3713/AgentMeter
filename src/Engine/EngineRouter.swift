@@ -64,7 +64,8 @@ enum EngineRouter {
       let verb = name == "help" ? (flags.first ?? "") : name
       if verb == "storage" {
         let topic = name == "help" ? flags.dropFirst().first : flags.first
-        let guides = ["folders":StorageFolders.help,"health":StorageDevices.help,"audit":StorageDiskAudit.help]
+        let guides = ["folders":StorageFolders.help,"health":StorageDevices.help,"audit":StorageDiskAudit.help,
+                      "writers":StorageWriterReport.help]
         if let topic, let message = guides[topic] { return ["schema":1,"command":verb,"help":message] }
       }
       guard let usage = help[verb] else { throw EngineFailure("Unknown command. See agentmeter --help.") }

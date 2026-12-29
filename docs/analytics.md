@@ -1,6 +1,6 @@
 # Historical analytics
 
-Open **Workspace → Analytics** to inspect indexed usage on this machine or observations already held by a Fleet controller. Both dashboards and both command-line clients use the same Swift calculations. Use [indexed history](history.md) to check an import, preview retention or recover a backup. The analytics query itself never starts an import, contacts a peer or calls a model.
+Open **Usage → Analytics** to inspect indexed usage on this machine or observations already held by a Fleet controller. Both dashboards and both command-line clients use the same Swift calculations. Use [indexed history](history.md) to check an import, preview retention or recover a backup. The analytics query itself never starts an import, contacts a peer or calls a model.
 
 ## Find a spike
 
@@ -96,7 +96,7 @@ For example, if one laptop reports four samples over 30 minutes and three have w
 
 ### Follow a Fleet spike
 
-1. Open **Workspace → Analytics → Fleet usage**. Select a heatmap cell or choose a date range. Turn on **Compare** to keep the corresponding earlier period alongside the current one.
+1. Open **Usage → Analytics → Fleet usage**. Select a heatmap cell or choose a date range. Turn on **Compare** to keep the corresponding earlier period alongside the current one.
 2. Start at **Machine**. Select a row to move through **Provider → Account → Model → Session → Helper**. Select a helper to inspect hourly usage. The app carries the machine identity, provider, account and selected keys forward. An account key can occur on more than one machine.
 3. Check attribution coverage before interpreting a low total. A minute contributes either its complete breakdown or its aggregate once. A helper's usage already contributes to the session. **No linked helper** includes direct session traffic, conflicting helper links and records without a usable breakdown.
 

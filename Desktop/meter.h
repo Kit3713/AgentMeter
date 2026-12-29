@@ -104,6 +104,10 @@ struct Sample {
     qint64 parent = 0;
     qint64 started = 0; // Unix seconds for wall-clock comparisons only.
     quint64 ownerBirth = 0; // Unrounded counter identity of an inherited owner.
+#if defined(Q_OS_LINUX)
+    QList<AMLinuxIOCounter> taskIO;
+    bool taskSample = false, taskPartial = false;
+#endif
 };
 using Processes = QHash<qint64, Sample>;
 QJsonArray processTree(const QJsonArray &rows, const QString &rank = "cpuPct", qint64 root = 0);
@@ -116,6 +120,10 @@ struct HostCounters {
     qint64 read=-1, written=-1, physical=-1, available=-1;
     QString devices;
     double cpuBusy=-1, cpuTotal=-1;
+#if defined(Q_OS_LINUX)
+    QList<AMLinuxIOCounter> disks;
+    bool diskSample = false;
+#endif
 };
 HostCounters hostCounters();
 void attachHost(QJsonObject &impact,const HostCounters &old,const HostCounters &now,double dt);

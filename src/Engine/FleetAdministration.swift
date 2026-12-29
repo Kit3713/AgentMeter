@@ -164,6 +164,12 @@ extension FleetControlCommand {
             catch { preview["detailCleanupPending"] = true }
           }
         }
+        for (name, prior) in before.devices where !prior.revoked {
+          if policy.devices[name]?.revision != prior.revision || policy.devices[name]?.revoked != false {
+            do { try FleetToolCache.discard(target:prior.machineID) }
+            catch { preview["toolCleanupPending"] = true }
+          }
+        }
         if action == "revoke" || action == "enroll" || action == "forget" {
           FleetRetry.clear(FleetPeer(host:alias,windows:false,models:false))
         }

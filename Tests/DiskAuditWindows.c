@@ -18,7 +18,8 @@
     exit(1); } } while (0)
 
 enum Mode { normal, denied, taken, noConsumer, failedStop, cancelledAtOpen,
-            cancelledInFlight, failedConsumer, lostEvents, mismatchedHost };
+            cancelledInFlight, failedConsumer, lostEvents, mismatchedHost,
+            compiler, lostLauncher, reusedLauncher, invalidLabel };
 static enum Mode mode;
 static HANDLE stopped;
 static PEVENT_TRACE_LOGFILEW active;
@@ -149,6 +150,17 @@ static ULONG fakeClose(TRACEHANDLE consumer) {
     return ERROR_SUCCESS;
 }
 
+static void check_writer(void *context, const char *provider, const char *const *chain,
+                         int32_t depth, int32_t role, int64_t bytes, int64_t writes) {
+    CHECK(context && ++*(int *)context == 1);
+    CHECK(!strcmp(provider,"Codex") && bytes == 4096 && writes == 1);
+    CHECK(chain && depth >= 1 && !strcmp(chain[0],"codex.exe"));
+    if (mode == compiler) {
+        CHECK(role == AM_DISK_CHILD && depth == 3);
+        CHECK(!strcmp(chain[1],"powershell.exe") && !strcmp(chain[2],"rustc.exe"));
+    } else CHECK(mode == normal && role == AM_DISK_DIRECT && depth == 1);
+}
+
 static void exercise(enum Mode scenario, int expected) {
     mode = scenario;
     starts = opens = stops = closes = reads = queriesClosed = 0;
@@ -159,10 +171,23 @@ static void exercise(enum Mode scenario, int expected) {
     Inventory *list = calloc(1,sizeof *list);
     Reader *reader = calloc(1,sizeof *reader);
     CHECK(stopped && list && reader);
-    list->count = list->targets = 1;
-    list->owners[0] = 0;
+    int child = scenario >= compiler;
+    list->count = child ? 3 : 1;
+    list->targets = 1;
+    const char *names[] = {"codex.exe","powershell.exe",
+        scenario == invalidLabel ? "private\\rustc.exe" : "rustc.exe"};
     // An unsignalled event stands in for a live handle throughout the check.
-    list->processes[0] = CreateEventW(NULL,TRUE,FALSE,NULL);
+    for (int i = 0; i < list->count; ++i) {
+        list->nodes[i] = am_process_node(100+i,i-1,1000+i,names[i],false);
+        list->owners[i] = am_process_route(list->nodes,(size_t)list->count,i,999,true).owner;
+        CHECK(list->owners[i] == 0);
+        memcpy(list->names[i],names[i],strlen(names[i])+1);
+        list->processes[i] = CreateEventW(NULL,TRUE,FALSE,NULL);
+        CHECK(list->processes[i]);
+    }
+    if (scenario == lostLauncher) CHECK(SetEvent(list->processes[1]));
+    if (scenario == reusedLauncher) list->nodes[1].born = 2000;
+    list->threads[0].process = list->count-1;
     list->threads[0].thread = CreateEventW(NULL,TRUE,FALSE,NULL);
     list->threads[0].tid = 23;
     CHECK(list->processes[0] && list->threads[0].thread);
@@ -171,13 +196,18 @@ static void exercise(enum Mode scenario, int expected) {
     AMDiskAuditTotals totals = {0};
     CHECK(am_disk_audit_run(1,0,NULL,&totals) == AM_DISK_AUDIT_BUSY);
     CHECK(capture(reader,list,1,NULL,&totals) == expected);
+    int visited = 0;
+    emit_writers(list,check_writer,&visited);
+    CHECK(visited == (scenario == normal || scenario == compiler));
     CHECK(starts == 1 && queriesClosed == 1);
     CHECK(stops == (mode != denied && mode != taken));
     CHECK(opens == stops && closes == !!active && reader->refs == 1);
     if (expected == AM_DISK_AUDIT_REPORTED) {
         CHECK(reads == 2 && totals.completedWrites == 1 && totals.observedWriteBytes == 4096);
-        CHECK(totals.directWriteBytes == (scenario == normal ? 4096 : -1));
-        CHECK(totals.partial == (scenario != normal));
+        const int matched = scenario == normal || scenario == compiler || scenario == invalidLabel;
+        CHECK(totals.directWriteBytes == (matched ? (child ? 0 : 4096) : -1));
+        CHECK(totals.childWriteBytes == (matched ? (child ? 4096 : 0) : -1));
+        CHECK(totals.partial == !matched);
         CHECK(totals.mismatch == (scenario == mismatchedHost));
         CHECK(totals.eventsLost == (scenario == lostEvents ? 4 : 0));
     } else CHECK(!totals.completedWrites);
@@ -199,6 +229,10 @@ int main(void) {
     exercise(normal,AM_DISK_AUDIT_REPORTED);
     exercise(lostEvents,AM_DISK_AUDIT_REPORTED);
     exercise(mismatchedHost,AM_DISK_AUDIT_REPORTED);
+    exercise(compiler,AM_DISK_AUDIT_REPORTED);
+    exercise(lostLauncher,AM_DISK_AUDIT_REPORTED);
+    exercise(reusedLauncher,AM_DISK_AUDIT_REPORTED);
+    exercise(invalidLabel,AM_DISK_AUDIT_REPORTED);
     CHECK(!am_disk_audit_cancel());
     puts("PASS - synthetic Windows disk audit permissions, lifecycle and totals");
     return 0;

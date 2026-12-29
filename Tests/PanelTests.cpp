@@ -9,9 +9,11 @@
 #include "FinanceWidgets.h"
 #include "ExecutionFinancePanels.h"
 #include "../Desktop/fleetcontrol.h"
+#include "FleetToolsPanels.h"
 #include "../Desktop/incidentspanel.h"
 #include "../Desktop/labpanel.h"
 #include "../Desktop/storagepanel.h"
+#include "StorageWriterPanels.h"
 #include "../Desktop/usagechart.h"
 #include "../Desktop/modelprofile.h"
 
@@ -567,11 +569,16 @@ bool storageAuditDialog()
     };
     const auto state = std::make_shared<State>();
     const auto read = [state](const QStringList &args) -> QJsonObject {
-        if (args != QStringList{"storage","audit","--seconds","25","--start","--json"}) state->invalid = true;
-        switch (++state->probes) {
+        QStringList expected{"storage","audit","--seconds","25","--start","--json"};
+        const int step = ++state->probes;
+        if (step == 2) expected << "--labels";
+        if (args != expected) state->invalid = true;
+        switch (step) {
         case 1: return {{"state","denied"},{"notes",QJsonArray{"Denied by OS"}}};
         case 2: return {{"state","reported"},{"aiWriteBytes",2500},{"observedWriteBytes",5000},
-                        {"directWriteBytes",0},{"childWriteBytes",2500},{"unassignedWriteBytes",2500}};
+                        {"directWriteBytes",0},{"childWriteBytes",2500},{"unassignedWriteBytes",2500},
+                        {"writers",QJsonArray{QJsonObject{{"provider","Codex"},{"chain",QJsonArray{"Codex","compiler"}},
+                            {"writeBytes",2500},{"completedWrites",2}}}}};
         case 3: return {{"state","partial"},{"observedWriteBytes",7500},{"aiWriteBytes",QJsonValue::Null},
                         {"eventsLost",2},{"notes",QJsonArray{"Totals withheld"}}};
         default:
@@ -589,12 +596,13 @@ bool storageAuditDialog()
     StorageAuditDialog dialog(nullptr,read,stop,DiskWidgets::bytes,StorageAuditDialog::Mode::WindowsEvents);
     dialog.open();
     const auto permit = dialog.findChild<QCheckBox *>("storageAuditConsent");
+    const auto names = dialog.findChild<QCheckBox *>("storageAuditNames");
     const auto seconds = dialog.findChild<QSpinBox *>("storageAuditSeconds");
     const auto start = dialog.findChild<QPushButton *>("storageAuditStart");
     const auto cancel = dialog.findChild<QPushButton *>("storageAuditCancel");
     const auto status = dialog.findChild<QLabel *>("storageAuditState");
     const auto output = dialog.findChild<QPlainTextEdit *>("storageAuditResult");
-    if (!permit || !seconds || !start || !cancel || !status || !output || permit->isChecked() ||
+    if (!permit || !names || names->isChecked() || !seconds || !start || !cancel || !status || !output || permit->isChecked() ||
         seconds->minimum() != 1 || seconds->maximum() != 30 || start->isEnabled() || cancel->isVisible()) return false;
     seconds->setValue(25);
     start->click();
@@ -606,7 +614,9 @@ bool storageAuditDialog()
                !state->invalid;
     };
     if (!run() || !status->text().contains("denied") || output->toPlainText() != "Denied by OS") return false;
+    names->click();
     if (!run() || !output->toPlainText().contains("AI-linked writes · " + DiskWidgets::bytes(2500)) ||
+        names->isChecked() || !output->toPlainText().contains("Codex → compiler") ||
         !output->toPlainText().contains("Direct · " + DiskWidgets::bytes(0))) return false;
     if (!run() || !status->text().contains("Partial") || !output->toPlainText().contains("AI-linked writes · —") ||
         !output->toPlainText().contains("Totals withheld")) return false;
@@ -660,6 +670,7 @@ bool storage()
     if (!file.open(QIODevice::ReadOnly)) return false;
     const auto sample = QJsonDocument::fromJson(file.readAll()).object();
     if (sample.value("series").toArray().size() != 7) return false;
+    if (!StorageWriterPanels::run(sample,[](auto ready){ return waitFor(ready); })) return false;
     const auto id = sample.value("folders").toObject().value("folders").toArray().first().toObject().value("id").toString();
     struct Calls {
         std::atomic<int> reads{0}, actions{0}, custom{0}, intervals{0};
@@ -668,21 +679,44 @@ bool storage()
     const auto calls = std::make_shared<Calls>();
     const auto query = [sample, calls, id](const QStringList &args) -> QJsonObject {
         const QStringList root{"storage","--labels","--json","--since"};
-        if (args == root + QStringList{"7d"}) { ++calls->reads; return sample; }
+        if (args == root + QStringList{"7d"}) {
+            ++calls->reads;
+            auto result = sample;
+            auto folders = sample.value("folders").toObject();
+            auto first = folders.value("folders").toArray().first().toObject();
+            first["workingDirectorySupported"] = calls->actions < 9;
+            first["workingDirectoryEnabled"] = calls->actions == 8;
+            folders["folders"] = QJsonArray{first};
+            result["folders"] = folders;
+            return result;
+        }
         for (const int i : {0,6}) {
             const auto item = sample.value("series").toArray().at(i).toObject();
             const auto from = item.value("from");
             const auto until = item.value("until");
-            if (args != root + QStringList{QString::number(from.toInteger()),"--until",
-                    QString::number(until.toInteger()),"--bucket","hour"}) continue;
+            if (args != QStringList{"storage","writers","--since",QString::number(from.toInteger()),"--until",
+                    QString::number(until.toInteger()),"--by","chain","--labels","--limit","100","--json"}) continue;
             ++calls->intervals;
-            const auto child = QJsonObject{{"name",i == 0 ? "First" : "Last"},{"provider","Claude"},
+            const auto child = QJsonObject{{"title",i == 0 ? "Claude → First" : "Claude → Last"},{"provider","Claude"},
                 {"role","child"},{"writeBytes",item.value("childWriteBytes")}};
-            return {{"from",from},{"until",until},{"summary",item},{"writers",QJsonArray{child}}};
+            return {{"from",from},{"until",until},{"by","chain"},{"summary",item},{"rows",QJsonArray{child}}};
         }
         if (args == root + QStringList{"2025-01-01","--until","2025-01-04"}) {
             ++calls->custom;
-            return sample;
+            QJsonObject legacy = sample;
+            auto totals = legacy.value("summary").toObject();
+            totals["legacySamples"] = 17;
+            totals["directOnly"] = true;
+            legacy["summary"] = totals;
+            legacy["writers"] = QJsonArray{};
+            auto devices = sample.value("devices").toObject();
+            const auto healthy = devices.value("devices").toArray().first().toObject();
+            auto failed = healthy;
+            failed["health"] = "failed";
+            devices["devices"] = QJsonArray{healthy,healthy,failed};
+            devices["alerts"] = QJsonObject{{"current",1},{"historical",0}};
+            legacy["devices"] = devices;
+            return legacy;
         }
         if (args == root + QStringList{"24h"}) {
             // Even a stale ratio in a transfer report must be suppressed.
@@ -700,7 +734,11 @@ bool storage()
             auto item = devices.value("devices").toArray().first().toObject();
             item["percentUsed"] = 255;
             item["percentUsedAtLeast"] = true;
+            item["state"] = "stale";
+            item["health"] = "unknown";
+            item["observedHealth"] = "warning";
             auto change = item.value("change").toObject();
+            change["state"] = "historical";
             auto observed = change.value("observed").toObject();
             observed["ioKind"] = "transfer";
             change["observed"] = observed;
@@ -716,7 +754,9 @@ bool storage()
             {"storage","budget","--weekly-tb","1.555","--apply","--json"},
             {"storage","folders","schedule","--id",id,"--every-hours","6","--apply","--json"},
             {"storage","footprint","schedule","--every-hours","24","--apply","--json"},
-            {"storage","health","schedule","--every-hours","6","--apply","--json"}
+            {"storage","health","schedule","--every-hours","6","--apply","--json"},
+            {"storage","folders","context","--id",id,"--working-directory","on","--apply","--json"},
+            {"storage","folders","context","--id",id,"--working-directory","off","--apply","--json"}
         };
         const int i = calls->actions++;
         if (i >= expected.size() || args != expected[i]) calls->unexpected = true;
@@ -744,6 +784,8 @@ bool storage()
         field("storageHostWrites") != DiskWidgets::bytes(2400000000000LL) ||
         field("storageFootprint") != DiskWidgets::bytes(393600000000LL) ||
         !field("storageDataGrowth").contains(DiskWidgets::bytes(21800000000LL)) ||
+        !field("storageIndirect").contains(DiskWidgets::percent(25.757576)) ||
+        !field("storageFindingTitle").contains("Repeated compiler runs") ||
         !field("storageDeviceDelta").contains(DiskWidgets::bytes(368000000000LL)) ||
         field("storageDirect") != DiskWidgets::bytes(980000000000LL) ||
         field("storageChildren") != DiskWidgets::bytes(340000000000LL) ||
@@ -774,13 +816,27 @@ bool storage()
     QKeyEvent inspect(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
     QApplication::sendEvent(chart,&inspect);
     if (!waitFor(ready) || calls->intervals != 1 || !allDates->isVisible() ||
-        field("storageWriter") != "First · Claude" || field("storageHostWrites") != DiskWidgets::bytes(2400000000000LL))
+        field("storageWriter") != "Claude → First" || field("storageHostWrites") != DiskWidgets::bytes(2400000000000LL))
         return false;
+    const auto explore = button("storageExplore");
+    if (!explore || !explore->isVisible()) return false;
+    explore->click();
+    if (!waitFor([&]{
+        auto *dialog = QApplication::activeModalWidget();
+        auto *ranking = dialog ? dialog->findChild<QTreeWidget *>("writerRanking") : nullptr;
+        return ranking && ranking->isVisible() && ranking->topLevelItemCount() == 1 &&
+               ranking->topLevelItem(0)->text(0) == "Claude → First" && calls->intervals == 1;
+    })) return false;
+    QApplication::activeModalWidget()->close();
+    QCoreApplication::processEvents();
     QKeyEvent last(QEvent::KeyPress,Qt::Key_End,Qt::NoModifier);
     QApplication::sendEvent(chart,&last);
     if (!chart->accessibleDescription().contains(DiskWidgets::bytes(368000000000LL))) return false;
     QApplication::sendEvent(chart,&inspect);
-    if (!waitFor(ready) || calls->intervals != 2 || field("storageWriter") != "Last · Claude") return false;
+    if (!waitFor(ready) || calls->intervals != 2 || field("storageWriter") != "Claude → Last") return false;
+    QApplication::sendEvent(chart,&first);
+    QApplication::sendEvent(chart,&inspect);
+    if (!waitFor(ready) || calls->intervals != 2 || field("storageWriter") != "Claude → First") return false;
     allDates->click();
     if (allDates->isVisible() || field("storageWriter") != "Codex") return false;
 
@@ -790,11 +846,14 @@ bool storage()
     if (!waitFor(ready) || field("storageHostWrites") != "—" || field("storageMonitor") != DiskWidgets::bytes(0) ||
         !field("storageMatch").contains("network") || field("storageMatch").contains(DiskWidgets::percent(55)) ||
         !field("storageHealthState").contains("≥" + DiskWidgets::percent(255)) ||
+        !field("storageHealthState").contains("Warning at last check") ||
+        !field("storageDeviceDelta").contains("Last interval") ||
         !field("storageAppLegend").contains("transfers") || field("storageProportion") != "Partial scan") return false;
     button("storageHealthDetails")->click();
     auto *transferDetail = QApplication::activeModalWidget();
     const auto *transferText = transferDetail ? transferDetail->findChild<QPlainTextEdit *>("storageDetailsText") : nullptr;
-    if (!transferText || !transferText->toPlainText().contains("AI transfers") ||
+    if (!transferText || !transferText->toPlainText().contains("Historical interval · current health unknown") ||
+        !transferText->toPlainText().contains("AI transfers") ||
         !transferText->toPlainText().contains("network activity") || transferText->toPlainText().contains("AI process writes"))
         return false;
     transferDetail->close();
@@ -805,9 +864,11 @@ bool storage()
     const auto apply = button("storageApply");
     if (!apply || !apply->isVisible()) return false;
     apply->click();
-    if (!waitFor(ready) || calls->custom != 1 || calls->actions != 0) return false;
+    const auto *childNotice = panel->findChild<QLabel *>("storageChildNotice");
+    if (!waitFor(ready) || calls->custom != 1 || calls->actions != 0 || !childNotice || !childNotice->isVisible() ||
+        !field("storageNoWriters").contains("totals only") || !field("storageHealthState").contains("1 current")) return false;
     periods->setCurrentIndex(periods->findData("7d"));
-    if (!waitFor(ready)) return false;
+    if (!waitFor(ready) || childNotice->isVisible()) return false;
     int actions = 0;
     for (const char *name : {"storageMeasure","storageHealth","storageScan"}) {
         const auto action = button(name);
@@ -878,7 +939,22 @@ bool storage()
         commit->click();
         if (!waitFor(ready) || calls->actions != before+1) return false;
     }
-    return calls->actions == 7 && calls->reads == 10;
+    if (calls->actions != 7 || calls->reads != 10) return false;
+    for (int step = 0; step < 3; ++step) {
+        folders->click();
+        auto *editor = QApplication::activeModalWidget();
+        if (!editor) return false;
+        auto *toggle = editor->findChild<QPushButton *>("storageWorkFolder");
+        if (step == 2) {
+            if (toggle || !editor->findChild<QLabel *>("storageWorkFolderUnavailable")) return false;
+            editor->close();
+            break;
+        }
+        if (!toggle || !toggle->isEnabled() || calls->actions != 7+step) return false;
+        toggle->click();
+        if (!waitFor(ready) || calls->actions != 8+step) return false;
+    }
+    return calls->actions == 9 && calls->reads == 12;
 }
 
 int run()
@@ -896,6 +972,7 @@ int run()
     if (!laboratory()) return 7;
     if (!analytics()) return 8;
     if (!fleet()) return 9;
+    if (!FleetToolsPanels::run([](auto done){return waitFor(done);},preview)) return 16;
     if (!discovery()) return 10;
     if (!FinanceWidgets::run()) return 12;
     if (!timeline()) return 13;

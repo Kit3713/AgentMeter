@@ -69,7 +69,7 @@ enum StorageFootprint {
     }
     func render(now:Int) -> ObjectMap {
       var pct:Double?
-      if let used, used > 0, let allocated, allocated <= used { pct = 100 * Double(allocated) / Double(used) }
+      if !partial, let used, used > 0, let allocated, allocated <= used { pct = 100 * Double(allocated) / Double(used) }
       let state = allocated == nil ? "unavailable" : partial ? "partial" : "reported"
       let points = (history ?? []) + [point].compactMap { $0 }
       let note = "Known AI data directories on the home volume. Filesystem allocations may share blocks. Project folders are measured separately. A partial scan reports only observed files."

@@ -510,7 +510,7 @@ final class Collector {
           trend.removeAll { $0.t < h.now - 3600 }
         }
         impact.includeChildren = defaults.bool(forKey: "children")
-        storageWindow.observe(impact, profile:support)
+        storageWindow.observe(impact, profile:support, meter:data.meter)
         if !storageWindow.pending.isEmpty {
           samples.append(contentsOf:storageWindow.pending)
           if samples.count > 60 { samples.removeFirst(samples.count-60) }
@@ -525,7 +525,7 @@ final class Collector {
       } else {
         if !probe.tracker.last.isEmpty { probe = MacProbe(); dirty = true }
         trend.removeAll()
-        storageWindow.flush()
+        storageWindow.flush(capacity:false)
         samples.append(contentsOf:storageWindow.pending)
         storageWindow.committed()
       }

@@ -15,6 +15,7 @@ final class Store: ObservableObject {
   let inventory = MachineState()
   lazy var prices = PriceEditor()
   @Published var inspector: Store?
+  @Published var fleetTools: FleetToolLaunch?
   @Published var comparison: Store?
   @Published var compareBase = -1
   @Published var compareMetric = "Total"
@@ -274,6 +275,7 @@ final class Store: ObservableObject {
   }
   func show(_ n: Int) {
     guard DashboardPage(rawValue:n) != nil else { return }
+    fleetTools = nil
     if findRequested { findRequested = false }
     if tab != n && loading { ticket += 1; loading = false }
     inspector = nil
@@ -933,6 +935,19 @@ private struct Sidebar: View {
   var body: some View {
     VStack(spacing:10) {
       brand
+      Button { store.fleetTools = FleetToolLaunch(page:store.page) } label: {
+        HStack(spacing:8) {
+          Image(systemName:"desktopcomputer").frame(width:20)
+          if !compactMode {
+            Text("This computer").font(.callout)
+            Spacer(minLength:0)
+            Image(systemName:"chevron.up.chevron.down").font(.caption)
+          }
+        }.padding(.horizontal,compactMode ? 0:10)
+          .frame(maxWidth:.infinity,minHeight:30).contentShape(Rectangle())
+          .background(panelSurface,in:RoundedRectangle(cornerRadius:7))
+      }.buttonStyle(.plain).accessibilityLabel("This computer. Choose a Fleet machine")
+        .help("Inspect reports on another machine through Fleet.")
       VStack(spacing:3) {
         ForEach(DashboardArea.primary) { area in nav(area) }
       }
@@ -1018,13 +1033,20 @@ struct Dashboard: View {
     GeometryReader { frame in
       let canExpand = frame.size.width >= 1048
       let rail = !canExpand || store.compactSidebar
-      HStack(spacing:0) {
-        Sidebar(store:store,compactMode:rail,canExpand:canExpand)
-        Rectangle().fill(panelEdge).frame(width:1)
-        VStack(alignment:.leading,spacing:frame.size.height < 710 ? 10:14) {
-          content
-        }.padding(.horizontal,rail ? 16:22).padding(.vertical,16)
-          .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+      if let launch = store.fleetTools {
+        FleetToolsView(launch:launch) { management in
+          store.fleetTools = nil
+          if management { store.navigate(.management) }
+        }
+      } else {
+        HStack(spacing:0) {
+          Sidebar(store:store,compactMode:rail,canExpand:canExpand)
+          Rectangle().fill(panelEdge).frame(width:1)
+          VStack(alignment:.leading,spacing:frame.size.height < 710 ? 10:14) {
+            content
+          }.padding(.horizontal,rail ? 16:22).padding(.vertical,16)
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        }
       }
     }.frame(minWidth:890,minHeight:610).background(ink)
       .preferredColorScheme(.dark).tint(accent)

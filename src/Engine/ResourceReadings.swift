@@ -97,7 +97,7 @@ struct ResourceCapture {
     ["schema": 1, "asOf": updated, "updated": updated, "timestamp": updated, "ageSeconds": max(0, now - updated),
      "source": source, "liveDashboard": liveDashboard, "seconds": seconds, "sampleSeconds": seconds,
      "sampleSkew": impact?.load.sampleSkew as Any? ?? NSNull(),
-     "partial": signals.partial]
+     "partial": signals.partial || impact?.rows.contains(where:{ $0.taskIOPartial == true }) == true]
   }
 
   func diagnostics(now: Int) -> ObjectMap {
@@ -247,7 +247,7 @@ enum ResourceSource {
   static let io = "Windows process transfers (file, network and device)"
   static let disk = "Windows PhysicalDisk total"
   #elseif os(Linux)
-  static let io = "Linux process storage counters"
+  static let io = "Linux paired task storage counters"
   static let disk = "Linux whole block devices"
   #else
   static let io = "macOS process storage counters"

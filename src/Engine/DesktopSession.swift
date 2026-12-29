@@ -80,7 +80,12 @@ final class DesktopSession {
     guard !archiveOnly || (!current && !localOnly && input["collect"] as? Bool != true) else {
       throw EngineFailure("Select an archive range or a live collection.")
     }
-    if collecting { storageWindow.observe(impact, profile:context.support) }
+    // The live meter is resolved later in this transaction. Pair it with the
+    // same poll, then write completed windows at the next collector commit.
+    var sampledMeter:Meter?
+    defer {
+      if collecting { storageWindow.observe(impact,profile:context.support,meter:sampledMeter) }
+    }
     var update = IndexResult(now:now)
     if !archiveOnly {
       update = try UsageIndex.update(now:now, budgetMS:input["unlimited"] as? Bool == true ? 0 : 400,
@@ -187,6 +192,7 @@ final class DesktopSession {
           view.applyWaiting(waiting)
           var meter = view.meter
           meter.attach(impact)
+          sampledMeter = meter
           response["meter"] = try object(meter)
           response["estimates"] = meter.estimatedByProvider
           response["activityTotals"] = meter.activityTotals

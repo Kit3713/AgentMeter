@@ -175,7 +175,19 @@ struct StorageDeviceReading: Codable {
   }
 
   func change(from previous: Self?, now: Int) -> ObjectMap {
-    guard fresh(now) else { return ["state":"stale"] }
+    // A stale sample cannot establish present health. Its last completed
+    // interval is still useful between scheduled checks. Keep clock errors
+    // and unmatched drives out of the historical comparison too.
+    guard sampledAt <= now else { return ["state":"stale"] }
+    var delta = pairedChange(from:previous)
+    if !fresh(now) {
+      guard delta["state"] as? String == "measured" else { return ["state":"stale"] }
+      delta["state"] = "historical"
+    }
+    return delta
+  }
+
+  private func pairedChange(from previous: Self?) -> ObjectMap {
     guard let tag = localTag else { return ["state":"unverified"] }
     guard let previous else { return ["state":"baseline"] }
     guard tag == previous.localTag, source == previous.source, transport == previous.transport

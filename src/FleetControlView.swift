@@ -72,6 +72,7 @@ private struct FleetMinuteChart: View {
 /// Opening this page only reads cached data. Local enrollment and actions
 /// against a selected target each require a separate deliberate confirmation.
 struct FleetControlView: View {
+  var onInspect: ((String) -> Void)?
   @StateObject private var model = FleetPanelModel()
   @State private var tab = 0
   @State private var selection = ""
@@ -114,6 +115,12 @@ struct FleetControlView: View {
         Text(model.summary).font(.title3.bold()).foregroundStyle(accent)
         Spacer()
         if model.busy { ProgressView().controlSize(.small) }
+        if tab == 0, let onInspect {
+          let host = selected["id"] as? String ?? ""
+          Button("Tools…",systemImage:"desktopcomputer") { onInspect(host == "@local" ? "" : host) }
+            .disabled(model.busy)
+            .help("Inspect reports for this machine. Opening tools reads only the controller’s cache.")
+        }
         Button("Refresh", systemImage:"arrow.clockwise") { model.message = ""; model.reload() }
           .disabled(model.busy)
       }

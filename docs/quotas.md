@@ -1,6 +1,6 @@
 # Subscription limits and local waits
 
-Use **Quotas** on the desktop or inspect the same local measurements from the CLI.
+Use **Usage → Quotas** on the desktop or inspect the same local measurements from the CLI.
 
 ```sh
 agentmeter quotas --json

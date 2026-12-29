@@ -4,7 +4,7 @@ import IOKit
 
 enum Drive {
   // Read cumulative host writes on the internal disk. Never request raw disk access.
-  static func counters() -> (Int, Int)? {
+  static func counters() -> (read:Int, write:Int, identity:UInt64)? {
     let disk = IOServiceGetMatchingService(
       kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, "disk0"))
     guard disk != 0 else { return nil }
@@ -17,10 +17,12 @@ enum Drive {
     let stats =
       IORegistryEntryCreateCFProperty(parent, "Statistics" as CFString, kCFAllocatorDefault, 0)?
       .takeRetainedValue() as? [String: Any]
-    guard let r = stats?["Bytes (Read)"] as? Int, let w = stats?["Bytes (Write)"] as? Int else {
+    var identity:UInt64 = 0
+    guard IORegistryEntryGetRegistryEntryID(parent,&identity) == KERN_SUCCESS, identity != 0,
+          let r = stats?["Bytes (Read)"] as? Int, let w = stats?["Bytes (Write)"] as? Int else {
       return nil
     }
-    return (r, w)
+    return (r, w, identity)
   }
 }
 #endif

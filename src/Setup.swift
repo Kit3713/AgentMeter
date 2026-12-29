@@ -7,7 +7,7 @@ struct Setup: View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Data sources").font(.title.bold())
       Text(
-        "Grok appears when its sessions folder is detected. Each additional enabled account gets its own card after Save and reopen."
+        "Choose the accounts to track. After Save and reopen, look for their cards in Usage → Quotas. Grok appears when its sessions folder is detected."
       ).foregroundStyle(.secondary)
       ScrollView {
         VStack(spacing: 10) {
@@ -176,9 +176,9 @@ struct ConnectionGuide: View {
   var body: some View {
     VStack(alignment:.leading,spacing:9) {
       Text("Connect subscription limits").font(.headline)
-      Text("Sign in once in Terminal with the same accounts you use in the apps. AgentMeter checks limits automatically. Local token logs work separately.")
+      Text("Sign in to your providers’ CLIs in Terminal. Enabled checks update Usage → Quotas. Local token tracking works independently.")
         .font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
-      row(1,"Claude Code","claude","claude auth login --claudeai","Choose your subscription, not API billing.")
+      row(1,"Claude Code","claude","claude auth login --claudeai","Use your Claude subscription.")
       row(0,"Codex","codex","codex login","Use your ChatGPT account.")
       row(2,"Antigravity","agy","agy","Sign in, then check /usage for both pools.")
       Text("A checkmark means a fresh quota was received. A plan name in the 5h slot means the weekly limit applies without a five-hour cap. A dash means unknown.")

@@ -5,6 +5,7 @@ Run a short check during a representative build, then another while the machine 
 ```sh
 agentmeter help storage audit
 agentmeter storage audit --seconds 10 --start --json
+agentmeter storage audit --seconds 3 --start --labels --json
 ```
 
 Each check requires explicit confirmation and a duration of 1–30 whole seconds. Omit `--json` for text. There is no scheduled audit. AgentMeter returns totals to the local caller without adding audit samples to history or sending them to Fleet. The check uses the permissions of the running application. Isolated test profiles decline sampling.
@@ -17,13 +18,23 @@ Each check requires explicit confirmation and a duration of 1–30 whole seconds
 
 Inspect `source`, `state`, `partial` and `notes` before using the byte counts. Unavailable values appear as JSON null. A valid command can report a denial or no eligible targets. Invalid arguments fail before starting a sample.
 
+## Identify a build tool
+
+Start the short check while the compiler is already running. On Windows its issuing thread and launch chain must survive the full window. Use a shorter sample when builds finish quickly. Each command starts a new check. There is no saved audit to relabel later.
+
+On Windows and macOS the `writers` list ranks up to twelve verified combinations of provider, role and executable chain by `writeBytes`. Neutral labels such as `Provider 1` and `Tool 2` apply only to this result. Opt in with `--labels` to see local provider names and executable basenames. A synthetic Windows row might show `Codex · codex.exe → powershell.exe → rustc.exe · child · 8192 B · 2 writes`. The writing executable is the last item in `chain` and is also available as `name`. The ancestors give context. They receive no extra copy of those bytes.
+
+On Windows `completedWrites` counts the matched disk requests. On macOS `samples` counts contributing measurements. Neither metric counts distinct files. A tool reached through a different provider or launcher can appear on a separate row. The check never reads the files being written or requests their paths.
+
+For a measured total, add the displayed writer bytes and `otherWriterBytes` to reconcile with `aiWriteBytes`. A positive remainder sets `writersTruncated` and includes verified bytes outside the ranking or lacking a usable name. `unassignedWriteBytes` on Windows is separate. Those requests have no verified AI link. Uncertain matches disappear from the ranking even when the machine-wide counter is available.
+
 ## Windows disk events
 
 The Windows check opens one short-lived [system trace session](https://learn.microsoft.com/en-us/windows/win32/etw/configuring-and-starting-a-systemtraceprovider-session) named `AgentMeter.DiskAudit`. It uses the existing access of this user. Windows may deny access even when normal disk and process monitoring works. AgentMeter never requests elevation, modifies permissions or takes over another session. A name conflict or unavailable session slot returns `busy`.
 
 The check requests [disk I/O and initiation events](https://learn.microsoft.com/en-us/windows/win32/etw/diskio) across the computer. It filters to writes and reduces events in memory. AgentMeter requests no trace file, file naming events, command lines or stack traces. Executable basenames and process ancestry are checked locally against the same catalog as the regular monitor. Process, thread and request identifiers stay inside the check.
 
-For a link, the [write start](https://learn.microsoft.com/en-us/windows/win32/etw/diskio-typegroup2) and [completion](https://learn.microsoft.com/en-us/windows/win32/etw/diskio-typegroup1) must fall within the window, share a request key and report the same issuing thread in their payloads. The eligible thread, its process and its AI owner must remain alive through verification. The monitor and its own children are excluded. A recognized process counts as direct even if it was launched by another agent. Other verified descendants, such as a compiler, count as children. No write enters both groups.
+For a link, the [write start](https://learn.microsoft.com/en-us/windows/win32/etw/diskio-typegroup2) and [completion](https://learn.microsoft.com/en-us/windows/win32/etw/diskio-typegroup1) must fall within the window, share a request key and report the same issuing thread in their payloads. The eligible thread, its process, intermediate launchers and its AI owner must remain alive through verification. The monitor and its own children are excluded. A recognized process counts as direct even if it was launched by another agent. Other verified descendants, such as a compiler, count as children. No write enters both groups.
 
 | Windows result | How to interpret it |
 | --- | --- |

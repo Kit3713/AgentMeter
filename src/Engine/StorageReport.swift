@@ -30,7 +30,7 @@ struct StorageRange {
     guard !flags.contains("--csv") || (!flags.contains("--json") && !flags.contains("--compact")),
           let n = Int(values["--limit"] ?? "12"), (1...100).contains(n) else { throw fail }
     limit = n
-    labels = flags.contains("--labels")
+    labels = flags.contains("--labels") && !StorageDisclosure.remote
     compact = flags.contains("--compact")
     var cal = Calendar(identifier:.gregorian)
     if let id = values["--timezone"] {
@@ -73,23 +73,30 @@ struct StorageRange {
   }
 }
 
-private struct StorageSpan {
+struct StorageSpan {
   private var seconds = 0.0
   private var end = 0
   var count: Int { Int(seconds.rounded()) }
   mutating func observe(_ duration:Double, through t:Int, in range:Range<Int>) {
     guard duration > 0, duration.isFinite else { return }
     let stop = t+1
-    seconds += min(duration,Double(max(0,stop - max(end,range.lowerBound))))
+    // Preserve subsecond durations until the final rounding. Sample end
+    // stamps use integral seconds, so clipping every 60.5 s poll at a 60 s
+    // timestamp boundary would report artificial holes. Bound the running
+    // total by the actual extent of this window.
+    let span = Double(max(0,stop - max(end,range.lowerBound)))
+    let aligned = end > 0 && abs(span - duration) <= 1.05 ? duration : min(duration,span)
+    seconds = min(Double(range.count),seconds + aligned)
     end = max(end,stop)
   }
 }
 
-private struct StorageTotals {
+struct StorageTotals {
   let range: Range<Int>
   var host = StorageSpan(), app = StorageSpan(), matched = StorageSpan()
   var samples = 0, incomplete = 0, legacy = 0, mismatches = 0, missing = 0
   var directOnly = false, trimmed = false, capacityChanged = false
+  var linuxInclusive = false
   var hostWrite: Int?, hostRead: Int?, written: Int?, read: Int?
   var direct: Int?, children: Int?, monitor: Int?
   var pairedWrites: Int?, pairedHost: Int?
@@ -131,6 +138,9 @@ private struct StorageTotals {
           (l.diskWrite ?? 0) <= 0 || diskTime > 0,
           (l.written ?? 0) <= 0 || processTime > 0 else { incomplete += 1; return false }
     lastEnd = l.t
+    #if os(Linux)
+    if l.written != nil && extra?.linuxTaskIO != true { linuxInclusive = true }
+    #endif
     samples += 1
     if first == nil { first = l.t }
     last = l.t
@@ -182,24 +192,30 @@ private struct StorageTotals {
   }
 
   var partial: Bool {
-    incomplete > 0 || missing > 0 || directOnly || mismatches > 0 ||
+    incomplete > 0 || missing > 0 || directOnly || mismatches > 0 || linuxInclusive ||
       host.count < range.count || app.count < range.count
   }
   var comparison: String {
     guard StorageEvidence.kind == "storage" else { return "transfers" }
+    if linuxInclusive { return "inclusive-children" }
     guard mismatches == 0, matched.count > 0, let disk = pairedHost, let process = pairedWrites else { return "unavailable" }
     if process > disk { return "different-scopes" }
     if disk == 0 { return "no-host-writes" }
     return legacy > 0 ? "legacy-window" : "matched-intervals"
   }
   var ratio:Double? {
-    guard let bytes = pairedWrites, let disk = pairedHost, disk > 0, bytes <= disk, mismatches == 0,
+    guard !linuxInclusive, let bytes = pairedWrites, let disk = pairedHost, disk > 0, bytes <= disk, mismatches == 0,
           matched.count > 0 else { return nil }
     return 100 * Double(bytes) / Double(disk)
   }
   var spaceChange: Int? {
     guard !capacityChanged, let a = firstSpace, let b = lastSpace, spaceStart != spaceEnd else { return nil }
     return a-b
+  }
+  var indirect:Double? {
+    guard !directOnly, !linuxInclusive, mismatches == 0, let n = written, n > 0, let d = direct,
+          let c = children, d <= n, c == n - d else { return nil }
+    return 100 * Double(c) / Double(n)
   }
 
   var json: ObjectMap {
@@ -221,6 +237,7 @@ private struct StorageTotals {
     d["matchedHostWriteBytes"] = value(pairedHost)
     d["matchedAIWriteBytes"] = value(pairedWrites)
     d["aiSharePct"] = value(ratio)
+    d["indirectPct"] = value(indirect)
     if ratio != nil, let a = pairedHost, let b = pairedWrites { d["otherWriteBytes"] = a-b }
     else { d["otherWriteBytes"] = NSNull() }
     d["startAvailableBytes"] = value(firstSpace)
@@ -249,7 +266,8 @@ private struct StorageIntervals {
     guard let rows = document["devices"] as? [ObjectMap] else { return }
     for (index,row) in rows.enumerated() {
       guard row["origin"] as? String == "native",
-            let delta = row["change"] as? ObjectMap, delta["state"] as? String == "measured",
+            let delta = row["change"] as? ObjectMap, let state = delta["state"] as? String,
+            state == "measured" || state == "historical",
             let start = delta["previousAt"] as? Int, let end = row["sampledAt"] as? Int,
             start > 0, start < end, end <= now, end < Int.max, now-start <= 90*86400 else { continue }
       // A sample ending exactly at the first check predates the delta.
@@ -334,6 +352,7 @@ enum StorageReport {
     var series = parts.map(StorageTotals.init)
     var ranking = StorageEvidence.Ranking()
     let devices = selection.compact ? [:] : StorageDevices.report(now:now)
+    var insights = StorageWorkFindings()
     var intervals = StorageIntervals(devices,now:now)
     var bucket = 0
     var notes = [String]()
@@ -353,6 +372,9 @@ enum StorageReport {
               if let evidence = load.storage {
                 for item in evidence.writers.prefix(StorageEvidence.maximumWriters) { ranking.add(item) }
               }
+              if let rows = StorageWork.checked(load) {
+                for item in rows { insights.add(item) }
+              }
             }
           }
         }
@@ -371,6 +393,8 @@ enum StorageReport {
     switch totals.comparison {
     case "transfers":
       notes.append("Process transfers include file, network and other device activity. A disk-write percentage is unavailable.")
+    case "inclusive-children":
+      notes.append("Earlier Linux process counters can include completed children again. Their ratios and process budget alerts are unavailable.")
     case "different-scopes":
       notes.append("Process writes exceed host writes in the matched windows. Their scopes differ, so the percentage is unavailable.")
     default:
@@ -379,7 +403,7 @@ enum StorageReport {
     if totals.capacityChanged { notes.append("Storage capacity changed. Space growth cannot be compared across these readings.") }
     if totals.mismatches > 0 { notes.append("Readings with a different platform counter were excluded. A combined percentage is unavailable.") }
     #if os(Linux)
-    notes.append("Linux task counters can include completed children and later cancelled writes.")
+    notes.append("Linux charges writes when pages are dirtied. Cancellations and delayed writeback can change what reaches a disk.")
     #endif
     if totals.trimmed || ranking.truncated {
       notes.append("Only the top process groups were retained for some samples. Overall byte counts include all measured processes.")
@@ -389,7 +413,7 @@ enum StorageReport {
       return 100 * Double(value) / Double(budget)
     }
     let hostPct = percent(week.hostWrite)
-    let processPct = StorageEvidence.kind == "storage" ? percent(week.written) : NSNull()
+    let processPct = StorageEvidence.kind == "storage" && !week.linuxInclusive ? percent(week.written) : NSNull()
     let budgetDoc:ObjectMap = [
       "weeklyBytes":budget as Any? ?? NSNull(), "days":7, "from":selection.week.lowerBound,
       "until":selection.week.upperBound, "hostBytes":week.hostWrite as Any? ?? NSNull(),
@@ -407,6 +431,7 @@ enum StorageReport {
     ]
     if !selection.compact {
       result["devices"] = intervals.render(devices)
+      result["writerFinding"] = try insights.render(labels:selection.labels,total:totals.written).first
       var providers = [String:String]()
       let rows:[ObjectMap] = ranking.top(selection.limit).enumerated().map { index,item in
         if providers[item.provider] == nil { providers[item.provider] = "Source \(providers.count + 1)" }

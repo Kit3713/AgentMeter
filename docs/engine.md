@@ -4,12 +4,13 @@ The macOS app, Qt desktops and standalone clients use one Swift implementation f
 
 ## Where to start
 
-Open **Workspace** in the desktop sidebar (Ctrl+9 in Qt). Use the section picker to switch views. On small windows the picker collapses to a menu.
+The [dashboard guide](../README.md#dashboard-and-command-line) maps seven sections to fifteen views and their CLI commands. Open a section with ⌘1 through ⌘7 on Mac or Ctrl+1 through Ctrl+7 in Qt. Move between its views with `⌘⇧[` and `⌘⇧]` on Mac or `Ctrl+Shift+[` and `Ctrl+Shift+]` in Qt. On small windows the tabs can collapse into a menu.
 
 | Question | Shared implementation | Verification |
 |---|---|---|
 | What did we use? | [History and recovery](history.md) and [analytics](analytics.md) | Replay, restart, delayed write, rotation, DST, backup and export fixtures |
 | What is running? | [Execution trees](execution.md) | Mixed providers and helper, process birth, reused PID and uncertain ownership fixtures |
+| What filled the drive? | [Storage history, build folders and SSD health](storage.md) | Counter resets, missed samples, partial scans, sparse files and same-drive intervals |
 | What changed? | [Incidents](diagnostics.md) and [model lab](laboratory.md) | Healthy and degraded replays, coverage gaps and matched workloads |
 | What did it cost? | [Financial comparison](finance.md) | Priced and unpriced records, bills, subscriptions and power inputs |
 | Which machines can I monitor? | [Private discovery](discovery.md), [Fleet](../FLEET.md) and [control permissions](fleet-management.md) | Offline name validation, cache replay, duplicate routes, denials and recovery |
@@ -37,6 +38,7 @@ agentmeter index verify --json
 agentmeter query --since 7d --by account-model --details --limit 10 --json
 agentmeter analytics --by day --since 7d --compare --heatmap --json
 agentmeter tree --since 1h --limit 20 --json
+agentmeter storage --since 7d --json
 agentmeter incidents --details --json
 agentmeter lab --since 7d --details --json
 agentmeter finance --by provider --json

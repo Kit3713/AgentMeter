@@ -62,6 +62,11 @@ public:
         seconds->setValue(10);
         controls->addWidget(seconds);
         layout->addLayout(controls);
+        if (mode != Mode::LinuxGroups) {
+            names = new QCheckBox(tr("Show local process names in this result"),this);
+            names->setObjectName("storageAuditNames");
+            layout->addWidget(names);
+        }
         progress = new QProgressBar(this);
         progress->setTextVisible(false);
         progress->setFixedHeight(6);
@@ -119,7 +124,7 @@ private:
         std::mutex gate;
         bool cancelled = false, dispatching = false;
 
-        QJsonObject run(const Query &read, int duration) {
+        QJsonObject run(const Query &read, int duration, bool labels) {
             {
                 std::lock_guard<std::mutex> lock(gate);
                 if (cancelled) {
@@ -128,7 +133,9 @@ private:
                 }
                 dispatching = true;
             }
-            auto response = read({"storage","audit","--seconds",QString::number(duration),"--start","--json"});
+            QStringList args{"storage","audit","--seconds",QString::number(duration),"--start","--json"};
+            if (labels) args << "--labels";
+            auto response = read(args);
             std::lock_guard<std::mutex> lock(gate);
             dispatching = false;
             occupied = false;
@@ -153,6 +160,7 @@ private:
     Mode mode;
     std::shared_ptr<Request> active;
     QCheckBox *consent = nullptr;
+    QCheckBox *names = nullptr;
     QSpinBox *seconds = nullptr;
     QProgressBar *progress = nullptr;
     QLabel *state = nullptr;
@@ -173,6 +181,8 @@ private:
         if (active || !consent->isChecked()) return;
         if (occupied.exchange(true)) { state->setText(tr("Another disk check is active.")); return; }
         active = std::make_shared<Request>(cancel);
+        const bool labels = names && names->isChecked();
+        if (names) { names->setChecked(false); names->setEnabled(false); }
         consent->setChecked(false);
         consent->setEnabled(false);
         seconds->setEnabled(false);
@@ -195,13 +205,14 @@ private:
             tick.stop();
             progress->hide();
             consent->setEnabled(true);
+            if (names) names->setEnabled(true);
             seconds->setEnabled(true);
             stopButton->hide();
             start->show();
             present(response);
         });
-        watcher->setFuture(QtConcurrent::run(workers(),[read=query,request=active,duration]{
-            return request->run(read,duration);
+        watcher->setFuture(QtConcurrent::run(workers(),[read=query,request=active,duration,labels]{
+            return request->run(read,duration,labels);
         }));
     }
     void present(const QJsonObject &response) {
@@ -254,11 +265,28 @@ private:
                                      count(response.value("invalidEvents")));
                 }
             }
+            if (mode != Mode::LinuxGroups) {
+                const auto writers = response.value("writers").toArray();
+                if (!writers.isEmpty()) lines << QString() << tr("Process chains");
+                for (int i=0; i<writers.size() && i<12; ++i) {
+                    const auto row = writers[i].toObject();
+                    QStringList chain;
+                    for (const auto &link : row.value("chain").toArray()) chain << link.toString();
+                    auto label = chain.isEmpty() ? row.value("name").toString(tr("Unknown")) : chain.join(" → ");
+                    const auto source = row.value("provider").toString();
+                    if (!source.isEmpty() && source != label) label = source + " · " + label;
+                    const auto samples = mode == Mode::MacCounters ? tr("%1 samples").arg(count(row.value("samples"))) :
+                        tr("%1 requests").arg(count(row.value("completedWrites")));
+                    lines << tr("%1 · %2 · %3").arg(label,bytes(row.value("writeBytes")),samples);
+                }
+                if (response.value("writersTruncated").toBool())
+                    lines << tr("Other verified writers · %1").arg(bytes(response.value("otherWriterBytes")));
+            }
             lines << QString();
         }
         for (const auto &note : response.value("notes").toArray()) lines << note.toString();
         result->setPlainText(lines.join('\n'));
         result->setVisible(!lines.isEmpty());
-        resize(qMax(490,width()),lines.isEmpty() ? 295 : 510);
+        resize(qMax(490,width()),lines.isEmpty() ? 315 : 540);
     }
 };

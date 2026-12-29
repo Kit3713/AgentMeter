@@ -8,7 +8,7 @@ final class LinuxProbe {
   private var tracker = ProcessTracker()
   private var priorTime: Double?, priorWall: Int?
   private var priorCPU: (busy: Double, total: Double)?
-  private var priorDisk = [String: (read: Int, write: Int)]()
+  private let storage = LinuxLiveStorage()
   private let uid = geteuid()
   private let ticks = sysconf(Int32(_SC_CLK_TCK))
   private let page = sysconf(Int32(_SC_PAGESIZE))
@@ -65,16 +65,7 @@ final class LinuxProbe {
     var result = [Int: Counter]()
     for item in (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? [] {
       guard let pid = Int(item), pid > 0 else { continue }
-      let dir = "/proc/\(pid)"
-      guard var counter = current(pid) else { continue }
-      if let io = text(dir + "/io", own: true) {
-        // Check the uid again through the opened stat descriptor. A PID can
-        // exit, be reassigned, change parent or exec between these reads.
-        guard let checked = current(pid), checked.born == counter.born,
-              checked.parent == counter.parent, checked.name == counter.name else { continue }
-        counter.read = Self.field("read_bytes", in: io)
-        counter.written = Self.field("write_bytes", in: io)
-      }
+      guard let counter = current(pid) else { continue }
       result[pid] = counter
     }
     return result
@@ -106,28 +97,6 @@ final class LinuxProbe {
     return (read*512,write*512)
   }
 
-  private func diskDelta(continuous:Bool) -> (read:Int?,write:Int?) {
-    var next=[String:(read:Int,write:Int)]()
-    defer { priorDisk=next }
-    // Whole device-backed disks only. Summing partitions or virtual volumes
-    // would count the same underlying I/O several times.
-    for name in (try? FileManager.default.contentsOfDirectory(atPath:"/sys/block")) ?? [] {
-      let root="/sys/block/"+name
-      guard !name.hasPrefix("sr"), FileManager.default.fileExists(atPath:root+"/device"),
-            let stat=text(root+"/stat"), let values=Self.diskBytes(stat) else { continue }
-      next[name]=values
-    }
-    guard continuous,!next.isEmpty,next.count==priorDisk.count else { return (nil,nil) }
-    var read=0,write=0
-    for (name,v) in next {
-      guard let old=priorDisk[name],v.read>=old.read,v.write>=old.write,
-            v.read-old.read<=Int.max-read,v.write-old.write<=Int.max-write else { return (nil,nil) }
-      read+=v.read-old.read
-      write+=v.write-old.write
-    }
-    return (read,write)
-  }
-
   func sample(_ now: Int, children: Bool, extra: Set<String> = []) -> Impact {
     let time = ProcessInfo.processInfo.systemUptime
     let dt = am_process_interval(time - (priorTime ?? time), Double(now) - Double(priorWall ?? now))
@@ -142,13 +111,20 @@ final class LinuxProbe {
     }
     let physical = bytes("MemTotal") ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
     let records = counters()
-    let disk = diskDelta(continuous:continuous)
+    storage.startPoll()
+    let disk = storage.disks(continuous:continuous)
     let load = Load(t: now, seconds: dt, cores: cores, physical: physical,
       systemCPU: systemCPU(), swap: diffCounter(bytes("SwapTotal"), bytes("SwapFree")),
       thermal: "Unknown", diskRead: disk.read, diskWrite: disk.write, direct: nil, children: nil, other: nil,
       visible: records.count, sampled: 0, availableMemory: bytes("MemAvailable"))
-    var impact = tracker.update(records, load: load, monitor: Int(getpid()), children: children, extra: extra)
-    impact.notes.append("Linux host capacity. Summed RSS may include shared pages more than once. Process I/O can include completed children.")
+    var impact = tracker.update(records, load: load, monitor: Int(getpid()), children: children, extra: extra,
+                                pairedIO:storage.tasks)
+    impact.ioSource = ResourceSource.io
+    impact.includeChildren = children
+    impact.notes.append("Linux task writes can include dirty pages later discarded. Short-lived tasks may be missed. Summed RSS can include shared pages more than once.")
+    if impact.rows.contains(where:{ $0.taskIOPartial == true }) {
+      impact.notes.append("Some threads changed, were unreadable or exceeded the sampling limit. Only stable task pairs contribute.")
+    }
     if records.isEmpty { impact.notes.append("No readable user counters. Check /proc visibility.") }
     return impact
   }

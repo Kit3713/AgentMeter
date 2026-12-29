@@ -10,6 +10,23 @@ private struct ResourceHistory {
   var peakCPU: Double?, peakAt: Int?, peakMemory: Int?
   var totals = [String: Int](), reported = [String: Int]()
   var first: Int?, last: Int?, coveredSeconds = 0
+  var legacyProcessIO = false
+
+  // Linux used to read /proc/PID/io, whose totals can include the same
+  // child's work after a wait. Host-only samples carry no process evidence.
+  static func inclusive(_ load:Load) -> Bool {
+    #if os(Linux)
+    guard load.storage?.linuxTaskIO != true else { return false }
+    return load.written != nil || load.read != nil || load.direct != nil || load.children != nil ||
+      load.runtimeRead != nil || load.runtimeWritten != nil || load.monitorWrites != nil
+    #else
+    return false
+    #endif
+  }
+  static func markInclusive(_ result:inout ObjectMap) {
+    result["ioSource"] = "Linux process counters including legacy inclusive I/O"
+    result["legacyProcessIO"] = true
+  }
 
   static let metrics: [(String, KeyPath<Load, Int?>)] = [
     ("read", \.read), ("written", \.written), ("direct", \.direct), ("children", \.children),
@@ -24,6 +41,7 @@ private struct ResourceHistory {
   mutating func append(_ load: Load) throws {
     guard Self.valid(load), interval.contains(load.t) else { invalid += 1; return }
     samples += 1
+    if Self.inclusive(load) { legacyProcessIO = true }
     if load.sampleSkew == true { skewed += 1 }
     observed += load.seconds
     let start = max(interval.lowerBound, load.t + 1 - max(1, Int(load.seconds.rounded())))
@@ -79,6 +97,7 @@ private struct ResourceHistory {
       result[name] = totals[name] as Any? ?? NSNull()
       result[name + "Samples"] = reported[name] ?? 0
     }
+    if legacyProcessIO { Self.markInclusive(&result) }
     return result
   }
 }
@@ -103,6 +122,7 @@ extension ProcessReport {
             "tokens": traffic.tokens, "records": traffic.records, "attribution": "time overlap only",
             "ioSource": ResourceSource.io, "diskSource": ResourceSource.disk,
           ]
+          if ResourceHistory.inclusive(l) { ResourceHistory.markInclusive(&result) }
           if !options.compact { result["tokensByModel"] = traffic.byModel }
           return result
         }

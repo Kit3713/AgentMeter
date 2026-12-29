@@ -130,32 +130,45 @@ enum StorageDeviceStore {
 
   static func save(_ snapshot: StorageDeviceHistory, imported: Bool) throws {
     do {
-      var value = snapshot
-      let existing = try? read(imported:imported)
-      if imported, let existing {
-        for sample in value.current {
-          if let tag = sample.localTag, (existing.current + existing.earlier).contains(where:{
-            $0.localTag == tag && $0.sampledAt > sample.sampledAt
-          }) {
-            throw EngineFailure("A report predates its stored sample. Choose a newer report or clear the imported history first.",2)
+      try ready()
+      let url = file(imported:imported)
+      // A dashboard check can finish after a scheduled check or CLI refresh.
+      // Serialize the merge and replacement and never roll a native clock back.
+      try IndexLease.withLock(url) {
+        var value = snapshot
+        let existing = try? read(imported:imported)
+        if let existing, !imported, existing.sampledAt > value.sampledAt {
+          throw EngineFailure("An earlier drive reading cannot replace a later one. Check the clock and refresh.",2)
+        }
+        if imported, let existing {
+          for sample in value.current {
+            if let tag = sample.localTag, (existing.current + existing.earlier).contains(where:{
+              $0.localTag == tag && $0.sampledAt > sample.sampledAt
+            }) {
+              throw EngineFailure("A report predates its stored sample. Choose a newer report or clear the imported history first.",2)
+            }
           }
         }
+        value.include(existing)
+        guard value.valid else { throw failure }
+        try HubRole.write(JSONEncoder().encode(value),url)
       }
-      value.include(existing)
-      guard value.valid else { throw failure }
-      try ready()
-      try HubRole.write(JSONEncoder().encode(value),file(imported:imported))
     } catch let error as EngineFailure { throw error }
+    catch IndexDatabase.Failure.busy { throw EngineFailure("Another drive check is being saved. Try again.",2) }
     catch { throw failure }
   }
 
   static func clearImport() throws {
     let url = file(imported:true)
-    guard fm.fileExists(atPath:url.path) else { return }
+    guard fm.fileExists(atPath:directory.path) else { return }
     do {
       try ready()
-      guard try fm.attributesOfItem(atPath:url.path)[.type] as? FileAttributeType == .typeRegular else { throw failure }
-      try fm.removeItem(at:url)
-    } catch { throw failure }
+      try IndexLease.withLock(url) {
+        guard fm.fileExists(atPath:url.path) else { return }
+        guard try fm.attributesOfItem(atPath:url.path)[.type] as? FileAttributeType == .typeRegular else { throw failure }
+        try fm.removeItem(at:url)
+      }
+    } catch IndexDatabase.Failure.busy { throw EngineFailure("An import is being saved. Try again.",2) }
+    catch { throw failure }
   }
 }

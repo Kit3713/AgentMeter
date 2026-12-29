@@ -102,6 +102,9 @@ struct StorageEvidence: Codable {
   var directOnly = false
   var truncated = false
   var writers: [Writer] = []
+  var work:[StorageWork]?
+  var workLimited:Bool?
+  var linuxTaskIO:Bool?
   var available: Int?
   var capacity: Int?
 
@@ -111,6 +114,9 @@ struct StorageEvidence: Codable {
     let l = sample.load
     guard am_process_seconds(l.seconds) else { return }
     directOnly = sample.includeChildren == false
+    #if os(Linux)
+    linuxTaskIO = sample.ioSource == "Linux paired task storage counters"
+    #endif
     if let bytes = l.diskWrite, bytes >= 0 { host = l.seconds }
     if let bytes = l.written, bytes >= 0 {
       observed = l.seconds
@@ -124,7 +130,8 @@ struct StorageEvidence: Codable {
     }
     var ranking = Ranking()
     for row in sample.rows {
-      if row.written != nil { sampled += 1 } else { missing += 1 }
+      if row.written != nil { sampled += 1 }
+      if row.written == nil || row.taskIOPartial == true { missing += 1 }
       guard (row.written ?? 0) > 0 || (row.read ?? 0) > 0 else { continue }
       ranking.add(Writer(Key(row.provider,row.name,row.child),write:row.written,read:row.read))
     }
@@ -135,6 +142,10 @@ struct StorageEvidence: Codable {
 
   init(_ items: [StorageEvidence]) {
     var ranking = Ranking()
+    var batch = StorageWork.Batch()
+    #if os(Linux)
+    linuxTaskIO = !items.isEmpty && items.allSatisfy { $0.linuxTaskIO == true }
+    #endif
     for value in items {
       host += value.host
       observed += value.observed
@@ -145,11 +156,15 @@ struct StorageEvidence: Codable {
       truncated = truncated || value.truncated
       if let next = value.peak, next > (peak ?? -1) { peak = next; peakAt = value.peakAt }
       for writer in value.writers { ranking.add(writer) }
+      if value.workLimited == true { workLimited = true }
+      if let paths = value.work { for row in paths { batch.add(row) } }
     }
     matchedHost = measuredSum(items.map(\.matchedHost))
     matchedProcess = measuredSum(items.map(\.matchedProcess))
     writers = ranking.top(Self.maximumWriters)
     truncated = truncated || ranking.truncated || ranking.entries.count > writers.count
+    if items.contains(where:{ $0.work != nil }) { work = batch.leading }
+    if batch.truncated { workLimited = true }
   }
 
   mutating func captureCapacity() {
@@ -173,13 +188,14 @@ extension Impact {
 /// collectors persisted only the first poll of each minute. Never multiply
 /// a short sample by the missing time, or bridge a sleep/monitor-off gap.
 struct StorageWindow {
+  private var tracker = StorageWorkTracker()
   private var items: [Load] = []
   private var duration = 0.0
   private var profile: URL?
   private var lastScheduleCheck: Int?
   private(set) var pending: [Load] = []
 
-  mutating func observe(_ impact: Impact, profile: URL, capacity: Bool = true) {
+  mutating func observe(_ impact: Impact, profile: URL, capacity: Bool = true, meter:Meter? = nil) {
     if profile != self.profile { self = Self(); self.profile = profile }
     let l = impact.load
     if capacity, !StorageDevices.isolated,
@@ -190,10 +206,15 @@ struct StorageWindow {
     let valid = am_process_seconds(l.seconds) && l.t > 0
     if let last = items.last,
        !valid || l.t <= last.t || abs(Double(l.t) - Double(last.t) - l.seconds) > 2 {
-      flush(capacity:capacity)
+      flush(capacity:false)
     }
+    let batch = tracker.observe(impact,meter:meter,matchFolders:capacity)
     guard valid, l.t > (pending.last?.t ?? 0) else { return }
-    items.append(impact.storageReading())
+    var reading = impact.storageReading()
+    reading.storage?.work = batch.leading
+    reading.storage?.missing += batch.departed
+    reading.storage?.workLimited = batch.truncated ? true : nil
+    items.append(reading)
     duration += l.seconds
     if duration >= 60 || items.count >= 120 { flush(capacity:capacity) }
   }

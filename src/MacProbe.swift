@@ -9,7 +9,7 @@ final class MacProbe {
   private let gpu = GPUProbe()
   private var priorTime: Double?, priorWall: Int?
   private var priorCPU: (UInt64, UInt64)?
-  private var priorIO: (Int, Int)?
+  private var priorIO: (read:Int, write:Int, identity:UInt64)?
   private let cores = ProcessInfo.processInfo.activeProcessorCount
   private let physical = Int(ProcessInfo.processInfo.physicalMemory)
   private let multiplier: Double = {
@@ -108,11 +108,12 @@ final class MacProbe {
     @unknown default: heat = "Unknown"
     }
     let io = Drive.counters()
+    if io?.identity != priorIO?.identity { priorIO = nil }
     let records = counters()
     let l = Load(
       t: now, seconds: dt, cores: cores, physical: physical, systemCPU: cpu(),
       swap: hasSwap ? Int(swap.xsu_used) : nil, thermal: heat,
-      diskRead: diffCounter(io?.0, priorIO?.0), diskWrite: diffCounter(io?.1, priorIO?.1),
+      diskRead: diffCounter(io?.read, priorIO?.read), diskWrite: diffCounter(io?.write, priorIO?.write),
       direct: nil, children: nil, other: nil, visible: records.count, sampled: 0)
     priorIO = io
     var result = tracker.update(

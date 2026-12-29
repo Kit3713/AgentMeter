@@ -172,6 +172,14 @@ enum FleetOperator {
     return try IndexLease.withLock(FleetPolicy.file) {
       guard let policy = try FleetPolicy.load(), policy.machineID == request.target else { throw unavailable }
       let journal = try FleetJournal()
+      if reportWithdrawal, let tool = request.tool,
+         policy.grants[boundActor]?.permits(tool.permission,now:now) != true {
+        try journal.audit(tool.permission.rawValue,"rejected",actor:boundActor,target:policy.machineID,
+                          request:request.id,now:now)
+        var reply = FleetResponse(request,now:now)
+        reply.toolDenied = true
+        return reply
+      }
       if reportWithdrawal, request.wantsDetails,
          policy.grants[boundActor]?.permits(.details,now:now) != true {
         try journal.audit("details","rejected",actor:boundActor,target:policy.machineID,
@@ -184,6 +192,12 @@ enum FleetOperator {
         guard let grant = policy.grants[boundActor], grant.expires > now else { throw denied }
         var response = FleetResponse(request, now:now)
         switch request.kind {
+        case .inspect:
+          guard let tool = request.tool, grant.permits(tool.permission,now:now) else { throw denied }
+          response.inspection = try FleetInspection.export(tool,request:request,grant:grant,now:now)
+          guard grant.expires > current(), try FleetPolicy.load() == policy else { throw denied }
+          try journal.audit(tool.permission.rawValue,"exported",actor:boundActor,target:policy.machineID,
+                            request:request.id,now:now)
         case .sync:
           guard grant.permits(.history, now:now), !request.usage || grant.permits(.usage, now:now),
                 !request.wantsDetails || grant.permits(.details, now:now) else { throw denied }

@@ -133,6 +133,13 @@ public:
             chooser->setCurrentIndex(i);
             break;
         }
+        // Invalidate the cached layout item after the first/last-tab style
+        // margins settle. Switching between sections with different counts
+        // can otherwise clip the last tab even when there is ample space.
+        QMetaObject::invokeMethod(this,[this] {
+            tabs->updateGeometry();
+            fit();
+        }, Qt::QueuedConnection);
         setVisible(entry.tabs.size() > 1);
         fit();
     }
@@ -167,7 +174,7 @@ class Panels final : public QWidget {
         case Page::Incidents: return new IncidentsPanel(this);
         case Page::Lab: return new LabPanel;
         case Page::Costs: return new FinancePanel;
-        case Page::Management: return new FleetControlPanel;
+        case Page::Management: return new FleetControlPanel(this,{},inspect);
         case Page::Storage: return new StoragePanel(this);
         case Page::Agents:
         case Page::History:
@@ -182,6 +189,7 @@ class Panels final : public QWidget {
     }
 
 public:
+    FleetControlPanel::Inspect inspect;
     explicit Panels(QWidget *parent = nullptr) : QWidget(parent)
     {
         body->setContentsMargins(0, 0, 0, 0);

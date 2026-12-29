@@ -9,6 +9,13 @@ enum FleetControlCommand {
     agentmeter manage identity [--apply]
     agentmeter manage disable [--apply]    Stop publishing the ID and revoke this profile's management rights
     agentmeter manage history HOST [--since TIME] [--until TIME] [--limit 1..43200]
+    agentmeter manage tools [HOST] [--json]     Local catalog and last known permissions
+    agentmeter manage inspect HOST TOOL [--source cached|live] [--expected-id MACHINE]
+      [--since 24h|7d|30d|90d|UNIX] [--until UNIX] [--by GROUP] [--limit 1..100]
+      [--filter-by GROUP --filter KEY] [--metric METRIC] [--month YYYY-MM] [--json]
+    Inspect defaults to cached. A live read contacts a single fresh direct enrollment.
+    Use manage tools for supported parameters. Examples include storage writers,
+    storage health, impact, agents, quotas, analytics, lab, finance and index status.
     agentmeter manage panel | grants | audit [--request ID] [--limit 1..4096]
     agentmeter manage enroll HOST --id MACHINE --channel SSH_ALIAS [--role ROLE]
       [--group GROUP] [--tags first,second] [--sync off|history|usage|manual-details|details] [--apply]
@@ -29,7 +36,9 @@ enum FleetControlCommand {
     Identity --apply creates an opaque installation ID for new reports. It grants no rights.
     Enroll only a live, direct SSH registration. The channel requires a separately
     provisioned restricted SSH key bound to the controller ID on the target.
-    Observer permits history, usage and details. Operator adds configuration, maintenance and
+    Observer permits history, usage, details and separate storage, insights and costs reads.
+    A report grant cannot run scans, start an audit or change settings.
+    Operator adds configuration, maintenance and
     runtime. Administrator adds update. Grant only explicit operations. Sync usage
     requires both history and usage. Grant duration defaults to 24 hours.
     Sync details requires --allow history,usage,details on the reporter and enrollment
@@ -120,6 +129,10 @@ enum FleetControlCommand {
                 "intervalSeconds": policy?.pollSeconds ?? 60, "suspended": policy?.suspended ?? false]
     case "history":
       result = try history(options, now: now)
+    case "tools":
+      result = try FleetTools.catalog(options,now:now)
+    case "inspect":
+      result = try FleetTools.inspect(options,now:now)
     case "audit":
       try options.check(0, ["--limit", "--request"])
       let request = options.values["--request"]

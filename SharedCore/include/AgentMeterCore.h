@@ -12,6 +12,7 @@
 #include "Discovery.h"
 #include "LabGPU.h"
 #include "StorageDevice.h"
+#include "LinuxStorageIO.h"
 #include "StorageDiskAudit.h"
 #include "Pricing.h"
 #include "ModelProfile.h"
@@ -206,4 +207,5 @@ double am_gpu_sample(AMGPUState *state, AMGPUProcess *processes, size_t count, d
 }
 #endif
 #include "StorageFolders.h"
+#include "StorageWorkFolder.h"
 #endif

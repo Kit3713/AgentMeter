@@ -63,6 +63,9 @@ endif()
 # Both entry points link one reader, sampler, quota policy and query implementation.
 qt_add_library(MeterEngine STATIC ../SharedCore/FleetSetup.c ../SharedCore/PhoneServer.c cli.cpp live.h limits.h meter.h meter.cpp counters.cpp)
 target_sources(MeterEngine PRIVATE testprofile.cpp testprofile.h)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(MeterEngine PRIVATE ../SharedCore/LinuxStorageIO.c)
+endif()
 target_include_directories(MeterEngine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
 target_link_libraries(MeterEngine PUBLIC AgentMeterEngine Qt6::Core Qt6::Network)
 if(APPLE)
@@ -86,11 +89,50 @@ add_test(NAME headless COMMAND agentmeter --version --json)
 qt_add_executable(engine_abi ../Tests/EngineABI.c)
 target_link_libraries(engine_abi PRIVATE AgentMeterEngine)
 add_test(NAME swift-engine-abi COMMAND engine_abi)
+if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Use synthetic procfs and sysfs directories only. The test observes no
+    # live process, drive or credentials, including on a developer's Mac.
+    add_executable(storage_linux_io ../Tests/StorageLinuxIO.c ../SharedCore/LinuxStorageIO.c)
+    set_target_properties(storage_linux_io PROPERTIES
+        C_STANDARD 11 C_STANDARD_REQUIRED TRUE AUTOMOC OFF AUTOUIC OFF)
+    target_include_directories(storage_linux_io PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
+    target_compile_definitions(storage_linux_io PRIVATE AM_LINUX_IO_FIXTURE=1)
+    add_test(NAME linux-storage-counters COMMAND storage_linux_io)
+endif()
 # The synthetic reader benchmark keeps the real desktop reader alive across
 # polls. Build it explicitly and run it through Tests/index_reader.py.
 qt_add_executable(index_reader_benchmark ../Tests/IndexReader.cpp)
 target_link_libraries(index_reader_benchmark PRIVATE MeterEngine)
 set_target_properties(index_reader_benchmark PROPERTIES EXCLUDE_FROM_ALL TRUE)
+
+# Isolated OS-counter smoke test. These helpers are never installed or
+# linked into AgentMeter. The small writer has no Qt or Swift dependency.
+add_executable(storage_process_worker ../Tests/StorageProcessWorker.c)
+set_target_properties(storage_process_worker PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED TRUE AUTOMOC OFF AUTOUIC OFF)
+qt_add_executable(storage_process_probe ../Tests/StorageProcessProbe.cpp counters.cpp)
+target_compile_definitions(storage_process_probe PRIVATE AM_STORAGE_PROCESS_PROBE=1)
+target_include_directories(storage_process_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
+target_link_libraries(storage_process_probe PRIVATE Qt6::Core)
+if(APPLE)
+    target_link_libraries(storage_process_probe PRIVATE "-framework IOKit" "-framework CoreFoundation")
+elseif(WIN32)
+    target_link_libraries(storage_process_probe PRIVATE psapi advapi32 pdh)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(storage_process_probe PRIVATE ../SharedCore/LinuxStorageIO.c)
+endif()
+if(MSVC)
+    set_property(TARGET storage_process_worker PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_options(storage_process_probe PRIVATE /utf-8)
+endif()
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME storage-processes
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/../Tests/storage_processes.py"
+            "$<TARGET_FILE:storage_process_probe>" "$<TARGET_FILE:storage_process_worker>"
+            --cli "$<TARGET_FILE:agentmeter>" --scratch "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(storage-processes PROPERTIES TIMEOUT 60)
+endif()
 if(WIN32)
     # The child process is a fixture in the same executable. No provider is started.
     qt_add_executable(quota_terminal_test
@@ -122,7 +164,6 @@ endif()
 add_test(NAME desktop COMMAND AgentMeterDesktop --self-test)
 set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME ipc COMMAND AgentMeterDesktop --ipc-test)
-find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME isolated-desktop
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../Tests/desktop_profile.py"

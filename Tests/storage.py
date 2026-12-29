@@ -65,7 +65,10 @@ def verify(exe):
                                     available=900_000-at+start, peak=amount/60, peakAt=at,
                                     writers=[dict(p="Codex", n="compiler", c=True, w=amount, r=0, s=1)])
                 if compare:
-                    supplemental.update(matchedHost=host, matchedProcess=amount)
+                    supplemental.update(matchedHost=host, matchedProcess=amount, linuxTaskIO=True)
+                supplemental["work"] = [dict(
+                    k=dict(p="Codex", c=["codex", "sh", "cargo", "rustc"], r="aa00112233445566", a=2),
+                    f=at, l=at, w=amount, r=0, n=1, p=amount/60, t=at)] if amount else []
                 row = dict(t=at, seconds=60, cores=4, physical=1_000_000, thermal="Unknown",
                            written=amount, direct=0, children=amount, diskWrite=host, diskRead=0,
                            monitorWrites=5, visible=3, sampled=2, linked=1, storage=supplemental)
@@ -81,6 +84,25 @@ def verify(exe):
         names = request(*flags, "--labels")["writers"]
         assert len(names) == 1 and names[0]["name"] == "compiler" and names[0]["provider"] == "Codex"
         assert names[0]["writeBytes"] == 100 and names[0]["role"] == "child"
+        paths = request("writers", *flags, "--by", "chain")
+        assert "rustc" not in json.dumps(paths) and paths["summary"]["indirectPct"] == 100
+        assert paths["summary"]["unlinkedWriteBytes"] == 0 and paths["summary"]["runs"] == 1
+        assert paths["rows"][0]["writeBytes"] == 100 and paths["rows"][0]["samples"] == 1
+        assert len(paths["rows"]) == 1 and len(paths["rows"][0]["chain"]) == 4
+        filtered = request("writers", *flags, "--by", "run", "--filter-by", "chain",
+                           "--filter", paths["rows"][0]["key"], "--labels")
+        entry = filtered["rows"][0]
+        assert entry["chain"] == ["codex", "sh", "cargo", "rustc"]
+        assert "cargo" in entry["title"] and entry["category"] == "Compilers"
+        assert entry["writeBytes"] == 100 and entry["sharePct"] == 100
+        assert sum(row["writeBytes"] or 0 for row in filtered["series"]) == 100
+        assert "aa00112233445566" not in json.dumps(filtered)
+        categories = request("writers", *flags, "--by", "category")
+        assert categories["rows"][0]["title"] == "Compilers"
+        assert categories["summary"]["aiSharePct"] == (50 if compare else None)
+        report = call("storage", "writers", *flags, "--labels", "--csv")
+        assert "rustc" not in report and list(csv.DictReader(io.StringIO(report)))[0]["writeBytes"] == "100"
+        request("writers", "--filter-by", "run", "--filter", "not-a-label", invalid=True)
         csv_text = call("storage", *flags, "--csv")
         table = list(csv.DictReader(io.StringIO(csv_text)))
         assert sum(int(r["hostWriteBytes"] or 0) for r in table) == 200

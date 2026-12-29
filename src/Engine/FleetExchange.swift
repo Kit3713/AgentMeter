@@ -3,7 +3,7 @@ import Foundation
 /// No listener. A dedicated SSH key's forced command supplies the actor on the
 /// target. A normal shell receiving "manage exchange" has no such command.
 struct FleetRequest: Codable, Equatable {
-  enum Kind: String, Codable { case preview, apply, status, sync }
+  enum Kind: String, Codable { case preview, apply, status, sync, inspect }
 
   var schema = 1
   let kind: Kind, id: String, actor: String, target: String, at: Int
@@ -15,11 +15,17 @@ struct FleetRequest: Codable, Equatable {
   // Absent on v1 history and usage requests. Older reporters can still
   // return their aggregate-only page when the extension is requested.
   var details: Bool?
+  var tool: FleetToolQuery?
   var wantsDetails: Bool { details == true }
 
   var valid: Bool {
     guard schema == 1, (1...4_102_444_800).contains(at),
           [id, actor, target].allSatisfy(FleetID.valid) else { return false }
+    if kind == .inspect {
+      return actor != target && change == nil && recover == nil && since == nil && until == nil
+        && !usage && details == nil && tool?.valid(at:at) == true
+    }
+    guard tool == nil else { return false }
     if kind == .sync {
       guard let since, let until, since >= 0, until > since,
             until <= at, until - since <= 86_400, since % 60 == 0, until % 60 == 0 else { return false }
@@ -67,6 +73,8 @@ struct FleetResponse: Codable {
   var ticket: FleetTicket?
   var page: FleetSync.Page?
   var detailDenied: Bool?
+  var inspection: FleetInspection?
+  var toolDenied: Bool?
 
   init(_ request: FleetRequest, now: Int) {
     schema = 1
@@ -82,11 +90,21 @@ struct FleetResponse: Codable {
   }
 
   func refusedDetails(_ request:FleetRequest, now:Int) -> Bool {
-    request.wantsDetails && detailDenied == true && page == nil && ticket == nil && bound(to:request,now:now)
+    request.wantsDetails && detailDenied == true && page == nil && ticket == nil &&
+      inspection == nil && toolDenied == nil && bound(to:request,now:now)
+  }
+
+  func refusedTool(_ request:FleetRequest, now:Int) -> Bool {
+    request.kind == .inspect && toolDenied == true && inspection == nil && page == nil &&
+      ticket == nil && detailDenied == nil && bound(to:request,now:now)
   }
 
   func matches(_ request: FleetRequest, now: Int) -> Bool {
-    guard detailDenied == nil, bound(to:request,now:now) else { return false }
+    guard detailDenied == nil, toolDenied == nil, bound(to:request,now:now) else { return false }
+    if request.kind == .inspect {
+      return ticket == nil && page == nil && inspection?.matches(request,at:at,now:now) == true
+    }
+    guard inspection == nil else { return false }
     if request.kind == .sync {
       return ticket == nil && page?.matches(request) == true && (page?.details?.expiresAt ?? Int.max) > max(now,at)
     }

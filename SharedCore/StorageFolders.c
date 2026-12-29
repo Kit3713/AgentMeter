@@ -411,8 +411,12 @@ static void set_id(AMStorageEntry *e, uint64_t volume, const FILE_ID_128 *id) {
     memcpy(&e->high, id->Identifier + 8, 8);
 }
 
-static int directory_handle(const WCHAR *path, HANDLE *out, AMStorageEntry *entry) {
-    HANDLE dir = CreateFileW(path, FILE_READ_ATTRIBUTES, AM_DIRECTORY_SHARE, NULL,
+// Request list access only for the selected root and its subdirectories.
+// ReOpenFile can reject a directory handle with ERROR_INVALID_PARAMETER.
+// Enumerate on the same handle whose attributes and identity we verified.
+static int directory_handle(const WCHAR *path, HANDLE *out, AMStorageEntry *entry, int list) {
+    DWORD access = FILE_READ_ATTRIBUTES | (list ? FILE_LIST_DIRECTORY : 0);
+    HANDLE dir = CreateFileW(path, access, AM_DIRECTORY_SHARE, NULL,
                              OPEN_EXISTING, AM_DIRECTORY_FLAGS, NULL);
     if (dir == INVALID_HANDLE_VALUE) return failure_status(GetLastError());
     FILE_ATTRIBUTE_TAG_INFO attributes;
@@ -434,18 +438,10 @@ static int directory_handle(const WCHAR *path, HANDLE *out, AMStorageEntry *entr
 }
 
 static void enumerate(Walk *w, HANDLE dir, int depth, size_t length) {
-    HANDLE contents = ReOpenFile(dir, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
-                                 AM_DIRECTORY_SHARE, AM_DIRECTORY_FLAGS);
-    if (contents == INVALID_HANDLE_VALUE) {
-        int status = failure_status(GetLastError());
-        if (!depth) w->result->status = status;
-        else unavailable(w, status);
-        return;
-    }
     unsigned char *buffer = (unsigned char *)malloc(AM_FOLDER_PAGE);
     if (!buffer) w->result->status = AM_FOLDER_WALK_UNSUPPORTED;
     while (running(w)) {
-        if (!GetFileInformationByHandleEx(contents, FileIdExtdDirectoryInfo, buffer, AM_FOLDER_PAGE)) {
+        if (!GetFileInformationByHandleEx(dir, FileIdExtdDirectoryInfo, buffer, AM_FOLDER_PAGE)) {
             DWORD error = GetLastError();
             if (error != ERROR_NO_MORE_FILES && error != ERROR_FILE_NOT_FOUND) {
                 if (!depth && !w->result->examined) w->result->status = failure_status(error);
@@ -491,7 +487,7 @@ static void enumerate(Walk *w, HANDLE dir, int depth, size_t length) {
                         w->path[length + n + 1] = 0;
                         HANDLE next;
                         AMStorageEntry actual = {0};
-                        status = directory_handle(w->path, &next, &actual);
+                        status = directory_handle(w->path, &next, &actual, 1);
                         if (status) unavailable(w, status);
                         else {
                             if (actual.volume != w->volume) ++w->result->mounts;
@@ -515,7 +511,6 @@ static void enumerate(Walk *w, HANDLE dir, int depth, size_t length) {
         }
     }
     free(buffer);
-    CloseHandle(contents);
 }
 
 static void walk_platform(Walk *w, const char *path) {
@@ -561,7 +556,7 @@ static void walk_platform(Walk *w, const char *path) {
         }
         AMStorageEntry entry = {0};
         entry.depth = end ? -1 : 0;
-        status = directory_handle(w->path, &parents[count], &entry);
+        status = directory_handle(w->path, &parents[count], &entry, !end);
         if (status) { w->result->status = status; break; }
         ++count;
         if (!emit_entry(w, &entry)) break;

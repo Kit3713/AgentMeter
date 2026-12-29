@@ -177,7 +177,7 @@ enum FleetDisplay {
       forms += controls("@local",capabilities:grant.allow,linux:linux,suspended:policy.suspended)
     }
     forms.append(form("Grant controller access",["grant"],
-                      "Enter a controller ID or self. Choose permissions separated by commas from history, usage, details, configuration, maintenance, runtime and update. Each grant replaces the previous grant for that controller.",
+                      "Enter a controller ID or self. Choose permissions separated by commas from history, usage, details, storage, insights, costs, configuration, maintenance, runtime and update. Each grant replaces the previous grant for that controller.",
                       [field("Controller ID",default:"self"),
                        field("Maximum role","--role",default:"observer",choices:roles),
                        field("Permissions","--allow",default:"history"),
@@ -189,6 +189,14 @@ enum FleetDisplay {
                              choices:["history","history,usage","history,usage,details"],
                              labels:["history":"Resources only","history,usage":"Resources and usage",
                                      "history,usage,details":"Resources, usage and opaque IDs"]),
+                       field("Hours","--hours",default:"1",choices:["1","4","24","72","168","720"])]))
+    forms.append(form("Grant read-only tools",["grant","--role","observer"],
+                      "Replace the controller’s grant. Storage includes write chains, drive readings and folder sizes. Insights includes activity, usage, quotas, diagnostics, local AI and settings. Costs includes bills and budgets. Reports omit personal labels and paths. Previously received snapshots are available offline until expiry.",
+                      [field("Controller ID"),
+                       field("Tool access","--allow",default:"storage",
+                             choices:["storage","insights","costs","storage,insights","storage,insights,costs"],
+                             labels:["storage":"Storage only","insights":"Insights only","costs":"Costs only",
+                                     "storage,insights":"Storage and insights","storage,insights,costs":"All read-only tools"]),
                        field("Hours","--hours",default:"1",choices:["1","4","24","72","168","720"])]))
     #if os(Linux) && arch(x86_64)
     forms.append(form("Approve staged package",["approve-update"],

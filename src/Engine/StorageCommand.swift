@@ -7,13 +7,16 @@ enum StorageCommand {
     agentmeter storage [--since 24h|7d|30d|90d|YYYY-MM-DD|UNIX] [--until YYYY-MM-DD|UNIX]
       [--timezone ZONE] [--bucket hour|day] [--limit 1..100] [--labels] [--compact] [--json | --csv]
     agentmeter storage budget [--weekly-tb 1.5|off] [--apply] [--json]
-    agentmeter storage audit --seconds 1..30 --start [--json]   Foreground OS disk check
+    agentmeter storage writers [--since RANGE] [--until END] [--by chain|run|category|tool|provider|folder|session|job]
+      [--filter-by GROUP --filter KEY] [--labels] [--limit 1..100] [--json | --csv]
+    agentmeter storage audit --seconds 1..30 --start [--labels] [--json]   Foreground OS disk check
     agentmeter storage footprint [scan] [--json]
     agentmeter storage health [--refresh | --import FILE [--import FILE ...] | --clear] [--json]
     agentmeter storage (health|footprint) schedule --every-hours 6|24|off [--apply] [--json]
     agentmeter storage folders list [--labels] [--json]
     agentmeter storage folders add --path ABSOLUTE [--alias NAME] [--every-hours 6|24|off] [--apply] [--json]
     agentmeter storage folders schedule (--id ID | --alias NAME) --every-hours 6|24|off [--apply] [--json]
+    agentmeter storage folders context (--id ID | --alias NAME) --working-directory on|off [--apply] [--json]
     agentmeter storage folders scan (--id ID | --alias NAME | --all) [--budget-ms N] [--json]
     agentmeter storage folders history [--id ID | --alias NAME] [--json]
     agentmeter storage folders remove (--id ID | --alias NAME) [--apply] [--json]
@@ -41,6 +44,7 @@ enum StorageCommand {
     }
     switch args.first {
     case "budget": return try StorageBudget.command(tail)
+    case "writers": return try StorageWriterReport.read(tail,now:now)
     case "health": return try StorageReport.withObservations(StorageDevices.action(tail,now:now),now:now)
     case "audit": return try StorageDiskAudit.action(tail,now:now)
     case "folders": return try StorageFolders.action(tail,now:now)
@@ -69,6 +73,7 @@ enum StorageCommand {
   }
 
   static func text(_ result:ObjectMap) -> String? {
+    if let writers = StorageWriterReport.text(result) { return writers }
     if let log = StorageDiskAudit.text(result) { return log }
     if result["volumes"] != nil { return StorageDevices.text(result) }
     func unit(_ value:Any?) -> String {
@@ -101,6 +106,13 @@ enum StorageCommand {
     let label = result["ioKind"] as? String == "transfer" ? "AI transfers":"AI-linked process writes"
     var lines = ["Host writes \(unit(s["hostWriteBytes"])) · \(label) \(unit(s["aiWriteBytes"]))",
                  "Direct \(unit(s["directWriteBytes"])) · Children \(unit(s["childWriteBytes"])) · AgentMeter \(unit(s["monitorWriteBytes"]))"]
+    if let share = s["indirectPct"] as? Double {
+      lines.append(String(format:"Child tools generated %.1f%% of measured ",share) + label + ".")
+    }
+    if let alert = result["writerFinding"] as? ObjectMap, let title = alert["title"] as? String,
+       let detail = alert["detail"] as? String {
+      lines.append("\(title) · \(detail) · \(unit(alert["writeBytes"]))")
+    }
     if let p = s["aiSharePct"] as? Double {
       lines.append(String(format:"Matched process/host bytes %.1f%% over %.1f hours",p,Double(s["matchedSeconds"] as? Int ?? 0)/3600))
     }

@@ -18,7 +18,9 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 **Private fleet aggregation** · [Set up a private aggregator, link another fleet or connect your phone](FLEET.md). Use a desktop or the headless CLI on macOS, Windows or Linux.
 
-**New in 0.7.0** · Open **Workspace** for [historical comparisons](docs/analytics.md), [execution trees](docs/execution.md), [incidents](docs/diagnostics.md), [local inference performance](docs/laboratory.md), [costs](docs/finance.md) and [Fleet management](docs/fleet-management.md). The [shared Swift engine](docs/engine.md) powers SwiftUI, Qt and the headless clients. Observation remains the default.
+**New in 0.7.0** · The [shared Swift engine](docs/engine.md) powers SwiftUI, Qt and the headless clients. [Fleet management](docs/fleet-management.md) is opt-in.
+
+**In this source tree** · [Seven desktop sections](#dashboard-and-command-line) group related views. [Storage](docs/storage.md) compares writes from AI apps and build tools with disk activity, folder growth and drive health. For the downloads below, see the [0.7.0 dashboard guide](https://github.com/Kit3713/AgentMeter/blob/v0.7.0/README.md#dashboard-and-command-line).
 
 ## Windows, Linux and macOS downloads
 
@@ -39,26 +41,29 @@ Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/rele
 
 ### Connect Claude Code on Windows and Linux
 
-Open **Quotas → Connect usage… → Connect Claude quotas**, then use your signed-in Claude Code terminal normally. AgentMeter preserves existing status lines and shows whether Claude has sent fresh limits. A token count from Claude Desktop alone does not confirm a subscription report. [Setup details](Desktop/README.md)
+Open **Usage → Quotas → Connect usage… → Connect Claude quotas**, then use your signed-in Claude Code terminal normally. AgentMeter preserves existing status lines and shows whether Claude has sent fresh limits. A token count from Claude Desktop alone does not confirm a subscription report. [Setup details](Desktop/README.md)
 
 ## Explore a model
 
 Select **Compare with** to see two models over the same interval. Check reporting counts for each measurement. [Compare models in the dashboard or CLI](METRICS.md#compare-two-models).
 
-Open a provider in the sidebar and select **Models**. Choose a model to compare request sizes, cache reads, output and latency. Switch between record counts and token volume to spot costly long inputs. The [measurement guide](METRICS.md#model-profiles-in-042) explains how to interpret output per second, reporting coverage and local inference speed.
+Open a provider in the sidebar and select **Models**. Choose a model to compare request sizes, cache reads, output and latency. Switch between record counts and token volume to spot costly long inputs. The [measurement guide](METRICS.md#model-profiles) explains how to interpret output per second, reporting coverage and local inference speed.
 
 ## Dashboard and command line
 
 Use the same commands on all three platforms. With the dashboard closed, check `agentmeter index preview --json` and run `agentmeter index update --json` to import new records. See [archive migration, backups and recovery](docs/history.md) before changing retention.
 
-| Workspace | Terminal |
-|---|---|
-| Analytics | `agentmeter analytics --since 7d --by day --compare --heatmap --json` |
-| Execution | `agentmeter tree --since 1h --limit 20 --json` |
-| Incidents | `agentmeter incidents --details --json` |
-| Local AI lab | `agentmeter lab --since 24h --details --json` |
-| Finance | `agentmeter finance --by provider --json` |
-| Management | `agentmeter manage list --json` |
+Press ⌘1 through ⌘7 on Mac or Ctrl+1 through Ctrl+7 on Windows and Linux. Each shortcut opens the first view in that section. Move between views with `⌘⇧[` and `⌘⇧]` on Mac or `Ctrl+Shift+[` and `Ctrl+Shift+]` in Qt.
+
+| Key | Section | Views | Terminal example |
+|---|---|---|---|
+| 1 | Activity | Agents, [Execution tree](docs/execution.md) | `agentmeter tree --since 1h --limit 20 --json` |
+| 2 | Usage | History, [Analytics](docs/analytics.md), [Quotas](docs/quotas.md), [Costs](docs/finance.md) | `agentmeter analytics --since 7d --by day --compare --heatmap --json` |
+| 3 | Performance | Performance | `agentmeter impact --by provider --json` |
+| 4 | [Storage](docs/storage.md) | Overview, Live I/O | `agentmeter storage --since 7d --json` |
+| 5 | Local AI | Overview, [Model lab](docs/laboratory.md) | `agentmeter lab --since 24h --details --json` |
+| 6 | Fleet | [Machines](FLEET.md), [Management](docs/fleet-management.md) | `agentmeter manage list --json` |
+| 7 | Diagnostics | Overview, [Incidents](docs/diagnostics.md) | `agentmeter incidents --details --json` |
 
 The examples below use the native macOS app. For Qt, see [Windows and Linux CLI examples](Desktop/README.md#agent-queries) and [platform differences](Desktop/README.md#platform-differences).
 
@@ -67,28 +72,29 @@ The examples below use the native macOS app. For Qt, see [Windows and Linux CLI 
 | Which tool is slowing down my Mac? | Performance → Tools → Freeze | `agentmeter brief` |
 | Which jobs are running beneath an AI client? | Performance → Tree → select a row | `agentmeter impact --tree --limit 30 --json` |
 | What was happening at a CPU peak? | Performance → click a sample | `agentmeter impact --since 1h --json` then `agentmeter impact --at UNIX --json` |
-| Which host has the highest AI write rate? | Fleet → Highest AI write rate | `agentmeter machines --compact` |
-| Which session used the most new tokens? | Agents → 15m uncached | `agentmeter query --since 15m --by session --metric uncached --limit 3` |
-| What is a local model server using? | Local AI | `agentmeter impact --scope local --by provider` |
-| What would local tokens cost at API rates? | Local AI | `agentmeter savings` |
-| What would paid usage cost at API rates? | History → Cost | `agentmeter query --by provider-model --details --json` |
-| What is happening on my other machines? | Fleet | `agentmeter machines --json` |
+| Which host has the highest AI write rate? | Fleet → Machines → Highest AI write rate | `agentmeter machines --compact` |
+| Which session used the most new tokens? | Activity → Agents → 15m uncached | `agentmeter query --since 15m --by session --metric uncached --limit 3` |
+| What is a local model server using? | Local AI → Overview | `agentmeter impact --scope local --by provider` |
+| What would local tokens cost at API rates? | Local AI → Overview | `agentmeter savings` |
+| What would paid usage cost at API rates? | Usage → History → Cost | `agentmeter query --by provider-model --details --json` |
+| What is happening on my other machines? | Fleet → Machines | `agentmeter machines --json` |
+| How much is billed or estimated? | Usage → Costs | `agentmeter finance --by provider --json` |
 
-On macOS, click a point in **Performance** or **Disk I/O** to inspect its measurements and the three models with the most recorded tokens during that interval. The latest 60 process snapshots received by the dashboard stay in memory. Older samples have aggregate data only. A matching time does not prove that a model caused a CPU or disk spike. [Read about attribution and CLI filters](METRICS.md#investigating-a-spike).
+On macOS, click a point in **Performance** or **Storage → Live I/O** to inspect its measurements and the three models with the most recorded tokens during that interval. The latest 60 process snapshots received by the dashboard stay in memory. Older samples have aggregate data only. A matching time does not prove that a model caused a CPU or disk spike. [Read about attribution and CLI filters](METRICS.md#investigating-a-spike).
 
 **Usage sources** include Codex, Claude Code, Antigravity, Grok and compatible JSONL records. **Runtime detection** is independent of provider quotas and token logs.
 
 Open **Settings → Appearance** on any desktop. Pick four Agents metrics, choose which charts to show, change accent and spacing, and preview the widget in Grid, List or Compact layouts. Reset appearance leaves saved connections, prices and usage alone. On Windows and Linux, **Widget and tray** configures four readings per surface and a dial or live percentage icon. The available tray depends on the desktop.
 
-**Agents** distinguishes busy sessions, terminal jobs and recent subagents. An estimate can include overlapping signals and is not a process count. **Quotas** combines usage, pace, forecast and API-equivalent cost. Choose a provider for its own numbers. Missing quota reports stay unknown. Both dashboards can include linked child processes in CPU, memory and I/O. A platform that cannot measure a counter can show a dash. Qt live traffic uses today’s index, so a full prior hour may be unavailable near midnight. The native Mac chart spans 24 hours.
+**Activity → Agents** distinguishes busy sessions, terminal jobs and recent subagents. An estimate can include overlapping signals and is not a process count. **Usage → Quotas** combines usage, pace, forecast and API-equivalent cost. Choose a provider for its own numbers. Missing quota reports stay unknown. Both dashboards can include linked child processes in CPU, memory and I/O. A platform that cannot measure a counter can show a dash. Qt live traffic uses today’s index, so a full prior hour may be unavailable near midnight. The native Mac chart spans 24 hours.
 
 On macOS, customize **Settings → Menu bar & widgets**. Select the providers, ring limit, two menu readings and four desktop readings. Right-click the menu bar for the full list. The collector keeps running when you hide a ring. Enable the desktop panel to see its widgets.
 
 **Settings → API prices** lists offline text token rates. Choose a model to edit its input, cached input, output, cache-write rates and long-input thresholds. Add a custom model ID or restore its default. Reopen AgentMeter and any long-running reporters to recalculate. New CLI queries read changes immediately. Run `agentmeter prices --json` to inspect the catalog. Qt uses **Settings → Sources and pricing → API prices…** and `--prices`.
 
-In **History**, choose the scope and model. Choose a measure in **Chart & rank**, hover for exact values and select a bar to inspect just that time interval. **Full range** returns to the original dates. Switch between Providers, Accounts, Models, Sessions and Days. Expand a row to see field coverage. **Pace** compares occupied clock minutes, busiest minutes and gaps. **Mix** compares input, output, reasoning and cache creation. The [measurement notes](METRICS.md) describe units and missing fields.
+In **Usage → History**, choose the scope and model. Choose a measure in **Chart & rank**, hover for exact values and select a bar to inspect just that time interval. **Full range** returns to the original dates. Switch between Providers, Accounts, Models, Sessions and Days. Expand a row to see field coverage. **Pace** compares occupied clock minutes, busiest minutes and gaps. **Mix** compares input, output, reasoning and cache creation. The [measurement notes](METRICS.md) describe units and missing fields.
 
-In **Agents**, select a session to see the evidence for its state, elapsed busy time if known, a 30-minute chart and model mix over the latest 15 minutes. A context capacity describes the model limit, not a measure of current occupancy. Process IDs are shown only when a matching Claude status supplied a live PID.
+In **Activity → Agents**, select a session to see the evidence for its state, elapsed busy time if known, a 30-minute chart and model mix over the latest 15 minutes. A context capacity describes the model limit, not a measure of current occupancy. Process IDs are shown only when a matching Claude status supplied a live PID.
 
 <a id="get-started"></a>
 
@@ -116,7 +122,7 @@ Use a recent Xcode or Swift command-line toolchain with the macOS SDK. No third-
 
 ## Set up your sources
 
-Every installation starts with the current user’s folders. No shared login, API key, usage database or maintainer configuration is included. Use the provider’s own app to sign in. If a source is missing, run it once, then reopen AgentMeter. On a new Mac, look in **Diagnostics** for source status.
+Every installation starts with the current user’s folders. No shared login, API key, usage database or maintainer configuration is included. Use the provider’s own app to sign in. If a source is missing, run it once, then reopen AgentMeter. On a new Mac, open **Diagnostics → Overview** for source status.
 
 **Explore one provider.** Hover over a sidebar row to see fresh input, cache reads, output, busy sessions and subscription windows. Click anywhere on the row, including the ring, to open Models, Sessions, Daily or Live agents inside the dashboard. Use the model and date controls to narrow a chart, then click a bar or expand a row. The back arrow returns to your previous dashboard filters. The ring shows the lowest remaining percentage among fresh windows. A dash means unavailable.
 
@@ -143,26 +149,26 @@ On macOS, enable independent CLI checks in Settings. Qt reads Codex log windows 
 
 Detailed SSH snapshots include opaque profile keys or link codes. They omit local account labels and login credentials. Link codes identify matching subscriptions and grant no access. Machines without a link stay separate. Usage totals add each host’s local day and may count mirrored transcripts twice. Each window uses the newest fresh numeric reading, with plan-only information as a fallback. Older reporters and folder summaries can lack account detail.
 
-**Compare sources.** Open Quotas for separate subscription windows, combined token traffic and hourly and daily charts. Change the metric, time window and reference account to see each source’s share and signed difference. Choose Providers to group account families or Accounts to keep individual feeds and Antigravity pools separate. The five-hour token comparison uses 300 completed minutes. It does not estimate a provider’s reset or add subscription percentages.
+**Compare sources.** Open **Usage → Quotas** for separate subscription windows, combined token traffic and hourly and daily charts. Change the metric, time window and reference account to see each source’s share and signed difference. Choose Providers to group account families or Accounts to keep individual feeds and Antigravity pools separate. The five-hour token comparison uses 300 completed minutes. It does not estimate a provider’s reset or add subscription percentages.
 
-**Add a card.** Use the plus button beside the sidebar heading or Quotas → Add or manage sources. Grok appears when the enabled sessions folder is readable at launch. For another account, select a format, give the folder a unique label and choose Save and reopen. An empty feed keeps its card. Check the folder if the source is missing.
+**Add a card.** Use the plus button beside the sidebar heading or **Usage → Quotas → Add or manage sources**. Grok appears when the enabled sessions folder is readable at launch. For another account, select a format, give the folder a unique label and choose Save and reopen. An empty feed keeps its card. Check the folder if the source is missing.
 
 - **Claude Code** runs its built-in `/usage` command in a separate terminal using safe mode with tools and MCP integrations disabled for that check. The reader accepts recognizable English session and all-models weekly reports with reset times. It ignores model-specific pools. The terminal CLI needs to be signed in to your subscription. If the CLI shows API billing or is signed out, use `claude auth login --claudeai` in Terminal once. The desktop login alone may be insufficient. A trust prompt or unsupported CLI screen will leave a gap. AgentMeter never approves prompts. The optional **Settings → Optional Claude status line** status line supplies numeric [Claude Code limits](https://code.claude.com/docs/en/statusline) during eligible interactive sessions and preserves custom status lines.
 - **Codex** reads session reports and checks account limits through the local Codex app server. **Antigravity** runs `agy usage` for the Gemini and Claude/GPT pools. The Antigravity pool is separate from a Claude subscription.
-- **Settings** controls the three automatic checks. Enabled CLIs can contact their providers. Choose a one-, three- or five-minute interval. The default is three minutes, with recent local weekly reports suppressing redundant requests. **Quotas → Refresh limits** requests an earlier check with a 15-second cooldown. The dashboard refreshes from local reports between checks. Observation times show when a percentage was obtained. Check times include unsuccessful attempts.
+- **Settings** controls the three automatic checks. Enabled CLIs can contact their providers. Choose a one-, three- or five-minute interval. The default is three minutes, with recent local weekly reports suppressing redundant requests. **Usage → Quotas → Refresh limits** requests an earlier check with a 15-second cooldown. The dashboard refreshes from local reports between checks. Observation times show when a percentage was obtained. Check times include unsuccessful attempts.
 - **Grok**, additional profiles and local models have token reporting only. Missing or expired percentages are unknown. The CLI and GUI never infer a percentage from token volume.
 
 ### Live monitoring
 
 Under **Settings → Monitoring**, choose **Start AgentMeter at login** and optionally start with the dashboard closed. Closing the window keeps the same collector running. Reopening it shows the latest sample. Quitting stops collection. Existing files catch up at the next launch, while missed process measurements remain unavailable.
 
-**Agents** separates Codex turns and live Claude busy signals from sessions with only recent activity. Expand a session to see the signal and recent Claude subagents. Child activity is counted once in parent totals. A child that logged a response in the last two minutes may already have finished. A Codex start signal times out after 15 minutes without further session activity. Older sessions can lack a matching start event after a restart.
+**Activity → Agents** separates Codex turns and live Claude busy signals from sessions with only recent activity. Expand a session to see the signal and recent Claude subagents. Child activity is counted once in parent totals. A child that logged a response in the last two minutes may already have finished. A Codex start signal times out after 15 minutes without further session activity. Older sessions can lack a matching start event after a restart.
 
-Use **Quotas** or `agentmeter quotas --json` to compare the same provider, window, observation time and reset. A single weekly report does not imply a five-hour allowance. Claude Desktop may record usage without running Claude Code’s terminal status line.
+Use **Usage → Quotas** or `agentmeter quotas --json` to compare the same provider, window, observation time and reset. A single weekly report does not imply a five-hour allowance. Claude Desktop may record usage without running Claude Code’s terminal status line.
 
 ## Compare traffic across sources
 
-Expand any breakdown row for its token mix, share and per-record statistics. Use **History → Scope** for all providers, one provider or one account. Pick a date range, then group by provider, account, model, session or day. The **Efficiency** view shows token share, cache reuse and average and peak uncached tokens per usage record. **Peaks** shows maximum input and output, records with reads, records over 100k input and the time of peak uncached traffic. Expand a row to see its first and last timestamps. **Coverage** counts records that include cache creation or reasoning. Partial totals have an asterisk. A record can represent multiple requests.
+Expand any breakdown row for its token mix, share and per-record statistics. Use **Usage → History → Scope** for all providers, one provider or one account. Pick a date range, then group by provider, account, model, session or day. The **Efficiency** view shows token share, cache reuse and average and peak uncached tokens per usage record. **Peaks** shows maximum input and output, records with reads, records over 100k input and the time of peak uncached traffic. Expand a row to see its first and last timestamps. **Coverage** counts records that include cache creation or reasoning. Partial totals have an asterisk. A record can represent multiple requests.
 
 ```sh
 agentmeter claude --json
@@ -178,11 +184,11 @@ The detailed query returns the matching total before limiting rows. Percentages 
 
 1. Install the CLIs for the providers you use. In Terminal, sign in to Claude Code with `claude auth login --claudeai`, Codex with `codex login`, and Antigravity by opening `agy`. Use the same subscription accounts as your desktop apps.
 2. Open AgentMeter. Choose the log folders and automatic checks you want, then choose **Done** or **Save and reopen**.
-3. Open **Quotas** and check each provider. Select **Refresh limits** after signing in. **Settings → Connect subscription limits** shows detected tools, copyable commands, and connection status.
+3. Open **Usage → Quotas** and check each provider. Select **Refresh limits** after signing in. **Settings → Connect subscription limits** shows detected tools, copyable commands, and connection status.
 
 **Reading the 5h row.** A real session balance takes precedence. “Ultra · Unlimited” or “Pro Max · Unlimited” means no five-hour cap on the reported plan. Weekly and model-specific limits still apply. The app checks for Claude Ultra with weekly usage and no current session section, or a recognized Codex Pro tier with a weekly-only report. See [Anthropic’s verification rules](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work) and [OpenAI’s weekly limits](https://help.openai.com/en/articles/20001516-managing-usage-with-gpt-6-astra-in-chatgpt-and-codex). Missing data alone never indicates unlimited usage. Antigravity pools retain their own reported windows.
 
-**5h breakdown** opens History for the last 300 completed minutes of recorded tokens across providers. These local totals include cache reads and are independent of plan reset times. Use `agentmeter quotas --json` for the same snapshot or `agentmeter query --since 5h --by model` for a rolling query up to the current second.
+**5h breakdown** opens **Usage → History** for the last 300 completed minutes of recorded tokens across providers. These local totals include cache reads and are independent of plan reset times. Use `agentmeter quotas --json` for the same snapshot or `agentmeter query --since 5h --by model` for a rolling query up to the current second.
 
 The first import waits for this choice. Missing folders can mean the provider has never run. Run a task and reopen AgentMeter. For separate accounts, add a unique label and a separate log directory per account, then save and reopen. Accounts sharing logs cannot be separated. AgentMeter supports [per-profile Claude and Codex quotas](#multiple-accounts). Setup allows up to 32 sources including default entries. The menu shows up to five active sources. The sidebar shows all active sources. Use Settings to edit them.
 
@@ -196,7 +202,7 @@ Write newline-terminated `.jsonl` records like the one below. Supply current ISO
 
 ## Local AI
 
-Open **Local AI** for live CPU, memory and I/O charts. Select a runtime to inspect its processes. The detector recognizes specific executables in the Ollama, LM Studio, llama.cpp, MLX, vLLM, LocalAI, KoboldCpp and GPT4All families. Generic Python, Node and container processes can hide a runtime. A running app may be idle. The runtime subset is already included in AI totals. See GPU measurements below for supported Mac counters. VRAM is unavailable.
+Open **Local AI → Overview** for live CPU, memory and I/O charts. Select a runtime to inspect its processes. The detector recognizes specific executables in the Ollama, LM Studio, llama.cpp, MLX, vLLM, LocalAI, KoboldCpp and GPT4All families. Generic Python, Node and container processes can hide a runtime. A running app may be idle. The runtime subset is already included in AI totals. See GPU measurements below for supported Mac counters. VRAM is unavailable.
 
 **Connect usage logs** imports a dedicated folder of newline-terminated JSONL summaries. It accepts the example above, completed Ollama-style rows with `model`, `created_at`, `done: true`, `prompt_eval_count` and `eval_count`, and compatible completion records with `id`, `created` in Unix seconds, `model` and `usage`. Provide an ID per request where possible. For Ollama rows without an ID the fallback is model plus completion time. Export numeric summaries, without generated content. Use one source per request. AgentMeter cannot deduplicate the same generation imported from two independent providers.
 
@@ -206,7 +212,7 @@ Open **Local AI** for live CPU, memory and I/O charts. Select a runtime to inspe
 
 **Local AI savings** compares today's local traffic, the last seven calendar days and all recorded usage at [standard API prices](https://platform.claude.com/docs/en/about-claude/pricing). Expand the assumptions to check USD rates per million tokens. Use `agentmeter savings` or `agentmeter savings --json` for the same comparison, including input, cache reads and output. Only enabled Local AI logs count. An empty log produces no estimate.
 
-Use **Fleet** to inspect each machine or compare all fresh remote reports. Use the same host label for both connections. A fresh SSH report takes priority, with automatic fallback to a fresh folder report. The dashboard keeps this computer separate from remote totals. The [savings guide](Desktop/parity.md#verify-an-estimate) explains windows and costs.
+Use **Fleet → Machines** to inspect each machine or compare all fresh remote reports. Use the same host label for both connections. A fresh SSH report takes priority, with automatic fallback to a fresh folder report. The dashboard keeps this computer separate from remote totals. The [savings guide](Desktop/parity.md#verify-an-estimate) explains windows and costs.
 
 ```sh
 agentmeter savings --fleet --json
@@ -221,7 +227,7 @@ Use `agentmeter query --provider local --by model --since today` to inspect repo
 
 ### Direct connections in the Mac dashboard
 
-1. Open **Fleet → Add computer or server**. Choose a saved SSH computer or enter its short hostname, IPv4 address or SSH alias.
+1. Open **Fleet → Machines → Add computer or server**. Choose a saved SSH computer or enter its short hostname, IPv4 address or SSH alias.
 2. Pick Windows or Mac/Linux. Model names are included by default for these direct connections. Clear the checkbox to hide them. Select **Connect**.
 3. Look for an update time next to the host. Expand **Tools** for provider activity. Run `agentmeter machines --json` locally to query the same saved samples. **Disconnect** stops collection and removes that local report.
 
@@ -231,7 +237,7 @@ The dashboard polls once a minute while running, including when its window is hi
 
 ### One local query for the fleet
 
-On macOS, Windows and Linux the dashboard and CLI share the same connections for the current user. Open **Fleet → Aggregator** or **Fleet aggregator** to share your local and direct readings. For a server, see [install and configure over SSH](FLEET.md). The first automatic watcher for a profile polls the registered hosts. Another open dashboard can read the cache.
+On macOS, Windows and Linux the dashboard and CLI share the same connections for the current user. In **Fleet → Machines**, choose **Fleet aggregator** on Mac or **More… → Aggregator…** in Qt to share your local and direct readings. For a server, see [install and configure over SSH](FLEET.md). The first automatic watcher for a profile polls the registered hosts. Another open dashboard can read the cache.
 
 ```sh
 agentmeter fleet add msi --windows
@@ -255,7 +261,7 @@ Direct snapshots include available tool usage, costs, models, recent sessions, q
 
 ### Shared folders on all platforms
 
-Open **Fleet** and choose a private reports folder. AgentMeter picks up new host files automatically. Fleet shows this computer, trusted SSH connections and shared reports together. The optional speed monitor remains available on the Mac desktop panel. Set up a dedicated synced directory or mount a private share on each machine. For Tailscale, use an existing file share mounted via the server’s tailnet address. Give each host a different label. Tailscale alone does not transfer these files.
+Open **Fleet → Machines** and choose a private reports folder. AgentMeter picks up new host files automatically. Fleet shows this computer, trusted SSH connections and shared reports together. The optional speed monitor remains available on the Mac desktop panel. Set up a dedicated synced directory or mount a private share on each machine. For Tailscale, use an existing file share mounted via the server’s tailnet address. Give each host a different label. Tailscale alone does not transfer these files.
 
 On a Mac or Linux runner, replace the folder with its local mount point.
 
@@ -273,7 +279,7 @@ The reporter runs until stopped. On macOS, add `--announce` to the Swift command
 
 Add `--history` to the reporting command for a resource chart per host. The sender retains the last sample per minute for the current run, up to an hour. It writes these measurements inside the existing report. History is off by default and restarts empty. The [format guide](METRICS.md#fleet-history) describes the fields and limits.
 
-Read **Fleet** or use `agentmeter machines --json` on any desktop platform. The `--name studio` filter selects that exact host for both the list and totals. Use `--compact` for totals only. Only fresh hosts contribute to the rollup. CPU is weighted by logical cores on reporting hosts. Each host counts tokens from its own midnight. Machines with copied logs can duplicate usage. Use one reporter per physical host with unique logs.
+Read **Fleet → Machines** or use `agentmeter machines --json` on any desktop platform. The `--name studio` filter selects that exact host for both the list and totals. Use `--compact` for totals only. Only fresh hosts contribute to the rollup. CPU is weighted by logical cores on reporting hosts. Each host counts tokens from its own midnight. Machines with copied logs can duplicate usage. Use one reporter per physical host with unique logs.
 
 `report --name HOST` shares aggregate resource counters and runtime families. Add `--tokens` for provider totals or `--details` for tool-level impact, recent agent estimates and token costs. Detailed reports can include numeric local usage totals for today, seven days and all recorded time where history exists. `--models` and `--snapshot` imply details. Snapshots go to standard output only. Model identifiers require `--models`. The legacy Qt `--report HOST` form retains its detailed dashboard or indexed scan behavior.
 
@@ -289,7 +295,7 @@ A second Mac or Linux machine can run just the headless reporter. Build with `sw
 
 Keep the reporter running in a terminal or a user-managed service. Ctrl-C stops it. Without `--every` it measures once. Without `--folder` it prints a one-second JSON sample to standard output. No service is installed automatically.
 
-In **Fleet**, select the local copy of that folder. The same reports are available with `agentmeter machines --json` or `agentmeter machines --folder DIR --name lab-server`. Each host replaces one small file named after its unique label. Use separate labels for each publisher. Basic reports contain aggregate counters and runtime families. They omit prompts, command arguments, process IDs, project names and model identifiers. Folder reporting does not start a listener. The separate phone option uses a loopback-only endpoint.
+In **Fleet → Machines**, select the local copy of that folder. The same reports are available with `agentmeter machines --json` or `agentmeter machines --folder DIR --name lab-server`. Each host replaces one small file named after its unique label. Use separate labels for each publisher. Basic reports contain aggregate counters and runtime families. They omit prompts, command arguments, process IDs, project names and model identifiers. Folder reporting does not start a listener. The separate phone option uses a loopback-only endpoint.
 
 The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchronized. A report older than 150 seconds or more than 10 seconds in the future is marked stale. Reports are snapshots, separate from local history and token accounting. CPU uses each host’s logical processors. Linux reports summed RSS, which can include shared pages multiple times. Linux I/O may include completed children. Host CPU does not account for container quotas.
 
@@ -326,14 +332,14 @@ The original relay supports dedicated local model speed readings. Use **Settings
 
 ## Read the dashboard
 
-Switch to AgentMeter with the Dock or ⌘Tab. Click the Dock icon or press ⌘1 to bring back the dashboard. The menu bar rings also toggle the window. ⌘, opens Settings. Closing the window (⌘W) keeps monitoring active. Quit with ⌘Q or the sidebar power button.
+Switch to AgentMeter with the Dock or ⌘Tab. Click the Dock icon to restore the dashboard. Press ⌘1 to open Activity or ⌘F to find a session. The menu bar rings also toggle the window. ⌘, opens Settings. Closing the window (⌘W) keeps monitoring active. Quit with ⌘Q or the sidebar power button.
 
-- **Agents** compares each session’s last 15 minutes with the previous 15 minutes. Search by model, source or abbreviated session ID. Click a row to see the breakdown. Recent means activity in the last two minutes. Busy requires a provider signal.
+- **Activity → Agents** compares each session’s last 15 minutes with the previous 15 minutes. Search by model, source or abbreviated session ID. Click a row to see the breakdown. Recent means activity in the last two minutes. Busy requires a provider signal.
 - **Performance** ranks AI processes by CPU, physical footprint, read rate, write rate or GPU time. Select a client to inspect its processes. Freeze the display to inspect a changing list while collection continues. Click a process to see the observed parent chain and measured data. The headline, chart and rows all use total CPU capacity. Seven cores busy for a full sample on an 18-core machine is 38.9%. This measures CPU time, with each logical core weighted equally. The CPU bar splits direct clients, tools and an estimated remainder of system load. Filter by name or PID, or choose Direct or Tools to narrow the table. The selection summary covers matches. The charts cover the entire monitored set.
-- **Disk I/O** separates measured client writes, descendant writes and other sampled user processes. Disk0 has a separate counter because per-process accounting includes other volumes and can differ from device I/O. Neither counter measures physical NAND wear.
-- **Diagnostics** flags resource thresholds, sustained busy signals without usage, large changes in token consumption, stale data and quota risks. The monitor reports its own load separately.
-- **History** supports today, seven days, current calendar month, trailing 30 days, all indexed history and custom inclusive dates. Hover over a chart or switch the table between providers, accounts, models, sessions and days. Short ranges support minute-level detail.
-- **Quotas** shows available five-hour and weekly windows. Gray means unknown. The menu uses the lowest fresh balance. Next-hour projections use the last 60 completed minutes. Estimated exhaustion needs 15 minutes of observations and one percentage point of change within a window.
+- **Storage → Overview** tracks [writes, folder growth and drive health](docs/storage.md). Select a spike to see which tools wrote during that interval. Check **Storage → Live I/O** for the current process tree. An agent can launch a shell that starts a compiler. Its writes count once under child processes. **Measure AI data** shows how much space known AI tool folders occupy. A project's growth and an SSD's wear cannot be assigned to a process from timing alone.
+- **Diagnostics → Overview** flags resource thresholds, sustained busy signals without usage, large changes in token consumption, stale data and quota risks. The monitor reports its own load separately.
+- **Usage → History** supports today, seven days, current calendar month, trailing 30 days, all indexed history and custom inclusive dates. Hover over a chart or switch the table between providers, accounts, models, sessions and days. Short ranges support minute-level detail.
+- **Usage → Quotas** shows available five-hour and weekly windows. Gray means unknown. The menu uses the lowest fresh balance. Next-hour projections use the last 60 completed minutes. Estimated exhaustion needs 15 minutes of observations and one percentage point of change within a window.
 - **Desktop panel** is an optional small view of limits, tokens, active agents, estimated API cost of local usage and machines. Turn it on in **Settings → Dashboard** or with **Window → Show or Hide Desktop Panel**. It sits under ordinary windows on every Space. Drag it to move it. It returns to that display after a restart and waits on the main display while that one is disconnected. Double-click it to open the dashboard and right-click it to choose sections or float it above windows. **Save PNG snapshot**, in the same menu and in the Window menu, writes the panel to `Pictures/AgentMeter`. The panel and its snapshots show session titles, which you can switch off there. To see live tokens per second, the model and the graphics temperature of local machines, enter the address of an [AI speed monitor](https://github.com/abc3-Mac/ai-speed-monitor) you run in **Settings → Dashboard**. AgentMeter then reads that address every few seconds while the panel is in view. It sends no usage data, and without an address it makes no such requests. The panel updates while AgentMeter runs.
 - **Settings** lets you choose the startup page, live window (5–60 minutes), CPU chart and cores column. It adjusts sampling from 3 to 30 seconds, thresholds, source folders, menu rings, child attribution, additional executable names and Antigravity polling. Automatic monitoring is read-only. It never terminates your agents.
 
@@ -428,7 +434,7 @@ The Linux adapter reads [procfs](src/LinuxProbe.swift). The current macOS adapte
 
 ## Session titles and optional machine totals
 
-Claude Code custom titles appear in Agents, History → Sessions, `agentmeter agents` and session queries when available. Search Agents by title. Titles may contain personal information. Keep CLI output private. Existing indexed subagent activity uses saved file metadata to group by parent without reimporting transcripts. Previously indexed titles might only appear after a rename.
+Claude Code custom titles appear in **Activity → Agents**, **Usage → History → Sessions**, `agentmeter agents` and session queries when available. Search Agents by title. Titles may contain personal information. Keep CLI output private. Existing indexed subagent activity uses saved file metadata to group by parent without reimporting transcripts. Previously indexed titles might only appear after a rename.
 
 Use `agentmeter report --name lab --tokens` to include Codex, Claude Code, Grok and configured Local AI totals since midnight on that host. This counts local JSONL logs with in-memory cursors and leaves the usage index unchanged. Detailed reports can use a fresh dashboard snapshot, including Antigravity. Explicit `--tokens` always selects the JSONL reader. A long first import can take several intervals in continuous mode. A partial label means the scan is incomplete. Shared reports omit titles, session IDs, account labels and paths. Only `--models` includes model identifiers. Remote totals stay separate from this Mac’s token history.
 

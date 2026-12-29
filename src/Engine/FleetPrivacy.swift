@@ -37,6 +37,12 @@ struct FleetPrivacy {
     return digest
   }
 
+  /// Never reuse a local writer identifier across controllers or grants.
+  func reportKey(grant: String) throws -> [UInt8] {
+    guard FleetID.valid(grant) else { throw FleetOperator.denied }
+    return try Self.mac(key:key,input:Array((owner + ["inspect",grant]).joined(separator:"/").utf8))
+  }
+
   private mutating func opaque(_ fields:[String]) throws -> String {
     var bytes = [UInt8]()
     // Encode unambiguous UTF-8 fields using byte lengths. No delimiter can

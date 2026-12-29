@@ -10,6 +10,7 @@ struct StorageAuditDisplay: Sendable {
   }
   let status: String
   let readings: [Reading]
+  let writers: [Reading]
   let notes: [String]
 
   init(_ report: [String: Any]) {
@@ -25,7 +26,7 @@ struct StorageAuditDisplay: Sendable {
     default: status = "Could not complete the disk check."
     }
     notes = report["notes"] as? [String] ?? []
-    guard state == "reported" || state == "partial" else { readings = []; return }
+    guard state == "reported" || state == "partial" else { readings = []; writers = []; return }
     var result = [Reading]()
     if let elapsed = DiskFormat.value(report["elapsedMs"]) {
       result.append(.init(label: "Elapsed", value: DiskFormat.number(elapsed / 1000) + " s"))
@@ -42,12 +43,26 @@ struct StorageAuditDisplay: Sendable {
       result.append(.init(label: "Processes sampled", value: count.formatted() + " · " + missing + " unpaired"))
     }
     readings = result
+    var grouped = [Reading]()
+    for row in (report["writers"] as? [[String: Any]] ?? []).prefix(12) {
+      let source = row["provider"] as? String ?? "Unknown"
+      let chain = (row["chain"] as? [String] ?? []).joined(separator: " → ")
+      let name = chain.isEmpty ? row["name"] as? String ?? "Unknown" : chain
+      let label = source == name ? name : [source, name].joined(separator: " · ")
+      let samples = (row["samples"] as? Int).map { " · " + $0.formatted() + " samples" } ?? ""
+      grouped.append(.init(label: label, value: DiskFormat.bytes(row["writeBytes"]) + samples))
+    }
+    if report["writersTruncated"] as? Bool == true {
+      grouped.append(.init(label: "Other verified writers", value: DiskFormat.bytes(report["otherWriterBytes"])))
+    }
+    writers = grouped
   }
 }
 
 @MainActor final class StorageAuditController: ObservableObject {
   @Published var seconds = 10
   @Published var allowed = false
+  @Published var showNames = false
   @Published private(set) var started: Date?
   @Published private(set) var stopping = false
   @Published private(set) var result: StorageAuditDisplay?
@@ -55,9 +70,10 @@ struct StorageAuditDisplay: Sendable {
 
   func start(_ query: @escaping StorageView.Query) {
     guard allowed, sample == nil, (1...30).contains(seconds) else { return }
-    let args = ["storage", "audit", "--seconds", String(seconds), "--start", "--json"]
+    let args = ["storage", "audit", "--seconds", String(seconds), "--start", "--json"] + (showNames ? ["--labels"] : [])
     let context = EngineContext.active
     allowed = false
+    showNames = false
     result = nil
     started = Date()
     sample = Task.detached(priority: .userInitiated) { [weak self] in
@@ -108,6 +124,8 @@ struct StorageAuditView: View {
         Stepper("\(audit.seconds) s", value: $audit.seconds, in: 1...30).monospacedDigit()
           .accessibilityLabel("Sample duration in seconds")
       }.disabled(audit.started != nil)
+      Toggle("Show local process names in this result", isOn: $audit.showNames)
+        .toggleStyle(.checkbox).disabled(audit.started != nil)
       if let start = audit.started {
         Text(audit.stopping ? "Stopping the check…" : "Reading disk counters for \(audit.seconds) s…")
         ProgressView(timerInterval: start...start.addingTimeInterval(Double(audit.seconds)), countsDown: false)
@@ -122,6 +140,18 @@ struct StorageAuditView: View {
                 Text(reading.label).foregroundStyle(DiskFormat.faint)
                 Spacer()
                 Text(reading.value).monospacedDigit()
+              }
+            }
+            if !result.writers.isEmpty {
+              Divider()
+              Text("Process chains").font(.headline)
+              ForEach(result.writers.indices, id: \.self) { i in
+                let entry = result.writers[i]
+                HStack(alignment: .firstTextBaseline) {
+                  Text(entry.label).fixedSize(horizontal: false, vertical: true)
+                  Spacer()
+                  Text(entry.value).font(.callout).monospacedDigit().foregroundStyle(DiskFormat.capacity)
+                }
               }
             }
             ForEach(result.notes.indices, id: \.self) { i in
