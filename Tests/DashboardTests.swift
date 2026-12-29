@@ -145,6 +145,9 @@ import SwiftUI
     precondition(utc.scheduleRows(["state":"manual"]).first?.1 == "Manual only")
     precondition(utc.scheduleRows(["state":"unavailable"]).first?.1 == "Unavailable")
     precondition(utc.scheduleRows([:]).isEmpty)
+    var earlier = writers
+    earlier["summary"] = ["comparison":"inclusive-children"]
+    precondition(StorageWriterDocument(earlier,route:route)?.caveat.contains("count child writes twice") == true)
     precondition(StorageWriterDocument(writers,route:period) == nil)
     let cached = StorageWriterModel(route:route,cached:writers) { _ in fatalError("Unexpected reread") }
     cached.load(route)

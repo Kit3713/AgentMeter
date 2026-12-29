@@ -234,15 +234,21 @@ struct Meter: Codable {
   }
   func limit(_ p: Int, _ m: Int) -> Sample? { limits.first { $0.provider == p && $0.minutes == m } }
   func risk(_ p: Int, _ m: Int) -> Int? { exhaust["\(p)-\(m)"] }
+  /// The local indicator and managed reports share one threshold policy.
+  /// Never recover account identities by parsing a rendered warning.
+  func quotaAlerts(_ now:Int) -> [(sample:Sample, projected:Int?)] {
+    limits.compactMap { sample in
+      guard sample.valid(now) else { return nil }
+      if let t = risk(sample.provider,sample.minutes), t < sample.reset { return (sample,t) }
+      return sample.remaining <= 15 ? (sample,nil) : nil
+    }
+  }
   func alarms(_ now: Int) -> [String] {
-    limits.compactMap { l in
-      guard l.valid(now) else { return nil }
-      let window = l.minutes == 300 ? "5h" : "7d"
-      let prefix = "\(keys[l.provider]) \(window) \(l.remaining)% left"
-      if let t = risk(l.provider, l.minutes), t < l.reset {
-        return prefix + " • may run out in " + duration(t - now)
-      }
-      return l.remaining <= 15 ? prefix + " • reset in " + duration(l.reset - now) : nil
+    quotaAlerts(now).map { alert in
+      let l = alert.sample
+      let prefix = "\(keys[l.provider]) \(l.window) \(l.remaining)% left"
+      if let t = alert.projected { return prefix + " • may run out in " + duration(t - now) }
+      return prefix + " • reset in " + duration(l.reset - now)
     }
   }
 }

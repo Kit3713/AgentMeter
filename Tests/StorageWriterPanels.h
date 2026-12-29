@@ -139,6 +139,11 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait)
     group->setCurrentIndex(group->findData("job"));
     if (requests.size() != 3 || group->currentData() != "chain" ||
         requests.last() != root + QStringList{"job","--limit","100","--json"}) return false;
+    auto earlier = fixture;
+    earlier["summary"] = QJsonObject{{"comparison","inclusive-children"}};
+    StorageWriterDialog legacy(nullptr,earlier,read);
+    const auto *caveat = legacy.findChild<QLabel *>("writerCaveat");
+    if (!caveat || !caveat->text().contains("count child writes twice") || requests.size() != 3) return false;
     return true;
 }
 } // namespace StorageWriterPanels

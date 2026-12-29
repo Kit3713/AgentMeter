@@ -9,6 +9,8 @@ struct FleetChange: Codable, Equatable {
     case diskAudit = "disk-audit", folderScan = "folder-scan", clearHealth = "health-clear"
     case apiBudget = "api-budget", powerRate = "power-rate", hardwareCost = "hardware-cost"
     case updateIndex = "update-index", backupIndex = "backup-index", pollIncidents = "poll-incidents"
+    case indexRetention = "index-retention", restoreIndex = "restore-index"
+    case restoreFinance = "restore-finance"
     case folderSchedule = "folder-schedule"
     case incidentAck = "incident-ack", incidentUnack = "incident-unack", incidentClear = "incident-clear"
     var scope: FleetCapability {
@@ -21,6 +23,8 @@ struct FleetChange: Codable, Equatable {
         return .storageControl
       case .apiBudget,.powerRate,.hardwareCost: return .costControl
       case .updateIndex,.backupIndex: return .indexControl
+      case .indexRetention,.restoreIndex: return .archiveControl
+      case .restoreFinance: return .financeRestore
       case .pollIncidents,.incidentAck,.incidentUnack,.incidentClear: return .incidentControl
       case .folderSchedule,.folderScan: return .storageControl
       case .clearHealth: return .storagePurge
@@ -32,6 +36,8 @@ struct FleetChange: Codable, Equatable {
       switch scope {
       case .storageControl: grants = [.storage,scope]
       case .storagePurge: grants = [.storage,.storageControl,scope]
+      case .archiveControl: grants = [.insights,.indexControl,scope]
+      case .financeRestore: grants = [.costs,.costControl,scope]
       case .costControl: grants = [.costs,scope]
       case .incidentControl,.indexControl: grants = [.insights,scope]
       default: grants = [scope]
@@ -57,6 +63,8 @@ struct FleetChange: Codable, Equatable {
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
       return FleetStorageAction.valid(self)
     case .apiBudget,.powerRate,.hardwareCost,.updateIndex,.backupIndex,.pollIncidents: return FleetFinanceAction.valid(self)
+    case .indexRetention,.restoreIndex: return FleetArchiveAction.valid(self)
+    case .restoreFinance: return FleetFinanceRestore.valid(self)
     case .folderSchedule,.folderScan,.clearHealth,.incidentAck,.incidentUnack,.incidentClear:
       return FleetSelectionAction.valid(self)
     }
@@ -84,6 +92,9 @@ struct FleetChange: Codable, Equatable {
     case .hardwareCost: return "Update the purchase cost, lifetime and AI allocation used for local hardware estimates."
     case .updateIndex: return "Run one bounded import from the configured local sources without contacting providers."
     case .backupIndex: return "Make a local backup of the host's archive. No archive files are transferred."
+    case .indexRetention: return "Change retention and remove older indexed records on the target after a verified backup. Source files are unchanged."
+    case .restoreIndex: return "Replace the target archive with the selected local backup. A verified recovery copy is required."
+    case .restoreFinance: return "Replace the selected machine’s cost settings or price history from its own backup. A verified recovery copy is required."
     case .pollIncidents: return "Poll findings once and update their cooldown. Cost findings require both costs and costs-control."
     case .folderSchedule: return "Change the hours between checks of one registered folder. Off returns to manual scans."
     case .incidentAck:
@@ -101,10 +112,14 @@ struct FleetEffect: Codable, Equatable {
   var recovery: FleetChange?
   var runtime: FleetRuntime.Evidence?
   var financeRevision:String?
+  var archive:FleetArchiveEvidence?
+  var financeRestore:FleetFinanceEvidence?
 
   func valid(for change: FleetChange) -> Bool {
     guard change.valid, before != after, recovery?.valid != false else { return false }
     if change.operation.scope != .costControl && financeRevision != nil { return false }
+    guard (change.operation.scope == .archiveControl) == (archive != nil) else { return false }
+    guard (change.operation.scope == .financeRestore) == (financeRestore != nil) else { return false }
     switch change.operation {
     case .interval:
       return after == change.value && recovery == FleetChange(operation:.interval, value:before) && runtime == nil
@@ -121,6 +136,8 @@ struct FleetEffect: Codable, Equatable {
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
       return FleetStorageAction.validate(self,for:change)
     case .apiBudget,.powerRate,.hardwareCost,.updateIndex,.backupIndex,.pollIncidents: return FleetFinanceAction.validate(self,for:change)
+    case .indexRetention,.restoreIndex: return FleetArchiveAction.validate(self,for:change)
+    case .restoreFinance: return FleetFinanceRestore.validate(self,for:change)
     case .folderSchedule,.folderScan,.clearHealth,.incidentAck,.incidentUnack,.incidentClear:
       return FleetSelectionAction.validate(self,for:change)
     }
@@ -137,9 +154,23 @@ struct FleetTicket: Codable, Equatable {
   var phase = Phase.prepared
   var instance: String?
   var measurement: FleetStorageReceipt?
+  var archiveReceipt:FleetArchiveReceipt?
+  var financeReceipt:FleetFinanceReceipt?
+
+  private var archiveValid:Bool {
+    guard phase == .verified, change.operation.scope == .archiveControl else { return archiveReceipt == nil }
+    guard let receipt = archiveReceipt, let reviewed = effect.archive else { return false }
+    return receipt.valid(for:change,from:issued,until:expires) && receipt.matches(reviewed)
+  }
+
+  private var financeValid:Bool {
+    guard phase == .verified, change.operation == .restoreFinance else { return financeReceipt == nil }
+    guard let receipt = financeReceipt, let reviewed = effect.financeRestore else { return false }
+    return receipt.valid(for:change,from:issued,until:expires) && receipt.matches(reviewed)
+  }
 
   var valid: Bool {
-    [id, actor, target, grant, revision, nextRevision].allSatisfy(FleetID.valid) &&
+    archiveValid && financeValid && [id, actor, target, grant, revision, nextRevision].allSatisfy(FleetID.valid) &&
       (1...4_102_444_800).contains(issued) && expires > issued && expires <= issued + 120 &&
       effect.valid(for:change) && (effect.runtime.map { $0.machineID == target } ?? true) &&
       (instance.map(FleetRuntime.validModel) ?? true) &&
@@ -175,6 +206,10 @@ struct FleetTicket: Codable, Equatable {
     if let value = change.value { result["value"] = value }
     if let instance { result["instance"] = instance }
     if let measurement { result["measurement"] = measurement.json }
+    if let archive = effect.archive { result["archive"] = archive.json }
+    if let receipt = archiveReceipt { result["archiveReceipt"] = receipt.json }
+    if let review = effect.financeRestore { result["financeRestore"] = review.json }
+    if let receipt = financeReceipt { result["financeReceipt"] = receipt.json }
     if let runtime = effect.runtime { result["workload"] = runtime.json }
     if phase == .uncertain || phase == .executing {
       result["warning"] = "Outcome uncertain. Check the target and audit. Do not retry automatically."
@@ -187,6 +222,8 @@ struct FleetTicket: Codable, Equatable {
     preview.phase = phase
     preview.instance = instance
     preview.measurement = measurement
+    preview.archiveReceipt = archiveReceipt
+    preview.financeReceipt = financeReceipt
     return self == preview
   }
 }
@@ -220,6 +257,10 @@ enum FleetOperator {
       result = try FleetStorageAction.preview(change,now:now)
     case .apiBudget,.powerRate,.hardwareCost,.updateIndex,.backupIndex,.pollIncidents:
       result = try FleetFinanceAction.preview(change,now:now)
+    case .indexRetention,.restoreIndex:
+      result = try FleetArchiveAction.preview(change,policy:policy,actor:actor ?? policy.machineID,now:now)
+    case .restoreFinance:
+      result = try FleetFinanceRestore.preview(change,policy:policy,actor:actor ?? policy.machineID,now:now)
     case .folderSchedule,.folderScan,.clearHealth,.incidentAck,.incidentUnack,.incidentClear:
       result = try FleetSelectionAction.preview(change,policy:policy,actor:actor ?? policy.machineID,now:now)
     }
@@ -320,6 +361,8 @@ enum FleetOperator {
               ticket.phase = .verified
             } catch {
               ticket.measurement = nil
+              ticket.archiveReceipt = nil
+              ticket.financeReceipt = nil
               ticket.phase = .uncertain
             }
             do { try journal.store(ticket, binding:policy.machineID, replacing:.executing, now:current()) }
@@ -361,6 +404,12 @@ enum FleetOperator {
       guard current() < ticket.expires else { throw changed }
     case .folderSchedule,.folderScan,.clearHealth,.incidentAck,.incidentUnack,.incidentClear:
       ticket.measurement = try FleetSelectionAction.commit(ticket,policy:policy,now:current())
+      guard current() < ticket.expires else { throw changed }
+    case .indexRetention,.restoreIndex:
+      ticket.archiveReceipt = try FleetArchiveAction.commit(ticket,policy:policy,current:current)
+      guard current() < ticket.expires else { throw changed }
+    case .restoreFinance:
+      ticket.financeReceipt = try FleetFinanceRestore.commit(ticket,policy:policy,current:current)
       guard current() < ticket.expires else { throw changed }
     }
     if ticket.change.operation.scope == .configuration || ticket.change.operation.scope == .maintenance {

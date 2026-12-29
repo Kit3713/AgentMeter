@@ -44,6 +44,16 @@ struct StorageDeviceHistory: Codable {
         $0.source == sample.source && $0.transport == sample.transport
     }
     var row = sample.json(now:now,previous:matches.first)
+    // Enumeration order can change on each refresh. Provide a separate
+    // display token only when this source can distinguish the device. Never
+    // publish the local matching tag or use a display token to pair samples.
+    if let tag = sample.localTag, tag.count == 32,
+       current.lazy.filter({ $0.localTag == tag }).prefix(2).count == 1 {
+      let domain = "AgentMeter/drive-display/v1/" + sample.source.rawValue + "/" + sample.transport.rawValue
+      if let digest = try? FleetPrivacy.mac(key:Array(tag),input:Array(domain.utf8)) {
+        row["driveID"] = digest.prefix(16).map { String(format:"%02x",$0) }.joined()
+      }
+    }
     if sample.fresh(now), sample.localTag != nil, matches.isEmpty,
        earlier.contains(where: { $0.source == sample.source && $0.localTag != nil }) {
       row["change"] = ["state":"different-device"]

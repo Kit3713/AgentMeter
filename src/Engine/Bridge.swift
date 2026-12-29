@@ -17,6 +17,12 @@ enum EngineBridge {
       return ["list","add","remove","pause","resume","hub","address","setup","help","--help"].contains(command)
     }
     let verb = args.dropFirst().first(where: { $0 != "--json" }) ?? "list"
+    // Direct inspections and saved selections resolve an enrollment, then
+    // use its cache or reporter. Never enumerate the controller's usage
+    // folders to do that. The receiving "serve" path still needs its feeds.
+    if ["tools","inspect","wait","views","open-view","save-view","remove-view"].contains(verb) {
+      return !args.contains("@local")
+    }
     if ["identity","grants","grant","deny","audit","revoke","forget","enroll","label","disable",
         "approve-update","withdraw-update"].contains(verb) { return true }
     return !folder && ["list","history"].contains(verb)

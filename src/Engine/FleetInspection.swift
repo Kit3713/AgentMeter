@@ -39,7 +39,7 @@ struct FleetInspection:Codable {
         case .query,.queryCosts,.analytics,.analyticsCosts,.lab,.compare:
           self = fm.fileExists(atPath:Archive.file.path) ? .selection : .archive
         case .prices: self = .prices
-        case .financeSettings,.financeValidate,.settings: self = .settings
+        case .financeSettings,.financeValidate,.financeBackups,.settings: self = .settings
         default: self = .unavailable
         }
       }
@@ -113,13 +113,30 @@ struct FleetInspection:Codable {
           let object = try JSONSerialization.jsonObject(with:data) as? ObjectMap else { throw FleetTools.corrupt }
     var result = try FleetToolReports.checked(query,object,at:sampledAt)
     let age = max(0,now-sampledAt)
-    let stale = age > 150 || (source == "cached" && !binding.live(now)) ||
-      result["stale"] as? Bool == true
+    // Delivery and observation use different clocks. A fresh direct link
+    // cannot make a process or session sample outlive its local cutoff.
+    let observed:Int?
+    switch query.name {
+    case .summary,.agents,.brief,.alerts,.claude,.resets,.tokens,.history,.impactLive,.diskLive,.diagnose:
+      observed = result["asOf"] as? Int
+    case .tree:
+      observed = (result["coverage"] as? ObjectMap)?["sampleAt"] as? Int
+    default: observed = nil
+    }
+    if let observed, !(1...4_102_444_800).contains(observed) { throw FleetTools.corrupt }
+    let freshUntil = min(sampledAt+151,observed.map { $0+91 } ?? expiresAt,expiresAt)
+    let stale = now >= freshUntil || (source == "cached" && !binding.live(now)) ||
+      result["stale"] as? Bool == true || (observed ?? now) > now+5
+    var metadata:ObjectMap = ["machineID":target,"host":binding.alias,"source":source,"version":version,
+                             "platform":platform,"sampledAt":sampledAt,"ageSeconds":age,"stale":stale,
+                             "freshUntil":freshUntil,"expiresAt":expiresAt,"permission":query.permission.rawValue]
+    if let observed {
+      metadata["observedAt"] = observed
+      metadata["observationAgeSeconds"] = max(0,now-observed)
+    }
     var display = FleetToolDisplay(query:query,result:result)
     result["display"] = display.render(stale:stale,platform:platform)
-    result["fleet"] = ["machineID":target,"host":binding.alias,"source":source,"version":version,
-                       "platform":platform,"sampledAt":sampledAt,"ageSeconds":age,"stale":stale,
-                       "expiresAt":expiresAt,"permission":query.permission.rawValue] as ObjectMap
+    result["fleet"] = metadata
     result["tool"] = query.name.rawValue
     return result
   }

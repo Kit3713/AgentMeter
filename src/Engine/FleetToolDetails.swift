@@ -44,6 +44,12 @@ extension FleetProjection {
 
   func labDetail(_ input:ObjectMap) throws -> ObjectMap {
     var row = fields(input,"multipleStreams beforeLastAt afterFirstAt concurrency queueDepth inputBand outputBand cachedBand")
+    let privateFields = [("selectionKey","cohortID"),("hostID","hardwareID"),
+                         ("backend","backendID"),("quantization","quantizationID")]
+    for (raw,masked) in privateFields {
+      row[masked] = try secret(input[key == nil ? masked : raw],section:"lab-"+masked)
+    }
+    row["platform"] = allowed(input["platform"],["macos","linux","windows"])
     row["confidence"] = state(input,"confidence")
     row["severity"] = state(input,"severity")
     if let values = input["slower"] as? [String] {

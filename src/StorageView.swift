@@ -153,6 +153,12 @@ struct StorageDates {
 struct StorageDriveDisplay {
   let item: [String: Any]
   var displayDates = StorageDates()
+  func prefix(position:Int, count:Int) -> String {
+    if let token = item["driveID"] as? String, FleetID.valid(token) {
+      return "Drive " + token.prefix(8).uppercased() + " · "
+    }
+    return count > 1 ? "Reading \(position+1) · " : ""
+  }
   private var change: StorageRow { item["change"] as? StorageRow ?? [:] }
   var historical: Bool { change["state"] as? String == "historical" }
   var hasInterval: Bool { historical || change["state"] as? String == "measured" }
@@ -447,6 +453,7 @@ private struct DiskOverview {
   var comparison: String {
     if transfer { return "Transfers can include network traffic. Disk share is unavailable." }
     let mode = totals["comparison"] as? String
+    if mode == "inclusive-children" { return "Older Linux counters can count child writes twice. Write ratios are unavailable." }
     if mode == "different-scopes" { return "The process and host counters cover different activity." }
     if mode == "no-host-writes" { return "No host writes in the matched intervals." }
     guard comparable, let ratio = DiskFormat.value(totals["aiSharePct"]) else {
@@ -674,16 +681,20 @@ struct StorageView: View {
       }
     }.frame(height: 6).accessibilityHidden(true)
   }
-  private var tools: some View {
-    HStack(spacing: 10) {
-      Picker("Period", selection: $period) {
-        Text("24 h").tag("24h")
-        Text("7 days").tag("7d")
-        Text("30 days").tag("30d")
-        Text("90 days").tag("90d")
-        Text("Custom").tag("custom")
-      }.pickerStyle(.segmented).labelsHidden().fixedSize()
-      .onChange(of: period) { _, value in if value != "custom" { refresh() } }
+  private func tools(compact: Bool) -> some View {
+    let choice = Picker("Period", selection: $period) {
+      Text("24 h").tag("24h")
+      Text("7 days").tag("7d")
+      Text("30 days").tag("30d")
+      Text("90 days").tag("90d")
+      Text("Custom").tag("custom")
+    }.labelsHidden()
+    return HStack(spacing: 10) {
+      if compact {
+        choice.pickerStyle(.menu).frame(width: 108)
+      } else {
+        choice.pickerStyle(.segmented).fixedSize()
+      }
       Spacer(minLength: 0)
       Button {
         budgetInput = DiskFormat.value(overview.budget["weeklyBytes"]).map { DiskFormat.number($0 / 1e12, 3) } ?? ""
@@ -696,7 +707,7 @@ struct StorageView: View {
       }.popover(isPresented: $alertOpen) { budgetEditor }
       Button { refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
         .help("Read saved history. This does not rescan folders or check devices.")
-    }
+    }.onChange(of: period) { _, value in if value != "custom" { refresh() } }
   }
   private var budgetEditor: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -736,12 +747,14 @@ struct StorageView: View {
     alertOpen = false
     refresh(["budget", "--weekly-tb", value, "--apply"], operation: "Saving weekly alert…")
   }
-  private var calendar: some View {
-    HStack {
-      DatePicker("From", selection: $since, in: ...Date(), displayedComponents: .date)
-      DatePicker("Through", selection: $through, in: ...Date(), displayedComponents: .date)
+  private func calendar(compact: Bool) -> some View {
+    let layout = compact ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+    return layout {
+      HStack {
+        DatePicker("From", selection: $since, in: ...Date(), displayedComponents: .date)
+        DatePicker("Through", selection: $through, in: ...Date(), displayedComponents: .date)
+      }
       Button("Apply dates") { refresh() }
-      Spacer()
     }
   }
   private var writes: some View {
@@ -880,7 +893,7 @@ struct StorageView: View {
       }
       ForEach(0..<min(2,overview.devices.count), id: \.self) { i in
         let reading = StorageDriveDisplay(item: overview.devices[i], displayDates: displayDates)
-        Text((overview.devices.count > 1 ? "\(i+1) · " : "") + reading.status)
+        Text(reading.prefix(position:i,count:overview.devices.count) + reading.status)
           .font(.callout).foregroundStyle(reading.needsAttention ? DiskFormat.caution : DiskFormat.faint)
         if overview.devices.count == 1, let interval = reading.interval {
           Text(interval).font(.callout).monospacedDigit()
@@ -907,7 +920,7 @@ struct StorageView: View {
   @ViewBuilder private func healthReading(_ i: Int) -> some View {
     let item = overview.devices[i]
     let display = StorageDriveDisplay(item: item, displayDates: displayDates)
-    let title = (overview.devices.count > 1 ? "\(i+1) · " : "") + (item["scope"] as? String ?? "Device")
+    let title = display.prefix(position:i,count:overview.devices.count) + (item["scope"] as? String ?? "Device")
     Divider()
     Text(title + " · " + DiskOverview.health(item)).font(.headline)
     if let source = item["source"] as? String { reading("Source", source) }
@@ -1246,8 +1259,8 @@ struct StorageView: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           if !readOnly {
-            tools
-            if period == "custom" { calendar }
+            tools(compact: proxy.size.width < 660)
+            if period == "custom" { calendar(compact: proxy.size.width < 500) }
           }
           if !busy.isEmpty {
             HStack { ProgressView().controlSize(.small); Text(busy) }.foregroundStyle(DiskFormat.faint)

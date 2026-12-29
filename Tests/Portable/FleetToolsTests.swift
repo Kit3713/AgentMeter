@@ -270,6 +270,10 @@ final class FleetToolsTests:XCTestCase {
       let rendered = display.render(stale:false,platform:"Linux")
       let row = try XCTUnwrap((rendered["rows"] as? [ObjectMap])?.first { $0["actionKind"] as? String == kind })
       XCTAssertEqual(row["actionID"] as? String,id)
+      var historical = FleetToolDisplay(query:query,result:response)
+      let old = historical.render(stale:true,platform:"Linux")
+      let previous = try XCTUnwrap(old["rows"] as? [ObjectMap])
+      XCTAssertTrue(previous.allSatisfy { $0["actionID"] == nil && $0["actionKind"] == nil })
       let data = try JSONSerialization.data(withJSONObject:[response,rendered])
       XCTAssertFalse(String(decoding:data,as:UTF8.self).contains("private-"))
     }
@@ -347,6 +351,9 @@ final class FleetToolsTests:XCTestCase {
       }
       let cached = try FleetTools.inspect(Opts(args),now:now+120)
       XCTAssertEqual((cached["fleet"] as? ObjectMap)?["sampledAt"] as? Int,now)
+      XCTAssertEqual((cached["fleet"] as? ObjectMap)?["stale"] as? Bool,true)
+      XCTAssertEqual((cached["fleet"] as? ObjectMap)?["freshUntil"] as? Int,now+91)
+      XCTAssertEqual((cached["fleet"] as? ObjectMap)?["observationAgeSeconds"] as? Int,120)
       try grant(remote,owner,"insights,costs",at:now+121)
       XCTAssertThrowsError(try FleetTools.inspect(Opts(args+live),now:now+121,transport:inspect))
       XCTAssertThrowsError(try FleetTools.inspect(Opts(args),now:now+121))

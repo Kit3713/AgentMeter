@@ -71,6 +71,9 @@ enum FleetDisplay {
     }
     task(.updateIndex,"Index new usage",[field("Work budget in ms (1–30,000)",default:"1000")])
     task(.backupIndex,"Back up the archive")
+    task(.indexRetention,"Change retention…",[field("Days (1–36,500) or all",default:"all")])
+    task(.restoreIndex,"Restore archive…",[field("Backup ID from Index status")])
+    task(.restoreFinance,"Restore cost settings or prices…",[field("Backup ID from Cost backups")])
     task(.pollIncidents,"Poll incidents",[field("Cooldown in seconds (60–86,400)",default:"3600")])
     if remote {
       task(.incidentAck,"Acknowledge an incident",[field("Managed incident ID"),field("Seconds (60–604,800)",default:"3600")])
@@ -148,7 +151,7 @@ enum FleetDisplay {
       }
       machines.append([
         "timeline":timeline(host["timeline"] as? [[Int]] ?? [],start:start),
-        "id":alias,"machineID":host["machineID"] ?? NSNull(),
+        "id":alias,"machineID":host["machineID"] ?? NSNull(),"role":host["role"] ?? "observer",
         "cells":[alias,state.replacingOccurrences(of:"-",with:" ").capitalized,route,installed,
                          (host["role"] as? String ?? "observer").capitalized],
         "detail":origin + "\n" + identity + "  ·  " + access, "actions":hostActions(host, policy:policy)
@@ -176,7 +179,7 @@ enum FleetDisplay {
       if let name, actor == policy?.machineID, let kind = FleetChange.Operation(rawValue:operation) {
         actions.append(form("Check request status",["status",name,request],
                             "Read the current state of this request from " + name + "."))
-        if outcome == "verified", !FleetStorageAction.oneShot(kind),
+        if outcome == "verified", !FleetStorageAction.oneShot(kind), kind.scope != .archiveControl, kind != .restoreFinance,
            ![.updateIndex,.backupIndex,.pollIncidents,.incidentUnack,.incidentClear,.clearHealth].contains(kind) {
           actions.append(form("Review recovery",["recover",name,request],
                               "Request a new preview to reverse this verified operation on " + name + "."))
@@ -339,6 +342,32 @@ enum FleetDisplay {
           lines.append(FleetFinanceAction.hardwareLabel(before) + "  →  " +
                        FleetFinanceAction.hardwareLabel(after) + "  ·  " + phase)
         } else { lines.append(before + "  →  " + after + "  ·  " + phase) }
+      }
+      if let review = value["archive"] as? Fields {
+        if let events = review["events"] as? Int, let next = review["nextEvents"] as? Int {
+          lines.append("Usage events  \(events.formatted()) → \(next.formatted())")
+        }
+        if let samples = review["samples"] as? Int, let next = review["nextSamples"] as? Int {
+          lines.append("Resource samples  \(samples.formatted()) → \(next.formatted())")
+        }
+        if let t = review["sourceAt"] as? Int { lines.append("Selected backup  " + moment(t)) }
+        if let size = review["sourceBytes"] as? Int { lines.append("Selected size  " + bytes(size)) }
+        if let t = review["cutoff"] as? Int, t > 0 { lines.append("Keep records from  " + moment(t)) }
+        if let size = review["recoveryBytes"] as? Int { lines.append("Recovery copy  " + bytes(size)) }
+        if let saved = value["archiveReceipt"] as? Fields, let id = saved["recoveryID"] as? String {
+          lines.append("Recovery backup ID  " + id)
+          lines.append("Restoring this copy requires a fresh review and approval.")
+        }
+      }
+      if let review = value["financeRestore"] as? Fields {
+        if let id = review["backupID"] as? String { lines.append("Cost backup ID  " + id) }
+        if review["restart"] as? Bool == true {
+          lines.append("Restart long-running clients on the target to reload the price history.")
+        }
+        if let saved = value["financeReceipt"] as? Fields, let id = saved["recoveryID"] as? String {
+          lines.append("Cost recovery backup ID  " + id)
+          lines.append("Restoring this copy requires a fresh review and approval.")
+        }
       }
       if let workload = value["workload"] as? Fields {
         let clients = (workload["affected"] as? [String] ?? []).joined(separator:", ")

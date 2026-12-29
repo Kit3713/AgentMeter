@@ -72,6 +72,42 @@ extension FleetToolFilters {
 }
 
 extension FleetProjection {
+  /// The tree uses stable local node keys. Expose additional selectors only
+  /// when the node carries the complete identity required by that report.
+  func treeDetail(_ raw:ObjectMap) throws -> ObjectMap {
+    var row = ObjectMap()
+    row["evidence"] = allowed(raw["evidence"],Set(ExecutionCommand.evidence.keys))
+    row["outcome"] = allowed(raw["outcome"],["aborted"])
+    guard let kind = raw["kind"] as? String, let id = raw["id"] as? String else { return row }
+    switch kind {
+    case "session":
+      row["session"] = try secret(key == nil ? raw["session"] : id,section:"session")
+    case "helper":
+      if key == nil {
+        row["helper"] = try secret(raw["helper"],section:"helper")
+      } else {
+        let parts = id.components(separatedBy:"/helper-")
+        if parts.count == 2 { row["helper"] = try secret(parts.joined(separator:"/"),section:"helper") }
+      }
+    case "process":
+      var label:String?
+      if key == nil {
+        row["processID"] = try secret(raw["processID"],section:"process")
+        label = raw["tool"] as? String
+      } else if let pid = raw["pid"] as? Int, pid > 0 {
+        let prefix = "pid-\(pid)@"
+        if id.hasPrefix(prefix), let born = UInt64(id.dropFirst(prefix.count)), born > 0 {
+          row["processID"] = try secret("\(pid)/\(born)",section:"process")
+        }
+        let suffix = " · \(pid)"
+        if let title = raw["label"] as? String, title.hasSuffix(suffix) { label = String(title.dropLast(suffix.count)) }
+      }
+      if let label, StorageTool.known(label) { row["tool"] = StorageTool.base(label) }
+    default: break
+    }
+    return row
+  }
+
   func agentDetail(_ raw:ObjectMap) throws -> ObjectMap {
     func attach(_ raw:ObjectMap,to target:inout ObjectMap) throws {
       guard let identity = try secret(raw["processID"],section:"process") else { return }

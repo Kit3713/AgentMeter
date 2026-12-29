@@ -259,6 +259,10 @@ private struct FleetReviewSheet: View {
         return
       }
       if verb == "preview" || verb == "recover" {
+        guard FleetToolAction.matchesPreview(response,form:review.form,input:input) else {
+          model.message = "The preview did not match the selected machine and operation. Refresh the report and review again."
+          return
+        }
         guard args.count > 1, let request = response["request"] as? String, !request.isEmpty,
               response["phase"] as? String == "prepared",
               let expiry = response["expires"] as? Int, expiry > epoch() else {
@@ -275,7 +279,11 @@ private struct FleetReviewSheet: View {
         }
         prepared = next
       }
-      description = summary
+      if verb=="preview", let operation = review.arguments.dropFirst(2).first,
+         ["restore-index","restore-finance"].contains(operation),
+         let key = input.first, FleetID.valid(key), !summary.contains(key) {
+        description = "Selected backup ID · " + key + "\n" + summary
+      } else { description = summary }
     }
   }
 
@@ -288,6 +296,8 @@ private struct FleetReviewSheet: View {
       return ("Apply retention","A shorter retention period can remove older measurements. Check the affected history and recovery copy. Requires administrator access and archive-control permission.")
     case "restore-index":
       return ("Restore backup","Restoring replaces the selected machine’s archive. Verify the backup and check for newer measurements before applying. Requires administrator access and archive-control permission.")
+    case "restore-finance":
+      return ("Restore cost data","Restoring replaces cost settings or price history on the selected machine. Verify the backup type, changes and restart instructions. Requires administrator access and finance-restore permission.")
     default: return nil
     }
   }
@@ -304,7 +314,14 @@ private struct FleetReviewSheet: View {
         Label(caution.warning,systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange)
           .fixedSize(horizontal:false,vertical:true)
       }
-      Text(description).lineLimit(nil).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+      if prepared != nil && caution != nil {
+        ScrollView {
+          Text(description).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            .frame(maxWidth:.infinity,alignment:.leading)
+        }.frame(maxHeight:248)
+      } else {
+        Text(description).lineLimit(nil).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+      }
       if prepared == nil {
         Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:10) {
           ForEach(review.fields.indices,id:\.self) { index in

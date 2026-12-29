@@ -219,7 +219,8 @@ extension StorageDevices {
           health += " · last observed " + prior
         }
       }
-      lines.append("\(source) · \(scope) · \(health) · \(instant)")
+      let drive = (row["driveID"] as? String).map { "Drive " + $0.prefix(8).uppercased() + " · " } ?? ""
+      lines.append("\(drive)\(source) · \(scope) · \(health) · \(instant)")
       let limit = row["percentUsedAtLeast"] as? Bool == true ? "≥" : ""
       let used = (row["percentUsed"] as? Int).map { "\(limit)\($0)%" } ?? "unknown"
       lines.append("  Endurance used \(used) · Lifetime host writes \(bytes(row,"hostBytesWritten"))")

@@ -36,6 +36,17 @@ A successful wait requires a fresh numeric **used** percentage strictly below th
 
 Neither command launches a provider client, refreshes remote data or starts a collector. Leave the dashboard or another local producer running for new readings. A local `agentmeter index update` can import plan observations already recorded in session logs.
 
+## Check another machine
+
+With a direct [Fleet enrollment](fleet-management.md) and the reporter’s `insights` permission, inspect its existing quota report. Copy the opaque 32-character account ID from a relevant window. Use the same grant and target throughout the wait.
+
+```sh
+agentmeter manage inspect studio quotas --source live --json
+agentmeter manage wait studio ACCOUNT_ID --window 7d --below 80 --timeout 600 --source live --json
+```
+
+The controller requests a fresh reading, checks the same strict threshold and waits at least 15 seconds between requests. The reporter never starts a waiting process or contacts the provider for this command. A missing reading, stale producer, expired grant or changed target stops the wait with exit 2. A timeout exits 3. A cached result cannot satisfy a wait.
+
 ## Optional collection
 
 Codex session logs can supply windows directly. Claude Code can deliver counters through its [status line](https://code.claude.com/docs/en/statusline). AgentMeter retains observation times, reset times and percentages independently for each profile. The callback discards unrelated fields. Existing native and Qt receipt formats remain readable.
@@ -43,3 +54,5 @@ Codex session logs can supply windows directly. Claude Code can deliver counters
 If enabled in desktop settings, additional account checks can run the installed provider's signed-in CLI. Those programs may contact their services. Codex uses its account rate-limit request, Antigravity uses `agy usage`, and Claude Code uses a private terminal for `/usage`. AgentMeter sends no chat prompt and never answers trust or sign-in prompts. The Claude integration needs a compatible [Claude Code CLI](https://code.claude.com/docs/en/cli-reference). macOS and Linux use a private pseudo-terminal. Windows requires a native `claude.exe` and [pseudoconsole support](https://learn.microsoft.com/en-us/windows/console/creating-a-pseudoconsole-session). If a client is missing, requires interaction or has an unrecognized output format, its check supplies no new limit. Use the Claude status line when a terminal check is unavailable.
 
 Provider checks have fixed arguments, bounded output and a time limit. Raw terminal output stays in memory. The numeric report contains no provider response body, credentials, account folder or terminal transcript. Account labels are user-defined and may still identify a workspace.
+
+Claude usage events and plan limits arrive independently. If the weekly limit disappears, compare `agentmeter claude --json` with `agentmeter quotas --account CC --latest --json` for the default account. New tokens can still be indexed while a limit is unavailable. The signed-in check prefers an already trusted working directory outside Documents where available. Weekly reset dates can include an explicit year. A January reset printed in December belongs to the year shown in the report. An expired reset stays expired.

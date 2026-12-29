@@ -94,7 +94,8 @@ enum MonitorCommand {
     }
   }
 
-  static func run(_ name:String, _ args:[String], now:Int, selection:SessionSelection? = nil) throws -> ObjectMap {
+  static func run(_ name:String, _ args:[String], now:Int, selection:SessionSelection? = nil,
+                  alertDetails:Bool = false) throws -> ObjectMap {
     let opts = try Options(name,args)
     if name == "sources" {
       let data = sources.indices.map { i -> [String:String] in
@@ -182,6 +183,26 @@ enum MonitorCommand {
     case "alerts":
       let alerts = (stale ? [] : s.alarms(now)) + s.problems
       result["alerts"] = alerts
+      if alertDetails {
+        let measured = stale ? 0 : s.limits.filter { $0.valid(now) }.count
+        let state:String
+        if stale { state = "stale snapshot" }
+        else if s.limits.isEmpty { state = "not reported" }
+        else if measured == s.limits.count { state = "fresh" }
+        else if measured > 0 { state = "partial" }
+        else if s.limits.allSatisfy({ $0.reset <= now }) { state = "expired" }
+        else if s.limits.allSatisfy({ $0.state(now) == "stale" }) { state = "stale" }
+        else { state = "unknown" }
+        result["quotaState"] = state
+        result["validWindows"] = measured
+        result["reportedWindows"] = s.limits.count
+        result["windows"] = (stale ? [] : s.quotaAlerts(now)).map { alert -> ObjectMap in
+          let row = alert.sample
+          return ["account":keys[row.provider],"minutes":row.minutes,"remainingPct":row.leftPct,
+                  "usedPct":row.used,"observed":row.time,"reset":row.reset,
+                  "projectedAt":alert.projected as Any? ?? NSNull()]
+        }
+      }
       return finish([flags + (alerts.isEmpty ? (stale ? "No fresh readings" : "No warnings in available windows") : alerts.joined(separator:"\n"))])
     default:
       func percent(_ i:Int, _ m:Int) -> String {

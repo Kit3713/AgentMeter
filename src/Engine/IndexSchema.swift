@@ -112,7 +112,14 @@ enum IndexSchema {
 /// Use SQLite's online backup API so committed pages in a WAL and cursors
 /// always travel together. Never rename a live database out from under readers.
 enum IndexBackup {
-  private static func directory(_ url:URL) -> URL { url.appendingPathExtension("snapshots") }
+  static func directory(_ url:URL) -> URL { url.appendingPathExtension("snapshots") }
+  private static func discardPartial(_ url:URL) {
+    // WAL mode can leave a .partial-shm after the main file was published.
+    // Only remove this operation's unique scratch file and its sidecars.
+    for suffix in ["","-shm","-wal","-journal"] {
+      try? fm.removeItem(atPath:url.path+suffix)
+    }
+  }
   static func list(_ url:URL) -> [String] {
     let dir = directory(url)
     guard (try? fm.attributesOfItem(atPath:dir.path)[.type] as? FileAttributeType) == .typeDirectory,
@@ -121,30 +128,44 @@ enum IndexBackup {
       $0.range(of:#"\A(migration|manual|recovery|retention)-[0-9]+-[A-F0-9-]{36}\.sqlite\z"#, options:.regularExpression) != nil
     }.sorted()
   }
-  private static func copy(_ source:IndexDatabase, to destination:IndexDatabase) throws {
+  private static func copy(_ source:IndexDatabase, to destination:IndexDatabase,
+                           checkpoint:() throws -> Void) throws {
     try source.withSnapshot {
+      try checkpoint()
       try IndexSchema.verify(source)
       guard let op = sqlite3_backup_init(destination.db, "main", source.db, "main") else {
         throw IndexDatabase.Failure.backup
       }
-      let rc = sqlite3_backup_step(op, -1)
+      // Finishing a partial SQLite backup rolls back its transaction. Check
+      // the remaining lease before copying each batch, including the last.
+      var rc = SQLITE_OK
+      do {
+        while rc == SQLITE_OK {
+          try checkpoint()
+          rc = sqlite3_backup_step(op,256)
+        }
+      } catch {
+        sqlite3_backup_finish(op)
+        throw error
+      }
       try destination.check(sqlite3_backup_finish(op))
       guard rc == SQLITE_DONE else { throw IndexDatabase.Failure.backup }
     }
     try IndexSchema.verify(destination)
   }
   @discardableResult
-  static func capture(_ conn:IndexDatabase, kind:String) throws -> String {
+  static func capture(_ conn:IndexDatabase, kind:String, checkpoint:() throws -> Void = {}) throws -> String {
     let dir = directory(conn.url)
     try IndexDatabase.ensureDirectory(dir)
     let name = "\(kind)-\(epoch())-\(UUID().uuidString).sqlite"
     let tmp = dir.appendingPathComponent(".\(name).partial")
-    defer { try? fm.removeItem(at:tmp) }
+    defer { discardPartial(tmp) }
     do {
       let destination = try IndexDatabase(url:tmp, write:true, create:true)
-      try copy(conn, to:destination)
+      try copy(conn, to:destination,checkpoint:checkpoint)
       try destination.run("PRAGMA journal_mode=DELETE")
     }
+    try checkpoint()
     try fm.moveItem(at:tmp, to:dir.appendingPathComponent(name))
     return name
   }
@@ -158,25 +179,28 @@ enum IndexBackup {
         let existing = fm.fileExists(atPath:url.path)
         let target = try IndexDatabase(url:url, write:true, create:!existing)
         if existing { result["recoveryBackup"] = try capture(target, kind:"recovery") }
-        // Mark the staged snapshot with a fresh generation *before* publishing
-        // the copy. An interrupted restore never exposes an old journal behind
-        // an apparently unchanged generation to an incremental dashboard.
-        let prior = try IndexSchema.generation(target)
-        let stagedURL = directory(url).appendingPathComponent(".\(UUID().uuidString).partial")
-        defer {
-          for suffix in ["","-shm","-wal","-journal"] { try? fm.removeItem(atPath:stagedURL.path+suffix) }
-        }
-        let stage = try IndexDatabase(url:stagedURL,write:true,create:true)
-        try copy(source,to:stage)
-        _ = try IndexSchema.prepare(stage,write:true,preserve:false)
-        try stage.withTransaction {
-          try stage.run("DELETE FROM index_changes")
-          try IndexSchema.markChanged(stage,dirty:0,after:prior)
-        }
-        try copy(stage,to:target)
+        try publish(source,to:target)
       }
     }
     return result
+  }
+
+  /// Caller holds the ordinary writer lease and has saved a recovery copy.
+  /// Mark the staged snapshot before publication so an interruption can
+  /// never expose old history behind an unchanged generation.
+  static func publish(_ source:IndexDatabase, to target:IndexDatabase,
+                      checkpoint:() throws -> Void = {}) throws {
+    let prior = try IndexSchema.generation(target)
+    let stagedURL = directory(target.url).appendingPathComponent(".\(UUID().uuidString).partial")
+    defer { discardPartial(stagedURL) }
+    let stage = try IndexDatabase(url:stagedURL,write:true,create:true)
+    try copy(source,to:stage,checkpoint:checkpoint)
+    _ = try IndexSchema.prepare(stage,write:true,preserve:false)
+    try stage.withTransaction {
+      try stage.run("DELETE FROM index_changes")
+      try IndexSchema.markChanged(stage,dirty:0,after:prior)
+    }
+    try copy(stage,to:target,checkpoint:checkpoint)
   }
 }
 
@@ -271,7 +295,8 @@ extension Archive {
     return first.map { $0 >= cutoff } ?? true
   }
 
-  func retention(_ days:Int?, at now:Int, apply:Bool, revision:String? = nil) throws -> [String:Any] {
+  func retention(_ days:Int?, at now:Int, apply:Bool, revision:String? = nil,
+                 checkpoint:() throws -> Void = {}) throws -> [String:Any] {
     if let days, !(1...36500).contains(days) { throw EngineFailure("Expected days between 1 and 36500 or all.") }
     if !apply { return try withSnapshot { try retentionPreview(days,at:now) } }
     guard version == IndexSchema.version else { throw EngineFailure("Update the index before changing retention.",2) }
@@ -286,14 +311,16 @@ extension Archive {
         // exactly the checked state because this transaction has not written
         // anything yet. A failed backup aborts the entire operation.
         let original = try IndexDatabase(url:url)
-        result["backup"] = try IndexBackup.capture(original,kind:"retention")
+        result["backup"] = try IndexBackup.capture(original,kind:"retention",checkpoint:checkpoint)
       }
+      try checkpoint()
       try run("DELETE FROM index_state WHERE key IN ('retentionDays','retentionCutoff')")
       if let days {
         try set("retentionDays",days)
         _ = try advanceRetention(at:now)
       }
       try IndexSchema.markChanged(self,dirty:0)
+      try checkpoint()
       result["applied"] = true
       return result
     }

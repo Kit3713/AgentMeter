@@ -8,7 +8,7 @@ struct FinanceStore {
   init(directory: URL = home.appendingPathComponent(".agentmeter")) { self.directory = directory }
   var preferences: URL { directory.appendingPathComponent("finance.json") }
   var history: URL { directory.appendingPathComponent("price-history.json") }
-  private var archive: URL { directory.appendingPathComponent("finance-backups") }
+  var archive: URL { directory.appendingPathComponent("finance-backups") }
 
   private func isDirectory(_ url: URL) -> Bool {
     (try? fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeDirectory
@@ -50,7 +50,7 @@ struct FinanceStore {
             "electricity": settings.local?.usdPerKWh != nil, "hardware": settings.local?.hardware != nil]
   }
 
-  func inspect() throws -> ObjectMap {
+  func inspect(numericInputs:Bool = false) throws -> ObjectMap {
     let current = try FinanceSettings.load(url: preferences)
     let catalog = try PriceBook.Catalog.load(prices: directory.appendingPathComponent("prices.json"), history: history)
     var result = try details(JSONEncoder().encode(current), prices: false)
@@ -59,15 +59,36 @@ struct FinanceStore {
     result["settings"] = "~/.agentmeter/finance.json"
     result["history"] = "~/.agentmeter/price-history.json"
     result["valid"] = true
+    // Use the same validated document as the summary. Never parse a localized
+    // label or reopen the file between observing a flag and its numeric value.
+    if numericInputs {
+      result["usdPerKWh"] = current.local?.usdPerKWh as Any? ?? NSNull()
+      if let hardware = current.local?.hardware {
+        result["hardwareEstimate"] = ["purchaseCents":hardware.purchaseCents,"months":hardware.months,
+          "from":hardware.from,"allocationPct":hardware.allocationPct ?? 100] as ObjectMap
+      } else { result["hardwareEstimate"] = NSNull() }
+      if let limit = current.budgets?.first(where: { $0.basis == "api" && $0.project == nil }) {
+        result["apiBudget"] = ["limitCents":limit.limitCents,"warnPct":limit.warnPct ?? 80] as ObjectMap
+      } else { result["apiBudget"] = NSNull() }
+    }
     return result
   }
 
-  func restore(_ name: String, apply: Bool, revision: String?, now: Int) throws -> ObjectMap {
+  enum RestorePhase { case review, backedUp(String), verified(String) }
+  typealias RestoreReview = (RestorePhase,Data?,Data) throws -> Void
+
+  func restore(_ name: String, apply: Bool, revision: String?, now: Int,
+               review:RestoreReview = { _,_,_ in }) throws -> ObjectMap {
     guard validName(name), isDirectory(directory), isDirectory(archive) else {
       throw EngineFailure("Choose a backup from finance backups.")
     }
-    return try configure(source: archive.appendingPathComponent(name), prices: name.hasPrefix("price-history-"),
-                         apply: apply, revision: revision, now: now)
+    let source = archive.appendingPathComponent(name)
+    // Read the selected file inside the same transaction as the destination.
+    return try change(prices:name.hasPrefix("price-history-"),apply:apply,revision:revision,now:now,
+                      restoreReview:review) { _,_ in
+      guard let data = try FinanceFile.data(source) else { throw EngineFailure("Select a readable local .json file up to 1 MiB.") }
+      return data
+    }
   }
 
   func configure(source: URL, prices: Bool, apply: Bool, revision: String?, now: Int) throws -> ObjectMap {
@@ -149,6 +170,7 @@ struct FinanceStore {
   }
 
   private func change(prices: Bool, apply: Bool, revision: String?, now: Int,
+                      restoreReview:RestoreReview = { _,_,_ in },
                       candidateFor: (Data,Bool) throws -> Data) throws -> ObjectMap {
     let destination = prices ? history : preferences
     let missing = Data((prices ? #"{"schema":1,"revisions":[]}"# : #"{"schema":1}"#).utf8)
@@ -158,6 +180,7 @@ struct FinanceStore {
       let previous = (try? details(original, prices: prices)) ?? ["summary": "Invalid existing configuration"]
       let candidate = try candidateFor(original,current != nil)
       let proposed = try details(candidate, prices: prices)
+      try restoreReview(.review,current,candidate)
       // A stale-preview detector only. Authorization always requires --apply.
       let tag = [original, candidate].map { String(UInt(bitPattern: LogReader.fingerprint($0)), radix: 16) }
         .joined(separator: "-")
@@ -177,10 +200,12 @@ struct FinanceStore {
       guard try FinanceFile.data(backup) == original, try FinanceFile.data(destination) == current else {
         throw EngineFailure("Unable to verify the backup or settings changed. Preview again.", 2)
       }
+      try restoreReview(.backedUp(name),current,candidate)
       try FinanceFile.write(candidate, to: destination)
       guard try FinanceFile.data(destination) == candidate else {
         throw EngineFailure("Unable to verify saved settings. Check finance backups.", 2)
       }
+      try restoreReview(.verified(name),current,candidate)
       result["applied"] = true
       result["backup"] = name
       return result

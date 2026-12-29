@@ -22,12 +22,31 @@ struct FleetToolAction {
   let host: String, machineID: String, record: String, operation: String, title: String
   let expires: Int
   var cost = false
+  static let adminOperations:Set<String> = ["index-retention","restore-index","restore-finance"]
+  static let archiveScopes:Set<String> = ["insights","index-control","archive-control"]
+  static let financeScopes:Set<String> = ["costs","costs-control","finance-restore"]
+  static let restores = ["index status":"restore-index","finance backups":"restore-finance"]
+  static let archiveHelp = "Requires an administrator with insights, index-control and archive-control access."
+  static let financeHelp = "Requires an administrator with costs, costs-control and finance-restore access."
+  static func scope(_ op:String) -> String { op=="restore-finance" ? "finance-restore" : "archive-control" }
+  static func permittedAdminActions(_ catalog:ObjectMap, role:String) -> Set<String> {
+    guard role == "administrator", catalog["controlRoute"] as? Bool == true else { return [] }
+    let actions = catalog["actions"] as? [ObjectMap] ?? []
+    return Set(actions.compactMap { item in
+      guard let op = item["name"] as? String, adminOperations.contains(op),
+            item["required"] as? String == scope(op), item["eligibleRole"] as? Bool == true,
+            item["requiresPreview"] as? Bool == true,
+            Set(item["requiresAll"] as? [String] ?? []) == (op=="restore-finance" ? financeScopes : archiveScopes) else { return nil }
+      return op
+    })
+  }
   static let shortcuts:[String:String] = [
     "disk-audit":"Check disk activity", "health-refresh":"Check drive health",
     "health-schedule":"Schedule drive checks", "footprint-scan":"Measure AI tool files",
     "footprint-schedule":"Schedule AI folder scans", "folders-scan":"Measure registered folders",
     "write-budget":"Set weekly write warning", "api-budget":"Set API budget", "power-rate":"Set electricity price",
     "hardware-cost":"Set hardware cost",
+    "index-retention":"Change archive retention",
     "update-index":"Index new usage", "backup-index":"Back up the archive", "poll-incidents":"Poll incidents",
     "load":"Load model in LM Studio", "unload":"Unload LM Studio instance",
     "interval":"Change polling interval", "suspend":"Suspend polling", "resume":"Resume polling",
@@ -49,7 +68,17 @@ struct FleetToolAction {
           let target = fleet["machineID"] as? String, FleetID.valid(target),
           let key = item["actionID"] as? String, FleetID.valid(key),
           let until = fleet["expiresAt"] as? Int, until > now else { return nil }
-    if report["tool"] as? String == "storage folders", item["actionKind"] as? String == "folder" {
+    var deadline = until
+    if !scan, let tool = report["tool"] as? String, let restore = Self.restores[tool],
+       item["actionKind"] as? String == (restore=="restore-finance" ? "finance-backup":"backup"),
+       fleet["permission"] as? String == (restore=="restore-finance" ? "costs":"insights"),
+       let captured = fleet["sampledAt"] as? Int,
+       (1...4_102_444_800).contains(captured) {
+      operation = restore
+      title = restore == "restore-finance" ? "Restore cost data…" : "Restore archive…"
+      let age = FleetObservationAge(fleet)
+      deadline = age.stale(at:now) ? 0 : min(until,age.freshUntil,captured+151)
+    } else if report["tool"] as? String == "storage folders", item["actionKind"] as? String == "folder" {
       operation = scan ? "folder-scan" : "folder-schedule"
       title = scan ? "Scan…" : "Schedule…"
     } else if !scan, let tool = report["tool"] as? String, ["incidents","incidents costs"].contains(tool),
@@ -65,12 +94,13 @@ struct FleetToolAction {
     self.host = host
     machineID = target
     record = key
-    expires = until
+    expires = deadline
   }
 
   func prefill(_ row:ObjectMap, now:Int = epoch()) -> ObjectMap? {
     let args = ["preview",host,operation]
     guard expires > now, row["id"] as? String == host, row["machineID"] as? String == machineID,
+          !Self.adminOperations.contains(operation) || row["role"] as? String == "administrator",
           let forms = row["actions"] as? [ObjectMap],
           var form = forms.first(where: { $0["arguments"] as? [String] == args }) else { return nil }
     if !record.isEmpty {
@@ -83,9 +113,30 @@ struct FleetToolAction {
     }
     form["expectedTarget"] = machineID
     form["selectedUntil"] = min(expires,now+120)
-    let warning = cost ? "Cost incidents require insights, incident-control, costs and costs-control.\n" : ""
+    var warning = cost ? "Cost incidents require insights, incident-control, costs and costs-control.\n" : ""
+    if Self.adminOperations.contains(operation) {
+      warning += (operation=="restore-finance" ? Self.financeHelp : Self.archiveHelp) + "\n"
+    }
     form["effect"] = "Machine · " + host + "\nInstallation · " + machineID + "\n" + warning + (form["effect"] as? String ?? "")
     return form
+  }
+
+  /// Verify the same typed action was prepared before offering Apply.
+  /// This check is additional to the controller's single-use ticket binding.
+  static func matchesPreview(_ response:ObjectMap, form:ObjectMap, input:[String]) -> Bool {
+    guard let target = form["expectedTarget"] as? String, let args = form["arguments"] as? [String],
+          args.count == 3, args.first == "preview", adminOperations.contains(args[2]) else { return true }
+    let op = args[2]
+    guard let first = input.first, input.count == 1,
+          let ticket = response["request"] as? String, FleetID.valid(ticket),
+          response["target"] as? String == target, response["host"] as? String == args[1],
+          response["required"] as? String == scope(op), response["operation"] as? String == op,
+          response["value"] as? String == first.trimmingCharacters(in:.whitespacesAndNewlines) else { return false }
+    if op=="restore-finance" {
+      let info = response["financeRestore"] as? ObjectMap
+      return response["archive"] == nil && info?["backupID"] as? String == first
+    }
+    return response["archive"] is ObjectMap && response["financeRestore"] == nil
   }
 }
 
@@ -318,6 +369,19 @@ struct FleetToolReview: Identifiable {
   let expiry: Int
   let revision: Int
   let summary: String
+
+  func consent(liveOnly:Bool) -> String {
+    let purpose:String
+    switch permission {
+    case "storage": purpose = "drive readings, folder sizes and masked write activity"
+    case "costs": purpose = "cost estimates, bills, prices and budgets"
+    default: purpose = "activity, usage, quotas and diagnostics"
+    }
+    let storage = liveOnly ? "The sample is excluded from the cache. The request is audited." :
+      "This computer caches the reply with expiring access. This read cannot change settings or start a folder scan."
+    return "The owner must explicitly grant this controller " + permission + " access on " + host + " for " +
+      purpose + ". History sharing alone does not grant it. Confirm to read this report once over restricted SSH. " + storage
+  }
 }
 
 final class FleetToolModel: ObservableObject {
@@ -326,6 +390,8 @@ final class FleetToolModel: ObservableObject {
   @Published private(set) var host = ""
   @Published private(set) var tools = [FleetToolChoice]()
   @Published private(set) var actions = [ObjectMap]()
+  @Published private(set) var adminActions = Set<String>()
+  @Published private(set) var backupCurrent = false
   @Published private(set) var selection = FleetToolSelection(tool:"")
   @Published private(set) var snapshot: ObjectMap?
   @Published private(set) var message = ""
@@ -404,6 +470,11 @@ final class FleetToolModel: ObservableObject {
     return route && !machineID.isEmpty && busy.isEmpty &&
       ["operator","administrator"].contains(item["role"] as? String ?? "")
   }
+  func canManage(_ operation:String) -> Bool {
+    if FleetToolAction.restores.values.contains(operation) &&
+       (!backupCurrent || FleetToolAction.restores[selection.tool] != operation) { return false }
+    return canManage && (!FleetToolAction.adminOperations.contains(operation) || adminActions.contains(operation))
+  }
   var evidence: ObjectMap? { snapshot?["fleet"] as? ObjectMap }
   var hostTitle: String {
     guard let row = hosts.first(where: { $0["host"] as? String == host }) else { return "Choose a machine" }
@@ -411,6 +482,7 @@ final class FleetToolModel: ObservableObject {
   }
   private func clear() {
     generation += 1
+    if backupCurrent { backupCurrent = false }
     review = nil
     snapshot = nil
     message = ""
@@ -445,6 +517,7 @@ final class FleetToolModel: ObservableObject {
     machineID = ""
     tools = []
     actions = []
+    adminActions = []
     hosts = []
     path = []
     accessNote = ""
@@ -483,6 +556,7 @@ final class FleetToolModel: ObservableObject {
     machineID = ""
     tools = []
     actions = []
+    adminActions = []
     path = []
     accessNote = ""
     ask(["manage","tools",name,"--json"],status:"Checking local permissions…") { [weak self] catalog in
@@ -500,6 +574,7 @@ final class FleetToolModel: ObservableObject {
         return
       }
       self.machineID = identity
+      self.adminActions = FleetToolAction.permittedAdminActions(catalog,role:item["role"] as? String ?? "")
       self.actions = (catalog["actions"] as? [ObjectMap] ?? []).filter { op in
         guard let name = op["name"] as? String, FleetToolAction.shortcuts[name] != nil,
               op["requiresPreview"] as? Bool == true else { return false }
@@ -637,6 +712,7 @@ final class FleetToolModel: ObservableObject {
         report["filter"] = key
       }
       self.snapshot = report
+      self.backupCurrent = FleetToolAction.restores[choice.id] != nil && !FleetObservationAge(meta).stale(at:now)
       self.nextValidation = now + 15
     }
   }
@@ -672,6 +748,7 @@ final class FleetToolModel: ObservableObject {
   }
   func tick(now:Int) {
     if let review, review.expiry <= now { self.review = nil }
+    if backupCurrent, let evidence, FleetObservationAge(evidence).stale(at:now) { backupCurrent = false }
     guard let expiry = evidence?["expiresAt"] as? Int else { return }
     if now >= expiry || (evidence?["sampledAt"] as? Int ?? 0) > now+10 {
       clear()
@@ -704,6 +781,9 @@ final class FleetToolModel: ObservableObject {
           return
         }
         self.route = latest?["controlRoute"] as? Bool == true
+        let role = self.hosts.first { $0["host"] as? String == name }?["role"] as? String ?? ""
+        let current = FleetToolAction.permittedAdminActions(latest ?? [:],role:role)
+        if self.adminActions != current { self.adminActions = current }
         self.accessNote = self.route ? "" : latest?["reason"] as? String ?? "Cached reads only."
       }
     }
@@ -713,6 +793,7 @@ final class FleetToolModel: ObservableObject {
 private struct FleetToolTable: View {
   let report: ObjectMap
   let canManage: Bool
+  let canRestore: Bool
   let open: (FleetToolAction) -> Void
   private func grid(_ rows:[ObjectMap]) -> some View {
     Grid(alignment:.leading,horizontalSpacing:18,verticalSpacing:11) {
@@ -742,7 +823,8 @@ private struct FleetToolTable: View {
         if let scan = FleetToolAction(item:row,report:report,scan:true) {
           Button(scan.title) { open(scan) }
         }
-      }.disabled(!canManage).help("Open a prefilled Fleet action for review. No request is sent yet.")
+      }.disabled(!canManage || (FleetToolAction.restores.values.contains(action.operation) && (!canRestore || action.expires <= epoch())))
+        .help("Open a prefilled Fleet action for review. No request is sent yet.")
       if action.cost {
         Text("Requires insights, incident-control, costs and costs-control.").font(.caption).foregroundStyle(soft)
       }
@@ -761,7 +843,13 @@ private struct FleetToolTable: View {
         ForEach(display["notes"] as? [String] ?? [], id:\.self) { note in
           Text(note).font(.callout).foregroundStyle(soft)
         }
-        if !canManage && rows.contains(where: { $0["actionID"] != nil }) {
+        if rows.contains(where:{ $0["actionKind"] as? String == "finance-backup" }) {
+          Text("Restore uses a fresh Cost backups report. " + FleetToolAction.financeHelp)
+            .font(.callout).foregroundStyle(soft)
+        } else if rows.contains(where:{ $0["actionKind"] as? String == "backup" }) {
+          Text("Restore uses a fresh Archive status report. " + FleetToolAction.archiveHelp)
+            .font(.callout).foregroundStyle(soft)
+        } else if !canManage && rows.contains(where: { $0["actionID"] != nil }) {
           Text("Actions require an operator enrollment, a fresh connection and separate permission.")
             .font(.callout).foregroundStyle(soft)
         }
@@ -776,15 +864,33 @@ private struct FleetToolTable: View {
   }
 }
 
+/// A new request can deliver an older process observation. Use the reporter's
+/// freshness cutoff independently of the grant's display deadline.
+struct FleetObservationAge {
+  let observed:Int, captured:Int, freshUntil:Int
+  private let stale:Bool
+
+  init(_ meta:ObjectMap) {
+    captured = meta["sampledAt"] as? Int ?? 0
+    observed = meta["observedAt"] as? Int ?? captured
+    freshUntil = meta["freshUntil"] as? Int ?? (captured+151)
+    stale = meta["stale"] as? Bool == true
+  }
+
+  func stale(at now:Int) -> Bool {
+    stale || now >= freshUntil || observed > now+5 || now-captured > 150
+  }
+}
+
 private struct FleetCaptureLabel: View {
   let source: String, access: String, context: String
-  let observed: Int, expiry: Int
-  let partial: Bool, stale: Bool
+  let reading:FleetObservationAge
+  let expiry: Int
+  let partial: Bool
 
   init(_ meta:ObjectMap, partial:Bool) {
     self.partial = partial
-    stale = meta["stale"] as? Bool == true
-    observed = meta["sampledAt"] as? Int ?? 0
+    reading = FleetObservationAge(meta)
     expiry = meta["expiresAt"] as? Int ?? 0
     let host = meta["host"] as? String ?? "—"
     let origin = meta["source"] as? String == "live" ? "Live read" : "Cache"
@@ -793,14 +899,17 @@ private struct FleetCaptureLabel: View {
     access = "Expires " + end
     let name = meta["platform"] as? String ?? "—"
     let version = meta["version"] as? String ?? "—"
-    let when = dateAt(observed).formatted()
-    context = ["Captured " + when,name,"AgentMeter " + version].joined(separator:" · ")
+    var detail = ["Captured " + dateAt(reading.captured).formatted(),name,"AgentMeter " + version]
+    if meta["observedAt"] != nil {
+      detail.insert("Observed " + dateAt(reading.observed).formatted(),at:0)
+    }
+    context = detail.joined(separator:" · ")
   }
 
   private func age(at now:Int) -> some View {
-    let old = stale || now-observed > 150
-    let reading = duration(max(0,now-observed)) + " ago"
-    let message = now >= expiry ? "Expired" : old ? "Stale · " + reading : reading
+    let old = reading.stale(at:now)
+    let age = duration(max(0,now-reading.observed)) + " ago"
+    let message = now >= expiry ? "Expired" : old ? "Stale · " + age : age
     let color:Color = old || now >= expiry ? .orange : soft
     return Text(message).foregroundStyle(color)
   }
@@ -808,7 +917,7 @@ private struct FleetCaptureLabel: View {
   var body: some View {
     HStack(spacing:10) {
       Label(source,systemImage:"desktopcomputer").fontWeight(.semibold).foregroundStyle(accent)
-      TimelineView(.periodic(from:.now,by:5)) { tick in age(at:stamp(tick.date)) }
+      TimelineView(.periodic(from:.now,by:1)) { tick in age(at:stamp(tick.date)) }
       if partial { Text("Partial coverage").foregroundStyle(.orange) }
       Spacer(minLength:0)
       Text(access).foregroundStyle(soft)
@@ -829,10 +938,10 @@ private struct FleetActionsMenu:View {
         let op = entry["name"] as? String ?? ""
         let label = FleetToolAction.shortcuts[op] ?? op
         Button(label + "…") {
-          guard model.canManage, entry["eligibleRole"] as? Bool == true,
+          guard model.canManage(op), entry["eligibleRole"] as? Bool == true,
                 let intent = FleetToolAction(shortcut:op,host:model.host,target:model.machineID) else { return }
           selected(intent)
-        }.disabled(!model.canManage || entry["eligibleRole"] as? Bool != true)
+        }.disabled(!model.canManage(op) || entry["eligibleRole"] as? Bool != true)
           .help(entry["description"] as? String ?? "")
       }
     }
@@ -1015,8 +1124,10 @@ struct FleetToolsView: View {
           case "storage": StorageView(snapshot:report,onInspect:model.inspect)
           case "writers": StorageWriterView(snapshot:report,onInspect:model.inspect)
           default:
-            FleetToolTable(report:report,canManage:model.canManage) { intent in
-              guard model.canManage, intent.machineID == model.machineID, intent.host == model.host else { return }
+            let restore = FleetToolAction.restores[model.selection.tool] ?? ""
+            FleetToolTable(report:report,canManage:model.canManage,canRestore:model.canManage(restore)) { intent in
+              guard model.canManage(intent.operation), intent.expires > epoch(),
+                    intent.machineID == model.machineID, intent.host == model.host else { return }
               leave(true,model.host,intent)
             }
           }
@@ -1041,9 +1152,7 @@ struct FleetToolsView: View {
         Text(item.summary).fixedSize(horizontal:false,vertical:true)
           .frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
       }.frame(maxHeight:218)
-      Text(model.liveOnly ?
-           "This contacts the selected machine over restricted SSH. It requires \(item.permission) access. The sample stays in this window only." :
-           "This contacts the selected machine over restricted SSH and caches its reply here. The target must grant \(item.permission) access. This request cannot change settings or start a scan.")
+      Text(item.consent(liveOnly:model.liveOnly))
         .foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
       HStack {
         Spacer()

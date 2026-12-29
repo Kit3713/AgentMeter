@@ -2829,7 +2829,7 @@ public:
         }
         return false;
     }
-    bool exercise(const Snapshot &s) {
+    bool exercise(const Snapshot &s, QWidget &wideSurface) {
         display(s);
         if (panelCosts->isHidden() || !panelCosts->text().contains("Month") ||
             !panelCosts->text().contains("Opus")) return failure(__LINE__);
@@ -2837,10 +2837,17 @@ public:
         if (currentPage != Page::Agents || group->currentIndex()!=3) return failure(__LINE__);
         const auto render=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
         if (!render.isEmpty()) {
-            qApp->processEvents(); grab().save(render+"-agents.png");
+            qApp->processEvents(); grab().save(render+"-screen.png");
             resize(1024,650); qApp->processEvents(); grab().save(render+"-compact.png");
             resize(690,540); qApp->processEvents(); grab().save(render+"-narrow.png");
             if (tileColumns!=2 || table->columnWidth(0)<215 || rail->width()>200) return failure(__LINE__);
+            if (scopeTabs->count()!=5 || view->count()!=5 ||
+                scopeTabs->isHidden()==view->isHidden() || !collapsed || rail->width()>100)
+                return failure(__LINE__);
+            view->setCurrentIndex(view->findData("waiting"));
+            if (scopeTabs->currentIndex()!=view->currentIndex() || table->rowCount()!=s.agents("waiting").size())
+                return failure(__LINE__);
+            view->setCurrentIndex(0);
             resize(490,600); qApp->processEvents();
             if (render.size()) {
                 QFile sizes(render+"-dimensions.txt");
@@ -2855,7 +2862,26 @@ public:
         if (providers.isEmpty() || icon().pixmap(32,32).isNull() || !cards.first()->text().contains("Est. active agents")) return failure(__LINE__);
         resize(1360,850);
         qApp->processEvents();
+        // Windows can clamp a top-level window to a small remote desktop
+        // (e.g. 1024 physical pixels at 150%). First exercise that real
+        // layout, then check the wide layout at its exact logical size using
+        // a child surface. Keep the same native style, display scale and DPI.
+        if (!render.isEmpty() || width()!=1360 || height()!=850) {
+            if (scopeTabs->isHidden()==view->isHidden() ||
+                (width()<Dashboard::typeSize(960) && (!collapsed || rail->width()>100)))
+                return failure(__LINE__);
+            wideSurface.setAttribute(Qt::WA_DontShowOnScreen);
+            wideSurface.resize(1360,850);
+            setParent(&wideSurface,Qt::Widget);
+            setGeometry(0,0,1360,850);
+            wideSurface.show();
+            show();
+            qApp->processEvents();
+        }
+        if (size()!=QSize(1360,850) || workspace->horizontalScrollBar()->maximum())
+            return failure(__LINE__);
         if (scopeTabs->count()!=5 || scopeTabs->isHidden() || !view->isHidden()) return failure(__LINE__);
+        if (!render.isEmpty() && !grab().save(render+"-agents.png")) return failure(__LINE__);
         collapseAction->click();
         if (!collapsed || rail->width()>100 || links.first()->accessibleName()!="Activity") return failure(__LINE__);
         collapseAction->click();
@@ -3222,8 +3248,9 @@ int selfTest()
     const auto cache = readSummary("models","deepseek",fallback);
     if (cache.contains("sessions") || cache["models"].toObject().size()!=1 ||
         cache["models"]["API / DeepSeek · deepseek"]["total"].toInt()!=25) return 17;
+    QWidget wideSurface;
     Window w(true);
-    if (!w.exercise(s)) return 7;
+    if (!w.exercise(s,wideSurface)) return 7;
     qInfo("PASS: snapshot query, model selection, provider details, incremental reads, deduplication, partial lines, CPU normalization, PID reuse, widgets and filters");
     return 0;
 }

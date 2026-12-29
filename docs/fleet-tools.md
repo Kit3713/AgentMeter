@@ -15,7 +15,7 @@ The catalog reads controller state only. Check `controlRoute`, `machineID`, `rea
 Each tool lists its own `groups`, `metrics`, `filters`, `switches`, `bounds`, `timeZone`, `range` and `limited` fields. A filter with an empty choices list expects an opaque ID. Switches take no value. Numeric bounds are inclusive. The controller and reporter reject unknown options and raw labels. The UI builds its tables from validated measurements. The wire contains no UI commands. Never run arguments supplied by a report.
 
 - For reports with a range, `--since` accepts a duration such as `90m`, `24h` or `7d`, or the inclusive start in Unix seconds. `--until` is an exclusive Unix timestamp. The default period is the preceding seven days, except for `tree` which uses one hour. The maximum is 90 days. Retained history can be shorter.
-- Use the exact returned `from` and `until` for follow-up queries. Repeating a relative period on a live request advances the window. Comparing two hosts works best with the same Unix bounds.
+- Use the exact returned `from` and `until` for historical follow-up queries. Repeating a relative period on a live request advances the window. Comparing two hosts works best with the same Unix bounds. For the current execution tree, omit `--until` so the reporter can include its latest process sample.
 - For analytics, storage and writer reports, use `--timezone UTC` or an IANA time zone installed on both systems. Omit this option to use the reporter's clock. Storage buckets default to hours through 48 hours and days thereafter. Use `--bucket hour` for up to 31 days or `--bucket day` to compare days.
 - Ranked reports default to 20 rows. Request 1–100 with `--limit`. Check `matches`, `truncated`, `partial`, `coverage` and the age of the underlying sample when available. A missing value is unknown. A measured zero is meaningful.
 - `--source cached` is the default. It never contacts a machine. A live failure does not substitute a prior result. A host needs a fresh direct report for live access. The target must have managed tools support.
@@ -67,11 +67,13 @@ Usage reports here mean `query`, `analytics`, their `costs` variants and today's
 
 ```sh
 agentmeter manage inspect studio agents --by running --details --source live --json
-agentmeter manage inspect studio tree --root JOB_ROOT --source live --json
+agentmeter manage inspect studio tree --root JOB_ROOT --details --source live --json
 agentmeter manage inspect studio disk live --by tree --pid PROCESS_ID --sort write --source live --json
 ```
 
-Check `sessions[].last15m`, `previous15m`, `records15m`, review outcomes and the reported context capacity. A terminal job can exist without a linked process. Use `sessions[].jobs[].root` to open its execution branch. A `processID` appears only for an unambiguous same-sample process lifetime. At that point the job's `writtenBytes` covers its own process during `sampleSeconds`. A compiler it launched can contribute separate bytes farther down the tree.
+Check `sessions[].last15m`, `previous15m`, `records15m`, review outcomes and the reported context capacity. A terminal job can exist without a linked process. Use `sessions[].jobs[].root` to open its execution branch. A `processID` on a job appears only for an unambiguous same-sample process lifetime. At that point the job's `writtenBytes` covers its own process during `sampleSeconds`. A compiler it launched can contribute separate bytes farther down the tree.
+
+In `tree --details`, compare `direct.writtenBytes` with `inclusive.writtenBytes` and `inclusive.writtenKnown` with `inclusive.processes`. A shell writing 512 bytes and a compiler below it writing 1,024 bytes contribute 1,536 bytes to that branch. The outer session already includes those bytes. Check `evidence` to see how each connection was established. Only recognized public tool names may appear. Process counters describe the sample, while token measurements cover the requested history.
 
 Detailed agent rows retain up to 16 jobs and 16 helpers per session, or fewer with a lower `--limit`. Check `jobsPartial`, `truncated` and whether a matching process was observed. A job can end between requests. Historical storage writer keys represent the lifetimes the collector actually paired. Do not match a historical writer to a session by a similar display number or timestamp.
 
@@ -91,6 +93,7 @@ agentmeter manage inspect studio incidents costs --at UNIX --source live --json
 - `query --compare` includes the preceding equal period. Use a separate query for `--details` or a model pair. In analytics and model profiles, `--details` retains measured histograms. Percentiles identify zero-based bins, with inclusive upper bounds and an open final bin.
 - `incidents` reports nonfinancial findings under `insights`. `incidents costs` requires `costs`. Filter either by rule and severity. `--at UNIX` replays archived evidence without live session checks or current acknowledgement actions. A detailed row can contain a masked account or model for follow-up.
 - `quotas --latest` includes saved receipts newer than the active dashboard snapshot. `accounts --models` includes today's per-account breakdown. `savings --calendar` compares today, the current week, month and all recorded usage. None of these options calls a provider.
+- `alerts --details` shows eligible quota warnings with the observed percentage, reset and projected exhaustion when known. A fresh snapshot with no reported quota windows is distinct from a measured window with no alerts. Check `quotaState`, `validWindows` and `reportedWindows`.
 - `history --details` returns account columns in `keys`. Each row's `counts` uses that order. Limited results keep the newest local buckets. `prices --details` includes the rate fields and counts of custom overrides, revisions and unpriced entries. Use `--offset` for further pages or `--model` for an exact catalog ID.
 
 ## Compare models and revisions
@@ -106,9 +109,34 @@ Model comparisons accept `model`, `account-model` or `provider-model` grouping. 
 
 For matched lab comparisons use two `modelRevision` IDs for `--vary model`, or dotted version numbers for `--vary runtime`. Hardware, load and other recorded conditions must match. Use `lab --details` for a sparse timeline of measured requests and `lab compare --details` for median token counts and workload bands on each side. The lab reads local history without starting inference. A live `lab devices` request separately reads available GPU sensors.
 
+Detailed lab rows also distinguish configurations by `cohortID`. Opaque hardware, backend and quantization IDs let you compare like configurations without exposing a host identifier or a custom backend name. Missing metadata stays unavailable.
+
+## Review costs and archive metadata
+
+```sh
+agentmeter manage inspect studio finance settings --source live --json
+agentmeter manage inspect studio finance --details --by model --source live --json
+agentmeter manage inspect studio finance backups --limit 12 --source live --json
+agentmeter manage inspect studio index status --source live --json
+```
+
+With the `costs` grant, `finance settings` includes `hardwareEstimate.purchaseCents`, `months`, `from` and `allocationPct`. The month uses `YYYY-MM`. A missing hardware estimate is null. An explicit zero purchase or allocation is a real setting. The same report shows the current electricity rate in `usdPerKWh` and global monthly API threshold in `apiBudget.limitCents` with its `warnPct`.
+
+The monthly report separates `local.electricityUSD` and `local.amortizationUSD`. When only part of the local cost is known, check `minimumOperatingUSD` and `energySource`. The forecast includes its state and measurement duration. `--details` adds independent alternative estimates and masked subscription totals. Plan quota windows still require `insights`. See [cost changes and recovery](managed-finance.md#review-and-apply-a-change) before changing an estimate.
+
+`finance backups` reports the newest settings and price history entries first. Use `--offset` and `--limit` for further pages. `backupCount` counts matching names. The reporter checks file type and size on the selected page and marks it partial when entries are unusable. Only an opaque ID, kind, timestamp and size travel to the controller.
+
+With `insights`, `index status` includes up to 12 recent eligible backups with grant-scoped IDs, kinds, timestamps and sizes. Check `backupCount` and `backupsTruncated`. Reading either listing cannot copy files or start a restore.
+
+Only current entries offer restore previews. A [finance restore](managed-finance-restore.md) requires administrator access with `costs`, `costs-control` and `finance-restore`. An [index restore](managed-archive.md) requires administrator access with `insights`, `index-control` and `archive-control`. The reporter verifies the selected local source and the current destination again during approval. Refresh the listing after an edit or a new grant.
+
+On reports with `csv` enabled in the catalog, replace `--json` with `--csv` on the controller. The exported table retains the target identity, time and permission fields. Rendering an existing authorized snapshot requires no additional machine contact.
+
 ## Cache and permissions
 
 The controller retains up to 128 cached snapshots across its managed machines. Stored [view names and selections](fleet-coverage.md#save-the-selection-on-this-controller) have a separate limit of 64. A cached report can be read until the earlier of 24 hours after collection and the target grant's expiry. Cache hits require matching selection, controller, machine and enrollment. Older cached data and data from a disconnected route are marked stale. Use `fleet.sampledAt`, `fleet.ageSeconds`, `fleet.stale` and `fleet.expiresAt`. Observation times inside reports can be older than their retrieval time.
+
+For a current activity or process report, `fleet.observedAt` and `fleet.observationAgeSeconds` describe the underlying collector reading. The current-sample freshness limit is 90 seconds. The exclusive `fleet.freshUntil` also accounts for report age and grant expiry. A fresh connection can carry an old observation.
 
 Revocation on the controller blocks the enrollment immediately. An offline controller cannot learn about a remote revocation until it reconnects. A verified refusal withdraws the enrollment's earlier snapshots. A replacement grant changes its private IDs and makes previous snapshots unavailable after a successful new request. Repeat the original grouping to obtain current IDs. Saved filters containing an expired ID can give no matches.
 

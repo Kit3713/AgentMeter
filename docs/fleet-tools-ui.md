@@ -9,7 +9,7 @@ For a headless machine, [enroll the reporter](fleet-management.md#connect-an-aut
 1. Check the machine name and platform. Choose a dashboard section, report and period. **Filters** shows only options supported by that report.
 2. **Read cache** looks for the same report and selection on this controller. A missing snapshot is different from a measured zero. Changing a chart interval, filter, grouping or time zone can cause a cache miss.
 3. For a new report, choose **Review live read** (**Review live** on Windows and Linux). Check the machine, installation, scope and filters. Confirm **Read from…** to contact that one reporter. A failed live request leaves the error visible. There is no automatic retry against a different machine.
-4. Check the source, age, partial coverage and access expiry above the results. Hover over the capture line for the capture time and reporter version. A recent reply can contain older drive readings or folder measurements. Check their own timestamps.
+4. Check the source, age, partial coverage and access expiry above the results. Where available, age follows the underlying activity or process observation. Hover over the capture line for the observation time, report time and reporter version. A recent reply can contain older drive readings or folder measurements. Check their own timestamps.
 
 An unexpired authorized snapshot can remain readable when the machine is offline. The controller periodically rechecks local access. New reads require the current enrollment and permission. **Refresh** rereads the local inventory. **Fleet access** (**Access** on Windows and Linux) returns to management with that machine selected. **This computer** returns to your local dashboard.
 
@@ -55,4 +55,15 @@ Check the target and proposed settings. **Review** contacts the selected reporte
 
 Incident actions use the same review. Cost incidents require both the incident and cost grants. Hardware cost settings include a purchase price, useful lifetime, start month and AI share. Review the assumptions before using the estimate.
 
-Management shows a separate administrator warning for removing imported health evidence, changing archive retention or restoring an archive. Read the affected history and recovery details before continuing. See the [permission and recovery guide](fleet-coverage.md) for details.
+### Review a backup or retention setting
+
+An administrator can choose **Restore archive** from a fresh **Diagnostics → Archive status** report or **Restore cost data** from a fresh **Usage → Cost backups** report. If the list is stale, request a live read first. The selected backup ID is locked to the reporting installation. Files stay on that machine.
+
+| Choice | Required grants on the selected machine | Check in the preview |
+| --- | --- | --- |
+| Restore archive or change archive retention | `insights`, `index-control`, `archive-control` | Backup time, affected events and samples, retention boundary and recovery copy |
+| Restore cost data | `costs`, `costs-control`, `finance-restore` | Whether this changes cost settings or price history, the selected backup and any restart instructions |
+
+For retention, choose **Actions → archive-control → Change archive retention**. Enter a number of days or `all`. Read the target's preview before using the separately labeled confirmation. A shorter retention period can remove older measurements. **Cancel** leaves the data unchanged.
+
+Management also shows a separate administrator warning for removing imported drive health evidence. See the [permission and recovery guide](fleet-coverage.md) for details.

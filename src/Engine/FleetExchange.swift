@@ -75,6 +75,7 @@ struct FleetResponse: Codable {
   var detailDenied: Bool?
   var inspection: FleetInspection?
   var toolDenied: Bool?
+  var archiveBusy: Bool?
 
   init(_ request: FleetRequest, now: Int) {
     schema = 1
@@ -91,16 +92,22 @@ struct FleetResponse: Codable {
 
   func refusedDetails(_ request:FleetRequest, now:Int) -> Bool {
     request.wantsDetails && detailDenied == true && page == nil && ticket == nil &&
-      inspection == nil && toolDenied == nil && bound(to:request,now:now)
+      inspection == nil && toolDenied == nil && archiveBusy == nil && bound(to:request,now:now)
   }
 
   func refusedTool(_ request:FleetRequest, now:Int) -> Bool {
     request.kind == .inspect && toolDenied == true && inspection == nil && page == nil &&
-      ticket == nil && detailDenied == nil && bound(to:request,now:now)
+      ticket == nil && detailDenied == nil && archiveBusy == nil && bound(to:request,now:now)
+  }
+
+  func busyArchive(_ request:FleetRequest, now:Int) -> Bool {
+    request.kind == .preview && request.change?.operation.scope == .archiveControl &&
+      archiveBusy == true && toolDenied == nil && detailDenied == nil && inspection == nil &&
+      page == nil && ticket == nil && bound(to:request,now:now)
   }
 
   func matches(_ request: FleetRequest, now: Int) -> Bool {
-    guard detailDenied == nil, toolDenied == nil, bound(to:request,now:now) else { return false }
+    guard detailDenied == nil, toolDenied == nil, archiveBusy == nil, bound(to:request,now:now) else { return false }
     if request.kind == .inspect {
       return ticket == nil && page == nil && inspection?.matches(request,at:at,now:now) == true
     }
@@ -155,7 +162,13 @@ enum FleetExchange {
   /// Distinguish a verified withdrawal from a broken connection. Only the
   /// controller's own bound, well-formed detail request can get this reply.
   static func answer(_ request:FleetRequest, boundActor:String, now:Int) throws -> FleetResponse {
-    try FleetOperator.receive(request,boundActor:boundActor,now:now,reportWithdrawal:true)
+    do { return try FleetOperator.receive(request,boundActor:boundActor,now:now,reportWithdrawal:true) }
+    catch let error as EngineFailure where request.kind == .preview &&
+        request.change?.operation.scope == .archiveControl && error.message == FleetArchiveAction.busy.message {
+      var reply = FleetResponse(request,now:now)
+      reply.archiveBusy = true
+      return reply
+    }
   }
 
   struct Destination {
@@ -266,6 +279,10 @@ enum FleetExchange {
       do {
         let reply = try transport(device.channel, request)
         let finished = now + Int(ProcessInfo.processInfo.systemUptime - start)
+        if reply.busyArchive(request,now:finished) {
+          try destination.checkBinding(now:finished,mutation:true)
+          throw FleetArchiveAction.busy
+        }
         guard reply.matches(request,now:finished), let ticket = reply.ticket,
               destination.role.maximum.contains(ticket.change.operation.scope) else { throw FleetOperator.changed }
         try destination.checkBinding(now:finished, mutation:action != "status")

@@ -51,7 +51,8 @@ enum FleetToolReports {
       settings["stale"] = ExecutionSnapshot.state(snapshot?.load.t,now:now) != "fresh"
       raw = settings
     case .summary: raw = try MonitorCommand.run("summary",["--compact","--json"],now:now)
-    case .brief, .alerts, .resets, .claude:
+    case .alerts: raw = try MonitorCommand.run("alerts",["--json"],now:now,alertDetails:query.details)
+    case .brief, .resets, .claude:
       raw = try MonitorCommand.run(query.name.rawValue,["--json"],now:now)
     case .helpers:
       let flags = try selection.account() + selection.flags(["--session"])
@@ -130,7 +131,8 @@ enum FleetToolReports {
       let month = query.month.map { ["--month",$0] } ?? []
       raw = try FinanceCommand.run(group + limit + month + ["--json"],now:now)
     case .financeSettings, .financeValidate:
-      raw = try FinanceCommand.run([query.name == .financeSettings ? "settings" : "validate","--json"],now:now)
+      raw = try FinanceStore().inspect(numericInputs:query.name == .financeSettings)
+    case .financeBackups: raw = try FleetFinanceBackups.report(query,key:key)
     case .savings: raw = try SavingsCommand.run(["--cached","--json"] + selection.flags(["--calendar"]),now:now)
     case .prices: raw = try PriceBook.pricesJSON(at:now)
     case .accounts:
@@ -220,7 +222,7 @@ struct FleetProjection {
     "hardware","electricity","valid","over","warning","runtimeCoverageUnknown","directOnly","writersTruncated","runsLimited",
     "breakdownPartial","comparable","archivePresent","writersLimited","scheduled","onDemand","sameAsSystem","timedOut",
     "callerQuotaBasis","temperatureAlarm","percentUsedAtLeast","unassigned","jobsPartial",
-    "running","reportedWait","longRun","flagged"
+    "running","reportedWait","longRun","flagged","incompleteHistory"
   ]
 
   func fields(_ input:ObjectMap,_ names:String) -> ObjectMap {
@@ -306,12 +308,14 @@ struct FleetProjection {
     }
     if let info = input["coverage"] as? ObjectMap {
       var coverage = fields(info,Self.coverage)
+      if query.name == .finance { coverage.merge(fields(info,"pricedPct")) { _,new in new } }
       coverage["state"] = state(info)
       coverage.merge(fields(info,"conflictingRecords unboundSessions unboundProcesses jobsPartial duplicatePIDs duplicateSessions sampleAt sampleSeconds cores")) { _,v in v }
       for field in ["sessions","resources"] { coverage[field] = state(info,field) }
       if let archive = info["archive"] as? ObjectMap {
         coverage["archive"] = fields(archive,Self.coverage)
       }
+      coverage["archiveState"] = allowed(info["archiveState"] ?? info["archive"],["indexed","available","unavailable","partial","missing"])
       output["coverage"] = coverage
     }
     switch query.name {
@@ -338,6 +342,15 @@ struct FleetProjection {
         output["alertCount"] = (input["alerts"] as? [String] ?? []).count
         output["collectionWarnings"] = (input["warnings"] as? [String] ?? []).count
       } else { add("alertCount collectionWarnings") }
+      if query.details {
+        add("validWindows reportedWindows")
+        output["quotaState"] = state(input,"quotaState")
+        try rows("windows") { source in
+          var window = fields(source,"minutes remainingPct usedPct observed reset projectedAt")
+          window["account"] = try secret(source["account"],section:"account")
+          return window
+        }
+      }
     case .claude:
       sub("todayAllClaudeAccounts",Self.token)
       rows("primaryQuota") { fields($0,"minutes remainingPct usedPct observed reset") }
@@ -369,6 +382,7 @@ struct FleetProjection {
         row["confidence"] = state(raw,"confidence")
         row["kind"] = allowed(raw["kind"],["session","turn","helper","job","process","unassigned"])
         row["provider"] = allowed(raw["provider"],Self.providers)
+        if query.details { row.merge(try treeDetail(raw)) { _,new in new } }
         row["id"] = try secret(raw["id"],section:"tree")
         row["parent"] = try secret(raw["parent"],section:"tree")
         row["account"] = try secret(raw["account"],section:"account")
@@ -516,6 +530,9 @@ struct FleetProjection {
       }
     case .financeSettings,.financeValidate:
       add("valid allocations plans bills budgets electricity hardware")
+      if query.name == .financeSettings { output.merge(try financeInputs(input)) { _,new in new } }
+    case .financeBackups:
+      output.merge(try FleetFinanceBackups.checked(input,query:query)) { _,new in new }
     case .analytics, .analyticsCosts, .query, .queryCosts, .models, .finance, .tps:
       if query.pair {
         guard let measures = input["metrics"] as? [String:ObjectMap] else { throw FleetTools.corrupt }
@@ -545,10 +562,8 @@ struct FleetProjection {
         }
         keys += " " + Self.costs
         sub("observed","billedUSD entries")
-        sub("subscriptions","monthlyUSD")
-        sub("forecast","days sampleSeconds projectedUSD")
-        sub("local","operatingUSD minimumOperatingUSD energyUSD hardwareUSD kWh usdPerKWh")
-        rows("budgets") { fields($0,"limitUSD usedUSD usedPct over partial projectedUSD") }
+        sub("other",keys)
+        output.merge(try finance(input)) { _,new in new }
       } else if query.name == .tps {
         add("observedTPS")
         keys += " observedTPS meanReportedTPS reportedSamples decodeTPS decodeSamples prefillTPS prefillSamples"
@@ -584,6 +599,7 @@ struct FleetProjection {
     case .index, .indexPreview, .indexVerify:
       add("exists currentVersion targetVersion generation migrationRequired backupBeforeMigration")
       output["integrity"] = state(input,"integrity")
+      if query.name == .index { try FleetArchiveAction.backups(input,key:key,into:&output) }
     case .local: add("configured readable")
     case .accounts:
       try rows("accounts") { raw in
@@ -643,7 +659,6 @@ struct FleetProjection {
           var row:ObjectMap = ["model":id,"rates":values]
           if query.details {
             row["origin"] = revisions[name] == "legacy" ? "override" : revisions[name] != nil ? "dated" : "built-in"
-            row["revision"] = try secret(revisions[name],section:"price-revision")
           }
           return row
         }
@@ -656,7 +671,6 @@ struct FleetProjection {
           var row:ObjectMap = ["model":id,"rates":values]
           if query.details {
             row["origin"] = allowed(raw["origin"],["built-in","dated","override"])
-            row["revision"] = try secret(raw["revision"],section:"price-revision")
           }
           return row
         }

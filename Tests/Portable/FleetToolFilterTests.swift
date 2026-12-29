@@ -171,7 +171,7 @@ final class FleetToolFilterTests:XCTestCase {
         var events = [(String,Fact)]()
         for (index,label) in ["private-v1","private-v2"].enumerated() {
           let metadata = LabEvidence(runtime:"vllm",hostID:"1234567890abcdef",platform:"linux",runtimeVersion:"1.2",
-            modelRevision:label,quantization:"FP8",context:4096,concurrent:1,queueDepth:0,state:.warm)
+            modelRevision:label,quantization:"FP8",context:4096,concurrent:1,queueDepth:0,state:.warm,backend:"private-backend")
           let count = Counts(fresh:80,cached:0,output:21,telemetry:["ttft-ms":10+index],lab:metadata)
           events.append((label,Fact(time:now-60+index,source:sources.count-1,model:"private-model",session:"",counts:count)))
         }
@@ -183,6 +183,17 @@ final class FleetToolFilterTests:XCTestCase {
         let account = try XCTUnwrap(builds[0]["account"] as? String)
         let model = try XCTUnwrap(builds[0]["model"] as? String)
         XCTAssertEqual(builds[0]["runtimeVersion"] as? String,"1.2")
+        for field in ["hardwareID","backendID","quantizationID"] {
+          let value = try XCTUnwrap(builds[0][field] as? String,field)
+          XCTAssertTrue(FleetID.valid(value))
+          XCTAssertEqual(builds[1][field] as? String,value)
+        }
+        let identities = try builds.map { try XCTUnwrap($0["cohortID"] as? String) }
+        XCTAssertEqual(Set(identities).count,2)
+        let updated = try rows(inspect(["lab","--runtime","vllm","--details","--since","1h"]))
+        XCTAssertEqual(updated.compactMap { $0["cohortID"] as? String },identities)
+        let rotated = try rows(inspect(["lab","--details"],otherGrant:true))
+        XCTAssertTrue(Set(rotated.compactMap { $0["cohortID"] as? String }).isDisjoint(with:identities))
         XCTAssertEqual(try rows(builds[0],"timeline").first?["completed"] as? Int,1)
         let args = ["lab","compare","--vary","model","--before",prior,"--after",latest,"--account",account,"--model",model]
         let report = try inspect(args+["--details"])

@@ -191,8 +191,10 @@ final class FleetToolDetailTests:XCTestCase {
                             child:false,cpu:25,memory:200,read:3,written:32)
       var worker = ImpactRow(born:210,id:56,parent:55,root:55,name:"private-helper",provider:"Claude",
                              child:true,cpu:45,memory:300,read:8,written:512)
+      let compiler = ImpactRow(born:230,id:57,parent:56,root:55,name:"rustc",provider:"Claude",
+                               child:true,cpu:67,memory:400,read:12,written:1024)
       var impact = FleetFixtures.impact(now)
-      impact.rows = [owner,worker]
+      impact.rows = [owner,worker,compiler]
       try JSONEncoder().encode(impact).write(to:Impact.file)
       let counts = Counts(fresh:18,cached:4,output:6)
       let job = TerminalJob(id:"private-job",pid:56,start:now-101,tools:["Codex","private-path"],processBorn:210)
@@ -235,7 +237,19 @@ final class FleetToolDetailTests:XCTestCase {
       let selected = try rows(inspect(["disk","live","--pid",process]))
       XCTAssertEqual(selected.first?["written"] as? Int,worker.written)
       let jobRoot = try XCTUnwrap(jobs.first?["root"] as? String)
-      XCTAssertEqual(try rows(inspect(["tree","--root",jobRoot])).first?["kind"] as? String,"job")
+      let branch = try inspect(["tree","--root",jobRoot,"--details"])
+      let lineage = try rows(branch)
+      XCTAssertEqual(lineage.first?["kind"] as? String,"job")
+      XCTAssertEqual(lineage.first?["evidence"] as? String,"terminal-process")
+      XCTAssertEqual(lineage.last?["tool"] as? String,"rustc")
+      XCTAssertEqual((lineage.last?["direct"] as? ObjectMap)?["writtenBytes"] as? Int,1024)
+      XCTAssertEqual((lineage.first?["inclusive"] as? ObjectMap)?["writtenBytes"] as? Int,1536)
+      XCTAssertEqual((branch["overall"] as? ObjectMap)?["writtenBytes"] as? Int,1536)
+      XCTAssertEqual(lineage.compactMap { $0["processID"] as? String }.first,process)
+      let originalTree = try rows(ExecutionCommand.run(["--since","1h","--details","--json"],now:now))
+      let originalCompiler = try XCTUnwrap(originalTree.first { $0["pid"] as? Int == compiler.id })
+      XCTAssertEqual((originalCompiler["direct"] as? ObjectMap)?["writtenBytes"] as? Int,
+                     (lineage.last?["direct"] as? ObjectMap)?["writtenBytes"] as? Int)
       let helpers = try rows(record,"children")
       XCTAssertTrue(FleetID.valid(try XCTUnwrap(helpers.first?["key"] as? String)))
       let history = try inspect(["history","--details","--by","1m"])
@@ -278,6 +292,85 @@ final class FleetToolDetailTests:XCTestCase {
     }
   }
 
+  func testFinanceMatchesLocalHardwareEnergyFeeAndBudgetMeasurements() throws {
+    try FleetFixtures.isolated {
+      let profile = Source(label:"private-local",key:"LOC",kind:6,path:"~/private-source",enabled:true)
+      let context = EngineContext(home:home,support:support,sources:Source.defaults+[profile])
+      try EngineContext.$active.withValue(context) {
+        let period = try FinancePeriod(month:"2026-11",now:now)
+        let settings = FinanceSettings(
+          allocations:["CX-s":FinanceAllocation(project:"private-project",task:"private-task")],
+          plans:[.init(id:"private-plan",accounts:["CX","CC"],monthlyCents:2000)],
+          bills:[.init(id:"private-bill",month:period.month,cents:1250)],
+          local:.init(usdPerKWh:0.125,kWhByMonth:[period.month:12],
+                      hardware:.init(purchaseCents:120000,months:36,from:"2026-10",allocationPct:60),
+                      alternatives:["gpt-4.1","private-alternative"]),
+          budgets:[.init(basis:"billing",limitCents:1500),.init(basis:"subscriptions",limitCents:2000),
+                   .init(basis:"api",limitCents:5600,warnPct:65.5),.init(basis:"api",limitCents:1200,project:"private-project"),
+                   .init(basis:"local",limitCents:1800)])
+        try settings.validate()
+        try fm.createDirectory(at:FinanceSettings.file.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try JSONEncoder().encode(settings).write(to:FinanceSettings.file)
+        let db = try Archive(write:true)
+        let counts = Counts(fresh:10000,cached:400,output:300)
+        let local = Fact(time:period.from+300,source:sources.count-1,model:"private-local-model",session:"",counts:counts)
+        let cloud = Fact(time:period.from+321,source:0,model:"gpt-4.1",session:"CX-s",counts:counts)
+        try db.save([("a",local),("b",cloud)],changes:[:],samples:[])
+        let args = ["--by","account","--month",period.month]
+        let original = try FinanceCommand.run(args+["--json"],now:now)
+        let report = try inspect(["finance","--details"] + args)
+        let energy = try XCTUnwrap(report["local"] as? ObjectMap)
+        let baseline = try XCTUnwrap(original["local"] as? ObjectMap)
+        for key in ["electricityUSD","amortizationUSD","operatingUSD","kWh","usdPerKWh","records","tokens","energyRecords","energyObservations"] {
+          let amount = try XCTUnwrap(baseline[key] as? NSNumber,key)
+          XCTAssertEqual(energy[key] as? NSNumber,amount,key)
+        }
+        XCTAssertEqual(energy["electricityUSD"] as? Double,1.5)
+        XCTAssertEqual(energy["amortizationUSD"] as? Double,20)
+        XCTAssertEqual(energy["operatingUSD"] as? Double,21.5)
+        XCTAssertEqual(energy["energySource"] as? String,"configured-month")
+        XCTAssertEqual(try rows(energy,"alternatives").count,2)
+        XCTAssertEqual((report["forecast"] as? ObjectMap)?["state"] as? String,"closed-month")
+        XCTAssertEqual((report["observed"] as? ObjectMap)?["billedUSD"] as? Double,12.5)
+        let fees = try XCTUnwrap(report["subscriptions"] as? ObjectMap)
+        XCTAssertEqual(fees["monthlyUSD"] as? Double,20)
+        let plan = try XCTUnwrap(rows(fees,"plans").first)
+        XCTAssertEqual(plan["accounts"] as? Int,2)
+        XCTAssertTrue(FleetID.valid(plan["id"] as? String ?? ""))
+        XCTAssertNil(plan["windows"],"A costs grant cannot disclose quota windows.")
+        let localBudgets = try rows(original,"budgets"), projectedBudgets = try rows(report,"budgets")
+        XCTAssertEqual(projectedBudgets.count,localBudgets.count)
+        for (local,remote) in zip(localBudgets,projectedBudgets) {
+          XCTAssertEqual(local["state"] as? String,remote["state"] as? String)
+          XCTAssertEqual(local["basis"] as? String,remote["basis"] as? String)
+          for key in ["limitUSD","usedUSD","usedPct","warnPct","projectedUSD","unpricedRecords"] {
+            if local[key] is NSNull { XCTAssertTrue(remote[key] is NSNull,key) }
+            else {
+              let expected = try XCTUnwrap(local[key] as? NSNumber,key)
+              let actual = try XCTUnwrap(remote[key] as? NSNumber,key)
+              XCTAssertEqual(actual.doubleValue,expected.doubleValue,accuracy:1e-9,key)
+            }
+          }
+        }
+        XCTAssertEqual(projectedBudgets.last?["state"] as? String,"reached")
+        let inputs = try inspect(["finance","settings"])
+        let hardware = try XCTUnwrap(inputs["hardwareEstimate"] as? ObjectMap)
+        XCTAssertEqual(hardware["purchaseCents"] as? Int,120000)
+        XCTAssertEqual(hardware["months"] as? Int,36)
+        XCTAssertEqual(hardware["from"] as? String,"2026-10")
+        XCTAssertEqual(hardware["allocationPct"] as? Double,60)
+        XCTAssertEqual((inputs["apiBudget"] as? ObjectMap)?["limitCents"] as? Int,5600)
+        XCTAssertEqual((inputs["apiBudget"] as? ObjectMap)?["warnPct"] as? Double,65.5)
+        XCTAssertEqual(inputs["usdPerKWh"] as? Double,0.125)
+        XCTAssertNil(inputs["settings"])
+        XCTAssertNil(inputs["versions"])
+        var altered = inputs
+        altered["hardwareEstimate"] = ["months":36,"from":"private-month","purchaseCents":0,"allocationPct":101] as ObjectMap
+        XCTAssertThrowsError(try FleetToolReports.checked(query(["finance","settings"]),altered,at:now))
+      }
+    }
+  }
+
   func testLiveOnlySamplesAreNeverCachedAndHostReadsAreSerialized() throws {
     try FleetDetailFixture.paired(now:now) { _,owner,target,_ in
       let binding = try FleetTools.Binding("studio",expected:target)
@@ -299,6 +392,113 @@ final class FleetToolDetailTests:XCTestCase {
       XCTAssertFalse(fm.fileExists(atPath:FleetToolCache.file.path))
       XCTAssertThrowsError(try FleetTools.inspect(binding,query:selector,source:"cached",now:now,
         transport:{ _,_ in XCTFail("Cached sample contacted a machine"); throw FleetTools.invalid }))
+    }
+  }
+
+  func testFinanceBackupMetadataPagingMaskingAndMalformedFiles() throws {
+    try FleetFixtures.isolated {
+      let store = FinanceStore()
+      let names = ["price-history-\(now-25)-\(UUID().uuidString).json",
+                   "finance-\(now-20)-\(UUID().uuidString).json",
+                   "finance-\(now-15)-\(UUID().uuidString).json"]
+      try fm.createDirectory(at:store.archive,withIntermediateDirectories:true)
+      let bytes = Data("private-unread-document".utf8)
+      for filename in names { try bytes.write(to:store.archive.appendingPathComponent(filename)) }
+      try bytes.write(to:store.archive.appendingPathComponent("finance-private-other.json"))
+      let args = ["finance","backups","--limit","2"]
+      let q = try query(args)
+      XCTAssertEqual(q.permission,.costs)
+      let page = try inspect(args)
+      XCTAssertEqual(page["backupCount"] as? Int,3)
+      XCTAssertEqual(page["backupsTruncated"] as? Bool,true)
+      let entries = try rows(page,"backups")
+      XCTAssertEqual(entries.compactMap { $0["createdAt"] as? Int },[now-15,now-20])
+      XCTAssertTrue(entries.allSatisfy { FleetID.valid($0["id"] as? String ?? "") })
+      let second = try inspect(args+["--offset","2"])
+      let final = try XCTUnwrap(rows(second,"backups").first)
+      XCTAssertEqual(final["kind"] as? String,"price-history")
+      XCTAssertEqual(final["bytes"] as? Int,bytes.count)
+      let id = try XCTUnwrap(entries.first?["id"] as? String)
+      XCTAssertFalse(String(decoding:try JSONSerialization.data(withJSONObject:page),as:UTF8.self).contains(".json"))
+      let otherKey = [UInt8](repeating:0x56,count:32)
+      let other = try FleetToolReports.export(q,now:now,key:otherKey)
+      XCTAssertNotEqual(try rows(other,"backups").first?["id"] as? String,id)
+      XCTAssertEqual(try FleetFinanceBackups.selected(id,key:key)?.name,names[2])
+      XCTAssertEqual(try FleetFinanceBackups.created(names[2],key:key)?.id,id)
+      XCTAssertNil(try FleetFinanceBackups.selected(id,key:otherKey))
+      XCTAssertNil(try FleetFinanceBackups.created("../"+names[2],key:key))
+      var forged = page
+      forged["backups"] = entries + entries
+      XCTAssertThrowsError(try FleetToolReports.checked(q,forged,at:now))
+      forged["backups"] = [entries[0],entries[0]]
+      XCTAssertThrowsError(try FleetToolReports.checked(q,forged,at:now))
+      var ui = FleetToolDisplay(query:q,result:page)
+      let rendered = ui.render(stale:true,platform:"Linux")
+      XCTAssertTrue(try rows(rendered).allSatisfy { $0["actionID"] == nil })
+      // Eligible names alone do not establish usable regular files.
+      let malformed = store.archive.appendingPathComponent("finance-\(now-10)-\(UUID().uuidString).json")
+      try fm.createDirectory(at:malformed,withIntermediateDirectories:false)
+      let filtered = try inspect(args)
+      XCTAssertEqual(filtered["partial"] as? Bool,true)
+      XCTAssertEqual(try rows(filtered,"backups").count,1)
+      let current = store.archive.appendingPathComponent(names[2])
+      try Data("replacement".utf8).write(to:current)
+      XCTAssertNil(try FleetFinanceBackups.selected(id,key:key))
+      #if !os(Windows)
+      let extra = store.archive.appendingPathComponent("local-alias")
+      try fm.linkItem(at:current,to:extra)
+      XCTAssertNil(try FleetFinanceBackups.created(names[2],key:key))
+      let link = store.archive.appendingPathComponent("finance-\(now-3)-\(UUID().uuidString).json")
+      try fm.createSymbolicLink(at:link,withDestinationURL:current)
+      XCTAssertNil(try FleetFinanceBackups.created(link.lastPathComponent,key:key))
+      #endif
+      XCTAssertEqual(try Data(contentsOf:store.archive.appendingPathComponent(names[0])),bytes)
+    }
+  }
+
+  func testAlertWindowsMatchLocalThresholdsAndKeepCoverageSeparateFromFreshness() throws {
+    try FleetFixtures.isolated {
+      let now = self.now
+      let low = Sample(provider:0,minutes:300,used:85.25,reset:now+300,time:now-4)
+      let pace = Sample(provider:1,minutes:10080,used:45,reset:now+500,time:now-5)
+      let zero = Sample(provider:1,minutes:300,used:0,reset:now+400,time:now-6)
+      let old = Sample(provider:0,minutes:10080,used:95,reset:now-1,time:now-10)
+      func report(_ limits:[Sample],age:Int = 0) throws -> ObjectMap {
+        let meter = Meter(updated:now-age,today:blank(),week:blank(),recent:[],perMinute:0,projectedHour:0,
+                          limits:limits,exhaust:["1-10080":now+90],days:[:],models:[:],problems:["private-source-warning"])
+        try JSONEncoder().encode(meter).write(to:cache)
+        let local = try MonitorCommand.run("alerts",["--json"],now:now)
+        let compact = try inspect(["alerts"])
+        XCTAssertNil(compact["windows"])
+        let detailed = try inspect(["alerts","--details"])
+        XCTAssertEqual(detailed["alertCount"] as? Int,(local["alerts"] as? [String])?.count)
+        XCTAssertEqual(detailed["collectionWarnings"] as? Int,1)
+        return detailed
+      }
+      let unavailable = try report([])
+      XCTAssertEqual(unavailable["quotaState"] as? String,"not reported")
+      XCTAssertEqual(unavailable["stale"] as? Bool,false)
+      let measured = try report([zero])
+      XCTAssertEqual(measured["quotaState"] as? String,"fresh")
+      XCTAssertEqual(measured["validWindows"] as? Int,1)
+      XCTAssertEqual(try rows(measured,"windows").count,0)
+      XCTAssertEqual(try report([old])["quotaState"] as? String,"expired")
+      let mixed = try report([low,pace,zero,old])
+      XCTAssertEqual(mixed["quotaState"] as? String,"partial")
+      XCTAssertEqual(mixed["validWindows"] as? Int,3)
+      XCTAssertEqual(mixed["reportedWindows"] as? Int,4)
+      let selected = try rows(mixed,"windows")
+      guard selected.count == 2 else { return XCTFail("Only the low and projected windows qualify.") }
+      XCTAssertEqual(selected[0]["remainingPct"] as? Double,low.leftPct)
+      XCTAssertTrue(selected[0]["projectedAt"] is NSNull)
+      XCTAssertEqual(selected[1]["projectedAt"] as? Int,now+90)
+      XCTAssertEqual(selected[1]["observed"] as? Int,pace.time)
+      XCTAssertEqual(selected[1]["reset"] as? Int,pace.reset)
+      XCTAssertTrue(selected.allSatisfy { FleetID.valid($0["account"] as? String ?? "") })
+      let stale = try report([low,pace],age:91)
+      XCTAssertEqual(stale["quotaState"] as? String,"stale snapshot")
+      XCTAssertEqual(stale["stale"] as? Bool,true)
+      XCTAssertTrue(try rows(stale,"windows").isEmpty)
     }
   }
 }

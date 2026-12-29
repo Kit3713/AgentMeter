@@ -19,6 +19,37 @@ final class StorageProjectionTests: XCTestCase {
     return try FleetToolReports.checked(query,response,at:now)
   }
 
+  func testDriveLabelIsPerSourceAndPerGrantWithNoFallbackToRowOrLocalTag() throws {
+    let query = try selection(["health"])
+    func display(_ source:StorageDeviceReading.Source, tag:UInt8?) -> ObjectMap {
+      var sample = StorageDeviceReading(source:source,transport:.nvme,sampledAt:now)
+      sample.localTag = tag.map { Data(repeating:$0,count:32) }
+      sample.percentUsed = 10
+      return StorageDeviceHistory(sampledAt:now,current:[sample]).snapshot(sample,now:now)
+    }
+    let local = display(.windows,tag:4)
+    let id = try XCTUnwrap(local["driveID"] as? String)
+    XCTAssertNil(display(.windows,tag:nil)["driveID"])
+    XCTAssertNotEqual(display(.imported,tag:4)["driveID"] as? String,id)
+    XCTAssertEqual(display(.windows,tag:4)["driveID"] as? String,id)
+    func managed(_ key:[UInt8]) throws -> String {
+      let row = try FleetProjection(query:query,key:key).project(["devices":[local]])
+      let visible = try checked(query,row)
+      XCTAssertNil(visible["localTag"])
+      return try XCTUnwrap((visible["devices"] as? [ObjectMap])?.first?["driveID"] as? String)
+    }
+    let first = try managed(grant)
+    XCTAssertTrue(FleetID.valid(first))
+    XCTAssertNotEqual(id,first)
+    XCTAssertEqual(first,try managed(grant))
+    XCTAssertNotEqual(first,try managed([UInt8](repeating:0x29,count:32)))
+    var forged = try FleetProjection(query:query,key:grant).project(["devices":[local]])
+    var malformed = try XCTUnwrap((forged["devices"] as? [ObjectMap])?.first)
+    malformed["driveID"] = "private drive"
+    forged["devices"] = [malformed]
+    XCTAssertThrowsError(try checked(query,forged))
+  }
+
   func testAlertsAndReadOnlySchedulesSurviveStorageAndStandaloneReports() throws {
     try FleetFixtures.isolated {
       try StorageDevices.$offline.withValue(true) {

@@ -69,7 +69,7 @@ extension FleetProjection {
     return row
   }
 
-  private func devices(_ raw:ObjectMap) -> ObjectMap {
+  private func devices(_ raw:ObjectMap) throws -> ObjectMap {
     var result = fields(raw,"sampledAt")
     result["schedule"] = storageSchedule(raw)
     result["observationState"] = allowed(raw["observationState"],["unavailable"])
@@ -103,8 +103,11 @@ extension FleetProjection {
       }
       result["alerts"] = ["current":current,"historical":historical]
     }
-    result["devices"] = readings.prefix(32).map { reading -> ObjectMap in
+    result["devices"] = try readings.prefix(32).map { reading -> ObjectMap in
       var item = media(reading)
+      if let id = reading["driveID"] as? String, FleetID.valid(id) {
+        item["driveID"] = try secret(id,section:"drive")
+      }
       let flags = "sampledAt ageSeconds staleAfterSeconds percentUsed percentUsedAtLeast hostBytesPerDataUnit temperatureC temperatureAlarm availableSparePct spareThresholdPct criticalWarning"
       item.merge(fields(reading,flags)) { _,new in new }
       item["origin"] = allowed(reading["origin"],["imported","native"])
@@ -293,7 +296,7 @@ extension FleetProjection {
 
   func storage(_ input:ObjectMap) throws -> ObjectMap {
     switch query.name {
-    case .health: return devices(input)
+    case .health: return try devices(input)
     case .footprint: return allocation(input)
     case .folders: return try folders(input)
     case .budget: return fields(input,Self.budgetFields)
@@ -344,7 +347,7 @@ extension FleetProjection {
     if (summary["legacySamples"] as? Int ?? 0) > 0 { notes.append("Some older readings lack launch detail.") }
     result["notes"] = notes
     if query.name == .storage {
-      if let info = input["devices"] as? ObjectMap { result["devices"] = devices(info) }
+      if let info = input["devices"] as? ObjectMap { result["devices"] = try devices(info) }
       if let scan = input["footprint"] as? ObjectMap { result["footprint"] = allocation(scan) }
       if let folder = input["folders"] as? ObjectMap { result["folders"] = try folders(folder) }
       if let budget = input["budget"] as? ObjectMap { result["budget"] = fields(budget,Self.budgetFields) }

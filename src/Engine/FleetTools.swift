@@ -13,14 +13,15 @@ struct FleetToolQuery: Codable, Equatable {
     case impactLive = "impact live", diskLive = "disk live"
     case indexPreview = "index preview", indexVerify = "index verify"
     case devices = "lab devices", compare = "lab compare"
-    case financeSettings = "finance settings", financeValidate = "finance validate"
+    case financeSettings = "finance settings", financeValidate = "finance validate", financeBackups = "finance backups"
     case analyticsCosts = "analytics costs", queryCosts = "query costs"
     case incidentCosts = "incidents costs"
 
     var permission:FleetCapability {
       switch self {
       case .storage, .writers, .health, .footprint, .folders, .budget: return .storage
-      case .finance, .savings, .prices, .financeSettings, .financeValidate, .analyticsCosts, .queryCosts, .incidentCosts: return .costs
+      case .finance, .savings, .prices, .financeSettings, .financeValidate, .financeBackups,
+           .analyticsCosts, .queryCosts, .incidentCosts: return .costs
       default: return .insights
       }
     }
@@ -60,6 +61,7 @@ struct FleetToolQuery: Codable, Equatable {
       case .finance: return ("Usage","Costs","Costs","API estimates, unpriced coverage, bills, subscriptions and budgets.")
       case .financeSettings: return ("Usage","Costs","Cost settings","Counts of configured plans, bills, budgets and allocations.")
       case .financeValidate: return ("Usage","Costs","Validate costs","Check the consistency of current finance settings and rates.")
+      case .financeBackups: return ("Usage","Costs","Cost backups","Timestamps and sizes of local settings and price history backups. Files remain on the reporter.")
       case .analyticsCosts: return ("Usage","Analytics","Cost analytics","Compare API equivalents in millionths of a US dollar.")
       case .queryCosts: return ("Usage","Analytics","Cost breakdown","Rank usage by measured API equivalent in millionths of a US dollar.")
       case .savings: return ("Local AI","Overview","Local comparison","Cached local token equivalents at reference prices.")
@@ -103,7 +105,7 @@ struct FleetToolQuery: Codable, Equatable {
               "liveOnlySwitches":liveOnlySwitches,"unavailableSwitches":[String:String](),
               "limited":[Self.storage,.writers,.agents,.tree,.history,.tokens,.quotas,.analytics,.query,.models,
                          .tps,.incidents,.lab,.finance,.prices,.sources,.accounts,.resets,.helpers,.impactLive,
-                         .diskLive,.compare,.analyticsCosts,.queryCosts,.incidentCosts].contains(self),
+                         .diskLive,.compare,.analyticsCosts,.queryCosts,.incidentCosts,.financeBackups,.alerts].contains(self),
               "displayType":self == .storage ? "storage" : self == .writers ? "writers" : "table",
               "arguments":rawValue.split(separator:" ").map(String.init)]
     }
@@ -229,13 +231,13 @@ enum FleetTools {
       row("Local AI source","Local AI","Overview","Select or disconnect the watched directory on the machine that owns it."),
       row("Archive watch","Usage","History","Start a long-running collector on the reporting machine. A controller can separately request one bounded index update with permission."),
       row("Phone pairing and status line","Settings","Settings","Pairing and terminal integration use the reporting owner’s local session."),
-      row("Archive files","Usage","History","Managed backups stay on the target. Restore and pruning require local review of the affected files and recovery copy."),
-      row("Finance files","Usage","Costs","Configuration files, backups and restore operations use local paths and require local review."),
+      row("Archive files","Usage","History","An approved restore can select a verified backup on the target. Importing a file from another location and repairing a damaged archive require local access."),
+      row("Finance files","Usage","Costs","An administrator can review a restore from the target’s eligible backups. Importing a file from another location or reviewing its contents requires local access."),
       row("Edit account folders","Settings","Settings","Account changes, file paths and sign-in details stay on the reporting machine."),
       row("Import local drive files","Storage","Overview","Choose SMART files locally. Fleet operators can measure approved folders and request drive checks through Management."),
       row("Run inference","Local AI","Model lab","A report grant cannot start a benchmark, load a model or call a provider."),
       row("Nested Fleet queries","Fleet","Management","A tool can read only the selected installation. It cannot forward a request."),
-      row("Export or change history","Usage","History","Inspection cannot edit records, change retention or access source logs.")
+      row("Source logs","Usage","History","The controller can export supported report tables. Reviewing or editing original provider logs requires access on the machine that owns them.")
     ]
   }
 

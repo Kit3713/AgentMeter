@@ -28,12 +28,16 @@ OPERATIONS = {
                         "folder-schedule", "disk-audit"},
     "storage-purge": {"health-clear"},
     "costs-control": {"api-budget", "power-rate", "hardware-cost"},
+    "finance-restore": {"restore-finance"},
     "index-control": {"update-index", "backup-index"},
+    "archive-control": {"index-retention", "restore-index"},
     "incident-control": {"poll-incidents", "incident-ack", "incident-unack", "incident-clear"},
 }
-READ_REQUIREMENTS = {
+ADDITIONAL_SCOPES = {
     "storage-control": {"storage"}, "storage-purge": {"storage", "storage-control"},
     "costs-control": {"costs"}, "index-control": {"insights"}, "incident-control": {"insights"},
+    "archive-control": {"insights", "index-control"},
+    "finance-restore": {"costs", "costs-control"},
 }
 
 # Explicit subcommand counterparts. Direct reports (e.g. lab devices) are
@@ -45,15 +49,16 @@ ACTION_MODES = {
     "storage footprint scan": "footprint-scan", "storage folders scan": "folders-scan",
     "storage folders schedule": "folder-schedule", "storage audit": "disk-audit",
     "index update": "update-index", "index backup": "backup-index",
+    "index restore": "restore-index", "index retention": "index-retention",
     "incidents poll": "poll-incidents", "incidents ack": "incident-ack",
     "incidents unack": "incident-unack", "incidents clear": "incident-clear",
-    "finance set": "api-budget",
+    "finance set": "api-budget", "finance restore": "restore-finance",
 }
 DEVICE_MODES = {
     "Edit account folders": {"accounts add", "accounts remove", "accounts link", "accounts unlink"},
     "Local AI source": {"local --folder", "local --disconnect"},
-    "Archive watch": {"index watch"}, "Archive files": {"index retention", "index restore"},
-    "Finance files": {"finance backups", "finance configure", "finance restore"},
+    "Archive watch": {"index watch"},
+    "Finance files": {"finance configure"},
     "Working directory consent": {"storage folders add", "storage folders remove", "storage folders context"},
 }
 CONTROLLER_MODES = {"analytics save": "save-view", "analytics list": "views",
@@ -135,7 +140,7 @@ def review_options(schema, tools, actions, limits):
     inputs that require local identity or paths.
     """
     guides = {**schema["engine"], **{key: schema[key] for key in ("fleet", "machines", "report")}}
-    flags = {name: set(re.findall(r"--([a-z0-9]+(?:-[a-z0-9]+)*)", guide))
+    flags = {name: set(re.findall(r"--([A-Za-z0-9][A-Za-z0-9_-]*)", guide))
              for name, guide in guides.items()}
     # JSON is the shared CLI renderer. Resource commands share one guide.
     assert guides["diagnose"] == guides["disk"] == guides["impact"]
@@ -161,10 +166,13 @@ def review_options(schema, tools, actions, limits):
         assert selectors[role] == selectors[role + " costs"], ("inconsistent selectors", role)
         assert "model" in selectors[role]
     assert "Inspection size" in limits
-    assert tools["incidents"]["permission"] == "insights"
-    assert tools["incidents costs"]["permission"] == "costs"
+    assert tools["incidents"]["permission"] == "insights", "incident details need insights"
+    assert tools["incidents costs"]["permission"] == "costs", "cost incidents require costs"
     assert tools["incidents costs"]["filters"]["--rule"] == ["cost-spike"]
     assert "cost-spike" not in tools["incidents"]["filters"]["--rule"]
+    backups = tools["finance backups"]
+    assert backups["permission"] == "costs" and backups["limited"], "finance backup visibility"
+    assert backups["bounds"]["--offset"] == [0, 1_000_000], "finance backup paging"
     assert "heatmap" in tools["analytics"]["groups"]
     assert {"recent", "running", "waiting", "attention"} <= set(tools["agents"]["groups"])
     assert {"5h", "7d"} <= set(tools["quotas"]["groups"])
@@ -226,11 +234,13 @@ def review_options(schema, tools, actions, limits):
     route("finance", "kwh-usd", "power-rate")
     route("finance", "hardware-usd from months share", "hardware-cost")
     route("finance", "file history revision", "Finance files")
+    route("finance", "apply revision", "restore-finance")
     route("incidents", "cooldown", "poll-incidents")
     route("incidents", "for", "incident-ack")
     route("index", "budget-ms", "update-index")
     route("index", "interval count", "Archive watch")
-    route("index", "apply backup backup-first days revision", "Archive files")
+    route("index", "apply backup", "restore-index")
+    route("index", "apply backup-first days revision", "index-retention")
     route("storage", "alias path working-directory", "Working directory consent")
     route("storage", "import", "Import local drive files")
     route("storage", "clear", "health-clear")
@@ -273,6 +283,8 @@ def validate(schema, catalog, denied):
             assert report[key].strip(), (name, key)
         for field in ("groups", "metrics"):
             assert len(report[field]) == len(set(report[field])), (name, field)
+        for field in ("csv", "pairs", "timeZone", "range", "limited"):
+            assert type(report[field]) is bool, (name, field)
         filters = report["filters"]
         assert isinstance(filters, dict)
         for field in ("filters", "bounds", "switches", "timeZone", "range", "limited", "pairs", "groups",
@@ -289,12 +301,15 @@ def validate(schema, catalog, denied):
         local = set(schema["query"]["metrics"])
         if family == "analytics":
             local.add("span-seconds")
-        assert set(plain["metrics"] + money["metrics"]) == local
-        assert set(plain["groups"]) == set(money["groups"])
-        assert plain["filters"] == money["filters"]
-        assert {"--account", "--session", "--helper", "--provider", "--model"} <= plain["filters"].keys()
-    assert {"--left", "--right"} <= tools["query"]["filters"].keys()
-    assert {"--agent", "--project", "--task", "--hour", "--weekday"} <= tools["analytics"]["filters"].keys()
+        managed = set(plain["metrics"] + money["metrics"])
+        assert managed == local, ("metric divergence", family, sorted(managed ^ local))
+        assert set(plain["groups"]) == set(money["groups"]), ("cost groups", family)
+        assert plain["filters"] == money["filters"], ("cost filters", family)
+        expected = {"--account", "--session", "--helper", "--provider", "--model"}
+        expected.update({"--left", "--right"} if family == "query" else
+                        {"--agent", "--project", "--task", "--hour", "--weekday"})
+        missing = expected - plain["filters"].keys()
+        assert not missing, ("missing managed filters", family, sorted(missing))
     assert set(tools["lab compare"]["filters"]["--vary"]) == {"runtime", "model"}
     assert set(tools["query"]["groups"]) == set(schema["query"]["groups"])
     for name in ("storage writers", "storage health", "storage folders", "storage footprint", "storage budget"):
@@ -307,7 +322,7 @@ def validate(schema, catalog, denied):
         for name in group:
             row = actions[name]
             assert row["required"] == scope and row["description"].strip(), name
-            required = sorted({scope} | READ_REQUIREMENTS.get(scope, set()))
+            required = sorted({scope} | ADDITIONAL_SCOPES.get(scope, set()))
             money = ["costs", "costs-control"] if scope == "incident-control" else []
             assert row["requiresAll"] == required, (name, required)
             assert row["requiresForCosts"] == money, (name, money)
@@ -315,6 +330,7 @@ def validate(schema, catalog, denied):
             assert re.search(r"\b" + re.escape(name) + r"\b", schema["engine"]["manage"]), ("help", name)
     for form in ("folders-scan [MILLISECONDS]", "folder-scan FOLDER_ID [MILLISECONDS]",
                  "poll-incidents [SECONDS]", "incident-ack ID [SECONDS]", "update-index [MILLISECONDS]",
+                 "index-retention DAYS|all", "restore-index BACKUP_ID", "restore-finance BACKUP_ID",
                  "hardware-cost USD MONTHS YYYY-MM [PERCENT]", "hardware-cost off"):
         assert form in schema["engine"]["manage"], ("missing action options", form)
     declared = modes(schema["engine"])
@@ -372,6 +388,8 @@ def check(cli):
         call("manage", "remove-view", "weekly", expected=2)
         assert not call("manage", "views", "--host", "fixture")["rows"]
         call("manage", "wait", "fixture", "a"*32, "--window", "5h", "--below", "50", "--timeout", "0", expected=1)
+        call("manage", "inspect", "fixture", "finance", "backups", "--offset", "1000000", "--limit", "100",
+             "--source", "cached", expected=2)
         for report in tools.values():
             # A missing grant must never trigger a fallback to the
             # controller's own history or an implicit live request.
@@ -387,9 +405,19 @@ def check(cli):
         return tools, actions, limits
 
 
+def compare(reference, other):
+    for category, left, right in zip(("reports", "actions", "requirements"), reference, other):
+        assert left.keys() == right.keys(), ("different Fleet " + category, sorted(left.keys() ^ right.keys()))
+        for name, expected in left.items():
+            found = right[name]
+            keys = expected.keys() | found.keys()
+            changed = sorted(k for k in keys if k not in expected or k not in found or expected[k] != found[k])
+            assert not changed, ("Fleet catalogs differ", category, name, changed)
+
+
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) < 2:
         raise SystemExit("Run with assertions enabled: python Tests/fleet_coverage.py CLI [CLI ...]")
     reference = check(Path(sys.argv[1]).resolve(strict=True))
     for arg in sys.argv[2:]:
-        assert check(Path(arg).resolve(strict=True)) == reference, "Clients expose different Fleet tools"
+        compare(reference, check(Path(arg).resolve(strict=True)))

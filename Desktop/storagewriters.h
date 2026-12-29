@@ -187,7 +187,7 @@ private:
                 request(previous.first,previous.second,false);
             });
         }
-        auto *caption = text(tr("Group by"));
+        auto *caption = text(readOnly ? tr("By") : tr("Group by"));
         tools->addWidget(caption);
         groups = new QComboBox;
         groups->setObjectName("writerGroup");
@@ -201,7 +201,16 @@ private:
         groups->addItem(tr("Folder"),"folder");
         groups->addItem(tr("Session"),"session");
         groups->addItem(tr("Job"),"job");
-        tools->addWidget(groups);
+        if (readOnly) {
+            // The viewport can shrink before resizeEvent. Keep the full
+            // option list in the popup without forcing its width on Fleet.
+            groups->setMaximumWidth(groups->sizeHint().width() + Dashboard::typeSize(20));
+            groups->setMinimumWidth(100);
+            groups->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            groups->setMinimumContentsLength(5);
+            groups->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        }
+        tools->addWidget(groups,readOnly ? 1 : 0);
         connect(groups,&QComboBox::currentIndexChanged,this,[this](int){
             Route next = route;
             next.by = groups->currentData().toString();
@@ -209,8 +218,15 @@ private:
         });
         filter = text({},"writerFilter");
         filter->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-        tools->addWidget(filter,1);
-        reset = action(tools,tr("All writers"),"writerReset");
+        // A managed report is immutable. Give an active group and its
+        // reset action their own row so long filters remain readable.
+        auto *selection = readOnly && !route.filter.isEmpty() ? new QHBoxLayout : tools;
+        if (readOnly) {
+            tools->addStretch();
+            if (route.filter.isEmpty()) filter->hide();
+        }
+        selection->addWidget(filter,1);
+        reset = action(selection,tr("All writers"),"writerReset");
         connect(reset,&QPushButton::clicked,this,[this]{
             request(Route::period(document));
         });
@@ -219,6 +235,7 @@ private:
         connect(findings,&QPushButton::clicked,this,[this]{ showDetails(true); });
         connect(info,&QPushButton::clicked,this,[this]{ showDetails(false); });
         body->addLayout(tools);
+        if (selection != tools) body->addLayout(selection);
         status = text({},"writerStatus",true);
         body->addWidget(status);
         summary = new QFrame;
@@ -326,6 +343,7 @@ private:
         using namespace DiskWidgets;
         const QSignalBlocker guard(groups);
         groups->setCurrentIndex(groups->findData(route.by));
+        groups->setToolTip(groups->currentText());
         period->setText(displayDates.period(route.from, route.until-1));
         filter->setText(route.filter.isEmpty() ? QString() : route.title.isEmpty() ? tr("Selected group") : route.title);
         filter->setToolTip(Qt::convertFromPlainText(filter->text()));
@@ -402,8 +420,12 @@ private:
         coverage->setText(percent(totals.value("observerCoveragePct")) + (totals.value("partial").toBool() ? tr(" · Partial") : QString()));
         unlinked->setText(tr("Unlinked AI activity · %1").arg(bytes(totals.value("unlinkedWriteBytes"))));
         chart->set(value.value("series").toArray(),value.value("bucket") == "hour",selectedName->text(),true,displayDates);
-        notice->setText(transfers ? tr("Transfers can include network traffic. These counters cannot identify disk writes or SSD wear.") :
-            tr("Process counters can include deferred writes across drives. A process link cannot prove file ownership or SSD wear."));
+        if (transfers)
+            notice->setText(tr("Transfers can include network traffic. These counters cannot identify disk writes or SSD wear."));
+        else if (totals.value("comparison") == "inclusive-children")
+            notice->setText(tr("Older Linux counters can count child writes twice. Narrow the period to newer readings for write ratios."));
+        else
+            notice->setText(tr("Process counters can include deferred writes across drives. A process link cannot prove file ownership or SSD wear."));
         const int matches = value.value("matches").toInt(int(rows.size()));
         count->setText(value.value("limited").toBool() ? tr("Showing %1 of %2 results").arg(rows.size()).arg(matches) :
             tr("%1 results").arg(rows.size()));

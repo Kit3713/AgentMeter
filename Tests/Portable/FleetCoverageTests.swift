@@ -23,6 +23,42 @@ final class FleetCoverageTests: XCTestCase {
     return index
   }
 
+  func testDirectControllerRequestsSkipLocalFeedAndArchiveDiscovery() throws {
+    for folder in [true,false] {
+      for name in ["tools","inspect","wait","views","save-view","open-view","remove-view"] {
+        XCTAssertTrue(EngineBridge.fleetMetadataOnly(["manage","--json",name],payload:[:],folder:folder),name)
+      }
+      for name in ["serve","sync","preview","apply","recover","status","panel"] {
+        XCTAssertFalse(EngineBridge.fleetMetadataOnly(["manage",name],payload:[:],folder:folder),name)
+      }
+      for name in ["preview","apply","status","recover","inspect","wait"] {
+        XCTAssertFalse(EngineBridge.fleetMetadataOnly(["manage",name,"@local"],payload:[:],folder:folder),name)
+      }
+      XCTAssertFalse(EngineBridge.fleetMetadataOnly(["quotas","--latest"],payload:[:],folder:folder))
+    }
+    try FleetDetailFixture.paired(now:now) { _,_,target,_ in
+      // A valid direct enrollment must still work if a separate shared
+      // reports folder is misconfigured. A full desktop context rejects it.
+      let spec:ObjectMap = ["home":home.path,"storage":support.path,"accounts":[],"fleetFolder":"not-absolute"]
+      XCTAssertThrowsError(try EngineContext(desktop:spec))
+      func call(_ arguments:[String]) throws -> ObjectMap {
+        let request:ObjectMap = ["schema":1,"args":["manage"] + arguments + ["--json"],"context":spec]
+        return try EngineBridge.reply(JSONSerialization.data(withJSONObject:request))
+      }
+      let catalog = try call(["tools","studio"])
+      XCTAssertEqual(catalog["machineID"] as? String,target)
+      let created = try call(["save-view","usage","studio","quotas","--latest","--apply"])
+      XCTAssertEqual(created["machineID"] as? String,target)
+      XCTAssertEqual(try call(["views","--host","studio"])["count"] as? Int,1)
+      XCTAssertThrowsError(try call(["open-view","usage"])) { error in
+        XCTAssertEqual((error as? EngineFailure)?.message,FleetTools.cacheMiss.message)
+      }
+      XCTAssertEqual(try call(["remove-view","usage","--apply"])["applied"] as? Bool,true)
+      XCTAssertFalse(fm.fileExists(atPath:Archive.file.path))
+      XCTAssertFalse(fm.fileExists(atPath:FleetToolCache.file.path))
+    }
+  }
+
   func testEveryLocalCommandHasADestinationOrSpecificBoundary() throws {
     try FleetFixtures.isolated {
       let tools = try catalog()
@@ -41,7 +77,7 @@ final class FleetCoverageTests: XCTestCase {
       let aliases = ["--json":"summary","-q":"summary","index":"index status","wait":"quotas"]
       let boundaries = ["discover":"Discovery","phone":"Phone pairing and status line",
                         "statusline":"Phone pairing and status line"]
-      let admin = Set(["Working directory consent","Archive files","Finance files",
+      let admin = Set(["Working directory consent","Finance files",
                        "Live provider check","Edit account folders"])
       XCTAssertTrue(admin.isSubset(of:limits),"Unexplained actions \(admin.subtracting(limits).sorted())")
       XCTAssertTrue(FleetControlCommand.help.contains("manage wait HOST"))
@@ -67,7 +103,7 @@ final class FleetCoverageTests: XCTestCase {
       // A top-level report cannot stand in for a different mode of a tool.
       for name in ["storage writers","storage health","storage footprint","storage folders","storage budget",
                    "impact live","disk live","settings","index preview","index verify",
-                   "lab devices","lab compare","finance settings","finance validate",
+                   "lab devices","lab compare","finance settings","finance validate","finance backups",
                    "analytics costs","query costs","incidents costs"] {
         XCTAssertNotNil(tools[name],"Missing managed capability \(name)")
       }
@@ -169,6 +205,10 @@ final class FleetCoverageTests: XCTestCase {
       XCTAssertEqual(try values("quotas"),["all","5h","7d"])
       XCTAssertEqual(try values("impact live"),["process","provider","tree"])
       XCTAssertEqual(try values("disk live"),try values("impact live"))
+      let backup = try XCTUnwrap(index["finance backups"])
+      XCTAssertEqual(backup["permission"] as? String,"costs")
+      XCTAssertEqual(backup["limited"] as? Bool,true)
+      XCTAssertEqual((backup["bounds"] as? [String:[Int]])?["--offset"],[0,1_000_000])
       let issues = try XCTUnwrap(index["incidents"]?["filters"] as? [String:[String]])
       let costs = try XCTUnwrap(index["incidents costs"]?["filters"] as? [String:[String]])
       XCTAssertEqual(index["incidents"]?["permission"] as? String,"insights")
@@ -213,13 +253,17 @@ final class FleetCoverageTests: XCTestCase {
       let grants:[FleetCapability:FleetCapability] = [
         .storageControl:.storage, .costControl:.costs, .indexControl:.insights, .incidentControl:.insights
       ]
+      let administrative:[FleetCapability:Set<FleetCapability>] = [
+        .storagePurge:[.storage,.storageControl], .archiveControl:[.insights,.indexControl],
+        .financeRestore:[.costs,.costControl]
+      ]
       for operation in FleetChange.Operation.allCases {
         let name = operation.rawValue
         let row = try XCTUnwrap(list.first { $0["name"] as? String == name },name)
         XCTAssertEqual(row["required"] as? String,operation.scope.rawValue,name)
         var required = [operation.scope.rawValue]
         if let read = grants[operation.scope] { required.append(read.rawValue) }
-        if operation.scope == .storagePurge { required += ["storage","storage-control"] }
+        if let extra = administrative[operation.scope] { required += extra.map(\.rawValue) }
         let costs = operation.scope == .incidentControl ? ["costs","costs-control"] : []
         XCTAssertEqual(row["requiresAll"] as? [String],required.sorted(),name)
         XCTAssertEqual(row["requiresForCosts"] as? [String],costs,name)
@@ -240,18 +284,83 @@ final class FleetCoverageTests: XCTestCase {
         XCTAssertTrue(full.permits(control,now:now))
         XCTAssertFalse(full.permits(control,now:now+120))
       }
-      let purge:Set<FleetCapability> = [.storage,.storageControl,.storagePurge]
-      XCTAssertFalse(grant(.operations,purge).valid)
-      for missing in purge {
-        let incomplete = grant(.administrator,purge.subtracting([missing]))
-        XCTAssertFalse(incomplete.permits(.storagePurge,now:now))
+      for (control,requirements) in administrative {
+        let scopes = requirements.union([control])
+        XCTAssertFalse(grant(.operations,scopes).valid)
+        for missing in scopes {
+          let incomplete = grant(.administrator,scopes.subtracting([missing]))
+          XCTAssertFalse(incomplete.permits(control,now:now))
+        }
+        let admin = grant(.administrator,scopes)
+        XCTAssertTrue(admin.permits(control,now:now))
+        XCTAssertFalse(admin.permits(control,now:now+120))
       }
-      let admin = grant(.administrator,purge)
-      XCTAssertTrue(admin.permits(.storagePurge,now:now))
-      XCTAssertFalse(admin.permits(.storagePurge,now:now+120))
+      XCTAssertEqual(FleetChange.Operation(rawValue:"index-retention")?.scope,.archiveControl)
+      XCTAssertEqual(FleetChange.Operation(rawValue:"restore-index")?.scope,.archiveControl)
+      XCTAssertEqual(FleetChange.Operation(rawValue:"restore-finance")?.scope,.financeRestore)
       XCTAssertEqual(FleetChange.Operation(rawValue:"health-clear")?.scope,.storagePurge)
       XCTAssertEqual(FleetChange.Operation(rawValue:"folder-scan")?.scope,.storageControl)
       XCTAssertNil(try FleetPolicy.load(),"Inventory may not enroll the controller")
+    }
+  }
+
+  func testArchiveStatusShowsOnlyMaskedBackupSelectorsAndGrantsNoRestore() throws {
+    try checkBackup("index status",grant:"insights",kind:"manual",action:"backup",operation:"restore-index") {
+      try Archive(write:true).save([],changes:[:],samples:[FleetFixtures.impact(now-60).load])
+      return try IndexBackup.capture(IndexDatabase(url:Archive.file),kind:"manual")
+    }
+  }
+
+  func testFinanceBackupSelectorsAreDistinctFromArchiveRestoreAndRequireApproval() throws {
+    try checkBackup("finance backups",grant:"costs",kind:"finance",
+                    action:"finance-backup",operation:"restore-finance") {
+      let change = try FinanceStore().adjust(["--api-budget":"42"],apply:true,revision:nil,now:now)
+      return try XCTUnwrap(change["backup"] as? String)
+    }
+  }
+
+  private func checkBackup(_ tool:String,grant:String,kind:String,action:String,operation:String,
+                           capture:() throws -> String) throws {
+    try FleetDetailFixture.paired(now:now) { remote,owner,target,send in
+      try FleetDetailFixture.matchReporterPlatform(target,now:now)
+      let filename = try EngineContext.$active.withValue(remote) {
+        _ = try FleetControlCommand.run(["grant",owner,"--role","observer","--allow",grant,"--apply"],now:now)
+        return try capture()
+      }
+      let base = ["inspect","studio"] + tool.split(separator:" ").map(String.init) + ["--expected-id",target]
+      let noContact:FleetExchange.Transport = { _,_ in
+        XCTFail("Cache read or observer action attempted a live request")
+        throw FleetOperator.denied
+      }
+      let live = try FleetTools.inspect(FleetControlCommand.Options(base+["--source","live"]),now:now,transport:send)
+      let cached = try FleetTools.inspect(FleetControlCommand.Options(base),now:now+5,transport:noContact)
+      var ids = Set<String>()
+      for result in [live,cached] {
+        let backups = try XCTUnwrap(result["backups"] as? [ObjectMap])
+        XCTAssertEqual(result["backupCount"] as? Int,backups.count)
+        XCTAssertEqual(result["backupsTruncated"] as? Bool,false)
+        let entry = try XCTUnwrap(backups.first { $0["kind"] as? String == kind })
+        let id = try XCTUnwrap(entry["id"] as? String)
+        XCTAssertTrue(FleetID.valid(id))
+        ids.insert(id)
+        let display = try XCTUnwrap(result["display"] as? ObjectMap)
+        let rows = try XCTUnwrap(display["rows"] as? [ObjectMap])
+        let selected = try XCTUnwrap(rows.first { $0["actionID"] as? String == id })
+        XCTAssertEqual(selected["actionKind"] as? String,action)
+        XCTAssertTrue((selected["note"] as? String ?? "").contains(id))
+        let json = String(decoding:try canonical(result),as:UTF8.self)
+        XCTAssertFalse(json.contains(filename))
+        XCTAssertFalse(json.contains(remote.home.path))
+      }
+      XCTAssertEqual(ids.count,1)
+      let id = try XCTUnwrap(ids.first)
+      let history = try FleetTools.inspect(FleetControlCommand.Options(base),now:now+300,transport:noContact)
+      XCTAssertEqual((history["fleet"] as? ObjectMap)?["stale"] as? Bool,true)
+      XCTAssertTrue((history["backups"] as? [ObjectMap])?.contains { $0["id"] as? String == id } == true)
+      let historical = try XCTUnwrap((history["display"] as? ObjectMap)?["rows"] as? [ObjectMap])
+      XCTAssertFalse(historical.contains { $0["actionKind"] != nil || $0["actionID"] != nil })
+      let preview = try FleetControlCommand.Options(["preview","studio",operation,id])
+      XCTAssertThrowsError(try FleetExchange.execute(preview,now:now,transport:noContact))
     }
   }
 

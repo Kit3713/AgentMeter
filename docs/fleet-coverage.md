@@ -23,7 +23,9 @@ agentmeter manage inspect studio storage writers --since 7d --by chain --source 
 agentmeter manage inspect studio storage writers --since 7d --by chain --source cached --json
 ```
 
-Read `fleet.host`, `fleet.machineID`, `fleet.platform`, `fleet.source`, `fleet.sampledAt`, `fleet.ageSeconds`, `fleet.stale`, `fleet.permission` and `fleet.expiresAt` before acting on the numbers. A fresh connection can still return measurements with incomplete coverage, old device readings or unobserved counters. Check each reading's fields as well. Cached reports are keyed by exact typed selection and enrollment. Reading a different period or grouping can require a separate live request. Stale reports remain historical evidence only.
+Check the target in `fleet.host`, `fleet.machineID` and `fleet.platform`. The report's `source`, `sampledAt` and `ageSeconds` describe retrieval. When present, `fleet.observedAt` and `fleet.observationAgeSeconds` describe the underlying reading. Check `fleet.stale` and `fleet.freshUntil` separately from the read permission and its `fleet.expiresAt` deadline. A fresh connection can return older readings or incomplete coverage.
+
+The cache matches the exact selection and enrollment. A different period or grouping can require a separate live request. Stale reports remain useful as history. Restore shortcuts require a fresh backup listing.
 
 | Local question | Managed report names | Read grant |
 |---|---|---|
@@ -35,7 +37,7 @@ Read `fleet.host`, `fleet.machineID`, `fleet.platform`, `fleet.source`, `fleet.s
 | What happened on the host? | `diagnose`, `incidents`, `alerts`, `index status`, `index preview`, `index verify` | `insights` |
 | How did a local model perform? | `lab`, `lab compare`, `lab devices`, `local` | `insights` |
 | How is the monitor configured? | `settings`, `sources` | `insights` |
-| What did it cost? | `finance`, `finance settings`, `finance validate`, `savings`, `prices`, `analytics costs`, `query costs`, `incidents costs` | `costs` |
+| What did it cost? | `finance`, `finance settings`, `finance validate`, `finance backups`, `savings`, `prices`, `analytics costs`, `query costs`, `incidents costs` | `costs` |
 
 The word `live` in `impact live` or `disk live` selects the latest process snapshot. Only `--source live` changes the transport. Add `--sample` to `diagnose`, `impact live` or `disk live` on a supported native macOS or Linux reporter to request a fresh measurement. This requires explicit live access on every use and leaves no cached sample. Windows uses the collector's latest snapshot, where process transfers can include network traffic. See [Storage](storage.md) for the separate measurements of disk I/O, retained space and endurance. A live `lab devices` read checks available device sensors without starting an inference workload.
 
@@ -47,6 +49,7 @@ Detailed identifiers are masked. In `manage tools --json`, each report's `filter
 - **Compare two models.** Request `query --by model`. From the same grouping, take two different `rows[].key` values and request `query --by model --left FIRST --right SECOND`. Leave the default metric in place to receive the comparison. The other eligible groups are `provider-model` and `account-model`.
 - **Compare local inference revisions.** Choose two `modelRevision` values from `lab`. Use `lab compare --vary model --before FIRST --after SECOND`. To compare runtime releases, use `--vary runtime` with two dotted version numbers instead. A comparison uses recorded observations.
 - **Check API-equivalent costs.** The `api-microusd` metric requires `analytics costs` or `query costs` and a separate `costs` grant. Both support the same dimensions and filters as the corresponding usage reports. Use `incidents costs` for unusual costs. The ordinary incidents report omits cost spikes.
+- **Review finance backups.** With a `costs` grant, request `finance backups --limit 20 --offset 0` for masked backup metadata. Increase the offset for later pages. The files remain on the reporter. Finance backup IDs are specific to finance restore.
 
 See the [managed tool and filter reference](fleet-tools.md) for cross-report selectors, including `tree --root`, `tree --state` and the account, model and session IDs accepted by `agents`.
 
@@ -101,7 +104,9 @@ A read grant cannot change the monitoring schedule, start a disk audit, run a fo
 | Write budget, health or footprint schedule, approved folder schedule, health refresh, AI inventory, registered folder scans and bounded disk audit | Operator with `storage` and `storage-control` |
 | Clear imported drive readings | Administrator with `storage`, `storage-control` and `storage-purge` |
 | API budget, electricity rate or hardware cost assumptions | Operator with `costs` and `costs-control` |
+| Restore a selected finance or price history backup | Administrator with `costs`, `costs-control` and `finance-restore` |
 | Bounded index update or a backup on the reporter | Operator with `insights` and `index-control` |
+| Archive retention or restore of a selected backup | Administrator with `insights`, `index-control` and `archive-control` |
 | Poll incidents, acknowledge, undo acknowledgement or clear a selected incident | Operator with `insights` and `incident-control`. Cost incidents also require `costs` and `costs-control` |
 | Polling interval, pause or resume, eligible runtime changes and staged Linux updates | Existing configuration, maintenance, runtime or administrator update procedure |
 
@@ -111,7 +116,11 @@ For incident handling, `poll-incidents [SECONDS]` controls the notification cool
 
 For a bounded import, `update-index [MILLISECONDS]` accepts 1–30,000 milliseconds. The default is one second. For hardware cost, review `hardware-cost USD MONTHS YYYY-MM [PERCENT]` with the purchase amount, amortization period, first month and optional allocated percentage. Use `hardware-cost off` to remove the assumption. Review the settings and costs on the selected machine after applying a change.
 
-Choose project paths, authorize [working-directory matching](storage-work-folder.md), import local drive files, review finance file replacements, configure credentials and pair a phone at the device that owns the data. Discovery uses the controller's network, and a reporter cannot forward a new inspection to a third machine. Missing OS counters still show as unavailable. The controller cannot elevate the reporter's privileges.
+For [managed archive changes](managed-archive.md), request a fresh `index status` report and review the affected records. Where available, `backups` lists the 12 most recent entries with a masked ID, backup type, timestamp and size. Check `backupCount` and `backupsTruncated` for omitted entries. Use `index-retention DAYS|all` to preview retention or `restore-index BACKUP_ID` with an ID returned by that installation. Backups stay on the reporting machine. Review the target and recovery evidence before applying either change.
+
+For [finance recovery](managed-finance-restore.md), use `restore-finance BACKUP_ID` with a current ID from the same machine's `finance backups` report. Verify the type, date and effect on the current settings in the preview. Selecting an arbitrary file for `finance configure --file` requires local access.
+
+Choose project paths, authorize [working-directory matching](storage-work-folder.md), import local drive files, configure credentials and pair a phone at the device that owns the data. Discovery uses the controller's network, and a reporter cannot forward a new inspection to a third machine. Missing OS counters still show as unavailable. The controller cannot elevate the reporter's privileges.
 
 ## Maintaining coverage
 

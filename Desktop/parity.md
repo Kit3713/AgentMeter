@@ -1,6 +1,6 @@
 # AgentMeter platform coverage
 
-AgentMeter 0.7.0 uses the [shared Swift engine](../docs/engine.md) and SQLite archive on every desktop and in the headless clients. Check the installed version with `agentmeter --version`. Older reporters can send fewer fields. A dash means the measurement is missing.
+AgentMeter uses the [shared Swift engine](../docs/engine.md) and SQLite archive on every desktop and in the headless clients. Check the installed version with `agentmeter --version`. Older reporters can send fewer fields. A dash means the measurement is missing.
 
 | Task | macOS native | Windows x64 | Linux x86-64 |
 |---|---|---|---|
@@ -13,6 +13,8 @@ AgentMeter 0.7.0 uses the [shared Swift engine](../docs/engine.md) and SQLite ar
 | [Discover names](../docs/discovery.md) on request | Bonjour | Windows DNS-SD | Optional Avahi |
 | [Dashboard](../README.md#dashboard-and-command-line) | Seven sections and fifteen views | Same | Same |
 | [Scoped management](../docs/fleet-management.md) | Controller and approved targets | Same | Same, plus activation of approved headless packages |
+| [Fleet tool reports](../docs/fleet-coverage.md) | Selected machine, cached and live, saved views and CSV | Same | Same |
+| [Managed diagnostic sample](../docs/fleet-tools.md) | Native CLI | Latest collector reading only | Native CLI |
 | [Fleet aggregator and private phone summary](../FLEET.md) | Desktop, CLI | Desktop, CLI | Desktop, CLI |
 | Remote setup and hub links | Desktop, CLI | Desktop, CLI | Desktop, CLI |
 | Optional watcher | LaunchAgent | Login task | systemd user unit |
@@ -20,9 +22,11 @@ AgentMeter 0.7.0 uses the [shared Swift engine](../docs/engine.md) and SQLite ar
 | AI process impact | Direct and child processes | Direct and child processes | Direct and child processes |
 | Machine disk counters | disk0 | PhysicalDisk total | Whole device-backed block devices |
 | [Space in AI tool folders and build directories](../docs/storage.md) | Local metadata scans | Same | Same |
-| [SSD health](../docs/storage-health.md) | IOKit NVMe | System volume NVMe or reliability counters | NVMe, smartd or temperature only |
+| [SSD health](../docs/storage-health.md) | IOKit NVMe | Local NVMe devices or reliability counters | NVMe, smartd or temperature only |
 | [Foreground disk check](../docs/storage-audit.md) | Process, disk0 and NVMe counters | Completed disk requests where permitted | Eligible cgroup v2 charges and host disk counters |
-| Per-process I/O | macOS storage counters | File, network and device transfers | Process storage counters |
+| Per-process I/O | macOS storage counters | File, network and device transfers | Per-thread storage charges |
+| [Writer history](../docs/storage.md#trace-a-write-spike) | Chains, runs, tools, categories, providers, folders, sessions and jobs | Same groups, with unavailable links shown separately | Same |
+| [Working directory links](../docs/storage-work-folder.md) | Opt-in per registered folder | Unavailable | Opt-in per registered folder |
 | Memory basis | Physical footprint | Working set | RSS |
 | [Device readings](../docs/laboratory.md#hardware-coverage) | Supported Apple accelerators | NVIDIA NVML | NVIDIA NVML and AMDGPU |
 | Worker GPU readings | Process GPU time where exposed | NVML compute memory if available, often absent on WDDM | NVML compute memory if available |
@@ -57,6 +61,7 @@ In Qt use **Diagnostics → Overview** to check thresholds, missing counters, un
 
 ```sh
 agentmeter storage --since 7d --json
+agentmeter storage writers --since 7d --by chain --labels --json
 agentmeter disk --json
 agentmeter impact --by provider --sort write --json
 agentmeter diagnose --json

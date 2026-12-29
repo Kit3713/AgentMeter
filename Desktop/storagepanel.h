@@ -759,6 +759,12 @@ private:
         }));
     }
 
+    static QString drivePrefix(const QJsonObject &item, int index, qsizetype count) {
+        static const QRegularExpression token("\\A[0-9a-f]{32}\\z");
+        const auto id = item.value("driveID").toString();
+        if (token.match(id).hasMatch()) return tr("Drive %1 · ").arg(id.left(8).toUpper());
+        return count > 1 ? tr("Reading %1 · ").arg(index+1) : QString();
+    }
     static QString condition(const QJsonObject &item) {
         const auto state = item.value("state").toString();
         if (state == "denied") return tr("Access denied");
@@ -848,6 +854,7 @@ private:
         const auto pct = summary.value("aiSharePct");
         const auto mode = summary.value("comparison").toString();
         if (transfers) match->setText(tr("Transfers can include network traffic. Disk share is unavailable."));
+        else if (mode == "inclusive-children") match->setText(tr("Older Linux counters can count child writes twice. Write ratios are unavailable."));
         else if (mode == "different-scopes") match->setText(tr("The process and host counters cover different activity."));
         else if (mode == "no-host-writes") match->setText(tr("No host writes in the matched intervals."));
         else if (storage && report.value("comparable").toBool() && pct.isDouble())
@@ -868,7 +875,7 @@ private:
             QStringList readings;
             for (int i=0; i<devices.size() && i<2; ++i) {
                 const auto item = devices[i].toObject();
-                auto line = devices.size() > 1 ? tr("%1 · ").arg(i+1) : QString();
+                auto line = drivePrefix(item,i,devices.size());
                 if (item.value("origin") == "imported") line += tr("Imported · ");
                 line += condition(item);
                 if (item.value("percentUsed").isDouble()) line += tr(" · %1 endurance used").arg(endurance(item));
@@ -1155,7 +1162,7 @@ private:
         for (int i=0; i<devices.size(); ++i) {
             const auto item = devices[i].toObject();
             imported |= item.value("origin") == "imported";
-            const auto prefix = devices.size() > 1 ? tr("%1 · ").arg(i+1) : QString();
+            const auto prefix = drivePrefix(item,i,devices.size());
             lines << QString() << prefix + item.value("scope").toString() + " · " + condition(item)
                   << tr("Source · %1").arg(item.value("source").toString())
                   << tr("Last reading · %1").arg(displayDates.stamp(item.value("sampledAt")))

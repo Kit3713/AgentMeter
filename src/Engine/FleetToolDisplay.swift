@@ -25,6 +25,10 @@ struct FleetToolDisplay {
     if x != 0 && abs(x) < 0.000001 { return x < 0 ? "−<$0.000001" : "<$0.000001" }
     return x.formatted(.currency(code:"USD").precision(.fractionLength(2...6)))
   }
+  private func cents(_ v:Any?) -> String {
+    guard let amount = v as? Int else { return "—" }
+    return cost(Double(amount)/100)
+  }
   private func size(_ input:Any?) -> String {
     guard let value = input as? NSNumber, !isBoolean(value) else { return "—" }
     for (scale,unit) in [(1e12," TB"), (1e9," GB"), (1e6," MB"), (1e3," kB")] where abs(value.doubleValue) >= scale {
@@ -187,6 +191,27 @@ struct FleetToolDisplay {
       if result["impactFresh"] as? Bool != true { partial = true; notes.append("No fresh process sample.") }
     case .alerts:
       show("Alert count",number(result["alertCount"]),"\(number(result["collectionWarnings"])) collection warnings included")
+      if query.details {
+        let status = text(result["quotaState"])
+        let active = "\(number(result["validWindows"])) of \(number(result["reportedWindows"])) windows observed"
+        show("Quota coverage",stale ? "At capture · " + status : status,active)
+        if status != "fresh" {
+          partial = true
+          if status == "not reported" { notes.append("The snapshot has no recorded quota windows.") }
+          else if status == "expired" { notes.append("Every recorded quota window has passed its reset time.") }
+          else { notes.append("Some quota readings are unavailable or stale.") }
+        }
+        for row in records("windows") {
+          let label = masked("Account",row["account"])
+          let span = row["minutes"] as? Int == 300 ? "5h" : "7d"
+          let timing = row["projectedAt"] is NSNull ? "Low allowance" : "Projected exhaustion " + time(row["projectedAt"])
+          show(label,number(row["remainingPct"],"% left"),span + " · " + timing + " · Reset " + time(row["reset"]))
+          selectors(["account":row["account"]])
+        }
+        if status == "fresh" && records("windows").isEmpty {
+          notes.append("No quota alert was triggered in the observed windows.")
+        }
+      }
       notes.append("Inspect Diagnostics for specific issues. Free-form warning text remains on the target.")
     case .claude:
       let usage = object("todayAllClaudeAccounts")
@@ -219,15 +244,32 @@ struct FleetToolDisplay {
       if query.selections != nil { notes.append("Machine totals precede the selected session filters.") }
     case .tree:
       show("Total tokens",number(total["total"]),"\(number(total["records"])) records · Add direct values only")
+      if let sample = coverage["sampleAt"] {
+        show(processLabel,size(total["writtenBytes"]),"\(number(total["writtenKnown"]))/\(number(total["processes"])) processes · \(number(coverage["sampleSeconds"]," s")) ending \(time(sample))")
+        notes.append("Process activity is one sample. Token counts cover the selected interval.")
+      } else {
+        notes.append("No current process counters. Resource coverage · " + text(coverage["resources"]))
+      }
       for entry in data {
         let direct = entry["direct"] as? Row ?? [:], inclusive = entry["inclusive"] as? Row ?? [:]
-        let name = masked(text(entry["kind"]).capitalized,entry["id"])
-        let amount = entry["kind"] as? String == "process" ? size(direct["writtenBytes"]) : number(direct["total"])
-        let basis = entry["kind"] as? String == "process" ? (transfer ? "transfers" : "writes") : "tokens"
-        var note = "\(text(entry["state"])) · Direct \(basis) · \(number(inclusive["total"])) inclusive tokens"
+        let depth = min(12,max(0,entry["depth"] as? Int ?? 0))
+        let prefix = depth == 0 ? "" : String(repeating:"  ",count:depth) + "↳ "
+        let title = entry["tool"] as? String ?? text(entry["kind"]).capitalized
+        let name = prefix + masked(title,entry["id"])
+        let process = entry["kind"] as? String == "process"
+        let amount = process ? size(direct["writtenBytes"]) : number(direct["total"])
+        let basis = process ? (transfer ? "transfers" : "writes") : "tokens"
+        var note = "\(text(entry["state"])) · Direct \(basis)"
+        if let tokens = inclusive["total"] { note += " · \(number(tokens)) inclusive tokens" }
+        if let count = inclusive["processes"] as? Int, count > 0 {
+          let measure = transfer ? "transferred" : "written"
+          note += " · \(size(inclusive["writtenBytes"])) \(measure) in branch (\(number(inclusive["writtenKnown"]))/\(count) observed)"
+        }
         if let parent = entry["parent"] { note += " · " + masked("Parent",parent) }
+        if let code = entry["evidence"] as? String, let detail = ExecutionCommand.evidence[code] { note += "\n" + detail }
         show(name,amount,note)
-        selectors(["root":entry["id"],"account":entry["account"],"model":entry["model"]])
+        selectors(["root":entry["id"],"account":entry["account"],"model":entry["model"],
+                   "session":entry["session"],"helper":entry["helper"],"pid":entry["processID"]])
       }
     case .history:
       let accounts = result["keys"] as? [String] ?? []
@@ -385,7 +427,7 @@ struct FleetToolDisplay {
         if let evidence = item["evidence"] as? Row {
           selectors(["account":evidence["account"],"model":evidence["model"]])
         }
-        if !replay { action("incident",item) }
+        if !stale && !replay { action("incident",item) }
       }
     case .devices:
       for (index,item) in records("devices").enumerated() {
@@ -417,6 +459,14 @@ struct FleetToolDisplay {
         let runtime = text(item["runtime"]) + ((item["runtimeVersion"] as? String).map { " " + $0 } ?? "")
         let label = runtime + " · " + masked("Model",item["model"])
         let info = "\(number(item["completed"])) completed · \(number(item["failures"])) failures · P95 first token \(number(p95," ms"))"
+        if query.details {
+          let names = [("hardwareID","Host"),("backendID","Backend"),("quantizationID","Precision")]
+          let description = names.compactMap { field,name in
+            item[field].map { masked(name,$0) }
+          }.joined(separator:" · ")
+          show(masked("Configuration",item["cohortID"]),number(item["contextTokens"]," context tokens"),
+               description.isEmpty ? "Configuration details unavailable" : description)
+        }
         if query.name == .compare {
           show(label,text(item["assessment"]),"\(number(item["beforeRequests"])) before · \(number(item["afterRequests"])) after")
           selectors(["model":item["model"],"account":item["account"]])
@@ -448,15 +498,61 @@ struct FleetToolDisplay {
     case .financeSettings,.financeValidate:
       show("Settings valid",bool(result["valid"]),"\(number(result["plans"])) plans · \(number(result["bills"])) bills")
       show("Budgets",number(result["budgets"]),"\(number(result["allocations"])) allocations")
-      show("Hardware configured",bool(result["hardware"]),"Electricity configured \(bool(result["electricity"]))")
+      if query.name == .financeSettings && result["hardwareEstimate"] != nil {
+        let budget = object("apiBudget"), hardware = object("hardwareEstimate")
+        if budget.isEmpty { show("Monthly API budget","Off","No global API-equivalent budget") }
+        else { show("Monthly API budget",cents(budget["limitCents"]),"Warning at \(number(budget["warnPct"],"%"))") }
+        show("Electricity rate",cost(result["usdPerKWh"]),"USD per kWh")
+        if hardware.isEmpty { show("Hardware estimate","Off","Amortization is unavailable.") }
+        else {
+          let period = "\(number(hardware["months"])) months from \(text(hardware["from"]))"
+          let share = number(hardware["allocationPct"],"%")
+          show("Hardware purchase",cents(hardware["purchaseCents"]),"\(period) · \(share) allocated to AI")
+        }
+      } else {
+        show("Hardware configured",bool(result["hardware"]),"Electricity configured \(bool(result["electricity"]))")
+      }
+    case .financeBackups:
+      show("Cost backup entries",number(result["backupCount"]),"Files stay on the target. A restore requires a separate administrator preview and approval.")
+      if result["backupsTruncated"] as? Bool == true { notes.append("Use --offset and --limit for additional backup entries.") }
+      if result["partial"] as? Bool == true { notes.append("Some files on this page have missing or invalid metadata.") }
+      for entry in records("backups") {
+        let label = entry["kind"] as? String == "finance" ? "Cost settings" : "Price history"
+        show(label,size(entry["bytes"]),time(entry["createdAt"]) + "\nBackup ID " + text(entry["id"]))
+        if !stale { action("finance-backup",entry) }
+      }
     case .finance:
       show("API equivalent",cost(total["estimatedUSD"]),"\(number(total["pricedRecords"])) priced · \(number(total["unpricedRecords"])) unpriced")
       show("Bills entered",cost(object("observed")["billedUSD"]),"Ledger entries only")
-      show("Monthly fees",cost(object("subscriptions")["monthlyUSD"]),"Configured subscriptions")
+      let fees = object("subscriptions")
+      show("Monthly fees",cost(fees["monthlyUSD"]),"Configured subscriptions")
       let local = object("local")
       show("Local operating cost",cost(local["operatingUSD"]),"Measured lower bound \(cost(local["minimumOperatingUSD"]))")
+      show("Electricity",cost(local["electricityUSD"]),"\(number(local["kWh"]," kWh")) · \(text(local["energySource"]))")
+      show("Hardware",cost(local["amortizationUSD"]),"Allocated amortization for the elapsed month")
+      let forecast = object("forecast")
+      let explanation = ["estimate":"Priced activity","closed-month":"Month complete",
+                         "incomplete-history":"Incomplete usage history","incomplete-pricing":"Missing prices",
+                         "insufficient-history":"Need three consecutive prior days of priced usage"]
+      show("API forecast",cost(forecast["projectedUSD"]),explanation[text(forecast["state"])] ?? "Unavailable")
+      for item in records("budgets") {
+        let scope = item["basis"] as? String == "api" ? "API" : text(item["basis"]).capitalized
+        let label = scope + " budget" + (item["project"] == nil ? "" : " · " + masked("Project",item["project"]))
+        let value = item["usedUSD"] is NSNull && item["minimumUSD"] != nil
+          ? "At least " + cost(item["minimumUSD"]) : cost(item["usedUSD"])
+        show(label,value,"Limit \(cost(item["limitUSD"])) · \(text(item["state"]))")
+        selectors(["project":item["project"]])
+      }
+      for plan in fees["plans"] as? [Row] ?? [] {
+        show(masked("Plan",plan["id"]),cost(plan["monthlyUSD"]),"\(number(plan["availableAccounts"]))/\(number(plan["accounts"])) accounts available · \(number(plan["tokens"])) tokens")
+      }
+      for alternative in local["alternatives"] as? [Row] ?? [] {
+        show(masked("API scenario",alternative["model"]),cost(alternative["estimatedUSD"]),"Difference from local cost \(cost(alternative["differenceUSD"]))")
+      }
+      notes.append("API estimates, subscriptions and recorded bills are separate views. Avoid adding them together.")
       for item in data {
         show(group(item),cost(item["estimatedUSD"]),"\(number(item["records"])) records · \(number(item["unpricedRecords"])) unpriced")
+        groupSelector(item)
       }
     case .prices:
       if query.details {
@@ -507,7 +603,7 @@ struct FleetToolDisplay {
         var note = "\(text(item["state"])) · Change \(size(item["allocatedGrowthBytes"])) · \(time(item["lastScan"])) · \(timing)"
         if let id = item["id"] as? String { note += "\nFolder ID " + id }
         show(masked("Folder",item["id"]),size(item["allocatedBytes"]),note)
-        action("folder",item)
+        if !stale { action("folder",item) }
         for category in item["categories"] as? [Row] ?? [] {
           show("  " + text(category["name"]),size(category["allocatedBytes"]),"Change \(size(category["allocatedGrowthBytes"]))")
         }
@@ -526,6 +622,15 @@ struct FleetToolDisplay {
       show("Schema version",number(result["currentVersion"]),"Target \(number(result["targetVersion"])) · Migration required \(bool(result["migrationRequired"]))")
       show("Coverage",text(coverage["state"]),"Last indexed \(time(coverage["lastIndexed"])) · \(number(coverage["unreadable"])) unreadable")
       if query.name == .indexVerify { show("Integrity",text(result["integrity"]),"Read-only SQLite check") }
+      if query.name == .index, let count = result["backupCount"] {
+        let note = result["backupsTruncated"] as? Bool == true ? "Showing the 12 newest verified entries." : "Recovery files remain on the selected machine."
+        show("Archive backups",number(count),note)
+        for item in records("backups") {
+          guard let id = item["id"] as? String, FleetID.valid(id) else { continue }
+          show(text(item["kind"]).capitalized + " backup",size(item["bytes"]),time(item["createdAt"]) + "\nBackup ID " + id)
+          if !stale { action("backup",item) }
+        }
+      }
     case .settings:
       let thresholds = object("thresholds")
       show("Automatic polling",number(result["pollSeconds"]," s"),"Suspended \(bool(result["suspended"]))")

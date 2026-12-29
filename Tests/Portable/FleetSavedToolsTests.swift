@@ -154,18 +154,12 @@ final class FleetSavedToolsTests:XCTestCase {
       XCTAssertThrowsError(try run(open))
       XCTAssertFalse(fm.fileExists(atPath:FleetToolCache.file.path))
 
-      let peer = FleetPeer(host:"windows-fixture",windows:true,models:false)
-      var report = MachineReport(name:peer.id,platform:"Windows",sample:FleetFixtures.impact(now))
-      let machineID = FleetID.make()
-      report.machineID = machineID
-      try FleetHub.add(peer)
-      try FleetHub.save(report,for:peer)
-      _ = try FleetControlCommand.run(["enroll",peer.id,"--id",machineID,"--channel","fixture-ctl","--apply"],now:now)
-      let command = ["save-view","probe-win",peer.id,"diagnose","--sample","--apply"]
+      try FleetDetailFixture.matchReporterPlatform(target,now:now,platform:"Windows")
+      let command = ["save-view","probe-win","studio","diagnose","--sample","--apply"]
       XCTAssertThrowsError(try run(command)) { error in
         XCTAssertEqual((error as? EngineFailure)?.message,FleetTools.sampleRequirement)
       }
-      XCTAssertTrue(try rows(["--host",peer.id]).isEmpty)
+      XCTAssertTrue(try rows(["--host","studio"]).isEmpty)
     }
   }
 
@@ -319,10 +313,7 @@ final class FleetSavedToolsTests:XCTestCase {
 
   func testLiveReadOnlyOnRequestAndCacheFollowsGrantLifetime() throws {
     try FleetDetailFixture.paired(now:now) { remote,actor,target,send in
-      let peer = FleetPeer(host:"studio",windows:false,models:false)
-      var report = MachineReport(name:"studio",platform:FleetInspection.platformName,sample:FleetFixtures.impact(now))
-      report.machineID = target
-      try FleetHub.save(report,for:peer)
+      try FleetDetailFixture.matchReporterPlatform(target,now:now)
       try EngineContext.$active.withValue(remote) {
         _ = try FleetControlCommand.run(["grant",actor,"--role","observer","--allow","insights","--hours","1","--apply"],now:now)
         let db = try Archive(write:true)

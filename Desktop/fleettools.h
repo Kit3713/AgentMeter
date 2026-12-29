@@ -63,6 +63,8 @@ private:
     QLineEdit *before = new QLineEdit;
     QLineEdit *after = new QLineEdit;
     QLabel *heading = new QLabel(tr("Fleet tools"));
+    QPushButton *here = new QPushButton(tr("← This computer"));
+    bool wideGlyphs = false;
     QPushButton *back = new QPushButton(tr("Back"));
     QPushButton *cache = new QPushButton(tr("Read cache"));
     QPushButton *contact = new QPushButton(tr("Review live…"));
@@ -127,6 +129,20 @@ private:
         const auto role = machines->currentData(Qt::UserRole+2).toString();
         return direct && !identity.isEmpty() && !running && (role=="operator" || role=="administrator");
     }
+    bool canManage(const QString &operation) const {
+        const auto role = machines->currentData(Qt::UserRole+2).toString();
+        return canManage() && (!FleetToolAction::adminOperation(operation) ||
+               FleetToolAction::adminEligible(operation,role,actions));
+    }
+    void updateRestoreButtons(qint64 now) {
+        if ((selected.name!="index status" && selected.name!="finance backups") || !body->widget()) return;
+        const bool permitted = canManage(selected.name=="finance backups" ? "restore-finance" : "restore-index");
+        const auto buttons = body->widget()->findChildren<QPushButton *>("fleetToolRestore");
+        for (auto *button : buttons) {
+            const bool current = button->property("backupUntil").toLongLong()>now;
+            button->setEnabled(permitted && current);
+        }
+    }
     void populateActions(QMenu *menu) {
         menu->clear();
         if (!canManage()) menu->addAction(tr("Requires an operator role and fresh connection."))->setEnabled(false);
@@ -140,10 +156,11 @@ private:
             if (!groups.contains(scope)) groups[scope] = menu->addMenu(scope);
             auto *item = groups.value(scope)->addAction(labels.value(name)+"…");
             item->setObjectName("fleetShortcut-"+name);
-            item->setEnabled(canManage() && entry.value("eligibleRole").toBool());
-            item->setToolTip(entry.value("description").toString());
+            item->setEnabled(canManage(name) && entry.value("eligibleRole").toBool());
+            item->setToolTip(FleetToolAction::adminOperation(name) ? FleetToolAction::adminHelp(name) :
+                             entry.value("description").toString());
             connect(item,&QAction::triggered,this,[this,name,ticket=revision] {
-                if (ticket!=revision || !isVisible() || !canManage()) return;
+                if (ticket!=revision || !isVisible() || !canManage(name)) return;
                 handoff = {host,identity,{},name,FleetToolAction::shortcuts().value(name),
                            QDateTime::currentSecsSinceEpoch()+120};
                 leave(true);
@@ -311,7 +328,7 @@ private:
         reviewAction->setVisible(!actions.isEmpty() && !identity.isEmpty());
         filters->setVisible(editable && (current.value("range").toBool() || !FleetFiltersDialog::fields(current).isEmpty()));
         filters->setEnabled(!running && !identity.isEmpty());
-        filters->setText(selected.filters.isEmpty() ? tr("Filters…") : tr("Filters (%1)…").arg(selected.filters.size()));
+        filterLabel();
         exitView->setVisible(!editable);
         savedName->setVisible(!editable);
         savedName->setText(tr("%1 · %2").arg(saved.name,current.value("title").toString()));
@@ -561,11 +578,13 @@ private:
             lines << it.key().mid(2) + (it.value().isEmpty() ? QString() : " · " + it.value());
         if (!saved.active() && item.value("limited").toBool()) lines << tr("Limit · %1").arg(selected.name=="storage writers" ? 100:selected.limit);
         if (!selected.filter.isEmpty()) lines << tr("Includes the selected private group ID.");
-        lines << (liveOnly() ?
-                  tr("This contacts the selected machine over restricted SSH. It requires %1 access. The sample stays in this window only.") :
-                  tr("This contacts the selected machine over restricted SSH and caches its reply here. "
-                     "The target must grant %1 access. This request cannot change settings or start a scan."))
-                .arg(item.value("permission").toString());
+        const auto permission = item.value("permission").toString();
+        const auto purpose = permission=="storage" ? tr("drive readings, folder sizes and masked write activity") :
+            permission=="costs" ? tr("cost estimates, bills, prices and budgets") : tr("activity, usage, quotas and diagnostics");
+        lines << tr("The owner must explicitly grant this controller %1 access on %2 for %3. History sharing alone does not grant it. "
+                    "Confirm to read this report once over restricted SSH.").arg(permission,host,purpose);
+        lines << (liveOnly() ? tr("The sample is excluded from the cache. The request is audited.") :
+                  tr("This computer caches the reply with expiring access. This read cannot change settings or start a folder scan."));
         auto *box = new QMessageBox(QMessageBox::Question,tr("Read %1 from %2?").arg(item.value("title").toString(),host),
                                     {},QMessageBox::Cancel|QMessageBox::Yes,this);
         review = box;
@@ -634,8 +653,12 @@ private:
             status(tr("Report access expired. Check the grant before reading again."));
             return;
         }
-        const auto seconds = qMax<qint64>(0,now-sampled);
-        const auto stale = meta.value("stale").toBool() || seconds>150;
+        // A new reply can contain a process measurement already near its
+        // freshness cutoff. Grant expiry still governs display access.
+        const auto observed = meta.value("observedAt").toInteger(sampled);
+        const auto cutoff = meta.value("freshUntil").toInteger(sampled+151);
+        const auto seconds = qMax<qint64>(0,now-observed);
+        const auto stale = meta.value("stale").toBool() || now>=cutoff || observed>now+5 || now-sampled>150;
         const auto text = seconds<60 ? tr("%1 s ago").arg(seconds) : tr("%1 min ago").arg(seconds/60);
         QStringList parts{meta.value("source")=="live" ? tr("Live read"):tr("Cache"),host,
                           stale ? tr("Stale · %1").arg(text) : text};
@@ -647,9 +670,12 @@ private:
         age->setText(parts.join(" · "));
         const auto style = "font-weight:600;color:" + (stale || partial ? Dashboard::warning : Dashboard::activeColor()).name();
         if (age->styleSheet()!=style) age->setStyleSheet(style);
-        age->setToolTip(tr("Captured %1 · %2 · AgentMeter %3").arg(moment(sampled),
-                            meta.value("platform").toString(),meta.value("version").toString()));
+        auto detail = tr("Captured %1 · %2 · AgentMeter %3").arg(moment(sampled),
+                            meta.value("platform").toString(),meta.value("version").toString());
+        if (meta.contains("observedAt")) detail.prepend(tr("Observed %1 · ").arg(moment(observed)));
+        age->setToolTip(detail);
         age->show();
+        updateRestoreButtons(now);
         if (now<nextCheck || checking) return;
         nextCheck = now + 15;
         checking = true;
@@ -674,6 +700,8 @@ private:
                 return;
             }
             direct = latest.value("controlRoute").toBool();
+            actions = latest.value("actions").toArray();
+            updateRestoreButtons(QDateTime::currentSecsSinceEpoch());
             reason = direct ? QString() : latest.value("reason").toString(tr("Cached reads only."));
             choices = entries(latest);
             enable();
@@ -739,20 +767,25 @@ private:
                 for (bool scan : {false,true}) {
                     const auto action = FleetToolAction::from(row,report,scan);
                     if (action.operation.isEmpty()) continue;
-                    if (!allowed && !explanation) {
-                        auto *warning = label(tr("Actions require an operator enrollment, a fresh connection and separate permission."));
+                    const bool backup = action.operation=="restore-index" || action.operation=="restore-finance";
+                    if ((backup || !allowed) && !explanation) {
+                        const auto title = action.operation=="restore-finance" ? tr("Cost backups") : tr("Archive status");
+                        auto *warning = label(backup ? tr("Restore uses a fresh %1 report. ").arg(title) +
+                            FleetToolAction::adminHelp(action.operation) :
+                            tr("Actions require an operator enrollment, a fresh connection and separate permission."));
                         warning->setObjectName("subtle");
                         layout->addWidget(warning);
                         explanation = true;
                     }
                     auto *button = new QPushButton(action.title);
-                    button->setObjectName(scan ? "fleetToolFolderScan":"fleetToolPrefill");
-                    button->setEnabled(allowed);
+                    button->setObjectName(backup ? "fleetToolRestore" : scan ? "fleetToolFolderScan":"fleetToolPrefill");
+                    if (backup) button->setProperty("backupUntil",action.expires);
+                    button->setEnabled(canManage(action.operation) && action.expires>QDateTime::currentSecsSinceEpoch());
                     if (action.cost) detail->setText(detail->text()+tr("\nRequires insights, incident-control, costs and costs-control."));
                     button->setToolTip(tr("Open a prefilled Fleet action for review. No request is sent yet."));
                     grid->addWidget(button,line++,2,Qt::AlignLeft);
                     connect(button,&QPushButton::clicked,this,[this,action,ticket=revision] {
-                        if (ticket==revision && isVisible() && direct && identity==action.machineID && host==action.host &&
+                        if (ticket==revision && isVisible() && canManage(action.operation) && identity==action.machineID && host==action.host &&
                             action.expires>QDateTime::currentSecsSinceEpoch()) {
                             handoff = action;
                             leave(true);
@@ -780,16 +813,46 @@ private:
         body->show();
         screen->show();
     }
-protected:
-    void resizeEvent(QResizeEvent *event) override {
-        QWidget::resizeEvent(event);
-        const bool narrow = width() < Dashboard::typeSize(820);
+    void filterLabel() {
+        const auto text = selected.filters.isEmpty() ? tr("Filters…") : tr("Filters (%1)…").arg(selected.filters.size());
+        filters->setText(wideGlyphs ? tr("Filter…") : text);
+        filters->setAccessibleName(text);
+        filters->setToolTip(text);
+    }
+    void toolbar() {
+        // Some system fonts use much wider glyphs at the same pixel size.
+        // Keep even the wide layout's intrinsic minimum below laptop width
+        // so Windows can resize it before it delivers the compact event.
+        cache->ensurePolished();
+        const auto metrics = cache->fontMetrics();
+        const auto headerText = tr("← This computer")+tr("Refresh")+tr("Saved views…")+tr("Access");
+        const auto reportText = tr("Back")+tr("Read cache")+tr("Review live…");
+        const bool broad = metrics.horizontalAdvance(headerText)>390 || metrics.horizontalAdvance(reportText)>246;
+        const bool narrow = broad || width() < Dashboard::typeSize(820);
         heading->setVisible(!narrow);
         views->setText(narrow ? tr("Views…"):tr("Saved views…"));
         cache->setText(narrow ? tr("Cache"):tr("Read cache"));
+        if (broad == wideGlyphs) return;
+        wideGlyphs = broad;
+        here->setText(broad ? tr("This computer"):tr("← This computer"));
+        refresh->setIcon(broad ? style()->standardIcon(QStyle::SP_BrowserReload) : QIcon());
+        refresh->setText(broad ? QString() : tr("Refresh"));
+        contact->setText(broad ? tr("Live…") : tr("Review live…"));
+        limit->setMinimumWidth(broad ? 70:103);
+        for (int i=0; i<limit->count(); ++i) {
+            const auto rows = limit->itemData(i).toString();
+            limit->setItemText(i,broad ? rows : tr("%1 rows").arg(rows));
+        }
+        filterLabel();
+    }
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        toolbar();
     }
     void showEvent(QShowEvent *event) override {
         QWidget::showEvent(event);
+        toolbar();
         clock.start(1000);
         reload();
     }
@@ -872,8 +935,8 @@ public:
         }
         auto *header = new QHBoxLayout;
         header->setSpacing(6);
-        auto *here = new QPushButton(tr("← This computer"));
         here->setObjectName("fleetToolLocal");
+        here->setAccessibleName(tr("Return to this computer"));
         heading->setObjectName("heading");
         // This decorative title disappears in the compact toolbar. It
         // cannot contribute a fixed minimum in the expanded toolbar, either.

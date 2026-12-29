@@ -104,6 +104,9 @@ struct StorageWriterDocument {
   }
   var caveat: String {
     if transfers { return "Transfers can include network traffic. These counters cannot identify disk writes or SSD wear." }
+    if summary["comparison"] as? String == "inclusive-children" {
+      return "Older Linux counters can count child writes twice. Narrow the period to newer readings for write ratios."
+    }
     return "Process counters can include deferred writes across drives. A process link cannot prove file ownership or SSD wear."
   }
   var emptyNote: String {

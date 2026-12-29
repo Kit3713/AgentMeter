@@ -54,6 +54,10 @@ enum FleetControlCommand {
     agentmeter manage preview HOST api-budget USD|off | power-rate USD|off
     agentmeter manage preview HOST hardware-cost USD MONTHS YYYY-MM [PERCENT] | hardware-cost off
     agentmeter manage preview HOST update-index [MILLISECONDS] | backup-index | poll-incidents [SECONDS]
+    agentmeter manage preview HOST index-retention DAYS|all | restore-index BACKUP_ID
+    Use an opaque backup ID from index status. Both require a verified recovery copy on the target.
+    agentmeter manage preview HOST restore-finance BACKUP_ID
+    Choose an ID from finance backups. The host verifies a recovery copy before replacement.
     Index updates accept 1..30000 ms (default 1000). Repeat with a new approval to continue.
     Folder scans accept 1..30000 ms (default 5000), polls 60..86400 s and acknowledgements
     60..604800 s (both default 3600). Disk audits require 1..30 seconds.
@@ -71,6 +75,8 @@ enum FleetControlCommand {
     Archive and incident actions require insights and index-control or incident-control respectively.
     Cost findings also require costs,costs-control. Administrator adds update and storage-purge.
     Health-clear forgets imported readings only and requires storage,storage-control,storage-purge.
+    Retention and restore require administrator with insights,index-control,archive-control.
+    Restoring cost settings or prices requires administrator with costs,costs-control,finance-restore.
     Grant only explicit operations. Sync usage
     requires both history and usage. Grant duration defaults to 24 hours.
     Sync details requires --allow history,usage,details on the reporter and enrollment

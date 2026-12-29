@@ -45,7 +45,7 @@ extension FleetToolQuery.Name {
     case .analytics,.analyticsCosts:
       return ["--details","--unassigned-agent","--unassigned-helper","--unassigned-project","--unassigned-task"]
     case .query,.queryCosts: return ["--details","--compare"]
-    case .models,.incidents,.incidentCosts,.agents,.history,.lab,.compare,.prices: return ["--details"]
+    case .models,.incidents,.incidentCosts,.agents,.history,.tree,.lab,.compare,.prices,.finance,.alerts: return ["--details"]
     case .accounts: return ["--models"]
     case .quotas: return ["--latest"]
     case .savings: return ["--calendar"]
@@ -59,7 +59,7 @@ extension FleetToolQuery.Name {
     case .analytics,.analyticsCosts:
       return ["--offset":[0,1_000_000],"--compare-since":[1,4_102_444_800],"--compare-until":[2,4_102_444_801]]
     case .tree: return ["--offset":[0,50_000]]
-    case .prices: return ["--offset":[0,1_000_000]]
+    case .prices,.financeBackups: return ["--offset":[0,1_000_000]]
     case .impact,.disk,.incidents,.incidentCosts: return ["--at":[1,4_102_444_800]]
     default: return [:]
     }

@@ -283,6 +283,9 @@ extension StorageDeviceTests {
         drive(2,now-100,"900"),drive(1,now-100,"200")]),imported:false)
       let first = try rows(run([]))
       XCTAssertEqual(first.count,2)
+      let ids = first.compactMap { $0["driveID"] as? String }
+      XCTAssertEqual(Set(ids).count,2)
+      XCTAssertTrue(ids.allSatisfy(FleetID.valid))
       XCTAssertTrue(first.allSatisfy { $0["scope"] as? String == "physical device" })
       XCTAssertNil((first.first?["change"] as? ObjectMap)?["hostBytesWritten"])
       XCTAssertEqual((first.last?["change"] as? ObjectMap)?["hostBytesWritten"] as? Int,20*512_000)
@@ -297,11 +300,13 @@ extension StorageDeviceTests {
       XCTAssertEqual(status["timedOut"] as? Bool,true)
       XCTAssertEqual(status["readings"] as? Int,1)
       let available = try XCTUnwrap(rows(partial).first)
+      XCTAssertEqual(available["driveID"] as? String,ids.first)
       XCTAssertEqual((available["change"] as? ObjectMap)?["hostBytesWritten"] as? Int,3*512_000)
 
       try StorageDeviceStore.save(.init(sampledAt:now+100,current:[
         drive(1,now+100,"206"),drive(2,now+100,"904")]),imported:false)
       let recovered = try rows(run([],100))
+      XCTAssertEqual(recovered.compactMap { $0["driveID"] as? String },Array(ids.reversed()))
       let changes = recovered.compactMap { $0["change"] as? ObjectMap }
       XCTAssertEqual(changes.compactMap { $0["seconds"] as? Int },[200,100])
       XCTAssertEqual(changes.compactMap { $0["hostBytesWritten"] as? Int },[6*512_000,512_000])

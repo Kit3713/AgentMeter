@@ -1069,6 +1069,13 @@ int main(int argc, char **argv)
         std::fprintf(stderr,"Panel fixture exit %d, stage %d, managed line %d, Windows %d, fonts %d, rejected size %dx%d\n",
             isolated.exitCode(),data.value(0).toInt(),data.value(1).toInt(),data.value(2).toInt(),
             data.value(3).toInt(),data.value(4).toInt(),data.value(5).toInt());
+        QFile layout(dir.path()+"/panel-layout-failure");
+        if (layout.open(QIODevice::ReadOnly) && layout.size() > 0 && layout.size() <= 256) {
+            const auto detail = layout.read(256);
+            static const QRegularExpression safe("\\A[a-zA-Z0-9 ._=+,:/-]{1,256}\\z");
+            if (safe.match(QString::fromLatin1(detail.trimmed())).hasMatch())
+                std::fprintf(stderr,"Synthetic layout details: %s\n",detail.constData());
+        }
     }
     return isolated.exitCode();
 }

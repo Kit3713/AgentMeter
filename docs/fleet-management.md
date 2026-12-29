@@ -76,7 +76,7 @@ agentmeter manage preview studio interval 120
 |---|---|
 | `observer` | `history`, `usage` and `details` for synchronization. `insights`, `storage` and `costs` for individual inspections |
 | `operator` | Observer permissions plus `configuration` for polling, `maintenance` for suspension, `runtime` for model residency and separate `storage-control`, `costs-control`, `index-control` and `incident-control` grants |
-| `administrator` | Operator permissions plus `update` for approved CLI slots and `storage-purge` for imported drive records |
+| `administrator` | Operator permissions plus `update` for approved CLI slots, `storage-purge` for imported drive records, `archive-control` for retention and archive recovery, and `finance-restore` for cost or price backups |
 
 The local enrollment limits the controller. The target grant further narrows permissions and expires after 1–720 hours, default 24. Use `manage label studio --group lab --tags gpu,east --apply` to organize machines. A dash clears a group or tags. Groups can filter the view. They cannot broadcast a command. Each preview addresses exactly one installation.
 
@@ -116,6 +116,10 @@ For a disk audit, inspect `measurement` in the receipt. Windows distinguishes co
 Only an administrator with all three permissions `storage,storage-control,storage-purge` can preview `health-clear`. This operation permanently forgets the reporter’s imported readings, including older values. The preview is bound to that batch. A replacement invalidates the review. Native health observations, source reports and project files remain untouched. Re-import the original reports locally to restore those readings.
 
 For costs, backups, indexing, alerts and acknowledgement intervals, see [managed finance and incidents](managed-finance.md). Cost incidents require both cost permissions in addition to `insights,incident-control`. A budget or incident read never consumes a pending notice.
+
+For [archive retention and restore](managed-archive.md), grant `insights,index-control,archive-control` separately to an administrator. A preview shows the expected change in event and sample counts. The reporter checks its writer lock and creates a verified recovery copy before replacing records. If the collector is busy, let the writer finish or review the request on the target. The controller cannot stop the collector.
+
+To [restore a cost or price backup](managed-finance-restore.md), an administrator needs `costs,costs-control,finance-restore`. The controller can select a verified backup on the reporter by its masked ID. File contents and names stay on the reporter. A price-history change may require restarting clients to use the updated prices.
 
 ### Retire a controller or machine
 

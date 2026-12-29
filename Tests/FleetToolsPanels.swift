@@ -13,6 +13,8 @@ extension DashboardTests {
       var hold = false
       var wrongMachine = false
       var wrongRevision = false
+      var role = "operator"
+      var archiveEligible = true
       var writes = 0
       var shortcut = false
       let pin = String(repeating:"d",count:32)
@@ -52,7 +54,7 @@ extension DashboardTests {
         }
         precondition(Set(args).isDisjoint(with:["--labels","--apply","--start","--refresh","--scan","--path"]))
         if args[1] == "list" {
-          return ["rows":[["host":"demo","machineID":id,"state":"fresh"],
+          return ["rows":[["host":"demo","machineID":id,"state":"fresh","role":role],
                           ["host":"spare","machineID":other,"state":"stale"]]]
         }
         let opening = args[1]=="open-view"
@@ -64,7 +66,11 @@ extension DashboardTests {
             raw["expiresAt"] = now+600
             return raw
           }
-          return ["host":host,"machineID":identity,"tools":tools,"unsupported":FleetTools.unsupported,
+          let actions = FleetChange.Operation.allCases.map { op -> ObjectMap in
+            ["name":op.rawValue,"required":op.scope.rawValue,"eligibleRole":archiveEligible,
+             "requiresPreview":true,"requiresAll":op.requiresAll]
+          }
+          return ["host":host,"machineID":identity,"tools":tools,"unsupported":FleetTools.unsupported,"actions":actions,
                   "enrolled":!revoked,"controlRoute":host == "demo","reason":"Cached reports only."]
         }
         let values:[String]
@@ -80,9 +86,14 @@ extension DashboardTests {
           approved += 1
           if hold { started.signal(); precondition(release.wait(timeout:.now()+5) == .success) }
         } else { precondition(source=="cached") }
-        let info:ObjectMap = ["host":host,"machineID":wrongMachine ? other:identity,"source":source,
+        var info:ObjectMap = ["host":host,"machineID":wrongMachine ? other:identity,"source":source,
                               "sampledAt":now-150,"expiresAt":now+600,"permission":query.permission.rawValue,
                               "stale":true,"platform":"Linux","version":"0.8.0"]
+        if query.name == .index || query.name == .financeBackups {
+          info["sampledAt"] = now
+          info["freshUntil"] = now+90
+          info["stale"] = false
+        }
         var report:ObjectMap = ["tool":query.name.rawValue,"fleet":info,"from":now-86400,"until":now,"display":["rows":[]]]
         if opening { report["view"] = "my-storage"; report["revision"] = wrongRevision ? pin:serial }
         if csv { report["csv"] = wrongRevision ? "changed\n" : "machine,source\ndemo,cached\n" }
@@ -95,6 +106,93 @@ extension DashboardTests {
       precondition(predicate())
     }
     let mock = Mock()
+    let age = FleetObservationAge(["sampledAt":mock.now,"observedAt":mock.now-90,
+                                   "freshUntil":mock.now+1,"stale":false])
+    precondition(age.observed==mock.now-90 && !age.stale(at:mock.now) && age.stale(at:mock.now+1))
+    let legacyAge = FleetObservationAge(["sampledAt":mock.now])
+    precondition(!legacyAge.stale(at:mock.now+150) && legacyAge.stale(at:mock.now+151))
+    precondition(FleetObservationAge(["sampledAt":mock.now,"stale":true]).stale(at:mock.now))
+    let archive = Mock()
+    let admin = FleetToolModel(.init(host:"demo",page:.diagnostics),query:archive.request)
+    admin.start()
+    settle { admin.busy.isEmpty }
+    admin.select(.init(tool:"index status"))
+    settle { admin.busy.isEmpty }
+    precondition(admin.canManage && !admin.canManage("restore-index") && !admin.canManage("index-retention"))
+    archive.role = "administrator"
+    archive.archiveEligible = false
+    admin.start()
+    settle { admin.busy.isEmpty }
+    precondition(!admin.canManage("restore-index") && !admin.canManage("index-retention"))
+    archive.archiveEligible = true
+    admin.start()
+    settle { admin.busy.isEmpty }
+    precondition(admin.canManage("restore-index") && admin.canManage("index-retention"))
+    func backupRows(_ name:FleetToolQuery.Name,stale:Bool = false) -> [ObjectMap] {
+      let backup:ObjectMap = ["id":archive.serial,"kind":name == .index ? "manual" : "price-history",
+                              "createdAt":archive.now-30,"bytes":12345]
+      var display = FleetToolDisplay(query:FleetToolQuery(name:name),result:["backups":[backup],"backupCount":1])
+      let result = display.render(stale:stale,platform:"Linux")
+      return (result["rows"] as? [ObjectMap] ?? []).filter { $0["actionID"] != nil }
+    }
+    let backupRow = backupRows(.index).first!
+    precondition(backupRows(.index,stale:true).isEmpty)
+    let backup = FleetToolAction(item:backupRow,report:admin.snapshot!)!
+    precondition(backup.operation=="restore-index" && backup.record==archive.serial)
+    precondition(FleetToolAction(item:backupRow,report:admin.snapshot!,scan:true)==nil)
+    precondition(FleetToolAction(item:["actionKind":"backup","actionID":"--apply"],report:admin.snapshot!)==nil)
+    precondition(FleetToolAction(item:backupRow,report:["tool":"history","fleet":admin.evidence!])==nil)
+    let restore:ObjectMap = ["arguments":["preview","demo","restore-index"],"fields":[["label":"Backup ID"]]]
+    let retention:ObjectMap = ["arguments":["preview","demo","index-retention"],"fields":[["value":"all"]]]
+    var target:ObjectMap = ["id":"demo","machineID":archive.id,"actions":[restore,retention],"role":"administrator"]
+    let restorePlan = backup.prefill(target)!
+    let locked = (restorePlan["fields"] as? [ObjectMap])?.first
+    precondition(locked?["value"] as? String==archive.serial && locked?["locked"] as? Bool==true)
+    precondition(restorePlan["expectedTarget"] as? String==archive.id && backup.prefill(target,now:archive.now+90)==nil)
+    var prepared:ObjectMap = ["host":"demo","target":archive.id,"operation":"restore-index","required":"archive-control",
+                              "value":archive.serial,"archive":["events":110],"request":archive.pin]
+    precondition(FleetToolAction.matchesPreview(prepared,form:restorePlan,input:[archive.serial]))
+    prepared["target"] = archive.other
+    precondition(!FleetToolAction.matchesPreview(prepared,form:restorePlan,input:[archive.serial]))
+    prepared["target"] = archive.id
+    precondition(!FleetToolAction.matchesPreview(prepared,form:restorePlan,input:[archive.other]))
+    let change = FleetToolAction(shortcut:"index-retention",host:"demo",target:archive.id)!
+    precondition((change.prefill(target)?["fields"] as? [ObjectMap])?.first?["value"] as? String=="all")
+    target["role"] = "operator"
+    precondition(backup.prefill(target)==nil && change.prefill(target)==nil)
+    target["role"] = "administrator"
+    target["machineID"] = archive.other
+    precondition(backup.prefill(target)==nil)
+    admin.preview()
+    precondition(admin.review?.consent(liveOnly:false).contains("explicitly grant this controller insights")==true)
+    admin.tick(now:archive.now+90)
+    precondition(!admin.canManage("restore-index") && archive.approved==0)
+    admin.select(.init(tool:"finance backups"))
+    settle { admin.busy.isEmpty }
+    precondition(admin.canManage("restore-finance") && !admin.canManage("restore-index"))
+    let costRow = backupRows(.financeBackups).first!
+    precondition(backupRows(.financeBackups,stale:true).isEmpty)
+    precondition(FleetToolAction(item:backupRow,report:admin.snapshot!)==nil)
+    let financeBackup = FleetToolAction(item:costRow,report:admin.snapshot!)!
+    let restoreFinance:ObjectMap = ["arguments":["preview","demo","restore-finance"],
+                                    "fields":[["label":"Cost backup ID"]]]
+    target = ["id":"demo","machineID":archive.id,"actions":[restoreFinance],"role":"administrator"]
+    let financePlan = financeBackup.prefill(target)!
+    let financeKey = (financePlan["fields"] as? [ObjectMap])?.first
+    precondition(financeKey?["value"] as? String==archive.serial && financeKey?["locked"] as? Bool==true)
+    precondition(!FleetToolAction.matchesPreview(prepared,form:financePlan,input:[archive.serial]))
+    prepared["operation"] = "restore-finance"
+    prepared["required"] = "finance-restore"
+    prepared["financeRestore"] = ["backupID":archive.serial,"kind":"price-history"]
+    precondition(!FleetToolAction.matchesPreview(prepared,form:financePlan,input:[archive.serial]))
+    prepared.removeValue(forKey:"archive")
+    precondition(FleetToolAction.matchesPreview(prepared,form:financePlan,input:[archive.serial]))
+    precondition(!FleetToolAction.matchesPreview(prepared,form:restorePlan,input:[archive.serial]))
+    target["role"] = "operator"
+    precondition(financeBackup.prefill(target)==nil)
+    admin.tick(now:archive.now+90)
+    precondition(!admin.canManage("restore-finance") && archive.approved==0)
+    admin.stop()
     let model = FleetToolModel(.init(page:.storage),query:mock.request)
     model.start()
     settle { model.busy.isEmpty }
@@ -124,6 +222,7 @@ extension DashboardTests {
     precondition(mock.queries.count==calls && model.selection.tool=="storage")
     model.preview()
     precondition(model.review?.arguments==shortcut.read && model.review?.summary.contains("my-storage")==true)
+    precondition(model.review?.consent(liveOnly:false).contains("explicitly grant this controller storage")==true)
     model.confirm(model.review!)
     settle { model.busy.isEmpty }
     precondition(mock.approved==1 && mock.queries.last?[1]=="open-view")
@@ -268,6 +367,7 @@ extension DashboardTests {
     precondition(mock.queries.count==prior && model.snapshot==nil)
     model.preview()
     precondition(model.review?.summary.contains("one-time")==true)
+    precondition(model.review?.consent(liveOnly:true).contains("excluded from the cache")==true)
     model.review = nil
     let analytics = model.tools.first { $0.id=="analytics" }!
     let byAccount = FleetToolSelection(tool:"analytics",group:"account",
@@ -283,6 +383,7 @@ extension DashboardTests {
     settle { model.busy.isEmpty }
     precondition(mock.queries.last!.contains("2026-01") && mock.queries.last!.contains("project"))
     model.preview()
+    precondition(model.review?.consent(liveOnly:false).contains("explicitly grant this controller costs")==true)
     model.confirm(model.review!)
     settle { model.busy.isEmpty }
     precondition(mock.approved==1 && model.evidence?["source"] as? String == "live")

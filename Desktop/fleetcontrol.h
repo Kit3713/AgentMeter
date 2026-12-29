@@ -66,6 +66,7 @@ struct FleetToolAction {
             {"footprint-schedule","Schedule AI folder scans"},{"folders-scan","Measure registered folders"},
             {"write-budget","Set weekly write warning"},{"api-budget","Set API budget"},{"power-rate","Set electricity price"},
             {"hardware-cost","Set hardware cost"},
+            {"index-retention","Change archive retention"},
             {"update-index","Index new usage"},{"backup-index","Back up the archive"},{"poll-incidents","Poll incidents"},
             {"load","Load model in LM Studio"},{"unload","Unload LM Studio instance"},
             {"interval","Change polling interval"},{"suspend","Suspend polling"},{"resume","Resume polling"},
@@ -76,6 +77,31 @@ struct FleetToolAction {
         static const QRegularExpression key("\\A[0-9a-f]{32}\\z");
         return key.match(value).hasMatch();
     }
+    static bool adminOperation(const QString &name) {
+        return name=="restore-index" || name=="index-retention" || name=="restore-finance";
+    }
+    static QString adminHelp(const QString &name) {
+        if (name=="restore-finance")
+            return QStringLiteral("Requires an administrator with costs, costs-control and finance-restore access.");
+        return QStringLiteral("Requires an administrator with insights, index-control and archive-control access.");
+    }
+    static QString adminScope(const QString &name) {
+        return name=="restore-finance" ? QStringLiteral("finance-restore") : QStringLiteral("archive-control");
+    }
+    static bool adminEligible(const QString &name,const QString &role,const QJsonArray &catalog) {
+        if (!adminOperation(name) || role!="administrator") return false;
+        for (const auto &item : catalog) {
+            const auto entry = item.toObject();
+            if (entry.value("name")!=name) continue;
+            const auto grants = entry.value("requiresAll").toArray();
+            const bool finance = name=="restore-finance";
+            return entry.value("eligibleRole").toBool() && entry.value("requiresPreview").toBool() &&
+                entry.value("required")==adminScope(name) && grants.size()==3 &&
+                grants.contains(finance ? "costs":"insights") && grants.contains(finance ? "costs-control":"index-control") &&
+                grants.contains(adminScope(name));
+        }
+        return false;
+    }
     static FleetToolAction from(const QJsonObject &item,const QJsonObject &report,bool scan = false) {
         FleetToolAction value;
         const auto meta = report.value("fleet").toObject();
@@ -85,7 +111,19 @@ struct FleetToolAction {
         const auto now = QDateTime::currentSecsSinceEpoch();
         value.expires = meta.value("expiresAt").toInteger();
         if (value.host.isEmpty() || !id(value.machineID) || !id(value.record) || value.expires<=now) return {};
-        if (report.value("tool")=="storage folders" && item.value("actionKind")=="folder") {
+        const bool archive = report.value("tool")=="index status" && item.value("actionKind")=="backup" &&
+                             meta.value("permission")=="insights";
+        const bool finance = report.value("tool")=="finance backups" && item.value("actionKind")=="finance-backup" &&
+                             meta.value("permission")=="costs";
+        if (!scan && (archive || finance)) {
+            const auto captured = meta.value("sampledAt").toInteger();
+            if (captured<=0 || captured>4102444800LL) return {};
+            value.operation = finance ? "restore-finance" : "restore-index";
+            value.title = finance ? "Restore cost data…" : "Restore archive…";
+            const auto cutoff = meta.value("freshUntil").toInteger(captured+151);
+            value.expires = meta.value("stale").toBool() || captured>now+5 ? 0 :
+                qMin(value.expires,qMin(cutoff,captured+151));
+        } else if (report.value("tool")=="storage folders" && item.value("actionKind")=="folder") {
             value.operation = scan ? "folder-scan" : "folder-schedule";
             value.title = scan ? "Scan…" : "Schedule…";
         } else if (!scan && (report.value("tool")=="incidents" || report.value("tool")=="incidents costs") &&
@@ -103,10 +141,11 @@ struct FleetToolAction {
     QJsonObject prefill(const QJsonObject &row) const {
         if (expires<=QDateTime::currentSecsSinceEpoch() || row.value("id")!=host ||
             !id(machineID) || row.value("machineID")!=machineID) return {};
+        if (adminOperation(operation) && row.value("role")!="administrator") return {};
         if (record.isEmpty()) {
             if (!shortcuts().contains(operation)) return {};
         } else if (!id(record) ||
-            !QStringList{"folder-scan","folder-schedule","incident-ack","incident-unack","incident-clear"}.contains(operation))
+            !QStringList{"folder-scan","folder-schedule","incident-ack","incident-unack","incident-clear","restore-index","restore-finance"}.contains(operation))
             return {};
         for (const auto &entry : row.value("actions").toArray()) {
             auto form = entry.toObject();
@@ -124,11 +163,24 @@ struct FleetToolAction {
             }
             form["expectedTarget"] = machineID;
             form["selectedUntil"] = qMin(expires,QDateTime::currentSecsSinceEpoch()+120);
-            const QString warning = cost ? "Cost incidents require insights, incident-control, costs and costs-control.\n":"";
+            QString warning = cost ? "Cost incidents require insights, incident-control, costs and costs-control.\n":"";
+            if (adminOperation(operation)) warning += adminHelp(operation)+"\n";
             form["effect"] = "Machine · "+host+"\nInstallation · "+machineID+"\n"+warning+form.value("effect").toString();
             return form;
         }
         return {};
+    }
+    static bool matchesPreview(const QJsonObject &response,const QStringList &args) {
+        const auto operation = args.value(2);
+        if (args.value(0)!="preview" || !adminOperation(operation) || !args.contains("--expected-id")) return true;
+        if (args.size()!=6 || args.at(4)!="--expected-id" || !id(response.value("request").toString()) ||
+            response.value("target")!=args.at(5) || response.value("host")!=args.at(1) ||
+            response.value("required")!=adminScope(operation) || response.value("operation")!=operation ||
+            response.value("value")!=args.at(3)) return false;
+        if (operation=="restore-finance")
+            return !response.contains("archive") &&
+                   response.value("financeRestore").toObject().value("backupID")==args.at(3);
+        return response.value("archive").isObject() && !response.contains("financeRestore");
     }
 };
 
@@ -324,6 +376,9 @@ private:
         if (operation=="restore-index")
             return {"Restore backup","Restoring replaces the selected machine’s archive. Verify the backup and check for newer measurements before applying. "
                     "Requires administrator access and archive-control permission."};
+        if (operation=="restore-finance")
+            return {"Restore cost data","Restoring replaces cost settings or price history on the selected machine. Verify the backup type, changes and restart instructions. "
+                    "Requires administrator access and finance-restore permission."};
         return {};
     }
     bool acceptReview(const QString &title, const QString &description, qint64 expires = 0,
@@ -354,6 +409,7 @@ private:
         QDialog dialog(this);
         dialog.setWindowTitle(form.value("title").toString());
         QFormLayout body(&dialog);
+        body.setRowWrapPolicy(QFormLayout::WrapLongRows);
         QLabel explanation(form.value("effect").toString());
         explanation.setTextFormat(Qt::PlainText);
         explanation.setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -377,6 +433,11 @@ private:
                 auto *input=new QLineEdit(value,&dialog);
                 input->setReadOnly(field.value("locked").toBool());
                 input->setMaxLength(256);
+                if (input->isReadOnly() && FleetToolAction::id(value)) {
+                    input->ensurePolished();
+                    input->setMinimumWidth(input->fontMetrics().horizontalAdvance(value)+36);
+                    input->setCursorPosition(0);
+                }
                 input->setAccessibleName(name);
                 readers.append([input] { return input->text().trimmed(); });
                 body.addRow(name,input);
@@ -450,7 +511,7 @@ private:
                 message->show();
                 return;
             }
-            const auto description=result.value("description").toString();
+            auto description=result.value("description").toString();
             if (description.isEmpty()) return;
             QStringList next;
             qint64 expires = 0;
@@ -458,6 +519,14 @@ private:
                 const auto id=result.value("request").toString();
                 expires = result.value("expires").toInteger();
                 if (id.isEmpty() || result.value("phase")!="prepared" || expires <= 0) return;
+                if (!FleetToolAction::matchesPreview(result,args)) {
+                    message->setText("The preview did not match the selected machine and operation. Refresh the report and review again.");
+                    message->show();
+                    return;
+                }
+                if (verb=="preview" && (args.value(2)=="restore-index" || args.value(2)=="restore-finance") &&
+                    FleetToolAction::id(args.value(3)) && !description.contains(args.value(3)))
+                    description.prepend("Selected backup ID · "+args.value(3)+"\n");
                 next<<"apply"<<args.value(1)<<id<<"--apply";
             } else {
                 const auto expected=result.value("revision").toString();

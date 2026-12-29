@@ -2,6 +2,27 @@ import Foundation
 import XCTest
 @testable import AgentMeterEngine
 
+extension FleetDetailFixture {
+  /// A simulated reporter answers with its compiled platform. Keep the
+  /// direct route and the received report in agreement, including Windows.
+  static func matchReporterPlatform(_ target:String,now:Int,platform:String = FleetInspection.platformName) throws {
+    let host = "studio"
+    let registered = try XCTUnwrap(FleetHub.list().first { $0.id == host })
+    let peer = FleetPeer(host:host,windows:platform == "Windows",models:false)
+    if registered.windows != peer.windows {
+      try FleetHub.remove(registered)
+      _ = try FleetControlCommand.run(["forget",host,"--apply"],now:now)
+      try FleetHub.add(peer)
+    }
+    var report = MachineReport(name:host,platform:platform,sample:FleetFixtures.impact(now))
+    report.machineID = target
+    try FleetHub.save(report,for:peer)
+    if registered.windows != peer.windows {
+      _ = try FleetControlCommand.run(["enroll",host,"--id",target,"--channel","restricted","--apply"],now:now)
+    }
+  }
+}
+
 final class FleetToolCSVTests:XCTestCase {
   private typealias Options = FleetControlCommand.Options
   private let now = 1_799_800_000
@@ -12,10 +33,7 @@ final class FleetToolCSVTests:XCTestCase {
 
   private func pair(_ test:(String,@escaping FleetExchange.Transport) throws -> Void) throws {
     try FleetDetailFixture.paired(now:now) { remote,owner,target,send in
-      let peer = FleetPeer(host:"studio",windows:false,models:false)
-      var report = MachineReport(name:peer.id,platform:FleetInspection.platformName,sample:FleetFixtures.impact(now))
-      report.machineID = target
-      try FleetHub.save(report,for:peer)
+      try FleetDetailFixture.matchReporterPlatform(target,now:now)
       try EngineContext.$active.withValue(remote) {
         let grant = ["grant",owner,"--role","observer","--allow","storage,insights,costs","--hours","1","--apply"]
         _ = try FleetControlCommand.run(grant,now:now)
@@ -175,6 +193,38 @@ final class FleetToolCSVTests:XCTestCase {
       let csv = AnalyticsExport.csv(report,context:context)
       XCTAssertTrue(csv.contains("\"'" + value + "\""))
       XCTAssertTrue(csv.contains(",-5,"))
+    }
+  }
+
+  func testDesktopBridgeReturnsVerifiedMetadataForACachedFile() throws {
+    // The desktop bridge uses the current time, so anchor both synthetic
+    // profiles to one reading taken when the test starts.
+    let stamp = epoch()
+    try FleetDetailFixture.paired(now:stamp) { remote,owner,target,send in
+      try FleetDetailFixture.matchReporterPlatform(target,now:stamp)
+      _ = try EngineContext.$active.withValue(remote) {
+        try FleetControlCommand.run(["grant",owner,"--role","observer","--allow","storage","--apply"],now:stamp)
+      }
+      let inspect = ["inspect","studio","storage","writers"]
+      _ = try FleetTools.inspect(Options(inspect+["--source","live"]),now:stamp,transport:send)
+      let saved = try FleetControlCommand.run(["save-view","builds","studio","storage","writers","--apply"],now:stamp)
+      let revision = try XCTUnwrap(saved["revision"] as? String)
+      let profile:ObjectMap = ["home":home.path,"storage":support.path,"accounts":[],"fleetFolder":"not-absolute"]
+      for route in [inspect, ["open-view","builds","--revision",revision]] {
+        let args = ["manage"] + route + ["--expected-id",target,"--source","cached","--csv"]
+        let request:ObjectMap = ["schema":1,"args":args,"context":profile]
+        let result = try EngineBridge.reply(JSONSerialization.data(withJSONObject:request))
+        let fleet = try XCTUnwrap(result["fleet"] as? ObjectMap)
+        XCTAssertEqual(fleet["source"] as? String,"cached")
+        XCTAssertEqual(fleet["machineID"] as? String,target)
+        XCTAssertEqual(fleet["sampledAt"] as? Int,stamp)
+        XCTAssertEqual(result["tool"] as? String,"storage writers")
+        XCTAssertEqual(result["view"] as? String,route == inspect ? nil : "builds")
+        XCTAssertEqual(result["revision"] as? String,route == inspect ? nil : revision)
+        let header = try XCTUnwrap(result["csv"] as? String)
+        XCTAssertTrue(header.contains("childWriteBytes"))
+        XCTAssertFalse(header.contains(home.path))
+      }
     }
   }
 }

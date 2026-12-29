@@ -24,6 +24,8 @@ enum FleetCapability: String, Codable, CaseIterable {
   case storage, insights, costs
   case storageControl = "storage-control", costControl = "costs-control"
   case storagePurge = "storage-purge"
+  case archiveControl = "archive-control"
+  case financeRestore = "finance-restore"
   case indexControl = "index-control", incidentControl = "incident-control"
 }
 
@@ -52,7 +54,9 @@ struct FleetGrant: Codable, Equatable {
       (!allow.contains(.details) || allow.contains(.usage)) &&
       (!allow.contains(.storageControl) || allow.contains(.storage)) &&
       (!allow.contains(.storagePurge) || allow.contains(.storageControl)) &&
+      (!allow.contains(.archiveControl) || allow.contains(.indexControl)) &&
       (!allow.contains(.costControl) || allow.contains(.costs)) &&
+      (!allow.contains(.financeRestore) || allow.contains(.costControl)) &&
       (allow.isDisjoint(with:[.indexControl,.incidentControl]) || allow.contains(.insights)) &&
       (1...4_102_444_800).contains(expires)
   }

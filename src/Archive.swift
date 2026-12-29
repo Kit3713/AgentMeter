@@ -17,12 +17,13 @@ final class Archive: IndexDatabase {
   private var visible: String { ids.values.map(String.init).joined(separator: ",") }
   private(set) var inserted = 0
 
-  init(write: Bool = false, url: URL = Archive.file, resolveSessions: Bool = true) throws {
+  init(write: Bool = false, url: URL = Archive.file, resolveSessions: Bool = true,
+       registerSources: Bool = true) throws {
     try super.init(url:url, write:write, create:write)
     version = try IndexSchema.prepare(self, write:write)
     try rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='telemetry'") { _ in hasTelemetry = true }
     try rows("SELECT 1 FROM sqlite_master WHERE type='table' AND name='helper_links'") { _ in hasHelpers = true }
-    try registerProfiles(write:write)
+    try registerProfiles(write:write && registerSources)
     // Earlier versions indexed subagents by filename. Resolve them from existing
     // cursor metadata without discarding history or rereading transcripts.
     let claude = ids.keys.filter { sources[$0].kind == 1 }
