@@ -28,6 +28,10 @@ The Mac build produces AgentMeter.app. To test the installer locally, run `bash 
 
 On Linux, install Swift and the SQLite development headers, then run `swift test` and `swift run agentmeter report --name demo`. Tests use synthetic events or local process counters. No provider login is required.
 
+## Fleet coverage
+
+Build each tool for this computer and for an explicitly selected managed machine. Follow the [project requirements](AGENTS.md) and [Fleet coverage guide](docs/fleet-coverage.md). Add the typed report or permissioned action to the controller, preserve units and missing values, and test both paths with the same synthetic input. Explain device-specific requirements in the controller. Run `python3 -B Tests/fleet_coverage.py CLI` against the built executable alongside the Swift and desktop tests.
+
 ## What helps a patch get reviewed
 
 1. Keep unrelated formatting and refactors separate. Explain the problem and the user-visible change.

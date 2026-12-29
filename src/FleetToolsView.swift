@@ -14,6 +14,53 @@ struct FleetToolLaunch {
   }
 }
 
+/// Hand a selection to Management without forwarding a remote operation.
+/// The controller rechecks the receiver against its own current forms. This
+/// only pre-fills the first field. Review and Apply remain separate choices.
+struct FleetToolAction {
+  let host: String, machineID: String, record: String, operation: String, title: String
+  let expires: Int
+
+  init?(item:ObjectMap, report:ObjectMap, now:Int = epoch()) {
+    guard let fleet = report["fleet"] as? ObjectMap,
+          let host = fleet["host"] as? String, MachineReport.validName(host),
+          let target = fleet["machineID"] as? String, FleetID.valid(target),
+          let key = item["actionID"] as? String, FleetID.valid(key),
+          let until = fleet["expiresAt"] as? Int, until > now else { return nil }
+    if report["tool"] as? String == "storage folders", item["actionKind"] as? String == "folder" {
+      operation = "folder-schedule"
+      title = "Schedule…"
+    } else if report["tool"] as? String == "incidents", item["actionKind"] as? String == "incident" {
+      switch item["state"] as? String {
+      case "acknowledged": operation = "incident-unack"; title = "Resume…"
+      case "recovered": operation = "incident-clear"; title = "Dismiss…"
+      case "open","active","cooldown": operation = "incident-ack"; title = "Acknowledge…"
+      default: return nil
+      }
+    } else { return nil }
+    self.host = host
+    machineID = target
+    record = key
+    expires = until
+  }
+
+  func prefill(_ row:ObjectMap, now:Int = epoch()) -> ObjectMap? {
+    let args = ["preview",host,operation]
+    guard expires > now, row["id"] as? String == host, row["machineID"] as? String == machineID,
+          let forms = row["actions"] as? [ObjectMap],
+          var form = forms.first(where: { $0["arguments"] as? [String] == args }),
+          var fields = form["fields"] as? [ObjectMap], fields.count == (operation=="folder-schedule" ? 2:1),
+          (fields[0]["choices"] as? [String] ?? []).isEmpty else { return nil }
+    fields[0]["value"] = record
+    fields[0]["locked"] = true
+    form["fields"] = fields
+    form["expectedTarget"] = machineID
+    form["selectedUntil"] = min(expires,now+120)
+    form["effect"] = "Machine · " + host + "\nInstallation · " + machineID + "\n" + (form["effect"] as? String ?? "")
+    return form
+  }
+}
+
 /// Local, controller-created catalog entries. A remote response can supply
 /// numbers and opaque IDs, never the command verb, source or destination.
 struct FleetToolChoice: Identifiable {
@@ -21,9 +68,10 @@ struct FleetToolChoice: Identifiable {
   let summary: String, display: String, access: String
   let expires: Int?
   let arguments: [String], groups: [String], metrics: [String]
-  let ranged: Bool
+  let filters:[String:[String]]
+  let ranged: Bool, limited: Bool, pair: Bool
   var available: Bool { !arguments.isEmpty }
-  var label: String { (area.isEmpty ? "" : area + " · ") + title }
+  var label: String { area == title && !page.isEmpty ? page : title }
   init?(_ item: ObjectMap, local: Bool = false) {
     guard let name = item["name"] as? String, !name.isEmpty else { return nil }
     let args = item["arguments"] as? [String] ?? []
@@ -41,20 +89,61 @@ struct FleetToolChoice: Identifiable {
     arguments = local ? [] : args
     groups = item["groups"] as? [String] ?? []
     metrics = item["metrics"] as? [String] ?? []
+    filters = (item["filters"] as? [String:[String]] ?? [:]).filter { FleetToolSelection.allowed.contains($0.key) }
     ranged = item["range"] as? Bool == true
+    limited = item["limited"] as? Bool == true
+    pair = item["pairs"] as? Bool == true || name == "lab compare"
   }
 }
 
 struct FleetToolSelection: Equatable {
   static let periods = ["1h","6h","24h","7d","30d","90d"]
+  static let allowed:Set<String> = ["--account","--session","--helper","--model","--agent","--project","--task",
+    "--provider","--hour","--weekday","--state","--scope","--sort","--runtime","--left","--right","--vary","--root"]
   var tool: String
   var since = "7d"
   var until: String?
   var group = ""
   var metric = ""
   var month = ""
+  var before = "", after = ""
+  var limit = 20
   var filter: String?
   var filterBy: String?
+  var filters = [String:String]()
+  var modelComparison:Bool { filters["--vary"] == "model" }
+  var pairReady:Bool {
+    if modelComparison { return before != after && FleetID.valid(before) && FleetID.valid(after) }
+    return Self.pairValid(before,after)
+  }
+  var pairHint:String {
+    modelComparison ? "Enter two different 32-character revision IDs from Model lab." :
+       "Enter two different numeric runtime versions, such as 1.0 and 1.1."
+  }
+
+  func filterIssue(_ choice:FleetToolChoice) -> String? {
+    for (key,value) in filters {
+      guard let allowed = choice.filters[key],
+            allowed.isEmpty ? FleetID.valid(value) : allowed.contains(value) else {
+        return "Use the listed choices or a 32-character ID from this machine’s report."
+      }
+    }
+    if choice.id == "accounts" && filters.count > 1 { return "Choose either an account or a provider." }
+    if filters["--left"] != nil || filters["--right"] != nil {
+      guard let a = filters["--left"], let b = filters["--right"], a != b else {
+        return "Choose two different model group IDs from the same report."
+      }
+      guard ["model","provider-model","account-model"].contains(group),
+            metric.isEmpty || metric == choice.metrics.first else {
+        return "For a comparison use model, provider-model or account-model grouping and the default metric."
+      }
+    }
+    return nil
+  }
+  static func pairValid(_ a:String, _ b:String) -> Bool {
+    let version = #"\A[0-9]{1,5}(\.[0-9]{1,5}){1,3}\z"#
+    return a != b && [a,b].allSatisfy { $0.utf8.count <= 23 && $0.range(of:version,options:.regularExpression) != nil }
+  }
   var interval: String {
     if let until, let a = Int(since), let b = Int(until) {
       return dateAt(a).formatted(date:.abbreviated,time:.shortened) + " – " +
@@ -64,7 +153,7 @@ struct FleetToolSelection: Equatable {
   }
 
   func arguments(for choice: FleetToolChoice) -> [String]? {
-    guard choice.id == tool, choice.available else { return nil }
+    guard choice.id == tool, choice.available, filterIssue(choice) == nil else { return nil }
     var args = choice.arguments
     if choice.ranged {
       args += ["--since",since]
@@ -84,12 +173,22 @@ struct FleetToolSelection: Equatable {
       else { return nil }
       args += ["--month",month]
     }
+    if choice.pair || !before.isEmpty || !after.isEmpty {
+      guard choice.pair && pairReady else { return nil }
+      args += ["--before",before,"--after",after]
+    }
     if choice.id == "storage writers" {
       args += ["--limit","100"]
       if let filterBy, let filter {
         guard choice.groups.contains(filterBy), FleetToolQuery.validFilter(filter) else { return nil }
         args += ["--filter-by",filterBy,"--filter",filter]
       }
+    } else if choice.limited && limit != 20 {
+      guard [50,100].contains(limit) else { return nil }
+      args += ["--limit",String(limit)]
+    }
+    for key in filters.keys.sorted() {
+      if let value = filters[key] { args += [key,value] }
     }
     return args
   }
@@ -142,23 +241,66 @@ final class FleetToolModel: ObservableObject {
   @Published private(set) var busy = ""
   @Published private(set) var generation = 0
   @Published private(set) var path = [FleetToolSelection]()
+  @Published private(set) var saved:FleetSavedRoute?
   @Published var review: FleetToolReview?
   private(set) var machineID = ""
   private var route = false
   private var nextValidation = 0
   private var validationInFlight = false
   private let work = DispatchQueue(label:"AgentMeter.FleetTools",qos:.userInitiated)
-  private let query: Query
+  let query: Query
   private let launch: FleetToolLaunch
 
-  init(_ launch: FleetToolLaunch, query: @escaping Query = { try EngineRouter.query($0) }) {
+  init(_ launch: FleetToolLaunch, query: @escaping Query = { args in
+    if ProcessInfo.processInfo.environment["AGENTMETER_TEST_HOME"] != nil && args.contains("live") {
+      throw EngineFailure("Live inspection is disabled in an isolated profile.")
+    }
+    return try EngineRouter.query(args)
+  }) {
     self.launch = launch
     self.query = query
   }
 
   var chosen: FleetToolChoice? { tools.first { $0.id == selection.tool } }
-  var canRead: Bool { !machineID.isEmpty && chosen?.available == true && busy.isEmpty }
+  var areas: [String] {
+    let entries = Set(tools.map(\.area))
+    let primary = DashboardArea.allCases.map(\.title).filter(entries.contains)
+    return primary + entries.subtracting(primary).sorted()
+  }
+  var choices: [FleetToolChoice] {
+    let group = chosen?.area
+    return tools.filter { $0.area == group }
+  }
+  var canRead: Bool {
+    guard !machineID.isEmpty, let choice = chosen, choice.available, busy.isEmpty else { return false }
+    return request(for:choice) != nil
+  }
+  private func request(for choice:FleetToolChoice) -> [String]? {
+    if let saved {
+      guard saved.target == machineID, saved.host == host, saved.tool == choice.id else { return nil }
+      return saved.read
+    }
+    guard let args = selection.arguments(for:choice) else { return nil }
+    return ["inspect",host] + args
+  }
+  func openSaved(_ row:FleetSavedRoute) {
+    guard host == row.host, machineID == row.target,
+          tools.contains(where:{ $0.id == row.tool && $0.available }) else { return }
+    path = []
+    saved = row
+    selection = Self.initial(row.tool)
+    read()
+  }
+  func exitSaved() {
+    guard saved != nil else { return }
+    saved = nil
+    select(Self.initial(selection.tool))
+  }
   var canContact: Bool { route && canRead && chosen?.access != "blocked" }
+  var canManage: Bool {
+    guard let item = hosts.first(where: { $0["host"] as? String == host }) else { return false }
+    return canContact && ["operator","administrator"].contains(item["role"] as? String ?? "")
+  }
   var evidence: ObjectMap? { snapshot?["fleet"] as? ObjectMap }
   var hostTitle: String {
     guard let row = hosts.first(where: { $0["host"] as? String == host }) else { return "Choose a machine" }
@@ -209,7 +351,7 @@ final class FleetToolModel: ObservableObject {
         self.selectHost(wanted)
       } else {
         self.host = ""
-        self.message = self.hosts.isEmpty ? "No machines in the local inventory. Open Fleet to connect a reporter." :
+        self.message = self.hosts.isEmpty ? "Connect a reporter in Fleet → Machines, then enroll it in Management." :
           "Choose a machine to read cached reports. Only a confirmed live request contacts a machine."
       }
     }
@@ -217,10 +359,21 @@ final class FleetToolModel: ObservableObject {
 
   func stop() { clear(); machineID = ""; route = false }
 
+  private func preferredTool(previous:String) -> FleetToolChoice? {
+    if let prior = tools.first(where:{ $0.id == previous }) { return prior }
+    let section = tools.filter { $0.available && $0.area == launch.area }
+    if let same = section.first(where:{ $0.page == launch.page }) { return same }
+    if let first = section.first { return first }
+    return tools.first(where:{ $0.id == "storage" }) ?? tools.first
+  }
+
   func selectHost(_ name:String) {
     guard let item = hosts.first(where: { $0["host"] as? String == name }) else { return }
-    let previous = host == name ? selection : nil
+    // Remember the kind of report. Opaque selections belong to the issuing
+    // machine and grant, so they must never move to another installation.
+    let previous = selection.tool
     clear()
+    if saved?.host != name { saved = nil }
     host = name
     route = false
     machineID = ""
@@ -231,13 +384,9 @@ final class FleetToolModel: ObservableObject {
       guard let self else { return }
       self.tools = (catalog["tools"] as? [ObjectMap] ?? []).compactMap { FleetToolChoice($0) } +
         (catalog["unsupported"] as? [ObjectMap] ?? []).compactMap { FleetToolChoice($0,local:true) }
-      guard let preferred = self.tools.first(where: { $0.id == previous?.tool }) ??
-          self.tools.first(where: { $0.available && $0.area == self.launch.area && $0.page == self.launch.page }) ??
-          self.tools.first(where: { $0.available && $0.area == self.launch.area }) ??
-          self.tools.first(where: { $0.id == "storage" }) ?? self.tools.first
+      guard let preferred = self.preferredTool(previous:previous)
       else { self.message = "No report catalog is available."; return }
-      if let previous, previous.tool == preferred.id { self.selection = previous }
-      else { self.selection = Self.initial(preferred.id) }
+      self.selection = Self.initial(preferred.id)
       guard catalog["host"] as? String == name, catalog["enrolled"] as? Bool == true,
             let identity = catalog["machineID"] as? String, FleetID.valid(identity),
             item["machineID"] as? String == identity else {
@@ -248,6 +397,10 @@ final class FleetToolModel: ObservableObject {
       self.machineID = identity
       self.route = catalog["controlRoute"] as? Bool == true
       self.accessNote = self.route ? "" : (catalog["reason"] as? String ?? "No fresh direct connection. Cached reads only.")
+      if let view = self.saved, view.target != identity || view.tool != preferred.id {
+        self.message = "The saved view belongs to a different installation or report. Exit the view to choose a report."
+        return
+      }
       self.read()
     }
   }
@@ -255,10 +408,14 @@ final class FleetToolModel: ObservableObject {
   static func initial(_ tool:String) -> FleetToolSelection {
     .init(tool:tool,since:tool == "tree" ? "1h" : "7d")
   }
+  func area(_ name:String) {
+    guard let first = tools.first(where: { $0.area == name }) else { return }
+    select(Self.initial(first.id))
+  }
 
   func select(_ next:FleetToolSelection, drill:Bool = false) {
-    guard let choice = tools.first(where: { $0.id == next.tool }),
-          !choice.available || next.arguments(for:choice) != nil else { return }
+    guard saved == nil, let choice = tools.first(where: { $0.id == next.tool }),
+          !choice.available || choice.pair || next.arguments(for:choice) != nil else { return }
     if drill { path = Array((path + [selection]).suffix(12)) }
     else { path = [] }
     selection = next
@@ -284,23 +441,50 @@ final class FleetToolModel: ObservableObject {
   func group(_ value:String) {
     var next = selection
     next.group = value
+    next.filters.removeValue(forKey:"--left")
+    next.filters.removeValue(forKey:"--right")
     select(next,drill:next.until != nil)
+  }
+  func metric(_ value:String) {
+    var next = selection
+    next.metric = value
+    next.filters.removeValue(forKey:"--left")
+    next.filters.removeValue(forKey:"--right")
+    select(next)
+  }
+  func version(_ field:WritableKeyPath<FleetToolSelection,String>, _ value:String) {
+    guard saved == nil, chosen?.pair == true else { return }
+    clear()
+    selection[keyPath:field] = value
+    message = canRead ? "Read the cache for these versions or review a live read." : selection.pairHint
   }
 
   func preview(now:Int = epoch()) {
-    guard canContact, let choice = chosen, let args = selection.arguments(for:choice) else { return }
+    guard canContact, let choice = chosen, let args = request(for:choice) else { return }
     var scope = [choice.summary]
-    if choice.ranged { scope.append("Period · " + selection.interval) }
+    if let saved {
+      scope.append("Saved view · " + saved.id)
+      if !saved.detail.isEmpty { scope.append(saved.detail) }
+    } else if choice.ranged { scope.append("Period · " + selection.interval) }
     if !selection.group.isEmpty { scope.append("Group · " + selection.group) }
     if !selection.metric.isEmpty { scope.append("Metric · " + selection.metric) }
     if !selection.month.isEmpty { scope.append("Month · " + selection.month) }
+    if !selection.before.isEmpty {
+      let comparison = selection.modelComparison ? "Model revision" : "Runtime"
+      scope.append(comparison + " · " + selection.before + " to " + selection.after)
+    }
+    for key in selection.filters.keys.sorted() {
+      if let value = selection.filters[key] { scope.append(key.dropFirst(2).capitalized + " · " + value) }
+    }
+    if saved == nil && choice.limited { scope.append("Limit · " + String(choice.id=="storage writers" ? 100:selection.limit)) }
     if selection.filter != nil { scope.append("Includes the selected private group ID.") }
     review = .init(host:host,machineID:machineID,title:choice.title,permission:choice.permission,
                    query:selection,arguments:args,expiry:now+120,revision:generation,summary:scope.joined(separator:"\n"))
   }
 
   func confirm(_ item:FleetToolReview, now:Int = epoch()) {
-    guard review?.id == item.id, item.revision == generation, item.host == host, item.machineID == machineID,
+    guard review?.id == item.id else { return }
+    guard item.revision == generation, item.host == host, item.machineID == machineID,
           selection == item.query, canContact, item.expiry > now else { review = nil; return }
     review = nil
     read(approved:item.arguments)
@@ -308,24 +492,29 @@ final class FleetToolModel: ObservableObject {
 
   private func read(approved:[String]? = nil) {
     clear()
-    guard canRead, let choice = chosen, let args = selection.arguments(for:choice) else { return }
+    if saved == nil && chosen?.pair == true && !selection.pairReady {
+      message = selection.pairHint
+      return
+    }
+    guard canRead, let choice = chosen, let args = request(for:choice) else { return }
     let live = approved != nil
     guard !live || (canContact && args == approved) else { return }
     let source = live ? "live" : "cached"
-    let request = ["manage","inspect",host] + args + ["--expected-id",machineID,"--source",source,"--json"]
+    let request = ["manage"] + args + ["--expected-id",machineID,"--source",source,"--json"]
     ask(request,status:live ? "Reading \(host) over restricted SSH…" : "Reading local cache…") { [weak self] value in
       guard let self else { return }
       let now = epoch()
-      guard let meta = value["fleet"] as? ObjectMap, meta["host"] as? String == self.host,
+      guard self.saved?.matches(value) ?? (value["view"] == nil),
+            let meta = value["fleet"] as? ObjectMap, meta["host"] as? String == self.host,
             meta["machineID"] as? String == self.machineID, meta["source"] as? String == source,
             let expiry = meta["expiresAt"] as? Int, expiry > now,
             let stamp = meta["sampledAt"] as? Int, stamp > 0, stamp <= now+10,
-            value["tool"] as? String == choice.id else {
+            meta["permission"] as? String == choice.permission, value["tool"] as? String == choice.id else {
         self.message = "Report expired or did not match this machine and tool. Check access and try again."
         return
       }
       var report = value
-      if let key = self.selection.filter, let group = self.selection.filterBy {
+      if let key = self.saved?.filter ?? self.selection.filter, let group = self.saved?.filterBy ?? self.selection.filterBy {
         report["filterBy"] = group
         report["filter"] = key
       }
@@ -338,7 +527,11 @@ final class FleetToolModel: ObservableObject {
   func tick(now:Int) {
     if let review, review.expiry <= now { self.review = nil }
     guard let expiry = evidence?["expiresAt"] as? Int else { return }
-    if now >= expiry { clear(); message = "Report access expired. Check the grant before reading again."; return }
+    if now >= expiry || (evidence?["sampledAt"] as? Int ?? 0) > now+10 {
+      clear()
+      message = "Report access expired. Check the grant before reading again."
+      return
+    }
     guard now >= nextValidation, !validationInFlight else { return }
     nextValidation = now + 15
     validationInFlight = true
@@ -368,8 +561,36 @@ final class FleetToolModel: ObservableObject {
 }
 
 private struct FleetToolTable: View {
-  let display: ObjectMap
+  let report: ObjectMap
+  let canManage: Bool
+  let open: (FleetToolAction) -> Void
+  private func grid(_ rows:[ObjectMap]) -> some View {
+    Grid(alignment:.leading,horizontalSpacing:18,verticalSpacing:11) {
+      GridRow {
+        Text("Measurement")
+        Text("Value").gridColumnAlignment(.trailing)
+        Text("Evidence").frame(maxWidth:.infinity,alignment:.leading)
+      }.foregroundStyle(soft).font(.callout.weight(.semibold))
+      ForEach(rows.indices,id:\.self) { index in
+        Divider()
+        GridRow(alignment:.top) {
+          Text(rows[index]["title"] as? String ?? "—").fontWeight(.medium)
+          Text(rows[index]["value"] as? String ?? "—").fontWeight(.semibold).monospacedDigit()
+            .foregroundStyle(accent).multilineTextAlignment(.trailing)
+          VStack(alignment:.leading,spacing:6) {
+            Text(rows[index]["note"] as? String ?? "").foregroundStyle(soft)
+            if let action = FleetToolAction(item:rows[index],report:report) {
+              Button(action.title) { open(action) }.disabled(!canManage)
+                .help("Open a prefilled Fleet action for review. No request is sent yet.")
+            }
+          }.frame(maxWidth:.infinity,alignment:.leading)
+        }
+      }
+    }.font(.body)
+  }
+
   var body: some View {
+    let display = report["display"] as? ObjectMap ?? [:]
     let rows = display["rows"] as? [ObjectMap] ?? []
     ScrollView {
       VStack(alignment:.leading,spacing:12) {
@@ -380,44 +601,74 @@ private struct FleetToolTable: View {
         ForEach(display["notes"] as? [String] ?? [], id:\.self) { note in
           Text(note).font(.callout).foregroundStyle(soft)
         }
+        if !canManage && rows.contains(where: { $0["actionID"] != nil }) {
+          Text("Actions require an operator enrollment, a fresh connection and separate permission.")
+            .font(.callout).foregroundStyle(soft)
+        }
         if rows.isEmpty {
           ContentUnavailableView("No measurements",systemImage:"chart.bar",
                                  description:Text("This report contains no eligible observations."))
         } else {
-          Grid(alignment:.leading,horizontalSpacing:18,verticalSpacing:11) {
-            GridRow {
-              Text("Measurement")
-              Text("Value").gridColumnAlignment(.trailing)
-              Text("Evidence").frame(maxWidth:.infinity,alignment:.leading)
-            }.foregroundStyle(soft).font(.callout.weight(.semibold))
-            ForEach(rows.indices,id:\.self) { index in
-              Divider()
-              GridRow(alignment:.top) {
-                Text(rows[index]["title"] as? String ?? "—").fontWeight(.medium)
-                Text(rows[index]["value"] as? String ?? "—").fontWeight(.semibold).monospacedDigit()
-                  .foregroundStyle(accent).multilineTextAlignment(.trailing)
-                Text(rows[index]["note"] as? String ?? "").foregroundStyle(soft)
-                  .frame(maxWidth:.infinity,alignment:.leading)
-              }
-            }
-          }.font(.body)
+          grid(rows)
         }
       }.textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(16)
     }.background(panelSurface,in:RoundedRectangle(cornerRadius:12))
   }
 }
 
+private struct FleetCaptureLabel: View {
+  let source: String, access: String, context: String
+  let observed: Int, expiry: Int
+  let partial: Bool, stale: Bool
+
+  init(_ meta:ObjectMap, partial:Bool) {
+    self.partial = partial
+    stale = meta["stale"] as? Bool == true
+    observed = meta["sampledAt"] as? Int ?? 0
+    expiry = meta["expiresAt"] as? Int ?? 0
+    let host = meta["host"] as? String ?? "—"
+    let origin = meta["source"] as? String == "live" ? "Live read" : "Cache"
+    source = origin + " · " + host
+    let end = dateAt(expiry).formatted(date:.abbreviated,time:.shortened)
+    access = "Expires " + end
+    let name = meta["platform"] as? String ?? "—"
+    let version = meta["version"] as? String ?? "—"
+    let when = dateAt(observed).formatted()
+    context = ["Captured " + when,name,"AgentMeter " + version].joined(separator:" · ")
+  }
+
+  private func age(at now:Int) -> some View {
+    let old = stale || now-observed > 150
+    let reading = duration(max(0,now-observed)) + " ago"
+    let message = now >= expiry ? "Expired" : old ? "Stale · " + reading : reading
+    let color:Color = old || now >= expiry ? .orange : soft
+    return Text(message).foregroundStyle(color)
+  }
+
+  var body: some View {
+    HStack(spacing:10) {
+      Label(source,systemImage:"desktopcomputer").fontWeight(.semibold).foregroundStyle(accent)
+      TimelineView(.periodic(from:.now,by:5)) { tick in age(at:stamp(tick.date)) }
+      if partial { Text("Partial coverage").foregroundStyle(.orange) }
+      Spacer(minLength:0)
+      Text(access).foregroundStyle(soft)
+    }.font(.callout.monospacedDigit()).help(context)
+  }
+}
+
 struct FleetToolsView: View {
   @StateObject private var model: FleetToolModel
-  let leave: (Bool) -> Void
-  init(launch:FleetToolLaunch, leave:@escaping (Bool) -> Void) {
-    _model = StateObject(wrappedValue:FleetToolModel(launch))
+  @State private var showSaved = false
+  @State private var showFilters = false
+  let leave: (Bool,String,FleetToolAction?) -> Void
+  init(launch:FleetToolLaunch, query:FleetToolModel.Query? = nil, leave:@escaping (Bool,String,FleetToolAction?) -> Void) {
+    _model = StateObject(wrappedValue:query.map { FleetToolModel(launch,query:$0) } ?? FleetToolModel(launch))
     self.leave = leave
   }
 
   private var machine: some View {
     HStack(spacing:12) {
-      Button("This computer",systemImage:"chevron.left") { leave(false) }
+      Button("This computer",systemImage:"chevron.left") { leave(false,model.host,nil) }
         .keyboardShortcut(.cancelAction)
       Text("Fleet tools").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
       Picker("Machine",selection:Binding(get:{model.host},set:model.selectHost)) {
@@ -432,7 +683,9 @@ struct FleetToolsView: View {
       Button { model.start() } label: { Image(systemName:"arrow.clockwise") }
         .accessibilityLabel("Refresh cached machine list").help("Refresh the local inventory without contacting a machine.")
       Spacer(minLength:4)
-      Button("Fleet access") { leave(true) }.help("Return to Fleet management on this computer.")
+      Button("Saved views…") { showSaved = true }
+        .disabled(model.machineID.isEmpty || !model.busy.isEmpty || model.saved != nil)
+      Button("Fleet access") { leave(true,model.host,nil) }.help("Return to Fleet management on this computer.")
     }
   }
 
@@ -448,21 +701,23 @@ struct FleetToolsView: View {
         Button { model.goBack() } label: { Image(systemName:"chevron.backward") }
           .accessibilityLabel("Previous report").help("Return to the previous saved selection.")
       }
+      if let view = model.saved {
+        Label(view.id,systemImage:"bookmark.fill").fontWeight(.semibold).lineLimit(1)
+        Text(model.chosen?.title ?? view.tool).lineLimit(1)
+        Button("Exit view") { model.exitSaved() }
+      } else {
+      Picker("Dashboard section",selection:Binding(get:{model.chosen?.area ?? ""},set:model.area)) {
+        ForEach(model.areas,id:\.self) { name in Text(name).tag(name) }
+      }.labelsHidden().frame(width:120)
       Picker("Report",selection:Binding(get:{model.selection.tool},set:{ model.select(FleetToolModel.initial($0)) })) {
-        ForEach(model.tools.filter(\.available)) { choice in Text(choice.label).tag(choice.id) }
-        Divider()
-        ForEach(model.tools.filter { !$0.available }) { choice in
-          Text("Restricted · " + choice.title).tag(choice.id)
+        ForEach(model.choices.filter(\.available)) { choice in Text(choice.label).tag(choice.id) }
+        if model.choices.contains(where: { !$0.available }) {
+          Divider()
+          ForEach(model.choices.filter { !$0.available }) { choice in
+            Text("Restricted · " + choice.title).tag(choice.id)
+          }
         }
       }.labelsHidden().frame(minWidth:160,maxWidth:290)
-      if let choice = model.chosen, choice.ranged {
-        if model.selection.until != nil {
-          Menu(model.selection.interval) {
-            ForEach(FleetToolSelection.periods,id:\.self) { value in Button(value) { model.range(value) } }
-          }.help("Selected interval. Choose another period to clear the filter.")
-        } else {
-          selector("Period",values:FleetToolSelection.periods,current:model.selection.since,change:model.range)
-        }
       }
       Spacer(minLength:4)
       if model.chosen?.available == true {
@@ -474,17 +729,26 @@ struct FleetToolsView: View {
   }
 
   private func filters(_ choice:FleetToolChoice) -> some View {
-    HStack(spacing:14) {
+    HStack(spacing:10) {
+      if choice.ranged {
+        if model.selection.until != nil {
+          Menu("Selection") {
+            ForEach(FleetToolSelection.periods,id:\.self) { value in Button(value) { model.range(value) } }
+          }.help(model.selection.interval).frame(width:110)
+        } else {
+          selector("Period",values:FleetToolSelection.periods,current:model.selection.since,change:model.range)
+            .frame(width:112)
+        }
+      }
       if !choice.groups.isEmpty && !(choice.id == "storage writers" && model.snapshot != nil) {
         selector("Group",values:choice.groups,
                  current:model.selection.group.isEmpty ? choice.groups[0] : model.selection.group,
-                 change:model.group)
+                 change:model.group).frame(maxWidth:148)
       }
       if !choice.metrics.isEmpty {
         selector("Metric",values:choice.metrics,
-                 current:model.selection.metric.isEmpty ? choice.metrics[0] : model.selection.metric) { value in
-          var next = model.selection; next.metric = value; model.select(next)
-        }
+                 current:model.selection.metric.isEmpty ? choice.metrics[0] : model.selection.metric,
+                 change:model.metric).frame(maxWidth:154)
       }
       if choice.id == "finance" {
         Picker("Month",selection:Binding(get:{model.selection.month}, set:{ value in
@@ -499,44 +763,49 @@ struct FleetToolsView: View {
           }
         }.frame(maxWidth:220)
       }
+      if choice.pair {
+        let variant = model.selection.modelComparison
+        TextField(variant ? "Before ID" : "Before · 1.0",text:Binding(get:{model.selection.before},set:{model.version(\.before,$0)}))
+          .frame(maxWidth:120).accessibilityLabel(variant ? "Earlier revision ID" : "Earlier runtime version")
+        TextField(variant ? "After ID" : "After · 1.1",text:Binding(get:{model.selection.after},set:{model.version(\.after,$0)}))
+          .frame(maxWidth:120).accessibilityLabel(variant ? "Later revision ID" : "Later runtime version")
+      }
+      if choice.limited && choice.id != "storage writers" {
+        Picker("Rows",selection:Binding(get:{model.selection.limit},set:{ value in
+          var next = model.selection; next.limit = value; model.select(next)
+        })) {
+          ForEach([20,50,100],id:\.self) { Text(String($0)).tag($0) }
+        }.frame(maxWidth:106)
+      }
+      if !choice.filters.isEmpty {
+        let count = model.selection.filters.count
+        Button(count == 0 ? "Filters…" : "Filters (\(count))…") { showFilters = true }
+          .disabled(!model.busy.isEmpty)
+      }
       Spacer(minLength:4)
-      Text(choice.available ? "Requires \(choice.permission) · \(choice.access)" : "Restricted")
+      let access = model.snapshot == nil ? choice.access : "authorized"
+      Text(choice.available ? "\(choice.permission.capitalized) access · \(access)" : "Restricted")
         .font(.callout).foregroundStyle(soft)
-    }
-  }
-
-  private func freshness(_ value:ObjectMap, display:ObjectMap) -> some View {
-    TimelineView(.periodic(from:.now,by:5)) { tick in
-      let t = value["sampledAt"] as? Int ?? 0
-      let expired = (value["expiresAt"] as? Int ?? 0) <= stamp(tick.date)
-      let stale = value["stale"] as? Bool == true || stamp(tick.date) - t > 150
-      let source = value["source"] as? String == "live" ? "Live read" : "Cache"
-      HStack(spacing:10) {
-        Label("\(source) · \(model.host)",systemImage:"desktopcomputer")
-          .fontWeight(.semibold).foregroundStyle(accent)
-        Text(expired ? "Expired" : (stale ? "Stale · " : "") + duration(max(0,stamp(tick.date)-t)) + " ago")
-          .foregroundStyle((expired || stale) ? Color.orange : soft)
-        if display["partial"] as? Bool == true { Text("Partial coverage").foregroundStyle(.orange) }
-        Spacer(minLength:0)
-        Text("Access until " + dateAt(value["expiresAt"] as? Int ?? 0).formatted(date:.abbreviated,time:.shortened))
-          .foregroundStyle(soft)
-      }.font(.callout.monospacedDigit())
-        .help("Captured " + dateAt(t).formatted() + " · " + (value["platform"] as? String ?? "") +
-              " · AgentMeter " + (value["version"] as? String ?? "—"))
     }
   }
 
   @ViewBuilder private var content: some View {
     if let report = model.snapshot, let meta = model.evidence {
       let display = report["display"] as? ObjectMap ?? [:]
-      freshness(meta,display:display)
-      Group {
-        switch model.chosen?.display {
-        case "storage": StorageView(snapshot:report,onInspect:model.inspect)
-        case "writers": StorageWriterView(snapshot:report,onInspect:model.inspect)
-        default: FleetToolTable(display:display)
-        }
-      }.id(model.generation)
+      VStack(alignment:.leading,spacing:10) {
+        FleetCaptureLabel(meta,partial:display["partial"] as? Bool == true)
+        Group {
+          switch model.chosen?.display {
+          case "storage": StorageView(snapshot:report,onInspect:model.inspect)
+          case "writers": StorageWriterView(snapshot:report,onInspect:model.inspect)
+          default:
+            FleetToolTable(report:report,canManage:model.canManage) { intent in
+              guard model.canManage, intent.machineID == model.machineID, intent.host == model.host else { return }
+              leave(true,model.host,intent)
+            }
+          }
+        }.id(model.generation)
+      }
     } else if !model.busy.isEmpty {
       ProgressView(model.busy).frame(maxWidth:.infinity,maxHeight:.infinity)
     } else {
@@ -563,14 +832,17 @@ struct FleetToolsView: View {
     }.padding(22).frame(width:480).background(ink)
   }
 
-  var body: some View {
+  private var workspace: some View {
     VStack(alignment:.leading,spacing:12) {
       machine
       Divider()
       if let choice = model.chosen {
         reportPicker
-        filters(choice)
-        if choice.available {
+        if let view = model.saved {
+          Text([view.detail,"Exit this view to change filters or drill into a chart."].filter { !$0.isEmpty }.joined(separator:" · "))
+            .font(.callout).foregroundStyle(soft)
+        } else { filters(choice) }
+        if choice.available && model.snapshot == nil {
           Text(choice.summary).font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
         }
         if !model.accessNote.isEmpty && model.snapshot != nil {
@@ -579,10 +851,22 @@ struct FleetToolsView: View {
       }
       content.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
     }.padding(18)
+  }
+
+  var body: some View {
+    GeometryReader { space in
+      workspace.frame(width:space.size.width,height:space.size.height,alignment:.topLeading)
+    }
       .onAppear { model.start() }
       .onDisappear { model.stop() }
       .onReceive(Timer.publish(every:1,on:.main,in:.common).autoconnect()) { model.tick(now:stamp($0)) }
       .sheet(item:$model.review,content:confirm)
+      .sheet(isPresented:$showSaved) { FleetSavedView(model:model,open:model.openSaved) }
+      .sheet(isPresented:$showFilters) {
+        if let item = model.chosen {
+          FleetFiltersView(model:model,item:item)
+        }
+      }
   }
 }
 #endif

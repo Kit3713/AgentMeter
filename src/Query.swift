@@ -97,6 +97,9 @@ struct ModelContrast {
 }
 
 struct Report {
+  /// An optional exact identity projection for managed report selectors.
+  /// Its result is used only in comparisons, never as a command or file name.
+  typealias SelectionKey = (_ dimension:String,_ value:String) throws -> String
   static let outcomes = ["completed","limited","tool-stop","blocked","failed","other-stop"]
   static let extras = ["cache-5m","cache-1h","searches","fetches","turn-ms","ttft-ms","load-ms","eval-ms","prefill-ms","total-ms",
     "decode-tps","prefill-tps","reported-tps","audio-input","audio-output","accepted-prediction","rejected-prediction","tool-prompt","tool-calls"] + outcomes + ["queue-ms"]
@@ -570,7 +573,8 @@ struct Report {
       }
     }
   }
-  static func result(_ args: [String], now: Int, warnings: [String], archive db: Archive) throws -> [String:Any] {
+  static func result(_ args: [String], now: Int, warnings: [String], archive db: Archive,
+                     includeRank: Bool = false, selectionKey: SelectionKey? = nil) throws -> [String:Any] {
     var opts = [String: String]()
     var seen = Set<String>()
     var it = args.makeIterator()
@@ -610,9 +614,13 @@ struct Report {
     var allowed = Set(sources.indices.filter { sources[$0].enabled })
     for flag in ["--provider", "--account"] {
       if let f = opts[flag]?.lowercased() {
-        allowed = allowed.filter { i in
+        allowed = try allowed.filter { i in
           let alias = ["codex", "claude", "antigravity", "antigravity", "grok", "other", "local"][
             sources[i].kind]
+          if let selectionKey {
+            if flag == "--provider" { return alias == f }
+            return try selectionKey("account",keys[i]) == f
+          }
           return (flag == "--provider" && (alias == f || family(i).lowercased() == f)) || keys[i].lowercased() == f
             || providers[i].lowercased() == f
         }
@@ -632,27 +640,29 @@ struct Report {
     do {
       try db.visit(compare ? prior : start, end, only:Set(allowed), helpers:splitHelpers) { _, f in
         if splitHelpers && sources[f.source].kind != 1 { return }
-        if let helper = opts["--helper"], helper != f.helperKey { return }
+        if let helper = opts["--helper"], try (selectionKey?("helper",f.helperKey) ?? f.helperKey) != helper { return }
         guard allowed.contains(f.source) else { return }
-        if let exact = opts["--exact-model"], f.model != exact { return }
+        if let exact = opts["--exact-model"], try (selectionKey?("model",f.model) ?? f.model) != exact { return }
         if let filter = opts["--model"], !f.model.localizedCaseInsensitiveContains(filter) {
           return
         }
-        if let filter = opts["--session"], f.session.caseInsensitiveCompare(filter) != .orderedSame
-        {
-          return
+        if let filter = opts["--session"] {
+          if let selectionKey {
+            if try selectionKey("session",f.session) != filter { return }
+          } else if f.session.caseInsensitiveCompare(filter) != .orderedSame { return }
         }
-        let key: String
+        var key: String
+        func provider() -> String { selectionKey != nil && sources[f.source].kind == 5 ? "Other" : family(f.source) }
         switch group {
         case "all": key = "all"
-        case "provider": key = family(f.source)
-        case "account": key = providers[f.source]
+        case "provider": key = provider()
+        case "account": key = selectionKey == nil ? providers[f.source] : keys[f.source]
         case "session": key = f.session
         case "helper":
           key = f.helperKey
           if details { helperModels[key,default:[]].insert(f.model) }
         case "model": key = f.model
-        case "provider-model": key = family(f.source) + " · " + f.model
+        case "provider-model": key = provider() + " · " + f.model
         case "account-model": key = keys[f.source] + " · " + f.model
         default:
           let span = ["minute": 60, "5m": 300, "15m": 900, "hour": 3600][group] ?? 60
@@ -662,7 +672,10 @@ struct Report {
           key = formatter.string(from: Date(timeIntervalSince1970: Double(bucket)))
           bucketStarts[key] = bucket
         }
-        if pair && key != opts["--left"] && key != opts["--right"] { return }
+        if pair {
+          key = try selectionKey?(group,key) ?? key
+          if key != opts["--left"] && key != opts["--right"] { return }
+        }
         let price = pair || details || metric == "api-microusd" ? f.cost : nil
         if f.time < start {
           past[key, default: Values()].add(f.counts, at:f.time, price:price)
@@ -687,11 +700,21 @@ struct Report {
       let second = current[b]?.value(metric) ?? -1
       return first == second ? a < b : first > second
     }
-    let names = group == "session" ? db.names() : [:]
+    let names = group == "session" && selectionKey == nil ? db.names() : [:]
     if details {
-      let total = overall.details("All matched", total: overall.counts.total)
+      // Fleet needs the selected measurement and coverage alongside token
+      // components. Reuse this exact accumulator and archive snapshot.
+      func detailsFor(_ value:Values, _ key:String) -> ObjectMap {
+        var row = value.details(key,total:overall.counts.total)
+        if includeRank {
+          row["value"] = value.value(metric) as Any? ?? NSNull()
+          row["known"] = value.value(metric) == nil ? 0 : value.known(metric)
+        }
+        return row
+      }
+      let total = detailsFor(overall,"All matched")
       let entries = labels.prefix(limit).map { key -> [String:Any] in
-        var row = current[key]!.details(key,total:overall.counts.total)
+        var row = detailsFor(current[key]!,key)
         if profile {
           row["distributions"] = current[key]!.distributions
           row["observedOutput"] = current[key]!.paceDetails

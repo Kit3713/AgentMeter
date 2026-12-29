@@ -9,17 +9,28 @@ struct FleetToolQuery: Codable, Equatable {
     case summary, agents, tree, history, tokens, quotas, analytics, query, models, tps
     case impact, disk, diagnose, incidents, lab, finance, savings, prices
     case sources, accounts, settings, index = "index status", local
+    case brief, alerts, resets, claude, helpers
+    case impactLive = "impact live", diskLive = "disk live"
+    case indexPreview = "index preview", indexVerify = "index verify"
+    case devices = "lab devices", compare = "lab compare"
+    case financeSettings = "finance settings", financeValidate = "finance validate"
+    case analyticsCosts = "analytics costs", queryCosts = "query costs"
 
     var permission:FleetCapability {
       switch self {
       case .storage, .writers, .health, .footprint, .folders, .budget: return .storage
-      case .finance, .savings, .prices: return .costs
+      case .finance, .savings, .prices, .financeSettings, .financeValidate, .analyticsCosts, .queryCosts: return .costs
       default: return .insights
       }
     }
     var titles:(area:String,page:String,title:String,description:String) {
       switch self {
       case .summary: return ("Activity","Agents","Activity","Busy sessions, recent activity and pace from the latest snapshot.")
+      case .brief: return ("Activity","Agents","Workload overview","CPU, memory and busiest linked writers from a fresh dashboard sample.")
+      case .helpers: return ("Activity","Execution tree","Helper usage","Claude helper and unattributed usage today under anonymous group IDs.")
+      case .alerts: return ("Diagnostics","Overview","Activity warnings","Counts of threshold alerts and missing source observations.")
+      case .resets: return ("Usage","Quotas","Upcoming resets","Only fresh windows with known reset times.")
+      case .claude: return ("Usage","Quotas","Claude usage","All enabled Claude accounts and recorded primary quota windows.")
       case .agents: return ("Activity","Agents","Sessions","Recent, running, waiting or flagged sessions with masked identities.")
       case .tree: return ("Activity","Execution tree","Execution tree","Direct usage and inclusive rollups for sessions, helpers and processes.")
       case .history: return ("Usage","History","History","Recorded token totals in time buckets.")
@@ -30,6 +41,8 @@ struct FleetToolQuery: Codable, Equatable {
       case .models: return ("Usage","Analytics","Model profiles","Current-day usage and latency by masked model.")
       case .tps: return ("Usage","Analytics","Throughput","Output rates in the last complete minute, with reporting counts.")
       case .impact: return ("Performance","Performance","Performance","Measured process CPU, peak memory and I/O coverage.")
+      case .impactLive: return ("Performance","Performance","Live resources","Current process or provider counters, ranked by CPU.")
+      case .diskLive: return ("Storage","Live I/O","Live writers","Current process or provider counters, ranked by writes or transfers.")
       case .storage: return ("Storage","Overview","Storage","Host writes, AI-related I/O, measured tool data and saved drive checks.")
       case .writers: return ("Storage","Overview","Write attribution","Trace build chains and compare agent and descendant writes.")
       case .health: return ("Storage","Overview","Drive health","Previously collected health readings and capacity. No drive probe.")
@@ -40,24 +53,33 @@ struct FleetToolQuery: Codable, Equatable {
       case .diagnose: return ("Diagnostics","Overview","Diagnostics","Saved health indicators and AgentMeter overhead.")
       case .incidents: return ("Diagnostics","Incidents","Incidents","Local replay of measured issues and their baselines.")
       case .lab: return ("Local AI","Model lab","Model lab","Local request timing, throughput and failures with model labels hidden.")
+      case .devices: return ("Local AI","Model lab","Device sensors","Read GPU sensors just once on a live request. No inference or system changes.")
+      case .compare: return ("Local AI","Model lab","Compare builds","Compare runtime versions or model revisions on matching hardware and settings.")
       case .finance: return ("Usage","Costs","Costs","API estimates, unpriced coverage, bills, subscriptions and budgets.")
+      case .financeSettings: return ("Usage","Costs","Cost settings","Counts of configured plans, bills, budgets and allocations.")
+      case .financeValidate: return ("Usage","Costs","Validate costs","Check the consistency of current finance settings and rates.")
+      case .analyticsCosts: return ("Usage","Analytics","Cost analytics","Compare API equivalents in millionths of a US dollar.")
+      case .queryCosts: return ("Usage","Analytics","Cost breakdown","Rank usage by measured API equivalent in millionths of a US dollar.")
       case .savings: return ("Local AI","Overview","Local comparison","Cached local token equivalents at reference prices.")
       case .prices: return ("Usage","Costs","Price catalog","Recorded model rates under masked model labels.")
       case .sources: return ("Settings","Settings","Usage sources","Configured source availability without private names or paths.")
       case .accounts: return ("Settings","Settings","Account usage","Account usage and quota coverage with masked identities.")
       case .settings: return ("Settings","Settings","Settings","Local monitoring limits and collection settings.")
       case .index: return ("Diagnostics","Overview","Archive status","Schema, generation, migration and archive coverage.")
+      case .indexPreview: return ("Diagnostics","Overview","Migration preview","Check whether opening the current archive for writing would require migration.")
+      case .indexVerify: return ("Diagnostics","Overview","Check archive integrity","Read-only database verification. Large archives can take time.")
       case .local: return ("Local AI","Overview","Local AI setup","Whether a local usage feed is configured and readable.")
       }
     }
     var period: Bool {
-      [.storage,.writers,.folders,.impact,.disk,.analytics,.query,.tree,.lab].contains(self)
+      [.storage,.writers,.folders,.impact,.disk,.analytics,.query,.tree,.lab,.compare,.analyticsCosts,.queryCosts].contains(self)
     }
     var groups:[String] {
       switch self {
       case .writers: return ["chain","run","category","tool","provider","folder","session","job"]
-      case .analytics: return ["provider","all","account","model","project","task","session","agent","helper","day","hour","weekday","heatmap"]
-      case .query: return ["provider"] + Report.groups.filter { $0 != "provider" }
+      case .analytics, .analyticsCosts: return ["provider"] + AnalyticsQuery.groups.filter { $0 != "machine" && $0 != "provider" }
+      case .query, .queryCosts: return ["provider"] + Report.groups.filter { $0 != "provider" }
+      case .impactLive,.diskLive: return ["process","provider","tree"]
       case .finance: return ["provider","account","model","project","task","agent","session"]
       case .agents: return ["recent","running","waiting","attention"]
       case .history: return ["1d","1h","15m","5m","1m"]
@@ -66,13 +88,18 @@ struct FleetToolQuery: Codable, Equatable {
       }
     }
     var metrics:[String] {
+      if self == .analyticsCosts || self == .queryCosts { return ["api-microusd"] }
       guard self == .analytics || self == .query else { return [] }
       return Report.metrics.filter { $0 != "api-microusd" } + (self == .analytics ? ["span-seconds"] : [])
     }
     var catalog:ObjectMap {
       let t = titles
       return ["name":rawValue,"title":t.title,"area":t.area,"page":t.page,"permission":permission.rawValue,
-              "description":t.description,"range":period,"groups":groups,"metrics":metrics,
+              "description":t.description,"range":period,"groups":groups,"metrics":metrics,"pairs":self == .compare,
+              "filters":filterOptions,
+              "limited":[Self.storage,.writers,.agents,.tree,.history,.tokens,.quotas,.analytics,.query,.models,
+                         .tps,.incidents,.lab,.finance,.prices,.sources,.accounts,.resets,.helpers,.impactLive,
+                         .diskLive,.compare,.analyticsCosts,.queryCosts].contains(self),
               "displayType":self == .storage ? "storage" : self == .writers ? "writers" : "table",
               "arguments":rawValue.split(separator:" ").map(String.init)]
     }
@@ -87,6 +114,9 @@ struct FleetToolQuery: Codable, Equatable {
   var limit:Int = 20
   var metric:String?
   var month:String?
+  var before:String?
+  var after:String?
+  var selections:[String:String]?
   var permission:FleetCapability { name.permission }
 
   init(name:Name) {
@@ -100,8 +130,10 @@ struct FleetToolQuery: Codable, Equatable {
     let args = options.positional
     guard args.count == 2 || args.count == 3,
           let name = Name(rawValue:args.dropFirst().joined(separator:" ")) else { throw FleetTools.invalid }
-    try options.check(args.count,["--source","--expected-id","--since","--until","--by","--limit",
-                                  "--filter-by","--filter","--metric","--month"])
+    let supported = name.filterOptions
+    let base:Set<String> = ["--source","--expected-id","--since","--until","--by","--limit",
+                            "--filter-by","--filter","--metric","--month","--before","--after"]
+    try options.check(args.count,base.union(supported.keys))
     self.init(name:name)
     let values = options.values
     if let raw = values["--until"] {
@@ -115,6 +147,10 @@ struct FleetToolQuery: Codable, Equatable {
     filter = values["--filter"]
     metric = values["--metric"] ?? metric
     month = values["--month"]
+    before = values["--before"]
+    after = values["--after"]
+    let chosen = values.filter { supported[$0.key] != nil }
+    if !chosen.isEmpty { selections = chosen }
     guard valid(at:now) else { throw FleetTools.invalid }
   }
 
@@ -140,6 +176,11 @@ struct FleetToolQuery: Codable, Equatable {
       guard name == .finance, month.utf8.count == 7,
             month.range(of:#"\A20[0-9]{2}-(0[1-9]|1[0-2])\z"#,options:.regularExpression) != nil else { return false }
     }
+    guard validSelections else { return false }
+    if name == .compare {
+      guard let before, let after, before != after,
+            [before,after].allSatisfy(modelComparison ? FleetID.valid : Self.runtimeVersion) else { return false }
+    } else if before != nil || after != nil { return false }
     if filterBy != nil || filter != nil {
       guard name == .writers, let filterBy, name.groups.contains(filterBy), let filter,
             Self.validFilter(filter) else { return false }
@@ -163,10 +204,19 @@ enum FleetTools {
       ["name":name,"area":area,"page":page,"reason":reason]
     }
     return [
-      row("Live provider check","Usage","Quotas","Provider sign-in and terminal checks stay on the reporting machine."),
+      row("Live provider check","Usage","Quotas","Credentials, provider sign-in and terminal checks stay on the reporting machine."),
+      row("Discovery","Fleet","Machines","Discover nearby machines on the controller’s own network. A reporter cannot discover additional targets."),
+      row("Working directory consent","Storage","Overview","Select watched directories and authorize working-directory matching on the reporting machine."),
+      row("Saved analytics views","Usage","Analytics","The controller can save its own managed views. The reporter’s local filters and saved view names remain private."),
+      row("Local AI source","Local AI","Overview","Select or disconnect the watched directory on the machine that owns it."),
+      row("Archive watch","Usage","History","Start a long-running collector on the reporting machine. A controller can separately request one bounded index update with permission."),
+      row("Hardware cost inputs","Usage","Costs","Purchase amounts, allocation and amortization schedules require local review of the complete cost assumptions."),
+      row("Phone pairing and status line","Settings","Settings","Pairing and terminal integration use the reporting owner’s local session."),
+      row("Archive files","Usage","History","Managed backups stay on the target. Restore and pruning require local review of the affected files and recovery copy."),
+      row("Finance files","Usage","Costs","Configuration files, backups and restore operations use local paths and require local review."),
+      row("Quota wait","Usage","Quotas","Check quota thresholds on the controller. Reports cannot start a remote waiting process."),
       row("Edit account folders","Settings","Settings","Account changes, file paths and sign-in details stay on the reporting machine."),
-      row("Scan or import files","Storage","Overview","Inspection reads saved measurements. It cannot submit a file path or run a scan."),
-      row("Foreground disk check","Storage","Live I/O","An audit is an active operation and is unavailable through report access."),
+      row("Import local drive files","Storage","Overview","Choose SMART files locally. Fleet operators can measure approved folders and request drive checks through Management."),
       row("Run inference","Local AI","Model lab","A report grant cannot start a benchmark, load a model or call a provider."),
       row("Nested Fleet queries","Fleet","Management","A tool can read only the selected installation. It cannot forward a request."),
       row("Export or change history","Usage","History","Inspection cannot edit records, change retention or access source logs.")
@@ -202,7 +252,13 @@ enum FleetTools {
       peer = direct
       report = row
     }
-    func live(_ now:Int) -> Bool { report?.fresh(now) == true && !FleetHub.paused(peer) }
+    var needsUpdate:Bool {
+      guard let release = report?.agentMeterVersion, FleetID.validVersion(release) else { return false }
+      let parts = release.split(separator:".")
+      guard parts.count >= 3, let major = Int(parts[0]), let minor = Int(parts[1]) else { return false }
+      return major == 0 && minor < 8
+    }
+    func live(_ now:Int) -> Bool { !needsUpdate && report?.fresh(now) == true && !FleetHub.paused(peer) }
   }
 
   static func catalog(_ options:Options,now:Int) throws -> ObjectMap {
@@ -220,11 +276,17 @@ enum FleetTools {
       }
       return row
     }
-    let reason = name == nil ? "Choose an enrolled direct machine to inspect its reports." : binding == nil
+    let reason = binding?.needsUpdate == true ? "This reporter predates managed tools. Update the reporter to AgentMeter 0.8.0 or later." :
+      name == nil ? "Choose an enrolled direct machine to inspect its reports." : binding == nil
       ? "An active direct enrollment with a verified installation ID is required." : route
       ? "The target checks its current grant on each live request."
       : "A fresh direct report is required for live inspection. Unexpired snapshots can still be read."
-    return ["tools":tools,"unsupported":unsupported,"asOf":now,"reason":reason,"controlRoute":route,
+    let operations = FleetChange.Operation.allCases.map { op -> ObjectMap in
+      ["name":op.rawValue,"required":op.scope.rawValue,
+       "description":FleetChange(operation:op).description,
+       "eligibleRole":binding?.device.role.maximum.contains(op.scope) ?? false,"requiresPreview":true]
+    }
+    return ["tools":tools,"unsupported":unsupported,"actions":operations,"asOf":now,"reason":reason,"controlRoute":route,
             "enrolled":binding != nil,"host":binding?.alias ?? name ?? "",
             "machineID":binding?.target as Any? ?? NSNull()]
   }
@@ -234,6 +296,15 @@ enum FleetTools {
     let source = options.values["--source"] ?? "cached"
     guard source == "live" || source == "cached" else { throw invalid }
     let binding = try Binding(options.positional[0],expected:options.values["--expected-id"])
+    return try inspect(binding,query:query,source:source,now:now,transport:transport)
+  }
+
+  static func inspect(_ binding:Binding,query:FleetToolQuery,source:String,now:Int,
+                      transport:FleetExchange.Transport = FleetExchange.send) throws -> ObjectMap {
+    guard query.valid(at:now), source == "live" || source == "cached" else { throw invalid }
+    let latest = try Binding(binding.alias,expected:binding.target)
+    guard latest.device == binding.device, latest.actor == binding.actor,
+          latest.revision == binding.revision else { throw FleetOperator.changed }
     guard binding.device.role.maximum.contains(query.permission) else { throw FleetOperator.denied }
     if source == "cached" {
       let page = try FleetToolCache.read(binding,query:query,now:now)
@@ -241,6 +312,7 @@ enum FleetTools {
       guard current.actor == binding.actor, current.revision == binding.revision else { throw cacheMiss }
       return try page.result(binding:current,source:source,now:now)
     }
+    guard !binding.needsUpdate else { throw EngineFailure("Update the reporter to AgentMeter 0.8.0 or later for live tool access.",2) }
     let destination = try FleetExchange.Destination(binding.alias,now:now,mutation:false)
     guard destination.device == binding.device, destination.actor == binding.actor else { throw FleetOperator.changed }
     let packet = FleetRequest(kind:.inspect,id:FleetID.make(),actor:binding.actor,target:binding.target,at:now,tool:query)
@@ -256,8 +328,12 @@ enum FleetTools {
         try FleetToolCache.withdraw(binding,permission:query.permission,now:finish)
         throw FleetOperator.denied
       }
-      guard response.matches(packet,now:finish), let page = response.inspection,
-            page.platform == binding.report?.platform else { throw corrupt }
+      guard response.matches(packet,now:finish), let page = response.inspection else {
+        throw EngineFailure("Fleet tool response does not match the request, identities or grant lifetime.",2)
+      }
+      guard page.platform == binding.report?.platform else {
+        throw EngineFailure("Fleet tool platform differs from the enrolled reporter.",2)
+      }
       try destination.checkBinding(now:finish,mutation:false)
       let result = try page.result(binding:binding,source:source,now:finish)
       try IndexLease.withLock(FleetPolicy.file) {

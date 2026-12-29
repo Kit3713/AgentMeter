@@ -165,7 +165,7 @@ struct StorageBudget:Codable {
     }
     return value
   }
-  private static func bytes(_ s:String) throws -> Int? {
+  static func bytes(_ s:String) throws -> Int? {
     if s == "off" { return nil }
     let parts = s.split(separator:".",omittingEmptySubsequences:false)
     guard (1...2).contains(parts.count), s.utf8.count <= 10,
@@ -177,7 +177,18 @@ struct StorageBudget:Codable {
     guard (1...100_000_000).contains(gb) else { throw EngineFailure("Use 0.001 to 100000 TB, or off.") }
     return gb*1_000_000_000
   }
-  static func command(_ args:[String]) throws -> ObjectMap {
+  static func setting(_ bytes:Int?) -> String {
+    guard let n = bytes else { return "off" }
+    let gb = n/1_000_000_000
+    var value = String(gb/1000)
+    if gb%1000 != 0 {
+      var suffix = String(format:"%03d",gb%1000)
+      while suffix.last == "0" { suffix.removeLast() }
+      value += "." + suffix
+    }
+    return value
+  }
+  static func command(_ args:[String],expected:String? = nil) throws -> ObjectMap {
     var options = args
     if let i = options.firstIndex(of:"--json") { options.remove(at:i) }
     let apply = options.contains("--apply")
@@ -187,6 +198,7 @@ struct StorageBudget:Codable {
     let desired = changed ? try bytes(options[1]) : nil
     func perform() throws -> ObjectMap {
       let previous = try read()
+      if let expected, expected != setting(previous.weeklyBytes) { throw FleetOperator.changed }
       let next = changed ? StorageBudget(weeklyBytes:desired) : previous
       if apply, next.weeklyBytes != previous.weeklyBytes { try StorageFile.write(next,to:path) }
       return ["schema":1,"weeklyBytes":next.weeklyBytes as Any? ?? NSNull(),"applied":apply,

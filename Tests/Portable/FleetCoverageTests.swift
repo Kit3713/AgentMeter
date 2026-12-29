@@ -1,0 +1,296 @@
+import Foundation
+import XCTest
+@testable import AgentMeterEngine
+
+/// Compare the *local* registries with what a controller can ask a reporter to
+/// do. A test derived only from FleetToolQuery.Name misses a new local command.
+final class FleetCoverageTests: XCTestCase {
+  private let now = 1_798_761_900
+  private let testKey = [UInt8](repeating:0x42,count:32)
+
+  private func canonical(_ document:ObjectMap) throws -> Data {
+    try JSONSerialization.data(withJSONObject:document,options:[.sortedKeys])
+  }
+
+  private func catalog() throws -> [String:ObjectMap] {
+    let catalog = try EngineRouter.query(["manage","tools","--json"],now:now)
+    let rows = try XCTUnwrap(catalog["tools"] as? [ObjectMap])
+    var index = [String:ObjectMap]()
+    for row in rows {
+      let name = try XCTUnwrap(row["name"] as? String)
+      XCTAssertNil(index.updateValue(row,forKey:name),"Duplicate report \(name)")
+    }
+    return index
+  }
+
+  func testEveryLocalCommandHasADestinationOrSpecificBoundary() throws {
+    try FleetFixtures.isolated {
+      let tools = try catalog()
+      let document = try FleetControlCommand.run(["tools"],now:now)
+      let constraints = try XCTUnwrap(document["unsupported"] as? [ObjectMap])
+      let limits = Set(constraints.compactMap { $0["name"] as? String })
+      XCTAssertEqual(limits.count,constraints.count)
+      for item in constraints {
+        for key in ["name","area","page","reason"] {
+          XCTAssertFalse((item[key] as? String ?? "").isEmpty,"Missing \(key) on a local requirement")
+        }
+      }
+      // Controller operations never fan out via a second reporter. CLI
+      // aliases, profile setup and terminal integration still need a route.
+      let controller = Set(["fleet","machines","report","manage"])
+      let aliases = ["--json":"summary","-q":"summary","index":"index status","wait":"quotas"]
+      let boundaries = ["discover":"Discovery","phone":"Phone pairing and status line",
+                        "statusline":"Phone pairing and status line","wait":"Quota wait"]
+      let admin = Set(["Working directory consent","Archive files","Finance files",
+                       "Live provider check","Edit account folders"])
+      XCTAssertTrue(admin.isSubset(of:limits),"Unexplained actions \(admin.subtracting(limits).sorted())")
+      for desktop in [false,true] {
+        let schema = Report.commandSchema(compact:false,desktop:desktop)
+        let exposed = try XCTUnwrap(schema["commands"] as? [String])
+        let engine = try XCTUnwrap(schema["engine"] as? [String:String])
+        XCTAssertEqual(Set(engine.keys),Set(EngineRouter.help.keys))
+        XCTAssertEqual(Set(exposed),Set(Report.commands.filter { !desktop || $0 != "phone" }).union(EngineRouter.help.keys))
+        XCTAssertTrue(controller.isSubset(of:Set(exposed)))
+        for command in exposed {
+          if let constraint = boundaries[command] {
+            XCTAssertTrue(limits.contains(constraint),"\(command) needs a visible local requirement")
+            if aliases[command] == nil { continue }
+          }
+          if controller.contains(command) { continue }
+          let route = aliases[command] ?? command
+          XCTAssertNotNil(tools[route],"Local \(command) has no managed destination")
+        }
+      }
+      // A top-level report cannot stand in for a different mode of a tool.
+      for name in ["storage writers","storage health","storage footprint","storage folders","storage budget",
+                   "impact live","disk live","settings","index preview","index verify",
+                   "lab devices","lab compare","finance settings","finance validate",
+                   "analytics costs","query costs"] {
+        XCTAssertNotNil(tools[name],"Missing managed capability \(name)")
+      }
+    }
+  }
+
+  func testEveryAdvertisedOptionIsAcceptedByTheTypedWire() throws {
+    try FleetFixtures.isolated {
+      for (name,entry) in try catalog() {
+        let args = try XCTUnwrap(entry["arguments"] as? [String])
+        XCTAssertEqual(args.joined(separator:" "),name)
+        let pairs = entry["pairs"] as? Bool == true
+        let groups = try XCTUnwrap(entry["groups"] as? [String])
+        let metrics = try XCTUnwrap(entry["metrics"] as? [String])
+        let filters = try XCTUnwrap(entry["filters"] as? [String:[String]])
+        let range = try XCTUnwrap(entry["range"] as? Bool)
+        var base = ["inspect","studio"] + args + ["--source","cached","--expected-id",FleetID.make()]
+        if range { base += ["--since","2h","--until",String(now)] }
+        if name == "finance" { base += ["--month","2025-01"] }
+        var variants = [[]] + groups.map { ["--by",$0] } + metrics.map { ["--metric",$0] }
+        for (flag,choices) in filters {
+          XCTAssertEqual(choices.count,Set(choices).count)
+          if flag == "--left" || flag == "--right" {
+            XCTAssertEqual(Set(filters.keys).intersection(["--left","--right"]),["--left","--right"])
+            if flag == "--left" {
+              for group in ["model","provider-model","account-model"] {
+                variants.append(["--by",group,"--left",FleetID.make(),"--right",FleetID.make()])
+              }
+            }
+          } else {
+            for value in choices.isEmpty ? [FleetID.make()] : choices {
+              variants.append([flag,value])
+            }
+          }
+        }
+        if name == "storage writers" {
+          variants += groups.map { ["--filter-by",$0,"--filter","1234567890abcdef"] }
+        }
+        for variant in variants {
+          var args = base + variant
+          if pairs {
+            if variant == ["--vary","model"] {
+              args += ["--before",FleetID.make(),"--after",FleetID.make()]
+            } else { args += ["--before","1.2","--after","1.3"] }
+          }
+          let q = try FleetToolQuery(FleetControlCommand.Options(args),now:now)
+          XCTAssertEqual(q.name.rawValue,name)
+          XCTAssertTrue(q.valid(at:now),"\(name) \(variant)")
+          XCTAssertEqual(q.permission.rawValue,entry["permission"] as? String)
+          XCTAssertTrue(FleetRole.observer.maximum.contains(q.permission),name)
+          XCTAssertEqual(q.interval(at:now),range ? (now-7200)..<now : nil)
+          let data = try JSONEncoder().encode(q)
+          XCTAssertEqual(try JSONDecoder().decode(FleetToolQuery.self,from:data),q)
+          XCTAssertTrue(Set(q.arguments).isDisjoint(with:["--source","--expected-id","--apply"]))
+          let saved = try FleetControlCommand.Options(["inspect","studio"] + q.arguments)
+          XCTAssertEqual(try FleetToolQuery(saved,now:now),q,"\(name) \(variant)")
+        }
+        if pairs { base += ["--before","1.2","--after","1.3"] }
+        for mutation in ["--apply","--scan","--start","--refresh","--labels"] {
+          XCTAssertThrowsError(try FleetToolQuery(FleetControlCommand.Options(base+[mutation]),now:now),name)
+        }
+      }
+    }
+  }
+
+  func testCostIsolationAndEverySharedDimension() throws {
+    try FleetFixtures.isolated {
+      let index = try catalog()
+      func values(_ name:String,_ key:String = "groups") throws -> Set<String> {
+        let list = try XCTUnwrap(index[name]?[key] as? [String],name)
+        XCTAssertEqual(Set(list).count,list.count,name)
+        return Set(list)
+      }
+      XCTAssertEqual(try values("storage writers"),Set(StorageGroup.allCases.map(\.rawValue)))
+      XCTAssertEqual(try values("history"),Set(Timeline.labels))
+      XCTAssertEqual(try values("agents"),["recent","running","waiting","attention"])
+      XCTAssertEqual(try values("quotas"),["all","5h","7d"])
+      XCTAssertEqual(try values("impact live"),["process","provider","tree"])
+      XCTAssertEqual(try values("disk live"),try values("impact live"))
+      for name in ["query","analytics"] {
+        let money = name+" costs"
+        let publicMetrics = try values(name,"metrics")
+        let sensitive = try values(money,"metrics")
+        XCTAssertEqual(sensitive,["api-microusd"])
+        XCTAssertTrue(publicMetrics.isDisjoint(with:sensitive))
+        XCTAssertEqual(index[name]?["permission"] as? String,"insights")
+        XCTAssertEqual(index[money]?["permission"] as? String,"costs")
+        let all = Set(Report.metrics + (name == "analytics" ? ["span-seconds"] : []))
+        XCTAssertEqual(publicMetrics.union(sensitive),all)
+        let groups = name == "analytics" ? Set(AnalyticsQuery.groups).subtracting(["machine"]) : Set(Report.groups)
+        XCTAssertEqual(try values(name),groups)
+        XCTAssertEqual(try values(money),groups)
+        let filters = try XCTUnwrap(index[name]?["filters"] as? [String:[String]])
+        XCTAssertEqual(filters,index[money]?["filters"] as? [String:[String]])
+        var expected:Set<String> = ["--provider","--account","--session","--helper","--model"]
+        if name == "analytics" { expected.formUnion(["--agent","--task","--project","--hour","--weekday"]) }
+        else { expected.formUnion(["--left","--right"]) }
+        XCTAssertEqual(Set(filters.keys),expected)
+      }
+    }
+  }
+
+  func testEveryManagedChangeIsSeparateFromInspectionAndRequiresPreview() throws {
+    try FleetFixtures.isolated {
+      let docs = try EngineRouter.query(["manage","tools","--json"],now:now)
+      let list = try XCTUnwrap(docs["actions"] as? [ObjectMap])
+      let names = Set(list.compactMap { $0["name"] as? String })
+      let reports = try catalog()
+      XCTAssertEqual(names.count,list.count)
+      XCTAssertEqual(names,Set(FleetChange.Operation.allCases.map(\.rawValue)))
+      XCTAssertTrue(names.isDisjoint(with:Set(reports.keys)))
+      for operation in FleetChange.Operation.allCases {
+        let name = operation.rawValue
+        let row = try XCTUnwrap(list.first { $0["name"] as? String == name },name)
+        XCTAssertEqual(row["required"] as? String,operation.scope.rawValue,name)
+        XCTAssertEqual(row["requiresPreview"] as? Bool,true,name)
+        XCTAssertEqual(row["eligibleRole"] as? Bool,false,name)
+        XCTAssertFalse((row["description"] as? String ?? "").isEmpty,name)
+        XCTAssertFalse(FleetRole.observer.maximum.contains(operation.scope),name)
+        XCTAssertThrowsError(try FleetToolQuery(FleetControlCommand.Options(["inspect","studio",name]),now:now))
+      }
+      let grants:[FleetCapability:FleetCapability] = [
+        .storageControl:.storage, .costControl:.costs, .indexControl:.insights, .incidentControl:.insights
+      ]
+      for (control,read) in grants {
+        func grant(_ role:FleetRole,_ allow:Set<FleetCapability>) -> FleetGrant {
+          FleetGrant(role:role,allow:allow,revision:FleetID.make(),expires:now+120)
+        }
+        XCTAssertFalse(grant(.observer,[read,control]).valid)
+        XCTAssertFalse(grant(.operations,[control]).valid)
+        XCTAssertFalse(grant(.operations,[read]).permits(control,now:now))
+        let full = grant(.operations,[read,control])
+        XCTAssertTrue(full.permits(control,now:now))
+        XCTAssertFalse(full.permits(control,now:now+120))
+      }
+      XCTAssertNil(try FleetPolicy.load(),"Inventory may not enroll the controller")
+    }
+  }
+
+  func testManagedUsageValuesAndMissingMeasurementsMatchLocalArchive() throws {
+    try FleetFixtures.isolated {
+      let start = now - 600
+      func event(_ t:Int,_ fresh:Int,_ timing:Int?) -> Fact {
+        let costs = Counts(fresh:fresh,cached:2,output:3,reasoning:1,telemetry:timing.map { ["ttft-ms":$0] })
+        return Fact(time:t,source:0,model:"gpt-4.1",session:"CX-private-test",counts:costs)
+      }
+      let db = try Archive(write:true)
+      try db.save([("before",event(start-1,777,100)),("first",event(start,10,0)),
+                   ("last",event(now-1,20,nil)),("after",event(now,888,300))],changes:[:],samples:[])
+      let iso = ISO8601DateFormatter()
+      let options = ["--since",iso.string(from:Date(timeIntervalSince1970:Double(start))),
+                     "--until",iso.string(from:Date(timeIntervalSince1970:Double(now))),"--by","provider"]
+      for metric in Report.metrics+["span-seconds"] {
+        var q = FleetToolQuery(name:metric == "api-microusd" ? .analyticsCosts : .analytics)
+        q.metric = metric
+        q.since = String(start)
+        q.until = now
+        q.by = "provider"
+        let local = try AnalyticsCommand.run(options+["--metric",metric,"--compact","--compare","--json"],now:now)
+        let exported = try FleetToolReports.export(q,now:now,key:testKey)
+        let received = try FleetToolReports.checked(q,exported,at:now)
+        let own = try XCTUnwrap(local["overall"] as? ObjectMap,metric)
+        let remote = try XCTUnwrap(received["overall"] as? ObjectMap,metric)
+        XCTAssertEqual(own["records"] as? Int,2)
+        XCTAssertEqual(own["total"] as? Int,40)
+        let fields:Set<String> = ["value","records","known","state","delta","total"]
+        XCTAssertEqual(try canonical(own.filter { fields.contains($0.key) }),
+                       try canonical(remote.filter { fields.contains($0.key) }),metric)
+        let prior = try XCTUnwrap(own["previous"] as? ObjectMap,metric)
+        let old = try XCTUnwrap(remote["previous"] as? ObjectMap,metric)
+        XCTAssertEqual(try canonical(prior.filter { fields.contains($0.key) }),
+                       try canonical(old.filter { fields.contains($0.key) }),"previous \(metric)")
+        if metric == "ttft-ms" {
+          XCTAssertEqual(remote["value"] as? Int,0)
+          XCTAssertEqual(remote["known"] as? Int,1)
+          XCTAssertEqual(remote["state"] as? String,"partial")
+        }
+        if metric == "decode-tps" { XCTAssertTrue(remote["value"] is NSNull) }
+        XCTAssertFalse(String(decoding:try JSONSerialization.data(withJSONObject:received),as:UTF8.self).contains("CX-private-test"))
+        if metric == "span-seconds" { continue } // Analytics-only observation window.
+        var rank = FleetToolQuery(name:metric == "api-microusd" ? .queryCosts : .query)
+        rank.metric = metric
+        rank.since = String(start)
+        rank.until = now
+        rank.by = "provider"
+        let localRows = try EngineRouter.query(["query"] + options + ["--metric",metric,"--json"],now:now)
+        let ranked = try FleetToolReports.export(rank,now:now,key:testKey)
+        let remoteRows = try FleetToolReports.checked(rank,ranked,at:now)
+        let original = try XCTUnwrap((localRows["rows"] as? [ObjectMap])?.first,metric)
+        let projected = try XCTUnwrap((remoteRows["rows"] as? [ObjectMap])?.first,metric)
+        XCTAssertEqual(try canonical(original.filter { $0.key == "value" }),
+                       try canonical(projected.filter { $0.key == "value" }),metric)
+        if let known = original["known"] as? Int {
+          XCTAssertEqual(projected["known"] as? Int,original["value"] is NSNull ? 0 : known,metric)
+        }
+        if metric != "api-microusd" { XCTAssertNil(projected["estimatedUSD"],metric) }
+      }
+    }
+  }
+
+  func testLabInspectorAndComparisonKeepEveryMeasurement() throws {
+    let metrics = LabStatistics.guide.compactMap { $0["key"] }
+    let sample:ObjectMap = ["samples":3,"p25":0,"p50":2,"p75":3,"p90":7,"p95":9,"p99":10]
+    for kind in [FleetToolQuery.Name.lab,.compare] {
+      var q = FleetToolQuery(name:kind)
+      if kind == .compare { q.before = "1.2"; q.after = "1.3" }
+      let range = try XCTUnwrap(q.interval(at:now))
+      let pair:ObjectMap = ["before":sample,"after":sample,"medianChangePct":0]
+      let values = Dictionary(uniqueKeysWithValues:metrics.map{ ($0,kind == .lab ? sample : pair) })
+      let raw:ObjectMap = ["from":range.lowerBound,"until":range.upperBound,
+                           "rows":[["metrics":values,"completed":3,"runtime":"ollama"] as ObjectMap]]
+      let exported = try FleetProjection(query:q,key:testKey).project(raw)
+      let inspected = try FleetToolReports.checked(q,exported,at:now)
+      let row = try XCTUnwrap((inspected["rows"] as? [ObjectMap])?.first)
+      let measured = try XCTUnwrap(row["metrics"] as? [String:ObjectMap])
+      XCTAssertEqual(Set(measured.keys),Set(metrics),kind.rawValue)
+      for name in metrics {
+        let value = try XCTUnwrap(measured[name],name)
+        if kind == .lab { XCTAssertEqual(try canonical(sample),try canonical(value),name) }
+        else {
+          XCTAssertEqual(value["medianChangePct"] as? Int,0)
+          for side in ["before","after"] {
+            XCTAssertEqual(try canonical(sample),try canonical(XCTUnwrap(value[side] as? ObjectMap)),name)
+          }
+        }
+      }
+    }
+  }
+}

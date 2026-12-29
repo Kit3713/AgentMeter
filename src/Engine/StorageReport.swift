@@ -435,8 +435,11 @@ enum StorageReport {
       var providers = [String:String]()
       let rows:[ObjectMap] = ranking.top(selection.limit).enumerated().map { index,item in
         if providers[item.provider] == nil { providers[item.provider] = "Source \(providers.count + 1)" }
-        return ["name":selection.labels ? item.name : "Writer \(index+1)",
-                "provider":selection.labels ? item.provider : providers[item.provider] ?? "Unknown",
+        let knownTool = StorageDisclosure.remote && StorageTool.known(item.name)
+        let knownProvider = StorageDisclosure.remote && ProcessTracker.brand(item.name) == item.provider
+        let executable = knownTool ? StorageTool.base(item.name) : "Writer \(index+1)"
+        return ["name":selection.labels ? item.name : executable,
+                "provider":selection.labels || knownProvider ? item.provider : providers[item.provider] ?? "Unknown",
                 "role":item.child ? "child":"direct", "samples":item.samples,
                 "writeBytes":item.write as Any? ?? NSNull(),"readBytes":item.read as Any? ?? NSNull()]
       }

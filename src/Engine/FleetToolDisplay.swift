@@ -51,8 +51,39 @@ struct FleetToolDisplay {
   private mutating func show(_ title:String,_ value:String,_ note:String) {
     rows.append(["title":title,"value":value,"note":note])
   }
+  private mutating func action(_ kind:String,_ item:Row) {
+    guard let id = item["id"] as? String, FleetID.valid(id), !rows.isEmpty else { return }
+    let last = rows.count-1
+    rows[last]["actionID"] = id
+    rows[last]["actionKind"] = kind
+    rows[last]["state"] = item["state"] as? String
+  }
+  /// Only copied opaque IDs. The controller chooses the destination report
+  /// and revalidates all filters before retrieving a second page.
+  private mutating func selectors(_ fields:[String:Any?]) {
+    guard let index = rows.indices.last else { return }
+    var filters = [String:String]()
+    for (field,item) in fields {
+      if let value = item as? String, FleetID.valid(value) { filters["--"+field] = value }
+    }
+    guard !filters.isEmpty else { return }
+    rows[index]["filters"] = filters
+    let lines = Dictionary(grouping:filters.keys,by:{ filters[$0] ?? "" }).map { id,names in
+      names.sorted().joined(separator:" / ") + " " + id
+    }
+    rows[index]["note"] = ([text(rows[index]["note"])] + lines.sorted()).joined(separator:"\n")
+  }
+  private mutating func groupSelector(_ item:Row) {
+    switch query.by ?? "account-model" {
+    case "model": selectors(["model":item["key"],"left":item["key"],"right":item["key"]])
+    case "account-model","provider-model": selectors(["left":item["key"],"right":item["key"]])
+    case "account","session","helper","agent","project","task": selectors([query.by ?? "":item["key"]])
+    default: break
+    }
+  }
   private func group(_ row:Row) -> String {
-    masked(query.by?.capitalized ?? "Group",row["key"])
+    if row["unassigned"] as? Bool == true { return "Unassigned" }
+    return masked(query.by?.capitalized ?? "Group",row["key"])
   }
   private func mix(_ record:Row) -> String {
     "\(number(record["input"])) input · \(number(record["cached"])) cached · \(number(record["output"])) output"
@@ -67,6 +98,9 @@ struct FleetToolDisplay {
       notes.append("\(time(rangeStart)) – \(time(result["until"])) · End excluded · Controller time zone")
     }
     if stale { notes.append("Historical snapshot. Check the observation time before acting.") }
+    if let selections = query.selections, !selections.isEmpty {
+      notes.append(selections.keys.sorted().map { $0 + " " + text(selections[$0]) }.joined(separator:" · "))
+    }
     partial = [result,coverage,archive,summary].contains { $0["partial"] as? Bool == true } ||
       (coverage["gapSeconds"] as? Int ?? 0) > 0
     if result["truncated"] as? Bool == true || result["limited"] as? Bool == true {
@@ -79,11 +113,38 @@ struct FleetToolDisplay {
     case .summary:
       show("Estimated activity",number(result["estimatedAgents"]),"\(number(result["busy"])) busy · \(number(result["recentCount"])) recent")
       show("Tokens today",number(result["totalToday"]),"\(number(result["perMinute"])) per minute · Snapshot \(time(result["asOf"]))")
+    case .brief:
+      show("Estimated activity",number(result["estimatedAgents"]),"\(number(result["busy"])) busy · \(number(result["tokensPerMinute"])) tokens/min")
+      show("AI CPU",number(result["aiCPUPercent"],"%"),"\(size(result["memoryBytes"])) memory · \(size(result["writeBytesPerSecond"]))/s")
+      for item in records("top") {
+        let label = text(item["provider"]) + " · " + text(item["process"])
+        let field = item["cpuPercent"] != nil ? number(item["cpuPercent"],"%") : item["memoryBytes"] != nil
+          ? size(item["memoryBytes"]) : size(item["writeBytesPerSecond"]) + "/s"
+        show(label,field,text(item["link"]))
+      }
+      if result["impactFresh"] as? Bool != true { partial = true; notes.append("No fresh process sample.") }
+    case .alerts:
+      show("Alert count",number(result["alertCount"]),"\(number(result["collectionWarnings"])) collection warnings included")
+      notes.append("Inspect Diagnostics for specific issues. Free-form warning text remains on the target.")
+    case .claude:
+      let usage = object("todayAllClaudeAccounts")
+      show("Claude today",number(usage["total"]),mix(usage))
+      for item in records("primaryQuota") {
+        show("Primary account · " + number(item["minutes"]," min"),number(item["remainingPct"],"% left"),"Reset \(time(item["reset"]))")
+      }
+    case .helpers:
+      show("Tokens today",number(result["total"]),"\(number(result["matches"])) helper and unattributed groups")
+      for entry in data {
+        show(masked("Group",entry["key"]),number(entry["total"]),"\(number(entry["records"])) records · \(number(entry["output"])) output")
+        selectors(["helper":entry["key"]])
+      }
     case .agents:
       show("Active sessions",number(result["estimatedAgents"]),"\(number(result["busy"])) busy · \(number(result["terminalJobs"])) terminal jobs")
       for entry in records("sessions") {
         show(masked("Session",entry["id"]),number(entry["tokens"])," \(text(entry["state"])) · \(masked("Model",entry["model"])) · \(time(entry["last"]))")
+        selectors(["session":entry["id"],"model":entry["model"],"account":entry["key"]])
       }
+      if query.selections != nil { notes.append("Machine totals precede the selected session filters.") }
     case .tree:
       show("Total tokens",number(total["total"]),"\(number(total["records"])) records · Add direct values only")
       for entry in data {
@@ -94,6 +155,7 @@ struct FleetToolDisplay {
         var note = "\(text(entry["state"])) · Direct \(basis) · \(number(inclusive["total"])) inclusive tokens"
         if let parent = entry["parent"] { note += " · " + masked("Parent",parent) }
         show(name,amount,note)
+        selectors(["root":entry["id"],"account":entry["account"],"model":entry["model"]])
       }
     case .history:
       for entry in data { show(time(entry["start"]),number(entry["total"]),"Tokens in \(query.by ?? "1d")") }
@@ -102,36 +164,62 @@ struct FleetToolDisplay {
         let value = object(key)
         show(label,number(value["total"]),mix(value))
       }
-      for value in data { show(masked("Account",value["key"]),number(value["total"]),mix(value)) }
+      for value in data {
+        show(masked("Account",value["key"]),number(value["total"]),mix(value))
+        selectors(["account":value["key"]])
+      }
     case .accounts:
       for account in records("accounts") {
         show(masked(text(account["provider"]).capitalized,account["account"]),number(account["total"]),mix(account))
+        selectors(["account":account["account"]])
       }
-    case .quotas:
+    case .quotas,.resets:
       for entry in records("windows") {
         let span = entry["minutes"] as? Int == 300 ? "5h" : "7d"
         let label = masked("Account",entry["account"]) + " · " + span
         show(label,number(entry["remainingPct"],"%"),"\(text(entry["state"])) · Observed \(time(entry["observed"])) · Reset \(time(entry["reset"]))")
+        selectors(["account":entry["account"]])
       }
       notes.append("Remaining allowance at the time of the reading. A missing percentage is unknown.")
-    case .analytics:
+    case .analytics,.analyticsCosts:
       let label = query.metric ?? "total"
       for (index,item) in ([total]+data).enumerated() {
         let prior = item["previous"] as? Row
         let title = index == 0 ? "Overall" : group(item)
         show(title,number(item["value"]),"\(label) · \(number(item["known"]))/\(number(item["records"])) reported · Previous \(number(prior?["value"]))")
+        if index > 0 { groupSelector(item) }
       }
-    case .query, .models:
+    case .query, .queryCosts:
+      if query.pair {
+        let metrics = object("metrics")
+        notes.append("Deltas are left minus right. Percent differences use percentage points.")
+        for measure in Report.Values().comparison(with:Report.Values()) {
+          guard let item = metrics[measure.key] as? Row else { continue }
+          let left = "\(number(item["left"])) (\(number(item["leftSamples"])) samples)"
+          let right = "\(number(item["right"])) (\(number(item["rightSamples"])) samples)"
+          show(measure.label,number(item["delta"]),"Left \(left) · Right \(right)")
+        }
+        break
+      }
+      let label = query.metric ?? "total"
+      for (index,item) in ([total]+data).enumerated() {
+        let note = "\(label) · \(number(item["known"]))/\(number(item["records"])) reported · \(number(item["total"])) tokens"
+        show(index == 0 ? "Overall" : group(item),number(item["value"]),note)
+        if index > 0 { groupSelector(item) }
+      }
+    case .models:
       show("Total tokens",number(total["total"]),mix(total))
       for item in data {
         var note = mix(item)
         if query.name == .models { note += " · \(number(item["decode-tps"])) decode tok/s" }
         show(group(item),number(item["total"]),note)
+        groupSelector(item)
       }
     case .tps:
       show("Observed output",number(result["observedTPS"]," tok/s"),"Last complete minute")
       for item in data {
         show(masked("Model",item["key"]),number(item["observedTPS"]," tok/s"),"\(number(item["decodeTPS"])) decode tok/s · \(number(item["decodeSamples"])) measurements")
+        groupSelector(item)
       }
     case .impact, .disk:
       show("Host writes",size(result["diskWrite"]),"\(number(result["diskWriteSamples"])) measured intervals")
@@ -141,29 +229,87 @@ struct FleetToolDisplay {
       show("Coverage",number(coverage["measuredSeconds"]," s"),"\(number(coverage["gapSeconds"])) missing seconds")
       if transfer { notes.append("Windows process transfers can include network and device I/O.") }
       if result["legacyProcessIO"] as? Bool == true { notes.append("Earlier Linux process counters can include completed children more than once.") }
+    case .impactLive,.diskLive:
+      let total = object("impact")
+      show("AI CPU",number(total["cpuPct"],"%"),"System \(number(total["systemCPUPercent"],"%")) · \(number(total["linkedProcesses"])) linked processes")
+      show(processLabel,size(total["writeBps"])+"/s","Host disk \(size(total["diskWriteBps"]))/s · \(number(result["sampleSeconds"]," s")) sample")
+      if query.selections != nil {
+        let matched = object("matched")
+        show("Matching processes",number(matched["processes"]),"\(size(matched["writeBps"]))/s written · Machine totals above include all workloads")
+      }
+      for (index,item) in records(query.by == "provider" ? "clients" : "rows").enumerated() {
+        let source = item["provider"] as? String ?? "Other"
+        let label = query.by == "provider" ? source : source + " · " + (item["name"] as? String ?? "Process \(index+1)")
+        let depth = min(8,max(0,item["depth"] as? Int ?? 0))
+        let prefix = depth == 0 ? "" : String(repeating:"  ",count:depth) + "↳ "
+        show(prefix + label,query.name == .impactLive ? number(item["cpuPct"],"%") : size(item["writeBps"]) + "/s",
+             "\(size(item["memoryBytes"])) memory · \(size(item["readBps"]))/s read · \(size(item["writeBps"]))/s written")
+      }
+      if transfer { notes.append("Process rates include non-storage transfers.") }
     case .diagnose:
       let monitor = object("monitor")
       show("AgentMeter CPU",number(monitor["cpuPct"],"%"),"\(size(monitor["memoryBytes"])) memory")
       show("Unreadable sources",number(result["readErrors"]),"Last sample \(time(result["asOf"]))")
       for entry in records("diagnostics") {
-        show("Finding",text(entry["severity"]),"Inspect details on the reporting machine.")
+        show(entry["check"] as? String ?? "Source check",text(entry["severity"]),"Inspect details on the reporting machine.")
       }
     case .incidents:
       show("Findings",number(result["matches"]),"\(number(result["assessed"])) assessments · Cost-specific alerts excluded")
       for item in data {
         let name = text(item["rule"]).replacingOccurrences(of:"-",with:" ").capitalized
-        show(name,number(item["observed"]),"\(text(item["severity"])) · Baseline \(number(item["baseline"])) · \(number(item["samples"])) observations")
+        var note = "\(text(item["severity"])) · Baseline \(number(item["baseline"])) · \(number(item["samples"])) observations"
+        if let until = item["acknowledgedUntil"] { note += " · Acknowledged until " + time(until) }
+        if let next = item["nextNotification"] { note += " · Next notice " + time(next) }
+        if let id = item["id"] as? String { note += "\nIncident ID " + id }
+        show(name,number(item["observed"]),note)
+        action("incident",item)
       }
-    case .lab:
+    case .devices:
+      for (index,item) in records("devices").enumerated() {
+        let title = text(item["source"]) + " · " + String(index+1)
+        show(title,number(item["busyPct"],"% busy"),"\(size(item["vramUsedBytes"])) of \(size(item["vramTotalBytes"])) VRAM")
+        show("Temperature",number(item["temperatureC"]," °C"),"\(number(item["powerW"]," W")) · \(text(item["state"]))")
+        if let workers = item["workerMemory"] as? Row {
+          show("Worker memory",size(workers["bytes"]),"\(number(workers["measured"]))/\(number(workers["eligible"])) eligible processes measured")
+        }
+        if item["state"] as? String != "reported" { partial = true }
+      }
+      if records("devices").isEmpty {
+        partial = true
+        for (adapter,status) in object("adapters").sorted(by:{ $0.key < $1.key }) { show(adapter,text(status),"No available device measurements") }
+      }
+      notes.append("Device readings include all workloads. They cannot establish that a model is performing inference.")
+    case .lab, .compare:
       if result["state"] as? String == "no-source" { notes.append("No local AI source is configured.") }
+      if result["state"] as? String == "no-records" { notes.append("No recorded local requests in this period.") }
+      if query.name == .compare {
+        let dimension = query.modelComparison ? "Model revision" : "Runtime"
+        notes.append("\(dimension) \(query.before ?? "—") → \(query.after ?? "—") · Only comparable recorded workloads qualify.")
+        if data.isEmpty { notes.append("No matched versions. Check hardware, load, settings and coverage.") }
+      }
       show("Observations",number(result["observations"]),"\(number(result["remoteExcluded"])) remote excluded")
       for item in data {
         let stats = item["metrics"] as? [String:Row] ?? [:]
         let p95 = stats["ttft-ms"]?["p95"]
-        let label = text(item["runtime"]) + " · " + masked("Model",item["model"])
+        let runtime = text(item["runtime"]) + ((item["runtimeVersion"] as? String).map { " " + $0 } ?? "")
+        let label = runtime + " · " + masked("Model",item["model"])
         let info = "\(number(item["completed"])) completed · \(number(item["failures"])) failures · P95 first token \(number(p95," ms"))"
-        show(label,number(item["weightedDecodeTPS"]," tok/s"),info)
+        if query.name == .compare {
+          show(label,text(item["assessment"]),"\(number(item["beforeRequests"])) before · \(number(item["afterRequests"])) after")
+          selectors(["model":item["model"],"account":item["account"]])
+          for (metric,change) in stats.sorted(by:{ $0.key < $1.key }) {
+            let before = change["before"] as? Row, after = change["after"] as? Row
+            show(metric,number(change["medianChangePct"],"%"),"P50 \(number(before?["p50"])) → \(number(after?["p50"])) · \(text(change["state"]))")
+          }
+        } else {
+          show(label,number(item["weightedDecodeTPS"]," tok/s"),info)
+          selectors(["model":item["model"],"account":item["account"],"before":item["modelRevision"],"after":item["modelRevision"]])
+        }
       }
+    case .financeSettings,.financeValidate:
+      show("Settings valid",bool(result["valid"]),"\(number(result["plans"])) plans · \(number(result["bills"])) bills")
+      show("Budgets",number(result["budgets"]),"\(number(result["allocations"])) allocations")
+      show("Hardware configured",bool(result["hardware"]),"Electricity configured \(bool(result["electricity"]))")
     case .finance:
       show("API equivalent",cost(total["estimatedUSD"]),"\(number(total["pricedRecords"])) priced · \(number(total["unpricedRecords"])) unpriced")
       show("Bills entered",cost(object("observed")["billedUSD"]),"Ledger entries only")
@@ -207,7 +353,11 @@ struct FleetToolDisplay {
       for item in data { show(text(item["label"]),size(item["allocatedBytes"]),"Change \(size(item["growthBytes"]))") }
     case .folders:
       for item in records("folders") {
-        show(masked("Folder",item["id"]),size(item["allocatedBytes"]),"\(text(item["state"])) · Change \(size(item["allocatedGrowthBytes"])) · \(time(item["lastScan"]))")
+        let timing = item["scheduled"] as? Bool == true ? "Every \(number(item["everyHours"])) h" : "Manual"
+        var note = "\(text(item["state"])) · Change \(size(item["allocatedGrowthBytes"])) · \(time(item["lastScan"])) · \(timing)"
+        if let id = item["id"] as? String { note += "\nFolder ID " + id }
+        show(masked("Folder",item["id"]),size(item["allocatedBytes"]),note)
+        action("folder",item)
         for category in item["categories"] as? [Row] ?? [] {
           show("  " + text(category["name"]),size(category["allocatedBytes"]),"Change \(size(category["allocatedGrowthBytes"]))")
         }
@@ -219,11 +369,13 @@ struct FleetToolDisplay {
     case .sources:
       for item in records("sources") {
         show(masked("Source",item["key"]),text(item["state"]),"Configured source · Path withheld")
+        selectors(["account":item["key"]])
       }
-    case .index:
+    case .index,.indexPreview,.indexVerify:
       show("Archive present",bool(result["exists"]),"Recorded events \(time(coverage["firstEvent"])) – \(time(coverage["lastEvent"]))")
       show("Schema version",number(result["currentVersion"]),"Target \(number(result["targetVersion"])) · Migration required \(bool(result["migrationRequired"]))")
       show("Coverage",text(coverage["state"]),"Last indexed \(time(coverage["lastIndexed"])) · \(number(coverage["unreadable"])) unreadable")
+      if query.name == .indexVerify { show("Integrity",text(result["integrity"]),"Read-only SQLite check") }
     case .settings:
       let thresholds = object("thresholds")
       show("Automatic polling",number(result["pollSeconds"]," s"),"Suspended \(bool(result["suspended"]))")

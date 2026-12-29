@@ -115,7 +115,8 @@ struct IncidentState: Codable, Equatable {
     return state
   }
 
-  static func apply(_ options: IncidentOptions, to scan: IncidentScan, file: URL) throws -> [String: Any] {
+  static func apply(_ options: IncidentOptions, to scan: IncidentScan, file: URL,
+                    expectedState:String? = nil) throws -> [String: Any] {
     do {
       if options.at != nil || options.action == .list {
         var state = options.at == nil ? try read(file) : IncidentState()
@@ -125,6 +126,16 @@ struct IncidentState: Codable, Equatable {
                              attributes: [.posixPermissions: 0o700])
       return try IndexLease.withLock(file) {
         let old = try read(file)
+        if let expectedState {
+          // Recheck under the same lock used to save the acknowledgement.
+          // A concurrent operator or a recovered incident invalidates review.
+          var prior = old
+          let listing = try IncidentOptions(["list","--limit","200"],now:scan.period.at)
+          let current = try prior.report(listing,scan)["rows"] as? [ObjectMap] ?? []
+          guard let id = options.id, current.contains(where:{
+            $0["id"] as? String == id && $0["state"] as? String == expectedState
+          }) else { throw FleetOperator.changed }
+        }
         var next = old
         let report = try next.report(options, scan)
         guard next.entries.count <= capacity else {

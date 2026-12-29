@@ -321,7 +321,7 @@ final class ExecutionTree {
     }
   }
 
-  private func ordered() -> [ExecutionNode] {
+  private func ordered(selectionKey: Report.SelectionKey) rethrows -> [ExecutionNode] {
     detachCycles()
     var children = [String: [ExecutionNode]]()
     for row in nodes.values {
@@ -351,7 +351,7 @@ final class ExecutionTree {
       }
       if row.source == nil, let parent = row.parent { row.source = nodes[parent]?.source }
       if let root = query.root {
-        guard root == row.id || underRoot.contains(row.parent ?? "") else { continue }
+        if !underRoot.contains(row.parent ?? ""), try selectionKey("tree",row.id) != root { continue }
         underRoot.insert(row.id)
       }
       if let account = query.account, row.source != account { continue }
@@ -367,7 +367,11 @@ final class ExecutionTree {
   }
 
   func report() -> [String: Any] {
-    let selected = ordered()
+    report { _,id in id }
+  }
+
+  func report(selectionKey: Report.SelectionKey) rethrows -> [String: Any] {
+    let selected = try ordered(selectionKey:selectionKey)
     var overall = ExecutionTotals(), roots = 0, unbound = 0
     for row in selected.reversed() {
       if let id = row.parent, let parent = nodes[id] {

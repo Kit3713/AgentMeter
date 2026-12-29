@@ -63,6 +63,22 @@ extension DashboardTests {
     settle { model.busy.isEmpty }
     precondition(model.chosen?.id == "storage" && model.evidence?["source"] as? String == "cached")
     precondition(mock.approved==0 && model.canContact)
+    let record = String(repeating:"c",count:32)
+    let report:ObjectMap = ["tool":"incidents","fleet":model.evidence!]
+    for (state,verb) in [("open","incident-ack"),("acknowledged","incident-unack"),("recovered","incident-clear")] {
+      let row:ObjectMap = ["actionKind":"incident","actionID":record,"state":state]
+      guard let intent = FleetToolAction(item:row,report:report) else { fatalError("Expected incident action") }
+      let form:ObjectMap = ["arguments":["preview","demo",verb],"fields":[["label":"Managed incident ID"]]]
+      var machine:ObjectMap = ["id":"demo","machineID":mock.id,"actions":[form]]
+      let planned = intent.prefill(machine)
+      let fields = planned?["fields"] as? [ObjectMap]
+      precondition(fields?.first?["value"] as? String == record && fields?.first?["locked"] as? Bool == true)
+      precondition(planned?["expectedTarget"] as? String == mock.id)
+      precondition(intent.prefill(machine,now:mock.now+600) == nil)
+      machine["machineID"] = mock.other
+      precondition(intent.prefill(machine) == nil)
+      precondition(FleetToolAction(item:row,report:["tool":"storage folders","fleet":model.evidence!]) == nil)
+    }
     let current = model.generation
     let start = String(mock.now-3600), end = String(mock.now)
     let scope = ["storage","writers","--since",start,"--until",end,"--by","run","--limit","100","--json"]
@@ -90,12 +106,28 @@ extension DashboardTests {
     for tool in model.tools {
       model.select(FleetToolModel.initial(tool.id))
       settle { model.busy.isEmpty }
+      if tool.pair {
+        precondition(!model.canContact && !model.canRead)
+        model.version(\.before,"1.0")
+        model.version(\.after,"1.0")
+        precondition(!model.canContact)
+        model.version(\.after,"--source live")
+        precondition(!model.canContact)
+        model.version(\.after,"1.1.3")
+        precondition(model.canContact)
+        model.cached()
+        settle { model.busy.isEmpty }
+        precondition(mock.queries.last!.contains("1.0") && mock.queries.last!.contains("1.1.3"))
+      }
       precondition(model.canContact == tool.available)
       if !tool.available {
         model.preview()
         precondition(model.review==nil && !tool.summary.isEmpty && model.snapshot==nil)
       }
     }
+    precondition(FleetToolSelection.pairValid("6.2","6.2.1"))
+    precondition(!FleetToolSelection.pairValid("1.0","1.0"))
+    precondition(!FleetToolSelection.pairValid("0.4","4.7\n"))
     model.select(.init(tool:"finance",group:"project",month:"2026-01"))
     settle { model.busy.isEmpty }
     precondition(mock.queries.last!.contains("2026-01") && mock.queries.last!.contains("project"))

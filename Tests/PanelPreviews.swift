@@ -92,8 +92,11 @@ import SwiftUI
       window.setContentSize(NSSize(width: width, height: height))
       RunLoop.main.run(until: Date(timeIntervalSinceNow: size == "narrow" ? 1.2 : 0.3))
       view.layoutSubtreeIfNeeded()
-      guard view.bounds.width == CGFloat(width), view.bounds.height == CGFloat(height),
-            let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw Failure.bitmap(name) }
+      guard view.bounds.width == CGFloat(width), view.bounds.height == CGFloat(height) else {
+        print("Preview \(name) measured \(view.bounds.size), expected \(width) × \(height)")
+        throw Failure.bitmap(name)
+      }
+      guard let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw Failure.bitmap(name) }
       view.cacheDisplay(in: view.bounds, to: image)
       guard let png = image.representation(using: .png, properties: [:]), png.count > 8_192 else {
         throw Failure.bitmap(name)
@@ -137,6 +140,30 @@ import SwiftUI
       guard args == route.arguments else { throw Failure.records }
       return writerReport
     }
+    let managed = FleetToolsView(launch:.init(host:"demo",page:.storage),query:{ args in
+      let id = String(repeating:"1",count:32), now = epoch()
+      if args == ["manage","list","--json"] {
+        return ["rows":[["host":"demo","machineID":id,"platform":"Linux","state":"fresh","role":"observer"]]]
+      }
+      if args == ["manage","tools","demo","--json"] {
+        let catalog = FleetToolQuery.Name.allCases.map { item -> ObjectMap in
+          var row = item.catalog
+          row["access"] = "authorized"
+          row["expiresAt"] = now+600
+          return row
+        }
+        return ["host":"demo","machineID":id,"tools":catalog,"enrolled":true,
+                "controlRoute":true,"unsupported":FleetTools.unsupported]
+      }
+      guard args == ["manage","inspect","demo","storage","--since","7d","--expected-id",id,
+                     "--source","cached","--json"] else { throw Failure.records }
+      var report = example
+      report["tool"] = "storage"
+      report["fleet"] = ["host":"demo","machineID":id,"platform":"Linux","source":"cached","version":"0.8.0",
+                         "permission":"storage","sampledAt":now-300,"expiresAt":now+600,"stale":true]
+      report["display"] = ["partial":true]
+      return report
+    },leave:{ _,_,_ in })
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     for (name, page) in [
@@ -145,9 +172,10 @@ import SwiftUI
       ("laboratory", AnyView(LabView())), ("management", AnyView(FleetControlView())),
       ("storage", AnyView(storage)),
       ("storage-writers", AnyView(writers)),
+      ("managed-storage", AnyView(managed)),
     ] {
       try capture(name, page, destination: destination)
     }
-    print("PASS • eight native pages at two sizes using synthetic readings")
+    print("PASS • nine native pages at two sizes using synthetic readings")
   }
 }

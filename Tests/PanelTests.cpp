@@ -16,9 +16,12 @@
 #include "StorageWriterPanels.h"
 #include "../Desktop/usagechart.h"
 #include "../Desktop/modelprofile.h"
+#include "../Desktop/workspace.h"
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <QRawFont>
 
 namespace {
 bool writeFile(const QString &path, const QByteArray &data)
@@ -97,6 +100,7 @@ template<class Predicate> bool waitFor(Predicate ready)
     return false;
 }
 
+QSize rejectedPreview;
 bool preview(QWidget &panel, const QString &name)
 {
     const auto prefix = qEnvironmentVariable("AGENTMETER_TEST_VIEW");
@@ -104,6 +108,7 @@ bool preview(QWidget &panel, const QString &name)
         panel.resize(width, 650);
         QCoreApplication::processEvents();
         if (panel.width() > width || panel.height() > 650) {
+            rejectedPreview = panel.size();
             qWarning() << name << "requires" << panel.size() << "at width" << width;
             return false;
         }
@@ -157,6 +162,23 @@ bool execution()
 
 bool fleet()
 {
+    // Compare runtime routes, including the separate Qt settings window.
+    // Machines and Management are already controller-side destinations.
+    QSet<QString> local{"Settings/Settings"};
+    for (const auto &section : Dashboard::sections())
+        for (const auto &page : section.tabs)
+            local.insert(QString::fromUtf8(section.name) + "/" + QString::fromUtf8(page.title));
+    QSet<QString> managed{"Fleet/Machines", "Fleet/Management"};
+    const auto catalog = Engine::query({"manage","tools","--json"});
+    for (const auto &value : catalog.value("tools").toArray()) {
+        const auto entry = value.toObject();
+        managed.insert(entry.value("area").toString() + "/" + entry.value("page").toString());
+    }
+    if (local != managed) {
+        qWarning() << "Qt pages missing a Fleet tool" << (local-managed)
+                   << "Fleet routes missing in Qt" << (managed-local);
+        return false;
+    }
     FleetControlPanel panel;
     panel.show();
     if (!waitFor([&] { return panel.readyForTest(); }) || !panel.selfTest() || !preview(panel, "management"))
@@ -997,8 +1019,19 @@ int main(int argc, char **argv)
         app.setStyle(new DashboardStyle);
         app.setStyleSheet(dashboardTheme());
         if (mixed) return ExecutionFinancePanels::check([](auto ready){ return waitFor(ready); }) ? 0 : 15;
-        const int result = run();
-        if (result) qWarning() << "Panel test failed at stage" << result;
+        const auto glyphs = QRawFont::fromFont(app.font(), QFontDatabase::Latin).glyphIndexesForString(QStringLiteral("Wi"));
+        const bool fonts = glyphs.size()==2 && glyphs.first() && glyphs.last() && glyphs.first()!=glyphs.last();
+        const bool native = app.platformName()=="windows";
+        const int result = native && !fonts ? 17 : run();
+        if (result) {
+            // A Windows Qt warning can go to the debugger instead of CTest.
+            // Only numbers from this synthetic test cross the process boundary.
+            const auto receipt = QByteArray::number(result) + " " + QByteArray::number(FleetToolsPanels::failureLine)
+                + " " + QByteArray::number(int(native)) + " " + QByteArray::number(int(fonts))
+                + " " + QByteArray::number(rejectedPreview.width()) + " " + QByteArray::number(rejectedPreview.height());
+            writeFile(home + "/panel-failure",receipt);
+            qWarning() << "Panel test failed at stage" << result;
+        }
         return result;
     }
     QCoreApplication app(argc, argv);
@@ -1011,16 +1044,29 @@ int main(int argc, char **argv)
         env.insert(key, dir.path());
     env.remove("CODEX_HOME");
     env.remove("CLAUDE_CONFIG_DIR");
-    // The Windows offscreen plugin lacks installed system fonts. CI also runs
-    // the native plugin at each laptop scale, still in a disposable profile.
-    const bool nativePreview = env.value("GITHUB_ACTIONS") == "true"
-        && env.value("QT_QPA_PLATFORM") == "windows" && !env.value("AGENTMETER_TEST_VIEW").isEmpty();
+    // The Windows offscreen plugin lacks installed system fonts. Require the
+    // real plugin for CI previews, including the initial CTest run.
+#ifdef Q_OS_WIN
+    const bool nativePreview = env.value("GITHUB_ACTIONS") == "true" && !env.value("AGENTMETER_TEST_VIEW").isEmpty();
+#else
+    const bool nativePreview = false;
+#endif
     env.insert("QT_QPA_PLATFORM", nativePreview ? "windows" : "offscreen");
     QProcess isolated;
     isolated.setProcessEnvironment(env);
     isolated.setProcessChannelMode(QProcess::ForwardedChannels);
     isolated.start(app.applicationFilePath(), {"--isolated"});
-    if (!isolated.waitForStarted() || !isolated.waitForFinished(90000) || isolated.exitStatus() != QProcess::NormalExit)
+    if (!isolated.waitForStarted() || !isolated.waitForFinished(90000) || isolated.exitStatus() != QProcess::NormalExit) {
+        std::fprintf(stderr,"Panel fixture child failed, process error %d, status %d\n",
+                     int(isolated.error()),int(isolated.exitStatus()));
         return 1;
+    }
+    if (isolated.exitCode()!=0) {
+        QFile failure(dir.path()+"/panel-failure");
+        const auto data = failure.open(QIODevice::ReadOnly) ? failure.read(96).split(' ') : QList<QByteArray>{};
+        std::fprintf(stderr,"Panel fixture exit %d, stage %d, managed line %d, Windows %d, fonts %d, rejected size %dx%d\n",
+            isolated.exitCode(),data.value(0).toInt(),data.value(1).toInt(),data.value(2).toInt(),
+            data.value(3).toInt(),data.value(4).toInt(),data.value(5).toInt());
+    }
     return isolated.exitCode();
 }

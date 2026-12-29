@@ -41,6 +41,31 @@ enum FleetDisplay {
       if suspended != true { forms.append(form("Suspend automatic polling",["preview",alias,"suspend"],condition)) }
       if suspended != false { forms.append(form("Resume automatic polling",["preview",alias,"resume"],condition)) }
     }
+    func task(_ op:FleetChange.Operation,_ title:String,_ fields:[Fields] = []) {
+      guard capabilities.contains(op.scope) else { return }
+      forms.append(form(title,["preview",alias,op.rawValue],
+                        condition + " " + FleetChange(operation:op).description,fields))
+    }
+    let cadence = field("Check interval",default:"off",choices:["off","6","24"],
+                        labels:["off":"Manual","6":"Every six hours","24":"Daily"])
+    task(.writeBudget,"Set weekly write warning",[field("TB or off",default:"off")])
+    task(.healthSchedule,"Schedule drive checks",[cadence])
+    task(.footprintSchedule,"Schedule AI folder scans",[cadence])
+    task(.refreshHealth,"Check drive health")
+    task(.footprintScan,"Measure AI tool files")
+    task(.foldersScan,"Measure registered folders")
+    if remote { task(.folderSchedule,"Schedule a registered folder",[field("Managed folder ID"),cadence]) }
+    task(.diskAudit,"Check disk activity",[field("Seconds",default:"10",choices:["1","3","5","10","15","30"])])
+    task(.apiBudget,"Set API budget",[field("USD or off")])
+    task(.powerRate,"Set electricity price",[field("USD per kWh or off")])
+    task(.updateIndex,"Index new usage")
+    task(.backupIndex,"Back up the archive")
+    task(.pollIncidents,"Poll incidents")
+    if remote {
+      task(.incidentAck,"Acknowledge for one hour",[field("Managed incident ID")])
+      task(.incidentUnack,"Resume incident notifications",[field("Managed incident ID")])
+      task(.incidentClear,"Dismiss a recovered incident",[field("Managed incident ID")])
+    }
     if capabilities.contains(.runtime) {
       let warning = condition + " LM Studio requires a fresh maintenance interlock on the target."
       forms.append(form("Load model in LM Studio",["preview",alias,"load"],warning,[field("Installed model key")]))
@@ -84,7 +109,8 @@ enum FleetDisplay {
       return [load.t,value]
     }
     machines.append([
-      "timeline":timeline(points, start:start), "id":"@local", "cells":["This computer","Local","Here",AM_VERSION,role.capitalized],
+      "timeline":timeline(points, start:start), "id":"@local", "machineID":policy?.publicID as Any? ?? NSNull(),
+      "cells":["This computer","Local","Here",AM_VERSION,role.capitalized],
       "detail":label + "  ·  " + summary + "\nAccess grants apply only to this profile.",
       "actions":localActions(policy, now:now)
     ])
@@ -111,7 +137,8 @@ enum FleetDisplay {
       }
       machines.append([
         "timeline":timeline(host["timeline"] as? [[Int]] ?? [],start:start),
-        "id":alias, "cells":[alias,state.replacingOccurrences(of:"-",with:" ").capitalized,route,installed,
+        "id":alias,"machineID":host["machineID"] ?? NSNull(),
+        "cells":[alias,state.replacingOccurrences(of:"-",with:" ").capitalized,route,installed,
                          (host["role"] as? String ?? "observer").capitalized],
         "detail":origin + "\n" + identity + "  ·  " + access, "actions":hostActions(host, policy:policy)
       ])
@@ -135,10 +162,11 @@ enum FleetDisplay {
             let operation = event["operation"] as? String, let t = event["timestamp"] as? Int else { continue }
       let name = target == policy?.machineID ? "@local" : policy?.devices.first(where: { $0.value.machineID == target })?.key
       var actions = [Fields]()
-      if let name, actor == policy?.machineID, FleetChange.Operation(rawValue:operation) != nil {
+      if let name, actor == policy?.machineID, let kind = FleetChange.Operation(rawValue:operation) {
         actions.append(form("Check request status",["status",name,request],
                             "Read the current state of this request from " + name + "."))
-        if outcome == "verified" {
+        if outcome == "verified", !FleetStorageAction.oneShot(kind),
+           ![.updateIndex,.backupIndex,.pollIncidents,.incidentUnack,.incidentClear].contains(kind) {
           actions.append(form("Review recovery",["recover",name,request],
                               "Request a new preview to reverse this verified operation on " + name + "."))
         }
@@ -177,7 +205,8 @@ enum FleetDisplay {
       forms += controls("@local",capabilities:grant.allow,linux:linux,suspended:policy.suspended)
     }
     forms.append(form("Grant controller access",["grant"],
-                      "Enter a controller ID or self. Choose permissions separated by commas from history, usage, details, storage, insights, costs, configuration, maintenance, runtime and update. Each grant replaces the previous grant for that controller.",
+                      "Enter a controller ID or self. Each grant replaces the previous one. Separate permissions with commas. " +
+                      FleetCapability.allCases.map(\.rawValue).joined(separator:", ") + ".",
                       [field("Controller ID",default:"self"),
                        field("Maximum role","--role",default:"observer",choices:roles),
                        field("Permissions","--allow",default:"history"),
@@ -197,6 +226,17 @@ enum FleetDisplay {
                              choices:["storage","insights","costs","storage,insights","storage,insights,costs"],
                              labels:["storage":"Storage only","insights":"Insights only","costs":"Costs only",
                                      "storage,insights":"Storage and insights","storage,insights,costs":"All read-only tools"]),
+                       field("Hours","--hours",default:"1",choices:["1","4","24","72","168","720"])]))
+    forms.append(form("Grant specific operator access",["grant","--role","operator"],
+                      "A grant replaces that controller's previous permissions. Operators can review and apply the selected actions, including scheduled metadata scans or disk checks. No sign-in credentials are shared.",
+                      [field("Controller ID"),
+                       field("Actions","--allow",default:"storage,storage-control",
+                             choices:["storage,storage-control","costs,costs-control",
+                                      "insights,index-control","insights,incident-control"],
+                             labels:["storage,storage-control":"Drive checks, scans and write warnings",
+                                     "costs,costs-control":"Cost settings",
+                                     "insights,index-control":"Import and backup",
+                                     "insights,incident-control":"Incident management"]),
                        field("Hours","--hours",default:"1",choices:["1","4","24","72","168","720"])]))
     #if os(Linux) && arch(x86_64)
     forms.append(form("Approve staged package",["approve-update"],
@@ -298,12 +338,29 @@ enum FleetDisplay {
           lines.append("Verified instance  " + current)
         }
       }
+      if let sample = value["measurement"] as? Fields, let state = sample["state"] as? String {
+        lines.append("Check result  " + state)
+        if let os = sample["platform"] as? String {
+          let label = os == "Windows" ? "Verified request bytes" : "AI process counters"
+          for (key,title) in [("observedWriteBytes","Observed host"),("controllerWriteBytes","NVMe host"),
+                              ("aiWriteBytes",label),("directWriteBytes","Direct"),("childWriteBytes","Children"),
+                              ("groupWriteBytes","Eligible groups")] {
+            if let n = sample[key] as? Int { lines.append(title + "  " + bytes(n)) }
+          }
+          for row in (sample["writers"] as? [Fields] ?? []).prefix(3) {
+            if let path = row["chain"] as? [String], let n = row["writeBytes"] as? Int {
+              lines.append(path.joined(separator:" → ") + "  " + bytes(n))
+            }
+          }
+          lines.append("Counters have different scopes. They cannot establish application-specific SSD wear.")
+        }
+      }
       if let recovery = value["recovery"] as? String { lines.append("Recovery action  " + recovery) }
       else if value["operation"] as? String == "load" { lines.append("Recovery requires a fresh lease to unload the new instance.") }
       if let request = value["request"] as? String { lines.append("Request  " + request) }
       if phase == "prepared", let expires = value["expires"] as? Int { lines.append("Expires  " + moment(expires)) }
       if let warning = value["warning"] as? String { lines.append(warning) }
-      else { lines.append("Review recovery in Audit. A new preview and approval are required.") }
+      else if value["recovery"] is String { lines.append("Review recovery in Audit. A new preview and approval are required.") }
       return lines.joined(separator:"\n")
     case "history":
       let rows = value["rows"] as? [Fields] ?? []

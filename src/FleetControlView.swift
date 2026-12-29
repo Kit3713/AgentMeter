@@ -32,11 +32,12 @@ private final class FleetPanelModel: ObservableObject {
     }
   }
 
-  func reload() {
+  func reload(then: (() -> Void)? = nil) {
     request(["panel"]) { [weak self] panel in
       self?.summary = panel["summary"] as? String ?? ""
       self?.note = panel["note"] as? String ?? ""
       self?.sections = panel["sections"] as? [ObjectMap] ?? []
+      then?()
     }
   }
 }
@@ -72,6 +73,8 @@ private struct FleetMinuteChart: View {
 /// Opening this page only reads cached data. Local enrollment and actions
 /// against a selected target each require a separate deliberate confirmation.
 struct FleetControlView: View {
+  var initialHost = ""
+  var takeSelection: () -> FleetToolAction? = { nil }
   var onInspect: ((String) -> Void)?
   @StateObject private var model = FleetPanelModel()
   @State private var tab = 0
@@ -169,7 +172,18 @@ struct FleetControlView: View {
       if !model.message.isEmpty { Text(model.message).font(.callout).textSelection(.enabled) }
     }
     .padding(14)
-    .onAppear { model.reload() }
+    .onAppear {
+      if !initialHost.isEmpty { selection = initialHost }
+      let request = takeSelection()
+      model.reload {
+        guard let request else { return }
+        guard let form = request.prefill(selected) else {
+          model.message = "This selection expired or no longer matches the machine and permissions. Inspect the report again."
+          return
+        }
+        draft = FleetReview(form:form)
+      }
+    }
     .onChange(of:tab) { _,_ in selection = ""; action = 0; model.message = "" }
     .sheet(item:$draft) { item in
       FleetReviewSheet(model:model,review:item)
@@ -214,6 +228,13 @@ private struct FleetReviewSheet: View {
     }
     var args = review.arguments
     guard let verb = args.first else { return }
+    if let target = review.form["expectedTarget"] as? String {
+      guard verb=="preview", (review.form["selectedUntil"] as? Int ?? 0) > epoch() else {
+        model.message = "This selection expired. Open a new report before reviewing."
+        return
+      }
+      args += ["--expected-id",target]
+    }
     for (i,field) in review.fields.enumerated() {
       let value = input[i].trimmingCharacters(in:.whitespacesAndNewlines)
       if value.isEmpty && field["optional"] as? Bool == true { continue }
@@ -259,7 +280,8 @@ private struct FleetReviewSheet: View {
             let labels = field["labels"] as? [String:String] ?? [:]
             GridRow {
               Text(label)
-              if choices.isEmpty { TextField(label,text:$input[index]).textFieldStyle(.roundedBorder) }
+              if field["locked"] as? Bool == true { Text(input[index]).monospaced().textSelection(.enabled) }
+              else if choices.isEmpty { TextField(label,text:$input[index]).textFieldStyle(.roundedBorder) }
               else {
                 Picker(label,selection:$input[index]) {
                   ForEach(choices,id:\.self) { value in Text(labels[value] ?? value).tag(value) }

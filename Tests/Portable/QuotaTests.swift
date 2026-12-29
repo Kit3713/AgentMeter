@@ -284,6 +284,37 @@ final class QuotaTests: XCTestCase {
     }
   }
 
+  func testClaudeNewYearScreenUsesExplicitYearAndAllModelsOnly() throws {
+    let utc = ISO8601DateFormatter()
+    let start = Int(try XCTUnwrap(utc.date(from:"2026-12-29T16:55:00Z")).timeIntervalSince1970)
+    let end = Int(try XCTUnwrap(utc.date(from:"2027-01-05T03:00:00Z")).timeIntervalSince1970)
+    let date = "Resets Jan 4, 2027 at 9pm (America/Chicago)"
+    let lines = ["Claude Ultra","Current week (all models)","17% used",date,
+                 "Current week (one model)","0% used",date]
+    let result = PlanProbe.parse(.claude,bytes:Data(lines.joined(separator:"\r\n").utf8),now:start)
+    XCTAssertNil(result.1)
+    XCTAssertEqual(result.0.map(\.minutes),[10080])
+    XCTAssertEqual(result.0.first?.weeklyOnlyPlan,"Ultra")
+    XCTAssertEqual(result.0.first?.reset,end)
+    XCTAssertEqual(result.0.first?.used,17)
+    for text in ["Resets January 4, 2027, 9:00 PM (America/Chicago)",
+                 "Resets Jan 4 at 9pm (America/Chicago)",
+                 "Resets Jan 4 2027 at 9pm (America/Chicago)"] {
+      XCTAssertEqual(PlanParser.reset(text,minutes:10080,now:start),end)
+    }
+    XCTAssertNil(PlanParser.reset(date,minutes:300,now:start))
+    XCTAssertNil(PlanParser.reset(date,minutes:10080,now:end))
+    for year in ["2026","2028","27","9999"] {
+      XCTAssertNil(PlanParser.reset(date.replacingOccurrences(of:"2027",with:year),minutes:10080,now:start))
+    }
+    let short = "Current session\n12% used\nResets Jan 1, 2027 at 1:15am (UTC)"
+    let midnight = Int(try XCTUnwrap(utc.date(from:"2026-12-31T23:45:00Z")).timeIntervalSince1970)
+    let both = PlanParser.claude(([short]+lines).joined(separator:"\n"),now:midnight)
+    XCTAssertEqual(both.map(\.minutes),[300,10080])
+    XCTAssertEqual(both.first?.reset,midnight+5400)
+    XCTAssertNil(both.last?.weeklyOnlyPlan)
+  }
+
   func testBoundedTerminalAndTabularResponseParsing() throws {
     try isolated { _ in
       let screen = "Claude Ultra\r\nCurrent week (all models)\r\n0% used\r\nResets Dec 28 at 9pm (America/Chicago)"

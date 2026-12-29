@@ -1,8 +1,10 @@
 #pragma once
 
 #include "engine.h"
+#include "fleetsaved.h"
 #include "testprofile.h"
 #include "storagepanel.h"
+#include "workspace.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
 #include <functional>
@@ -19,6 +21,8 @@ public:
 private:
     struct Selection {
         QString name, since = "7d", until, group, metric, month, filterBy, filter;
+        QString before, after;
+        int limit = 20;
         static Selection initial(const QString &tool) {
             Selection value;
             value.name = tool;
@@ -37,19 +41,29 @@ private:
     quint64 revision = 0;
     qint64 nextCheck = 0;
     QJsonObject report;
+    FleetToolAction handoff;
+    FleetSavedRoute saved;
     QJsonArray choices;
     Selection selected;
     QList<Selection> previous;
     QComboBox *machines = new QComboBox;
+    QComboBox *sections = new QComboBox;
     QComboBox *tools = new QComboBox;
     QComboBox *period = new QComboBox;
     QComboBox *group = new QComboBox;
     QComboBox *metric = new QComboBox;
     QComboBox *month = new QComboBox;
+    QComboBox *limit = new QComboBox;
+    QLineEdit *before = new QLineEdit;
+    QLineEdit *after = new QLineEdit;
+    QLabel *heading = new QLabel(tr("Fleet tools"));
     QPushButton *back = new QPushButton(tr("Back"));
     QPushButton *cache = new QPushButton(tr("Read cache"));
     QPushButton *contact = new QPushButton(tr("Review live read…"));
     QPushButton *refresh = new QPushButton(tr("Refresh list"));
+    QPushButton *views = new QPushButton(tr("Saved views…"));
+    QPushButton *exitView = new QPushButton(tr("Exit view"));
+    QLabel *savedName = new QLabel;
     QLabel *context = new QLabel;
     QLabel *notice = new QLabel;
     QLabel *age = new QLabel;
@@ -73,6 +87,10 @@ private:
         static const QRegularExpression hex("\\A[0-9a-f]+\\z");
         return id.size() == length && hex.match(id).hasMatch();
     }
+    static bool pairReady(const Selection &s) {
+        static const QRegularExpression version("\\A[0-9]{1,5}(\\.[0-9]{1,5}){1,3}\\z");
+        return s.before!=s.after && version.match(s.before).hasMatch() && version.match(s.after).hasMatch();
+    }
     static QString key(const QJsonObject &entry) {
         return (entry.contains("reason") ? "local/" : "") + entry.value("name").toString();
     }
@@ -86,6 +104,33 @@ private:
         return {};
     }
     QJsonObject choice() const { return find(selected.name); }
+
+    QStringList operation() const {
+        if (saved.active()) {
+            if (saved.host!=host || saved.target!=identity || saved.tool!=selected.name ||
+                !choice().contains("arguments")) return {};
+            return {"open-view",saved.name,"--revision",saved.revision};
+        }
+        const auto args = arguments(selected);
+        if (args.isEmpty()) return {};
+        return QStringList{"inspect",host} + args;
+    }
+
+    void savedViews() {
+        if (!views->isEnabled() || !isVisible() || saved.active()) return;
+        auto *dialog = new FleetSavedDialog(this,query,host,identity,selected.name,arguments(selected));
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog,&QDialog::accepted,this,[this,dialog,ticket=revision] {
+            const auto view = dialog->selection();
+            if (ticket!=revision || !isVisible() || !view.active() || view.target!=identity || view.host!=host ||
+                !find(view.tool).contains("arguments")) return;
+            previous.clear();
+            saved = view;
+            selected = Selection::initial(view.tool);
+            read();
+        });
+        dialog->open();
+    }
 
     QStringList arguments(const Selection &s) const {
         const auto entry = find(s.name);
@@ -105,20 +150,25 @@ private:
             args << "--metric" << s.metric;
         }
         if (!s.month.isEmpty() && s.name=="finance") args << "--month" << s.month;
+        if (entry.value("pairs").toBool()) {
+            if (!pairReady(s)) return {};
+            args << "--before" << s.before << "--after" << s.after;
+        }
         if (s.name=="storage writers") {
             args << "--limit" << "100";
             if (!s.filter.isEmpty()) {
                 if (!validID(s.filter,16) || !groups.contains(s.filterBy)) return {};
                 args << "--filter-by" << s.filterBy << "--filter" << s.filter;
             }
-        }
+        } else if (entry.value("limited").toBool() && s.limit!=20)
+            args << "--limit" << QString::number(s.limit);
         return args;
     }
 
     // The existing storage widgets can ask for an interval or an opaque
     // writer drill. Reconstruct a typed selection and always start in cache.
     void drill(const QStringList &args) {
-        if (report.isEmpty() || args.value(0)!="storage") return;
+        if (saved.active() || report.isEmpty() || args.value(0)!="storage") return;
         const bool writers = args.value(1)=="writers";
         QMap<QString,QString> fields;
         const QStringList valid{"--since","--until","--by","--filter-by","--filter","--limit"};
@@ -169,25 +219,41 @@ private:
 
     void enable() {
         const auto current = choice();
-        const bool allowed = !running && !identity.isEmpty() && !arguments(selected).isEmpty();
+        const bool allowed = !running && !identity.isEmpty() && !operation().isEmpty();
+        const bool editable = !saved.active();
         cache->setEnabled(allowed);
         contact->setEnabled(allowed && direct && current.value("access")!="blocked");
         refresh->setEnabled(!running);
+        views->setEnabled(editable && !running && !identity.isEmpty());
+        exitView->setVisible(!editable);
+        savedName->setVisible(!editable);
+        savedName->setText(tr("%1 · %2").arg(saved.name,current.value("title").toString()));
+        savedName->setToolTip(savedName->text());
         back->setVisible(!previous.isEmpty());
-        tools->setVisible(!choices.isEmpty());
+        sections->setVisible(editable && !choices.isEmpty());
+        tools->setVisible(editable && !choices.isEmpty());
         cache->setVisible(current.contains("arguments"));
         contact->setVisible(current.contains("arguments"));
-        group->setVisible(!current.value("groups").toArray().isEmpty() &&
+        group->setVisible(editable && !current.value("groups").toArray().isEmpty() &&
                           (selected.name!="storage writers" || report.isEmpty()));
-        metric->setVisible(!current.value("metrics").toArray().isEmpty());
-        month->setVisible(selected.name=="finance" && !current.isEmpty());
-        period->setVisible(current.value("range").toBool());
+        metric->setVisible(editable && !current.value("metrics").toArray().isEmpty());
+        limit->setVisible(editable && current.value("limited").toBool() && selected.name!="storage writers");
+        before->setVisible(editable && current.value("pairs").toBool());
+        after->setVisible(editable && current.value("pairs").toBool());
+        month->setVisible(editable && selected.name=="finance" && !current.isEmpty());
+        period->setVisible(editable && current.value("range").toBool());
         QStringList lines;
         if (current.contains("arguments")) {
-            lines << tr("Requires %1 · %2").arg(current.value("permission").toString(),current.value("access").toString());
+            auto scope = current.value("permission").toString();
+            if (!scope.isEmpty()) scope[0]=scope.at(0).toUpper();
+            lines << tr("%1 access · %2").arg(scope,report.isEmpty() ? current.value("access").toString():tr("authorized"));
             const auto description = current.value("description").toString();
-            if (!description.isEmpty()) lines << description;
+            if (!description.isEmpty() && report.isEmpty()) lines << description;
         } else if (!current.isEmpty()) lines << current.value("reason").toString();
+        if (saved.active()) {
+            if (!saved.detail.isEmpty()) lines << saved.detail;
+            lines << tr("Exit this view to change filters or drill into a chart.");
+        }
         if (!reason.isEmpty()) lines << reason;
         context->setText(lines.join("   ·   "));
         context->setVisible(!lines.isEmpty());
@@ -234,13 +300,14 @@ private:
                 const auto caption = QStringList{name,row.value("platform").toString(),row.value("state").toString()}.join(" · ");
                 machines->addItem(caption,name);
                 machines->setItemData(machines->count()-1,row.value("machineID").toString(),Qt::UserRole+1);
+                machines->setItemData(machines->count()-1,row.value("role").toString(),Qt::UserRole+2);
             }
             const int i = machines->findData(wanted);
             if (i>0) { machines->setCurrentIndex(i); selectMachine(); }
             else {
                 host.clear();
                 status(machines->count()>1 ? tr("Choose a machine to read cached reports. Only a confirmed live request contacts a machine.")
-                                          : tr("No machines in the local inventory. Open Fleet to connect a reporter."));
+                                          : tr("Connect a reporter in Fleet → Machines, then enroll it in Management."));
             }
         });
     }
@@ -249,8 +316,8 @@ private:
         const auto name = machines->currentData().toString();
         const auto id = machines->currentData(Qt::UserRole+1).toString();
         if (!validName(name)) { reload(); return; }
-        const bool same = host == name;
         reset();
+        if (saved.host!=name) saved = {};
         host = name;
         machines->setToolTip(machines->currentText());
         direct = false;
@@ -258,28 +325,24 @@ private:
         choices = {};
         reason.clear();
         previous.clear();
-        ask({"manage","tools",name,"--json"},tr("Checking local permissions…"),[this,id,same](const auto &catalog) {
+        ask({"manage","tools",name,"--json"},tr("Checking local permissions…"),[this,id](const auto &catalog) {
             choices = entries(catalog);
-            const QSignalBlocker quiet(tools);
-            tools->clear();
             QString first, exact;
             for (const auto &raw : std::as_const(choices)) {
                 const auto item = raw.toObject();
                 const auto name = key(item);
                 const bool active = item.contains("arguments");
                 const auto section = item.value("area").toString();
-                const auto title = item.value("title").toString(item.value("name").toString());
-                tools->addItem((active ? section : tr("Restricted")) + " · " + title, name);
                 if (active && section==area) {
                     if (first.isEmpty()) first = name;
                     if (exact.isEmpty() && item.value("page")==page) exact = name;
                 }
             }
-            if (tools->count()==0) { status(tr("No report catalog is available.")); return; }
-            if (!same || tools->findData(selected.name)<0) {
-                if (first.isEmpty()) first = tools->findData("storage")>=0 ? QStringLiteral("storage") : tools->itemData(0).toString();
+            if (choices.isEmpty()) { status(tr("No report catalog is available.")); return; }
+            if (find(selected.name).isEmpty()) {
+                if (first.isEmpty()) first = !find("storage").isEmpty() ? QStringLiteral("storage") : key(choices.first().toObject());
                 selected = Selection::initial(exact.isEmpty() ? first:exact);
-            }
+            } else selected = Selection::initial(selected.name); // Never carry private group IDs to another machine.
             if (catalog.value("host")==host && catalog.value("enrolled").toBool() &&
                 validID(id,32) && catalog.value("machineID")==id) {
                 identity = id;
@@ -291,12 +354,31 @@ private:
     }
 
     void controls() {
-        const QSignalBlocker a(tools), b(period), c(group), d(metric), e(month);
+        const QSignalBlocker a(tools), b(period), c(group), d(metric), e(month), f(limit), g(sections);
+        const auto current = choice().value("area").toString();
+        QStringList areas;
+        for (const auto &entry : Dashboard::sections()) areas << QString::fromLatin1(entry.name);
+        QStringList categories;
+        tools->clear();
+        sections->clear();
+        for (const auto &raw : std::as_const(choices)) {
+            const auto item = raw.toObject();
+            const auto section = item.value("area").toString();
+            if (!categories.contains(section)) categories << section;
+            if (section!=current) continue;
+            const auto title = item.value("title").toString(item.value("name").toString());
+            const auto label = !item.contains("arguments") ? tr("Restricted · %1").arg(title) :
+                section==title ? item.value("page").toString(title) : title;
+            tools->addItem(label,key(item));
+        }
+        for (const auto &name : std::as_const(areas)) if (categories.contains(name)) sections->addItem(name);
+        for (const auto &name : std::as_const(categories)) if (!areas.contains(name)) sections->addItem(name);
+        sections->setCurrentText(current);
         tools->setCurrentIndex(tools->findData(selected.name));
         tools->setToolTip(tools->currentText());
         period->clear();
         for (const auto &item : QStringList{"1h","6h","24h","7d","30d","90d"}) period->addItem(item,item);
-        if (!selected.until.isEmpty()) { period->addItem(selected.interval(),QString()); period->setCurrentIndex(period->count()-1); }
+        if (!selected.until.isEmpty()) { period->addItem(tr("Selection"),QString()); period->setCurrentIndex(period->count()-1); }
         else period->setCurrentIndex(period->findData(selected.since));
         period->setToolTip(selected.interval());
         const auto entry = choice();
@@ -306,33 +388,45 @@ private:
         if (!selected.group.isEmpty()) group->setCurrentText(selected.group);
         if (!selected.metric.isEmpty()) metric->setCurrentText(selected.metric);
         month->setCurrentIndex((std::max)(0,month->findData(selected.month)));
+        limit->setCurrentIndex(limit->findData(selected.limit));
+        before->setText(selected.before);
+        after->setText(selected.after);
         enable();
     }
 
     void read(const QStringList &approved = {}) {
         reset();
         controls();
-        const auto args = arguments(selected);
+        if (!saved.active() && choice().value("pairs").toBool() && !pairReady(selected)) {
+            status(tr("Enter two different numeric runtime versions, such as 1.0 and 1.1."));
+            return;
+        }
+        const auto args = operation();
+        if (saved.active() && args.isEmpty()) {
+            status(tr("This view belongs to a different installation or report. Exit the view to choose a report."));
+            return;
+        }
         if (identity.isEmpty() || args.isEmpty()) return;
         if (!approved.isEmpty() && (!direct || args != approved)) return;
         const QString source = approved.isEmpty() ? "cached":"live";
-        auto request = QStringList{"manage","inspect",host} + args;
+        auto request = QStringList{"manage"} + args;
         request << "--expected-id" << identity << "--source" << source << "--json";
         const auto prompt = approved.isEmpty() ? tr("Reading local cache…") : tr("Reading %1 over restricted SSH…").arg(host);
         ask(request,prompt,[this,source](const auto &value) {
             const auto info = value.value("fleet").toObject();
             const auto now = QDateTime::currentSecsSinceEpoch();
             const auto stamp = info.value("sampledAt").toInteger();
-            if (info.value("host")!=host || info.value("machineID")!=identity ||
+            if (!saved.matches(value) || info.value("host")!=host || info.value("machineID")!=identity ||
                 info.value("source")!=source || info.value("expiresAt").toInteger()<=now ||
+                info.value("permission")!=choice().value("permission") ||
                 stamp<=0 || stamp>now+10 || value.value("tool")!=selected.name) {
                 status(tr("Report expired or did not match this machine and tool. Check access and try again."));
                 return;
             }
             report = value;
-            if (!selected.filter.isEmpty()) {
-                report["filter"] = selected.filter;
-                report["filterBy"] = selected.filterBy;
+            if (!selected.filter.isEmpty() || !saved.filter.isEmpty()) {
+                report["filter"] = saved.active() ? saved.filter : selected.filter;
+                report["filterBy"] = saved.active() ? saved.filterBy : selected.filterBy;
             }
             nextCheck = now + 15;
             enable();
@@ -344,15 +438,20 @@ private:
     void liveReview() {
         if (!contact->isEnabled() || !isVisible() || review) return;
         const auto ticket = revision;
-        const auto args = arguments(selected);
+        const auto args = operation();
         if (args.isEmpty()) return;
         const auto item = choice();
         QStringList lines{tr("Machine · %1").arg(host),tr("Installation · %1").arg(identity),
                           item.value("description").toString()};
-        if (item.value("range").toBool()) lines << tr("Period · %1").arg(selected.interval());
+        if (saved.active()) {
+            lines << tr("Saved view · %1").arg(saved.name);
+            if (!saved.detail.isEmpty()) lines << saved.detail;
+        } else if (item.value("range").toBool()) lines << tr("Period · %1").arg(selected.interval());
         if (!selected.group.isEmpty()) lines << tr("Group · %1").arg(selected.group);
         if (!selected.month.isEmpty()) lines << tr("Month · %1").arg(selected.month);
         if (!selected.metric.isEmpty()) lines << tr("Metric · %1").arg(selected.metric);
+        if (!selected.before.isEmpty()) lines << tr("Runtime · %1 to %2").arg(selected.before,selected.after);
+        if (!saved.active() && item.value("limited").toBool()) lines << tr("Limit · %1").arg(selected.name=="storage writers" ? 100:selected.limit);
         if (!selected.filter.isEmpty()) lines << tr("Includes the selected private group ID.");
         lines << tr("This contacts the selected machine over restricted SSH and caches its reply here. "
                     "The target must grant %1 access. This request cannot change settings or start a scan.")
@@ -394,9 +493,14 @@ private:
         const auto text = seconds<60 ? tr("%1 s ago").arg(seconds) : tr("%1 min ago").arg(seconds/60);
         QStringList parts{meta.value("source")=="live" ? tr("Live read"):tr("Cache"),host,
                           stale ? tr("Stale · %1").arg(text) : text};
-        if (report.value("display").toObject().value("partial").toBool()) parts << tr("Partial coverage");
-        parts << tr("Access until %1").arg(moment(expires));
+        const auto partial = report.value("display").toObject().value("partial").toBool();
+        if (partial) parts << tr("Partial coverage");
+        const auto end = QDateTime::fromSecsSinceEpoch(expires);
+        const auto expiry = end.date()==QDate::currentDate() ? QLocale().toString(end.time(),QLocale::ShortFormat) : moment(expires);
+        parts << tr("Expires %1").arg(expiry);
         age->setText(parts.join("   ·   "));
+        const auto style = "font-weight:600;color:" + (stale || partial ? Dashboard::warning : Dashboard::activeColor()).name();
+        if (age->styleSheet()!=style) age->setStyleSheet(style);
         age->setToolTip(tr("Captured %1 · %2 · AgentMeter %3").arg(moment(sampled),
                             meta.value("platform").toString(),meta.value("version").toString()));
         age->show();
@@ -455,6 +559,9 @@ private:
             layout->addWidget(note);
         }
         const auto rows = display.value("rows").toArray();
+        const auto role = machines->currentData(Qt::UserRole+2).toString();
+        const bool canManage = direct && (role=="operator" || role=="administrator");
+        bool explanation = false;
         if (rows.isEmpty()) layout->addWidget(label(tr("No measurements in this report.")));
         else {
             auto *grid = new QGridLayout;
@@ -482,6 +589,27 @@ private:
                 grid->addWidget(number,line,1);
                 grid->addWidget(detail,line,2);
                 ++line;
+                const auto action = FleetToolAction::from(row,report);
+                if (!action.operation.isEmpty()) {
+                    if (!canManage && !explanation) {
+                        auto *warning = label(tr("Actions require an operator enrollment, a fresh connection and separate permission."));
+                        warning->setObjectName("subtle");
+                        layout->addWidget(warning);
+                        explanation = true;
+                    }
+                    auto *button = new QPushButton(action.title);
+                    button->setObjectName("fleetToolPrefill");
+                    button->setEnabled(canManage);
+                    button->setToolTip(tr("Open a prefilled Fleet action for review. No request is sent yet."));
+                    grid->addWidget(button,line++,2,Qt::AlignLeft);
+                    connect(button,&QPushButton::clicked,this,[this,action,ticket=revision] {
+                        if (ticket==revision && isVisible() && direct && identity==action.machineID && host==action.host &&
+                            action.expires>QDateTime::currentSecsSinceEpoch()) {
+                            handoff = action;
+                            leave(true);
+                        }
+                    });
+                }
             }
             layout->addLayout(grid);
         }
@@ -504,6 +632,15 @@ private:
         screen->show();
     }
 protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        const bool narrow = width() < Dashboard::typeSize(820);
+        heading->setVisible(!narrow);
+        refresh->setText(narrow ? tr("Refresh"):tr("Refresh list"));
+        views->setText(narrow ? tr("Views…"):tr("Saved views…"));
+        cache->setText(narrow ? tr("Cache"):tr("Read cache"));
+        contact->setText(narrow ? tr("Review live…"):tr("Review live read…"));
+    }
     void showEvent(QShowEvent *event) override {
         QWidget::showEvent(event);
         clock.start(1000);
@@ -517,17 +654,22 @@ protected:
         QWidget::hideEvent(event);
     }
 public:
+    QString selectedMachine() const { return host; }
+    FleetToolAction selectedAction() const { return handoff; }
     FleetToolsPanel(QWidget *parent, QString machine, QString initialArea, QString initialPage,
                     Return close, Query request = {})
         : QWidget(parent), query(std::move(request)), leave(std::move(close)),
           initialHost(std::move(machine)), area(std::move(initialArea)), page(std::move(initialPage)) {
         if (!query) query = [](const auto &args) {
-            if (TestProfile::active() && args.value(1)=="inspect" && args.contains("live"))
+            if (TestProfile::active() && args.contains("live"))
                 return QJsonObject{{"error","Live reads are disabled in a test profile."}};
             return Engine::query(args);
         };
         setObjectName("fleetToolsPanel");
         auto *root = new QVBoxLayout(this);
+        // On first resize Qt otherwise applies the wide heading's minimum
+        // width before resizeEvent has had a chance to switch to short labels.
+        root->setSizeConstraint(QLayout::SetNoConstraint);
         root->setContentsMargins(16,14,16,14);
         root->setSpacing(9);
         const auto combo = [](QComboBox *widget,const char *name,const QString &label) {
@@ -539,11 +681,35 @@ public:
             widget->setMinimumWidth(68);
         };
         combo(machines,"fleetToolMachine",tr("Managed machine"));
+        combo(sections,"fleetToolSection",tr("Dashboard section"));
+        sections->setMinimumWidth(115);
+        sections->setMaximumWidth(165);
         combo(tools,"fleetToolSelector",tr("Report"));
         combo(period,"fleetToolPeriod",tr("Report period"));
         combo(group,"fleetToolGroup",tr("Group by"));
         combo(metric,"fleetToolMetric",tr("Metric"));
         combo(month,"fleetToolMonth",tr("Report month"));
+        combo(limit,"fleetToolLimit",tr("Maximum rows"));
+        limit->setMaximumWidth(115);
+        for (int rows : {20,50,100}) limit->addItem(tr("%1 rows").arg(rows),rows);
+        before->setObjectName("fleetToolBefore");
+        after->setObjectName("fleetToolAfter");
+        before->setPlaceholderText(tr("Before · 1.0"));
+        after->setPlaceholderText(tr("After · 1.1"));
+        before->setAccessibleName(tr("Earlier runtime version"));
+        after->setAccessibleName(tr("Later runtime version"));
+        for (auto *input : {before,after}) {
+            input->setMaximumWidth(155);
+            input->setMaxLength(32);
+            connect(input,&QLineEdit::textEdited,this,[this] {
+                reset();
+                selected.before = before->text();
+                selected.after = after->text();
+                enable();
+                status(pairReady(selected) ? tr("Read the cache for these versions or review a live read.") :
+                       tr("Enter two different numeric runtime versions, such as 1.0 and 1.1."));
+            });
+        }
         tools->setMinimumWidth(130);
         period->setMaximumWidth(185);
         group->setMaximumWidth(165);
@@ -555,37 +721,52 @@ public:
             month->addItem(QLocale().toString(date,"MMMM yyyy"),date.toString("yyyy-MM"));
         }
         auto *header = new QHBoxLayout;
-        auto *here = new QPushButton(tr("This computer"));
+        auto *here = new QPushButton(tr("← This computer"));
         here->setObjectName("fleetToolLocal");
-        here->setIcon(style()->standardIcon(QStyle::SP_ArrowBack));
-        auto *heading = new QLabel(tr("Fleet tools"));
         heading->setObjectName("heading");
         auto *access = new QPushButton(tr("Fleet access"));
         access->setObjectName("fleetToolAccess");
         access->setToolTip(tr("Return to Fleet management on this computer."));
         refresh->setObjectName("fleetToolReload");
         refresh->setToolTip(tr("Refresh cached inventory without contacting any machine."));
+        views->setObjectName("fleetToolViews");
+        views->setAccessibleName(tr("Saved views"));
+        views->setToolTip(tr("Open or save local report selections for this installation."));
         header->addWidget(here);
         header->addWidget(heading);
         header->addWidget(machines,1);
         header->addWidget(refresh);
+        header->addWidget(views);
         header->addWidget(access);
         root->addLayout(header);
         auto *selection = new QHBoxLayout;
         back->setObjectName("fleetToolBack");
         back->setToolTip(tr("Previous selection"));
         cache->setObjectName("fleetToolCached");
+        cache->setAccessibleName(tr("Read cache"));
+        cache->setToolTip(tr("Read this exact query from the local cache."));
         contact->setObjectName("fleetToolLive");
         selection->addWidget(back);
+        savedName->setTextFormat(Qt::PlainText);
+        savedName->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        savedName->setWordWrap(true);
+        savedName->setObjectName("fleetToolSavedName");
+        exitView->setObjectName("fleetToolExitView");
+        selection->addWidget(savedName,5);
+        selection->addWidget(exitView);
+        selection->addWidget(sections,2);
         selection->addWidget(tools,4);
-        selection->addWidget(period,2);
         selection->addWidget(cache);
         selection->addWidget(contact);
         root->addLayout(selection);
         auto *options = new QHBoxLayout;
+        options->addWidget(period,1);
         options->addWidget(group,1);
         options->addWidget(metric,1);
         options->addWidget(month,1);
+        options->addWidget(before,1);
+        options->addWidget(after,1);
+        options->addWidget(limit,1);
         options->addStretch(1);
         root->addLayout(options);
         context->setObjectName("subtle");
@@ -615,6 +796,16 @@ public:
             selected = Selection::initial(tools->currentData().toString());
             read();
         });
+        connect(sections,&QComboBox::currentTextChanged,this,[this](const QString &name) {
+            for (const auto &entry : std::as_const(choices)) {
+                const auto item = entry.toObject();
+                if (item.value("area")!=name) continue;
+                previous.clear();
+                selected = Selection::initial(key(item));
+                read();
+                break;
+            }
+        });
         connect(period,&QComboBox::currentIndexChanged,this,[this](int index) {
             if (index<0 || period->currentData().toString().isEmpty()) return;
             previous.clear();
@@ -627,12 +818,19 @@ public:
         connect(group,&QComboBox::currentTextChanged,this,[this](const auto &value) { selected.group = value; read(); });
         connect(metric,&QComboBox::currentTextChanged,this,[this](const auto &value) { selected.metric = value; read(); });
         connect(month,&QComboBox::currentIndexChanged,this,[this] { selected.month = month->currentData().toString(); read(); });
+        connect(limit,&QComboBox::currentIndexChanged,this,[this] { selected.limit = limit->currentData().toInt(); read(); });
         connect(back,&QPushButton::clicked,this,[this] {
             if (previous.isEmpty()) return;
             selected = previous.takeLast();
             read();
         });
         connect(refresh,&QPushButton::clicked,this,&FleetToolsPanel::reload);
+        connect(views,&QPushButton::clicked,this,&FleetToolsPanel::savedViews);
+        connect(exitView,&QPushButton::clicked,this,[this] {
+            saved = {};
+            selected = Selection::initial(selected.name);
+            read();
+        });
         connect(cache,&QPushButton::clicked,this,[this]{ read(); });
         connect(contact,&QPushButton::clicked,this,&FleetToolsPanel::liveReview);
         connect(here,&QPushButton::clicked,this,[this]{ leave(false); });

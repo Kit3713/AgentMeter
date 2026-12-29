@@ -51,6 +51,62 @@ public:
     }
 };
 
+// A managed report selects an existing action on the controller. The row
+// must still have that action on the same machine and the opaque ID remains
+// read-only. This handoff never submits a request.
+struct FleetToolAction {
+    QString host, machineID, record, operation, title;
+    qint64 expires = 0;
+    static bool id(const QString &value) {
+        static const QRegularExpression key("\\A[0-9a-f]{32}\\z");
+        return key.match(value).hasMatch();
+    }
+    static FleetToolAction from(const QJsonObject &item,const QJsonObject &report) {
+        FleetToolAction value;
+        const auto meta = report.value("fleet").toObject();
+        value.host = meta.value("host").toString();
+        value.machineID = meta.value("machineID").toString();
+        value.record = item.value("actionID").toString();
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        value.expires = meta.value("expiresAt").toInteger();
+        if (value.host.isEmpty() || !id(value.machineID) || !id(value.record) || value.expires<=now) return {};
+        if (report.value("tool")=="storage folders" && item.value("actionKind")=="folder") {
+            value.operation = "folder-schedule"; value.title = "Schedule…";
+        } else if (report.value("tool")=="incidents" && item.value("actionKind")=="incident") {
+            const auto state = item.value("state").toString();
+            if (state=="acknowledged") { value.operation = "incident-unack"; value.title = "Resume…"; }
+            else if (state=="recovered") { value.operation = "incident-clear"; value.title = "Dismiss…"; }
+            else if (state=="open" || state=="active" || state=="cooldown") {
+                value.operation = "incident-ack"; value.title = "Acknowledge…";
+            }
+        }
+        return value;
+    }
+    QJsonObject prefill(const QJsonObject &row) const {
+        if (expires<=QDateTime::currentSecsSinceEpoch() || row.value("id")!=host ||
+            !id(machineID) || row.value("machineID")!=machineID || !id(record) ||
+            !QStringList{"folder-schedule","incident-ack","incident-unack","incident-clear"}.contains(operation))
+            return {};
+        for (const auto &entry : row.value("actions").toArray()) {
+            auto form = entry.toObject();
+            if (form.value("arguments").toArray()!=QJsonArray{"preview",host,operation}) continue;
+            auto fields = form.value("fields").toArray();
+            if (fields.size()!=(operation=="folder-schedule"?2:1)) return {};
+            auto field = fields.at(0).toObject();
+            if (!field.value("choices").toArray().isEmpty()) return {};
+            field["value"] = record;
+            field["locked"] = true;
+            fields[0] = field;
+            form["fields"] = fields;
+            form["expectedTarget"] = machineID;
+            form["selectedUntil"] = qMin(expires,QDateTime::currentSecsSinceEpoch()+120);
+            form["effect"] = "Machine · "+host+"\nInstallation · "+machineID+"\n"+form.value("effect").toString();
+            return form;
+        }
+        return {};
+    }
+};
+
 // All commands are explicit. Showing the panel performs a cached query only.
 class FleetControlPanel final : public QWidget {
     Q_DISABLE_COPY_MOVE(FleetControlPanel)
@@ -73,6 +129,8 @@ private:
     QPushButton *refresh = new QPushButton("Refresh");
     QPushButton *review = new QPushButton("Review…");
     QJsonArray sections;
+    QString preferredMachine;
+    FleetToolAction pendingAction;
     QJsonArray forms;
     bool busy = false;
     quint64 revision = 0;
@@ -156,7 +214,8 @@ private:
         for (const auto &entry : headers) titles << entry.toString();
         const auto rows = spec.value("rows").toArray();
         const auto *old = table->item(table->currentRow(),0);
-        const auto id = old ? old->data(Qt::UserRole).toString() : QString();
+        const auto id = section==0 && !preferredMachine.isEmpty() ? preferredMachine :
+                        old ? old->data(Qt::UserRole).toString() : QString();
         const QSignalBlocker block(table);
         table->clear();
         table->setColumnCount(int(titles.size()));
@@ -189,7 +248,22 @@ private:
             header->setSectionResizeMode(4,QHeaderView::ResizeToContents);
         }
         if (!rows.isEmpty()) table->setCurrentCell(chosen,0);
+        if (section==0 && !busy) preferredMachine.clear();
         updateSelection();
+        if (section==0 && !busy && !pendingAction.operation.isEmpty()) {
+            const auto action = std::exchange(pendingAction,FleetToolAction{});
+            const auto form = action.prefill(chosen<rows.size() ? rows.at(chosen).toObject():QJsonObject{});
+            if (form.isEmpty()) {
+                message->setText("This selection expired or no longer matches the machine and permissions. Inspect the report again.");
+                message->show();
+            } else {
+                QMetaObject::invokeMethod(this,[this,form,ticket=revision,action] {
+                    const auto *current = table->item(table->currentRow(),0);
+                    if (isVisible() && !busy && revision==ticket && tabs->currentIndex()==0 && current &&
+                        current->data(Qt::UserRole).toString()==action.host) reviewForm(form);
+                },Qt::QueuedConnection);
+            }
+        }
     }
     void updateSelection() {
         const int section = tabs->currentIndex();
@@ -253,6 +327,7 @@ private:
             const auto value=field.value("value").toString();
             if (choices.isEmpty()) {
                 auto *input=new QLineEdit(value,&dialog);
+                input->setReadOnly(field.value("locked").toBool());
                 input->setMaxLength(256);
                 input->setAccessibleName(name);
                 readers.append([input] { return input->text().trimmed(); });
@@ -292,11 +367,13 @@ private:
         return true;
     }
     void reviewSelection() {
-        if (TestProfile::interactive() || busy || !isVisible()) return;
-        const auto ticket = revision;
         const int index=actions->currentIndex();
         if (index<0 || index>=forms.size()) return;
-        const auto form=forms.at(index).toObject();
+        reviewForm(forms.at(index).toObject());
+    }
+    void reviewForm(const QJsonObject &form) {
+        if (TestProfile::interactive() || busy || !isVisible()) return;
+        const auto ticket = revision;
         const auto action=form.value("title").toString();
         QStringList args;
         for (const auto &entry : form.value("arguments").toArray()) args<<entry.toString();
@@ -310,6 +387,14 @@ private:
         }
         if (verb!="history" && !collect(form,args)) return;
         if (ticket != revision) return;
+        if (form.contains("expectedTarget")) {
+            if (verb!="preview" || form.value("selectedUntil").toInteger()<=QDateTime::currentSecsSinceEpoch()) {
+                message->setText("This selection expired. Open a new report before reviewing.");
+                message->show();
+                return;
+            }
+            args << "--expected-id" << form.value("expectedTarget").toString();
+        }
         if (verb=="sync") { ask(args); return; }
         ask(args,[this,args,action,verb,ticket](const QJsonObject &result) {
             if (verb=="history" || verb=="status") {
@@ -343,11 +428,22 @@ private:
     }
     void hideEvent(QHideEvent *event) override {
         ++revision;
+        pendingAction = {};
         const auto dialogs = findChildren<QDialog *>(Qt::FindDirectChildrenOnly);
         for (auto *dialog : dialogs) if (dialog->isVisible()) dialog->reject();
         QWidget::hideEvent(event);
     }
 public:
+    void selectMachine(const QString &machine,FleetToolAction action = {}) {
+        if (machine.isEmpty()) return;
+        preferredMachine = machine;
+        pendingAction = std::move(action);
+        if (tabs->count()) {
+            const QSignalBlocker quiet(tabs);
+            tabs->setCurrentIndex(0);
+            showSection();
+        }
+    }
     explicit FleetControlPanel(QWidget *parent = nullptr, Query request = {}, Inspect inspectReport = {})
         : QWidget(parent), query(std::move(request)), onInspect(std::move(inspectReport)) {
         if (!query) query = [](const QStringList &args) { return Engine::query(args,{{"display",true}}); };

@@ -11,6 +11,68 @@ import tempfile
 from contextlib import closing
 
 
+def repeated_builds(root, request, compare):
+    """Follow a headline through the same queries used by the two desktops.
+
+    Only JSON counter records are written. This does not execute a compiler
+    or generate the simulated terabytes of data.
+    """
+    start = 1746748800  # UTC midnight, separate from the boundary fixture.
+    end = start + 86400
+    gb = 1_000_000_000
+    chain = ["codex", "sh", "cargo", "rustc"]
+    with closing(sqlite3.connect(root / "data/activity.sqlite")) as conn, conn:
+        for hour in range(24):
+            # One minute of coverage per hour. Eight distinct launches each
+            # span three observations under the same direct client lifetime.
+            at = start + hour * 3600 + 59
+            work, writers = [], []
+            for names, amount, run, anchor in [(["codex"], gb, 1, 0), (chain, 49 * gb, 2 + hour // 3, 2)]:
+                key = dict(p="Codex", c=names, r=f"{run:016x}", a=anchor)
+                work.append(dict(k=key, f=at, l=at, w=amount, r=0, n=1, p=amount / 60, t=at))
+                writers.append(dict(p="Codex", n=names[-1], c=len(names) > 1, w=amount, r=0, s=1))
+            detail = dict(basis="storage" if compare else "transfer", host=60, observed=60,
+                          matched=60 if compare else 0, sampled=2, missing=0, directOnly=False,
+                          truncated=False, peak=50 * gb / 60, peakAt=at, writers=writers, work=work)
+            if compare:
+                detail.update(matchedHost=100 * gb, matchedProcess=50 * gb, linuxTaskIO=True)
+            row = dict(t=at, seconds=60, cores=4, physical=16 * gb, thermal="Unknown",
+                       written=50 * gb, direct=gb, children=49 * gb, diskWrite=100 * gb, diskRead=0,
+                       monitorWrites=0, visible=2, sampled=2, linked=2, storage=detail)
+            conn.execute("INSERT INTO machine(t,data) VALUES (?,?)", (at, json.dumps(row)))
+
+    flags = ["--since", str(start), "--until", str(end), "--timezone", "UTC"]
+    overview = request(*flags, "--labels")
+    summary = overview["summary"]
+    assert summary["hostWriteBytes"] == 2400 * gb and summary["aiWriteBytes"] == 1200 * gb
+    assert summary["childWriteBytes"] == 1176 * gb and summary["directWriteBytes"] == 24 * gb
+    assert summary["partial"] and summary["measuredSeconds"] == summary["observerSeconds"] == 24 * 60
+    assert summary["indirectPct"] == 98 and summary["aiSharePct"] == (50 if compare else None)
+    assert overview["ioKind"] == ("storage" if compare else "transfer")
+    finding = overview["writerFinding"]
+    assert finding["by"] == "chain" and finding["writeBytes"] == 1176 * gb
+
+    def writers(group, *extra):
+        return request("writers", *flags, "--by", group, "--labels", "--limit", "100", *extra)
+
+    for group in ("chain", "run", "provider", "category", "tool", "folder", "session", "job"):
+        report = writers(group)
+        assert report["by"] == group and (report["from"], report["until"]) == (start, end)
+        assert sum(item["writeBytes"] for item in report["rows"]) == 1200 * gb
+        assert report["summary"]["indirectPct"] == 98 and report["summary"]["unlinkedWriteBytes"] == 0
+        if group == "chain":
+            first = report["rows"][0]
+            assert first["key"] == finding["key"] and first["chain"] == chain and first["runs"] == 8
+            assert first["sharePct"] == 98 and len(report["series"]) == 24
+    focused = writers("run", "--filter-by", finding["by"], "--filter", finding["key"])
+    assert len(focused["rows"]) == 8 and all(row["writeBytes"] == 147 * gb for row in focused["rows"])
+    assert sum(point["writeBytes"] for point in focused["series"]) == 1176 * gb
+    assert focused["summary"]["selectedWriteBytes"] == 1176 * gb
+    clicked = request("writers", "--since", str(start), "--until", str(start + 3600),
+                      "--by", "chain", "--labels", "--limit", "100")
+    assert clicked["summary"]["selectedWriteBytes"] == 50 * gb
+
+
 def verify(exe):
     with tempfile.TemporaryDirectory(prefix="AgentMeter storage ") as scratch:
         root = Path(scratch).resolve()
@@ -149,7 +211,9 @@ def verify(exe):
         assert request("footprint")["schedule"]["nextAt"] is None
         assert request()["footprint"]["at"] == data["at"]
         assert not request("folders", "list")["folders"]
+        repeated_builds(root, request, compare)
         assert call("index", "verify", "--json")["integrity"] == "ok"
+        print("PASS", exe.name, "98% from children, eight build runs, eight groupings and chart drill-down")
         print("PASS", exe.name, "storage deltas, attribution, coverage, budget, schedules, footprint, audit consent and privacy")
         return tuple(s[k] for k in ("hostWriteBytes", "aiWriteBytes", "directWriteBytes", "childWriteBytes",
                                     "spaceChangeBytes", "coveragePct", "aiSharePct"))

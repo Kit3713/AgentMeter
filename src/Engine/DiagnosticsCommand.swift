@@ -3,7 +3,7 @@ import Foundation
 enum DiagnosticsCommand {
   static let help = IncidentOptions.help
 
-  static func run(_ args: [String], now: Int) throws -> [String: Any] {
+  static func run(_ args: [String], now: Int, expectedState:String? = nil) throws -> [String: Any] {
     let options = try IncidentOptions(args, now: now)
     let period = IncidentPeriod(at: options.at ?? now)
     let scan: IncidentScan
@@ -17,7 +17,8 @@ enum DiagnosticsCommand {
         let db = fm.fileExists(atPath: Archive.file.path) ? try Archive(resolveSessions: false) : nil
         scan = try local(db, live: live, period: period, details: options.details)
       }
-      var result = try IncidentState.apply(options, to: scan, file: support.appendingPathComponent("incident-state.json"))
+      var result = try IncidentState.apply(options, to: scan, file: support.appendingPathComponent("incident-state.json"),
+                                           expectedState:expectedState)
       if options.display {
         result["display"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(IncidentDisplay(result)))
       }

@@ -4,7 +4,7 @@ enum FinanceCommand {
   static let help = """
   agentmeter finance [--month YYYY-MM] [--by provider|account|model|project|task|agent|session] [--limit N] [--compact|--panel] [--json]
   agentmeter finance settings | validate | backups
-  agentmeter finance set [--api-budget USD|off] [--kwh-usd USD]
+  agentmeter finance set [--api-budget USD|off] [--kwh-usd USD|off]
           [--hardware-usd USD --months N --from YYYY-MM [--share PERCENT]] [--apply [--revision TAG]]
   agentmeter finance configure --file FILE.json [--history] [--apply [--revision TAG]]
   agentmeter finance restore BACKUP [--apply [--revision TAG]]

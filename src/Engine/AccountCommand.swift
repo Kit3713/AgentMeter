@@ -115,7 +115,7 @@ enum AccountCommand {
     agentmeter helpers --json [--account KEY] [--session ID] [--limit 1-1000] [--scan]
     Show Claude helpers and unattributed parent usage today. Totals precede the row limit.
     """
-  static func helpers(_ args:[String], now:Int) throws -> ObjectMap {
+  static func helpers(_ args:[String], now:Int, selectionKey:Report.SelectionKey? = nil) throws -> ObjectMap {
     var it = args.makeIterator(), seen = Set<String>()
     var session:String?, account:Int?, limit=20
     while let flag=it.next() {
@@ -134,7 +134,7 @@ enum AccountCommand {
     var grouped = [String:Report.Values](), models = [String:Set<String>]()
     let coverage = try db.withSnapshot {
       try db.visit(midnight(now),now+1,only:allowed,helpers:true) { _,fact in
-        guard session==nil || session==fact.session else { return }
+        if let session, try (selectionKey?("session",fact.session) ?? fact.session) != session { return }
         grouped[fact.helperKey,default:Report.Values()].add(fact.counts,at:fact.time,price:fact.cost)
         models[fact.helperKey,default:[]].insert(fact.model)
       }

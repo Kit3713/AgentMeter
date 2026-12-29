@@ -40,7 +40,9 @@ static void load_provider(void) {
 int32_t am_fleet_hmac_sha256(const uint8_t *key, size_t key_count,
                              const uint8_t *input, size_t input_count,
                              uint8_t *output, size_t output_count) {
-    if (!key || !key_count || key_count > 1024 || !input || !input_count || input_count > 65536 ||
+    // One bounded local finance file plus its revision domain. This is an
+    // in-process limit. No file contents are added to Fleet packets.
+    if (!key || !key_count || key_count > 1024 || !input || !input_count || input_count > 1048576 + 128 ||
         !output || output_count != 32) return 0;
 #if defined(__APPLE__)
     CCHmac(kCCHmacAlgSHA256, key, key_count, input, input_count, output);

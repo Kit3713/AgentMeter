@@ -69,7 +69,9 @@ final class FleetToolsTests:XCTestCase {
       XCTAssertEqual(catalog["enrolled"] as? Bool,false)
       XCTAssertFalse(fm.fileExists(atPath:FleetToolCache.file.path))
       for entry in FleetToolQuery.Name.allCases {
-        XCTAssertTrue(FleetToolQuery(name:entry).valid(at:now),entry.rawValue)
+        var query = FleetToolQuery(name:entry)
+        if entry == .compare { query.before = "1.0"; query.after = "1.1" }
+        XCTAssertTrue(query.valid(at:now),entry.rawValue)
       }
       let bad = [
         ["storage","audit","--start"], ["storage","health","--refresh"], ["storage","health","--import","file"],
@@ -77,7 +79,7 @@ final class FleetToolsTests:XCTestCase {
         ["storage","--labels"], ["storage","--since","91d"], ["storage","--until",String(now+60)],
         ["storage","writers","--filter","0123456789abcdef"], ["storage","writers","--filter-by","tool","--filter","rustc"],
         ["analytics","--metric","api-microusd"], ["analytics","--by","command"], ["index","restore"], ["finance","set"],
-        ["models","--scan"], ["sources","--labels"], ["lab","devices"], ["query","--model","private-name"],
+        ["models","--scan"], ["sources","--labels"], ["lab","compare"], ["query","--model","private-name"],
         ["manage","inspect"], ["discover"], ["local","--disconnect"], ["incidents","ack"], ["storage","--source","automatic"]
       ]
       for args in bad {
@@ -157,8 +159,10 @@ final class FleetToolsTests:XCTestCase {
   func testGrantedReportsAreBoundedAndPrivacyProjected() throws {
     try pair { remote,owner,_,send in
       try grant(remote,owner,"insights,storage,costs")
-      for name in FleetToolQuery.Name.allCases where name != .savings {
-        let args = ["inspect","studio"] + name.rawValue.split(separator:" ").map(String.init)
+      // Never start a hardware query in this transport fixture.
+      for name in FleetToolQuery.Name.allCases where name != .savings && name != .devices {
+        var args = ["inspect","studio"] + name.rawValue.split(separator:" ").map(String.init)
+        if name == .compare { args += ["--before","1.0","--after","1.1"] }
         do {
           let result = try FleetTools.inspect(Opts(args+live),now:now,transport:send)
           try checked(result)
@@ -214,6 +218,109 @@ final class FleetToolsTests:XCTestCase {
       _ = try FleetTools.inspect(Opts(args+live),now:now,transport:send)
       _ = try FleetControlCommand.run(["revoke","studio","--apply"],now:now)
       XCTAssertThrowsError(try FleetTools.inspect(Opts(args),now:now))
+    }
+  }
+
+  func testCanonicalWireHasTypedZeroFalseAndUnknown() throws {
+    let query = FleetToolQuery(name:.index)
+    let sample:ObjectMap = ["exists":true,"generation":0,"migrationRequired":false,
+                            "coverage":["partial":false,"firstEvent":NSNull()] as ObjectMap]
+    let bytes = try JSONSerialization.data(withJSONObject:sample)
+    let wire = try XCTUnwrap(JSONSerialization.jsonObject(with:bytes) as? ObjectMap)
+    let output = try FleetToolReports.checked(query,wire,at:now)
+    XCTAssertTrue(isBoolean(try XCTUnwrap(output["migrationRequired"] as? NSNumber)))
+    XCTAssertFalse(isBoolean(try XCTUnwrap(output["generation"] as? NSNumber)))
+    XCTAssertTrue((output["coverage"] as? ObjectMap)?["firstEvent"] is NSNull)
+    for (field,replacement) in [("generation",false as Any),("migrationRequired",0 as Any),
+                                 ("coverage",["private-field":"private-note"] as Any),("raw",1 as Any)] {
+      var altered = wire
+      altered[field] = replacement
+      XCTAssertThrowsError(try FleetToolReports.checked(query,altered,at:now),field)
+    }
+  }
+
+  func testOpaqueActionIdentifiersAndCurrentState() throws {
+    let testKey = [UInt8](repeating:0xab,count:32)
+    let localID = "private-target-identifier"
+    let folder:ObjectMap = ["id":localID,"allocatedBytes":0,"state":"ready","alias":"private-project",
+                            "scheduled":true,"everyHours":6,"path":"/private-path"]
+    let issue:ObjectMap = ["id":localID,"rule":"high-cpu","state":"acknowledged",
+                           "acknowledgedUntil":now+300,"nextNotification":now+60,"observed":55,"samples":8,
+                           "title":"private-incident"]
+    var identifiers = Set<String>()
+    for (name,section,kind,key,record) in [(FleetToolQuery.Name.folders,"storage-folder","folder","folders",folder),
+                                           (.incidents,"incident","incident","rows",issue)] {
+      let query = FleetToolQuery(name:name)
+      let projection = FleetProjection(query:query,key:testKey)
+      let raw:ObjectMap = [key:[record],"since":now+1-7*86400,"until":now+1]
+      let response = try FleetToolReports.checked(query,projection.project(raw),at:now)
+      let entry = try XCTUnwrap((response[key] as? [ObjectMap])?.first)
+      let id = try XCTUnwrap(entry["id"] as? String)
+      XCTAssertTrue(FleetID.valid(id))
+      XCTAssertEqual(id,try projection.secret(localID,section:section))
+      XCTAssertTrue(identifiers.insert(id).inserted)
+      if key == "folders" {
+        XCTAssertEqual(entry["scheduled"] as? Bool,true)
+        XCTAssertEqual(entry["everyHours"] as? Int,6)
+      } else {
+        XCTAssertEqual(entry["acknowledgedUntil"] as? Int,now+300)
+        XCTAssertEqual(entry["nextNotification"] as? Int,now+60)
+      }
+      var display = FleetToolDisplay(query:query,result:response)
+      let rendered = display.render(stale:false,platform:"Linux")
+      let row = try XCTUnwrap((rendered["rows"] as? [ObjectMap])?.first { $0["actionKind"] as? String == kind })
+      XCTAssertEqual(row["actionID"] as? String,id)
+      let data = try JSONSerialization.data(withJSONObject:[response,rendered])
+      XCTAssertFalse(String(decoding:data,as:UTF8.self).contains("private-"))
+    }
+  }
+
+  func testDeviceFixtureAndSavingsWithoutADeviceProbeOrImport() throws {
+    let query = FleetToolQuery(name:.devices)
+    let sample:ObjectMap = ["source":"NVML","id":"private-device","workerMemory":["measured":1,
+                             "eligible":1,"bytes":500,"state":"reported"] as ObjectMap,
+                            "busyPct":0,"temperatureC":21,"state":"partial","powerW":NSNull()]
+    let input:ObjectMap = ["sampledAt":now,"devices":[sample],"adapters":["NVML":"reported"]]
+    let key = [UInt8](repeating:0xac,count:32)
+    let masked = try FleetProjection(query:query,key:key).project(input)
+    let result = try FleetToolReports.checked(query,masked,at:now)
+    let device = try XCTUnwrap((result["devices"] as? [ObjectMap])?.first)
+    XCTAssertEqual(device["busyPct"] as? Int,0)
+    XCTAssertEqual((device["workerMemory"] as? ObjectMap)?["bytes"] as? Int,500)
+    XCTAssertTrue(device["powerW"] is NSNull)
+    XCTAssertNil(device["id"])
+    try FleetFixtures.isolated {
+      let source = Source(label:"private-local",key:"LOC",kind:6,path:"~/local",enabled:true)
+      let context = EngineContext(home:home,support:support,sources:Source.defaults+[source])
+      try EngineContext.$active.withValue(context) {
+        let db = try Archive(write:true)
+        let fact = Fact(time:now-7,source:sources.count-1,model:"private-model",session:"private-session",
+                        counts:Counts(fresh:8,cached:4,output:5))
+        try db.save([("private-id",fact)],changes:[:],samples:[])
+        let cmd = FleetToolQuery(name:.savings)
+        let reply = try FleetToolReports.export(cmd,now:now,key:key)
+        let checked = try FleetToolReports.checked(cmd,reply,at:now)
+        let rolling = try XCTUnwrap(checked["periods"] as? [ObjectMap])
+        XCTAssertEqual(rolling.last?["period"] as? String,"All recorded")
+        XCTAssertEqual(rolling.last?["total"] as? Int,17)
+        XCTAssertFalse(String(decoding:try JSONSerialization.data(withJSONObject:reply),as:UTF8.self).contains("private-"))
+      }
+    }
+  }
+
+  func testOlderReportersDoNotAdvertiseLivePermission() throws {
+    try pair { _,_,target,_ in
+      let peer = FleetPeer(host:"studio",windows:false,models:false)
+      var report = MachineReport(name:"studio",platform:FleetInspection.platformName,sample:FleetFixtures.impact(now))
+      report.machineID = target
+      report.agentMeterVersion = "0.7.0"
+      try FleetHub.save(report,for:peer)
+      let tools = try FleetControlCommand.run(["tools","studio"],now:now)
+      XCTAssertEqual(tools["enrolled"] as? Bool,true)
+      XCTAssertEqual(tools["controlRoute"] as? Bool,false)
+      XCTAssertTrue((tools["reason"] as? String)?.contains("0.8.0") == true)
+      XCTAssertThrowsError(try FleetTools.inspect(Opts(["inspect","studio","summary"]+live),now:now,
+        transport:{ _,_ in XCTFail("Older peer contacted"); throw FleetTools.invalid }))
     }
   }
 }

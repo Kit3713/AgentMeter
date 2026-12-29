@@ -84,7 +84,9 @@ final class FleetToolCache:IndexDatabase {
             value.query == query, value.sampledAt == database.int(row,1), value.expiresAt == database.int(row,2),
             value.grant == database.string(row,3), value.valid(at:now),
             value.actor == binding.actor, value.target == binding.target,
-            binding.report.map({ $0.platform == value.platform }) ?? true else { throw FleetTools.corrupt }
+            binding.report.map({ $0.platform == value.platform }) ?? true else {
+        throw EngineFailure("Cached Fleet report does not match the current installation or request.",2)
+      }
       response = value
     }
     guard let response else { throw FleetTools.cacheMiss }

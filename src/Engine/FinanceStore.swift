@@ -1,7 +1,7 @@
 import Foundation
 
-/// Configuration lives beside the legacy prices file. It is only written by an
-/// explicit local command. Previews read both files without creating directories.
+/// Configuration lives beside the legacy prices file. Local and explicitly
+/// approved Fleet edits share the backup, writer lock and readback checks.
 struct FinanceStore {
   let directory: URL
 
@@ -75,12 +75,14 @@ struct FinanceStore {
           let candidate = try FinanceFile.data(source) else {
       throw EngineFailure("Select a readable local .json file up to 1 MiB.")
     }
-    return try change(prices: prices, apply: apply, revision: revision, now: now) { _ in candidate }
+    return try change(prices: prices, apply: apply, revision: revision, now: now) { _,_ in candidate }
   }
 
   /// Simple edits preserve plan periods, entered bills, custom warning levels
   /// and all unrelated settings. Callers can preview before applying.
-  func adjust(_ fields: [String: String], apply: Bool, revision: String?, now: Int) throws -> ObjectMap {
+  func adjust(_ fields: [String: String], apply: Bool, revision: String?, now: Int,
+              restoredWarning:Double? = nil,
+              review:((Data?,FinanceSettings,FinanceSettings) throws -> Void)? = nil) throws -> ObjectMap {
     func cents(_ value: String) throws -> Int {
       guard value.range(of: #"\A[0-9]{1,10}(?:\.[0-9]{1,2})?\z"#, options: .regularExpression) != nil,
             let amount = Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")) else {
@@ -90,21 +92,29 @@ struct FinanceStore {
     }
     guard !fields.isEmpty, fields["--hardware-usd"] != nil || ["--months","--from","--share"].allSatisfy({ fields[$0] == nil })
     else { throw EngineFailure(FinanceCommand.help) }
-    return try change(prices: false, apply: apply, revision: revision, now: now) { original in
+    return try change(prices: false, apply: apply, revision: revision, now: now) { original,exists in
       var settings = try FinanceFile.decode(FinanceSettings.self, from: original)
+      let before = settings
       if let budget = fields["--api-budget"] {
         var limits = settings.budgets ?? []
         let index = limits.firstIndex { $0.basis == "api" && $0.project == nil }
         let prior = index.map { limits.remove(at: $0) }
         if budget != "off" {
-          limits.append(.init(basis: "api", limitCents: try cents(budget), warnPct: prior?.warnPct))
+          limits.insert(.init(basis:"api",limitCents:try cents(budget),warnPct:prior?.warnPct ?? restoredWarning),
+                        at:index ?? limits.count)
         }
         settings.budgets = limits
       }
       if let rate = fields["--kwh-usd"] {
-        guard let value = Double(rate), value.isFinite else { throw EngineFailure("Expected USD per kWh.") }
-        if settings.local == nil { settings.local = FinanceSettings.Local() }
-        settings.local?.usdPerKWh = value
+        if rate == "off" {
+          settings.local?.usdPerKWh = nil
+          if let local = settings.local, local.kWhByMonth == nil, local.hardware == nil,
+             local.alternatives == nil { settings.local = nil }
+        } else {
+          guard let value = Double(rate), value.isFinite else { throw EngineFailure("Expected USD per kWh.") }
+          if settings.local == nil { settings.local = FinanceSettings.Local() }
+          settings.local?.usdPerKWh = value
+        }
       }
       if let price = fields["--hardware-usd"] {
         guard let start = fields["--from"], let life = Int(fields["--months"] ?? ""),
@@ -115,21 +125,31 @@ struct FinanceStore {
         settings.local?.hardware = .init(purchaseCents: try cents(price), months: life, from: start, allocationPct: share)
       }
       try settings.validate()
+      if let review {
+        try before.validate()
+        // On apply this runs under the same lease as the backup and write.
+        try review(exists ? original : nil,before,settings)
+      }
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+      let data = try encoder.encode(settings)
+      if data.count <= FinanceFile.maxBytes { return data }
+      // Preserve a valid dense allocation map when only indentation makes
+      // the normal formatted result exceed the existing file size limit.
+      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
       return try encoder.encode(settings)
     }
   }
 
   private func change(prices: Bool, apply: Bool, revision: String?, now: Int,
-                      candidateFor: (Data) throws -> Data) throws -> ObjectMap {
+                      candidateFor: (Data,Bool) throws -> Data) throws -> ObjectMap {
     let destination = prices ? history : preferences
     let missing = Data((prices ? #"{"schema":1,"revisions":[]}"# : #"{"schema":1}"#).utf8)
     func transact() throws -> ObjectMap {
       let current = try FinanceFile.data(destination)
       let original = current ?? missing
       let previous = (try? details(original, prices: prices)) ?? ["summary": "Invalid existing configuration"]
-      let candidate = try candidateFor(original)
+      let candidate = try candidateFor(original,current != nil)
       let proposed = try details(candidate, prices: prices)
       // A stale-preview detector only. Authorization always requires --apply.
       let tag = [original, candidate].map { String(UInt(bitPattern: LogReader.fingerprint($0)), radix: 16) }

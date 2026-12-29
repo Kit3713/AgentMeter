@@ -98,7 +98,7 @@ class Node:
         result = self.run(CLI, *args, "--json")
         name = " ".join(args[:2])
         if denied:
-            check(result.returncode == 2 and denied in result.stderr.decode("utf-8", "replace"),
+            check(result.returncode == 2 and not result.stdout and denied in result.stderr.decode("utf-8", "replace"),
                   "Unexpected denial for " + name)
             return
         check(result.returncode == 0, "Command failed for " + name + " (exit %d)" % result.returncode)
@@ -224,6 +224,25 @@ def listener():
                     server.wait(timeout=5)
 
 
+def writer_sample(minute):
+    """One synthetic minute outside the window used by the history sync test."""
+    at = minute - 121
+    writers, work = [], []
+    for chain, run, amount, anchor in (
+        (["codex"], "aa00112233445566", 100, 0),
+        (["codex", "private-test-build", "cargo", "rustc"], "bb00112233445566", 900, 2),
+    ):
+        identity = dict(p="Codex", c=chain, r=run, a=anchor)
+        work.append(dict(k=identity, f=at, l=at, w=amount, r=0, n=1, p=amount/60, t=at))
+        writers.append(dict(p="Codex", n=chain[-1], c=len(chain) > 1, w=amount, r=0, s=1))
+    detail = dict(basis="storage", host=60, observed=60, matched=60, matchedHost=2000,
+                  matchedProcess=1000, linuxTaskIO=True, sampled=2, missing=0,
+                  directOnly=False, truncated=False, writers=writers, work=work)
+    return dict(t=at, seconds=60, cores=4, physical=1_000_000, thermal="Unknown",
+                written=1000, direct=100, children=900, diskWrite=2000, diskRead=0,
+                visible=2, sampled=2, linked=2, storage=detail)
+
+
 def seed(reporter):
     # Use an actual headless resource sample. Keep the token event in the
     # preceding complete minute, including when the job crosses midnight.
@@ -240,7 +259,137 @@ def seed(reporter):
     create(source / "sessions/usage.jsonl", (json.dumps(event) + "\n") * 2, reporter)
     imported = reporter.call("index", "update", "--budget-ms", "10000")
     check(imported["events"] == 1 and not imported["partial"], "Fixture ingestion failed")
+    # Insert a synthetic archive record as its unprivileged owner. Opening
+    # with mode=rw fails if the packaged CLI did not create this archive.
+    sample = writer_sample(minute)
+    insert = reporter.run(sys.executable, "-I", "-S", "-c", """
+import sqlite3, sys
+with sqlite3.connect("file:.local/share/AgentMeter/activity.sqlite?mode=rw", uri=True) as db:
+    db.execute("INSERT INTO machine(t,data) VALUES (?,?)", (int(sys.argv[1]), sys.argv[2]))
+""", str(sample["t"]), json.dumps(sample))
+    check(insert.returncode == 0, "Could not prepare the isolated writer minute")
     return minute
+
+
+def inspect_reports(client, reporter, minute, accepted):
+    """Only the already enrolled station, using its existing restricted route."""
+    ctl, target = client.manage, reporter.manage
+    writer_args = ("storage", "writers", "--since", str(minute-180), "--until", str(minute-120))
+    writers = (*writer_args, "--by", "chain")
+    usage = ("query", "--by", "model", "--metric", "total",
+             "--since", str(minute-60), "--until", str(minute+60))
+    budget = ("storage", "budget")
+    preview = ("preview", "station", "write-budget", "1.25")
+    denied, missing = "no current grant", "No authorized snapshot"
+    unavailable = "unavailable, paused, unenrolled"
+
+    def read(args, source="live", error=None, stale=False):
+        count = accepted("control")
+        flags = ("--source", source) if source else ()
+        page = ctl("inspect", "station", *args, "--expected-id", reporter.id, *flags, denied=error)
+        if source != "live":
+            check(accepted("control") == count, "Local cache read opened the control channel")
+        if error:
+            check(page is None, "A denied request returned report data")
+            return
+        meta = page["fleet"]
+        scope = "storage" if args[0] == "storage" else "insights"
+        check(meta["machineID"] == reporter.id and meta["host"] == "station" and
+              meta["source"] == (source or "cached") and meta["permission"] == scope and
+              meta["version"] == reporter.package["version"] and meta["platform"] == "Linux" and
+              meta["stale"] is stale and meta["expiresAt"] > time.time() and
+              isinstance(page["display"]["rows"], list), "Wrong report owner, source or freshness")
+        text = json.dumps(page)
+        check(not any(value in text for value in ("private-test", "aa00112233445566", "bb00112233445566",
+                                                  "/home/", ".codex", "estimatedUSD")),
+              "An inspected report included a private label or ungranted cost")
+        if source == "live":
+            receipt = reporter.audit()[0]
+            check(accepted("control") == count+1 and receipt["operation"] == scope and
+                  receipt["outcome"] == "exported" and receipt["actor"] == client.id and
+                  receipt["target"] == reporter.id and client.outcomes(receipt["request"]) == ["received", "requested"],
+                  "Missing paired report audit")
+        return page
+
+    print("Checking report grants, masked compiler chains and cache-only reads", flush=True)
+    catalog = ctl("tools", "station")
+    tools = {item["name"]: item["permission"] for item in catalog["tools"]}
+    check(catalog["controlRoute"] and catalog["machineID"] == reporter.id and
+          tools.get("storage writers") == "storage" and tools.get("query") == "insights",
+          "Selected reporter or available tool scopes changed")
+    read(writers, source=None, error=missing)
+    read(writers, error=denied)
+    check(reporter.audit()[0]["outcome"] == "rejected", "History grant authorized a writer report")
+    target("grant", client.id, "--role", "observer", "--allow", "storage,insights", "--hours", "1", "--apply")
+    ctl(*preview, denied="restricted SSH channel")
+    check(reporter.call("storage", "budget")["weeklyBytes"] is None, "Report-only grant changed the budget")
+    count = accepted("control")
+    ctl("inspect", "station", *writers, "--source", "live", "--expected-id", client.id, denied=unavailable)
+    check(accepted("control") == count, "Mismatched owner reached a reporter")
+    first = read(writers)
+    summary = first["summary"]
+    check(first["tool"] == "storage writers" and first["by"] == "chain" and
+          summary["hostWriteBytes"] == 2000 and summary["aiWriteBytes"] == 1000 and
+          summary["directWriteBytes"] == 100 and summary["childWriteBytes"] == 900 and
+          summary["unlinkedWriteBytes"] == 0, "Observed and linked write counters diverged")
+    child, direct = first["rows"]
+    check(child["chain"] == ["codex", "Tool 1", "cargo", "rustc"] and child["role"] == "child"
+          and child["writeBytes"] == 900 and direct["role"] == "direct" and direct["writeBytes"] == 100,
+          "Expected a masked compiler chain and one direct writer")
+    focused = read((*writer_args, "--by", "run", "--filter-by", "chain", "--filter", child["key"]))
+    check(focused["summary"]["selectedWriteBytes"] == 900 and len(focused["rows"]) == 1,
+          "Writer drill-down lost its selection")
+    cached = read(writers, source=None)
+    check(cached["rows"] == first["rows"] and cached["fleet"]["sampledAt"] == first["fleet"]["sampledAt"],
+          "Cache did not preserve the selected report")
+    read((*writers, "--limit", "1"), source="cached", error=missing)
+    check(client.call("fleet", "pause", "station")["paused"], "Could not pause the fixture route")
+    count = accepted("control")
+    read(writers, source="cached", stale=True)
+    read(writers, error=unavailable)
+    check(accepted("control") == count, "A paused machine was contacted")
+    client.call("fleet", "resume", "station")
+    check(client.call("fleet", "refresh", "station")["results"]["station"] == "ok",
+          "Reporter failed to refresh after resume")
+
+    print("Checking target-only weekly write warning, readback and recovery", flush=True)
+    target("grant", client.id, "--role", "operator", "--allow", "storage,storage-control,insights",
+           "--hours", "1", "--apply")
+    first_ticket = None
+    for before, after, amount in (("off", "1.25", 1_250_000_000_000), ("1.25", "off", None)):
+        original = reporter.call("storage", "budget")["weeklyBytes"]
+        plan = ctl(*preview) if first_ticket is None else ctl("recover", "station", first_ticket)
+        ticket = plan["request"]
+        check(plan["required"] == "storage-control" and plan["operation"] == "write-budget" and
+              plan["target"] == reporter.id and plan["phase"] == "prepared" and ticket != first_ticket and
+              plan["before"] == before and plan["after"] == after and
+              reporter.call("storage", "budget")["weeklyBytes"] == original, "Budget preview changed the target")
+        check(ctl("apply", "station", ticket, "--apply")["phase"] == "verified" and
+              reporter.call("storage", "budget")["weeklyBytes"] == amount and
+              client.call("storage", "budget")["weeklyBytes"] is None and
+              read(budget)["weeklyBytes"] == amount and read(budget, source="cached")["weeklyBytes"] == amount,
+              "Weekly write threshold failed to transfer or recover")
+        for node in (client, reporter):
+            check(node.outcomes(ticket) == ["verified", "executing", "prepared"], "Budget audit mismatch")
+        first_ticket = ticket
+
+    print("Checking inspection cache replacement and verified withdrawal", flush=True)
+    # The replacement grant cannot carry snapshots across the grant revision.
+    read(writers, source="cached", error=missing)
+    current = read(writers)
+    check(current["rows"][0]["key"] != child["key"], "A selection key survived a new grant")
+    insight = read(usage)
+    check(insight["overall"]["total"] == 35 and insight["overall"]["records"] == 1 and
+          len(insight["rows"]) == 1 and re.fullmatch("[0-9a-f]{32}", insight["rows"][0]["key"]) and
+          read(usage, source="cached")["rows"] == insight["rows"], "Masked usage report mismatch")
+    target("deny", client.id, "--apply")
+    read(writers, error=denied)
+    for args in (writers, usage, budget):
+        read(args, source="cached", error=missing)
+    states = {item["name"]: item["access"] for item in ctl("tools", "station")["tools"]}
+    check(states["storage writers"] == "denied", "Withdrawn report scope remained available")
+    target("grant", client.id, "--role", "operator", "--allow", "history,usage,configuration",
+           "--hours", "1", "--apply")
 
 
 def exercise(client, reporter, minute, fingerprints):
@@ -331,6 +480,7 @@ def exercise(client, reporter, minute, fingerprints):
     totals = client.call("analytics", "--fleet", "--machine", reporter.id, "--by", "provider",
                          "--metric", "total", *window)["overall"]
     check(totals["total"] == 35 and totals["records"] == 1, "Usage replay duplicated a record")
+    inspect_reports(client, reporter, minute, accepted)
 
     print("Checking separate consent for opaque historical breakdowns", flush=True)
     enroll("control", mode="manual-details")
@@ -381,7 +531,8 @@ def exercise(client, reporter, minute, fingerprints):
                 authenticatedControlSessions=count, interval=[60, 120, 60],
                 synchronizedUsageRecords=1, synchronizedTokens=35, historyReplay=True,
                 identityDeduplication=True, rejectedMismatchedActor=True, revokedGrantAndDevice=True,
-                opaqueHistoricalDetails=True)
+                opaqueHistoricalDetails=True, maskedWriterDrilldown=True, inspectionWithdrawal=True,
+                writeBudgetRecovered=True)
 
 
 def main():

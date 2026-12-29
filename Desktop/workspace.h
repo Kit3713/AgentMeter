@@ -190,6 +190,10 @@ class Panels final : public QWidget {
 
 public:
     FleetControlPanel::Inspect inspect;
+    void selectMachine(const QString &machine, FleetToolAction action) {
+        if (auto *panel = static_cast<FleetControlPanel *>(views.value(Page::Management)))
+            panel->selectMachine(machine,std::move(action));
+    }
     explicit Panels(QWidget *parent = nullptr) : QWidget(parent)
     {
         body->setContentsMargins(0, 0, 0, 0);

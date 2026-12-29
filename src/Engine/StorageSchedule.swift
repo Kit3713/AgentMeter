@@ -51,7 +51,10 @@ enum StorageSchedule {
     do { return render(try read().rules[topic.rawValue],latest:latest) }
     catch { return ["state":"unavailable"] }
   }
-  static func command(_ topic:Topic,_ args:[String], now:Int) throws -> ObjectMap {
+  static func setting(_ topic:Topic) throws -> String {
+    try read().rules[topic.rawValue].map { String($0.hours) } ?? "off"
+  }
+  static func command(_ topic:Topic,_ args:[String], now:Int, expected:String? = nil) throws -> ObjectMap {
     guard (1...32_503_680_000).contains(now), args.filter({$0 == "--json"}).count <= 1,
           args.filter({$0 == "--apply"}).count <= 1 else { throw invalid }
     let flags = args.filter { $0 != "--json" && $0 != "--apply" }
@@ -63,6 +66,7 @@ enum StorageSchedule {
     func edit() throws -> ObjectMap {
       var value = try read()
       let old = value.rules[topic.rawValue]
+      if let expected, expected != (old.map { String($0.hours) } ?? "off") { throw FleetOperator.changed }
       if requested != old?.hours {
         value.rules[topic.rawValue] = requested.map { Rule(hours:$0,start:now) }
         if apply { try StorageFile.write(value,to:file) }

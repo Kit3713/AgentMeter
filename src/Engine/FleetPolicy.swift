@@ -22,6 +22,8 @@ enum FleetCapability: String, Codable, CaseIterable {
   // Independent of history synchronization. An existing grant never
   // acquires permission to read a new family of reports.
   case storage, insights, costs
+  case storageControl = "storage-control", costControl = "costs-control"
+  case indexControl = "index-control", incidentControl = "incident-control"
 }
 
 enum FleetRole: String, Codable {
@@ -30,7 +32,8 @@ enum FleetRole: String, Codable {
   var maximum: Set<FleetCapability> {
     switch self {
     case .observer: return [.history, .usage, .details, .storage, .insights, .costs]
-    case .operations: return FleetRole.observer.maximum.union([.configuration, .maintenance, .runtime])
+    case .operations: return FleetRole.observer.maximum.union([.configuration, .maintenance, .runtime,
+                                                               .storageControl,.costControl,.indexControl,.incidentControl])
     case .administrator: return Set(FleetCapability.allCases)
     }
   }
@@ -46,6 +49,9 @@ struct FleetGrant: Codable, Equatable {
     FleetID.valid(revision) && !allow.isEmpty && allow.isSubset(of: role.maximum) &&
       (!allow.contains(.usage) || allow.contains(.history)) &&
       (!allow.contains(.details) || allow.contains(.usage)) &&
+      (!allow.contains(.storageControl) || allow.contains(.storage)) &&
+      (!allow.contains(.costControl) || allow.contains(.costs)) &&
+      (allow.isDisjoint(with:[.indexControl,.incidentControl]) || allow.contains(.insights)) &&
       (1...4_102_444_800).contains(expires)
   }
 

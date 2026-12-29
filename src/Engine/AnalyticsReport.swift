@@ -283,7 +283,8 @@ final class AnalyticsReport {
     sources[i].kind == 5 ? "Other" : Report.family(i)
   }
 
-  func readLocal(_ url: URL, allocations: [String: FinanceAllocation]? = nil) throws {
+  func readLocal(_ url: URL, allocations: [String: FinanceAllocation]? = nil,
+                 selectionKey: Report.SelectionKey? = nil) throws {
     let aliases = ["codex", "claude", "antigravity", "antigravity", "grok", "other", "local"]
     let filters = query.filters
     var allowed = Set(sources.indices.filter { sources[$0].enabled })
@@ -291,7 +292,14 @@ final class AnalyticsReport {
       allowed = allowed.filter { aliases[sources[$0].kind] == provider || Self.family($0).lowercased() == provider }
     }
     if let account = filters["--account"]?.lowercased() {
-      allowed = allowed.filter { keys[$0].lowercased() == account || providers[$0].lowercased() == account }
+      allowed = try allowed.filter { index in
+        if let selectionKey { return try selectionKey("account",keys[index]) == account }
+        return keys[index].lowercased() == account || providers[index].lowercased() == account
+      }
+    }
+    func matches(_ dimension:String,_ value:String?,_ expected:String) throws -> Bool {
+      guard let value else { return false }
+      return try (selectionKey?(dimension,value) ?? value) == expected
     }
     guard !allowed.isEmpty else { throw EngineFailure("No matching enabled source.") }
     let map = try query.projectNeeded ? (allocations ?? FinanceAllocation.load()) : [:]
@@ -318,16 +326,16 @@ final class AnalyticsReport {
           }
           try db.visit(period.interval.lowerBound, period.interval.upperBound, only: allowed, helpers: query.helperNeeded) { _, fact in
             guard !period.overflow else { return }
-            if let model = filters["--exact-model"], fact.model != model { return }
+            if let model = filters["--exact-model"], try !matches("model",fact.model,model) { return }
             if let match = filters["--model"], !fact.model.localizedCaseInsensitiveContains(match) { return }
-            if let session = filters["--session"], fact.session != session { return }
-            if let agent = filters["--agent"], fact.analyticsAgentKey != agent { return }
+            if let session = filters["--session"], try !matches("session",fact.session,session) { return }
+            if let agent = filters["--agent"], try !matches("agent",fact.analyticsAgentKey,agent) { return }
             if filters["--unassigned-agent"] != nil && fact.analyticsAgentKey != nil { return }
-            if let helper = filters["--helper"], fact.helper == nil || fact.helperKey != helper { return }
+            if let helper = filters["--helper"], try !matches("helper",fact.helper == nil ? nil : fact.helperKey,helper) { return }
             if filters["--unassigned-helper"] != nil && fact.helper != nil { return }
             let allocation = self.query.projectNeeded ? FinanceAllocation.resolve(fact, in: map) : nil
-            if let project = filters["--project"], allocation?.project != project { return }
-            if let task = filters["--task"], allocation?.task != task { return }
+            if let project = filters["--project"], try !matches("project",allocation?.project,project) { return }
+            if let task = filters["--task"], try !matches("task",allocation?.task,task) { return }
             if filters["--unassigned-project"] != nil && allocation?.project != nil { return }
             if filters["--unassigned-task"] != nil && allocation?.task != nil { return }
             period.add(AnalyticsPoint(at: fact.time, counts: fact.counts, cost: priceNeeded ? fact.cost : nil, partial: partial),
@@ -392,7 +400,7 @@ final class AnalyticsReport {
     }
   }
 
-  func result(labels: Bool? = nil) -> [String: Any] {
+  func result(labels: Bool? = nil, identityKeys: Bool = false) -> [String: Any] {
     let reportingLabels = labels ?? query.labels
     var keys = current.keys
     if let previous { keys.merge(previous.keys) { selected, _ in selected } }
@@ -412,6 +420,8 @@ final class AnalyticsReport {
       let displayed = selected ?? key
       let privateLabel = key.masked && !reportingLabels
       item["key"] = privateLabel ? q.group.capitalized + " " + String(index + 1) : displayed.label
+      if reportingLabels && identityKeys && key.masked { item["key"] = key.id }
+      if reportingLabels && identityKeys && key.id.isEmpty { item["unassigned"] = true }
       if !privateLabel, !displayed.drill.isEmpty { item["drill"] = displayed.drill }
       if let kind = key.agentKind { item["agentKind"] = kind }
       if q.fleet && (q.group == "account" || AnalyticsQuery.fleetDetailGroups.contains(q.group)) {

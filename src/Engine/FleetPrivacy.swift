@@ -13,6 +13,11 @@ struct FleetPrivacy {
 
   init(actor:String, target:String) throws {
     guard FleetID.valid(actor), FleetID.valid(target), actor != target else { throw FleetOperator.denied }
+    key = try Self.localKey()
+    owner = ["AgentMeter/Fleet/v1",target,actor]
+  }
+
+  static func localKey() throws -> [UInt8] {
     let url = Self.file
     // The caller holds the same target policy lease as grant and deny.
     if !fm.fileExists(atPath:url.path) {
@@ -26,8 +31,7 @@ struct FleetPrivacy {
           let user = attrs[.ownerAccountID] as? NSNumber, user.uint32Value == getuid() else { throw Self.unavailable }
     #endif
     guard let bytes = HubRole.limited(url,32), bytes.count == 32 else { throw Self.unavailable }
-    key = Array(bytes)
-    owner = ["AgentMeter/Fleet/v1",target,actor]
+    return Array(bytes)
   }
 
   static func mac(key:[UInt8], input:[UInt8]) throws -> [UInt8] {

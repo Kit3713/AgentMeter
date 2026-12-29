@@ -5,6 +5,16 @@ import SwiftUI
 @main struct DashboardTests {
   static func navigation() {
     let primary = DashboardArea.primary
+    // Every local page has a managed destination. The two Fleet pages are
+    // controller operations themselves and never recurse through inspect.
+    let local = Set(DashboardPage.allCases.map { $0.area.title + "/" + $0.title })
+    var destinations: Set<String> = ["Fleet/Machines", "Fleet/Management"]
+    for name in FleetToolQuery.Name.allCases {
+      let route = name.titles
+      destinations.insert(route.area + "/" + route.page)
+    }
+    precondition(local == destinations,
+      "SwiftUI and Fleet routes differ: \(local.symmetricDifference(destinations).sorted())")
     precondition(primary.map(\.title) == ["Activity","Usage","Performance","Storage","Local AI","Fleet","Diagnostics"])
     let pages = primary.flatMap(\.pages)
     precondition(pages.map(\.rawValue) == [2,11,0,9,3,12,1,10,5,7,13,8,14,4,15])

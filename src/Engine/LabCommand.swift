@@ -108,7 +108,7 @@ enum LabCommand {
     Only devices reads system GPU sensors. No inference calls or workload changes.
     """
 
-  static func run(_ args: [String], now: Int) throws -> [String: Any] {
+  static func run(_ args: [String], now: Int, selectionKey: Report.SelectionKey? = nil) throws -> [String: Any] {
     if args.first == "devices" {
       guard args.count == 1 || args == ["devices", "--json"] else { throw EngineFailure(help) }
       return LabDevices.query(now: now)
@@ -124,10 +124,11 @@ enum LabCommand {
     }
     do {
       let archive = try Archive(resolveSessions: false)
-      if query.comparing { return try report(query, archive: archive, selected: selected, usdPerKWh: nil) }
+      if query.comparing { return try report(query, archive: archive, selected: selected, usdPerKWh: nil, selectionKey:selectionKey) }
       // A bad price file must not obscure otherwise valid performance data.
       let settings = try? FinanceSettings.load()
-      var value = try report(query, archive: archive, selected: selected, usdPerKWh: settings?.local?.usdPerKWh)
+      var value = try report(query, archive: archive, selected: selected, usdPerKWh: settings?.local?.usdPerKWh,
+                             selectionKey:selectionKey)
       if settings == nil {
         value["costState"] = "configuration-error"
         value["note"] = "The electricity estimate is unavailable. Check Finance settings."
@@ -137,8 +138,9 @@ enum LabCommand {
     catch { throw EngineFailure("Local history is unavailable. Check agentmeter index status.", 2) }
   }
 
-  static func report(_ query: LabQuery, archive: Archive, selected: Set<Int>, usdPerKWh: Double?) throws -> [String: Any] {
-    let scan = LabScan(query: query)
+  static func report(_ query: LabQuery, archive: Archive, selected: Set<Int>, usdPerKWh: Double?,
+                     selectionKey: Report.SelectionKey? = nil) throws -> [String: Any] {
+    let scan = LabScan(query: query, selectionKey:selectionKey)
     let settings = try archive.withSnapshot {
       let settings = try archive.settings()
       try archive.visit(query.start, query.end, only: selected, lab: true) { _, fact in
@@ -162,16 +164,20 @@ private final class LabScan {
   private var pairs = [LabCohort: LabPair]()
   private static let limit = EngineFailure("Narrow the lab filters. Exact ranks cover up to 100,000 events, 256 builds or 1,024 matched groups.", 2)
   private var observed = 0, invalid = 0, metadataMissing = 0, unmatched = 0, remote = 0
-  init(query: LabQuery) { self.query = query }
+  private let selectionKey: Report.SelectionKey?
+  init(query: LabQuery, selectionKey: Report.SelectionKey?) {
+    self.query = query
+    self.selectionKey = selectionKey
+  }
 
   func add(time: Int, source: Int, model: String, evidence: LabEvidence?, counts: Counts?) throws {
+    if let filter = query.model, try (selectionKey?("model",model) ?? model) != filter { return }
     if counts?.telemetry?["remote-execution"] == 1 {
-      if query.state == nil, query.model == nil || model == query.model,
+      if query.state == nil,
          query.runtime == nil || query.runtime == "ollama" { remote += 1 }
       return
     }
-    guard query.model == nil || model == query.model,
-          query.runtime == nil || evidence?.runtime == query.runtime,
+    guard query.runtime == nil || evidence?.runtime == query.runtime,
           query.state == nil || evidence?.state?.rawValue == query.state else { return }
     guard keys.indices.contains(source), model.utf8.count <= 160,
           !model.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { invalid += 1; return }
@@ -188,8 +194,10 @@ private final class LabScan {
     if evidence == nil { metadataMissing += 1 }
     if query.comparing {
       guard let counts, let evidence, evidence.kind == .request, counts.telemetry?["finish-code"] != 5,
-            let version = query.varying == "runtime" ? evidence.runtimeVersion : evidence.modelRevision,
-            version == query.before || version == query.after,
+            let rawVersion = query.varying == "runtime" ? evidence.runtimeVersion : evidence.modelRevision
+      else { unmatched += 1; return }
+      let version = query.varying == "runtime" ? rawVersion : try selectionKey?("revision",rawVersion) ?? rawVersion
+      guard version == query.before || version == query.after,
             let cohort = LabCohort.match(Fact(time: time, source: source, model: model, session: "", counts: counts),
                                          varying: query.varying) else { unmatched += 1; return }
       if pairs[cohort] == nil {

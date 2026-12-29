@@ -730,8 +730,11 @@ class Window : public QWidget {
         QString title;
         for (const auto &tab : section.tabs) if (tab.page==origin) title = QString::fromLatin1(tab.title);
         managedTools = new FleetToolsPanel(this,machine,QString::fromLatin1(section.name),title,[this](bool manage) {
+            const auto selected = managedTools->selectedMachine();
+            const auto action = managedTools->selectedAction();
             closeTools();
             if (manage) navigate(Page::Management);
+            if (currentPage==Page::Management) details->selectMachine(selected,action);
         });
         rail->hide();
         workspace->hide();

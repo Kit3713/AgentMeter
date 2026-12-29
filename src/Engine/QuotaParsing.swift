@@ -369,16 +369,25 @@ enum PlanParser {
       cal.timeZone = zone
     }
     let date = Date(timeIntervalSince1970:Double(now))
-    guard let parts = match(#"resets?\s+(?:on\s+)?(?:(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+|([a-z]{3})[a-z]*\s+(\d{1,2}),?\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b"#,raw),
-      let hour = Int(parts[3]), (1...12).contains(hour), let minute = Int(parts[4].isEmpty ? "0" : parts[4]), minute < 60 else { return nil }
+    // A reset in another calendar year includes the year in Claude Code's
+    // /usage screen. Bind it explicitly so an expired date can't roll forward.
+    guard let parts = match(#"resets?\s+(?:on\s+)?(?:(mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+|([a-z]{3})[a-z]*\s+(\d{1,2})(?:,?\s+(\d{4}))?,?\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b"#,raw),
+      let hour = Int(parts[4]), (1...12).contains(hour), let minute = Int(parts[5].isEmpty ? "0" : parts[5]), minute < 60 else { return nil }
     var c = DateComponents()
-    c.hour = hour % 12 + (parts[5].lowercased() == "pm" ? 12 : 0)
+    c.hour = hour % 12 + (parts[6].lowercased() == "pm" ? 12 : 0)
     c.minute = minute
     c.second = 0
     if !parts[0].isEmpty { c.weekday = ["sun","mon","tue","wed","thu","fri","sat"].firstIndex(of:parts[0].lowercased()).map { $0+1 } }
     if !parts[1].isEmpty {
       guard let month = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"].firstIndex(of:parts[1].lowercased()) else { return nil }
-      c.month = month+1; c.day = Int(parts[2])
+      guard let day = Int(parts[2]), (1...31).contains(day) else { return nil }
+      c.month = month+1
+      c.day = day
+      if !parts[3].isEmpty {
+        let current = cal.component(.year,from:date)
+        guard let stated = Int(parts[3]), stated == current || stated == current + 1 else { return nil }
+        c.year = stated
+      }
     }
     if minutes == 10080 && c.weekday == nil && c.month == nil { return nil }
     guard let next = cal.nextDate(after:date,matching:c,matchingPolicy:.strict),

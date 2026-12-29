@@ -16,6 +16,11 @@ enum FleetControlCommand {
     Inspect defaults to cached. A live read contacts a single fresh direct enrollment.
     Use manage tools for supported parameters. Examples include storage writers,
     storage health, impact, agents, quotas, analytics, lab, finance and index status.
+    agentmeter manage save-view NAME HOST TOOL [inspect filters] [--expected-id MACHINE]
+      [--enrollment-revision PIN] [--apply]
+    agentmeter manage views [--host HOST] [--expected-id MACHINE]
+    agentmeter manage open-view NAME [--source cached|live] [--revision PIN] [--expected-id MACHINE]
+    agentmeter manage remove-view NAME [--revision PIN] [--apply]
     agentmeter manage panel | grants | audit [--request ID] [--limit 1..4096]
     agentmeter manage enroll HOST --id MACHINE --channel SSH_ALIAS [--role ROLE]
       [--group GROUP] [--tags first,second] [--sync off|history|usage|manual-details|details] [--apply]
@@ -29,6 +34,14 @@ enum FleetControlCommand {
     agentmeter manage withdraw-update VERSION [--apply]  Withdraw local package approval
     agentmeter manage preview HOST interval 60..900 | suspend | resume | activate VERSION
     agentmeter manage preview HOST load MODEL | unload INSTANCE    LM Studio maintenance only
+    agentmeter manage preview HOST write-budget TB|off
+    agentmeter manage preview HOST health-schedule 6|24|off | footprint-schedule 6|24|off
+    agentmeter manage preview HOST health-refresh | footprint-scan | folders-scan | disk-audit SECONDS
+    agentmeter manage preview HOST folder-schedule FOLDER_ID 6|24|off
+    agentmeter manage preview HOST incident-ack ID | incident-unack ID | incident-clear ID
+    Use the selected machine's managed folder or incident ID. Add --expected-id MACHINE to pin the preview.
+    agentmeter manage preview HOST api-budget USD|off | power-rate USD|off
+    agentmeter manage preview HOST update-index | backup-index | poll-incidents
     agentmeter manage apply HOST REQUEST --apply
     agentmeter manage status HOST REQUEST
     agentmeter manage recover HOST REQUEST   Preview an inverse operation
@@ -38,8 +51,10 @@ enum FleetControlCommand {
     provisioned restricted SSH key bound to the controller ID on the target.
     Observer permits history, usage, details and separate storage, insights and costs reads.
     A report grant cannot run scans, start an audit or change settings.
-    Operator adds configuration, maintenance and
-    runtime. Administrator adds update. Grant only explicit operations. Sync usage
+    Operator permits configuration, maintenance, runtime and separately granted actions.
+    Storage changes require storage,storage-control. Finance changes require costs,costs-control.
+    Archive and incident actions require insights and index-control or incident-control respectively.
+    Administrator adds update. Grant only explicit operations. Sync usage
     requires both history and usage. Grant duration defaults to 24 hours.
     Sync details requires --allow history,usage,details on the reporter and enrollment
     with --sync manual-details (on request) or --sync details (automatic). It adds
@@ -133,6 +148,8 @@ enum FleetControlCommand {
       result = try FleetTools.catalog(options,now:now)
     case "inspect":
       result = try FleetTools.inspect(options,now:now)
+    case "save-view","views","open-view","remove-view":
+      result = try FleetSavedTools.run(options,now:now)
     case "audit":
       try options.check(0, ["--limit", "--request"])
       let request = options.values["--request"]

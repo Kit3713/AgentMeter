@@ -1,0 +1,97 @@
+# Working with a managed machine
+
+A managed report asks one enrolled machine the same question you can ask its local AgentMeter. Use **Fleet** to choose the host, then check its installation ID, report age and granted operations. The local collector keeps monitoring this computer while you inspect the selected machine. A cached result can outlive a network outage until its grant or cache expires.
+
+Start with [ordinary Fleet setup](../FLEET.md) and [enrollment and permissions](fleet-management.md). A report shared by an aggregator or a private folder cannot grant control.
+
+## Find a tool
+
+Replace `studio` with a directly enrolled alias. The first three commands read local state. They do not contact that machine.
+
+```sh
+agentmeter manage list --host studio --json
+agentmeter manage tools studio --json
+agentmeter manage inspect studio storage writers --since 7d --by chain --json
+```
+
+The catalog returns `tools` for reads, `actions` for reviewed operations and `unsupported` for requirements you must satisfy on a particular device. A catalog entry describes a capability. Each request still needs authorization. A missing snapshot leaves the requested measurement unavailable.
+
+Add `--source live` to explicitly request a fresh report. For scripts, pass the verified installation ID as `--expected-id MACHINE` to prevent using another machine under the same alias.
+
+```sh
+agentmeter manage inspect studio storage writers --since 7d --by chain --source live --json
+agentmeter manage inspect studio storage writers --since 7d --by chain --source cached --json
+```
+
+Read `fleet.host`, `fleet.machineID`, `fleet.platform`, `fleet.source`, `fleet.sampledAt`, `fleet.ageSeconds`, `fleet.stale`, `fleet.permission` and `fleet.expiresAt` before acting on the numbers. A fresh connection can still return measurements with incomplete coverage, old device readings or unobserved counters. Check each reading's fields as well. Cached reports are keyed by exact typed selection and enrollment. Reading a different period or grouping can require a separate live request. Stale reports remain historical evidence only.
+
+| Local question | Managed report names | Read grant |
+|---|---|---|
+| Which sessions and tools are busy? | `summary`, `brief`, `agents`, `tree`, `helpers` | `insights` |
+| What was used and what changed? | `history`, `tokens`, `analytics`, `query`, `models`, `tps` | `insights` |
+| What are the remaining limits? | `quotas`, `claude`, `resets`, `accounts` | `insights` |
+| What is consuming machine resources? | `impact`, `impact live`, `disk`, `disk live` | `insights` |
+| Which launches drove I/O, and what space remains allocated? | `storage`, `storage writers`, `storage health`, `storage footprint`, `storage folders`, `storage budget` | `storage` |
+| What happened on the host? | `diagnose`, `incidents`, `alerts`, `index status`, `index preview`, `index verify` | `insights` |
+| How did a local model perform? | `lab`, `lab compare`, `lab devices`, `local` | `insights` |
+| How is the monitor configured? | `settings`, `sources` | `insights` |
+| What did it cost? | `finance`, `finance settings`, `finance validate`, `savings`, `prices`, `analytics costs`, `query costs` | `costs` |
+
+The word `live` in `impact live` or `disk live` selects the latest process snapshot. Only `--source live` changes the transport. A live `lab devices` read checks available device sensors without starting an inference workload. Windows process transfers can include network traffic. See [Storage](storage.md) for the separate measurements of disk I/O, retained space and endurance.
+
+### Narrow a report
+
+Detailed identifiers are masked. In `manage tools --json`, each report's `filters` object lists the permitted options and values. An empty list for an option means it needs a 32-character opaque ID from that dimension on the same reporter. Use IDs from reports under your current grant. A new grant can change these IDs. Device paths, account sign-in details, prompts and command arguments stay on their machine.
+
+- **Find the writes associated with a launch.** Start with `storage writers --by run`, then request `storage writers --by chain --filter-by run --filter KEY` for the same interval. This separate writer selector accepts the 16-character `key` of the run. It narrows the report to the observed launches and their descendants.
+- **Compare two models.** Request `query --by model`. From the same grouping, take two different `rows[].key` values and request `query --by model --left FIRST --right SECOND`. Leave the default metric in place to receive the comparison. The other eligible groups are `provider-model` and `account-model`.
+- **Compare local inference revisions.** Choose two `modelRevision` values from `lab`. Use `lab compare --vary model --before FIRST --after SECOND`. To compare runtime releases, use `--vary runtime` with two dotted version numbers instead. A comparison uses recorded observations.
+- **Check API-equivalent costs.** The `api-microusd` metric requires `analytics costs` or `query costs` and a separate `costs` grant. Both support the same dimensions and filters as the corresponding usage reports.
+
+See the [managed tool and filter reference](fleet-tools.md) for cross-report selectors, including `tree --root`, `tree --state` and the account, model and session IDs accepted by `agents`.
+
+## Save the selection on this controller
+
+A saved view remembers the enrolled machine and validated query options. It cannot store a live connection, a shell command, a response body or an action. Use a neutral name of 1–48 lowercase letters, digits, hyphens or underscores, starting with a letter. A controller can keep up to 64 selections. The name must be available. To replace an existing view, remove it and create the new one explicitly.
+
+```sh
+agentmeter manage save-view weekly-builds studio storage writers --since 7d --by chain --json
+agentmeter manage save-view weekly-builds studio storage writers --since 7d --by chain --apply --json
+agentmeter manage views --host studio --json
+agentmeter manage open-view weekly-builds --json
+agentmeter manage open-view weekly-builds --source live --json
+agentmeter manage remove-view weekly-builds --json
+agentmeter manage remove-view weekly-builds --apply --json
+```
+
+Saving, listing and removing views work locally. Save and remove preview the change until you include `--apply`. Opening reads the existing cache unless you explicitly select live access. An installation can have an available view with no usable snapshot. A saved selection cannot renew a grant or bypass a refusal. A relative period such as `7d` rolls forward on a fresh request. Cached results keep their original timestamps.
+
+For a reviewed save, carry the preview's `machineID` and `enrollmentRevision` into the apply operation as `--expected-id` and `--enrollment-revision`. To guard an open or removal against another local edit, pass the saved view's `revision` as `--revision`. The revision changes if a view is deleted and recreated.
+
+Re-enrolling a target, even with the same installation ID, invalidates an earlier selection. Revoked or mismatched views are omitted from host-specific lists. The original controller can run `agentmeter manage views --json` without a host to see unavailable names and remove them. An invalidated entry does not expose the old selection. Reusing an alias never redirects a saved query. A changed controller identity gets an independent store. The private views file stores only selection metadata and enrollment references. Saved analytics filters on the reporter remain private.
+
+## Operations and limits
+
+A read grant cannot change sampling, start a disk audit, run a folder scan or edit a budget. Review the [management procedure](fleet-management.md) before a change. Start with `manage preview HOST OPERATION`, verify the target and request, then explicitly apply or discard the preview. Audit the outcome. Some settings support a recovery preview. A completed measurement cannot be reversed.
+
+| Requested operation | Additional authority |
+|---|---|
+| Write budget, health or footprint schedule, approved folder schedule, health refresh, AI inventory, registered folder scan and bounded disk audit | Operator with `storage` and `storage-control` |
+| API budget or electricity rate | Operator with `costs` and `costs-control` |
+| Bounded index update or a backup on the reporter | Operator with `insights` and `index-control` |
+| Poll incidents, acknowledge, undo acknowledgement or clear a selected incident | Operator with `insights` and `incident-control` |
+| Polling interval, pause or resume, eligible runtime changes and staged Linux updates | Existing configuration, maintenance, runtime or administrator update procedure |
+
+Choose project paths, authorize [working-directory matching](storage-work-folder.md), import local drive files, configure credentials and pair a phone at the device that owns the data. History restore, pruning and finance file replacement require review of the actual local files. Use the controller's quota reports for thresholds. A read request does not start a long-running wait on the reporter. Discovery uses the controller's network, and a reporter cannot forward a new inspection to a third machine. Missing OS counters still show as unavailable. The controller cannot elevate the reporter's privileges.
+
+## Maintaining coverage
+
+Each local feature needs a managed route, a reviewed action or a specific capability requirement explained on the controller. See the [project rules](../AGENTS.md). Adding an unimplemented feature to a list of exceptions does not establish coverage.
+
+- [Swift inventory tests](../Tests/Portable/FleetCoverageTests.swift) compare the public command schema and engine help with typed reports, measurement groups, grant scopes and preview requirements. They round-trip advertised filters through the saved selection format and check corresponding local and managed values, partial counts, previous windows and missing data. Lab summary and comparison use the same measurement guide.
+- [Saved view tests](../Tests/Portable/FleetSavedToolsTests.swift) exercise controller replacement, revision checks, explicit live access, cache expiry and denial with disposable profiles and an in-process transport.
+- [Filter tests](../Tests/Portable/FleetToolFilterTests.swift) use masked identifiers to narrow reports and check that each selector matches its intended dimension.
+- [SwiftUI tests](../Tests/DashboardTests.swift) and [Qt panel tests](../Tests/PanelTests.cpp) compare actual navigation destinations with the managed catalog. Machines and Management are the controller itself. Settings is a separate window on Qt.
+- [Installed CLI checks](../Tests/fleet_coverage.py) use marked temporary profiles with no enrolled machine. They verify the public catalog, documented subcommands, action grants, preview requirements and refusal of every unavailable cache read. Run `python3 -B Tests/fleet_coverage.py CLI` with a built executable. Provide a second executable to compare the two catalogs in one run.
+
+A passing inventory verifies that the named routes remain represented. New filters, measurement semantics, permissions, device-specific behavior and interaction flows still need their own local-versus-managed fixtures and appropriate hardware checks.

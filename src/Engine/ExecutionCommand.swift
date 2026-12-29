@@ -64,7 +64,7 @@ enum ExecutionCommand {
     CPU percent uses total host capacity. I/O covers the sampling interval.
     Process activity alone never implies a running agent or model inference.
     """
-  static func run(_ args: [String], now: Int) throws -> [String: Any] {
+  static func run(_ args: [String], now: Int, selectionKey: Report.SelectionKey = { _,id in id }) throws -> [String: Any] {
     let options = try ExecutionOptions(args, now: now)
     let snapshot = options.live ? ExecutionSnapshot.load(now: now) : ExecutionSnapshot(now: now)
     let db = try? Archive()
@@ -72,7 +72,7 @@ enum ExecutionCommand {
       throw EngineFailure("No indexed usage or fresh activity. Start the collector or run agentmeter index update.", 2)
     }
     do {
-      return try ExecutionTree(options, archive: db, snapshot: snapshot).report()
+      return try ExecutionTree(options, archive: db, snapshot: snapshot).report(selectionKey:selectionKey)
     } catch let failure as EngineFailure { throw failure }
     catch { throw EngineFailure("Unable to read execution history.", 2) }
   }

@@ -478,7 +478,19 @@ enum StorageFolders {
     }
   }
 
-  static func action(_ args:[String], now:Int) throws -> ObjectMap {
+  /// The controller sees only a count and a fingerprint of random enrollment
+  /// IDs. A newly added or replaced selection requires a fresh preview.
+  private static func batchIdentity(_ store:Store) -> String {
+    let ids = store.folders.map(\.id).sorted()
+    let tag = UInt64(truncatingIfNeeded:LogReader.fingerprint(ids.joined(separator:"/").utf8))
+    return "\(ids.count) folders · \(String(tag,radix:16))"
+  }
+  static func batchIdentity() throws -> String {
+    let store = try load()
+    guard !store.folders.isEmpty else { throw EngineFailure("No development folders are registered on this machine.",2) }
+    return batchIdentity(store)
+  }
+  static func action(_ args:[String], now:Int, expected:String? = nil) throws -> ObjectMap {
     guard (1...maxDate).contains(now) else { throw invalid }
     let options = try Options(args)
     func rows(_ store:Store) throws -> ObjectMap {
@@ -520,6 +532,9 @@ enum StorageFolders {
       return try edit(apply:options.apply) { store in
         guard let i = store.folders.firstIndex(where:options.matches) else {
           throw EngineFailure("No matching tracked folder. Use storage folders list --labels.")
+        }
+        if let expected, expected != (store.folders[i].schedule.map { String($0.hours) } ?? "off") {
+          throw FleetOperator.changed
         }
         let schedule = options.hours.map { Schedule(hours:$0,now:now) }
         let old = store.folders[i].schedule
@@ -564,6 +579,7 @@ enum StorageFolders {
       }
     case "scan":
       return try edit { store in
+        if let expected, expected != batchIdentity(store) { throw FleetOperator.changed }
         let selection = try options.selected(store)
         guard selection.allSatisfy({ ($0.samples.last?.at ?? 0) <= now }) else {
           throw EngineFailure("The clock moved backwards. Check local time before taking a new measurement.",2)

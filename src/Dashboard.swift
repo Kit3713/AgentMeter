@@ -16,6 +16,8 @@ final class Store: ObservableObject {
   lazy var prices = PriceEditor()
   @Published var inspector: Store?
   @Published var fleetTools: FleetToolLaunch?
+  var managementTarget = ""
+  var managementSelection: FleetToolAction?
   @Published var comparison: Store?
   @Published var compareBase = -1
   @Published var compareMetric = "Total"
@@ -873,27 +875,28 @@ private struct Sidebar: View {
       .help(area.title + shortcut)
   }
 
+  @ViewBuilder private func providerDetail(_ i:Int, _ meter:Meter) -> some View {
+    VStack(alignment:.leading,spacing:3) {
+      Text(providers[i]).font(.system(size:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
+      Text(compact(meter.today[i].total) + " tokens")
+        .font(.system(size:11).monospacedDigit()).foregroundStyle(soft).lineLimit(1)
+    }
+    Spacer(minLength:0)
+    if let left = meter.tightest(i) {
+      VStack(alignment:.trailing,spacing:3) {
+        Text("\(left.remaining)%").font(.system(size:12,weight:.medium).monospacedDigit())
+          .foregroundStyle(left.remaining <= 10 ? Color.orange : primaryText)
+        Text(left.window + " left").font(.system(size:10)).foregroundStyle(soft)
+      }
+    }
+  }
+
   private func provider(_ i: Int, _ meter: Meter) -> some View {
     let selected = store.inspector?.pinnedSource == i
-    let left = meter.tightest(i)
     return Button { store.openSource(i) } label: {
       HStack(spacing:8) {
         Brand(index:i,compact:true).frame(width:21)
-        if !compactMode {
-          VStack(alignment:.leading,spacing:3) {
-            Text(providers[i]).font(.system(size:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
-            Text(compact(meter.today[i].total) + " tokens")
-              .font(.system(size:11).monospacedDigit()).foregroundStyle(soft).lineLimit(1)
-          }
-          Spacer(minLength:0)
-          if let left {
-            VStack(alignment:.trailing,spacing:3) {
-              Text("\(left.remaining)%").font(.system(size:12,weight:.medium).monospacedDigit())
-                .foregroundStyle(left.remaining <= 10 ? .orange : primaryText)
-              Text(left.window + " left").font(.system(size:10)).foregroundStyle(soft)
-            }
-          }
-        }
+        if !compactMode { providerDetail(i,meter) }
       }
       .padding(.horizontal,compactMode ? 0:10).frame(maxWidth:.infinity,minHeight:compactMode ? 28:43)
       .contentShape(Rectangle())
@@ -932,22 +935,48 @@ private struct Sidebar: View {
     }
   }
 
+  private var machinePicker: some View {
+    Button { store.fleetTools = FleetToolLaunch(page:store.page) } label: {
+      HStack(spacing:8) {
+        Image(systemName:"desktopcomputer").frame(width:20)
+        if !compactMode {
+          Text("This computer").font(.callout)
+          Spacer(minLength:0)
+          Image(systemName:"chevron.up.chevron.down").font(.caption)
+        }
+      }.padding(.horizontal,compactMode ? 0:10)
+        .frame(maxWidth:.infinity,minHeight:30).contentShape(Rectangle())
+        .background(panelSurface,in:RoundedRectangle(cornerRadius:7))
+    }.buttonStyle(.plain).accessibilityLabel("This computer. Choose a Fleet machine")
+      .help("Inspect reports on another machine through Fleet.")
+  }
+
+  private var panelLabel: some View {
+    HStack(spacing:11) {
+      Image(systemName:"rectangle.on.rectangle").frame(width:20)
+      if !compactMode {
+        Text("Desktop panel").font(.system(size:13,weight:.medium))
+        Spacer()
+        Image(systemName:desktopPanel ? "checkmark.circle.fill":"circle")
+          .foregroundStyle(desktopPanel ? accent:soft.opacity(0.55))
+      }
+    }.frame(maxWidth:.infinity,minHeight:32).padding(.horizontal,compactMode ? 0:12)
+      .contentShape(Rectangle()).foregroundStyle(desktopPanel ? accent : primaryText.opacity(0.86))
+  }
+
+  private var controls: some View {
+    VStack(spacing:2) {
+      Button { desktopPanel.toggle() } label: { panelLabel }
+        .buttonStyle(.plain).help(desktopPanel ? "Hide the desktop panel" : "Show the desktop panel")
+        .accessibilityLabel("Desktop panel").accessibilityValue(desktopPanel ? "Shown" : "Hidden")
+      nav(.settings)
+    }
+  }
+
   var body: some View {
     VStack(spacing:10) {
       brand
-      Button { store.fleetTools = FleetToolLaunch(page:store.page) } label: {
-        HStack(spacing:8) {
-          Image(systemName:"desktopcomputer").frame(width:20)
-          if !compactMode {
-            Text("This computer").font(.callout)
-            Spacer(minLength:0)
-            Image(systemName:"chevron.up.chevron.down").font(.caption)
-          }
-        }.padding(.horizontal,compactMode ? 0:10)
-          .frame(maxWidth:.infinity,minHeight:30).contentShape(Rectangle())
-          .background(panelSurface,in:RoundedRectangle(cornerRadius:7))
-      }.buttonStyle(.plain).accessibilityLabel("This computer. Choose a Fleet machine")
-        .help("Inspect reports on another machine through Fleet.")
+      machinePicker
       VStack(spacing:3) {
         ForEach(DashboardArea.primary) { area in nav(area) }
       }
@@ -962,22 +991,7 @@ private struct Sidebar: View {
         }
       }
       Divider().padding(.horizontal,6)
-      VStack(spacing:2) {
-        Button { desktopPanel.toggle() } label: {
-          HStack(spacing:11) {
-            Image(systemName:"rectangle.on.rectangle").frame(width:20)
-            if !compactMode {
-              Text("Desktop panel").font(.system(size:13,weight:.medium))
-              Spacer()
-              Image(systemName:desktopPanel ? "checkmark.circle.fill":"circle")
-                .foregroundStyle(desktopPanel ? accent:soft.opacity(0.55))
-            }
-          }.frame(maxWidth:.infinity,minHeight:32).padding(.horizontal,compactMode ? 0:12)
-            .contentShape(Rectangle()).foregroundStyle(desktopPanel ? accent : primaryText.opacity(0.86))
-        }.buttonStyle(.plain).help(desktopPanel ? "Hide the desktop panel" : "Show the desktop panel")
-          .accessibilityLabel("Desktop panel").accessibilityValue(desktopPanel ? "Shown" : "Hidden")
-        nav(.settings)
-      }
+      controls
       if canExpand {
         Button { store.compactSidebar.toggle() } label: {
           HStack(spacing:11) {
@@ -1034,7 +1048,9 @@ struct Dashboard: View {
       let canExpand = frame.size.width >= 1048
       let rail = !canExpand || store.compactSidebar
       if let launch = store.fleetTools {
-        FleetToolsView(launch:launch) { management in
+        FleetToolsView(launch:launch) { management, host, selection in
+          store.managementSelection = selection
+          if management || store.page == .management { store.managementTarget = host }
           store.fleetTools = nil
           if management { store.navigate(.management) }
         }

@@ -24,7 +24,7 @@ extension FleetProjection {
   private func storageSample(_ raw:ObjectMap) -> ObjectMap {
     var item = fields(raw,Self.sample)
     item["comparison"] = allowed(raw["comparison"],["transfers","different-scopes","legacy-window","matched-intervals",
-                                                   "unavailable","no-host-writes","inclusive-linux","linux-inclusive"])
+                                                   "unavailable","no-host-writes","inclusive-children"])
     return item
   }
 
@@ -114,6 +114,7 @@ extension FleetProjection {
     result["folders"] = try folders.prefix(8).map { item -> ObjectMap in
       let info = "lastScan ageSeconds stale partial truncated logicalBytes allocatedBytes observedLogicalBytes observedAllocatedBytes growthBytes freedBytes allocatedGrowthBytes allocatedFreedBytes baselineAt files directories entries windowGrowthBytes windowFreedBytes windowAllocatedGrowthBytes windowBaselineAt"
       var row = fields(item,info)
+      row.merge(fields(item,"everyHours scheduled nextScan")) { _,v in v }
       row["state"] = state(item)
       row["id"] = try secret(item["id"],section:"storage-folder")
       let categories = item["categories"] as? [ObjectMap] ?? []

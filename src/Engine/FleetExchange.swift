@@ -211,12 +211,16 @@ enum FleetExchange {
     var prior: FleetTicket?
     switch action {
     case "preview":
-      guard options.positional.count == 2 || options.positional.count == 3,
-            let op = FleetChange.Operation(rawValue:options.positional[1]) else {
+      let count = options.positional.count
+      guard (2...4).contains(count),
+            let op = FleetChange.Operation(rawValue:options.positional[1]),
+            (op == .folderSchedule) == (count == 4) else {
         throw EngineFailure(FleetControlCommand.help)
       }
-      try options.check(options.positional.count)
-      let change = FleetChange(operation:op,value:options.positional.count == 3 ? options.positional[2] : nil)
+      try options.check(count,["--expected-id"])
+      if let expected = options.values["--expected-id"], expected != target { throw FleetOperator.changed }
+      let value = count == 4 ? options.positional[2] + "/" + options.positional[3] : count == 3 ? options.positional[2] : nil
+      let change = FleetChange(operation:op,value:value)
       guard change.valid else { throw EngineFailure(FleetControlCommand.help) }
       guard destination.role.maximum.contains(op.scope) else { throw FleetOperator.denied }
       request = FleetRequest(kind:.preview, id:FleetID.make(), actor:actor, target:target, at:now, change:change)

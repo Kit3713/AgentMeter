@@ -297,7 +297,7 @@ Keep the reporter running in a terminal or a user-managed service. Ctrl-C stops 
 
 In **Fleet → Machines**, select the local copy of that folder. The same reports are available with `agentmeter machines --json` or `agentmeter machines --folder DIR --name lab-server`. Each host replaces one small file named after its unique label. Use separate labels for each publisher. Basic reports contain aggregate counters and runtime families. They omit prompts, command arguments, process IDs, project names and model identifiers. Folder reporting does not start a listener. The separate phone option uses a loopback-only endpoint.
 
-The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchronized. A report older than 150 seconds or more than 10 seconds in the future is marked stale. Reports are snapshots, separate from local history and token accounting. CPU uses each host’s logical processors. Linux reports summed RSS, which can include shared pages multiple times. Linux I/O may include completed children. Host CPU does not account for container quotas.
+The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchronized. A report older than 150 seconds or more than 10 seconds in the future is marked stale. Reports are snapshots, separate from local history and token accounting. CPU uses each host’s logical processors. Linux reports summed RSS, which can include shared pages multiple times. [Linux I/O](docs/storage-linux.md) uses paired thread counters. Earlier reporters may count completed children again. Host CPU does not account for container quotas.
 
 ## Phone apps
 
