@@ -3,6 +3,19 @@ import Foundation
 @testable import AgentMeterEngine
 
 final class FinanceTests: XCTestCase {
+  func testPanelPreservesMicrodollarsAndDistinguishesZero() throws {
+    let amounts = [9.55242,0.000001,0.0,0.0000004]
+    let report:ObjectMap = [
+      "overall":["estimatedUSD":amounts[0]],"observed":["billedUSD":amounts[1]],
+      "subscriptions":["monthlyUSD":amounts[2]],"local":["minimumOperatingUSD":amounts[3]]
+    ]
+    let cards = try XCTUnwrap(FinanceDisplay().panel(report)["cards"] as? [ObjectMap])
+    let values = try cards.map { try XCTUnwrap($0["value"] as? String) }
+    XCTAssertEqual(values[0].compactMap(\.wholeNumberValue),[9,5,5,2,4,2])
+    XCTAssertEqual(values[1].compactMap(\.wholeNumberValue),[0,0,0,0,0,0,1])
+    XCTAssertEqual(values[2].compactMap(\.wholeNumberValue),[0,0,0])
+    XCTAssertEqual(values[3],"≥ <$0.000001")
+  }
   let utc = TimeZone(secondsFromGMT: 0)!
   let now = 1_797_811_200 // December 2026
   let rates = [1.0, 0.1, 5, 1.25, 2, 100000, 2, 3]

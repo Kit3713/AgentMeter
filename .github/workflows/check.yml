@@ -38,6 +38,7 @@ jobs:
       - run: python3 Tests/devices.py "$PACKAGED_CLI"
       - run: python3 Tests/packaged_sqlite.py "$PACKAGED_CLI"
       - run: python3 Tests/fleet_management.py "$PACKAGED_CLI"
+      - run: python3 Tests/fleet_sleep.py "$PACKAGED_CLI"
       - name: Upgrade from the published Mac helper with a disposable profile
         if: runner.arch == 'ARM64'
         run: python3 Tests/package_upgrade.py "$PACKAGED_CLI"
@@ -141,7 +142,10 @@ jobs:
         run: python Tests/engine.py build-desktop/Release/agentmeter.exe
       - name: Verify Windows fleet controls with an isolated profile
         if: runner.os == 'Windows' && steps.build_desktop.outcome == 'success' && !cancelled()
-        run: python Tests/fleet_management.py build-desktop/Release/agentmeter.exe
+        run: |
+          python Tests/fleet_management.py build-desktop/Release/agentmeter.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/fleet_sleep.py build-desktop/Release/agentmeter.exe
       - if: runner.os == 'Linux'
         run: |
           python3 Tests/accounts.py build-desktop/agentmeter
@@ -150,6 +154,7 @@ jobs:
           python3 Tests/report_cli.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/engine.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/fleet_management.py .build/release/agentmeter build-desktop/agentmeter
+          python3 Tests/fleet_sleep.py .build/release/agentmeter build-desktop/agentmeter
       # The Windows offscreen plugin has no system fonts. Capture the native
       # window with synthetic records at laptop display scales as well.
       - if: runner.os == 'Windows'
@@ -192,6 +197,7 @@ jobs:
           python3 Tests/report_cli.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/engine.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/fleet_management.py .build/release/agentmeter build-desktop/agentmeter
+          python3 Tests/fleet_sleep.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/accounts.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/aggregator.py .build/release/agentmeter build-desktop/agentmeter
           bash Tests/fresh.sh .build/release/agentmeter build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
@@ -261,6 +267,8 @@ jobs:
           & $python Tests/packaged_sqlite.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/fleet_management.py "$target/AgentMeter-CLI/agentmeter.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python Tests/fleet_sleep.py "$target/AgentMeter-CLI/agentmeter.exe"
       - name: Build and test the Linux AppImage
         if: runner.os == 'Linux'
         run: bash Packaging/Qt/linux.sh
@@ -283,6 +291,7 @@ jobs:
           python3 Tests/devices.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/packaged_sqlite.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_management.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/fleet_sleep.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
       - name: Exercise the packaged controller and reporter over restricted loopback SSH
         if: runner.os == 'Linux' && runner.environment == 'github-hosted' && github.repository == 'Kit3713/AgentMeter' && github.event_name == 'push'
         timeout-minutes: 6

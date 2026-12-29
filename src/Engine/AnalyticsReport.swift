@@ -49,6 +49,7 @@ struct AnalyticsPoint {
   var records = 1
   var resource: Double?
   var partial = false
+  var edge = false
 }
 
 private struct AnalyticsBucket {
@@ -57,6 +58,8 @@ private struct AnalyticsBucket {
   var partial = false
   var measured = 0
   var sum = 0.0
+  var hostMinutes = 0
+  var missingMinutes: Int { max(0, hostMinutes - records) }
 
   mutating func add(_ p: AnalyticsPoint, query: AnalyticsQuery, range: Range<Int>?, profile: Bool) {
     records += p.records
@@ -66,7 +69,10 @@ private struct AnalyticsBucket {
       // count and avoid deriving request-level metrics from its minute total.
       if query.fleet { values.counts += counts }
       else { values.add(counts, at: p.at, price: p.cost, profile: profile, window: range) }
-    } else if let n = p.resource { sum += n; measured += 1 }
+    } else {
+      if p.edge { hostMinutes += 1 }
+      if let n = p.resource { sum += n; measured += 1 }
+    }
   }
 
   private var span: Int? {
@@ -90,9 +96,13 @@ private struct AnalyticsBucket {
     let samples = q.hostMetric ? measured : (q.fleet ? records : values.known(q.metric))
     let known = result == nil ? 0 : samples
     let state = records == 0 ? "empty" : result == nil ? "unknown" :
-      (partial || scopePartial || known < records ? "partial" : "observed")
+      (partial || scopePartial || known < records || missingMinutes > 0 ? "partial" : "observed")
     var row: [String: Any] = ["value": result as Any? ?? NSNull(), "records": records, "known": known, "state": state]
-    if q.hostMetric { return row }
+    if q.hostMetric {
+      row["missingHostMinutes"] = missingMinutes
+      row["unknownHostMinutes"] = records - known
+      return row
+    }
     row["total"] = records > 0 ? values.counts.total as Any : NSNull()
     if compact || records == 0 { return row }
     row["input"] = values.counts.fresh
@@ -198,6 +208,48 @@ final class AnalyticsPeriod {
     }
     total.add(point, query: query, range: paceWindow, profile: query.overallDetails)
     buckets[dimension.id, default: AnalyticsBucket()].add(point, query: query, range: range, profile: query.details)
+  }
+
+  /// One opportunity per eligible host and complete UTC minute. Count an
+  /// edge fragment only if it yielded a point. A rolling range needn't look
+  /// incomplete simply because the current minute has yet to be sampled.
+  /// Group by the same clock slots as the chart, including both fall hours.
+  func coverResources(window: Range<Int>, hosts: [FleetTimeline.Host]) {
+    var cursor = (window.lowerBound + 59) / 60 * 60
+    let end = window.upperBound / 60 * 60
+    var minutes = 0
+    while cursor < end {
+      let slot = useClock ? clock.slot(cursor) : nil
+      let next = min(end, ((slot?.interval.upperBound ?? end) + 59) / 60 * 60)
+      if matchesClock(cursor) {
+        let count = (next - cursor) / 60
+        minutes += count
+        if let slot {
+          // A bucket with no samples can still appear opposite an earlier
+          // reading. Keep its denominator without manufacturing a point.
+          if query.heatmap { cells[slot.cell, default: AnalyticsBucket()].hostMinutes += count * hosts.count }
+          if query.group != "machine" && query.group != "all" {
+            let key = clock.key(slot, group: query.group)
+            buckets[key.id, default: AnalyticsBucket()].hostMinutes += count * hosts.count
+          }
+        }
+      }
+      cursor = next
+    }
+    total.hostMinutes += minutes * hosts.count
+    if query.group == "machine" {
+      for host in hosts { buckets[host.key, default: AnalyticsBucket()].hostMinutes += minutes }
+    } else if query.group == "all" {
+      buckets["all", default: AnalyticsBucket()].hostMinutes += minutes * hosts.count
+    }
+    coverage["resources"] = [
+      "selectedHostMinutes": total.hostMinutes, "sampledHostMinutes": total.records,
+      "measuredHostMinutes": total.measured, "missingHostMinutes": total.missingMinutes,
+      "unknownHostMinutes": total.records - total.measured
+    ]
+    if total.missingMinutes > 0 {
+      warnings.append("No sample for \(total.missingMinutes) host-minutes. Sleep, polling intervals and setup can leave gaps.")
+    }
   }
 
   func checkLimit() throws {
@@ -392,8 +444,8 @@ final class AnalyticsReport {
     }
     if q.overallDetails && !q.fleet { result["percentiles"] = "zero-based containing bins, upper bounds inclusive" }
     if q.heatmap {
-      var ids = Set(current.cells.keys)
-      if let previous { ids.formUnion(previous.cells.keys) }
+      var ids = Set(current.cells.compactMap { $0.value.records > 0 ? $0.key : nil })
+      if let previous { ids.formUnion(previous.cells.compactMap { $0.value.records > 0 ? $0.key : nil }) }
       result["heatmap"] = ids.sorted().map { cell -> [String: Any] in
         var fields = joined(current.cells[cell], previous?.cells[cell], compact: true)
         fields["weekday"] = cell / 24 + 1

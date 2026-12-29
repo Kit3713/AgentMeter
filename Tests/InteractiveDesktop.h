@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Desktop/testprofile.h"
+#include "../Desktop/workspace.h"
 #include <QtWidgets>
 #include <chrono>
 
@@ -16,7 +17,13 @@ class DesktopExercise final : public QObject {
 
     void fail(int line) {
         timer.stop();
-        qWarning("Isolated dashboard assertion failed at InteractiveDesktop.h line %d, step %d", line, step);
+        // A Windows GUI application may send Qt warnings to the debugger
+        // instead of the console. Record only this fixed message and numbers.
+        const auto message = QByteArray("Isolated dashboard assertion failed at InteractiveDesktop.h line ")
+                           + QByteArray::number(line) + ", step " + QByteArray::number(step);
+        QFile report(TestProfile::data() + "/window-failure");
+        if (report.open(QIODevice::WriteOnly | QIODevice::NewOnly)) report.write(message);
+        qWarning("%s", message.constData());
         QCoreApplication::exit(3);
     }
     void press(int key, bool shift = false) {
@@ -26,6 +33,39 @@ class DesktopExercise final : public QObject {
         QKeyEvent up(QEvent::KeyRelease, key, mods, text);
         QCoreApplication::sendEvent(window->windowHandle(), &down);
         QCoreApplication::sendEvent(window->windowHandle(), &up);
+    }
+
+    // Changing the heading and the available width in the same event as
+    // the tab list can resize the selector while it shows the compact view.
+    // Use actual font metrics so this case runs on every platform.
+    bool checkSelectorResize() {
+        QWidget host(window), spacer(&host);
+        Dashboard::SectionTabs bar(&host);
+        QHBoxLayout row(&host);
+        row.setContentsMargins(0, 0, 0, 0);
+        row.setSpacing(0);
+        row.addWidget(&spacer);
+        row.addWidget(&bar, 1);
+        auto *tabs = bar.findChild<QTabBar *>("dashboardTabs");
+        auto *chooser = bar.findChild<QComboBox *>("dashboardChooser");
+        if (!tabs || !chooser) return false;
+        host.ensurePolished();
+        bar.display(Dashboard::Page::History);
+        const int usage = tabs->sizeHint().width();
+        bar.display(Dashboard::Page::Agents);
+        const int activity = tabs->sizeHint().width();
+        spacer.setFixedWidth(usage - activity);
+        host.resize(usage + 10, 80);
+        host.show();
+        if (!tabs->isVisible() || chooser->isVisible() || bar.width() >= usage) return false;
+        spacer.setFixedWidth(0);
+        bar.display(Dashboard::Page::History);
+        row.activate();
+        QCoreApplication::sendPostedEvents(&bar, QEvent::MetaCall);
+        if (!tabs->isVisible() || chooser->isVisible()) return false;
+        spacer.setFixedWidth(usage - activity);
+        row.activate();
+        return !tabs->isVisible() && chooser->isVisible() && chooser->currentText() == "History";
     }
 
     struct Visit {
@@ -72,6 +112,7 @@ class DesktopExercise final : public QObject {
             if (!settings || settings->isEnabled() || !find || find->isEnabled()) return fail(__LINE__);
             if (heading->text() != "Activity" || tabs->currentIndex() != 0 ||
                 window->findChildren<QPushButton *>("nav").size() != 7) return fail(__LINE__);
+            if (!checkSelectorResize()) return fail(__LINE__);
             window->resize(690, 300);
             window->activateWindow();
             ++step;

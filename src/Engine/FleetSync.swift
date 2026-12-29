@@ -41,6 +41,7 @@ enum FleetSync {
         guard try db.loads(minute,minute+60).contains(where: { $0.t == load.t }) else {
           return skipped("unavailable")
         }
+        StorageSchedule.enqueue(now,profile:support,includeProjects:false)
         return ["state":"recorded", "recorded":true, "timestamp":load.t, "partial":partial]
       }
     } catch IndexDatabase.Failure.busy { return skipped("busy") }
@@ -227,6 +228,32 @@ enum FleetSync {
     return retry
   }
 
+  // First-time peers start with a day. Previously synchronized peers that
+  // slept past retention need all remaining pages, even if another machine
+  // synchronized in the meantime. Zero keeps only that distinction for an
+  // enrolled, absent peer. No samples or access receipts are renewed here.
+  private static func expireCursors(_ db:IndexDatabase, now:Int, resuming key:String) throws {
+    let first = now/60*60 - FleetTimeline.retention
+    var expired = [String]()
+    try db.rows("SELECT DISTINCT key FROM synced WHERE through < \(first)") { row in
+      expired.append(db.string(row,0))
+    }
+    guard !expired.isEmpty else { return }
+    let devices = try FleetPolicy.load()?.devices ?? [:]
+    let enrolled = Set(devices.values.filter { !$0.revoked }.map(\.machineID))
+    for id in expired {
+      let keep = id == key || enrolled.contains(id)
+      let start = id == key ? first : 0
+      let sql = keep
+        ? "UPDATE synced SET through=\(start) WHERE key=?1 AND through < \(first) AND through != \(start)"
+        : "DELETE FROM synced WHERE key=?1 AND through < \(first)"
+      let statement = try db.prepare(sql)
+      defer { sqlite3_finalize(statement) }
+      try db.check(db.bind(statement,1,id))
+      try db.step(statement)
+    }
+  }
+
   @discardableResult
   static func ingest(_ page: Page, request: FleetRequest, report: MachineReport, now: Int, binding:String? = nil,
                      file: URL = FleetTimeline.file) throws -> FleetDetailReceipt? {
@@ -259,16 +286,10 @@ enum FleetSync {
           PRIMARY KEY(key,usage)
         ) WITHOUT ROWID;
         """)
-      let entry = try db.prepare("INSERT OR IGNORE INTO hosts VALUES(?,?,?,?,?,?,?)")
+      let entry = try db.prepare(FleetTimeline.hostStatement)
       defer { sqlite3_finalize(entry) }
-      try db.check(db.bind(entry,1,key))
-      try db.check(db.bind(entry,2,report.id))
-      try db.check(db.bind(entry,3,report.platform))
-      try db.check(db.bind(entry,4,report.agentMeterVersion ?? ""))
-      try db.check(db.bind(entry,5,report.timestamp))
-      try db.check(db.bind(entry,6,report.partial ? 1 : 0))
-      try db.check(db.bind(entry,7,"ssh"))
-      try db.step(entry)
+      try FleetTimeline.saveHost(db,entry,report:report,route:"ssh")
+      try expireCursors(db,now:now,resuming:key)
       try FleetTimeline.savePoints(db,key:key,points:page.points,now:now)
       if request.usage {
         try FleetDetailReceipt.save(db,request:request,page:page,binding:binding,now:now)
@@ -325,7 +346,6 @@ enum FleetSync {
       }
       try db.run("DELETE FROM retry_sync WHERE retry <= \(now)")
       try FleetTimeline.expire(db,now:now)
-      try db.run("DELETE FROM synced WHERE through < \(now - FleetTimeline.retention)")
     }
     return page.details != nil ? try FleetDetailReceipt.confirm(db,key:key) : nil
   }

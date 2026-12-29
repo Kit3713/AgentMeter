@@ -117,6 +117,19 @@ private struct StorageTotals {
       incomplete += 1
       return false
     }
+    let extra = l.storage
+    // A copied Windows archive can contain transfer counters on a host
+    // measuring storage I/O (or vice versa). Never merge these byte totals.
+    guard extra == nil || extra?.basis == StorageEvidence.kind else {
+      mismatches += 1
+      return false
+    }
+    let diskTime = (l.diskWrite ?? -1) >= 0 ? extra?.host ?? l.seconds : 0
+    let processTime = (l.written ?? -1) >= 0 ? extra?.observed ?? l.seconds : 0
+    guard diskTime >= 0, diskTime <= l.seconds + 0.001, processTime >= 0,
+          processTime <= l.seconds + 0.001,
+          (l.diskWrite ?? 0) <= 0 || diskTime > 0,
+          (l.written ?? 0) <= 0 || processTime > 0 else { incomplete += 1; return false }
     lastEnd = l.t
     samples += 1
     if first == nil { first = l.t }
@@ -129,7 +142,6 @@ private struct StorageTotals {
     direct = try Self.sum(direct,l.direct)
     children = try Self.sum(children,l.children)
 
-    let extra = l.storage
     if let e = extra {
       if let free = e.available, free >= 0, let total = e.capacity, total > 0, free <= total {
         if let size = driveSize, size != total { capacityChanged = true }
@@ -140,14 +152,9 @@ private struct StorageTotals {
       trimmed = trimmed || e.truncated
       directOnly = directOnly || e.directOnly
       missing += min(max(0,e.missing),1_000_000)
-      guard e.basis == StorageEvidence.kind else { mismatches += 1; return false }
     } else {
       legacy += 1
     }
-    let diskTime = (l.diskWrite ?? -1) >= 0 ? extra?.host ?? l.seconds : 0
-    let processTime = (l.written ?? -1) >= 0 ? extra?.observed ?? l.seconds : 0
-    guard diskTime >= 0, diskTime <= l.seconds + 0.001, processTime >= 0,
-          processTime <= l.seconds + 0.001 else { incomplete += 1; return false }
     host.observe(diskTime,through:l.t,in:range)
     app.observe(processTime,through:l.t,in:range)
     if diskTime + 0.001 < l.seconds || processTime + 0.001 < l.seconds { incomplete += 1 }
@@ -230,7 +237,95 @@ private struct StorageTotals {
 }
 
 
+/// Join drive deltas to complete, contemporaneous machine observations. A
+/// drive counter is per controller, whereas process counters are host-wide.
+/// An imported report may have come from a different host.
+private struct StorageIntervals {
+  private var indices = [Int:Int]()
+  private var totals = [StorageTotals]()
+  var ranges: [Range<Int>] { totals.map(\.range) }
+
+  init(_ document:ObjectMap, now:Int) {
+    guard let rows = document["devices"] as? [ObjectMap] else { return }
+    for (index,row) in rows.enumerated() {
+      guard row["origin"] as? String == "native",
+            let delta = row["change"] as? ObjectMap, delta["state"] as? String == "measured",
+            let start = delta["previousAt"] as? Int, let end = row["sampledAt"] as? Int,
+            start > 0, start < end, end <= now, end < Int.max, now-start <= 90*86400 else { continue }
+      // A sample ending exactly at the first check predates the delta.
+      let range = (start+1)..<(end+1)
+      if let id = totals.firstIndex(where:{ $0.range == range }) { indices[index] = id }
+      else { indices[index] = totals.count; totals.append(StorageTotals(range)) }
+    }
+  }
+
+  mutating func observe(_ l:Load) throws {
+    for i in totals.indices where totals[i].range.contains(l.t) {
+      // Never prorate or include bytes from a minute crossing the baseline.
+      if l.seconds <= Double(l.t - totals[i].range.lowerBound + 1) {
+        _ = try totals[i].append(l)
+      }
+    }
+  }
+
+  func render(_ document:ObjectMap) -> ObjectMap {
+    guard !indices.isEmpty, var rows = document["devices"] as? [ObjectMap] else { return document }
+    var result = document
+    for (row,index) in indices {
+      let value = totals[index]
+      guard value.samples > 0, value.host.count > 0 || value.app.count > 0,
+            var delta = rows[row]["change"] as? ObjectMap else { continue }
+      var observed = value.json.filter { key,_ in
+        ["samples","hostWriteBytes","aiWriteBytes","directWriteBytes","childWriteBytes",
+         "monitorWriteBytes","measuredSeconds","observerSeconds","coveragePct",
+         "observerCoveragePct","partial","firstSample","lastSample","legacySamples",
+         "directOnly","missingProcessSamples"].contains(key)
+      }
+      observed["from"] = value.range.lowerBound-1
+      observed["until"] = value.range.upperBound-1
+      observed["scope"] = "whole-machine"
+      observed["ioKind"] = StorageEvidence.kind
+      delta["observed"] = observed
+      rows[row]["change"] = delta
+    }
+    result["devices"] = rows
+    return result
+  }
+}
+
 enum StorageReport {
+  /// Combine overlapping ranges so several controllers and the weekly budget
+  /// can share one indexed pass, even on a full 90-day archive.
+  private static func merged(_ ranges:[Range<Int>]) -> [Range<Int>] {
+    var result = [Range<Int>]()
+    for range in ranges.sorted(by:{ $0.lowerBound < $1.lowerBound }) {
+      if let last = result.last, last.upperBound >= range.lowerBound {
+        result[result.count-1] = last.lowerBound..<max(last.upperBound,range.upperBound)
+      } else { result.append(range) }
+    }
+    return result
+  }
+
+  static func withObservations(_ devices:ObjectMap, now:Int) -> ObjectMap {
+    var intervals = StorageIntervals(devices,now:now)
+    guard !intervals.ranges.isEmpty, fm.fileExists(atPath:Archive.file.path) else { return devices }
+    do {
+      let db = try Archive(resolveSessions:false)
+      try db.withSnapshot {
+        for span in merged(intervals.ranges) {
+          try db.visitLoads(span.lowerBound,span.upperBound) { try intervals.observe($0) }
+        }
+      }
+      return intervals.render(devices)
+    } catch {
+      // Preserve useful device evidence if the unrelated monitor archive
+      // cannot be read. Never report zero process writes in that case.
+      var report = devices
+      report["observationState"] = "unavailable"
+      return report
+    }
+  }
+
   static func read(_ selection:StorageRange, budget:Int?, now:Int) throws -> ObjectMap {
     let range = selection.period
     var totals = StorageTotals(range)
@@ -238,6 +333,8 @@ enum StorageReport {
     let parts = selection.compact ? [] : try selection.slices()
     var series = parts.map(StorageTotals.init)
     var ranking = StorageEvidence.Ranking()
+    let devices = selection.compact ? [:] : StorageDevices.report(now:now)
+    var intervals = StorageIntervals(devices,now:now)
     var bucket = 0
     var notes = [String]()
     let archivePresent = fm.fileExists(atPath:Archive.file.path)
@@ -245,11 +342,10 @@ enum StorageReport {
       do {
         let db = try Archive(resolveSessions:false)
         try db.withSnapshot {
-          let span = range.overlaps(selection.week)
-            ? [min(range.lowerBound,selection.week.lowerBound)..<max(range.upperBound,selection.week.upperBound)]
-            : [range,selection.week]
+          let span = merged([range,selection.week] + intervals.ranges)
           for interval in span {
             try db.visitLoads(interval.lowerBound,interval.upperBound) { load in
+              try intervals.observe(load)
               if selection.week.contains(load.t) { _ = try week.append(load) }
               guard range.contains(load.t), try totals.append(load), !selection.compact else { return }
               while bucket < parts.count && load.t >= parts[bucket].upperBound { bucket += 1 }
@@ -281,7 +377,7 @@ enum StorageReport {
       notes.append("The ratio compares process and host bytes over matched intervals. Cached, deferred and other-volume writes can differ. SSD wear is drive-wide.")
     }
     if totals.capacityChanged { notes.append("Storage capacity changed. Space growth cannot be compared across these readings.") }
-    if totals.mismatches > 0 { notes.append("Some saved data uses a different platform counter. A combined percentage is unavailable.") }
+    if totals.mismatches > 0 { notes.append("Readings with a different platform counter were excluded. A combined percentage is unavailable.") }
     #if os(Linux)
     notes.append("Linux task counters can include completed children and later cancelled writes.")
     #endif
@@ -310,6 +406,7 @@ enum StorageReport {
       "archivePresent":archivePresent
     ]
     if !selection.compact {
+      result["devices"] = intervals.render(devices)
       var providers = [String:String]()
       let rows:[ObjectMap] = ranking.top(selection.limit).enumerated().map { index,item in
         if providers[item.provider] == nil { providers[item.provider] = "Source \(providers.count + 1)" }

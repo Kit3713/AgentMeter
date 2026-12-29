@@ -24,7 +24,9 @@ enum AnalyticsExport {
                   "estimatedUSD", "pricedRecords", "firstAt", "lastAt", "spanSeconds",
                   "activeMinutes", "longestGapSeconds", "peakMinute", "peakMinuteAt"]
     if report["compact"] as? Bool == true { fields = ["value", "state", "known", "records", "total"] }
-    if report["source"] as? String == "fleet-history" { fields = ["value", "state", "known", "records"] }
+    if report["source"] as? String == "fleet-history" {
+      fields = ["value", "state", "known", "records", "missingHostMinutes", "unknownHostMinutes"]
+    }
     if report["source"] as? String == "archive", report["compact"] as? Bool != true { fields.append("cacheKnown") }
     if rows.contains(where: { $0["distributions"] != nil || ($0["previous"] as? [String: Any])?["distributions"] != nil }) {
       fields += ["distributions", "observedOutput"]

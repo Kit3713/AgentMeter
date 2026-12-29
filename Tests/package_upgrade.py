@@ -1,7 +1,8 @@
-"""Carry settings from the official pre-engine build into an isolated new client.
+"""Upgrade standalone profiles from the published 0.6.1 and 0.7.0 clients.
 
 The Windows installers may run only on a disposable GitHub-hosted runner.
 macOS uses the ZIP's embedded helper. Linux uses the extracted CLI launcher.
+An optional release directory lets local checks reuse verified downloads.
 """
 import argparse
 from contextlib import closing, contextmanager
@@ -17,11 +18,18 @@ import tempfile
 import time
 
 
-# Cross-checked against both the official v0.6.1 SHA256SUMS and asset digests.
+# Pinned release assets. Verify before running an installer or extracting an archive.
 ASSETS = {
-    "darwin": ("macOS-arm64.zip", "76a2d48a84032b90f9628f0ff529b35d00435e6f15ddb6fde09405360bdee15f"),
-    "linux": ("Linux-x86_64-CLI.tar.gz", "8aacede2a436df0c0e0ccc72726bb591795a3f24c1d63b44db70f7932c751d4a"),
-    "win32": ("Windows-x64-Setup.exe", "d4299dc3889ccbeada9f7923fecc98784336c4123145bcb5c0da6a369235b0fb"),
+    "0.6.1": {
+        "darwin": ("macOS-arm64.zip", "76a2d48a84032b90f9628f0ff529b35d00435e6f15ddb6fde09405360bdee15f"),
+        "linux": ("Linux-x86_64-CLI.tar.gz", "8aacede2a436df0c0e0ccc72726bb591795a3f24c1d63b44db70f7932c751d4a"),
+        "win32": ("Windows-x64-Setup.exe", "d4299dc3889ccbeada9f7923fecc98784336c4123145bcb5c0da6a369235b0fb"),
+    },
+    "0.7.0": {
+        "darwin": ("macOS-arm64.zip", "b70ccc2cf57f34d9496db9c470dfbf4aa377801d6573db405e9539fd423f77d5"),
+        "linux": ("Linux-x86_64-CLI.tar.gz", "97d0caff0e9a87fd8eee5120aa2535aad14d4e28304ba083a1b09593ba4090a6"),
+        "win32": ("Windows-x64-Setup.exe", "86106ef82563334f7c51bffb42232001f0b2935629284bb14b8968e1c471dc35"),
+    },
 }
 
 
@@ -37,14 +45,33 @@ def setup(installer, directory):
     return directory / "agentmeter.exe"
 
 
-def prior_binary(directory):
-    asset, expected = ASSETS[sys.platform]
-    source = "https://github.com/Kit3713/AgentMeter/releases/download/v0.6.1/AgentMeter-0.6.1-" + asset
-    package = directory / asset
-    subprocess.run(["curl", "-fsSL", "--proto", "=https", "--retry", "3", source, "-o", package],
-                   timeout=180, check=True)
-    if hashlib.sha256(package.read_bytes()).hexdigest() != expected:
-        raise RuntimeError("Unexpected AgentMeter v0.6.1 download digest")
+def digest(file):
+    result = hashlib.sha256()
+    with file.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+def archive_digest(db):
+    # A read may create an empty WAL and a transient shared-memory index.
+    # A nonempty WAL can hold committed changes invisible in the main file.
+    wal = db.with_name(db.name + "-wal")
+    return digest(db), digest(wal) if wal.is_file() and wal.stat().st_size else None
+
+
+def prior_binary(directory, version, releases):
+    asset, expected = ASSETS[version][sys.platform]
+    name = f"AgentMeter-{version}-{asset}"
+    if releases is not None:
+        package = releases / f"v{version}" / name
+    else:
+        source = f"https://github.com/Kit3713/AgentMeter/releases/download/v{version}/{name}"
+        package = directory / name
+        subprocess.run(["curl", "-fsSL", "--proto", "=https", "--retry", "3", source, "-o", package],
+                       timeout=180, check=True)
+    if digest(package) != expected:
+        raise RuntimeError(f"Unexpected AgentMeter v{version} download digest")
     if sys.platform == "win32":
         return setup(package, directory / "Install target")
     if sys.platform == "darwin":
@@ -94,17 +121,20 @@ def previous_archive(home, account):
         yield
 
 
-def check(directory, current, version):
-    old = prior_binary(directory)
-    home = directory / "Isolated user"
-    profile = home / "Additional profile/projects"
-    profile.mkdir(parents=True)
-    # This check intentionally uses the previous app's profile layout. The
-    # Windows Known Folders API requires a disposable account even with HOME set.
+def caller(home, *, marked):
+    home.mkdir(mode=0o700)
     env = {k: v for k, v in os.environ.items() if not k.startswith("AGENTMETER_")}
     env.update(HOME=str(home), CFFIXED_USER_HOME=str(home), XDG_CONFIG_HOME=str(home),
-               XDG_DATA_HOME=str(home), CODEX_HOME=str(home / ".codex"),
-               CLAUDE_CONFIG_DIR=str(home / ".claude"))
+               XDG_DATA_HOME=str(home))
+    if marked:
+        (home / ".agentmeter-test").touch()
+        env["AGENTMETER_TEST_HOME"] = str(home)
+        for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "DISPLAY", "WAYLAND_DISPLAY"):
+            env.pop(key, None)
+    else:
+        # 0.6.1 predates marked profiles. Known Folders on Windows requires
+        # a disposable account even with HOME set.
+        env.update(CODEX_HOME=str(home / ".codex"), CLAUDE_CONFIG_DIR=str(home / ".claude"))
     if sys.platform == "win32":
         system_root = os.environ["SYSTEMROOT"]
         env["PATH"] = os.pathsep.join([str(Path(system_root) / "System32"), system_root])
@@ -119,9 +149,20 @@ def check(directory, current, version):
         if payload is None:
             return json.loads(result.stdout)
 
-    prior = call(old, "--version", "--json")
-    if prior["version"] != "0.6.1":
-        raise RuntimeError("Unexpected prior version")
+    return call
+
+
+def upgrade(call, old, current, version):
+    if sys.platform == "win32":
+        current = setup(current, old.parent)
+    if call(current, "--version", "--json")["version"] != version:
+        raise RuntimeError("Unexpected version after upgrade")
+    return current
+
+
+def check_legacy(home, call, old, prior, current, version):
+    profile = home / "Additional profile/projects"
+    profile.mkdir(parents=True)
     account = call(old, "accounts", "add", "claude", "Upgrade", profile)["account"]
     call(old, "accounts", "link", account)
     call(old, "statusline", "--account", account, payload={
@@ -150,10 +191,7 @@ def check(directory, current, version):
         with previous_archive(home, account):
             if totals(old) != (1, 6, 1):
                 raise RuntimeError("The signed previous helper did not recognize the archive fixture")
-    if sys.platform == "win32":
-        current = setup(current, old.parent)
-    if call(current, "--version", "--json")["version"] != version:
-        raise RuntimeError("Unexpected version after upgrade")
+    current = upgrade(call, old, current, version)
     check_settings(current)
     if native_archive:
         preview = call(current, "index", "preview", "--json")
@@ -179,13 +217,113 @@ def check(directory, current, version):
     print(f"PASS v0.6.1 to {version} with account, plan, quota windows, duplicate usage and offline restart")
 
 
+def check_engine(home, call, old, current, version):
+    """Read an existing v2 archive offline before allowing the first new write."""
+    initial = call(old, "index", "status", "--json")
+    if initial.get("testProfile") is not True or initial["exists"]:
+        raise RuntimeError("Expected an empty marked upgrade profile")
+    now = int(time.time())
+    source = home / ".claude/projects/fixture.jsonl"
+    source.parent.mkdir(parents=True)
+    event = {"type": "assistant", "timestamp": datetime.fromtimestamp(now - 120, timezone.utc).isoformat(),
+             "message": {"id": "retained", "model": "claude-opus-5-6", "usage": {
+                 "input_tokens": 16, "cache_read_input_tokens": 8, "output_tokens": 5}}}
+    source.write_text((json.dumps(event) + "\n") * 2, encoding="utf-8")
+    call(old, "statusline", "--account", "CC", payload={
+        "rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": now + 3600}}})
+    imported = call(old, "index", "update", "--json")
+    if imported["events"] != 1 or imported["partial"]:
+        raise RuntimeError("0.7.0 did not index the duplicate fixture exactly once")
+    call(old, "index", "retention", "--days", "14", "--apply", "--json")
+    call(old, "analytics", "save", "upgrade", "--by", "model", "--since", "all",
+         "--account", "CC", "--metric", "cached", "--json")
+    source.unlink()
+    db = home / "data/activity.sqlite"
+    # Supply only the old collector's machine fields. One short poll, a gap,
+    # and a host-only sample must never become 120 seconds of AI observations.
+    common = dict(cores=4, physical=1_000_000, thermal="Unknown", visible=3, sampled=2)
+    loads = [dict(common, t=now - 120, seconds=5, diskWrite=2048, written=512, direct=0, children=512),
+             dict(common, t=now - 60, seconds=60, diskWrite=300)]
+    original = [(load["t"], json.dumps(load)) for load in loads]
+    if not db.is_file():
+        raise RuntimeError("The prior package did not create a disposable archive")
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.executemany("INSERT INTO machine(t,data) VALUES (?,?)", original)
+
+    def check_reads(binary):
+        status = call(binary, "index", "verify", "--json")
+        if (status.get("testProfile") is not True or status["integrity"] != "ok" or
+                status["currentVersion"] != 2 or status["migrationRequired"] or status["backups"] or
+                status["coverage"]["retentionDays"] != 14):
+            raise RuntimeError("The existing schema, retention or archive integrity changed")
+        account = call(binary, "accounts", "--account", "CC", "--json")["accounts"][0]
+        windows = {entry["minutes"]: entry.get("usedPct") for entry in account["windows"]}
+        if windows.get(300) != 0 or 10080 not in windows or windows[10080] is not None:
+            raise RuntimeError("A saved zero quota or missing weekly quota changed")
+        saved = call(binary, "analytics", "open", "upgrade", "--json")["overall"]
+        if (saved["total"], saved["value"], saved["records"]) != (29, 8, 1):
+            raise RuntimeError("The saved analytics query lost its selection or offline history")
+        disk = call(binary, "disk", "--since", "all", "--json")
+        if (disk["samples"], disk["observedSeconds"], disk["diskWrite"], disk["written"],
+                disk["direct"], disk["children"]) != (2, 65, 2348, 512, 0, 512):
+            raise RuntimeError("The 0.7.0 resource archive did not reconcile")
+
+    check_reads(old)
+    before = archive_digest(db)
+    current = upgrade(call, old, current, version)
+    check_reads(current)
+    report = call(current, "storage", "--since", str(now - 180), "--until", str(now), "--json")
+    summary = report["summary"]
+    expected = {"legacySamples": 2, "measuredSeconds": 65, "observerSeconds": 5,
+                "gapSeconds": 115, "partial": True, "hostWriteBytes": 2348, "aiWriteBytes": 512,
+                "directWriteBytes": 0, "childWriteBytes": 512, "spaceChangeBytes": None}
+    if (any(summary[k] != value for k, value in expected.items()) or report["writers"] or
+            (sys.platform == "win32" and summary["aiSharePct"] is not None)):
+        raise RuntimeError("Storage misreported old samples, missing coverage or unknown writer details")
+    if archive_digest(db) != before:
+        raise RuntimeError("Read-only upgrade queries rewrote the existing archive")
+    replay = call(current, "index", "update", "--json")
+    if replay["events"] != 0 or replay["bytes"] != 0:
+        raise RuntimeError("An offline upgrade replayed the missing source")
+    check_reads(current)
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        samples = conn.execute("SELECT t,data FROM machine ORDER BY t").fetchall()
+        tokens = conn.execute("SELECT t,fresh,cached,output FROM events").fetchall()
+    if samples != original or tokens != [(now - 120, 16, 8, 5)]:
+        raise RuntimeError("The first update changed historical samples or token counts")
+    event["message"]["id"] = "new"
+    event["timestamp"] = datetime.fromtimestamp(now - 1, timezone.utc).isoformat()
+    source.with_name("new.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+    added = call(current, "index", "update", "--json")
+    saved = call(current, "analytics", "open", "upgrade", "--json")["overall"]
+    if added["events"] != 1 or (saved["total"], saved["value"], saved["records"]) != (58, 16, 2):
+        raise RuntimeError("The upgraded archive could not add new usage alongside the retained event")
+    print(f"PASS v0.7.0 to {version} with preserved settings, offline usage and legacy machine history")
+
+
+def check(directory, current, version, previous, releases=None):
+    old = prior_binary(directory, previous, releases)
+    home = directory / "Isolated user"
+    call = caller(home, marked=previous != "0.6.1")
+    prior = call(old, "--version", "--json")
+    if prior["version"] != previous:
+        raise RuntimeError(f"Expected AgentMeter v{previous}")
+    if previous == "0.6.1":
+        check_legacy(home, call, old, prior, current, version)
+    else:
+        check_engine(home, call, old, current, version)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path, help="current CLI, or Setup EXE on Windows CI")
+    parser.add_argument("--releases", type=Path, help="offline directory containing v0.6.1/ and v0.7.0/ packages")
     args = parser.parse_args()
     if sys.platform == "win32" and not approved_host():
         parser.error("Windows setup tests are only supported on disposable GitHub-hosted runners")
     helper = Path(__file__).resolve().parent.parent / "Packaging/Qt/release_version.py"
     version = subprocess.check_output([sys.executable, helper], text=True).strip()
-    with tempfile.TemporaryDirectory(prefix="AgentMeter upgrade ") as tmp:
-        check(Path(tmp).resolve(), args.candidate.resolve(strict=True), version)
+    candidate = args.candidate.resolve(strict=True)
+    for previous in ASSETS:
+        with tempfile.TemporaryDirectory(prefix="AgentMeter upgrade ") as tmp:
+            check(Path(tmp).resolve(), candidate, version, previous, args.releases)

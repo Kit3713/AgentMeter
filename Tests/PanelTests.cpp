@@ -556,6 +556,98 @@ bool timeline()
     return first==noon.toSecsSinceEpoch()/60-4 && until==first+5;
 }
 
+// The dialog takes injected callbacks even on Windows. This test never opens
+// a system trace or asks the OS for permission.
+bool storageAuditDialog()
+{
+    struct State {
+        std::atomic<int> probes{0}, stops{0};
+        std::atomic<bool> invalid{false};
+        QSemaphore finish;
+    };
+    const auto state = std::make_shared<State>();
+    const auto read = [state](const QStringList &args) -> QJsonObject {
+        if (args != QStringList{"storage","audit","--seconds","25","--start","--json"}) state->invalid = true;
+        switch (++state->probes) {
+        case 1: return {{"state","denied"},{"notes",QJsonArray{"Denied by OS"}}};
+        case 2: return {{"state","reported"},{"aiWriteBytes",2500},{"observedWriteBytes",5000},
+                        {"directWriteBytes",0},{"childWriteBytes",2500},{"unassignedWriteBytes",2500}};
+        case 3: return {{"state","partial"},{"observedWriteBytes",7500},{"aiWriteBytes",QJsonValue::Null},
+                        {"eventsLost",2},{"notes",QJsonArray{"Totals withheld"}}};
+        default:
+            if (!state->finish.tryAcquire(1,5000)) state->invalid = true;
+            return {{"state","cancelled"}};
+        }
+    };
+    const auto stop = [state]{
+        // Model a slow registration. The caller must keep trying until the
+        // operation has really started or its response has returned.
+        if (++state->stops % 4 != 0) return 0;
+        state->finish.release();
+        return 1;
+    };
+    StorageAuditDialog dialog(nullptr,read,stop,DiskWidgets::bytes,StorageAuditDialog::Mode::WindowsEvents);
+    dialog.open();
+    const auto permit = dialog.findChild<QCheckBox *>("storageAuditConsent");
+    const auto seconds = dialog.findChild<QSpinBox *>("storageAuditSeconds");
+    const auto start = dialog.findChild<QPushButton *>("storageAuditStart");
+    const auto cancel = dialog.findChild<QPushButton *>("storageAuditCancel");
+    const auto status = dialog.findChild<QLabel *>("storageAuditState");
+    const auto output = dialog.findChild<QPlainTextEdit *>("storageAuditResult");
+    if (!permit || !seconds || !start || !cancel || !status || !output || permit->isChecked() ||
+        seconds->minimum() != 1 || seconds->maximum() != 30 || start->isEnabled() || cancel->isVisible()) return false;
+    seconds->setValue(25);
+    start->click();
+    if (state->probes || state->stops) return false;
+    const auto run = [&]{
+        permit->click();
+        start->click();
+        return waitFor([&]{ return permit->isEnabled() && !permit->isChecked() && !start->isEnabled(); }) &&
+               !state->invalid;
+    };
+    if (!run() || !status->text().contains("denied") || output->toPlainText() != "Denied by OS") return false;
+    if (!run() || !output->toPlainText().contains("AI-linked writes · " + DiskWidgets::bytes(2500)) ||
+        !output->toPlainText().contains("Direct · " + DiskWidgets::bytes(0))) return false;
+    if (!run() || !status->text().contains("Partial") || !output->toPlainText().contains("AI-linked writes · —") ||
+        !output->toPlainText().contains("Totals withheld")) return false;
+    permit->click();
+    start->click();
+    if (!waitFor([&]{ return state->probes == 4; }) || permit->isEnabled() || seconds->isEnabled() ||
+        output->isVisible() || !cancel->isVisible()) return false;
+    cancel->click();
+    if (!waitFor([&]{ return permit->isEnabled(); }) || !status->text().contains("cancelled") ||
+        state->stops != 4 || state->invalid || output->isVisible()) return false;
+    permit->click();
+    start->click();
+    if (!waitFor([&]{ return state->probes == 5; })) return false;
+    dialog.reject();
+    if (!waitFor([&]{ return permit->isEnabled(); }) || state->stops != 8 || state->invalid) return false;
+    for (const auto mode : {StorageAuditDialog::Mode::LinuxGroups,StorageAuditDialog::Mode::MacCounters}) {
+        // Deliberately include fields from every platform to verify the
+        // Linux view never describes cgroup charges as per-process writes.
+        const auto load = [](const QStringList &) -> QJsonObject {
+            return {{"state","reported"},{"elapsedMs",10000},{"observedWriteBytes",109000000},
+                    {"controllerWriteBytes",118000000},{"aiWriteBytes",42000000},{"groupWriteBytes",19000000},
+                    {"childWriteBytes",30000000},{"groupsMeasured",3},{"groupsExcluded",7}};
+        };
+        StorageAuditDialog page(nullptr,load,[]{ return 0; },DiskWidgets::bytes,mode);
+        page.open();
+        page.findChild<QCheckBox *>("storageAuditConsent")->click();
+        page.findChild<QPushButton *>("storageAuditStart")->click();
+        auto *report = page.findChild<QPlainTextEdit *>("storageAuditResult");
+        if (!waitFor([&]{ return report->isVisible(); })) return false;
+        const auto text = report->toPlainText();
+        if (!text.contains(DiskWidgets::bytes(109000000)) || text.contains("AI-linked writes")) return false;
+        if (mode == StorageAuditDialog::Mode::LinuxGroups) {
+            if (!text.contains(DiskWidgets::bytes(19000000)) || text.contains("AI process writes") ||
+                text.contains("Direct") || text.contains("Child") || text.contains("NVMe")) return false;
+        } else if (!text.contains(DiskWidgets::bytes(118000000)) || !text.contains(DiskWidgets::bytes(42000000)) ||
+                   !text.contains(DiskWidgets::bytes(30000000)) || text.contains("Groups measured")) return false;
+        page.reject();
+    }
+    return true;
+}
+
 bool storage()
 {
     // The isolated profile has indexed events but has never been scanned.
@@ -604,6 +696,17 @@ bool storage()
             transfer["summary"] = totals;
             transfer["ioKind"] = "transfer";
             transfer["footprint"] = footprint;
+            auto devices = sample.value("devices").toObject();
+            auto item = devices.value("devices").toArray().first().toObject();
+            item["percentUsed"] = 255;
+            item["percentUsedAtLeast"] = true;
+            auto change = item.value("change").toObject();
+            auto observed = change.value("observed").toObject();
+            observed["ioKind"] = "transfer";
+            change["observed"] = observed;
+            item["change"] = change;
+            devices["devices"] = QJsonArray{item};
+            transfer["devices"] = devices;
             return transfer;
         }
         const QList<QStringList> expected{
@@ -611,7 +714,9 @@ bool storage()
             {"storage","health","--refresh","--json"},
             {"storage","folders","scan","--id",id,"--labels","--json"},
             {"storage","budget","--weekly-tb","1.555","--apply","--json"},
-            {"storage","folders","schedule","--id",id,"--every-hours","6","--apply","--json"}
+            {"storage","folders","schedule","--id",id,"--every-hours","6","--apply","--json"},
+            {"storage","footprint","schedule","--every-hours","24","--apply","--json"},
+            {"storage","health","schedule","--every-hours","6","--apply","--json"}
         };
         const int i = calls->actions++;
         if (i >= expected.size() || args != expected[i]) calls->unexpected = true;
@@ -638,6 +743,10 @@ bool storage()
     if (!waitFor(ready) || calls->reads != 1 || calls->actions != 0 ||
         field("storageHostWrites") != DiskWidgets::bytes(2400000000000LL) ||
         field("storageFootprint") != DiskWidgets::bytes(393600000000LL) ||
+        !field("storageDataGrowth").contains(DiskWidgets::bytes(21800000000LL)) ||
+        !field("storageDeviceDelta").contains(DiskWidgets::bytes(368000000000LL)) ||
+        field("storageDirect") != DiskWidgets::bytes(980000000000LL) ||
+        field("storageChildren") != DiskWidgets::bytes(340000000000LL) ||
         !field("storageProportion").contains(DiskWidgets::percent(24.96)) ||
         !field("storageMatch").contains(DiskWidgets::percent(55)) ||
         !field("storageHealthState").contains(DiskWidgets::percent(8))) return false;
@@ -680,7 +789,16 @@ bool storage()
     periods->setCurrentIndex(periods->findData("24h"));
     if (!waitFor(ready) || field("storageHostWrites") != "—" || field("storageMonitor") != DiskWidgets::bytes(0) ||
         !field("storageMatch").contains("network") || field("storageMatch").contains(DiskWidgets::percent(55)) ||
+        !field("storageHealthState").contains("≥" + DiskWidgets::percent(255)) ||
         !field("storageAppLegend").contains("transfers") || field("storageProportion") != "Partial scan") return false;
+    button("storageHealthDetails")->click();
+    auto *transferDetail = QApplication::activeModalWidget();
+    const auto *transferText = transferDetail ? transferDetail->findChild<QPlainTextEdit *>("storageDetailsText") : nullptr;
+    if (!transferText || !transferText->toPlainText().contains("AI transfers") ||
+        !transferText->toPlainText().contains("network activity") || transferText->toPlainText().contains("AI process writes"))
+        return false;
+    transferDetail->close();
+    QCoreApplication::processEvents();
     periods->setCurrentIndex(periods->findData("custom"));
     start->setDate(QDate(2025,1,1));
     end->setDate(QDate(2025,1,3));
@@ -717,19 +835,50 @@ bool storage()
         const auto active = QApplication::activeModalWidget();
         const auto text = active ? active->findChild<QPlainTextEdit *>("storageDetailsText") : nullptr;
         if (!text || !text->toPlainText().contains(check.second)) return false;
+        if (check.first == "storageDataDetails" &&
+            (!text->toPlainText().contains("Recent space on disk") ||
+             !text->toPlainText().contains(DiskWidgets::bytes(371800000000LL)))) return false;
+        if (check.first == "storageHealthDetails") {
+            const auto result = text->toPlainText();
+            if (!result.contains("Whole machine during this interval") || !result.contains("Partial interval") ||
+                !result.contains(DiskWidgets::bytes(367000000000LL)) || !result.contains(DiskWidgets::bytes(187000000000LL)) ||
+                !result.contains(DiskWidgets::bytes(153000000000LL)) || !result.contains(DiskWidgets::bytes(34000000000LL)) ||
+                !result.contains(DiskWidgets::percent(84.79)) || !result.contains("Wear cannot be assigned")) return false;
+        }
         active->close();
         QCoreApplication::processEvents();
     }
     const auto folders = button("storageFolderDetails");
     if (!folders) return false;
     folders->click();
+    const auto *folderDetails = QApplication::activeModalWidget();
+    const auto *folderText = folderDetails ? folderDetails->findChild<QPlainTextEdit *>("storageDetailsText") : nullptr;
+    if (!folderText || !folderText->toPlainText().contains("Recent space on disk") ||
+        !folderText->toPlainText().contains(DiskWidgets::bytes(119400000000LL)) ||
+        !folderText->toPlainText().contains(DiskWidgets::bytes(71000000000LL) + " on disk")) return false;
     const auto schedule = panel->findChild<QComboBox *>("storageSchedule");
     const auto save = button("storageSaveSchedule");
     if (!schedule || !save || save->isEnabled() || schedule->currentData() != "off") return false;
     schedule->setCurrentIndex(schedule->findData("6"));
     if (!save->isEnabled() || calls->actions != 4) return false;
     save->click();
-    return waitFor(ready) && calls->actions == 5 && calls->reads == 8;
+    if (!waitFor(ready) || calls->actions != 5 || calls->reads != 8) return false;
+    for (const auto &name : {QString("Footprint"),QString("Health")}) {
+        const auto details = button(name == "Footprint" ? "storageDataDetails" : "storageHealthDetails");
+        if (!details) return false;
+        const int before = calls->actions;
+        details->click();
+        auto *editor = QApplication::activeModalWidget();
+        if (!editor) return false;
+        auto *combo = editor->findChild<QComboBox *>("storage" + name + "Schedule");
+        auto *commit = editor->findChild<QPushButton *>("storage" + name + "SaveSchedule");
+        if (!combo || !commit || commit->isEnabled() || combo->currentData() != "off") return false;
+        combo->setCurrentIndex(combo->findData(name == "Footprint" ? "24" : "6"));
+        if (!commit->isEnabled() || calls->actions != before) return false;
+        commit->click();
+        if (!waitFor(ready) || calls->actions != before+1) return false;
+    }
+    return calls->actions == 7 && calls->reads == 10;
 }
 
 int run()
@@ -751,6 +900,7 @@ int run()
     if (!FinanceWidgets::run()) return 12;
     if (!timeline()) return 13;
     if (!storage()) return 14;
+    if (!storageAuditDialog()) return 15;
     if (!retention()) return 11;
     return 0;
 }

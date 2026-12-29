@@ -189,6 +189,7 @@ final class DesktopSession {
           meter.attach(impact)
           response["meter"] = try object(meter)
           response["estimates"] = meter.estimatedByProvider
+          response["activityTotals"] = meter.activityTotals
           var waits = [ObjectMap]()
           response["active"] = try active(view, meter:meter, waits:&waits)
           response["waiting"] = waits

@@ -48,6 +48,7 @@ extension AnalyticsReport {
         reporting = try readSamples(period, hosts: eligible, field: metricIndex, window: start..<end) { lower, upper in
           try hosts(now, lower, upper)
         }
+        period.coverResources(window:start..<end, hosts:eligible)
         if query.metric == "write-bps" {
           period.warnings.append("Process writes on Windows can include network and device transfers.")
         }
@@ -83,7 +84,9 @@ extension AnalyticsReport {
       for point in series.history where point.count == 5 && range.contains(point[0]) {
         let value = point[field]
         let measured = value < 0 ? nil : Double(value) / scale
-        period.add(AnalyticsPoint(at: point[0], resource: measured, partial: series.partial), key: key)
+        let minute = point[0] / 60 * 60
+        let edge = minute < window.lowerBound || minute + 60 > window.upperBound
+        period.add(AnalyticsPoint(at: point[0], resource: measured, partial: series.partial, edge: edge), key: key)
       }
       if period.contributions > before { reporting.insert(series.key) }
     }

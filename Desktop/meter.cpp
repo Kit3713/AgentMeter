@@ -266,7 +266,7 @@ QJsonObject Snapshot::json(QString group, QString filter, int minutes) const
     for (const auto &n : std::as_const(estimatesByTool)) estimated+=n.toInt();
     return {{"profileKeys",Accounts::keys()},{"agentReviewVersion",1},{"estimatedAgents",estimated},{"estimatedByProvider",estimatesByTool},{"detected",QJsonArray::fromStringList(detected)},{"asOf",now},{"quotas",quotas},{"today",all.json()},{group,groups},{"impact",impact},
             {"localUsage",localUsage},{"firstLocal",firstLocal},{"diagnostics",diagnostics()},{"groupWindowMinutes",minutes},
-            {"attentionCount",agents("attention").size()},{"usageIncrease",engineMeter.value("usageIncrease")},
+            {"activityTotals",activityTotals()},{"attentionCount",agents("attention").size()},{"usageIncrease",engineMeter.value("usageIncrease")},
             {"forecasts",engineMeter.value("exhaust")},{"problems",engineMeter.value("problems")},{"files",files},{"partial",partial || unreadable > 0},{"readErrors",unreadable}};
 }
 
@@ -685,6 +685,7 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         result.engineImpact={};
         result.quotas={};
         result.estimated={};
+        result.activityCounters={};
         result.localUsage={};
         result.localComparison = {};
         result.widgetComparison = {};
@@ -729,6 +730,7 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     result.engineMeter=answer.value("meter").toObject();
     result.quotas=answer.value("quotas").toObject();
     result.estimated=answer.value("estimates").toObject();
+    result.activityCounters=answer.value("activityTotals").toObject();
     result.localRates=answer.value("localRates").toObject();
     // Waiting rows stay out of the engine's active list. Keep their UI
     // evidence for the Waiting and All views, with the shared scope flag.

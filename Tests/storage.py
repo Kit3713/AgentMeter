@@ -36,6 +36,17 @@ def verify(exe):
         marker = call("index", "status", "--json")
         assert marker["testProfile"] and not marker["exists"]
         assert "storage" in call("help", "--compact", "--json")["commands"]
+        assert "--start" in call("help", "storage", "audit", "--json")["help"]
+        request("audit", "--seconds", "1", invalid=True)
+        request("audit", "--start", invalid=True)
+        request("audit", "--start", "--seconds", "31", invalid=True)
+        request("audit", "--start", "--start", "--seconds", "1", invalid=True)
+        # An isolated profile must decline *even with* syntactic consent.
+        # The physical collector and any OS trace stay off in this check.
+        audit = request("audit", "--start", "--seconds", "1")
+        assert audit["kind"] == "disk-audit" and audit["state"] == "unavailable", audit
+        assert audit["observedWriteBytes"] is None and audit["aiWriteBytes"] is None
+        assert not call("index", "status", "--json")["exists"]
         assert request()["summary"]["aiWriteBytes"] is None
         assert request()["footprint"]["state"] == "not-scanned"
         call("index", "update", "--json")
@@ -104,9 +115,20 @@ def verify(exe):
         model = next(row for row in data["rows"] if row["label"] == "Ollama")
         assert model["logicalBytes"] == 7654
         assert request()["footprint"]["at"] == data["at"]
+        plan = ["footprint", "schedule", "--every-hours", "6"]
+        assert request(*plan)["applied"] is False
+        assert request("footprint")["schedule"]["state"] == "manual"
+        scheduled = request(*plan, "--apply")
+        assert scheduled["everyHours"] == 6 and scheduled["state"] == "enabled", scheduled
+        assert request()["footprint"]["schedule"]["nextAt"] == scheduled["nextAt"]
+        assert scheduled["nextAt"] >= data["at"] + 6 * 3600
+        manual = request("footprint", "schedule", "--every-hours", "off", "--apply")
+        assert manual["everyHours"] is None and manual["state"] == "manual", manual
+        assert request("footprint")["schedule"]["nextAt"] is None
+        assert request()["footprint"]["at"] == data["at"]
         assert not request("folders", "list")["folders"]
         assert call("index", "verify", "--json")["integrity"] == "ok"
-        print("PASS", exe.name, "storage deltas, attribution, coverage, budget, schedule, footprint and privacy")
+        print("PASS", exe.name, "storage deltas, attribution, coverage, budget, schedules, footprint, audit consent and privacy")
         return tuple(s[k] for k in ("hostWriteBytes", "aiWriteBytes", "directWriteBytes", "childWriteBytes",
                                     "spaceChangeBytes", "coveragePct", "aiSharePct"))
 

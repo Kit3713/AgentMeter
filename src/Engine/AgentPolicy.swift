@@ -72,6 +72,15 @@ extension Agent {
   }
 }
 
+extension Meter {
+  /// Machine-wide counts precede any view, search or limit. The collector
+  /// has already removed verified waits and local inference from recent.
+  var activityTotals: [String:Int] {
+    let busy = busyCount
+    return ["busy":busy,"recentOnly":recent.count-busy,"recentSubagents":childCount,"terminalJobs":jobCount]
+  }
+}
+
 extension ViewData {
   /// Keep the session's recorded usage. A verified wait takes priority over
   /// a recent usage record, including in the native table and Qt projection.

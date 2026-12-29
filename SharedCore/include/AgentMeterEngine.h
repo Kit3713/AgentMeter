@@ -14,6 +14,10 @@ int32_t am_engine_v1_handles(const uint8_t *name, int64_t length);
 uint8_t *am_engine_v1_request(const uint8_t *input, int64_t size, int64_t *output_size);
 void am_engine_v1_free(uint8_t *buffer);
 
+// Request cancellation of this process's active, explicit disk write audit.
+// Returns 0 if no such operation is running. Never controls an OS session by name.
+int32_t am_engine_cancel_disk_audit(void);
+
 // Each dashboard owns one reader. Calls on a reader are serialized. Never
 // close it during a call. Buckets are emitted synchronously on the caller's
 // thread. Discard pending buckets when the reply indicates an error.

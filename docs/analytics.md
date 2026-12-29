@@ -88,6 +88,10 @@ agentmeter analytics --fleet --machine studio --by helper --csv
 
 **Fleet resources** reads cached samples. `cpu-pct` and `runtime-cpu-pct` use the reporting host's total processor capacity. `memory-bytes` and `write-bps` use the host's process counters. Windows transfers can include network and device activity. A multi-host resource reading is the arithmetic mean of measured host-minute samples. It cannot establish physical storage writes or combined capacity. A sleeping computer can retain historical samples. Inspect its reported state separately from the sample values.
 
+Read **Coverage** as measured host-minutes out of the selected total. Count one slot per eligible machine per complete UTC minute after the retention and clock filters. A partial minute at either end counts only if it contains a sample. The JSON field `coverage.resources` gives the selected, sampled and measured counts. JSON and CSV rows distinguish `missingHostMinutes` (no sample) from `unknownHostMinutes` (sample without this counter). Slower polling, a new installation or sleep can all leave gaps.
+
+For example, if one laptop reports four samples over 30 minutes and three have write counters, coverage is **3 / 30**. The displayed average uses those three readings, including any measured zero. The 26 missing minutes and the one unknown counter stay out of the average. A partial observation cannot produce a comparison delta.
+
 **Fleet usage** reads previously synchronized usage for complete minutes only. A period from 10:00:15 through 10:03:00 includes the two whole minutes starting at 10:01 and 10:02. A current-day counter cannot fill gaps. The controller keeps up to 30 days of observations. Analytics reads this history locally and never contacts the reporter.
 
 ### Follow a Fleet spike

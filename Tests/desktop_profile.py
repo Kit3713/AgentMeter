@@ -52,6 +52,19 @@ def diagnostic(log):
     return match.group() if match else ""
 
 
+def window_diagnostic(process, root):
+    issue = diagnostic(process.stderr.read())
+    if issue:
+        return issue
+    # Windows GUI applications can route warnings to the debugger. Accept
+    # only the same fixed failure labels from this disposable fixture.
+    try:
+        with (root / "data/qt/window-failure").open("rb") as report:
+            return diagnostic(report.read(256))
+    except OSError:
+        return ""
+
+
 def seed(folder, name, tokens):
     folder.mkdir(parents=True, exist_ok=True)
     event = {"id": name, "model": name, "done": True, "created": int(time.time()),
@@ -83,7 +96,7 @@ def await_hidden(process, root):
     while time.monotonic() < deadline:
         code = process.poll()
         if code is not None:
-            issue = diagnostic(process.stderr.read())
+            issue = window_diagnostic(process, root)
             raise AssertionError(f"Window quit before handshake with exit {code}. {issue}")
         if signal.exists() and signal.read_bytes() == b"ready":
             return
@@ -162,7 +175,10 @@ def verify(desktop, cli):
                 assert report["today"]["total"] == expected
                 assert "monitor" in report["impact"]
                 child(desktop, [], settings)
-                assert processes[i].wait(timeout=10) == 0
+                code = processes[i].wait(timeout=10)
+                if code:
+                    issue = window_diagnostic(processes[i], root)
+                    raise AssertionError(f"Window quit after reopen with exit {code}. {issue}")
                 assert not (root / "data/qt/dashboard.lock").exists()
                 assert any(b"geometry=" in f.read_bytes() for f in (root / "data/qt/settings").rglob("*.ini"))
                 child(cli, ["--json"], settings, 2)

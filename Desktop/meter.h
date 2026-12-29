@@ -131,7 +131,7 @@ struct Snapshot {
     bool partial = false;
     QJsonObject impact, quotas, localRates;
     // In-process only. Never include profile paths in remote or IPC replies.
-    QJsonObject engineContext, engineMeter, engineImpact, estimated;
+    QJsonObject engineContext, engineMeter, engineImpact, estimated, activityCounters;
     QMap<QString,QJsonObject> activity;
     QString collectionError;
     QJsonObject coverage;
@@ -152,6 +152,7 @@ struct Snapshot {
     QMap<QString,QJsonArray> jobs;
     QMap<QString,QMap<QString,qint64>> subagents;
     QJsonObject estimates() const;
+    QJsonObject activityTotals() const { return activityCounters; }
     QJsonArray diagnostics() const;
     QMap<QString,QString> sessionModels, sessionNames;
     QMap<QString,Metrics> helpers;

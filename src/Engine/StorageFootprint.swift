@@ -4,6 +4,17 @@ import Foundation
 /// An explicit, local inventory of managed data, distinct from process
 /// throughput and from the user's shared development directories.
 enum StorageFootprint {
+  /// A small time series survives periodic cleanups. Keep numeric totals for
+  /// completed walks only, without filenames or a second copy of the rows.
+  struct Point: Codable {
+    let at:Int
+    let allocated:Int
+    let used:Int?
+    var valid:Bool { (1...253_402_300_799).contains(at) && allocated >= 0 && (used ?? 0) >= 0 }
+    var json:ObjectMap {
+      ["at":at,"allocatedBytes":allocated,"usedBytes":used as Any? ?? NSNull()]
+    }
+  }
   struct Root {
     let label: String
     let category: String
@@ -40,9 +51,15 @@ enum StorageFootprint {
     var growth: Int?
     var comparedAt: Int?
     var durationMs = 0
+    var history:[Point]?
+    var point:Point? {
+      guard !partial, let allocated else { return nil }
+      return Point(at:at,allocated:allocated,used:used)
+    }
 
     var valid: Bool {
       schema == 1 && at > 0 && at < 253_402_300_799 && rows.count <= 64 &&
+      (history ?? []).count <= 366 && (history ?? []).allSatisfy { $0.valid && $0.at < at } &&
       [used,logical,allocated].compactMap { $0 }.allSatisfy { $0 >= 0 } &&
       Set(rows.map(\.label)).count == rows.count &&
       rows.allSatisfy { row in
@@ -54,13 +71,14 @@ enum StorageFootprint {
       var pct:Double?
       if let used, used > 0, let allocated, allocated <= used { pct = 100 * Double(allocated) / Double(used) }
       let state = allocated == nil ? "unavailable" : partial ? "partial" : "reported"
+      let points = (history ?? []) + [point].compactMap { $0 }
       let note = "Known AI data directories on the home volume. Filesystem allocations may share blocks. Project folders are measured separately. A partial scan reports only observed files."
       return ["schema":1,"at":at,"state":state,"usedBytes":used as Any? ?? NSNull(),
         "allocatedBytes":allocated as Any? ?? NSNull(),"logicalBytes":logical as Any? ?? NSNull(),
         "sharePct":pct as Any? ?? NSNull(),"growthBytes":growth as Any? ?? NSNull(),
         "baselineAt":comparedAt as Any? ?? NSNull(),"durationMs":durationMs,
         "partial":partial,"stale":at > now+5 || now-at > 86400,
-        "rows":rows.map(\.json),"note":note]
+        "history":points.map(\.json),"rows":rows.map(\.json),"note":note]
     }
   }
 
@@ -158,10 +176,14 @@ enum StorageFootprint {
     record.logical = record.rows.isEmpty ? 0 : measuredSum(record.rows.map(\.logical))
     record.allocated = record.rows.isEmpty ? 0 : measuredSum(record.rows.map(\.allocated))
     if record.allocated == nil { record.partial = true }
-    if let old = prior, old.at < now, old.valid, !old.partial, !record.partial,
-       let before = old.allocated, let after = record.allocated {
-      record.growth = after - before
-      record.comparedAt = old.at
+    if let old = prior, old.at <= now, old.valid {
+      var points = old.history ?? []
+      if let point = old.point, point.at < now { points.append(point) }
+      record.history = Array(points.suffix(366))
+      if let before = points.last, let after = record.point {
+        record.growth = after.allocated - before.allocated
+        record.comparedAt = before.at
+      }
     }
     record.rows.sort {
       if $0.allocated != $1.allocated { return ($0.allocated ?? -1) > ($1.allocated ?? -1) }
@@ -172,6 +194,12 @@ enum StorageFootprint {
   }
 
   static func report(now:Int) -> ObjectMap {
+    var result = saved(now:now)
+    result["schedule"] = StorageSchedule.status(.footprint,latest:result["at"] as? Int)
+    return result
+  }
+
+  private static func saved(now:Int) -> ObjectMap {
     do {
       if let value = try StorageFile.read(Record.self,from:file), value.valid { return value.render(now:now) }
       if !fm.fileExists(atPath:file.path) {
@@ -191,9 +219,12 @@ enum StorageFootprint {
     try IndexDatabase.ensureDirectory(support)
     return try IndexLease.withLock(file) {
       let previous = try StorageFile.read(Record.self,from:file)
+      guard previous?.valid != false else { throw EngineFailure("Saved AI allocation readings are unavailable.",2) }
       let value = try scan(roots,now:now,prior:previous?.valid == true ? previous : nil)
       try StorageFile.write(value,to:file)
-      return value.render(now:now)
+      var result = value.render(now:now)
+      result["schedule"] = StorageSchedule.status(.footprint,latest:now)
+      return result
     }
   }
 }

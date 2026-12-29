@@ -185,15 +185,7 @@ struct StorageWindow {
     if capacity, !StorageDevices.isolated,
        lastScheduleCheck.map({ l.t < $0 || l.t - $0 >= 300 }) ?? true {
       lastScheduleCheck = l.t
-      if fm.fileExists(atPath:StorageFolders.file.path) {
-        let context = EngineContext.active
-        DispatchQueue.global(qos:.utility).async {
-          EngineContext.$active.withValue(context) {
-            guard support == profile else { return }
-            _ = try? StorageFolders.runDue(now:epoch())
-          }
-        }
-      }
+      StorageSchedule.enqueue(l.t,profile:profile,includeProjects:true)
     }
     let valid = am_process_seconds(l.seconds) && l.t > 0
     if let last = items.last,

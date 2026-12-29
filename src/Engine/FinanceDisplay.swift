@@ -3,18 +3,14 @@ import Foundation
 /// Both desktop clients render the same disclosure rows and evidence. Keep the
 /// formatted view separate from the numeric JSON consumed by scripts.
 struct FinanceDisplay {
-  private let money: NumberFormatter = {
-    let f = NumberFormatter()
-    f.numberStyle = .currency
-    f.currencyCode = "USD"
-    f.minimumFractionDigits = 2
-    f.maximumFractionDigits = 6
-    return f
-  }()
+  // Foundation's legacy currency NumberFormatter can force the ISO currency
+  // scale of two on Linux, silently displaying a nonzero cost as zero.
+  private let money = FloatingPointFormatStyle<Double>.Currency(code:"USD")
+    .precision(.fractionLength(2...6))
   private func dollars(_ value: Any?) -> String {
     guard let x = (value as? NSNumber)?.doubleValue, x.isFinite else { return "—" }
     if x != 0, abs(x) < 0.000001 { return x < 0 ? "−<$0.000001" : "<$0.000001" }
-    return money.string(from: NSNumber(value: x)) ?? "—"
+    return x.formatted(money)
   }
   private func count(_ row: ObjectMap, _ key: String) -> String {
     (row[key] as? Int)?.formatted() ?? "—"

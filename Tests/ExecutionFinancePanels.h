@@ -2,6 +2,8 @@
 #include "../Desktop/executionpanel.h"
 #include "../Desktop/financepanel.h"
 #include "../Desktop/testprofile.h"
+#include <algorithm>
+#include <cstdio>
 
 // The Python test first checks the installed client's numeric output against
 // independent, fixed expectations. Compare the actual visible widget cells
@@ -101,8 +103,8 @@ bool check(Wait wait) {
         for (int i=0;i<wanted.size();++i) {
             const auto row=wanted.at(i).toObject();
             VERIFY_MIXED(rows->item(i,0) && rows->item(i,1));
-            VERIFY_MIXED(rows->item(i,0)->text()==row.value("title"));
-            VERIFY_MIXED(rows->item(i,1)->text()==row.value("value"));
+            VERIFY_MIXED(rows->item(i,0)->text()==row.value("title").toString());
+            VERIFY_MIXED(rows->item(i,1)->text()==row.value("value").toString());
             rows->setCurrentCell(i,0);
             const auto info=row.value("detail").toString();
             VERIFY_MIXED(!info.isEmpty());
@@ -111,7 +113,7 @@ bool check(Wait wait) {
             }));
         }
     }
-    qInfo()<<"PASS Qt execution hierarchy, direct and inclusive cells, finance components, budgets and shared plan";
+    std::puts("PASS Qt execution hierarchy, direct and inclusive cells, finance components, budgets and shared plan");
     return true;
 #undef VERIFY_MIXED
 }

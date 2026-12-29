@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import patch
 
 
-def tool(name):
-    file = Path(__file__).resolve().parents[1] / "Packaging/Qt" / (name + ".py")
+def tool(name, folder="Packaging/Qt"):
+    file = Path(__file__).resolve().parents[1] / folder / (name + ".py")
     spec = importlib.util.spec_from_file_location(name, file)
     module = importlib.util.module_from_spec(spec)
     with patch.object(sys, "path", [str(file.parent), *sys.path]):
@@ -25,9 +25,37 @@ runtime = tool("windows-runtime")
 release = tool("release_manifest")
 qa = tool("check_windows_stage")
 notices = tool("swift_notices")
+upgrade = tool("package_upgrade", "Tests")
 
 
 class PackagingTests(unittest.TestCase):
+    def test_upgrade_requires_verified_packages_before_extracting_or_installing(self):
+        self.assertEqual(set(upgrade.ASSETS), {"0.6.1", "0.7.0"})
+        with tempfile.TemporaryDirectory() as directory, patch.object(upgrade.subprocess, "run") as run:
+            root = Path(directory)
+            for version, hosts in upgrade.ASSETS.items():
+                self.assertEqual(set(hosts), {"darwin", "linux", "win32"})
+                releases = root / f"v{version}"
+                releases.mkdir()
+                for host, (suffix, checksum) in hosts.items():
+                    self.assertRegex(checksum, r"^[0-9a-f]{64}$")
+                    with self.subTest(version=version, host=host), patch.object(upgrade.sys, "platform", host):
+                        with self.assertRaises(FileNotFoundError):
+                            upgrade.prior_binary(root, version, root)
+                        (releases / f"AgentMeter-{version}-{suffix}").write_bytes(b"bad content")
+                        with self.assertRaisesRegex(RuntimeError, "download digest"):
+                            upgrade.prior_binary(root, version, root)
+            run.assert_not_called()
+
+    def test_windows_upgrade_requires_a_disposable_hosted_runner(self):
+        with patch.object(upgrade.sys, "platform", "win32"), patch.object(upgrade.subprocess, "run") as run:
+            for env in ({}, {"RUNNER_ENVIRONMENT": "self-hosted", "GITHUB_ACTIONS": "true"},
+                        {"RUNNER_ENVIRONMENT": "github-hosted"}):
+                with patch.dict(upgrade.os.environ, env, clear=True):
+                    with self.assertRaisesRegex(RuntimeError, "hosted CI runner"):
+                        upgrade.setup("unused", Path("unused"))
+            run.assert_not_called()
+
     def test_runtime_notices_are_available_offline_for_reviewed_release_kits(self):
         for host, version, count in (("win32", "6.4.4", 8), ("linux", "6.4.3", 5)):
             with self.subTest(host=host), tempfile.TemporaryDirectory() as directory:

@@ -618,7 +618,8 @@ def finance(call, ledger):
         assert summary[field] == overall[field], ("monthly summary", field)
     assert report["observed"]["billedUSD"] == 12.34 and report["subscriptions"]["monthlyUSD"] == 25
     assert report["local"]["minimumOperatingUSD"] == 1 and report["local"]["operatingUSD"] is None
-    assert [number(card["value"], True) for card in panel["cards"]] == [overall["estimatedUSD"], 12.34, 25, 1]
+    amounts = [number(card["value"], True) for card in panel["cards"]]
+    assert amounts == [overall["estimatedUSD"], 12.34, 25, 1], (amounts, overall["estimatedUSD"])
     assert panel["cards"][3]["value"].startswith("≥") and panel["cards"][0]["note"] == "25 priced"
     for label, key in [("records", "records"), ("local", "localRecords"), ("unpriced", "unpricedRecords")]:
         assert f"{overall[key]} {label}" in panel["coverage"]

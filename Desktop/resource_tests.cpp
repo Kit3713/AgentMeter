@@ -103,6 +103,9 @@ static int agentPolicy(const QString &directory, bool standalone)
         CHECK(live.collectionError.isEmpty() && live.engineMeter["recent"].toArray().size()==1);
         CHECK(live.agents().size()==1 && live.activity.size()==2);
         const auto projected=live.json("agents"," CX ");
+        CHECK(live.activityTotals()["recentOnly"]==1 && live.activityTotals()["busy"]==0);
+        CHECK(live.activityTotals()["recentSubagents"]==0 && live.activityTotals()["terminalJobs"]==0);
+        CHECK(projected["activityTotals"]==live.activityTotals());
         CHECK(projected["agents"].toObject().size()==1);
         const auto codex=projected["agents"].toObject().constBegin().value().toObject();
         CHECK(codex["last15mCachePct"]==0 && codex["last15mCacheKnown"]==1);

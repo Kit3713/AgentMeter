@@ -233,6 +233,7 @@ extension StorageDeviceTests {
   func testOrdinaryReportsNeverProbeOrInitializeHealthStorage() throws {
     try isolated {
       let result = try run(["--json"])
+      XCTAssertTrue(StorageDevices.text(result).contains("storage health --refresh"))
       XCTAssertEqual((result["native"] as? ObjectMap)?["state"] as? String,"not-checked")
       XCTAssertEqual((result["import"] as? ObjectMap)?["state"] as? String,"missing")
       XCTAssertEqual(try rows(result).count,0)
@@ -246,6 +247,26 @@ extension StorageDeviceTests {
       }
       _ = try run(["--clear"])
       XCTAssertFalse(fm.fileExists(atPath:StorageDeviceStore.directory.path))
+    }
+  }
+
+  func testPlainSummaryDistinguishesMeasuredWearStaleAndMissing() throws {
+    try isolated {
+      let one = try store("drive.json",raw(now,2_000_000,nil))
+      let result = try run(["--import",one])
+      let summary = StorageDevices.text(result)
+      XCTAssertTrue(summary.contains("Endurance used 7%"))
+      XCTAssertTrue(summary.contains("Lifetime host writes 1.024 TB"))
+      XCTAssertFalse(summary.contains("private-"))
+      XCTAssertFalse(summary.contains("synthetic-"))
+      let stale = StorageDevices.text(try run([],90_000))
+      XCTAssertTrue(stale.contains("stale"))
+      XCTAssertFalse(stale.contains("no-warning"))
+      var sensor = Reading(source:.linux,transport:.nvme,sampledAt:now)
+      sensor.temperatureC = 37
+      let text = StorageDevices.text(["devices":[sensor.json(now:now)]])
+      XCTAssertTrue(text.contains("Endurance used unknown"))
+      XCTAssertTrue(text.contains("Lifetime host writes unknown"))
     }
   }
 

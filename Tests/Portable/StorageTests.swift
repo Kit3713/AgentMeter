@@ -224,4 +224,142 @@ final class StorageTests: XCTestCase {
     XCTAssertEqual(mixed.provider,"Unknown")
     XCTAssertEqual(mixed.name,"Unknown")
   }
+
+  func testControllerComparisonIncludesOnlyCompleteNativeIntervals() throws {
+    try isolated { _ in
+      let start = now - 35
+      let before = sample(start,disk:2000).storageReading()
+      let straddle = sample(start+5,disk:999).storageReading()
+      let full = sample(start+15).storageReading()
+      let latest = sample(now,disk:0,direct:0,child:0).storageReading()
+      try saved([before,straddle,full,latest,sample(now+10,disk:5000).load])
+      let interval:ObjectMap = ["state":"measured","previousAt":start,"seconds":35]
+      let device:ObjectMap = ["origin":"native","sampledAt":now,"change":interval]
+      var imported = device, reset = device, old = device
+      imported["origin"] = "imported"
+      reset["change"] = ["state":"counter-reset"]
+      old["change"] = ["state":"measured","previousAt":now-91*86400] as ObjectMap
+      let document = StorageReport.withObservations(["devices":[device,device,imported,reset,old]],now:now)
+      let controllers = try XCTUnwrap(document["devices"] as? [ObjectMap])
+      for (index,item) in controllers.enumerated() {
+        let change = try XCTUnwrap(item["change"] as? ObjectMap)
+        if index > 1 { XCTAssertNil(change["observed"]); continue }
+        let sameWindow = try XCTUnwrap(change["observed"] as? ObjectMap)
+        XCTAssertEqual(sameWindow["scope"] as? String,"whole-machine")
+        XCTAssertEqual(sameWindow["measuredSeconds"] as? Int,20)
+        XCTAssertEqual(sameWindow["hostWriteBytes"] as? Int,100)
+        XCTAssertEqual(sameWindow["aiWriteBytes"] as? Int,36)
+        XCTAssertEqual(sameWindow["partial"] as? Bool,true)
+        XCTAssertEqual(sameWindow["from"] as? Int,start)
+        XCTAssertEqual(sameWindow["until"] as? Int,now)
+        XCTAssertNil(sameWindow["aiSharePct"])
+        XCTAssertNil(sameWindow["percentUsed"])
+      }
+    }
+  }
+
+  func testHealthAndOverviewAgreeAcrossIndependentPeriods() throws {
+    try isolated { _ in
+      try StorageDevices.$offline.withValue(true) {
+        let tag = Data(repeating:0x22,count:32)
+        func record(_ stamp:Int, _ units:String) throws {
+          var reading = StorageDeviceReading(source:.apple,transport:.nvme,sampledAt:stamp)
+          reading.localTag = tag
+          reading.unitsWritten = StorageCounter(units)
+          try StorageDeviceStore.save(StorageDeviceHistory(sampledAt:stamp,current:[reading]),imported:false)
+        }
+        try record(now-120,"1000")
+        try record(now,"1100")
+        try saved([sample(now-60,seconds:60).storageReading(),sample(now,seconds:60).storageReading()])
+        let standalone = try storageRequest(["health"])
+        let old = try storageRequest(["--since",String(now-86400),"--until",String(now-3600)])
+        XCTAssertTrue(try summary(old)["hostWriteBytes"] is NSNull)
+        let nested = try XCTUnwrap(old["devices"] as? ObjectMap)
+        for response in [standalone,nested] {
+          let row = try XCTUnwrap((response["devices"] as? [ObjectMap])?.first)
+          let change = try XCTUnwrap(row["change"] as? ObjectMap)
+          XCTAssertEqual(change["hostBytesWritten"] as? Int,51_200_000)
+          let observed = try XCTUnwrap(change["observed"] as? ObjectMap)
+          XCTAssertEqual(observed["hostWriteBytes"] as? Int,200)
+          XCTAssertEqual(observed["aiWriteBytes"] as? Int,72)
+          XCTAssertEqual(observed["coveragePct"] as? Double,100)
+          XCTAssertEqual(observed["partial"] as? Bool,false)
+          XCTAssertTrue(StorageCommand.text(response)?.contains("Whole machine") == true)
+        }
+      }
+    }
+  }
+
+  func testSchedulesRequireAnOptInAndReserveFailedAttempts() throws {
+    try isolated { _ in
+      let config = ["health","schedule","--every-hours","6"]
+      XCTAssertEqual(try storageRequest(config)["applied"] as? Bool,false)
+      XCTAssertFalse(fm.fileExists(atPath:StorageSchedule.file.path))
+      let isManual = try XCTUnwrap(storageRequest(["health"])["schedule"] as? ObjectMap)
+      XCTAssertEqual(isManual["state"] as? String,"manual")
+      let change = try storageRequest(config+["--apply"])
+      XCTAssertEqual(change["nextAt"] as? Int,now+21_600)
+      _ = try storageRequest(["footprint","schedule","--every-hours","24","--apply"])
+      let early = try StorageSchedule.performDue(now:now+21_599) { _ in XCTFail("too early") }
+      XCTAssertFalse(early)
+      var seen = [StorageSchedule.Topic]()
+      XCTAssertThrowsError(try StorageSchedule.performDue(now:now+21_600) { topic in
+        seen.append(topic)
+        throw EngineFailure("fixture")
+      })
+      XCTAssertFalse(try StorageSchedule.performDue(now:now+21_601) { _ in XCTFail("retry") })
+      XCTAssertEqual(seen,[.health])
+      _ = try storageRequest(["health","schedule","--every-hours","off","--apply"])
+      XCTAssertTrue(try StorageSchedule.performDue(now:now+100_000) { seen.append($0) })
+      XCTAssertEqual(seen,[.health,.footprint])
+      XCTAssertFalse(try StorageSchedule.performDue(now:now+100_001) { _ in XCTFail("backfill") })
+      XCTAssertFalse(fm.fileExists(atPath:StorageDeviceStore.directory.path))
+      for bad in [["0"],["06"],["6","--apply","--apply"],["24","--start"],["3"],["off","--path","/"]] {
+        XCTAssertThrowsError(try storageRequest(["footprint","schedule","--every-hours"] + bad))
+      }
+    }
+  }
+
+  func testDifferentCountersAndInvalidWindowsNeverPolluteTotals() throws {
+    try isolated { _ in
+      var item = sample(now-30,disk:1_000).storageReading()
+      item.storage?.basis = "other-os"
+      var missing = sample(now-20,disk:2_000).storageReading()
+      missing.storage?.observed = 0
+      try saved([item,missing,sample(now-10).storageReading()])
+      let totals = try summary(storageRequest())
+      XCTAssertEqual(totals["aiWriteBytes"] as? Int,36)
+      XCTAssertEqual(totals["hostWriteBytes"] as? Int,100)
+      XCTAssertTrue(totals["aiSharePct"] is NSNull)
+      XCTAssertEqual(totals["partial"] as? Bool,true)
+    }
+  }
+
+  #if os(macOS)
+  func testMacDiskCheckKeepsHostProcessAndControllerSeparate() throws {
+    let start = now-10
+    func device(_ t:Int, _ units:String) -> StorageDeviceHistory {
+      var drive = StorageDeviceReading(source:.apple,transport:.nvme,sampledAt:t)
+      drive.localTag = Data(repeating:9,count:32)
+      drive.unitsWritten = StorageCounter(units)
+      return StorageDeviceHistory(sampledAt:t,current:[drive])
+    }
+    let a = device(start,"1000"), b = device(now,"1002")
+    let one = sample(now,seconds:1,disk:150_000,direct:50_000,child:20_000)
+    let doc = StorageMacAudit.summarize(seconds:10,now:start,elapsed:10,samples:Array(repeating:one,count:10),
+                                       before:a,after:b)
+    XCTAssertEqual(doc["observedWriteBytes"] as? Int,1_500_000)
+    XCTAssertEqual(doc["aiWriteBytes"] as? Int,700_000)
+    XCTAssertEqual(doc["controllerWriteBytes"] as? Int,1_024_000)
+    XCTAssertTrue(doc["unassignedWriteBytes"] is NSNull)
+    XCTAssertNil(doc["aiSharePct"])
+    XCTAssertNil(StorageMacAudit.deviceBytes(a,device(now,"999")))
+    var multiple = b
+    multiple.current.append(b.current[0])
+    XCTAssertNil(StorageMacAudit.deviceBytes(a,multiple))
+    let gap = StorageMacAudit.summarize(seconds:10,now:start,elapsed:50,samples:[one],before:a,after:b)
+    XCTAssertEqual(gap["state"] as? String,"unavailable")
+    XCTAssertTrue(gap["aiWriteBytes"] is NSNull)
+  }
+  #endif
 }

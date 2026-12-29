@@ -12,6 +12,7 @@
 #include "Discovery.h"
 #include "LabGPU.h"
 #include "StorageDevice.h"
+#include "StorageDiskAudit.h"
 #include "Pricing.h"
 #include "ModelProfile.h"
 #include "EngineTypes.h"

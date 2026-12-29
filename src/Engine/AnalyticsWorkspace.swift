@@ -133,7 +133,8 @@ enum AnalyticsWorkspace {
     let known = row["known"] as? Int ?? 0
     let records = row["records"] as? Int ?? 0
     if row["state"] as? String == "partial" { text += "*" }
-    let reporting = String(known) + " / " + String(records)
+    let missing = row["missingHostMinutes"] as? Int ?? 0
+    let reporting = String(known) + " / " + String(records + missing)
     row["reading"] = text
     row["reporting"] = reporting
     var info: [String] = []
@@ -163,7 +164,10 @@ enum AnalyticsWorkspace {
     if let n = row["longestGapSeconds"] as? Int { info.append("Longest gap " + duration(n)) }
     row["detail"] = info.joined(separator: " · ")
     var tooltip = [title(query.metric) + " · " + text + (["%", "bytes", "bytes/s", "microUSD"].contains(unit) ? "" : " " + unit)]
-    tooltip.append(reporting + (query.hostMetric ? " samples measured" : " records reporting"))
+    tooltip.append(reporting + (query.hostMetric ? " host-minutes measured" : " records reporting"))
+    if query.hostMetric {
+      tooltip.append("\(missing) without a sample · \(records - known) without this counter")
+    }
     if let previous = row["previous"] as? [String: Any] {
       let earlier = formatted(previous["value"]) + (previous["state"] as? String == "partial" ? "*" : "")
       let change = formatted(row["delta"], delta: true)
@@ -171,7 +175,8 @@ enum AnalyticsWorkspace {
       row["change"] = change
       tooltip.append("Earlier " + earlier + " · Change " + change)
       if let known = previous["known"] as? Int, let records = previous["records"] as? Int {
-        tooltip.append("Earlier reporting  \(known) / \(records)")
+        let missing = previous["missingHostMinutes"] as? Int ?? 0
+        tooltip.append("Earlier reporting  \(known) / \(records + missing)")
       }
       if row["drillPeriod"] as? String == "previous" {
         tooltip.append("Open the earlier interval. The current period has no matching time bucket.")
@@ -207,7 +212,7 @@ enum AnalyticsWorkspace {
     } else {
       entries.append(card("Recorded output", (total["output"] as? Int)?.formatted(), "Tokens"))
     }
-    entries.append(card("Coverage", total["reporting"] as? String, query.hostMetric ? "Measured / samples" : "Reporting / records"))
+    entries.append(card("Coverage", total["reporting"] as? String, query.hostMetric ? "Measured / host-minutes" : "Reporting / records"))
     return entries
   }
 

@@ -62,6 +62,11 @@ enum EngineRouter {
     }
     if name == "help" || flags.contains("--help") || flags.contains("-h") {
       let verb = name == "help" ? (flags.first ?? "") : name
+      if verb == "storage" {
+        let topic = name == "help" ? flags.dropFirst().first : flags.first
+        let guides = ["folders":StorageFolders.help,"health":StorageDevices.help,"audit":StorageDiskAudit.help]
+        if let topic, let message = guides[topic] { return ["schema":1,"command":verb,"help":message] }
+      }
       guard let usage = help[verb] else { throw EngineFailure("Unknown command. See agentmeter --help.") }
       return ["schema":1, "command":verb, "help":usage]
     }
@@ -154,7 +159,9 @@ enum EngineRouter {
   /// distinction from a failed request, which only has an error on stderr.
   static func command(_ args:[String], now:Int = epoch(), desktop:Bool = false) throws -> (String,Int32) {
     let helpRequest = ["help","--help","-h"].contains(args.first ?? "")
-    let result = try query(args,now:now,payload:helpRequest && desktop ? ["qt":true] : [:])
+    let result = try StorageDiskAudit.$foregroundCLI.withValue(args.starts(with:["storage","audit"])) {
+      try query(args,now:now,payload:helpRequest && desktop ? ["qt":true] : [:])
+    }
     let stale = MonitorCommand.help[args.first ?? ""] != nil && result["stale"] as? Bool == true
     return (try output(args, result:result), stale ? 2 : 0)
   }

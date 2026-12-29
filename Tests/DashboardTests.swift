@@ -50,6 +50,75 @@ import SwiftUI
     precondition(store.inspector == nil && store.findRequested && store.page == .agents)
     print("PASS • stable launch IDs, contextual navigation, keyboard search, cycling and separate Storage / Live I/O")
   }
+  @MainActor static func storageDisplays() throws {
+    let url = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("storage-panel.fixture")
+    guard let report = try JSONSerialization.jsonObject(with:Data(contentsOf:url)) as? [String:Any],
+          let hardware = report["devices"] as? [String:Any],
+          var device = (hardware["devices"] as? [[String:Any]])?.first,
+          var delta = device["change"] as? [String:Any], var observed = delta["observed"] as? [String:Any]
+    else { fatalError("Storage panel fixture is incomplete") }
+    let display = StorageDriveDisplay(item:device)
+    precondition(display.status.contains(DiskFormat.percent(8)))
+    precondition(display.interval?.contains(DiskFormat.bytes(368_000_000_000)) == true)
+    let values = Dictionary(uniqueKeysWithValues:display.observationRows)
+    precondition(values["Host writes"]?.contains(DiskFormat.bytes(367_000_000_000)) == true)
+    precondition(values["AI process writes"]?.contains(DiskFormat.bytes(187_000_000_000)) == true)
+    precondition(values["AI process writes"]?.contains(DiskFormat.percent(84.79)) == true)
+    precondition(values["Direct apps"] == DiskFormat.bytes(153_000_000_000))
+    precondition(values["Child processes"] == DiskFormat.bytes(34_000_000_000))
+    precondition(display.observationNote.contains("Partial") && display.observationNote.contains("Wear cannot be assigned"))
+    device["percentUsed"] = 255
+    device["percentUsedAtLeast"] = true
+    observed["ioKind"] = "transfer"
+    delta["observed"] = observed
+    device["change"] = delta
+    let fallback = StorageDriveDisplay(item:device)
+    precondition(fallback.endurance == "≥" + DiskFormat.percent(255))
+    precondition(fallback.observationRows.contains { $0.0 == "AI transfers" } && fallback.observationNote.contains("network"))
+    delta["state"] = "counter-reset"
+    device["change"] = delta
+    let reset = StorageDriveDisplay(item:device)
+    precondition(reset.interval == nil && reset.observationRows.isEmpty && reset.comparisonNote != nil)
+
+    // No system probe. A single explicit consent gates each query, and the
+    // native cancel button must stop the same worker as a closed sheet.
+    func wait(_ ready: () -> Bool) {
+      let limit = Date(timeIntervalSinceNow:5)
+      while !ready() && Date() < limit { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.01)) }
+      precondition(ready())
+    }
+    let audit = StorageAuditController()
+    audit.start { _ in fatalError("No consent") }
+    precondition(audit.started == nil)
+    audit.allowed = true
+    audit.seconds = 12
+    audit.start { args in
+      precondition(args == ["storage","audit","--seconds","12","--start","--json"] && !Thread.isMainThread)
+      return ["state":"partial","elapsedMs":12000,"observedWriteBytes":30_000_000,
+              "controllerWriteBytes":NSNull(),"aiWriteBytes":20_000_000,
+              "directWriteBytes":0,"childWriteBytes":20_000_000,"notes":["Incomplete"]]
+    }
+    wait { audit.started == nil }
+    guard let result = audit.result else { fatalError("No disk result") }
+    precondition(!audit.allowed && result.status.contains("Partial") && result.notes == ["Incomplete"])
+    precondition(result.readings.map(\.value).suffix(5) == [DiskFormat.bytes(30_000_000),"—",DiskFormat.bytes(20_000_000),
+                                                          DiskFormat.bytes(0),DiskFormat.bytes(20_000_000)])
+    audit.start { _ in fatalError("Consent reused") }
+    let started = DispatchSemaphore(value:0)
+    audit.allowed = true
+    audit.start { _ in
+      started.signal()
+      let limit = Date(timeIntervalSinceNow:5)
+      while !Task.isCancelled && Date() < limit { Thread.sleep(forTimeInterval:0.005) }
+      precondition(Task.isCancelled)
+      return ["state":"reported","observedWriteBytes":500]
+    }
+    precondition(started.wait(timeout:.now()+5) == .success)
+    audit.stop()
+    wait { audit.started == nil }
+    precondition(audit.result?.status.contains("cancelled") == true && audit.result?.readings.isEmpty == true)
+    print("PASS • Storage device changes, matched process evidence, audit consent and cancellation")
+  }
   static func offlineActivity(_ fixture:URL) throws {
     let root = fixture.appendingPathComponent("offline-activity")
     let context = EngineContext(home:root,support:root.appendingPathComponent("storage"),sources:Source.defaults)
@@ -299,6 +368,7 @@ import SwiftUI
     precondition(home.resolvingSymlinksInPath().path == fixture.path)
     try ensureSupport()
     navigation()
+    try MainActor.assumeIsolated { try storageDisplays() }
     cacheDisplays()
     try retention(fixture)
     try offlineActivity(fixture)

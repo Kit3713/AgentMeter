@@ -164,6 +164,7 @@
   "devices": {
     "schema": 1,
     "sampledAt": 1798415970,
+    "schedule": { "state": "manual", "everyHours": null, "nextAt": null },
     "volumes": [
       {
         "role": "system",
@@ -198,7 +199,21 @@
           "hostBytesWritten": 368000000000,
           "hostBytesRead": 213000000000,
           "percentUsedPoints": 0,
-          "mediaErrors": 0
+          "mediaErrors": 0,
+          "observed": {
+            "from": 1798329600,
+            "until": 1798415970,
+            "hostWriteBytes": 367000000000,
+            "aiWriteBytes": 187000000000,
+            "directWriteBytes": 153000000000,
+            "childWriteBytes": 34000000000,
+            "measuredSeconds": 77700,
+            "observerSeconds": 73230,
+            "coveragePct": 89.96,
+            "observerCoveragePct": 84.79,
+            "partial": true,
+            "ioKind": "storage"
+          }
         },
         "origin": "native",
         "hostBytesWrittenExact": "78200000000000"
@@ -231,18 +246,21 @@
             "name": "Build products",
             "logicalBytes": 71000000000,
             "allocatedBytes": 71000000000,
+            "allocatedGrowthBytes": 28000000000,
             "growthBytes": 28000000000
           },
           {
             "name": "Dependencies",
             "logicalBytes": 53000000000,
             "allocatedBytes": 53000000000,
+            "allocatedGrowthBytes": 6000000000,
             "growthBytes": 6000000000
           },
           {
             "name": "Version control",
             "logicalBytes": 14000000000,
             "allocatedBytes": 14000000000,
+            "allocatedGrowthBytes": 1000000000,
             "growthBytes": 1000000000
           }
         ],
@@ -251,6 +269,7 @@
             "name": "build",
             "logicalBytes": 71000000000,
             "allocatedBytes": 71000000000,
+            "allocatedGrowthBytes": 28000000000,
             "growthBytes": 28000000000
           }
         ],
@@ -294,13 +313,19 @@
   },
   "footprint": {
     "state": "reported",
+    "schedule": { "state": "manual", "everyHours": null, "nextAt": null },
     "at": 1798410600,
+    "baselineAt": 1798324200,
     "usedBytes": 1577200000000,
     "allocatedBytes": 393600000000,
     "logicalBytes": 402000000000,
     "sharePct": 24.96,
     "growthBytes": 21800000000,
     "partial": false,
+    "history": [
+      { "at": 1798324200, "allocatedBytes": 371800000000, "usedBytes": 1500000000000 },
+      { "at": 1798410600, "allocatedBytes": 393600000000, "usedBytes": 1577200000000 }
+    ],
     "rows": [
       {
         "label": "Local models",

@@ -138,6 +138,8 @@ final class AgentPolicyTests: IndexFixture {
         "live":true,"unlimited":true,"cores":2,"signals":[signal],"impact":["processes":[process]]],
         owner:nil,visitor:{ _,_ in })
       XCTAssertTrue((projected["active"] as? [ObjectMap])?.isEmpty == true)
+      XCTAssertEqual(projected["activityTotals"] as? [String:Int],
+                     ["busy":0,"recentOnly":0,"recentSubagents":0,"terminalJobs":0])
       let waits = try XCTUnwrap(projected["waiting"] as? [ObjectMap])
       XCTAssertEqual(waits.count,1)
       XCTAssertEqual(waits.first?["waiting"] as? Bool,true)

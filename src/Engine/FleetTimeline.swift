@@ -96,6 +96,25 @@ enum FleetTimeline {
     try record(result, now: now)
   }
 
+  static let hostStatement = """
+    INSERT INTO hosts VALUES(?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET
+      alias=excluded.alias, platform=excluded.platform, version=excluded.version,
+      observed=excluded.observed, partial=excluded.partial, via=excluded.via
+      WHERE excluded.observed>hosts.observed
+    """
+
+  static func saveHost(_ db:IndexDatabase, _ statement:OpaquePointer,
+                       report:MachineReport, route:String) throws {
+    try db.check(db.bind(statement, 1, report.historyKey))
+    try db.check(db.bind(statement, 2, report.id))
+    try db.check(db.bind(statement, 3, report.platform))
+    try db.check(db.bind(statement, 4, report.agentMeterVersion ?? ""))
+    try db.check(db.bind(statement, 5, report.timestamp))
+    try db.check(db.bind(statement, 6, report.partial ? 1 : 0))
+    try db.check(db.bind(statement, 7, route))
+    try db.step(statement)
+  }
+
   /// A watcher calls this after validation. A repeat observation schedules no
   /// full-history rescan. Indexed expiration keeps the footprint independent
   /// of the lifetime of the installation.
@@ -105,27 +124,14 @@ enum FleetTimeline {
     }
     guard !reports.isEmpty, let db = try database(file, write: true) else { return }
     try db.withTransaction {
-      let record = try db.prepare("""
-        INSERT INTO hosts VALUES(?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET
-          alias=excluded.alias, platform=excluded.platform, version=excluded.version,
-          observed=excluded.observed, partial=excluded.partial, via=excluded.via
-          WHERE excluded.observed>hosts.observed
-        """)
+      let record = try db.prepare(hostStatement)
       defer { sqlite3_finalize(record) }
       for report in reports {
-        let key = report.historyKey
         let route = inventory.connections[report.id.lowercased()] ?? "folder"
-        try db.check(db.bind(record, 1, key))
-        try db.check(db.bind(record, 2, report.id))
-        try db.check(db.bind(record, 3, report.platform))
-        try db.check(db.bind(record, 4, report.agentMeterVersion ?? ""))
-        try db.check(db.bind(record, 5, report.timestamp))
-        try db.check(db.bind(record, 6, report.partial ? 1 : 0))
-        try db.check(db.bind(record, 7, route))
-        try db.step(record)
+        try saveHost(db,record,report:report,route:route)
         var points = report.history ?? []
         if points.last?.first != report.timestamp { points.append(report.point) }
-        try savePoints(db, key: key, points: points, now: now)
+        try savePoints(db, key: report.historyKey, points: points, now: now)
       }
       try expire(db, now: now)
     }

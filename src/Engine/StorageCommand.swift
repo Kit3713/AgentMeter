@@ -7,8 +7,10 @@ enum StorageCommand {
     agentmeter storage [--since 24h|7d|30d|90d|YYYY-MM-DD|UNIX] [--until YYYY-MM-DD|UNIX]
       [--timezone ZONE] [--bucket hour|day] [--limit 1..100] [--labels] [--compact] [--json | --csv]
     agentmeter storage budget [--weekly-tb 1.5|off] [--apply] [--json]
+    agentmeter storage audit --seconds 1..30 --start [--json]   Foreground OS disk check
     agentmeter storage footprint [scan] [--json]
     agentmeter storage health [--refresh | --import FILE [--import FILE ...] | --clear] [--json]
+    agentmeter storage (health|footprint) schedule --every-hours 6|24|off [--apply] [--json]
     agentmeter storage folders list [--labels] [--json]
     agentmeter storage folders add --path ABSOLUTE [--alias NAME] [--every-hours 6|24|off] [--apply] [--json]
     agentmeter storage folders schedule (--id ID | --alias NAME) --every-hours 6|24|off [--apply] [--json]
@@ -23,6 +25,7 @@ enum StorageCommand {
     --labels reveals local process and directory names. CSV includes time
     buckets only. --compact omits labels, charts, devices and directory scans.
     footprint scan measures allocated space in known AI data folders by metadata.
+    Each schedule is manual by default. Regular health checks can wake a device.
     Folder changes never delete the files being measured. A shared project's
     growth does not prove the agent caused it. Health snapshots are device-wide.
     """
@@ -33,9 +36,13 @@ enum StorageCommand {
       return try EngineContext.$active.withValue(context) { try run(args,now:now) }
     }
     let tail = Array(args.dropFirst())
+    if let first = args.first, let topic = StorageSchedule.Topic(rawValue:first), tail.first == "schedule" {
+      return try StorageSchedule.command(topic,Array(tail.dropFirst()),now:now)
+    }
     switch args.first {
     case "budget": return try StorageBudget.command(tail)
-    case "health": return try StorageDevices.action(tail,now:now)
+    case "health": return try StorageReport.withObservations(StorageDevices.action(tail,now:now),now:now)
+    case "audit": return try StorageDiskAudit.action(tail,now:now)
     case "folders": return try StorageFolders.action(tail,now:now)
     case "footprint": return try StorageFootprint.action(tail,now:now)
     default: break
@@ -49,7 +56,6 @@ enum StorageCommand {
     }
     if args.contains("--csv") { return ["csv":StorageReport.csv(result)] }
     if !options.compact {
-      result["devices"] = StorageDevices.report(now:now)
       result["footprint"] = StorageFootprint.report(now:now)
       do {
         result["folders"] = try StorageFolders.report(now:now, since:options.period.lowerBound,
@@ -63,7 +69,8 @@ enum StorageCommand {
   }
 
   static func text(_ result:ObjectMap) -> String? {
-    guard let s = result["summary"] as? ObjectMap else { return nil }
+    if let log = StorageDiskAudit.text(result) { return log }
+    if result["volumes"] != nil { return StorageDevices.text(result) }
     func unit(_ value:Any?) -> String {
       guard let n = value as? Int else { return "—" }
       for (suffix,divisor) in [("TB",1e12),("GB",1e9),("MB",1e6),("kB",1e3)] {
@@ -71,6 +78,26 @@ enum StorageCommand {
       }
       return "\(n) B"
     }
+    if let rows = result["rows"] as? [ObjectMap], let note = result["note"] as? String {
+      var lines = ["AI tool folders · \(result["state"] as? String ?? "unavailable")" +
+                   (result["stale"] as? Bool == true ? " · stale" : "")]
+      if let total = result["allocatedBytes"] as? Int {
+        var amount = "Allocated \(unit(total))"
+        if let pct = result["sharePct"] as? Double {
+          amount += String(format:" · %.2f%% of used space",pct) + " (\(unit(result["usedBytes"])))"
+        }
+        if let growth = result["growthBytes"] as? Int { amount += " · Change \(unit(growth))" }
+        lines.append(amount)
+      }
+      for row in rows {
+        var line = "\(row["label"] as? String ?? "Folder") · \(unit(row["allocatedBytes"]))"
+        if let growth = row["growthBytes"] as? Int { line += " · Change \(unit(growth))" }
+        if let state = row["state"] as? String, state != "reported" { line += " · " + state }
+        lines.append(line)
+      }
+      return (lines + [note]).joined(separator:"\n")
+    }
+    guard let s = result["summary"] as? ObjectMap else { return nil }
     let label = result["ioKind"] as? String == "transfer" ? "AI transfers":"AI-linked process writes"
     var lines = ["Host writes \(unit(s["hostWriteBytes"])) · \(label) \(unit(s["aiWriteBytes"]))",
                  "Direct \(unit(s["directWriteBytes"])) · Children \(unit(s["childWriteBytes"])) · AgentMeter \(unit(s["monitorWriteBytes"]))"]

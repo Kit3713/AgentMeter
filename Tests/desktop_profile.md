@@ -12,7 +12,7 @@ ctest --test-dir build-desktop -C Release -R '^isolated-desktop$' --output-on-fa
 
 If Python was unavailable at CMake configuration time, run `python3 Tests/desktop_profile.py DESKTOP_EXECUTABLE CLI_EXECUTABLE` with paths to the same build. On macOS supply the executable inside `AgentMeterDesktop.app/Contents/MacOS`. The test requires the Qt offscreen platform plugin and permission to open local sockets. It does not use SSH or a network server.
 
-The script creates two temporary profiles with distinct synthetic totals. It checks rejected overrides, the nine main keyboard shortcuts, all six workspace pages at narrow and wide sizes, scroll behavior, the floating widget, separate settings, live console queries and actual second-process window restoration. The first process uses `--test-dashboard` to drive the offscreen exercise. This flag requires an isolated profile and the offscreen plugin. The second process launches without flags.
+The script creates two temporary profiles with distinct synthetic totals. It checks rejected overrides, the seven sections and fifteen views at narrow and wide sizes, keyboard shortcuts, scroll behavior, the floating widget, separate settings, live console queries and actual second-process window restoration. It also changes a heading and the selector width in one event to verify that exactly one tab bar or picker appears. The first process uses `--test-dashboard` to drive the offscreen exercise. This flag requires an isolated profile and the offscreen plugin. The second process launches without flags.
 
 ## Windows tray check
 

@@ -99,6 +99,15 @@ if(WIN32)
     target_include_directories(quota_terminal_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
     add_test(NAME quota-terminal COMMAND quota_terminal_test)
     set_tests_properties(quota-terminal PROPERTIES TIMEOUT 15)
+    # Replace the Windows event/counter sources at compile time. This test
+    # never opens a machine-wide trace or collects the runner's disk traffic.
+    add_executable(disk_audit_windows_test ../Tests/DiskAuditWindows.c ../SharedCore/StorageDiskAudit.c)
+    set_target_properties(disk_audit_windows_test PROPERTIES
+        C_STANDARD 11 C_STANDARD_REQUIRED TRUE AUTOMOC OFF AUTOUIC OFF)
+    target_include_directories(disk_audit_windows_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
+    target_link_libraries(disk_audit_windows_test PRIVATE advapi32)
+    add_test(NAME disk-audit-windows COMMAND disk_audit_windows_test)
+    set_tests_properties(disk-audit-windows PROPERTIES TIMEOUT 15)
 endif()
 if(AGENTMETER_CLI_ONLY)
     return()

@@ -7,7 +7,7 @@ var appFiles = [
   "ProviderView.swift", "Views.swift", "LocalView.swift", "DirectFleet.swift",
   "PhoneView.swift", "Setup.swift", "AnalyticsView.swift", "ExecutionView.swift",
   "FinanceView.swift", "FleetControlView.swift", "IncidentsView.swift", "LabView.swift", "OperationsView.swift",
-  "StorageView.swift",
+  "StorageView.swift", "StorageAuditView.swift",
 ]
 var products: [Product] = [
   .library(name: "AgentMeterEngine", type: .dynamic, targets: ["AgentMeterEngine"]),
@@ -26,6 +26,7 @@ var targets: [Target] = [
             .linkedLibrary("dl", .when(platforms: [.linux])),
             .linkedLibrary("advapi32", .when(platforms: [.windows])),
             .linkedLibrary("bcrypt", .when(platforms: [.windows])),
+            .linkedLibrary("pdh", .when(platforms: [.windows])),
             .linkedLibrary("dnsapi", .when(platforms: [.windows])),
             .linkedLibrary("ws2_32", .when(platforms: [.windows])),
           ]),

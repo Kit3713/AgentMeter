@@ -219,9 +219,12 @@ enum MonitorCommand {
         a.matches(opts.filter,title:names[a.id] ?? "")
     }.sorted { $0.last == $1.last ? $0.id < $1.id : $0.last > $1.last }
     let shown = Array(matches.prefix(opts.limit ?? matches.count))
-    var result:ObjectMap = ["busy":s.busyCount,"recentOnly":s.recent.count-s.busyCount,
-      "estimatedAgents":s.estimatedAgents,"recentSubagents":s.childCount,"terminalJobs":s.jobCount,
-      "view":opts.view,"matches":matches.count,"truncated":shown.count < matches.count]
+    let totals = s.activityTotals
+    var result:ObjectMap = totals
+    result["estimatedAgents"] = s.estimatedAgents
+    result["view"] = opts.view
+    result["matches"] = matches.count
+    result["truncated"] = shown.count < matches.count
     func state(_ a: Agent) -> String {
       a.activityState(now:s.updated,waiting:opts.view == "waiting")
     }
@@ -241,7 +244,7 @@ enum MonitorCommand {
     }
     if opts.json { return result }
     var lines = ["\(opts.view) · \(matches.count) matching sessions · machine totals below",
-      "\(flags)≈\(s.estimatedAgents) active agents · \(s.busyCount) busy · \(s.recent.count-s.busyCount) recent · \(s.childCount) recent subagents · \(s.jobCount) terminal jobs • tokens today"]
+      "\(flags)≈\(s.estimatedAgents) active agents · \(totals["busy",default:0]) busy · \(totals["recentOnly",default:0]) recent · \(totals["recentSubagents",default:0]) recent subagents · \(totals["terminalJobs",default:0]) terminal jobs • tokens today"]
     for a in shown {
       let label = opts.compact ? "" : names[a.id].map { "  " + $0 } ?? ""
       lines.append("\(keys[a.provider]) \(a.model) \(a.id) \(a.counts.total) \(state(a)) \(duration(now-a.last)) ago\(label)")

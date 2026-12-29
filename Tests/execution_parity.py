@@ -278,10 +278,16 @@ def exercise(executable, qt_panels, swift_panels):
             assert CANARY.encode() not in path.read_bytes()
         if qt_panels or swift_panels:
             put(root / "execution-parity.json", dict(tree=tree, finance=finance))
-            for tester in (qt_panels, swift_panels):
+            for tester, marker in ((qt_panels, b"Qt execution hierarchy"),
+                                   (swift_panels, b"SwiftUI direct and inclusive execution")):
                 if tester:
                     install_snapshots(root, meter)
-                    subprocess.run([str(tester.resolve()), "--execution-parity"], env=env, check=True, timeout=90)
+                    panel = subprocess.run([str(tester.resolve()), "--execution-parity"], env=env,
+                                           stdout=subprocess.PIPE, timeout=90, check=True)
+                    # An older test binary can ignore the new option and run
+                    # a general smoke test. Require this fixture's own proof.
+                    assert marker in panel.stdout and CANARY.encode() not in panel.stdout, tester.name
+                    print(panel.stdout.decode().strip())
         print("PASS •", executable.name, "mixed execution and finance, direct/branch totals and 6 disjoint records")
         return tree["overall"]
 

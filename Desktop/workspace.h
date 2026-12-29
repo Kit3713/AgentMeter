@@ -61,14 +61,22 @@ class SectionTabs final : public QWidget {
     QTabBar *tabs = new QTabBar(this);
     QComboBox *chooser = new QComboBox(this);
     int section = -1;
+    bool fitting = false;
 
     void fit()
     {
+        // Showing a child can synchronously activate the toolbar's layout
+        // and resize us. Hiding that child before show() returns can leave
+        // both selectors visible. Finish this switch before fitting again.
+        if (fitting) return;
+        const QScopedValueRollback<bool> guard(fitting, true);
         const bool compact = tabs->sizeHint().width() > width();
         const bool restoreFocus = tabs->hasFocus() || chooser->hasFocus();
         tabs->setVisible(!compact);
         chooser->setVisible(compact);
         if (restoreFocus) (compact ? static_cast<QWidget *>(chooser) : tabs)->setFocus();
+        if (compact != (tabs->sizeHint().width() > width()))
+            QMetaObject::invokeMethod(this, &SectionTabs::fit, Qt::QueuedConnection);
     }
     void select(int index)
     {

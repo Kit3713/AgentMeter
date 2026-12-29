@@ -4,8 +4,10 @@ import AgentMeterCore
 enum StorageDevices {
   static let help = """
     agentmeter storage health [--refresh | --import FILE [--import FILE ...] | --clear] [--json]
+    agentmeter storage health schedule --every-hours 6|24|off [--apply] [--json]
     Show current filesystem space and the last locally saved health observations.
     --refresh requests passive OS health metadata once, without elevation.
+    Optional checks can wake a drive. A schedule requires --apply and a running collector.
     Repeat --import FILE to replace the imported batch with up to 16 local smartctl JSON reports.
     --clear forgets imported readings. No command runs a disk test or changes device settings.
     """
@@ -59,6 +61,8 @@ enum StorageDevices {
       } catch { result[field] = ["state":"unavailable"] }
     }
     result["devices"] = devices
+    let latest = (result["native"] as? ObjectMap)?["sampledAt"] as? Int
+    result["schedule"] = StorageSchedule.status(.health,latest:latest)
     result["note"] = "Volumes can share free space. Never add overlapping device totals. Host writes cover all workloads and exclude internal flash writes. Wear is a device estimate and can exceed 100%."
     return result
   }
@@ -90,7 +94,7 @@ enum StorageDevices {
     return report(now:now)
   }
 
-  static func refresh(now: Int) -> StorageDeviceHistory {
+  static func refresh(now: Int, transientKey: [UInt8]? = nil) -> StorageDeviceHistory {
     #if os(macOS)
     let source: StorageDeviceReading.Source = .apple
     #elseif os(Windows)
@@ -98,7 +102,7 @@ enum StorageDevices {
     #else
     let source: StorageDeviceReading.Source = .linuxNVMe
     #endif
-    let key = StorageDeviceStore.key() ?? []
+    let key = transientKey ?? StorageDeviceStore.key() ?? []
     let maximum = Int32(AM_STORAGE_DEVICE_LIMIT)
     var raw = Array(repeating:AMStorageNVMe(),count:Int(maximum))
     var coverage = AMStorageCoverage()
@@ -157,5 +161,74 @@ enum StorageDevices {
       if reading.valid { snapshot.current.append(reading) }
     }
     if folders.count > 128 { snapshot.truncated = true }
+  }
+}
+
+extension StorageDevices {
+  /// Same units and missing-value policy as the JSON result, without printing
+  /// an entire counter history on an interactive terminal.
+  static func text(_ report: ObjectMap) -> String {
+    func bytes(_ row: ObjectMap, _ key: String) -> String {
+      if let value = row[key] as? Int {
+        for (label,scale) in [("TB",1e12),("GB",1e9),("MB",1e6),("kB",1e3)] where Double(value) >= scale {
+          return String(format:"%.3f ",Double(value)/scale) + label
+        }
+        return "\(value) B"
+      }
+      return (row[key+"Exact"] as? String).map { $0 + " B" } ?? "unknown"
+    }
+    func state(_ key: String) -> String {
+      ((report[key] as? ObjectMap)?["state"] as? String ?? "unknown").replacingOccurrences(of:"-",with:" ")
+    }
+    var lines = [String]()
+    for volume in report["volumes"] as? [ObjectMap] ?? [] {
+      let label = volume["role"] as? String == "data" ? "AgentMeter data" : "System"
+      let basis = volume["callerQuotaBasis"] as? Bool == true ? " · caller quota basis" : ""
+      if volume["state"] as? String == "reported" {
+        lines.append("\(label) · \(bytes(volume,"availableBytes")) available of \(bytes(volume,"totalBytes"))\(basis)")
+      } else { lines.append(label + " · " + (volume["state"] as? String ?? "unavailable")) }
+    }
+    lines.append("Native \(state("native")) · Imported \(state("import"))")
+    let date = ISO8601DateFormatter()
+    for row in report["devices"] as? [ObjectMap] ?? [] {
+      guard let source = row["source"] as? String, let scope = row["scope"] as? String,
+            let at = row["sampledAt"] as? Int else { continue }
+      let instant = date.string(from:Date(timeIntervalSince1970:Double(at)))
+      let health = row["state"] as? String == "stale" ? "stale" : row["health"] as? String ?? "unknown"
+      lines.append("\(source) · \(scope) · \(health) · \(instant)")
+      let limit = row["percentUsedAtLeast"] as? Bool == true ? "≥" : ""
+      let used = (row["percentUsed"] as? Int).map { "\(limit)\($0)%" } ?? "unknown"
+      lines.append("  Endurance used \(used) · Lifetime host writes \(bytes(row,"hostBytesWritten"))")
+      var detail = [String]()
+      if let c = row["temperatureC"] as? Double { detail.append(String(format:"%.2f °C",c)) }
+      if let spare = row["availableSparePct"] as? Int { detail.append("\(spare)% spare") }
+      if let errors = row["mediaErrorsExact"] as? String { detail.append("Media errors " + errors) }
+      if let mask = row["criticalWarning"] as? Int, mask != 0 { detail.append("Warning mask \(mask)") }
+      if !detail.isEmpty { lines.append("  " + detail.joined(separator:" · ")) }
+      if let delta = row["change"] as? ObjectMap, let state = delta["state"] as? String {
+        if state == "measured", let seconds = delta["seconds"] as? Int {
+          var parts = [String]()
+          if delta["hostBytesWrittenExact"] is String {
+            parts.append(bytes(delta,"hostBytesWritten") + " host writes")
+          }
+          if let wear = delta["percentUsedPoints"] as? Int, wear > 0 {
+            parts.append("Endurance used +\(wear) percentage " + (wear == 1 ? "point" : "points"))
+          }
+          if let errors = delta["mediaErrorsExact"] as? String { parts.append("+\(errors) media errors") }
+          if !parts.isEmpty { lines.append("  Over \(seconds)s · " + parts.joined(separator:" · ")) }
+          if let observed = delta["observed"] as? ObjectMap {
+            let label = observed["ioKind"] as? String == "transfer" ? "AI transfers" : "AI process writes"
+            lines.append("  Whole machine during this interval · \(bytes(observed,"hostWriteBytes")) host · \(bytes(observed,"aiWriteBytes")) \(label)")
+            lines.append(String(format:"  Coverage · %.1f%% host · %.1f%% processes",
+              observed["coveragePct"] as? Double ?? 0,observed["observerCoveragePct"] as? Double ?? 0))
+          }
+        } else if state != "stale" {
+          lines.append("  Change · " + state.replacingOccurrences(of:"-",with:" "))
+        }
+      }
+    }
+    if state("native") == "not checked" { lines.append("Use storage health --refresh to request one local check.") }
+    if let note = report["note"] as? String { lines.append(note) }
+    return lines.joined(separator:"\n")
   }
 }
