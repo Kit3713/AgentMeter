@@ -26,6 +26,7 @@ var targets: [Target] = [
             .linkedLibrary("dl", .when(platforms: [.linux])),
             .linkedLibrary("advapi32", .when(platforms: [.windows])),
             .linkedLibrary("bcrypt", .when(platforms: [.windows])),
+            .linkedLibrary("cfgmgr32", .when(platforms: [.windows])),
             .linkedLibrary("pdh", .when(platforms: [.windows])),
             .linkedLibrary("dnsapi", .when(platforms: [.windows])),
             .linkedLibrary("ws2_32", .when(platforms: [.windows])),

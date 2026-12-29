@@ -8,10 +8,24 @@ import CSQLite
 /// Pages are complete UTC minutes, never deltas computed from the most
 /// recent daily counters. Only the target's own archive can be exported.
 enum FleetSync {
+  /// Pair one accepted impact only. A running collector, a duplicate minute
+  /// or a failed writer lease must not trigger another local evidence scan.
+  static func observe(impact:Impact, now:Int, indexedPartial:Bool? = nil,
+                      meter:() -> Meter?) -> ObjectMap {
+    record(impact.load,now:now,indexedPartial:indexedPartial) { _ in
+      StorageWatch.shared.reading(impact,meter:meter(),now:now)
+    }
+  }
+
   // The opt-in headless watcher writes the same local samples as the
   // dashboard. It never publishes a dashboard snapshot or claims a work
   // queue, and yields to a running collector or an existing minute.
   static func observe(_ load: Load?, now: Int, indexedPartial: Bool? = nil) -> [String:Any] {
+    record(load,now:now,indexedPartial:indexedPartial) { $0 }
+  }
+
+  private static func record(_ load:Load?, now:Int, indexedPartial:Bool?,
+                             prepare:(Load) -> Load) -> ObjectMap {
     func skipped(_ reason: String) -> [String:Any] {
       ["state":reason, "recorded":false, "partial":true]
     }
@@ -21,7 +35,7 @@ enum FleetSync {
     }
     do {
       try ensureSupport()
-      return try IndexLease.withWriter(Archive.file) {
+      let result:ObjectMap = try IndexLease.withWriter(Archive.file) {
         if let current = ExecutionSnapshot.read(Impact.self,Impact.file),
            ExecutionSnapshot.state(current.load.t,now:now) == "fresh" {
           return skipped("collector")
@@ -29,21 +43,23 @@ enum FleetSync {
         let db = try Archive(write:true,resolveSessions:false)
         let minute = load.t - load.t % 60
         if try !db.loads(minute,minute+60).isEmpty { return skipped("already-sampled") }
+        let sample = prepare(load)
         let partial: Bool
         if let indexedPartial {
           // A Qt hub already ingested usage while making the same report.
-          try db.save([],changes:[:],samples:[load])
+          try db.save([],changes:[:],samples:[sample])
           partial = indexedPartial
         } else {
-          let update = try UsageIndex.update(db, now:now, budgetMS:400, samples:[load])
+          let update = try UsageIndex.update(db, now:now, budgetMS:400, samples:[sample])
           partial = update.partial
         }
         guard try db.loads(minute,minute+60).contains(where: { $0.t == load.t }) else {
           return skipped("unavailable")
         }
-        StorageSchedule.enqueue(now,profile:support,includeProjects:false)
         return ["state":"recorded", "recorded":true, "timestamp":load.t, "partial":partial]
       }
+      if result["recorded"] as? Bool == true { StorageSchedule.runDue(now,profile:support) }
+      return result
     } catch IndexDatabase.Failure.busy { return skipped("busy") }
     catch { return skipped("unavailable") }
   }

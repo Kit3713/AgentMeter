@@ -1,17 +1,6 @@
 import Foundation
 
-/// Stream the index, even for --since all. Missing rates never add a zero to
-/// an average, and a gap in collection does not become observed wall time.
-private struct ResourceHistory {
-  let interval: Range<Int>
-  var samples = 0, invalid = 0, skewed = 0
-  var observed = 0.0, cpuSeconds = 0.0, coreSeconds = 0.0, machineSeconds = 0.0
-  var runtimeSeconds = 0.0, runtimeCoreSeconds = 0.0, runtimeUnknown = false
-  var peakCPU: Double?, peakAt: Int?, peakMemory: Int?
-  var totals = [String: Int](), reported = [String: Int]()
-  var first: Int?, last: Int?, coveredSeconds = 0
-  var legacyProcessIO = false
-
+enum ArchiveProcessIO {
   // Linux used to read /proc/PID/io, whose totals can include the same
   // child's work after a wait. Host-only samples carry no process evidence.
   static func inclusive(_ load:Load) -> Bool {
@@ -27,6 +16,19 @@ private struct ResourceHistory {
     result["ioSource"] = "Linux process counters including legacy inclusive I/O"
     result["legacyProcessIO"] = true
   }
+}
+
+/// Stream the index, even for --since all. Missing rates never add a zero to
+/// an average, and a gap in collection does not become observed wall time.
+private struct ResourceHistory {
+  let interval: Range<Int>
+  var samples = 0, invalid = 0, skewed = 0
+  var observed = 0.0, cpuSeconds = 0.0, coreSeconds = 0.0, machineSeconds = 0.0
+  var runtimeSeconds = 0.0, runtimeCoreSeconds = 0.0, runtimeUnknown = false
+  var peakCPU: Double?, peakAt: Int?, peakMemory: Int?
+  var totals = [String: Int](), reported = [String: Int]()
+  var first: Int?, last: Int?, coveredSeconds = 0
+  var legacyProcessIO = false
 
   static let metrics: [(String, KeyPath<Load, Int?>)] = [
     ("read", \.read), ("written", \.written), ("direct", \.direct), ("children", \.children),
@@ -41,7 +43,7 @@ private struct ResourceHistory {
   mutating func append(_ load: Load) throws {
     guard Self.valid(load), interval.contains(load.t) else { invalid += 1; return }
     samples += 1
-    if Self.inclusive(load) { legacyProcessIO = true }
+    if ArchiveProcessIO.inclusive(load) { legacyProcessIO = true }
     if load.sampleSkew == true { skewed += 1 }
     observed += load.seconds
     let start = max(interval.lowerBound, load.t + 1 - max(1, Int(load.seconds.rounded())))
@@ -97,7 +99,7 @@ private struct ResourceHistory {
       result[name] = totals[name] as Any? ?? NSNull()
       result[name + "Samples"] = reported[name] ?? 0
     }
-    if legacyProcessIO { Self.markInclusive(&result) }
+    if legacyProcessIO { ArchiveProcessIO.markInclusive(&result) }
     return result
   }
 }
@@ -122,13 +124,13 @@ extension ProcessReport {
             "tokens": traffic.tokens, "records": traffic.records, "attribution": "time overlap only",
             "ioSource": ResourceSource.io, "diskSource": ResourceSource.disk,
           ]
-          if ResourceHistory.inclusive(l) { ResourceHistory.markInclusive(&result) }
+          if ArchiveProcessIO.inclusive(l) { ArchiveProcessIO.markInclusive(&result) }
           if !options.compact { result["tokensByModel"] = traffic.byModel }
           return result
         }
         guard let interval = options.interval else { throw EngineFailure(guide) }
         var summary = ResourceHistory(interval: interval)
-        try db.visitLoads(interval.lowerBound, interval.upperBound) { try summary.append($0) }
+        try db.visitLoads(interval.lowerBound, interval.upperBound, storage:.totals) { try summary.append($0) }
         return summary.json
       }
     } catch let error as EngineFailure { throw error }

@@ -65,7 +65,7 @@ final class FleetToolCache:IndexDatabase {
   }
 
   static func read(_ binding:Binding,query:FleetToolQuery,now:Int) throws -> FleetInspection {
-    guard fm.fileExists(atPath:file.path) else { throw FleetTools.cacheMiss }
+    guard !query.liveOnly, query.quotaWait == nil, fm.fileExists(atPath:file.path) else { throw FleetTools.cacheMiss }
     let database = try FleetToolCache(write:false)
     let stmt = try database.prepare("""
       SELECT response,checked,expiry,grantID FROM snapshots
@@ -82,7 +82,7 @@ final class FleetToolCache:IndexDatabase {
       guard sqlite3_column_bytes(row,0) <= 524_288,
             let value = try? JSONDecoder().decode(FleetInspection.self,from:Data(database.string(row,0).utf8)),
             value.query == query, value.sampledAt == database.int(row,1), value.expiresAt == database.int(row,2),
-            value.grant == database.string(row,3), value.valid(at:now),
+            value.grant == database.string(row,3), value.valid(at:now), value.unavailable == nil,
             value.actor == binding.actor, value.target == binding.target,
             binding.report.map({ $0.platform == value.platform }) ?? true else {
         throw EngineFailure("Cached Fleet report does not match the current installation or request.",2)
@@ -94,6 +94,14 @@ final class FleetToolCache:IndexDatabase {
   }
 
   static func save(_ binding:Binding,page:FleetInspection,now:Int) throws {
+    // Transient readings and unavailable responses are never retained.
+    // A verified change in grant still expires all former snapshots.
+    if page.query.liveOnly || page.query.quotaWait == true || page.unavailable != nil {
+      guard page.valid(at:now), page.target == binding.target, page.actor == binding.actor else { throw FleetTools.corrupt }
+      guard fm.fileExists(atPath:file.path) else { return }
+      try FleetToolCache(write:true).forget(target:binding.target,unless:page.grant)
+      return
+    }
     let key = try selector(page.query)
     let encoded = try JSONEncoder().encode(page)
     guard page.valid(at:now), page.target == binding.target, page.actor == binding.actor,

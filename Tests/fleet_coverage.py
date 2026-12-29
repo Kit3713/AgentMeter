@@ -17,17 +17,23 @@ import tempfile
 ALIASES = {"--json": "summary", "-q": "summary", "index": "index status", "wait": "quotas"}
 CONTROLLER = {"report", "fleet", "machines", "manage"}
 REQUIREMENTS = {"phone": "Phone pairing and status line", "statusline": "Phone pairing and status line",
-                "discover": "Discovery", "wait": "Quota wait"}
+                "discover": "Discovery"}
 # Validate both halves of mixed report / operator features. Keep actions
 # distinct from inspection even if they appear on the same local page.
 OPERATIONS = {
     "configuration": {"interval"}, "maintenance": {"suspend", "resume"},
     "runtime": {"load", "unload"}, "update": {"activate"},
     "storage-control": {"write-budget", "health-schedule", "footprint-schedule",
-                        "health-refresh", "footprint-scan", "folders-scan", "folder-schedule", "disk-audit"},
-    "costs-control": {"api-budget", "power-rate"},
+                        "health-refresh", "footprint-scan", "folders-scan", "folder-scan",
+                        "folder-schedule", "disk-audit"},
+    "storage-purge": {"health-clear"},
+    "costs-control": {"api-budget", "power-rate", "hardware-cost"},
     "index-control": {"update-index", "backup-index"},
     "incident-control": {"poll-incidents", "incident-ack", "incident-unack", "incident-clear"},
+}
+READ_REQUIREMENTS = {
+    "storage-control": {"storage"}, "storage-purge": {"storage", "storage-control"},
+    "costs-control": {"costs"}, "index-control": {"insights"}, "incident-control": {"insights"},
 }
 
 # Explicit subcommand counterparts. Direct reports (e.g. lab devices) are
@@ -94,6 +100,151 @@ def indexed(items, field):
     return rows
 
 
+def report_options(row):
+    """Selectors declared by the reporter, grouped by the wire representation."""
+    fields = set(row["filters"]) | set(row["bounds"]) | set(row["switches"])
+    assert len(fields) == len(row["filters"]) + len(row["bounds"]) + len(row["switches"]), row["name"]
+    live = set(row["liveOnlySwitches"])
+    assert live <= set(row["switches"]), row["name"]
+    assert live == ({"--sample"} if row["name"] in {"diagnose", "impact live", "disk live"} else set())
+    assert set(row["unavailableSwitches"]) <= live
+    assert all(v.strip() for v in row["unavailableSwitches"].values())
+    for bounds in row["bounds"].values():
+        assert len(bounds) == 2 and all(type(value) is int for value in bounds) and bounds[0] <= bounds[1], bounds
+    for key, options in {"range": ["--since", "--until"], "groups": ["--by"], "metrics": ["--metric"],
+                         "limited": ["--limit"], "pairs": ["--before", "--after"],
+                         "timeZone": ["--timezone"]}.items():
+        if row[key]:
+            fields.update(options)
+    if row["name"] == "storage writers":
+        fields.update({"--filter", "--filter-by"})
+    if row["name"] == "finance":
+        fields.add("--month")
+    assert all(re.fullmatch(r"--[a-z][a-z-]*", key) for key in fields), row["name"]
+    forbidden = {"--source", "--host", "--expected-id", "--labels", "--apply", "--path", "--file",
+                 "--refresh", "--start", "--scan", "--import", "--clear"}
+    assert not fields & forbidden, ("unexpected report selector", row["name"], fields & forbidden)
+    return {key[2:] for key in fields}
+
+
+def review_options(schema, tools, actions, limits):
+    """Require a route for each documented switch, including new verb modes.
+
+    Match typed options from the actual catalog first. The explicit mappings
+    below cover syntax changes, presentation, controller setup, mutations and
+    inputs that require local identity or paths.
+    """
+    guides = {**schema["engine"], **{key: schema[key] for key in ("fleet", "machines", "report")}}
+    flags = {name: set(re.findall(r"--([a-z0-9]+(?:-[a-z0-9]+)*)", guide))
+             for name, guide in guides.items()}
+    # JSON is the shared CLI renderer. Resource commands share one guide.
+    assert guides["diagnose"] == guides["disk"] == guides["impact"]
+    remaining = {name: names - {"json"} for name, names in flags.items()}
+    selectors = {name: report_options(row) for name, row in tools.items()}
+
+    def route(verbs, switches, destination):
+        assert (destination in tools or destination in actions or destination in limits or
+                destination in CONTROLLER or destination in CONTROLLER_MODES.values()), destination
+        for verb in verbs.split():
+            assigned = set(switches.split())
+            assert assigned <= flags[verb], ("retired local option", verb, sorted(assigned-flags[verb]))
+            remaining[verb] -= assigned
+
+    # The report for a local verb and any named sub-reports share its guide.
+    # Keep aliases explicit. A switch on an unrelated tool cannot cover a gap.
+    for name, accepted in selectors.items():
+        verb = name.split()[0]
+        if verb in remaining:
+            remaining[verb] -= accepted
+        remaining["manage"] -= accepted
+    for role in ("query", "analytics"):
+        assert selectors[role] == selectors[role + " costs"], ("inconsistent selectors", role)
+        assert "model" in selectors[role]
+    assert "Inspection size" in limits
+    assert tools["incidents"]["permission"] == "insights"
+    assert tools["incidents costs"]["permission"] == "costs"
+    assert tools["incidents costs"]["filters"]["--rule"] == ["cost-spike"]
+    assert "cost-spike" not in tools["incidents"]["filters"]["--rule"]
+    assert "heatmap" in tools["analytics"]["groups"]
+    assert {"recent", "running", "waiting", "attention"} <= set(tools["agents"]["groups"])
+    assert {"5h", "7d"} <= set(tools["quotas"]["groups"])
+    for report in ("impact live", "disk live"):
+        assert "tree" in tools[report]["groups"]
+        for option, field in (("--sort", "sort"), ("--scope", "liveScopes")):
+            assert set(tools[report]["filters"][option]) == set(schema["impact"][field])
+
+    # Enrollment, aggregation and the reporter run on the controller or
+    # profile owner. Reporters cannot forward a request to a third machine.
+    route("fleet", "windows no-models by host filter limit", "fleet")
+    route("machines", "name folder compact", "machines")
+    route("report", "name tokens details snapshot models history folder every", "report")
+    if "phone" in schema["commands"]:  # Qt omits advertisement on the headless reporter.
+        route("report", "announce", "report")
+    route("manage", "host group tag limit apply since until source expected-id by filter-by filter metric csv "
+          "month enrollment-revision revision request id channel role tags sync allow hours manifest", "manage")
+    route("discover", "seconds", "Discovery")
+    route("wait manage", "below timeout", "quotas")
+    route("manage", "window", "quotas")
+    assert "agentmeter manage wait HOST ACCOUNT_ID" in guides["manage"]
+    route("wait quotas", "window", "quotas")
+    route("local", "disconnect folder", "Local AI source")
+    route("local", "status", "local")
+    route("savings analytics incidents", "fleet", "fleet")
+    route("analytics", "machine", "machines")
+    # These three are already filters on the controller's synchronized
+    # analytics --fleet data. The local archive rejects them in local mode.
+    route("analytics", "unassigned-account unassigned-model unassigned-session", "fleet")
+    route("incidents", "host", "machines")
+    route("analytics", "replace", "save-view")
+    route("analytics", "apply", "remove-view")
+
+    # Alternate selector names, fixed read formats and local rendering.
+    route("agents", "view compact", "agents")
+    route("agents", "filter", "Private labels")
+    route("analytics storage", "labels", "Private labels")
+    route("query analytics", "exact-model", "Private labels")  # --model takes the masked exact ID.
+    assert {name for name, item in tools.items() if item["csv"]} == {
+        "analytics", "analytics costs", "storage", "storage writers"}
+    route("analytics", "compact csv compare heatmap", "analytics")
+    route("finance", "compact panel", "finance")
+    route("incidents", "display", "incidents")
+    route("lab", "details", "lab")
+    route("savings", "cached", "savings")
+    route("storage", "compact csv", "storage")
+    route("summary", "compact", "summary")
+    route("tree", "compact details", "tree")
+    for report in ("impact", "disk"):
+        route(report, "compact", report)
+        route(report, "tree", report + " live")
+        route(report, "sample", "Diagnostic sample")
+    remaining["diagnose"] = remaining["impact"] | remaining["disk"]
+
+    # Updating the archive, changing monitoring and scanning folders have
+    # separate reviewed operations. Their limits are enforced on the reporter.
+    route("-q accounts agents alerts brief claude helpers history resets savings summary tokens", "scan", "update-index")
+    route("finance", "api-budget apply", "api-budget")
+    route("finance", "kwh-usd", "power-rate")
+    route("finance", "hardware-usd from months share", "hardware-cost")
+    route("finance", "file history revision", "Finance files")
+    route("incidents", "cooldown", "poll-incidents")
+    route("incidents", "for", "incident-ack")
+    route("index", "budget-ms", "update-index")
+    route("index", "interval count", "Archive watch")
+    route("index", "apply backup backup-first days revision", "Archive files")
+    route("storage", "alias path working-directory", "Working directory consent")
+    route("storage", "import", "Import local drive files")
+    route("storage", "clear", "health-clear")
+    route("storage", "refresh", "health-refresh")
+    route("storage", "seconds start", "disk-audit")
+    route("storage", "all budget-ms", "folders-scan")
+    route("storage", "id budget-ms", "folder-scan")
+    route("storage", "every-hours id", "folder-schedule")
+    route("storage", "apply weekly-tb", "write-budget")
+    gaps = {name: sorted(values) for name, values in remaining.items() if values}
+    assert not gaps, ("local options need a managed route or concrete boundary", gaps)
+    return sum(len(values) for values in flags.values())
+
+
 def validate(schema, catalog, denied):
     assert catalog["action"] == denied["action"] == "tools"
     assert denied["host"] == "fixture" and denied["machineID"] is None
@@ -123,7 +274,10 @@ def validate(schema, catalog, denied):
         for field in ("groups", "metrics"):
             assert len(report[field]) == len(set(report[field])), (name, field)
         filters = report["filters"]
-        assert isinstance(filters, dict) and blocked[name]["filters"] == filters
+        assert isinstance(filters, dict)
+        for field in ("filters", "bounds", "switches", "timeZone", "range", "limited", "pairs", "groups",
+                      "metrics", "liveOnlySwitches", "unavailableSwitches", "csv"):
+            assert report[field] == blocked[name][field], (name, field)
         for flag, choices in filters.items():
             assert re.fullmatch(r"--[a-z][a-z-]*", flag), (name, flag)
             assert isinstance(choices, list) and len(choices) == len(set(choices)), (name, flag)
@@ -146,14 +300,23 @@ def validate(schema, catalog, denied):
     for name in ("storage writers", "storage health", "storage folders", "storage footprint", "storage budget"):
         assert tools[name]["permission"] == "storage", name
     actions = indexed(catalog["actions"], "name")
+    assert actions == indexed(denied["actions"], "name")
     assert actions.keys() == set().union(*OPERATIONS.values()), actions.keys()
     assert actions.keys().isdisjoint(tools.keys())
     for scope, group in OPERATIONS.items():
         for name in group:
             row = actions[name]
             assert row["required"] == scope and row["description"].strip(), name
+            required = sorted({scope} | READ_REQUIREMENTS.get(scope, set()))
+            money = ["costs", "costs-control"] if scope == "incident-control" else []
+            assert row["requiresAll"] == required, (name, required)
+            assert row["requiresForCosts"] == money, (name, money)
             assert row["requiresPreview"] is True and row["eligibleRole"] is False, name
             assert re.search(r"\b" + re.escape(name) + r"\b", schema["engine"]["manage"]), ("help", name)
+    for form in ("folders-scan [MILLISECONDS]", "folder-scan FOLDER_ID [MILLISECONDS]",
+                 "poll-incidents [SECONDS]", "incident-ack ID [SECONDS]", "update-index [MILLISECONDS]",
+                 "hardware-cost USD MONTHS YYYY-MM [PERCENT]", "hardware-cost off"):
+        assert form in schema["engine"]["manage"], ("missing action options", form)
     declared = modes(schema["engine"])
     routed = set(tools) | set(REPORT_MODES) | set(ACTION_MODES) | set(CONTROLLER_MODES)
     assert set(REPORT_MODES.values()) <= tools.keys()
@@ -166,9 +329,9 @@ def validate(schema, catalog, denied):
     assert declared <= routed, ("local mode needs Fleet route", sorted(declared-routed))
     named = set(REPORT_MODES) | set(ACTION_MODES) | set(CONTROLLER_MODES) | set().union(*DEVICE_MODES.values())
     assert named <= declared, ("undocumented local mode", sorted(named-declared))
-    assert {"Hardware cost inputs", "Import local drive files",
-            "Live provider check", "Saved analytics views"} <= limits.keys()
-    return tools, actions, limits
+    assert {"Import local drive files", "Live provider check", "Saved analytics views"} <= limits.keys()
+    assert limits.keys().isdisjoint({"Quota wait", "Hardware cost inputs"})
+    return tools, actions, limits, review_options(schema, tools, actions, limits)
 
 
 def check(cli):
@@ -182,7 +345,8 @@ def check(cli):
             env.pop(key, None)
 
         def call(*args, expected=0):
-            done = subprocess.run([cli, *args, "--json"], cwd=home, env=env,
+            output = [] if "--csv" in args else ["--json"]
+            done = subprocess.run([cli, *args, *output], cwd=home, env=env,
                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
             assert done.returncode == expected, (cli.name, args, done.returncode, done.stderr[:160])
             if expected:
@@ -200,12 +364,14 @@ def check(cli):
         assert schema["commands"] == call("help", "--compact")["commands"]
         info = call("manage", "tools")
         denied = call("manage", "tools", "fixture")
-        tools, actions, limits = validate(schema, info, denied)
+        tools, actions, limits, options = validate(schema, info, denied)
         assert not call("manage", "views")["rows"]
         call("manage", "save-view", "weekly", "fixture", "storage", "writers", expected=2)
         call("manage", "open-view", "weekly", expected=2)
+        call("manage", "open-view", "weekly", "--csv", expected=2)
         call("manage", "remove-view", "weekly", expected=2)
         assert not call("manage", "views", "--host", "fixture")["rows"]
+        call("manage", "wait", "fixture", "a"*32, "--window", "5h", "--below", "50", "--timeout", "0", expected=1)
         for report in tools.values():
             # A missing grant must never trigger a fallback to the
             # controller's own history or an implicit live request.
@@ -213,9 +379,11 @@ def check(cli):
             if report.get("pairs"):
                 args.extend(["--before", "1.2", "--after", "1.3"])
             call("manage", "inspect", "fixture", *args, "--source", "cached", expected=2)
+            if report["csv"]:
+                call("manage", "inspect", "fixture", *args, "--csv", "--source", "cached", expected=2)
         fresh("after")
         print(f"PASS {cli.name} | {len(tools)} typed reports | {len(actions)} explicit changes | "
-              f"{len(limits)} device requirements | no enrolled target")
+              f"{len(limits)} device requirements | {options} documented switches by verb | no enrolled target")
         return tools, actions, limits
 
 

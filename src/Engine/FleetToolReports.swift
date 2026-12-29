@@ -22,9 +22,11 @@ enum FleetToolReports {
     case .storage, .writers, .health, .footprint, .folders, .budget:
       raw = try StorageDisclosure.$fleetKey.withValue(key) {
         switch query.name {
-        case .storage: return try StorageCommand.run(seconds + limit + ["--json"],now:now)
+        case .storage:
+          let flags = seconds + limit + selection.flags(["--bucket","--timezone"])
+          return try StorageCommand.run(flags + ["--json"],now:now)
         case .writers:
-          let flags = ["writers"] + seconds + limit + group + filter
+          let flags = ["writers"] + seconds + limit + group + filter + selection.flags(["--bucket","--timezone"])
           return try StorageCommand.run(flags + ["--json"],now:now)
         case .health: return try StorageCommand.run(["health","--json"],now:now)
         case .footprint: return try StorageCommand.run(["footprint","--json"],now:now)
@@ -57,22 +59,25 @@ enum FleetToolReports {
     case .sources: raw = try MonitorCommand.run("sources",["--json"],now:now)
     case .agents:
       let flags = ["--view",query.by ?? "recent","--compact","--json"]
-      let sessions = try MonitorCommand.run("agents",flags + (query.selections == nil ? limit : []),now:now)
-      raw = try selection.sessions(sessions)
+      raw = try MonitorCommand.run("agents",flags + limit,now:now,selection:selection.sessionSelection)
     case .tokens: raw = try MonitorCommand.run("tokens",["--json"],now:now)
     case .history: raw = try MonitorCommand.run("history",[query.by ?? "1d","--json"],now:now)
     case .tree:
-      let flags = try selection.account() + selection.flags(["--root","--state"])
+      let flags = try selection.account() + selection.flags(["--root","--state","--offset"])
       raw = try ExecutionCommand.run(time + limit + flags + ["--json","--details"],now:now,selectionKey:selection.identifier)
     case .analytics, .analyticsCosts:
-      let filters = selection.usage + selection.flags(["--agent","--project","--task","--weekday","--hour"])
-      let flags = time + group + metric + limit + filters
-      let report = try AnalyticsReport(AnalyticsQuery(flags + ["--compact","--compare","--labels","--json"],now:now))
+      let fields = ["--agent","--project","--task","--weekday","--hour","--offset","--timezone",
+                    "--unassigned-agent","--unassigned-task","--unassigned-helper","--unassigned-project"]
+      let filters = selection.usage + selection.flags(fields)
+      let comparison = selection.values["--compare-since"] == nil ? ["--compare"] :
+        selection.flags(["--compare-since","--compare-until"])
+      let flags = seconds + group + metric + limit + filters + comparison
+      let report = try AnalyticsReport(AnalyticsQuery(flags + [query.details ? "--details" : "--compact","--labels","--json"],now:now))
       try report.readLocal(Archive.file,selectionKey:selection.identifier)
       raw = report.result(identityKeys:true)
     case .query, .queryCosts, .models:
       let grouping = query.name == .models ? ["--by","account-model"] : group
-      let ranking = query.pair ? selection.flags(["--left","--right"]) : metric + limit + ["--details"]
+      let ranking = query.pair ? selection.flags(["--left","--right"]) : metric + limit + [query.comparePeriod ? "--compare" : "--details"]
       let flags = time + grouping + ranking + selection.usage
       let needsSessions = query.by == "helper" || query.by == "session" ||
         selection.values["--helper"] != nil || selection.values["--session"] != nil
@@ -85,19 +90,29 @@ enum FleetToolReports {
       }
     case .tps: raw = try EngineRouter.query(["tps","--json"],now:now)
     case .quotas:
-      let flags = query.by == "all" ? [] : ["--window",query.by ?? "5h"]
-      raw = try QuotaCommand.run(flags + selection.account() + ["--json"],now:now)
-    case .impact, .disk: raw = try ProcessReport.run([query.name.rawValue] + time + ["--compact","--json"],now:now)
+      if query.quotaWait == true {
+        raw = try FleetQuotaWait.read(query,selection:selection,now:now)
+      } else {
+        let flags = query.by == "all" ? [] : ["--window",query.by ?? "5h"]
+        raw = try QuotaCommand.run(flags + selection.account() + selection.flags(["--latest"]) + ["--json"],now:now)
+      }
+    case .impact, .disk:
+      let flags = time + selection.flags(["--at"])
+      raw = try ProcessReport.run([query.name.rawValue] + flags + ["--json"],now:now)
     case .impactLive,.diskLive:
       let verb = query.name == .impactLive ? "impact" : "disk"
       let options = query.by == "provider" ? ["--by","provider"] : query.by == "tree" ? ["--tree"] : []
-      let flags = selection.flags(["--provider","--scope","--sort"])
-      raw = try ProcessReport.run([verb] + options + flags + limit + ["--json"],now:now)
-    case .diagnose: raw = try ProcessReport.run(["diagnose","--json"],now:now)
-    case .incidents:
+      let flags = selection.flags(["--provider","--scope","--sort","--sample"])
+      raw = try selection.resources([verb] + options + flags + limit + ["--json"],now:now)
+    case .diagnose: raw = try ProcessReport.run(["diagnose","--json"] + selection.flags(["--sample"]),now:now)
+    case .incidents,.incidentCosts:
       // Listing reads the current acknowledgement and notification state.
       // Only poll or explicit actions can change it.
-      raw = try DiagnosticsCommand.run(["--json"] + limit,now:now)
+      let flags = selection.flags(["--at","--rule","--severity","--details"])
+      let costRule = query.name == .incidentCosts && selection.values["--rule"] == nil
+        ? ["--rule",IncidentObservation.Rule.cost.rawValue] : []
+      raw = try DiagnosticsCommand.run(["--json"] + flags + costRule + limit,now:now,
+                                       excludingCosts:query.name == .incidents)
     case .devices: raw = try LabCommand.run(["devices","--json"],now:now)
     case .lab, .compare:
       let flags = query.name == .compare ?
@@ -116,10 +131,10 @@ enum FleetToolReports {
       raw = try FinanceCommand.run(group + limit + month + ["--json"],now:now)
     case .financeSettings, .financeValidate:
       raw = try FinanceCommand.run([query.name == .financeSettings ? "settings" : "validate","--json"],now:now)
-    case .savings: raw = try SavingsCommand.run(["--cached","--json"],now:now)
+    case .savings: raw = try SavingsCommand.run(["--cached","--json"] + selection.flags(["--calendar"]),now:now)
     case .prices: raw = try PriceBook.pricesJSON(at:now)
     case .accounts:
-      raw = try AccountCommand.run(selection.account() + selection.flags(["--provider"]) + ["--json"],now:now)
+      raw = try AccountCommand.run(selection.account() + selection.flags(["--provider","--models"]) + ["--json"],now:now)
     case .local: raw = try LocalCommand.run(["--status","--json"])
     case .index, .indexPreview, .indexVerify:
       let action = query.name == .indexVerify ? "verify" : query.name == .indexPreview ? "preview" : "status"
@@ -129,6 +144,7 @@ enum FleetToolReports {
   }
 
   static func checked(_ query:FleetToolQuery,_ object:ObjectMap,at:Int) throws -> ObjectMap {
+    guard query.valid(at:at) else { throw FleetTools.invalid }
     let clean = try FleetProjection(query:query,key:nil).project(object)
     // Enforce an exact projection at receipt and at each cache read. Reject
     // unrecognized additions instead of handing opaque data to a dashboard.
@@ -143,11 +159,30 @@ enum FleetToolReports {
           == JSONSerialization.data(withJSONObject:object,options:options) else {
       throw EngineFailure("Fleet report fields or types do not match the local tool schema.",2)
     }
-    if let range = query.interval(at:at), query.name != .folders {
-      guard clean["from"] as? Int == range.lowerBound, clean["until"] as? Int == range.upperBound else {
+    if let range = query.interval(at:at) {
+      let start = query.name == .folders ? "since" : "from"
+      guard clean[start] as? Int == range.lowerBound, clean["until"] as? Int == range.upperBound else {
         throw EngineFailure("Fleet report time bounds differ from the requested period.",2)
       }
     }
+    if let stamp = query.selections?["--at"].flatMap(Int.init) {
+      if query.name == .impact || query.name == .disk {
+        guard let from = clean["from"] as? Int, let until = clean["until"] as? Int,
+              from <= stamp, stamp < until, from >= stamp-160, until <= stamp+160,
+              clean["sampleEnd"] as? Int == until-1 else { throw FleetTools.corrupt }
+      } else {
+        guard clean["at"] as? Int == stamp, clean["replay"] as? Bool == true else { throw FleetTools.corrupt }
+      }
+    }
+    if let start = query.selections?["--compare-since"].flatMap(Int.init) {
+      guard let comparison = clean["comparison"] as? ObjectMap, comparison["from"] as? Int == start,
+            comparison["until"] as? Int == query.selections?["--compare-until"].flatMap(Int.init) else { throw FleetTools.corrupt }
+    }
+    if query.liveOnly && clean["sampleSource"] as? String != "sample" { throw FleetTools.corrupt }
+    if let requested = query.selections?["--bucket"], clean["bucket"] as? String != requested {
+      throw FleetTools.corrupt
+    }
+    if query.name == .storage || query.name == .writers { return FleetProjection.checkedStorage(clean) }
     return clean
   }
 }
@@ -184,7 +219,8 @@ struct FleetProjection {
     "exists","detected","linked","child","sampleSkew","backupBeforeMigration","migrationRequired","impactFresh","replay",
     "hardware","electricity","valid","over","warning","runtimeCoverageUnknown","directOnly","writersTruncated","runsLimited",
     "breakdownPartial","comparable","archivePresent","writersLimited","scheduled","onDemand","sameAsSystem","timedOut",
-    "callerQuotaBasis","temperatureAlarm","percentUsedAtLeast","unassigned","jobsPartial"
+    "callerQuotaBasis","temperatureAlarm","percentUsedAtLeast","unassigned","jobsPartial",
+    "running","reportedWait","longRun","flagged"
   ]
 
   func fields(_ input:ObjectMap,_ names:String) -> ObjectMap {
@@ -194,7 +230,7 @@ struct FleetProjection {
       else if let n = input[name] as? NSNumber, n.doubleValue.isFinite, abs(n.doubleValue) <= 1e19,
               // The token outcome 'limited' is a count. The writer
               // projection also uses 'limited' as a ranking-cap flag.
-              name == "limited" || isBoolean(n) == Self.flags.contains(name) {
+              isBoolean(n) == (name == "limited" ? query.permission == .storage : Self.flags.contains(name)) {
         result[name] = n
       }
     }
@@ -227,9 +263,20 @@ struct FleetProjection {
   }
 
   func project(_ input:ObjectMap) throws -> ObjectMap {
-    if query.permission == .storage { return try storage(input) }
+    if query.permission == .storage {
+      var value = try storage(input)
+      if let selections = query.selections { value["selections"] = selections }
+      return value
+    }
     var output = fields(input,"from until asOf at partial stale matches truncated")
     if let selections = query.selections { output["selections"] = selections }
+    if let zone = input["timezone"] as? String,
+       zone == query.selections?["--timezone"] || ["UTC","GMT","Etc/UTC","Etc/GMT"].contains(zone) {
+      output["timezone"] = zone
+    }
+    if [.impactLive,.diskLive,.diagnose].contains(query.name) {
+      output["sampleSource"] = allowed(input["sampleSource"] ?? input["source"],["sample","cache","dashboard"])
+    }
     func sub(_ field:String,_ names:String) {
       guard let raw = input[field] as? ObjectMap else { return }
       var child = fields(raw,names)
@@ -239,16 +286,20 @@ struct FleetProjection {
     func add(_ names:String) { output.merge(fields(input,names)) { _,new in new } }
     func rows(_ source:String = "rows",_ transform:(ObjectMap) throws -> ObjectMap) rethrows {
       let original = (input[source] as? [ObjectMap]) ?? []
-      let selected = source == "rows" && query.name == .history ? Array(original.suffix(query.limit)) : Array(original.prefix(query.limit))
+      // Timeline.rows, like ranked groups, already presents its leading
+      // entries first. Keep the newest buckets when reducing history.
+      let selected = original.prefix(query.limit)
       output[source] = try selected.map(transform)
       if original.count > selected.count { output["truncated"] = true }
     }
-    func bucket(_ raw:ObjectMap) -> ObjectMap {
+    func bucket(_ raw:ObjectMap) throws -> ObjectMap {
       var item = fields(raw,Self.token + " from until previousFrom previousUntil")
       item["state"] = state(raw)
+      if query.details { item.merge(try detail(raw)) { _,new in new } }
       if let prior = raw["previous"] as? ObjectMap {
         var old = fields(prior,Self.token)
         old["state"] = state(prior)
+        if query.details { old.merge(try detail(prior)) { _,new in new } }
         item["previous"] = old
       }
       return item
@@ -264,7 +315,15 @@ struct FleetProjection {
       output["coverage"] = coverage
     }
     switch query.name {
-    case .summary: add(Self.activity)
+    case .summary:
+      add(Self.activity)
+      if input["validLimits"] != nil {
+        try rows("validLimits") { raw in
+          var window = fields(raw,"minutes remaining reset")
+          window["key"] = try secret(raw["key"],section:"account")
+          return window
+        }
+      }
     case .brief:
       add(Self.activity + " usageAgeSeconds recent tokensPerMinute impactFresh systemCPUPercent aiCPUPercent directCPUPercent childCPUPercent localRuntimeCPUPercent measuredCPU linked memoryBytes writeBytesPerSecond")
       rows("top") { raw in
@@ -297,11 +356,12 @@ struct FleetProjection {
         item["id"] = try secret(raw["id"],section:"session")
         item["model"] = try secret(raw["model"],section:"model")
         item["key"] = try secret(raw["key"],section:"account")
+        if query.details { item.merge(try agentDetail(raw)) { _,new in new } }
         return item
       }
     case .tree:
       let keys = Self.token + " " + Self.execution
-      add("roots")
+      add("roots offset nextOffset")
       sub("overall",keys)
       try rows { raw in
         var row = fields(raw,"depth first last started ended elapsedSeconds idleSeconds sinceActivitySeconds")
@@ -328,25 +388,33 @@ struct FleetProjection {
         return item
       }
     case .history:
-      rows { fields($0,"start total") }
+      if query.details { output.merge(try history(input)) { _,new in new } }
+      else { rows { fields($0,"start total") } }
     case .quotas, .resets:
       try rows("windows") { raw in
-        var row = fields(raw,"minutes observed reset usedPct remainingPct last300CompleteMinutesTokens")
+        let extra = query.quotaWait == true ? "validUntil" : "last300CompleteMinutesTokens"
+        var row = fields(raw,"minutes observed reset usedPct remainingPct " + extra)
         row["state"] = state(raw)
-        row["provider"] = allowed(raw["provider"],Self.providers)
+        if query.quotaWait == nil { row["provider"] = allowed(raw["provider"],Self.providers) }
         row["account"] = try secret(raw["account"] ?? raw["key"],section:"account")
         return row
       }
-    case .impact, .disk: add(Self.resource+" legacyProcessIO")
+    case .impact, .disk:
+      add(Self.resource+" legacyProcessIO runtimeRead runtimeWritten runtimeReadSamples runtimeWrittenSamples")
+      if query.selections?["--at"] != nil {
+        add("sampleEnd seconds cpuPercent cpuCores memoryBytes tokens records")
+        output["tokensByModel"] = try models(input["tokensByModel"],dimension:"account-model",counts:false)
+      }
     case .impactLive, .diskLive:
       add("cores sampleSeconds sampleSkew returnedCount")
       let resource = "cpuPct cpuPctRaw memoryBytes readBps writeBps directWriteBps childWriteBps linkedProcesses childProcesses directProcesses cpuSamples memorySamples readSamples writeSamples sampleSkew"
       sub("impact",resource + " physicalBytes availableBytes systemCPUPercent systemGPUPercent aiGPUMsPerSecond runtimeGPUMsPerSecond diskReadBps diskWriteBps includeChildren")
       sub("matched",resource + " processes")
       let source = query.by == "provider" ? "clients" : "rows"
-      rows(source) { raw in
+      try rows(source) { raw in
         var item = fields(raw,resource + " processes depth child count tools direct children written read gpuMsPerSecond")
         item["provider"] = allowed(raw["provider"],Self.providers)
+        if source == "rows" { item["processID"] = try processID(raw) }
         if let name = raw["name"] as? String, StorageTool.known(name) { item["name"] = StorageTool.base(name) }
         return item
       }
@@ -362,21 +430,31 @@ struct FleetProjection {
           "Indexing","Collection","Agents to review","Session tokens increased","Busy signal"])
         return info
       }
-    case .incidents:
-      add("baselineFrom assessed replay")
+    case .incidents,.incidentCosts:
+      add("baselineFrom assessed replay active suppressed")
+      if query.name == .incidents {
+        sub("overhead","from until cpuPercent cpuCores memoryBytes writeBytesPerSecond cpuPercentSamples cpuCoresSamples memoryBytesSamples writeBytesPerSecondSamples")
+      }
       let entries = (input["rows"] as? [ObjectMap] ?? []).filter {
         // Dollar-valued incidents require their own grant.
         guard let value = $0["rule"] as? String, let rule = IncidentObservation.Rule(rawValue:value) else { return false }
-        return rule != .cost
+        return (rule == .cost) == (query.name == .incidentCosts)
       }
       output["rows"] = try entries.prefix(query.limit).map { raw -> ObjectMap in
         var row = fields(raw,"observed baseline samples baselineSamples from until baselineFrom acknowledgedUntil nextNotification")
         row["id"] = try secret(raw["id"],section:"incident")
         row["rule"] = raw["rule"]
+        row["unit"] = allowed(raw["unit"],["responses","failures","events","estimated USD / 15 min",
+          "% of input","tokens/s","tokens / 15 min","seconds","seconds running","% of machine",
+          "bytes","bytes/s","% of installed memory"])
+        if query.details, let evidence = raw["evidence"] as? ObjectMap {
+          row["evidence"] = try incidentEvidence(evidence)
+        }
         for name in ["state","severity","confidence"] { row[name] = state(raw,name) }
         return row
       }
-      output["matches"] = min(entries.count,query.limit)
+      if output["matches"] == nil { output["matches"] = entries.count }
+      if (output["matches"] as? Int ?? 0) > query.limit { output["truncated"] = true }
     case .devices:
       add("sampledAt")
       rows("devices") { raw in
@@ -397,6 +475,7 @@ struct FleetProjection {
       }
     case .lab, .compare:
       add("observations remoteExcluded invalid lastIndexed withoutMetadata")
+      if query.details { add("binSeconds") }
       output["state"] = state(input)
       if query.name == .compare {
         output["before"] = query.before
@@ -416,6 +495,7 @@ struct FleetProjection {
         row["state"] = allowed(raw["state"],["cold","warm"])
         row["assessment"] = state(raw,"assessment")
         row.merge(fields(raw,"beforeRequests afterRequests assessed excluded")) { _,v in v }
+        if query.details { row.merge(try labDetail(raw)) { _,new in new } }
         if let stats = raw["metrics"] as? [String:ObjectMap] {
           var timing = [String:ObjectMap]()
           for name in LabStatistics.guide.compactMap({ $0["key"] }) {
@@ -455,7 +535,14 @@ struct FleetProjection {
       }
       var keys = Self.token
       let analytics = query.name == .analytics || query.name == .analyticsCosts
+      if analytics { add("offset") }
+      if query.comparePeriod { keys += " previous previousKnown previousRequests" }
+      if let matches = input["matches"] as? Int, matches > query.limit { output["truncated"] = true }
       if query.name == .finance {
+        if let month = input["month"] as? String, month.utf8.count == 7,
+           month.range(of:#"\A20[0-9]{2}-(0[1-9]|1[0-2])\z"#,options:.regularExpression) != nil {
+          output["month"] = month
+        }
         keys += " " + Self.costs
         sub("observed","billedUSD entries")
         sub("subscriptions","monthlyUSD")
@@ -470,11 +557,12 @@ struct FleetProjection {
         if query.name == .queryCosts { keys += " " + Self.costs }
       }
       if let total = input["overall"] as? ObjectMap {
-        output["overall"] = analytics ? bucket(total) : fields(total,keys)
+        output["overall"] = analytics ? try bucket(total) : fields(total,keys)
       }
       sub("comparison","from until")
       try rows { raw in
-        var item = analytics ? bucket(raw) : fields(raw,keys)
+        var item = analytics ? try bucket(raw) : fields(raw,keys)
+        if query.details && !analytics { item.merge(try detail(raw)) { _,new in new } }
         let dimension = query.by ?? "account-model"
         if analytics && raw["unassigned"] as? Bool == true {
           item["unassigned"] = true
@@ -499,9 +587,19 @@ struct FleetProjection {
     case .local: add("configured readable")
     case .accounts:
       try rows("accounts") { raw in
-        var row = fields(raw,Self.token+" detected linked")
+        var row = fields(raw,Self.token+" detected linked busy")
         row["account"] = try secret(raw["account"],section:"account")
         row["provider"] = allowed(raw["provider"],["claude","codex"])
+        if query.selections?["--models"] != nil {
+          row["models"] = try models(raw["models"],dimension:"model",counts:true)
+        }
+        if let windows = raw["windows"] as? [ObjectMap] {
+          row["windows"] = windows.prefix(2).map { entry -> ObjectMap in
+            var window = fields(entry,"minutes observed reset usedPct remainingPct")
+            window["state"] = state(entry)
+            return window
+          }
+        }
         return row
       }
     case .sources:
@@ -513,29 +611,57 @@ struct FleetProjection {
       }
     case .savings:
       rows("periods") { raw in
-        var row = fields(raw,Self.token + " longPrompts")
+        var row = fields(raw,Self.token + " longPrompts longInput longCached longOutput")
         row["period"] = allowed(raw["period"],["Today","7 days","All recorded","Week","Month","All"])
         if let prices = raw["cost"] as? ObjectMap { row["cost"] = prices.filter { price,value in
-          ClaudePrice.list.contains(where:{ $0.name == price }) && (value as? NSNumber)?.doubleValue.isFinite == true
+          guard ClaudePrice.list.contains(where:{ $0.name == price }), let n = value as? NSNumber,
+                !isBoolean(n), n.doubleValue.isFinite, n.doubleValue >= 0 else { return false }
+          return true
         } }
         return row
       }
     case .prices:
       add("perTokens catalogAt")
       if let priceRows = input["rates"] as? [String:[Double]], key != nil {
-        let names = priceRows.keys.sorted()
-        output["truncated"] = names.count > query.limit
-        output["rows"] = try names.prefix(query.limit).compactMap { name -> ObjectMap? in
+        let offset = query.selections?["--offset"].flatMap(Int.init) ?? 0
+        let names = try priceRows.keys.filter { name in
+          guard let selected = query.selections?["--model"] else { return true }
+          return try secret(name,section:"model") == selected
+        }.sorted()
+        output["truncated"] = offset > 0 || names.count > query.limit
+        let revisions = input["versionByModel"] as? [String:String] ?? [:]
+        let overrides = Set(input["overrides"] as? [String] ?? [])
+        if query.details {
+          output["revisionCount"] = (input["revisions"] as? [String] ?? []).count
+          output["overrideCount"] = overrides.count
+          output["unpricedCount"] = (input["unpriced"] as? [String] ?? []).count
+        }
+        output["offset"] = offset
+        output["matches"] = names.count
+        output["rows"] = try names.dropFirst(offset).prefix(query.limit).compactMap { name -> ObjectMap? in
           guard let values = priceRows[name], values.count == 8, let id = try secret(name,section:"model") else { return nil }
-          return ["model":id,"rates":values]
+          var row:ObjectMap = ["model":id,"rates":values]
+          if query.details {
+            row["origin"] = revisions[name] == "legacy" ? "override" : revisions[name] != nil ? "dated" : "built-in"
+            row["revision"] = try secret(revisions[name],section:"price-revision")
+          }
+          return row
         }
       } else {
+        add("offset")
+        if query.details { add("revisionCount overrideCount unpricedCount") }
         try rows { raw in
-          guard let values = raw["rates"] as? [Double], values.count == 8,
+          guard let values = raw["rates"] as? [Double], values.count == 8, values.allSatisfy(\.isFinite),
                 let id = try secret(raw["model"],section:"model") else { throw FleetTools.corrupt }
-          return ["model":id,"rates":values]
+          var row:ObjectMap = ["model":id,"rates":values]
+          if query.details {
+            row["origin"] = allowed(raw["origin"],["built-in","dated","override"])
+            row["revision"] = try secret(raw["revision"],section:"price-revision")
+          }
+          return row
         }
       }
+      if query.details { output["fields"] = PriceBook.fields }
     default: throw FleetTools.invalid
     }
     if let by = query.by { output["by"] = by }

@@ -159,10 +159,13 @@ int am_quota_claude_windows(const uint16_t *path, const uint16_t *directory,
                             uint16_t *environment, uint8_t *out, int capacity,
                             int milliseconds, AMQuotaReady ready);
 #endif
+static inline int am_quota_lifetime(int kind) {
+    return (kind==2 || kind==3) ? 600 : 1800;
+}
 static inline bool am_quota_fresh(int kind, int minutes, double used,
                                   int64_t reset, int64_t at, int64_t now) {
     return (minutes==300 || minutes==10080) && used>=0 && used<=100 &&
-        reset>now && at>0 && at<=now+5 && now-at<((kind==2 || kind==3) ? 600 : 1800);
+        reset>now && at>0 && at<=now+5 && now-at<am_quota_lifetime(kind);
 }
 // Only call with explicit weekly-only evidence and no current five-hour reading.
 static inline bool am_weekly_plan(int provider, const char *plan) {

@@ -39,6 +39,18 @@ inline bool configure(const QString &name,bool phone,bool share) {
 inline bool disable() {
     return command({"hub","off"}).value("enabled")==false;
 }
+// Local engine input only. Never place this meter in a report or reuse a
+// previous capture's process bindings on a resources-only tick.
+inline QJsonObject historyPayload(const Snapshot &current, bool hub) {
+    QJsonObject request{{"fleetAction","watchHistory"},{"impact",current.engineImpact}};
+    if (hub) {
+        request["meter"]=current.engineMeter;
+        request["indexedPartial"]=current.partial || current.unreadable>0;
+    } else {
+        request["localEvidence"]=true;
+    }
+    return request;
+}
 class Publisher {
     std::atomic<bool> stopping{false};
     // Desktop ticks can run on different pool threads. The loopback server
@@ -98,9 +110,7 @@ public:
             // projection. The shared archive writer takes care of ingestion.
             current=scanner->scan(QDir::homePath(),QSettings().value("local").toString(),false,config.isEmpty());
             if (history) {
-                QJsonObject payload{{"fleetAction","watchHistory"},{"impact",current.engineImpact}};
-                if (!config.isEmpty()) payload["indexedPartial"]=current.partial || current.unreadable>0;
-                *history=Engine::query({"manage"},payload,current.engineContext);
+                *history=Engine::query({"manage"},historyPayload(current,!config.isEmpty()),current.engineContext);
                 if (config.isEmpty()) return {};
             }
             gui=&current;

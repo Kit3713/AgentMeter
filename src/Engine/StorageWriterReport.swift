@@ -37,7 +37,7 @@ enum StorageWriterReport {
       guard (filter == nil) == (settings["--filter-by"] == nil) else { throw EngineFailure(help) }
       if let filter, !StorageWork.Identity.token(filter) || filterBy == nil { throw EngineFailure(help) }
       range = try StorageRange(other,now:now)
-      csv = other.contains("--csv")
+      csv = range.csv
     }
   }
 
@@ -48,18 +48,22 @@ enum StorageWriterReport {
     var peak:Double?, peakAt:Int?
     var lead:StorageWork.Identity?
     var mixedPaths = false, mixedProviders = false, mixedCategories = false
-    mutating func add(_ item:StorageWork) throws {
+    mutating func add(_ item:StorageWork, identity:Bool = false) throws {
       write = try StorageTotals.sum(write,item.write)
       read = try StorageTotals.sum(read,item.read)
       if item.id.child { child = try StorageTotals.sum(child,item.write) }
       else { direct = try StorageTotals.sum(direct,item.write) }
       first = min(first ?? item.first,item.first)
       last = max(last ?? item.last,item.last)
-      if let lead {
-        mixedPaths = mixedPaths || lead.chain != item.id.chain
-        mixedProviders = mixedProviders || lead.provider != item.id.provider
-        mixedCategories = mixedCategories || StorageGroup.category.parts(lead) != StorageGroup.category.parts(item.id)
-      } else { lead = item.id }
+      if identity {
+        if let lead {
+          mixedPaths = mixedPaths || lead.chain != item.id.chain
+          mixedProviders = mixedProviders || lead.provider != item.id.provider
+          if !mixedCategories && (lead.child != item.id.child || lead.chain.last != item.id.chain.last) {
+            mixedCategories = StorageGroup.category.parts(lead) != StorageGroup.category.parts(item.id)
+          }
+        } else { lead = item.id }
+      }
       if item.peak > (peak ?? -1) { peak = item.peak; peakAt = item.peakAt }
       samples += item.count
     }
@@ -78,6 +82,16 @@ enum StorageWriterReport {
     var bytes = Amount()
     var runs = Set<String>()
     var limited = false
+    mutating func add(_ item:StorageWork, total:inout Int, capped:inout Bool) throws {
+      try bytes.add(item,identity:true)
+      guard item.id.child else { return }
+      if total < 131_072 {
+        if runs.insert(item.id.run).inserted { total += 1 }
+      } else if !runs.contains(item.id.run) {
+        limited = true
+        capped = true
+      }
+    }
   }
   private struct Bucket {
     let interval:Range<Int>
@@ -110,7 +124,7 @@ enum StorageWriterReport {
     init(_ options:Selection) throws {
       query = options
       totals = StorageTotals(options.range.period)
-      series = options.range.compact ? [] : try options.range.slices().map { Bucket(interval:$0) }
+      series = options.range.compact || options.csv ? [] : try options.range.slices().map { Bucket(interval:$0) }
     }
     mutating func matches(_ id:StorageWork.Identity) throws -> Bool {
       guard let group = query.filterBy, let desired = query.filter else { return true }
@@ -129,7 +143,8 @@ enum StorageWriterReport {
         if load.storage?.work == nil { noPaths += 1 } else { invalid = true }
         return
       }
-      let bytes = measuredSum(items.map { $0.write }) ?? 0
+      // checked() already bounded the sum by this minute's measured total.
+      let bytes = items.reduce(0) { $0 + $1.write }
       if load.written != nil {
         tracked = try StorageTotals.sum(tracked,bytes)
         if current < series.count, load.written == bytes { series[current].measured = true }
@@ -137,23 +152,15 @@ enum StorageWriterReport {
       if load.storage?.workLimited == true { lostPaths = true }
       for item in items where try matches(item.id) {
         try selected.add(item)
-        highlights.add(item)
+        if !query.csv { highlights.add(item) }
         if current < series.count { try series[current].total.add(item) }
         if item.id.child {
           if runs.count < 65_536 { runs.insert(item.id.run) }
           else if !runs.contains(item.id.run) { limited = true }
         }
         let group = query.group.parts(item.id)
-        if groups[group] == nil && groups.count >= 8192 { limited = true; continue }
-        try groups[group,default:GroupAmount()].bytes.add(item)
-        if item.id.child {
-          if groupRuns < 131_072 {
-            if groups[group,default:GroupAmount()].runs.insert(item.id.run).inserted { groupRuns += 1 }
-          } else if groups[group]?.runs.contains(item.id.run) != true {
-            groups[group]?.limited = true
-            limited = true
-          }
-        }
+        if groups.count >= 8192 && groups[group] == nil { limited = true; continue }
+        try groups[group,default:GroupAmount()].add(item,total:&groupRuns,capped:&limited)
       }
     }
 
@@ -165,7 +172,7 @@ enum StorageWriterReport {
       let combined = totals.written
       let rest = combined.map { max(0,$0-(tracked ?? 0)) }
       let visible = selected.write ?? (tracked == nil ? nil : 0)
-      let missing = lostPaths || invalid || (rest ?? 0) > 0 || noPaths > 0
+      let missing = lostPaths || invalid || (rest ?? 0) > 0 || noPaths > 0 || totals.linuxInclusive
       var summary = totals.json
       summary["trackedWriteBytes"] = tracked as Any? ?? NSNull()
       summary["unlinkedWriteBytes"] = rest as Any? ?? NSNull()
@@ -176,7 +183,7 @@ enum StorageWriterReport {
       summary["legacySamples"] = noPaths
       summary["partial"] = totals.partial || missing || limited
       summary["breakdownPartial"] = missing || limited
-      if let combined, combined > 0, let tracked {
+      if !totals.linuxInclusive, let combined, combined > 0, let tracked {
         summary["breakdownPct"] = 100 * Double(tracked) / Double(combined)
       } else { summary["breakdownPct"] = NSNull() }
       var labels = StorageWriterLabels(query.range.labels)
@@ -198,7 +205,7 @@ enum StorageWriterReport {
         let launcher = labels.tool(id.chain[id.anchor])
         let role = amount.role == "direct" ? "Direct" : amount.role == "child" ? "Child" : "Direct + child"
         item["subtitle"] = [provider,role,category].joined(separator:" · ")
-        if let selectedBytes = selected.write, selectedBytes > 0 {
+        if !totals.linuxInclusive, let selectedBytes = selected.write, selectedBytes > 0 {
           item["sharePct"] = 100 * Double(amount.write ?? 0) / Double(selectedBytes)
         } else { item["sharePct"] = NSNull() }
         let evidence:String
@@ -236,7 +243,7 @@ enum StorageWriterReport {
       #if os(Linux)
       if totals.linuxInclusive { notes.append("Earlier Linux process totals can include completed children more than once.") }
       #endif
-      let findings = try highlights.render(labels:query.range.labels,total:visible)
+      let findings = try highlights.render(labels:query.range.labels,total:totals.linuxInclusive ? nil : visible)
       var result:ObjectMap = [
         "schema":1,"kind":"storage-writers","source":"archive","from":totals.range.lowerBound,
         "until":totals.range.upperBound,"asOf":now,"by":query.group.rawValue,
@@ -245,6 +252,7 @@ enum StorageWriterReport {
         "limited":limited || rows.count < groups.count || lostPaths,"rows":rows,
         "notes":notes,"findings":findings
       ]
+      if totals.linuxInclusive { ArchiveProcessIO.markInclusive(&result) }
       if !query.range.compact { result["series"] = series.map(\.json) }
       if let group = query.filterBy { result["filterBy"] = group.rawValue }
       return result
@@ -259,24 +267,31 @@ enum StorageWriterReport {
         let db = try Archive(resolveSessions:false)
         let period = options.range.period
         try db.withSnapshot {
-          try db.visitLoads(period.lowerBound,period.upperBound) { try table.record($0) }
+          try db.visitLoads(period.lowerBound,period.upperBound,storage:.work) { try table.record($0) }
         }
       } catch let failure as EngineFailure { throw failure }
       catch { throw EngineFailure("Writer history unavailable. Check the local index.",2) }
     }
     let result = try table.rendered(now:now)
     if !options.csv { return result }
+    return ["csv":csv(result)]
+  }
+
+  static func csv(_ result:ObjectMap,context:AnalyticsExport.Context = .init()) -> String {
     // The numeric export deliberately omits even opted-in process names and
-    // folder titles. Only a locally usable group key and fixed roles remain.
+    // folder titles. Only an opaque group key and fixed roles remain.
     let columns = ["key","role","writeBytes","directWriteBytes","childWriteBytes","readBytes","samples",
                    "runs","sharePct","firstAt","lastAt","peakWriteBps","peakAt"]
     let rows = (result["rows"] as? [ObjectMap] ?? []).map { row in
-      columns.map { key -> String in
-        guard let value = row[key], !(value is NSNull) else { return "" }
-        return String(describing:value)
-      }.joined(separator:",")
+      let values = columns.map { key -> String in
+        if key == "key", let value = row[key] as? String, StorageWork.Identity.token(value) { return value }
+        if key == "role", let value = row[key] as? String, ["direct","child","mixed"].contains(value) { return value }
+        guard let number = row[key] as? NSNumber, number.doubleValue.isFinite else { return "" }
+        return number.stringValue
+      }
+      return (context.values + values).joined(separator:",")
     }
-    return ["csv":([columns.joined(separator:",")] + rows).joined(separator:"\r\n")+"\r\n"]
+    return ([(context.headings + columns).joined(separator:",")] + rows).joined(separator:"\r\n")+"\r\n"
   }
 
   static func text(_ result:ObjectMap) -> String? {

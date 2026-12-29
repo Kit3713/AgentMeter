@@ -129,6 +129,22 @@ import SwiftUI
     let end = ["--labels","--limit","100","--json"]
     precondition(route.arguments == root + ["chain"] + end)
     precondition(period.from == 1797811200 && period.until == 1797897600)
+    let utc = StorageDates(["selections":["--timezone":"UTC"]])
+    let central = StorageDates(["timeZone":"America/Chicago"])
+    let monday = Date(timeIntervalSince1970:Double(period.from))
+    precondition(utc.period(period.from,period.until-1).hasSuffix(" · UTC"))
+    precondition(utc.zone.secondsFromGMT(for:monday) == 0 && central.zone.secondsFromGMT(for:monday) == -6*3600)
+    precondition(utc.stamp(period.from) != central.stamp(period.from))
+    precondition(utc.label(monday,hourly:false,shortRange:true,detailed:false) !=
+                 central.label(monday,hourly:false,shortRange:true,detailed:false))
+    precondition(StorageDates(["timeZone":"private-name"]).name == nil)
+    let dueRule: [String:Any] = ["state":"enabled","everyHours":6,"lastAttempt":period.from,
+                                 "nextAt":period.from + 21_600]
+    let saved = utc.scheduleRows(dueRule)
+    precondition(saved.map { $0.1 } == ["Every 6 hours",utc.stamp(period.from + 21_600),utc.stamp(period.from)])
+    precondition(utc.scheduleRows(["state":"manual"]).first?.1 == "Manual only")
+    precondition(utc.scheduleRows(["state":"unavailable"]).first?.1 == "Unavailable")
+    precondition(utc.scheduleRows([:]).isEmpty)
     precondition(StorageWriterDocument(writers,route:period) == nil)
     let cached = StorageWriterModel(route:route,cached:writers) { _ in fatalError("Unexpected reread") }
     cached.load(route)

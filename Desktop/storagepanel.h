@@ -71,15 +71,39 @@ inline QString duration(const QJsonValue &value)
     return number(n / 3600) + " h";
 }
 
-inline QString date(const QJsonValue &value)
-{
-    if (!value.isDouble()) return QStringLiteral("—");
-    return QLocale().toString(QDateTime::fromSecsSinceEpoch(value.toInteger()), QLocale::ShortFormat);
-}
+struct DisplayDates {
+    QTimeZone zone;
+    QString name;
+
+    DisplayDates() = default;
+    explicit DisplayDates(const QJsonObject &report) {
+        const auto selection = report.value("selections").toObject();
+        const auto requested = selection.value("--timezone").toString(report.value("timeZone").toString());
+        if (requested.isEmpty() || requested.size() > 64) return;
+        const auto id = requested.toUtf8();
+        if (id != "UTC" && !QTimeZone::isTimeZoneIdAvailable(id)) return;
+        zone = id == "UTC" ? QTimeZone::utc() : QTimeZone(id);
+        if (zone.isValid()) name = requested;
+    }
+    QDateTime at(qint64 stamp) const {
+        if (zone.isValid()) return QDateTime::fromSecsSinceEpoch(stamp,zone);
+        return QDateTime::fromSecsSinceEpoch(stamp);
+    }
+    QString stamp(const QJsonValue &value) const {
+        if (!value.isDouble()) return QStringLiteral("—");
+        return QLocale().toString(at(value.toInteger()),QLocale::ShortFormat);
+    }
+    QString period(const QJsonValue &start,const QJsonValue &end) const {
+        return stamp(start) + " – " + stamp(end) + (name.isEmpty() ? QString() : " · " + name);
+    }
+};
+
+inline QString date(const QJsonValue &value) { return DisplayDates().stamp(value); }
 
 class History final : public QWidget {
     Q_DECLARE_TR_FUNCTIONS(History)
     QList<QJsonObject> rows;
+    DisplayDates displayDates;
     bool hourly = false, inspectionOnly = false;
     int selected = -1, hot = -1, picked = -1;
     QString appSeries;
@@ -92,7 +116,7 @@ class History final : public QWidget {
         return isRightToLeft() ? int(rows.size()) - i - 1 : i;
     }
     QString label(int i, bool full = false) const {
-        const auto time = QDateTime::fromSecsSinceEpoch(rows[i].value("from").toInteger());
+        const auto time = displayDates.at(rows[i].value("from").toInteger());
         if (full) return hourly ? QLocale().toString(time, QLocale::ShortFormat)
                                 : QLocale().toString(time.date(), QLocale::ShortFormat);
         if (hourly) return QLocale().toString(time.time(), QLocale::ShortFormat);
@@ -113,7 +137,7 @@ class History final : public QWidget {
             detail = isRightToLeft() ? tr("Host on right · Selection on left · Select an interval for details")
                                      : tr("Host on left · Selection on right · Select an interval for details");
         } else if (!rows.isEmpty()) {
-            detail = date(rows.first().value("from")) + " – " + date(rows.last().value("until").toInteger() - 1);
+            detail = displayDates.period(rows.first().value("from"),rows.last().value("until").toInteger() - 1);
         } else {
             detail = tr("No recorded intervals");
         }
@@ -142,8 +166,10 @@ public:
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     }
     void clearSelection() { picked = selected = hot = -1; describe(); }
-    void set(const QJsonArray &values, bool hours, const QString &app, bool inspect = false) {
+    void set(const QJsonArray &values, bool hours, const QString &app, bool inspect = false,
+             const DisplayDates &calendar = {}) {
         rows.clear();
+        displayDates = calendar;
         inspectionOnly = inspect;
         hot = selected = picked = -1;
         appSeries = app;
@@ -253,6 +279,7 @@ public:
     StoragePanel(QWidget *parent, const QJsonObject &snapshot, Inspect inspect)
         : StoragePanel(parent,[](const QStringList &) { return QJsonObject{{"error","Read-only snapshot"}}; }) {
         readOnly = true;
+        displayDates = DiskWidgets::DisplayDates(snapshot);
         onInspect = std::move(inspect);
         for (QWidget *control : QList<QWidget *>{period,ranges,dates,alert,reload,measure,examine,rescan,
                  findChild<QPushButton *>("storageAddFolder"),findChild<QPushButton *>("storageDiskAudit")}) {
@@ -456,8 +483,7 @@ public:
         label(health,tr("Wear is a drive-wide estimate. Per-app wear is unavailable."),"muted","storageWear");
         auto folders = surface();
         auto controls = line(folders);
-        folderTitle = caption(controls,tr("Build folders"),"title",1);
-        folderTitle->setWordWrap(true);
+        caption(controls,tr("Build folders"),"title",1)->setWordWrap(true);
         rescan = button(controls,tr("Scan now"),"storageScan");
         auto add = button(controls,tr("Add folder…"),"storageAddFolder");
         auto detail = line(folders);
@@ -528,6 +554,7 @@ private:
     Query query;
     Inspect onInspect;
     bool readOnly = false;
+    DiskWidgets::DisplayDates displayDates;
     QFrame *findingBox = nullptr;
     QLabel *findingTitle = nullptr, *findingDetail = nullptr, *findingAmount = nullptr, *indirect = nullptr;
     QPushButton *explore = nullptr;
@@ -540,7 +567,6 @@ private:
     QComboBox *period = nullptr, *folder = nullptr;
     QDateEdit *since = nullptr, *through = nullptr;
     QWidget *dates = nullptr, *ranges = nullptr;
-    QLabel *folderTitle = nullptr;
     QLabel *message = nullptr, *coverage = nullptr, *host = nullptr, *measured = nullptr, *inspected = nullptr;
     QLabel *appLegend = nullptr, *appCoverage = nullptr, *writerDates = nullptr, *deviceDelta = nullptr;
     QLabel *occupied = nullptr, *proportion = nullptr, *capacity = nullptr, *change = nullptr, *sample = nullptr;
@@ -561,7 +587,6 @@ private:
         grid->setColumnStretch(0,1);
         grid->setColumnStretch(1,stacked ? 0 : 1);
         grid->setHorizontalSpacing(stacked ? 0 : 10);
-        folderTitle->setText(stacked ? tr("Development folders") : tr("Build folders"));
         updateGeometry();
     }
     QVBoxLayout *surface() {
@@ -778,7 +803,7 @@ private:
         const auto app = transfers ? tr("AI transfers") : storage ? tr("AI writes") : tr("AI activity");
         appLegend->setText("■ " + app);
         appCoverage->setText(tr("App coverage %1").arg(percent(summary.value("observerCoveragePct"))));
-        chart->set(report.value("series").toArray(),report.value("bucket") == "hour",app);
+        chart->set(report.value("series").toArray(),report.value("bucket") == "hour",app,false,displayDates);
         const auto data = report.value("footprint").toObject();
         const bool partial = data.value("state") == "partial"
             || (data.value("partial").toBool() && data.value("allocatedBytes").isDouble());
@@ -806,7 +831,7 @@ private:
         capacity->setText(tr("System available · %1 of %2").arg(bytes(system.value("availableBytes")),bytes(system.value("totalBytes"))));
         change->setText(tr("System change in period · %1").arg(difference(summary.value("spaceChangeBytes"))));
         change->setToolTip(tr("Change in available space between the first and last readings in this period."));
-        sample->setText(data.value("at").isDouble() ? (data.value("stale").toBool() ? tr("Stale · ") : QString()) + date(data.value("at")) :
+        sample->setText(data.value("at").isDouble() ? (data.value("stale").toBool() ? tr("Stale · ") : QString()) + displayDates.stamp(data.value("at")) :
                         data.value("state") == "unavailable" ? tr("Unavailable") : tr("No scan yet"));
         const auto scans = data.value("schedule").toObject().value("everyHours");
         if (scans.isDouble()) sample->setText(sample->text() + tr(" · Every %1 h").arg(scans.toInt()));
@@ -847,7 +872,7 @@ private:
                 if (item.value("origin") == "imported") line += tr("Imported · ");
                 line += condition(item);
                 if (item.value("percentUsed").isDouble()) line += tr(" · %1 endurance used").arg(endurance(item));
-                if (item.value("state") == "stale") line += " · " + date(item.value("sampledAt"));
+                if (item.value("state") == "stale") line += " · " + displayDates.stamp(item.value("sampledAt"));
                 readings << line;
             }
             if (devices.size() > 2) {
@@ -920,10 +945,10 @@ private:
         findingBox->setVisible(range && !findingTitle->text().isEmpty());
         writerDates->setVisible(filtered);
         allDates->setVisible(filtered);
-        if (filtered) writerDates->setText(date(source.value("from")) + " – " + date(source.value("until").toInteger() - 1));
+        if (filtered) writerDates->setText(displayDates.stamp(source.value("from")) + " – " + displayDates.stamp(source.value("until").toInteger() - 1));
         const auto summary = source.value("summary").toObject();
         peak->setText(summary.value("peakWriteBps").isDouble() ?
-            tr("Peak %1/s · %2").arg(bytes(summary.value("peakWriteBps")),date(summary.value("peakAt"))) : QString());
+            tr("Peak %1/s · %2").arg(bytes(summary.value("peakWriteBps")),displayDates.stamp(summary.value("peakAt"))) : QString());
         peak->setVisible(!peak->text().isEmpty());
         more->setVisible(values.size() > 3);
         more->setText(allWriters ? tr("Show fewer") : tr("Show %1").arg(QLocale().toString(int(values.size()))));
@@ -1064,7 +1089,23 @@ private:
         });
     }
 
-    static void recentScans(QStringList &lines, const QJsonObject &report) {
+    void savedSchedule(QStringList &lines, const QJsonObject &report) const {
+        if (!readOnly) return;
+        const auto rule = report.value("schedule").toObject();
+        const auto state = rule.value("state").toString();
+        if (state == "manual") lines << tr("Schedule · Manual only");
+        else if (state == "unavailable") lines << tr("Schedule · Unavailable");
+        else if (state == "enabled") {
+            const auto hours = rule.value("everyHours").toInt();
+            if (hours != 6 && hours != 24) return;
+            lines << tr("Schedule · Every %1 hours").arg(hours);
+            if (rule.value("nextAt").isDouble())
+                lines << tr("Next check due · %1").arg(displayDates.stamp(rule.value("nextAt")));
+            if (rule.value("lastAttempt").isDouble())
+                lines << tr("Last scheduled attempt · %1").arg(displayDates.stamp(rule.value("lastAttempt")));
+        }
+    }
+    void recentScans(QStringList &lines, const QJsonObject &report) const {
         using namespace DiskWidgets;
         const auto history = report.value("history").toArray();
         if (history.size() < 2) return;
@@ -1072,7 +1113,7 @@ private:
         for (int i=int(history.size())-1; i>=0 && i>=int(history.size())-7; --i) {
             const auto entry = history[i].toObject();
             const auto amount = entry.value("partial").toBool() ? tr("Incomplete") : bytes(entry.value("allocatedBytes"));
-            lines << date(entry.value("at")) + " · " + amount;
+            lines << displayDates.stamp(entry.value("at")) + " · " + amount;
         }
     }
     void dataInfo() {
@@ -1082,8 +1123,9 @@ private:
             tr("Total used at scan · %1").arg(bytes(data.value("usedBytes"))),
             tr("Logical size · %1").arg(bytes(data.value("logicalBytes"))),
             tr("Since previous scan · %1").arg(difference(data.value("growthBytes"))),
-            tr("Last scan · %1").arg(date(data.value("at")))};
-        if (data.value("baselineAt").isDouble()) lines << tr("Previous scan · %1").arg(date(data.value("baselineAt")));
+            tr("Last scan · %1").arg(displayDates.stamp(data.value("at")))};
+        if (data.value("baselineAt").isDouble()) lines << tr("Previous scan · %1").arg(displayDates.stamp(data.value("baselineAt")));
+        savedSchedule(lines,data);
         recentScans(lines,data);
         lines << QString();
         for (const auto &v : data.value("rows").toArray()) {
@@ -1103,6 +1145,7 @@ private:
         const auto disk = report.value("devices").toObject();
         QStringList lines;
         if (!nativeState(disk).isEmpty()) lines << nativeState(disk);
+        savedSchedule(lines,disk);
         for (const auto &v : disk.value("volumes").toArray()) {
             const auto item = v.toObject();
             lines << tr("%1 volume · %2 available").arg(item.value("role").toString(),bytes(item.value("availableBytes")));
@@ -1115,7 +1158,7 @@ private:
             const auto prefix = devices.size() > 1 ? tr("%1 · ").arg(i+1) : QString();
             lines << QString() << prefix + item.value("scope").toString() + " · " + condition(item)
                   << tr("Source · %1").arg(item.value("source").toString())
-                  << tr("Last reading · %1").arg(date(item.value("sampledAt")))
+                  << tr("Last reading · %1").arg(displayDates.stamp(item.value("sampledAt")))
                   << tr("Lifetime host writes · %1").arg(deviceWrites(item))
                   << tr("Endurance used · %1").arg(endurance(item))
                   << tr("Available spare · %1").arg(percent(item.value("availableSparePct")))
@@ -1126,8 +1169,8 @@ private:
             if (delta.value("state") == "measured" || delta.value("state") == "historical") {
                 if (delta.value("state") == "historical") {
                     lines << tr("Historical interval · current health unknown")
-                          << tr("From %1 to %2").arg(date(delta.value("previousAt")),date(item.value("sampledAt")));
-                } else lines << tr("Since %1 · %2").arg(date(delta.value("previousAt")),duration(delta.value("seconds")));
+                          << tr("From %1 to %2").arg(displayDates.stamp(delta.value("previousAt")),displayDates.stamp(item.value("sampledAt")));
+                } else lines << tr("Since %1 · %2").arg(displayDates.stamp(delta.value("previousAt")),duration(delta.value("seconds")));
                 if (deviceWrites(delta) != "—") lines << tr("Drive writes · %1").arg(deviceWrites(delta));
                 if (delta.value("percentUsedPoints").isDouble())
                     lines << (delta.value("percentUsedPoints").toInt() == 1 ? tr("Endurance change · 1 percentage point") :
@@ -1221,7 +1264,7 @@ private:
         const auto current = currentFolder();
         const auto id = current.value("id").toString();
         if (id.isEmpty()) return;
-        QStringList lines{tr("Last scan · %1").arg(date(current.value("lastScan"))),
+        QStringList lines{tr("Last scan · %1").arg(displayDates.stamp(current.value("lastScan"))),
             tr("Logical size · %1").arg(bytes(current.value("logicalBytes"))),
             tr("On disk · %1").arg(bytes(current.value("allocatedBytes"))),
             tr("On-disk change since prior scan · %1").arg(difference(current.value("allocatedGrowthBytes"))),
@@ -1250,11 +1293,11 @@ private:
         }
         lines << QString() << tr("Folder sizes change between scans, independently of application write activity.");
         if (current.value("nextScan").isDouble())
-            lines << tr("Next scheduled scan · %1").arg(date(current.value("nextScan")));
+            lines << tr("Next scheduled scan · %1").arg(displayDates.stamp(current.value("nextScan")));
         auto *footer = details(current.value("alias").toString(tr("Folder details")),lines);
         if (readOnly) return;
         scheduleEditor(footer,current,{"folders","schedule","--id",id},{},
-                       tr("Scheduled scans run only while the dashboard is open."));
+                       tr("Scheduled scans need the desktop collector or a watcher running fleet watch --history."));
         workingDirectoryEditor(footer,current);
         auto *stop = footer->addButton(tr("Stop tracking…"),QDialogButtonBox::ActionRole);
         connect(stop,&QPushButton::clicked,this,[this,id,footer]{

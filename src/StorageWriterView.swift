@@ -233,20 +233,23 @@ struct StorageWriterDocument {
 
 struct StorageWriterView: View {
   @Environment(\.dismiss) private var dismiss
+  private let displayDates: StorageDates
   @StateObject private var model: StorageWriterModel
   @State private var bar: Int?
   @State private var showEvidence = false
   @State private var showFindings = false
 
   init(route: StorageWriterRoute, cached: [String: Any]? = nil, query: @escaping StorageView.Query) {
+    self.displayDates = StorageDates()
     _model = StateObject(wrappedValue: StorageWriterModel(route: route, cached: cached, query: query))
   }
   init(snapshot: [String: Any], onInspect: @escaping ([String]) -> Void) {
+    self.displayDates = StorageDates(snapshot)
     _model = StateObject(wrappedValue: StorageWriterModel(snapshot: snapshot, onInspect: onInspect))
   }
 
   private var dates: String {
-    DiskFormat.date(model.route.from) + " – " + DiskFormat.date(model.route.until - 1)
+    displayDates.period(model.route.from, model.route.until - 1)
   }
   private var toolbar: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -351,7 +354,7 @@ struct StorageWriterView: View {
                DiskFormat.percent(summary["observerCoveragePct"]), color: partial ? DiskFormat.caution : .primary)
       }
       DiskBars(rows: report.series, hourly: report.hourly, appSeries: name, picked: bar, onChoose: { bar = $0 },
-               inspectionOnly: true).id(model.route.id)
+               inspectionOnly: true, displayDates: displayDates).id(model.route.id)
       Text("Unlinked AI activity · " + DiskFormat.bytes(summary["unlinkedWriteBytes"]))
         .font(.caption).foregroundStyle(DiskFormat.faint)
     }.padding(12).background(DiskFormat.surface, in: RoundedRectangle(cornerRadius: 11))
@@ -420,9 +423,9 @@ struct StorageWriterView: View {
           if let kind = item["category"] as? String, !kind.isEmpty { reading("Category", kind) }
           if let role = item["role"] as? String, !role.isEmpty { reading("Role", role.capitalized) }
           if let rate = DiskFormat.value(item["peakWriteBps"]) { reading("Peak", DiskFormat.bytes(rate) + "/s") }
-          if let time = DiskFormat.value(item["peakAt"]) { reading("Peak at", DiskFormat.date(time)) }
-          reading("First seen", DiskFormat.date(item["firstAt"]))
-          reading("Last seen", DiskFormat.date(item["lastAt"]))
+          if let time = DiskFormat.value(item["peakAt"]) { reading("Peak at", displayDates.stamp(time)) }
+          reading("First seen", displayDates.stamp(item["firstAt"]))
+          reading("Last seen", displayDates.stamp(item["lastAt"]))
           reading("Samples", (item["samples"] as? Int)?.formatted() ?? "—")
           let prefix = item["runsLimited"] as? Bool == true ? "≥" : ""
           reading("Child runs", prefix + ((item["runs"] as? Int)?.formatted() ?? "—"))

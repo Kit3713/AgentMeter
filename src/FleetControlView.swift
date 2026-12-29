@@ -204,6 +204,7 @@ private struct FleetReviewSheet: View {
   @Environment(\.dismiss) private var dismiss
   @State private var input: [String]
   @State private var prepared: [String]?
+  @State private var expires: Int?
   @State private var description: String
 
   init(model: FleetPanelModel, review: FleetReview) {
@@ -223,6 +224,12 @@ private struct FleetReviewSheet: View {
   private func submit() {
     model.message = ""
     if let prepared {
+      if let expires, expires <= epoch() {
+        self.prepared = nil
+        self.expires = nil
+        model.message = "The preview expired. Request a new review."
+        return
+      }
       model.request(prepared,reply:finish)
       return
     }
@@ -252,8 +259,13 @@ private struct FleetReviewSheet: View {
         return
       }
       if verb == "preview" || verb == "recover" {
-        guard args.count > 1, let request = response["request"] as? String,
-              response["phase"] as? String == "prepared" else { return }
+        guard args.count > 1, let request = response["request"] as? String, !request.isEmpty,
+              response["phase"] as? String == "prepared",
+              let expiry = response["expires"] as? Int, expiry > epoch() else {
+          model.message = "The preview is missing or expired. Request a new review."
+          return
+        }
+        expires = expiry
         prepared = ["apply",args[1],request,"--apply"]
       } else {
         guard let revision = response["revision"] as? String else { return }
@@ -267,9 +279,31 @@ private struct FleetReviewSheet: View {
     }
   }
 
+  private var caution:(label:String,warning:String)? {
+    guard review.arguments.first == "preview" else { return nil }
+    switch review.arguments.dropFirst(2).first {
+    case "health-clear":
+      return ("Remove imported readings","Removes imported drive health readings. Requires administrator access and storage-purge permission.")
+    case "index-retention":
+      return ("Apply retention","A shorter retention period can remove older measurements. Check the affected history and recovery copy. Requires administrator access and archive-control permission.")
+    case "restore-index":
+      return ("Restore backup","Restoring replaces the selected machine’s archive. Verify the backup and check for newer measurements before applying. Requires administrator access and archive-control permission.")
+    default: return nil
+    }
+  }
+
+  private var submitTitle:String {
+    if prepared != nil { return caution?.label ?? "Apply" }
+    return review.arguments.first == "sync" ? "Synchronize" : "Review"
+  }
+
   var body: some View {
     VStack(alignment:.leading,spacing:16) {
       Text(review.form["title"] as? String ?? "Fleet").font(.title2.bold())
+      if let caution {
+        Label(caution.warning,systemImage:"exclamationmark.triangle.fill").foregroundStyle(.orange)
+          .fixedSize(horizontal:false,vertical:true)
+      }
       Text(description).lineLimit(nil).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
       if prepared == nil {
         Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:10) {
@@ -299,9 +333,9 @@ private struct FleetReviewSheet: View {
         if model.busy { ProgressView().controlSize(.small) }
         Spacer()
         Button("Cancel",role:.cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-        Button(prepared != nil ? "Apply" : review.arguments.first == "sync" ? "Synchronize" : "Review") {
+        Button(submitTitle) {
           submit()
-        }.buttonStyle(.borderedProminent)
+        }.buttonStyle(.borderedProminent).tint(caution == nil ? accent:Color.red)
       }.disabled(model.busy)
     }
     .padding(24)

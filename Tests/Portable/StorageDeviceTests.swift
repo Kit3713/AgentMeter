@@ -270,6 +270,48 @@ extension StorageDeviceTests {
     }
   }
 
+  func testWindowsOldSystemReadingSurvivesNewDriveDiscoveryAndPartialChecks() throws {
+    try isolated {
+      func drive(_ index:UInt8, _ at:Int, _ units:String) -> Reading {
+        var sample = Reading(source:.windows,transport:.nvme,sampledAt:at)
+        sample.localTag = Data(repeating:index,count:32)
+        sample.unitsWritten = StorageCounter(units)
+        return sample
+      }
+      try StorageDeviceStore.save(.init(sampledAt:now-200,current:[drive(1,now-200,"180")]),imported:false)
+      try StorageDeviceStore.save(.init(sampledAt:now-100,current:[
+        drive(2,now-100,"900"),drive(1,now-100,"200")]),imported:false)
+      let first = try rows(run([]))
+      XCTAssertEqual(first.count,2)
+      XCTAssertTrue(first.allSatisfy { $0["scope"] as? String == "physical device" })
+      XCTAssertNil((first.first?["change"] as? ObjectMap)?["hostBytesWritten"])
+      XCTAssertEqual((first.last?["change"] as? ObjectMap)?["hostBytesWritten"] as? Int,20*512_000)
+
+      // Preserve the readable disk and the other disk's comparison history
+      // through a timeout. A missing observation must not become zero.
+      try StorageDeviceStore.save(.init(sampledAt:now,current:[drive(2,now,"903")],
+                                        truncated:true,timedOut:true),imported:false)
+      let partial = try run([])
+      let status = try XCTUnwrap(partial["native"] as? ObjectMap)
+      XCTAssertEqual(status["state"] as? String,"partial")
+      XCTAssertEqual(status["timedOut"] as? Bool,true)
+      XCTAssertEqual(status["readings"] as? Int,1)
+      let available = try XCTUnwrap(rows(partial).first)
+      XCTAssertEqual((available["change"] as? ObjectMap)?["hostBytesWritten"] as? Int,3*512_000)
+
+      try StorageDeviceStore.save(.init(sampledAt:now+100,current:[
+        drive(1,now+100,"206"),drive(2,now+100,"904")]),imported:false)
+      let recovered = try rows(run([],100))
+      let changes = recovered.compactMap { $0["change"] as? ObjectMap }
+      XCTAssertEqual(changes.compactMap { $0["seconds"] as? Int },[200,100])
+      XCTAssertEqual(changes.compactMap { $0["hostBytesWritten"] as? Int },[6*512_000,512_000])
+      let json = String(decoding:try JSONSerialization.data(withJSONObject:recovered),as:UTF8.self)
+      for field in ["localTag","serial","deviceNumber","PhysicalDrive","system volume NVMe device"] {
+        XCTAssertFalse(json.contains(field))
+      }
+    }
+  }
+
   func testScheduledChecksKeepCompletedIntervalButExpireCurrentHealth() throws {
     try isolated {
       func point(_ at:Int, _ units:String, tag:UInt8 = 1, warning:Int = 0) -> Reading {

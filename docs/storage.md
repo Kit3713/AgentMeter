@@ -1,12 +1,13 @@
 # Understanding disk writes, growth and SSD health
 
-Start in **Storage → Overview**. A build can write hundreds of gigabytes while keeping only a small new cache. A downloaded model can occupy most of your free space while producing no writes today. Use the three measurements together.
+A build can write hundreds of gigabytes and leave only a small cache. A downloaded model can occupy most of your free space without producing any writes today. Start in **Storage → Overview** and choose the question you need to answer.
 
-| Question | Look at | What it establishes |
+| Question | Where to look | What the number means |
 |---|---|---|
-| Which tools wrote during the spike? | **Writers** and **Live I/O** | Measured writes or transfers from recognized clients and their child processes, such as compilers. Select a chart interval to narrow the ranking. |
-| What is still on disk? | **AI data** and **Folders** | Space allocated to known tool data and changes in selected development directories. |
-| What reached a drive? | **Drive health** and the foreground disk check | Host disk counters, controller writes, and vendor-reported wear when supported. |
+| Which tools are driving writes? | **AI app writes**, **Top writers → Explore** and **Live I/O** | Activity charged to recognized AI clients and their children, such as compilers. Windows reports process transfers. |
+| What is still taking up space? | **AI tool folders → Measure AI data** and **Build folders** | Filesystem allocation in known tool folders and changes in projects you select. |
+| What reached storage? | **Check disk writes** and **Drive health → Check now** | Short observations of disk activity and device-wide changes between controller readings, when available. |
+| How much endurance has the SSD used? | **Drive health → Details** | The device or storage provider's estimate across all workloads. No platform reports an agent's share of flash wear. |
 
 ## Read an existing history
 
@@ -17,37 +18,96 @@ agentmeter storage --since 30d --compact --json
 agentmeter storage --since 90d --bucket day --csv
 ```
 
-The overview reads saved data and current filesystem capacity. It never walks your projects, starts a benchmark or contacts a peer. For real-time rates, use **Live I/O** or `agentmeter impact --json`. Enable process monitoring on the desktop or run a headless reporter with `fleet watch --history` to accumulate history. A new installation has no retrospective process attribution.
+The overview reads the local archive, saved scans and current filesystem capacity. Refreshing it does not walk projects, check SMART or contact a peer. Use **Storage → Live I/O** or `agentmeter impact --json` for current process activity. A new installation cannot reconstruct process writes from old AI usage logs.
 
-- `--since 7d` means the preceding 168 hours. The same rolling rule applies to 24h, 30d and 90d. Calendar dates use local midnight unless you give a time zone. Use Unix seconds for an exact range, with an inclusive start and exclusive end. Each saved sample belongs to the bucket containing its end timestamp. Buckets follow the selected time zone, including daylight saving changes.
-- Query up to 366 days, subject to the history retained on this machine. Hourly results cover at most 31 days. The archive contains only observed deltas. Missing periods never get a projected total.
-- The **summary** includes `hostWriteBytes`, `aiWriteBytes`, `directWriteBytes`, `childWriteBytes`, `monitorWriteBytes`, `coveragePct`, `observerCoveragePct` and `partial`. The monitor's own counter helps quantify collection overhead. It is already part of the machine's traffic.
-- `--compact` returns the summary, weekly budget and coverage notes without the chart, names, drive details or folder inventories. CSV contains numeric time buckets and the counter type. Missing fields are blank in CSV and null in JSON. A measured zero stays zero.
-- Process names and providers appear as numbered groups unless you request `--labels`. Each saved interval keeps up to 16 active writer groups by client, executable basename and direct or child role. A group can include several processes. Overflow sets `writersLimited`. Overall measured byte totals do not depend on that ranking. Older archives can supply aggregate writes with no writer names.
-- The collectors roll up deltas from successive polls. Restarting a process, reusing a PID, losing its parent or crossing a long gap can prevent pairing. Check for missing processes and whether child tracking was enabled. A tool that starts and exits between polls can go unobserved.
+- **Time.** The default `7d` is the preceding 168 hours. The 24-hour, 30-day and 90-day presets also roll. Calendar dates start at local midnight unless you specify `--timezone`. Use Unix seconds for an exact interval. The start is inclusive and the end exclusive. Each sample belongs to the bucket containing its end timestamp. Calendar buckets follow daylight saving changes.
+- **Coverage.** `summary.coveragePct` measures time with host write counters. `observerCoveragePct` measures time with process counters. Check `partial`, `gapSeconds` and `notes`. A minute of observed activity contributes only the measured bytes, even when it is the only sample in an hour. A short-lived process can escape observation even in a well-covered hour.
+- **Range and export.** Query up to 366 days, subject to local retention. Hourly output covers at most 31 days. `--compact` returns totals, the rolling weekly budget and notes without the chart, drive details or folder inventories. Overview CSV contains time buckets and counter type. Unknown numeric readings are null in JSON and blank in CSV. Zero means an observed zero.
+
+### Interpret the percentages
+
+`directWriteBytes` belongs to AI client processes. `childWriteBytes` belongs to tools in their observed process trees. `aiWriteBytes` includes both. `monitorWriteBytes` tracks AgentMeter separately. Do not add process bytes to the host counter.
+
+| Reading | Numerator | Denominator |
+|---|---|---|
+| `indirectPct` | Child process bytes | All measured AI process bytes in the period, including the direct clients |
+| `aiSharePct` | `matchedAIWriteBytes` | `matchedHostWriteBytes` during intervals when both counters were available |
+| Writer row `sharePct` | That group's bytes | `selectedWriteBytes` in this writer query after filtering |
+| Footprint `sharePct` | Known AI folder allocation | All space in use on the home volume at scan time |
+
+For example, the [repeated-build test](../Tests/storage.py) records 24 GB of direct writes and 1,176 GB from eight compiler runs. Children account for **98% of 1,200 GB** of AI process activity. Over the same measured intervals, 2,400 GB of host writes give a **50% process-to-host ratio** where the counters are comparable. The fixture samples only 24 minutes of a day. Neither percentage tells you the drive's wear, the bytes still on disk or what happened during the gaps.
+
+AgentMeter withholds the child share if the split is incomplete or inconsistent, if child tracking was off during the period or if old Linux counters could duplicate child writes. Turning on **Include tools launched by AI clients** improves future samples. A missing percentage is not evidence that children were idle.
+
+## Trace a write spike
+
+1. Select a bar in **Storage → Overview** to narrow the writer ranking to that hour or day. Arrow keys and Return also work. Choose **All dates** to clear the selection.
+2. Open **Explore** under **Top writers** or **Top transfers**. The interval carries over. The highlighted finding on the overview can also open the relevant group directly.
+3. Change **Group by** and select a row. The inspector shows the process chain and evidence when known, direct and child counters, sample count, peak rate, first and last observation and share of the selection.
+4. Choose **Show runs** on a chain or **Show chains** on a run, tool or provider. One filter applies at a time. Focusing a different group replaces the prior filter. **Back** returns to an earlier local report. **Coverage** explains missing bytes and **Findings** identifies prominent child chains and repeated builds when supported.
+
+```sh
+agentmeter storage writers --since 7d --by chain --labels --json
+agentmeter storage writers --since START --until END --by run --filter-by chain --filter CHAIN_KEY --labels --json
+agentmeter storage writers --since START --until END --by tool --filter-by run --filter RUN_KEY --labels --json
+```
+
+Replace `START` and `END` with the first report's `from` and `until`. Use a chain's `rows[].key` as `CHAIN_KEY`, then a run's key as `RUN_KEY`. Alternatively, use the overview's `writerFinding.by` and `writerFinding.key` together. The key is a 16-character lowercase hexadecimal selector. Keep the same machine and time bounds. Captions such as **Run 1** are assigned within a report and can change order.
+
+| `--by` | What gets grouped |
+|---|---|
+| `chain` | A provider and the ordered executable names from the recognized client to the writer. Repeated launches can share a chain. |
+| `run` | A sampled launcher lifetime. An observed build tool such as Cargo groups its compiler and linker children. Otherwise the first non-shell child, or the first child if all are shells, anchors the group. Direct clients have their own lifetime. |
+| `category` | The writer's tool class, such as compilers, build tools, file tools or AI clients. |
+| `tool` | The executable at the writing end of the chain. |
+| `provider` | The AI client family associated with the chain. |
+| `folder` | A working directory matched at both polls against a [locally opted-in project](storage-work-folder.md). A matching process may write elsewhere. |
+| `session` | A unique provider session matched to the AI process lifetime across both polls. |
+| `job` | A provider terminal job matched to that session and its child branch across both polls. |
+
+A run is an observed process lifetime. A persistent build daemon can handle several builds, and one build can start several launchers. A restart or gap can break the link. The writer report only ranks positive observed write deltas. A process must retain its identity and parent chain across consecutive polls. Coincident activity alone cannot identify a writer. When folder, session or job evidence is missing, a **No … match** row keeps that activity visible.
+
+**Check attribution coverage before interpreting the ranking.** `trackedWriteBytes` is the amount with retained chain detail. `unlinkedWriteBytes` is the remainder of the AI process total. `breakdownPct` measures how much AI activity has chain evidence. `selectedWriteBytes` follows the active filter. The host total and `indirectPct` still refer to the entire interval. The chart compares host bytes with that selection. A row's `peakWriteBps` is the highest retained writer rate in the group, not a sum of individual peaks.
+
+The summary and ranking can differ. Each interval retains up to 16 leading tool groups and a separately bounded set of up to 16 chain records. Old history can have totals without names or chains. Short-lived, reparented or unpaired processes can leave gaps. Check `legacySamples`, `limited`, `runsLimited`, `breakdownPartial` and the notes. Returning fewer rows with `--limit` leaves the underlying totals unchanged. `--compact` on the writer command omits its time series.
+
+Local CLI output masks names by default. `--labels` can show providers, executable basenames and enrolled folder aliases. It keeps session and job labels anonymous. Writer CSV leaves out names and paths, even with `--labels`. Treat exports as private usage information.
 
 ## Compare disk and process bytes
 
-On Mac, the host counter covers disk0 and the process counter is Darwin disk I/O across volumes. On Linux the host counter covers whole device-backed disks. Linux [process I/O](https://docs.kernel.org/filesystems/proc.html) is charged when pages become dirty. Writes can later be cancelled. Waited-for children can also appear in a parent's counters. Summing process counters can therefore overcount or miss storage activity. On Windows the regular process counter includes network and other transfers, so AgentMeter withholds a process-to-disk ratio.
+The matched ratio compares counters with different scopes and timing. Cached writes, writeback, metadata and other volumes can make them diverge. Earlier windows with coarser alignment are marked `legacy-window`. A zero denominator, incompatible counters or process bytes above host bytes leave the ratio unavailable. Any remainder is an arithmetic difference, with no established owner.
 
-`matchedAIWriteBytes` and `matchedHostWriteBytes` use only intervals with both readings. Earlier records have coarser alignment, marked `legacy-window`. Where the counters permit comparison, `aiSharePct` gives the ratio of those two byte totals. It can help locate unusually busy days. It cannot be interpreted as a measured fraction of a drive's writes or wear. A zero denominator, incompatible counters or a numerator larger than the host value leave the ratio unavailable. Any displayed remainder is an arithmetic difference with no claim about its owner.
+| Platform | Ordinary history | Stronger evidence during a workload |
+|---|---|---|
+| macOS | Process disk I/O across volumes and host writes on `disk0` | [Mac disk check](storage-mac-audit.md) compares process and disk counters with a uniquely matched NVMe controller when possible. |
+| Linux | Per-thread write charges and whole-device disk activity | [Linux disk check](storage-linux.md) reads block writes charged to eligible, isolated AI control groups. |
+| Windows | Process transfers can include network and device traffic. Disk share is withheld. | [Windows disk check](storage-audit.md) can link completed disk requests to verified issuing threads when access is available. |
 
-For stronger evidence over a short workload, use the [foreground disk check](storage-audit.md). It requires an explicit start. [Mac](storage-mac-audit.md) compares process, disk and NVMe counters. [Linux](storage-linux.md) checks eligible cgroups with block I/O accounting. [Windows](storage-audit.md) can match completed disk requests to verified issuing threads when access is already available. The check never changes permissions. System writeback, filesystem metadata and internal flash writes can remain unattributed.
+On Linux, [the kernel can charge a write when a page becomes dirty](https://docs.kernel.org/filesystems/proc.html). Deleting a temporary file can prevent a later disk write. Current collection pairs each task across observations. Older process-wide counters can include children that a parent waited for. A range containing those readings can show `comparison: inclusive-children`. Both ratios are withheld because the historical totals may count some child activity twice. Narrow the window to newer samples to compare like counters.
+
+Use **Check disk writes** during the workload you want to investigate, or explicitly start one short foreground check. This check does not change permissions or run automatically.
+
+```sh
+agentmeter storage audit --seconds 10 --start --json
+```
 
 ## Find space that accumulated
 
 ```sh
 agentmeter storage footprint scan --json
-agentmeter storage footprint
-agentmeter storage folders add --path "$PWD" --alias Project --apply
+agentmeter storage footprint --json
+agentmeter storage folders add --path "$PWD" --alias Project --apply --json
 agentmeter storage folders scan --alias Project --labels --json
+agentmeter storage folders history --alias Project --json
 ```
 
-**Measure AI data** checks an allowlist on the home volume, including supported model stores, application data, session history, worktrees and AgentMeter itself. It reads filesystem metadata and saves totals by tool. No individual filename or file content is saved. The result can include downloads or human-created files managed by a tool. It excludes unrelated projects, arbitrary alternate locations and caches shared by many development tools. An empty completed inventory is zero. A partial scan gives only the subtotal it measured.
+Run the project commands from the folder you intend to track. **Measure AI data** checks known tool folders on the home volume, including supported model stores, app data, session history, worktrees and AgentMeter itself. Its inventory uses filesystem metadata and stores totals by tool. It excludes unrelated projects, arbitrary alternate paths and general development caches. It can include human-created data and downloads managed by a tool.
 
-The space share compares allocated bytes to used bytes on that volume at scan time. File length, allocation, unique physical blocks and recoverable space can all differ. Sparse files, clones, compression, shared blocks and snapshots matter. The walker deduplicates hard links across the known roots. It skips links, placeholders and nested filesystems, stops after 250,000 entries or 64 levels and has a ten-second work budget. An individual filesystem call can take longer. `history` retains the latest complete allocation observations, up to 366 earlier points. `growthBytes` compares complete measurements. A negative change means less allocation in that scope.
+**AI tool folders → Details** shows the last scan, recent complete snapshots and a breakdown by tool. `allocatedBytes` measures space charged to files. `logicalBytes` measures file lengths. Compression, sparse files, clones, shared blocks and snapshots can separate these figures from unique physical space or the space a cleanup would recover. A complete empty inventory is zero. A partial scan reports only observed allocation and withholds the share. Check `at`, `stale` and `partial` before comparing it with today's free space.
 
-Use [development folders](storage-folders.md) for shared source trees, dependency caches and build products. Folder groups highlight growth in directories such as `target`, `.build` and `node_modules`. Compare that change with the writer timeline. The folder may also contain work by a person or another program. Do not add project totals to the built-in inventory because their contents can overlap. Removing a folder from AgentMeter leaves every project file in place.
+The scanner deduplicates hard links across known roots, skips symlinks, placeholders and nested filesystems, and stops after 250,000 entries, 64 levels or a ten-second work budget. A slow filesystem call can extend elapsed time. `history` can contain 366 earlier complete points plus the current complete scan. `growthBytes` compares complete allocations across scans. `spaceChangeBytes` in the main summary instead tracks changes in system volume availability across the selected period, including non-AI activity.
+
+Use [Build folders](storage-folders.md) for source trees, dependency caches and build products. Compare changes in `target`, `.build` and `node_modules` with the writer timeline. On Mac and Linux, **Link working directory** is a separate per-folder opt-in. [Working-directory evidence](storage-work-folder.md) helps identify the project a tool was working in. It cannot prove the destination or authorship of individual files. The project and built-in inventories can overlap. Avoid adding them. Removing a tracked folder leaves its files in place.
 
 ## Watch the SSD
 
@@ -56,23 +116,77 @@ agentmeter storage health --refresh --json
 agentmeter storage health --json
 ```
 
-One refresh establishes a baseline if the system supplies a stable device identity. A later check of the same device can show host bytes written, percentage points of rated endurance consumed and media error changes. For up to 90 days between eligible native checks, `change.observed` also includes complete machine samples inside the drive interval. It lists coverage separately for host and process readings. The same machine totals can appear beside multiple drives. Never add those copies or assign them to a particular SSD. An imported report may come from another machine, so it receives no local process comparison.
+One explicit check establishes a baseline when the system supplies a stable device identity. Check again later for the change in host bytes written, percentage points of estimated endurance consumed and media errors. For eligible native intervals beginning within the past 90 days, `change.observed` can include contemporaneous whole-machine readings. The [drive health guide](storage-health.md) explains matching, stale readings, imports and access limits.
 
-Endurance used is the vendor's estimate. A device-wide change of zero percentage points can accompany many gigabytes of writes. The host counter excludes internal write amplification. A before/after difference cannot allocate flash wear to a specific app. The [drive health guide](storage-health.md) lists supported counters, access requirements, imports and stale readings.
+An unchanged endurance estimate can accompany many gigabytes of writes. Device host bytes cover all workloads and omit internal flash writes. Avoid multiplying a write ratio by the lifetime wear estimate. Their time spans and scopes differ.
 
 ## Optional schedules and warning threshold
 
-Manual checks are the default. Each schedule needs its own opt-in. In the dashboard open the corresponding detail view, or use the following commands. Omit `--apply` to preview a change.
+Checks default to manual. Open **Details** on **Drive health**, **AI tool folders** or a selected build folder. Choose a six-hour or daily interval and save it separately for each. The CLI previews each change unless you include `--apply`.
 
 ```sh
-agentmeter storage health schedule --every-hours 6 --apply
-agentmeter storage footprint schedule --every-hours 24 --apply
-agentmeter storage budget --weekly-tb 1.5 --apply
-agentmeter storage health schedule --every-hours off --apply
-agentmeter storage footprint schedule --every-hours off --apply
-agentmeter storage budget --weekly-tb off --apply
+agentmeter storage health schedule --every-hours 6 --apply --json
+agentmeter storage footprint schedule --every-hours 24 --apply --json
+agentmeter storage folders schedule --alias Project --every-hours 24 --apply --json
+agentmeter storage budget --weekly-tb 1.5 --apply --json
 ```
 
-The desktop collector and a headless history writer check for due work while running. No separate service is installed. Health checks can wake a drive. A footprint check walks only the built-in roots. Both offer six-hour or daily intervals. An explicit check postpones the next scheduled one. A missed interval causes at most one attempt, including after a failure. Each project has its own independent dashboard schedule. All preferences stay local.
+Use `off` in place of the interval or threshold to disable a setting. The `schedule` object on health and footprint reports exposes `state`, `everyHours`, `lastAttempt` and `nextAt`. Folder rows report `nextScan`. An explicit check postpones the next scheduled one. The collector does not backfill missed intervals. Health checks can wake a drive and folder inventories do metadata work even if you are not building.
 
-The budget is a user-selected threshold in decimal terabytes per rolling week. The dashboard warns at 80% and marks the threshold reached at 100%. It shows actual covered bytes, never an extrapolation across gaps. A Windows transfer total cannot trigger the disk budget. Choosing a budget does not supply an SSD endurance rating or stop any process.
+On macOS, leave **Measure AI processes and system load** enabled. Closing the window can leave the collector running. Quitting stops it. Windows and Linux use the active desktop collector. It checks for due work about every five minutes during collection. Scheduled scans do not install an operating-system task.
+
+For a headless installation use `agentmeter fleet watch --history` as a continuing watcher. This also polls any configured Fleet registrations. It yields to an active desktop collector. Check `localHistory.state` in the watch result. After an accepted local history sample, the watcher finishes at most one due drive, AI tool or project check, including with `--once`. Skipped or duplicate minutes start no work. A continuing watcher is needed to pair process lifetimes across cycles. Plain `fleet watch` and `report --history` do not run these scheduled checks.
+
+For session and job attribution, a hub can reuse the usage snapshot captured with the process sample. A history-only watcher can check bounded local status metadata for active or waiting Claude sessions in enabled profiles. Probing for Claude terminal jobs is available on Mac only. An attribution needs matching evidence at both polls. Earlier status cannot fill in a missing observation. The writer history keeps anonymous links and does not store raw session or job IDs.
+
+The weekly alert compares a user-selected decimal TB threshold with covered bytes in the preceding 168 hours, regardless of chart selection. It warns at 80% and records whether 100% was reached. On Windows only the host disk counter can trigger it. A threshold neither predicts SSD life nor stops a process.
+
+## Inspect a managed machine
+
+In **Fleet → Management**, select a directly enrolled machine and open **Tools**. Choose **Storage** or **Write attribution**. Inspect the machine identity and age first. A cached report is read-only. Changing the period or writer grouping can require a new snapshot. **Review live read** lets you confirm a request to the selected reporter. A live read of a saved scan does not run a new scan.
+
+```sh
+agentmeter manage tools studio --json
+agentmeter manage inspect studio storage --since 7d --source cached --json
+agentmeter manage inspect studio storage --since 24h --bucket hour --timezone UTC --source live --expected-id MACHINE --json
+agentmeter manage inspect studio storage writers --since 7d --by chain --source live --expected-id MACHINE --json
+agentmeter manage inspect studio storage writers --since 7d --by chain --source cached --csv
+agentmeter manage inspect studio storage writers --since START --until END --by run --filter-by chain --filter CHAIN_KEY --source live --expected-id MACHINE --json
+agentmeter manage inspect studio storage footprint --source cached --json
+agentmeter manage inspect studio storage folders --source cached --json
+agentmeter manage inspect studio storage health --source cached --json
+agentmeter manage inspect studio storage budget --source cached --json
+```
+
+Replace `studio` with the enrolled alias and `MACHINE` with its verified installation ID. Use the bounds and opaque key returned by that reporter. Managed keys differ from local ones. Managed requests reject `--labels`. Recognized tool names can appear, while custom executable names, project aliases and paths stay private. Check `fleet.sampledAt`, `fleet.stale` and `fleet.expiresAt`. The default cache lookup needs the exact selection and valid authorization. A new query may have no cached result.
+
+Managed queries support up to 90 days and 100 rows, with up to 31 days for hourly storage buckets. To align calendar boundaries and display times across machines, request the same time zone, such as `--timezone UTC`. The reporter's default geographic zone stays private. Without a selection, the controller displays timestamps in its own zone. If a response exceeds 256 KiB, shorten the interval or request fewer rows.
+
+Use `--csv` in place of `--json` for the managed overview or writer ranking. The controller renders the selected report with the machine ID, enrollment alias, observation time, source and counter type. Protect the export as private data. See [tracing a build across managed reports](fleet-tools.md#trace-a-build) and [saved selections](fleet-coverage.md#save-the-selection-on-this-controller).
+
+### Review a managed change
+
+Inspection requires the reporter's `storage` grant. The following changes require an operator or administrator with both `storage` and `storage-control`. In **Fleet → Management**, select the target, choose an available action and review it before applying. Each example creates an independent preview. Use only the one you intend to request.
+
+```sh
+agentmeter manage preview studio write-budget 1.5 --expected-id MACHINE --json
+agentmeter manage preview studio health-schedule 6 --expected-id MACHINE --json
+agentmeter manage preview studio footprint-schedule 24 --expected-id MACHINE --json
+agentmeter manage preview studio folder-schedule FOLDER_ID 24 --expected-id MACHINE --json
+agentmeter manage preview studio health-refresh --expected-id MACHINE --json
+agentmeter manage preview studio footprint-scan --expected-id MACHINE --json
+agentmeter manage preview studio folder-scan FOLDER_ID 5000 --expected-id MACHINE --json
+agentmeter manage preview studio folders-scan --expected-id MACHINE --json
+agentmeter manage preview studio disk-audit 10 --expected-id MACHINE --json
+```
+
+Use the opaque `id` from the target's managed `storage folders` report for `FOLDER_ID`. A `folder-scan` measures one registered project. A `folders-scan` shares one work budget across all registered folders. Both accept a budget of 1–30,000 milliseconds and default to 5,000. A `disk-audit` samples for 1–30 seconds. Choosing a project path, linking a working directory, changing device access and importing SMART reports stay local. [Forgetting imported readings](storage-health.md#inspect-or-refresh-a-managed-machine) requires a separate administrator grant.
+
+Check the installation ID, operation, expected effect and expiry in the preview. To proceed, replace `REQUEST` with that preview's request ID and apply it once before expiry. If it expires, request a new preview.
+
+```sh
+agentmeter manage apply studio REQUEST --apply --json
+agentmeter manage status studio REQUEST --json
+```
+
+For a one-time check, inspect `measurement.state`. A completed request can still have missing or denied counters. Use a new live read to see the saved inventory or drive snapshot. A disk audit returns bounded measurements directly. A completed scan cannot be reversed. Settings changes may offer a recovery preview. See the [managed tools reference](fleet-coverage.md#operations-and-limits) and [control procedure](fleet-management.md).

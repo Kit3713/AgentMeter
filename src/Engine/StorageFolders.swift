@@ -1,7 +1,7 @@
 import Foundation
 
 /// Reports and selection edits only use saved records. A directory walk
-/// requires an explicit scan or an individually enabled dashboard schedule.
+/// requires an explicit scan or an individually enabled collector schedule.
 enum StorageFolders {
   static let help = """
     agentmeter storage folders list [--labels] [--json]
@@ -12,7 +12,8 @@ enum StorageFolders {
     agentmeter storage folders history [--id ID | --alias NAME] [--labels] [--json]
     agentmeter storage folders remove (--id ID | --alias NAME) [--apply] [--json]
 
-    Manual by default. Each enabled schedule runs only with the dashboard open.
+    Manual by default. A 6 or 24 hour schedule needs the desktop collector
+    or an accepted local sample from agentmeter fleet watch --history.
     Manual scans accept a 1–30000 ms budget (default 5000).
     Working directory matching is off by default. On Mac and Linux it can
     associate a tool with a selected folder. File destinations remain unknown.
@@ -370,8 +371,8 @@ enum StorageFolders {
     }
   }
 
-  /// Called only from the dashboard's low-priority collector. Recheck the
-  /// selection under the writer lock so two open clients cannot both run it.
+  /// A desktop collector or headless history watcher can run due work.
+  /// Recheck the selection under the writer lock to avoid duplicate scans.
   /// One attempt consumes the interval, even if the result is partial.
   @discardableResult
   static func runDue(now:Int) throws -> Bool {

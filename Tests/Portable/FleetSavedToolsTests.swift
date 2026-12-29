@@ -50,6 +50,7 @@ final class FleetSavedToolsTests:XCTestCase {
       let row = try XCTUnwrap(rows(scope).first)
       XCTAssertEqual(row["host"] as? String,"studio")
       XCTAssertEqual(row["state"] as? String,"ready")
+      XCTAssertEqual(row["liveOnly"] as? Bool,false)
       XCTAssertEqual(row["machineID"] as? String,target)
       XCTAssertEqual(row["revision"] as? String,revision)
       let query = try XCTUnwrap(row["query"] as? ObjectMap)
@@ -123,18 +124,68 @@ final class FleetSavedToolsTests:XCTestCase {
     }
   }
 
+  func testNativeSamplesAlwaysRequireExplicitLiveChoice() throws {
+    try FleetDetailFixture.paired(now:now) { _,_,target,_ in
+      let query = ["save-view","probe","studio","diagnose","--sample","--expected-id",target]
+      XCTAssertEqual(try run(query)["liveOnly"] as? Bool,true)
+      XCTAssertThrowsError(try run(query + ["--source","live","--apply"]))
+      let saved = try run(query + ["--apply"])
+      XCTAssertEqual(saved["liveOnly"] as? Bool,true)
+      let row = try XCTUnwrap(rows(["--host","studio"]).first)
+      XCTAssertEqual(row["liveOnly"] as? Bool,true)
+      XCTAssertEqual(row["arguments"] as? [String],["diagnose","--sample"])
+      let revision = try XCTUnwrap(row["revision"] as? String)
+      let open = ["open-view","probe","--revision",revision]
+      var requests = 0
+      let stopBeforeReading:FleetExchange.Transport = { _,packet in
+        requests += 1
+        XCTAssertEqual(packet.target,target)
+        XCTAssertEqual(packet.tool?.liveOnly,true)
+        XCTAssertEqual(packet.tool?.name,.diagnose)
+        // Never invoke an actual native adapter from this test.
+        throw FleetOperator.unavailable
+      }
+      for attempt in 1...2 {
+        XCTAssertThrowsError(try run(open))
+        XCTAssertThrowsError(try run(open+["--source","cached"]))
+        XCTAssertThrowsError(try run(open+["--source","live"],using:stopBeforeReading))
+        XCTAssertEqual(requests,attempt)
+      }
+      XCTAssertThrowsError(try run(open))
+      XCTAssertFalse(fm.fileExists(atPath:FleetToolCache.file.path))
+
+      let peer = FleetPeer(host:"windows-fixture",windows:true,models:false)
+      var report = MachineReport(name:peer.id,platform:"Windows",sample:FleetFixtures.impact(now))
+      let machineID = FleetID.make()
+      report.machineID = machineID
+      try FleetHub.add(peer)
+      try FleetHub.save(report,for:peer)
+      _ = try FleetControlCommand.run(["enroll",peer.id,"--id",machineID,"--channel","fixture-ctl","--apply"],now:now)
+      let command = ["save-view","probe-win",peer.id,"diagnose","--sample","--apply"]
+      XCTAssertThrowsError(try run(command)) { error in
+        XCTAssertEqual((error as? EngineFailure)?.message,FleetTools.sampleRequirement)
+      }
+      XCTAssertTrue(try rows(["--host",peer.id]).isEmpty)
+    }
+  }
+
   func testSavedFiltersRetainOnlyTypedSelectors() throws {
     try FleetDetailFixture.paired(now:now) { _,actor,target,_ in
       let file = FleetSavedTools.file(for:actor)
       let model = FleetID.make(), left = FleetID.make(), right = FleetID.make()
       for flags in [["--model","/private/model"],["--account","first@example.org"],
-                    ["--project","project"],["--provider","bad"],["--hour","25"]] {
+                    ["--project","project"],["--provider","bad"],["--hour","25"],
+                    ["--timezone","/private/zone"],["--details","--details"],["--compare-until",String(now)]] {
         XCTAssertThrowsError(try run(["save-view","bad","studio","analytics"]+flags+["--apply"]))
       }
       XCTAssertFalse(fm.fileExists(atPath:file.path))
       let queries = [
-        ["analytics","--model",model,"--hour","8","--by","provider","--session",FleetID.make()],
+        ["analytics","--model",model,"--hour","8","--by","provider","--session",FleetID.make(),
+         "--details","--timezone","UTC","--offset","10","--unassigned-project"],
         ["query","costs","--by","model","--left",left,"--right",right],
+        ["impact","--at",String(now-120)],
+        ["quotas","--latest"],
+        ["storage","--since","24h","--bucket","hour","--timezone","UTC"],
         ["lab","compare","--vary","model","--before",left,"--after",right,"--state","warm"]
       ]
       for (i,arguments) in queries.enumerated() {
@@ -153,6 +204,62 @@ final class FleetSavedToolsTests:XCTestCase {
       }
       XCTAssertEqual(try rows().count,queries.count)
       XCTAssertFalse(fm.fileExists(atPath:FleetToolCache.file.path))
+    }
+  }
+
+  func testPrivateStoreIsBoundedAndRevalidatesSelectionsOnRead() throws {
+    try FleetDetailFixture.paired(now:now) { _,owner,_,_ in
+      let path = FleetSavedTools.file(for:owner)
+      _ = try run(["save-view","n0","studio","analytics","--model",FleetID.make(),"--apply"])
+      var obj = try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:path)) as? ObjectMap)
+      let first = try XCTUnwrap((obj["entries"] as? [ObjectMap])?.first)
+      // Exercise the bound without issuing dozens of edits and audit records.
+      var entries = (0..<64).map { index -> ObjectMap in
+        var entry = first
+        entry["name"] = "n\(index)"
+        entry["revision"] = FleetID.make()
+        return entry
+      }
+      obj["entries"] = entries
+      let full = try JSONSerialization.data(withJSONObject:obj)
+      try HubRole.write(full,path)
+      XCTAssertEqual(try rows().count,64)
+      XCTAssertThrowsError(try run(save+["--apply"]))
+      XCTAssertEqual(try Data(contentsOf:path),full)
+      #if !os(Windows)
+      let mode = try XCTUnwrap(fm.attributesOfItem(atPath:path.path)[.posixPermissions] as? NSNumber)
+      XCTAssertEqual(mode.intValue & 0o077,0)
+      try fm.setAttributes([.posixPermissions:0o640],ofItemAtPath:path.path)
+      XCTAssertThrowsError(try rows())
+      try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:path.path)
+      #endif
+      var query = try XCTUnwrap(first["query"] as? ObjectMap)
+      query["selections"] = ["--model":"private-model"]
+      entries[0]["query"] = query
+      obj["entries"] = entries
+      try HubRole.write(JSONSerialization.data(withJSONObject:obj),path)
+      XCTAssertThrowsError(try rows())
+      XCTAssertThrowsError(try run(["open-view","n0","--source","live"]))
+    }
+  }
+
+  func testInternalQuotaWaitModeCannotBeStoredAsAnInspection() throws {
+    try FleetDetailFixture.paired(now:now) { _,owner,_,_ in
+      let path = FleetSavedTools.file(for:owner)
+      let command = ["save-view","limit","studio","quotas","--by","5h","--account",FleetID.make(),
+                     "--latest","--limit","1","--apply"]
+      _ = try run(command)
+      var obj = try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:path)) as? ObjectMap)
+      var entries = try XCTUnwrap(obj["entries"] as? [ObjectMap])
+      var q = try XCTUnwrap(entries[0]["query"] as? ObjectMap)
+      q["quotaWait"] = true
+      let data = try JSONSerialization.data(withJSONObject:q)
+      XCTAssertTrue(try JSONDecoder().decode(FleetToolQuery.self,from:data).valid(at:now))
+      entries[0]["query"] = q
+      obj["entries"] = entries
+      try HubRole.write(JSONSerialization.data(withJSONObject:obj),path)
+      XCTAssertThrowsError(try rows())
+      XCTAssertThrowsError(try run(["open-view","limit","--source","live"]))
     }
   }
 
@@ -193,7 +300,7 @@ final class FleetSavedToolsTests:XCTestCase {
       XCTAssertTrue(try rows(scope).isEmpty)
       let inactive = try XCTUnwrap(rows().first)
       XCTAssertEqual(inactive["state"] as? String,"unavailable")
-      for key in ["host","query","tool","arguments","machineID"] { XCTAssertNil(inactive[key]) }
+      for key in ["host","query","tool","arguments","machineID","liveOnly"] { XCTAssertNil(inactive[key]) }
       XCTAssertThrowsError(try run(selection))
       XCTAssertThrowsError(try run(["save-view","new","studio","storage","--enrollment-revision",enrollment,"--apply"]))
       _ = try run(["remove-view",viewName,"--apply"])

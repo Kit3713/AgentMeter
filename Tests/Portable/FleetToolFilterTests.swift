@@ -53,6 +53,7 @@ final class FleetToolFilterTests:XCTestCase {
       for (flag,choices) in name.filterOptions {
         for value in choices.isEmpty ? [a] : choices {
           var args = base + [flag,value]
+          if flag == "--bucket" { args += ["--since","2h"] }
           if name == .compare {
             args += flag == "--vary" && value == "model" ? ["--before",a,"--after",b] : ["--before","1.1","--after","1.2"]
           }
@@ -175,18 +176,20 @@ final class FleetToolFilterTests:XCTestCase {
           events.append((label,Fact(time:now-60+index,source:sources.count-1,model:"private-model",session:"",counts:count)))
         }
         try db.save(events,changes:[:],samples:[])
-        let builds = try rows(inspect(["lab","--runtime","vllm","--state","warm"]))
+        let builds = try rows(inspect(["lab","--runtime","vllm","--state","warm","--details"]))
         guard builds.count == 2 else { return XCTFail("Missing builds") }
         let latest = try XCTUnwrap(builds[0]["modelRevision"] as? String)
         let prior = try XCTUnwrap(builds[1]["modelRevision"] as? String)
         let account = try XCTUnwrap(builds[0]["account"] as? String)
         let model = try XCTUnwrap(builds[0]["model"] as? String)
         XCTAssertEqual(builds[0]["runtimeVersion"] as? String,"1.2")
+        XCTAssertEqual(try rows(builds[0],"timeline").first?["completed"] as? Int,1)
         let args = ["lab","compare","--vary","model","--before",prior,"--after",latest,"--account",account,"--model",model]
-        let report = try inspect(args)
+        let report = try inspect(args+["--details"])
         XCTAssertEqual(report["matches"] as? Int,1)
         XCTAssertEqual(report["vary"] as? String,"model")
         XCTAssertEqual(try rows(report).first?["afterRequests"] as? Int,1)
+        XCTAssertEqual((try rows(report).first?["beforeMedianTokens"] as? ObjectMap)?["output"] as? Int,21)
         XCTAssertEqual(try inspect(args+["--state","cold"])["matches"] as? Int,0)
       }
     }

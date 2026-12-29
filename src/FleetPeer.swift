@@ -114,7 +114,14 @@ struct FleetPeer: Codable, Identifiable, Equatable {
       let path=doc["path"],path.range(of:#"\A/[a-f0-9]{32}/feed\.json\z"#,options:.regularExpression) != nil else { return nil }
     return path
   }
-  func request(setup:String?=nil, control:FleetRequest?=nil) -> Result<Data, Failure> {
+  func request(setup:String?=nil, control:FleetRequest?=nil, controlTimeout:TimeInterval?=nil) -> Result<Data, Failure> {
+    let seconds:TimeInterval
+    if let controlTimeout {
+      guard control?.tool?.quotaWait == true, controlTimeout > 0, controlTimeout <= 55 else {
+        return .failure(.rejected)
+      }
+      seconds = controlTimeout
+    } else { seconds = control != nil ? 55 : setup == nil ? 22 : 210 }
     let maximum = hub == true || control != nil ? FleetBundle.limit : 524288
     guard var args=arguments else { return .failure(.unavailable) }
     if let setup { args[args.count-1]=setup }
@@ -137,8 +144,7 @@ struct FleetPeer: Codable, Identifiable, Equatable {
     process.standardError=FileHandle.nullDevice
     do { try process.run() } catch { return .failure(.unavailable) }
     let timeout=DispatchWorkItem { if process.isRunning { process.terminate() } }
-    let seconds = control != nil ? 55 : setup == nil ? 22 : 210
-    DispatchQueue.global().asyncAfter(deadline:.now() + .seconds(seconds),execute:timeout)
+    DispatchQueue.global().asyncAfter(deadline:.now() + seconds,execute:timeout)
     defer { timeout.cancel(); try? pipe.fileHandleForReading.close() }
     var data=Data()
     while let chunk=try? pipe.fileHandleForReading.read(upToCount:maximum+1-data.count), !chunk.isEmpty {

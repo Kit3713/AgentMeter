@@ -6,8 +6,8 @@ struct FleetChange: Codable, Equatable {
     case interval, suspend, resume, activate, load, unload
     case writeBudget = "write-budget", healthSchedule = "health-schedule", footprintSchedule = "footprint-schedule"
     case refreshHealth = "health-refresh", footprintScan = "footprint-scan", foldersScan = "folders-scan"
-    case diskAudit = "disk-audit"
-    case apiBudget = "api-budget", powerRate = "power-rate"
+    case diskAudit = "disk-audit", folderScan = "folder-scan", clearHealth = "health-clear"
+    case apiBudget = "api-budget", powerRate = "power-rate", hardwareCost = "hardware-cost"
     case updateIndex = "update-index", backupIndex = "backup-index", pollIncidents = "poll-incidents"
     case folderSchedule = "folder-schedule"
     case incidentAck = "incident-ack", incidentUnack = "incident-unack", incidentClear = "incident-clear"
@@ -19,11 +19,28 @@ struct FleetChange: Codable, Equatable {
       case .load, .unload: return .runtime
       case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
         return .storageControl
-      case .apiBudget,.powerRate: return .costControl
+      case .apiBudget,.powerRate,.hardwareCost: return .costControl
       case .updateIndex,.backupIndex: return .indexControl
       case .pollIncidents,.incidentAck,.incidentUnack,.incidentClear: return .incidentControl
-      case .folderSchedule: return .storageControl
+      case .folderSchedule,.folderScan: return .storageControl
+      case .clearHealth: return .storagePurge
       }
+    }
+
+    var requiresAll:[String] {
+      let grants:[FleetCapability]
+      switch scope {
+      case .storageControl: grants = [.storage,scope]
+      case .storagePurge: grants = [.storage,.storageControl,scope]
+      case .costControl: grants = [.costs,scope]
+      case .incidentControl,.indexControl: grants = [.insights,scope]
+      default: grants = [scope]
+      }
+      return grants.map(\.rawValue).sorted()
+    }
+
+    var requiresForCosts:[String] {
+      scope == .incidentControl ? [FleetCapability.costs.rawValue,FleetCapability.costControl.rawValue].sorted() : []
     }
   }
   let operation: Operation
@@ -39,8 +56,9 @@ struct FleetChange: Codable, Equatable {
     case .load, .unload: return value.map(FleetRuntime.validModel) == true
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
       return FleetStorageAction.valid(self)
-    case .apiBudget,.powerRate,.updateIndex,.backupIndex,.pollIncidents: return FleetFinanceAction.valid(self)
-    case .folderSchedule,.incidentAck,.incidentUnack,.incidentClear: return FleetSelectionAction.valid(self)
+    case .apiBudget,.powerRate,.hardwareCost,.updateIndex,.backupIndex,.pollIncidents: return FleetFinanceAction.valid(self)
+    case .folderSchedule,.folderScan,.clearHealth,.incidentAck,.incidentUnack,.incidentClear:
+      return FleetSelectionAction.valid(self)
     }
   }
 
@@ -57,15 +75,20 @@ struct FleetChange: Codable, Equatable {
     case .footprintSchedule: return "Set the hours between metadata scans of known AI data. Off returns to manual scans."
     case .refreshHealth: return "Request a single drive health check. This can wake a drive. Inspect Drive health afterward."
     case .footprintScan: return "Measure supported AI data using file metadata. Inspect AI tool folders afterward."
-    case .foldersScan: return "Measure the registered development folders using metadata. No files are deleted."
+    case .foldersScan: return "Measure the registered folders using file metadata within a shared time budget."
+    case .folderScan: return "Measure one registered folder using file metadata within the selected time budget."
+    case .clearHealth: return "Permanently forget all imported drive readings on this machine. Original reports and native readings stay in place. Re-import the original files to restore them."
     case .diskAudit: return "Run one bounded disk check using existing access. Windows can collect system disk events. Only measured totals and masked tool chains are returned."
     case .apiBudget: return "Update the monthly API-equivalent budget in USD on this host."
     case .powerRate: return "Update the electricity price in USD per kWh used for local cost estimates."
+    case .hardwareCost: return "Update the purchase cost, lifetime and AI allocation used for local hardware estimates."
     case .updateIndex: return "Run one bounded import from the configured local sources without contacting providers."
     case .backupIndex: return "Make a local backup of the host's archive. No archive files are transferred."
-    case .pollIncidents: return "Poll local findings once and update cooldown and recovery state."
+    case .pollIncidents: return "Poll findings once and update their cooldown. Cost findings require both costs and costs-control."
     case .folderSchedule: return "Change the hours between checks of one registered folder. Off returns to manual scans."
-    case .incidentAck: return "Mute this current finding for one hour on the reporting machine."
+    case .incidentAck:
+      let seconds = FleetSelectionAction.acknowledgement(value)?.seconds ?? 3600
+      return "Mute this current finding for \(seconds) seconds on the reporting machine."
     case .incidentUnack: return "Resume notifications for this acknowledged finding."
     case .incidentClear: return "Dismiss one recovered finding. An active finding cannot be cleared."
     }
@@ -97,8 +120,9 @@ struct FleetEffect: Codable, Equatable {
         && after == (change.operation == .load ? "loaded" : "unloaded")
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
       return FleetStorageAction.validate(self,for:change)
-    case .apiBudget,.powerRate,.updateIndex,.backupIndex,.pollIncidents: return FleetFinanceAction.validate(self,for:change)
-    case .folderSchedule,.incidentAck,.incidentUnack,.incidentClear: return FleetSelectionAction.validate(self,for:change)
+    case .apiBudget,.powerRate,.hardwareCost,.updateIndex,.backupIndex,.pollIncidents: return FleetFinanceAction.validate(self,for:change)
+    case .folderSchedule,.folderScan,.clearHealth,.incidentAck,.incidentUnack,.incidentClear:
+      return FleetSelectionAction.validate(self,for:change)
     }
   }
 }
@@ -194,9 +218,9 @@ enum FleetOperator {
       result = try runtime.preview(change, policy:policy, now:now)
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
       result = try FleetStorageAction.preview(change,now:now)
-    case .apiBudget,.powerRate,.updateIndex,.backupIndex,.pollIncidents:
+    case .apiBudget,.powerRate,.hardwareCost,.updateIndex,.backupIndex,.pollIncidents:
       result = try FleetFinanceAction.preview(change,now:now)
-    case .folderSchedule,.incidentAck,.incidentUnack,.incidentClear:
+    case .folderSchedule,.folderScan,.clearHealth,.incidentAck,.incidentUnack,.incidentClear:
       result = try FleetSelectionAction.preview(change,policy:policy,actor:actor ?? policy.machineID,now:now)
     }
     guard result.valid(for:change) else { throw EngineFailure("No change is necessary.", 2) }
@@ -246,7 +270,8 @@ enum FleetOperator {
           guard let tool = request.tool, grant.permits(tool.permission,now:now) else { throw denied }
           response.inspection = try FleetInspection.export(tool,request:request,grant:grant,now:now)
           guard grant.expires > current(), try FleetPolicy.load() == policy else { throw denied }
-          try journal.audit(tool.permission.rawValue,"exported",actor:boundActor,target:policy.machineID,
+          let outcome = response.inspection?.unavailable != nil ? "unavailable" : "exported"
+          try journal.audit(tool.permission.rawValue,outcome,actor:boundActor,target:policy.machineID,
                             request:request.id,now:now)
         case .sync:
           guard grant.permits(.history, now:now), !request.usage || grant.permits(.usage, now:now),
@@ -328,11 +353,14 @@ enum FleetOperator {
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
       ticket.measurement = try FleetStorageAction.commit(ticket,now:current())
       guard current() < ticket.expires else { throw changed }
-    case .apiBudget,.powerRate,.updateIndex,.backupIndex,.pollIncidents:
-      try FleetFinanceAction.commit(ticket,now:current())
+    case .apiBudget,.powerRate,.hardwareCost,.updateIndex,.backupIndex,.pollIncidents:
+      let at = current()
+      let grant = policy.grants[ticket.actor]
+      let costs = grant?.permits(.costs,now:at) == true && grant?.permits(.costControl,now:at) == true
+      try FleetFinanceAction.commit(ticket,now:at,includingCosts:costs)
       guard current() < ticket.expires else { throw changed }
-    case .folderSchedule,.incidentAck,.incidentUnack,.incidentClear:
-      try FleetSelectionAction.commit(ticket,policy:policy,now:current())
+    case .folderSchedule,.folderScan,.clearHealth,.incidentAck,.incidentUnack,.incidentClear:
+      ticket.measurement = try FleetSelectionAction.commit(ticket,policy:policy,now:current())
       guard current() < ticket.expires else { throw changed }
     }
     if ticket.change.operation.scope == .configuration || ticket.change.operation.scope == .maintenance {

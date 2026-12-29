@@ -110,6 +110,38 @@ struct StorageEvidence: Codable {
 
   init() {}
 
+  /// Ranking and launch detail occupy most of an active minute. Decode them
+  /// only when requested, retaining the same scalar types and required fields
+  /// for aggregate reports. Ordinary archive clients always get the full row.
+  enum Detail { case totals, work, all }
+  static let detailKey = CodingUserInfoKey(rawValue:"AgentMeter.storageDetail")!
+  init(from decoder:Decoder) throws {
+    let fields = try decoder.container(keyedBy:CodingKeys.self)
+    basis = try fields.decode(String.self,forKey:.basis)
+    host = try fields.decode(Double.self,forKey:.host)
+    observed = try fields.decode(Double.self,forKey:.observed)
+    matched = try fields.decode(Double.self,forKey:.matched)
+    matchedHost = try fields.decodeIfPresent(Int.self,forKey:.matchedHost)
+    matchedProcess = try fields.decodeIfPresent(Int.self,forKey:.matchedProcess)
+    peak = try fields.decodeIfPresent(Double.self,forKey:.peak)
+    peakAt = try fields.decodeIfPresent(Int.self,forKey:.peakAt)
+    sampled = try fields.decode(Int.self,forKey:.sampled)
+    missing = try fields.decode(Int.self,forKey:.missing)
+    directOnly = try fields.decode(Bool.self,forKey:.directOnly)
+    truncated = try fields.decode(Bool.self,forKey:.truncated)
+    workLimited = try fields.decodeIfPresent(Bool.self,forKey:.workLimited)
+    linuxTaskIO = try fields.decodeIfPresent(Bool.self,forKey:.linuxTaskIO)
+    available = try fields.decodeIfPresent(Int.self,forKey:.available)
+    capacity = try fields.decodeIfPresent(Int.self,forKey:.capacity)
+    let detail = decoder.userInfo[Self.detailKey] as? Detail ?? .all
+    if detail == .all { writers = try fields.decode([Writer].self,forKey:.writers) }
+    else { _ = try fields.nestedUnkeyedContainer(forKey:.writers) }
+    if detail != .totals { work = try fields.decodeIfPresent([StorageWork].self,forKey:.work) }
+    else if fields.contains(.work), try !fields.decodeNil(forKey:.work) {
+      _ = try fields.nestedUnkeyedContainer(forKey:.work)
+    }
+  }
+
   init(_ sample: Impact) {
     let l = sample.load
     guard am_process_seconds(l.seconds) else { return }

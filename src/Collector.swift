@@ -340,19 +340,7 @@ final class Collector {
     }
   }
   static func terminalJobs(pid:Int32, session:String) -> ([TerminalJob],Bool,UInt64)? {
-    guard !session.utf8.contains(0) else { return nil }
-    var rows = [AMJob](repeating:AMJob(), count:256)
-    var partial:Int32 = 0
-    var ownerBorn:UInt64 = 0
-    let n = am_claude_jobs_snapshot(pid,session,&rows,256,&partial,&ownerBorn)
-    guard n >= 0 else { return nil }
-    let jobs = rows.prefix(Int(n)).map { row -> TerminalJob in
-      let id = withUnsafeBytes(of: row.key) { String(decoding:$0.prefix { $0 != 0 },as:UTF8.self) }
-      let labels = ["Codex","Antigravity","Claude","Other AI"]
-      let tools = labels.indices.filter { row.tools & (1 << $0) != 0 }.map { labels[$0] }
-      return TerminalJob(id:id,pid:Int(row.pid),start:Int(row.start),tools:tools,processBorn:row.born)
-    }
-    return (jobs.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start },partial != 0,ownerBorn)
+    StorageWatchMeter.terminalJobs(pid:pid,session:session)
   }
   private var waiting = [Agent]()
   func busy() {

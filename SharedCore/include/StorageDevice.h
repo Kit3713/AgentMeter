@@ -43,6 +43,10 @@ int32_t am_storage_nvme(AMStorageNVMe *out, int32_t capacity, AMStorageCoverage 
 int32_t am_storage_nvme_tagged(AMStorageNVMe *out, int32_t capacity, AMStorageCoverage *coverage,
                               const uint8_t *key, size_t keyLength);
 #ifdef _WIN32
+// The extended Windows query also reports a native driver timeout. Existing
+// common callers retain the same result layout and bounded behavior.
+int32_t am_storage_windows_nvme(AMStorageNVMe *out, int32_t capacity, AMStorageCoverage *coverage,
+                               const uint8_t *key, size_t keyLength, int32_t *timedOut);
 int32_t am_storage_reliability(uint8_t *bytes, int32_t capacity);
 #elif defined(__linux__)
 int32_t am_storage_smartd(uint8_t *bytes, int32_t capacity, AMStorageCoverage *coverage);

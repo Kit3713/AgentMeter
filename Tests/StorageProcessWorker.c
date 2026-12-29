@@ -105,6 +105,14 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof roles / sizeof *roles; ++i)
         if (!strcmp(roles[i].name, argv[1])) role = &roles[i];
     if (!role) return 2;
+#if defined(__linux__)
+    // A new scope can have an empty io.stat until its first charge. Only
+    // the optional cgroup fixture primes the disk before publishing its PID.
+    if (role == &roles[0] && present(".cgroup-prime")) {
+        const Role prime = {"prime", NULL, "prime.bin", "prime.done", NULL, NULL, 1};
+        if (!produce(&prime)) return 8;
+    }
+#endif
     FILE *ready = fopen(role->ready, "wbx");
     if (!ready || fprintf(ready, "%ld", (long)QA_PID()) <= 0 || fclose(ready) != 0) return 3;
     intptr_t child = launch(role);

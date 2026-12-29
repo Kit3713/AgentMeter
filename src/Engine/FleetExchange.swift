@@ -124,9 +124,13 @@ enum FleetExchange {
   typealias Transport = (_ channel: String, _ request: FleetRequest) throws -> FleetResponse
 
   static func send(_ channel: String, _ request: FleetRequest) throws -> FleetResponse {
+    try send(channel,request,timeout:nil)
+  }
+
+  static func send(_ channel:String, _ request:FleetRequest, timeout:TimeInterval?) throws -> FleetResponse {
     let peer = FleetPeer(host:channel, windows:false, models:false)
     guard peer.valid else { throw FleetOperator.unavailable }
-    guard case .success(let bytes) = peer.request(control:request),
+    guard case .success(let bytes) = peer.request(control:request,controlTimeout:timeout),
           let response = try? JSONDecoder().decode(FleetResponse.self,from:bytes) else {
       throw EngineFailure("Check the restricted SSH channel and the target's grant and audit.", 2)
     }
@@ -212,14 +216,20 @@ enum FleetExchange {
     switch action {
     case "preview":
       let count = options.positional.count
-      guard (2...4).contains(count),
-            let op = FleetChange.Operation(rawValue:options.positional[1]),
-            (op == .folderSchedule) == (count == 4) else {
-        throw EngineFailure(FleetControlCommand.help)
-      }
+      let invalid = EngineFailure(FleetControlCommand.help)
+      guard (2...6).contains(count), let op = FleetChange.Operation(rawValue:options.positional[1]) else { throw invalid }
       try options.check(count,["--expected-id"])
       if let expected = options.values["--expected-id"], expected != target { throw FleetOperator.changed }
-      let value = count == 4 ? options.positional[2] + "/" + options.positional[3] : count == 3 ? options.positional[2] : nil
+      let fields = options.positional.dropFirst(2)
+      let value:String?
+      switch op {
+      case .folderSchedule,.folderScan,.incidentAck,.hardwareCost:
+        guard fields.allSatisfy({ !$0.isEmpty && !$0.contains("/") }) else { throw invalid }
+        value = fields.joined(separator:"/")
+      default:
+        guard fields.count <= 1 else { throw invalid }
+        value = fields.first
+      }
       let change = FleetChange(operation:op,value:value)
       guard change.valid else { throw EngineFailure(FleetControlCommand.help) }
       guard destination.role.maximum.contains(op.scope) else { throw FleetOperator.denied }

@@ -114,6 +114,18 @@ final class FleetStorageControlTests:XCTestCase {
       let schedule = try issue(["folder-schedule",opaque,"6"],send)
       let reply = try apply(schedule,send)
       XCTAssertFalse(String(describing:reply).contains("private-project"))
+      for ms in ["0","-1","30001","0005","5.1","1e3","500/2"] {
+        XCTAssertThrowsError(try issue(["folders-scan",ms],send))
+        XCTAssertThrowsError(try issue(["folder-scan",opaque,ms],send))
+      }
+      XCTAssertThrowsError(try issue(["folder-scan",opaque + "/3000"],send))
+      XCTAssertThrowsError(try issue(["folder-scan",id],send))
+      let one = try issue(["folder-scan",opaque,"2500"],send)
+      let measured = try apply(one,send)
+      XCTAssertEqual((measured["measurement"] as? ObjectMap)?["state"] as? String,"reported")
+      XCTAssertFalse(String(describing:measured).contains(id))
+      XCTAssertTrue((measured["after"] as? String ?? "").contains("2500"))
+      XCTAssertThrowsError(try invoke(["recover","studio",one],send,2))
       let approved = try issue(["folders-scan"],send)
       let scanned = try apply(approved,send)
       XCTAssertEqual((scanned["measurement"] as? ObjectMap)?["state"] as? String,"reported")
@@ -126,8 +138,55 @@ final class FleetStorageControlTests:XCTestCase {
         _ = try StorageFolders.action(["add","--path",home.appendingPathComponent("other").path,"--apply"],now:now+1)
       }
       XCTAssertThrowsError(try invoke(["apply","studio",second,"--apply"],send,2))
+      let limited = try issue(["folders-scan","30000"],send)
+      XCTAssertEqual(try apply(limited,send)["after"] as? String,"Measure registered folders within 30000 ms")
       try grant(actor,in:reporter)
       XCTAssertThrowsError(try issue(["folder-schedule",opaque,"24"],send))
+      XCTAssertThrowsError(try issue(["folder-scan",opaque],send))
+    }
+  }
+
+  func testForgetImportedReadingsRequiresDistinctGrantAndExactReviewedContents() throws {
+    try pair { reporter,actor,target,send in
+      let allow = "storage,storage-control,storage-purge"
+      func replaceBatch(_ wear:Int) throws {
+        try EngineContext.$active.withValue(reporter) {
+          let sample = StorageDeviceReading(source:.imported,transport:.nvme,sampledAt:now,percentUsed:wear)
+          try StorageDeviceStore.save(StorageDeviceHistory(sampledAt:now,current:[sample]),imported:true)
+        }
+      }
+      try replaceBatch(7)
+      try EngineContext.$active.withValue(reporter) {
+        let native = StorageDeviceReading(source:.apple,transport:.nvme,sampledAt:now,percentUsed:11)
+        try StorageDeviceStore.save(.init(sampledAt:now,current:[native]),imported:false)
+      }
+      XCTAssertThrowsError(try grant(actor,in:reporter,allow:allow))
+      try EngineContext.$active.withValue(reporter) {
+        XCTAssertThrowsError(try FleetControlCommand.run(["grant",actor,"--role","administrator",
+          "--allow","storage,storage-purge","--apply"],now:now))
+        _ = try FleetControlCommand.run(["grant",actor,"--role","administrator","--allow",allow,"--apply"],now:now)
+      }
+      XCTAssertThrowsError(try issue(["health-clear"],send),"An enrolled operator cannot request removal")
+      _ = try FleetControlCommand.run(["enroll","studio","--role","administrator","--id",target,
+        "--channel","restricted","--apply"],now:now)
+      let first = try issue(["health-clear"],send)
+      try replaceBatch(8)
+      XCTAssertThrowsError(try invoke(["apply","studio",first,"--apply"],send,1))
+      try EngineContext.$active.withValue(reporter) {
+        XCTAssertEqual(try StorageDeviceStore.read(imported:true)?.current.first?.percentUsed,8)
+        XCTAssertThrowsError(try StorageDeviceStore.clearImport { _ in false })
+        XCTAssertNotNil(try StorageDeviceStore.read(imported:true))
+      }
+      let request = try issue(["health-clear"],send)
+      let result = try apply(request,send)
+      XCTAssertEqual(result["required"] as? String,"storage-purge")
+      XCTAssertTrue((result["before"] as? String ?? "").hasPrefix("1 imported reading"))
+      XCTAssertThrowsError(try invoke(["recover","studio",request],send,2))
+      XCTAssertThrowsError(try issue(["health-clear"],send))
+      try EngineContext.$active.withValue(reporter) {
+        XCTAssertNil(try StorageDeviceStore.read(imported:true))
+        XCTAssertEqual(try StorageDeviceStore.read(imported:false)?.current.first?.percentUsed,11)
+      }
     }
   }
 
@@ -146,6 +205,65 @@ final class FleetStorageControlTests:XCTestCase {
     XCTAssertFalse(reply.valid(for:op,from:now,until:now+120))
     XCTAssertFalse(reply.valid(for:.init(operation:.refreshHealth),from:now,until:now+120))
     XCTAssertFalse(FleetEffect(before:"Ready",after:"anything").valid(for:op))
+  }
+
+  func testAuditReceiptPreservesEvidenceAndSeparatesOmittedToolsFromUnassignedIO() throws {
+    let change = FleetChange(operation:.diskAudit,value:"5")
+    func verified(_ receipt:FleetStorageReceipt) -> Bool {
+      receipt.valid(for:change,from:now,until:now+120)
+    }
+    let win:ObjectMap = [
+      "state":"partial","elapsedMs":5000,"observedWriteBytes":1000,"hostBracketBytes":1000,
+      "aiWriteBytes":700,"directWriteBytes":100,"childWriteBytes":600,"unassignedWriteBytes":300,
+      "completedWrites":10,"unmatchedWrites":2,"eventsLost":0,"buffersLost":0,"invalidEvents":0,
+      "notes":["not for export"],"arguments":["personal"],"controllerSeconds":5,
+      "writers":[["chain":["codex","private-tool","rustc"],"writeBytes":500,"completedWrites":3],
+                 ["chain":Array(repeating:"private-tool",count:17),"writeBytes":100,"completedWrites":1]]
+    ]
+    var receipt = StorageDisclosure.$fleetKey.withValue([]) {
+      FleetStorageReceipt.audit(win,now:now,platform:"Windows")
+    }
+    XCTAssertTrue(verified(receipt))
+    let json = receipt.json
+    XCTAssertEqual(json["hostBracketBytes"] as? Int,1000)
+    XCTAssertEqual(json["unassignedWriteBytes"] as? Int,300)
+    XCTAssertEqual(json["otherWriterBytes"] as? Int,200)
+    XCTAssertEqual(json["writersTruncated"] as? Bool,true)
+    XCTAssertEqual(json["eventsLost"] as? Int,0)
+    XCTAssertEqual(json["confidence"] as? String,"audit-only")
+    XCTAssertEqual((json["writers"] as? [ObjectMap])?.first?["completedWrites"] as? Int,3)
+    XCTAssertNil(json["controllerSeconds"])
+    let encoded = try JSONSerialization.data(withJSONObject:json)
+    for word in ["private-tool","personal","not for export"] {
+      XCTAssertFalse(String(decoding:encoded,as:UTF8.self).contains(word))
+    }
+    let copy = try JSONDecoder().decode(FleetStorageReceipt.self,from:JSONEncoder().encode(receipt))
+    XCTAssertEqual(copy,receipt)
+    for (name,value) in ["completedWrites":2,"eventsLost":1,"invalidEvents":1,"unassignedWriteBytes":1,
+                        "buffersLost":1,"hostBracketBytes":999,"private-key":1,"unmatchedWrites":-1] {
+      receipt = copy
+      receipt.counters?[name] = value
+      XCTAssertFalse(verified(receipt),name)
+    }
+    var linux = FleetStorageReceipt.audit(["state":"partial","groupWriteBytes":450,"observedWriteBytes":1000,
+      "hostBracketBytes":1000,"groupsMeasured":2,"groupsExcluded":1,"processesUnavailable":1,"disksMeasured":2,
+      "elapsedMs":5000],now:now,platform:"Linux")
+    XCTAssertTrue(verified(linux))
+    XCTAssertEqual(linux.json["groupsExcluded"] as? Int,1)
+    XCTAssertTrue(linux.json["aiWriteBytes"] is NSNull)
+    linux.counters?["groupsMeasured"] = 0
+    XCTAssertFalse(verified(linux))
+    let mac = FleetStorageReceipt.audit(["state":"partial","observedWriteBytes":500,"controllerWriteBytes":600,
+      "sampledProcesses":10,"unpairedProcesses":2,"controllerSeconds":5,"elapsedMs":5000,"samples":4,
+      "aiWriteBytes":600,"directWriteBytes":100,"childWriteBytes":500],now:now,platform:"macOS")
+    XCTAssertTrue(verified(mac))
+    XCTAssertEqual(mac.json["controllerSeconds"] as? Int,5)
+    XCTAssertEqual(mac.json["unpairedProcesses"] as? Int,2)
+    XCTAssertNil(mac.json["unassignedWriteBytes"])
+    XCTAssertEqual(mac.json["otherWriterBytes"] as? Int,600)
+    let summary = FleetDisplay.description(["measurement":json],action:"status")
+    XCTAssertTrue(summary.contains("3") && summary.contains("lost events") && summary.contains("Unassigned"))
+    XCTAssertFalse(summary.contains("private-tool"))
   }
 
   func testControlAnIncidentOnlyAfterActiveIdentityMatch() throws {
@@ -167,11 +285,23 @@ final class FleetStorageControlTests:XCTestCase {
       let records = try XCTUnwrap(report["rows"] as? [ObjectMap])
       let key = try XCTUnwrap(records.first?["id"] as? String)
       XCTAssertThrowsError(try issue(["incident-clear",key],send))
-      let plan = try issue(["incident-ack",key],send)
+      for seconds in ["0","59","060","604801","1hr"] {
+        XCTAssertThrowsError(try issue(["incident-ack",key,seconds],send))
+      }
+      XCTAssertThrowsError(try issue(["incident-ack",key+"/120"],send))
+      let plan = try issue(["incident-ack",key,"120"],send)
       _ = try apply(plan,send)
       let list = try FleetTools.inspect(Options(["inspect","studio","incidents","--source","live"]),now:now+2,transport:send)
       let status = try XCTUnwrap((list["rows"] as? [ObjectMap])?.first { $0["id"] as? String == key })
       XCTAssertEqual(status["state"] as? String,"acknowledged")
+      try EngineContext.$active.withValue(reporter) {
+        let data = try Data(contentsOf:support.appendingPathComponent("incident-state.json"))
+        let ledger = try JSONDecoder().decode(IncidentState.self,from:data)
+        let entry = try XCTUnwrap(ledger.entries.values.first)
+        XCTAssertEqual(entry.muted - entry.changed,120)
+        let active = try DiagnosticsCommand.run(["list"],now:entry.changed)["rows"] as? [ObjectMap]
+        XCTAssertTrue(active?.contains(where: { $0["acknowledgedUntil"] as? Int == entry.muted }) == true)
+      }
       let renew = try invoke(["preview","studio","incident-unack",key],send,2)
       _ = try invoke(["apply","studio",XCTUnwrap(renew["request"] as? String),"--apply"],send,3)
     }

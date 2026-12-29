@@ -1,6 +1,6 @@
 # Storage capacity and drive health
 
-Use `agentmeter storage --since 7d` for the preceding 168 hours of observed host and process I/O. Check its coverage before interpreting a small total. A drive's lifetime counters cover all workloads. They cannot identify which app caused wear.
+**Drive health** answers two questions. What has this physical device reported over its lifetime? What changed between two checks of the same device? For [process writes and retained space](storage.md), use the writer history and folder inventory. Neither can measure an individual app's contribution to flash wear.
 
 ## Check this computer
 
@@ -9,9 +9,9 @@ agentmeter storage health --json
 agentmeter storage health --refresh --json
 ```
 
-The first command reads current filesystem space and saved observations. The second requests one local health check and saves a private snapshot. In the desktop Storage view, **Check now** performs the same request. **Details** shows the source, capture time and available counters.
+The first command reads current filesystem space and saved observations. The second requests one local health check and saves a private snapshot. In **Storage → Overview → Drive health**, **Check now** performs the same request. **Details** shows the source, capture time and available counters. If a device can be matched, the first reading establishes a baseline. Check it again after a representative work period. An older device can already report years of lifetime activity on the first day you use AgentMeter.
 
-Opening or refreshing a chart reads saved observations. The collector samples filesystem availability independently. SMART checks are manual by default. To check every six or 24 hours while the collector runs, use **Drive health → Details → Drive checks** and save the schedule. These checks can wake a sleeping device. AgentMeter never requests elevated access, reads disk sectors, runs a drive test, changes drive settings or installs tools.
+Opening or refreshing a chart reads saved observations. The collector samples filesystem availability independently. SMART checks are manual by default. To check every six or 24 hours while the collector runs, open **Drive health → Details**, choose the interval and select **Save schedule**. These checks can wake a sleeping device. AgentMeter never requests elevated access, reads disk sectors, runs a drive test, changes drive settings or installs tools.
 
 The following commands preview daily checks, save the preference, then return to manual checks.
 
@@ -21,11 +21,19 @@ agentmeter storage health schedule --every-hours 24 --apply --json
 agentmeter storage health schedule --every-hours off --apply --json
 ```
 
+Use `storage health --json` to check `schedule.state`, `everyHours`, `lastAttempt` and `nextAt`. The clock runs from the latest of activation, a native measurement and the previous scheduled attempt. A failed attempt also advances this clock. Importing a saved report does not. A background check needs the [desktop collector or a running headless history watcher](storage.md#optional-schedules-and-warning-threshold). A short foreground audit has its own temporary baseline.
+
+## What each platform can report
+
 | Platform | Evidence from an explicit check |
 | --- | --- |
 | macOS | IOKit discovers SMART-capable NVMe controllers and requests the health log through the system NVMe SMART interface. Hardware, sandbox and driver support vary. |
-| Windows | A metadata-only handle for the system volume's device requests the [Windows NVMe health log](https://learn.microsoft.com/en-us/windows/win32/fileio/working-with-nvme-devices). If unavailable, one noninteractive Windows PowerShell process queries up to 16 local SSD or NVMe devices through [Get-StorageReliabilityCounter](https://learn.microsoft.com/en-us/powershell/module/storage/get-storagereliabilitycounter). It runs the built-in Storage module from the Windows system directory without a profile. The wait is capped at five seconds. Only wear, temperature, powered hours and uncorrected read and write error counts are returned. |
+| Windows | The reader lists [present disk interfaces](https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_get_device_interface_listw) and requests the [Windows NVMe health log](https://learn.microsoft.com/en-us/windows/win32/fileio/working-with-nvme-devices) through metadata-only handles. The native check covers up to 16 distinct local NVMe disks, including disks without a drive letter. |
 | Linux | A [kernel metadata request](https://github.com/torvalds/linux/blob/master/drivers/nvme/host/ioctl.c) asks up to 16 local PCIe NVMe controllers for SMART log page 02h. It requires existing access and has a 1.25 second request timeout. If no controller reports, the reader checks existing [smartd NVMe attribute logs](https://github.com/smartmontools/smartmontools/blob/master/smartmontools/smartd.cpp#L832-L890), then the [NVMe composite temperature sensor](https://github.com/torvalds/linux/blob/master/drivers/nvme/host/hwmon.c). Temperature alone provides no wear estimate. |
+
+The Windows reader checks at most 64 interfaces and skips other [bus types](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ne-winioctl-storage_bus_type), including SATA, virtual disks and NVMe over Fabrics. It uses the [disk number](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-ioctl_storage_get_device_number) only for deduplication and verification during this check. The same private matching key preserves older system-drive history. If Windows cannot list interfaces, the reader tries the system drive alone and marks coverage incomplete. After 2.5 seconds it requests cancellation of its own pending I/O and keeps completed readings. Check `native.readings`, `denied`, `unavailable`, `truncated` and `timedOut` before interpreting a partial inventory. No counter from another drive is substituted for a missing one.
+
+If a completed Windows inventory yields no native readings, one noninteractive PowerShell process can query up to 16 local SSD or NVMe devices through [Get-StorageReliabilityCounter](https://learn.microsoft.com/en-us/powershell/module/storage/get-storagereliabilitycounter). It runs the built-in Storage module from the Windows system directory without a profile. The wait is capped at five seconds. Only wear, temperature, powered hours and uncorrected read and write error counts are returned. Those anonymous rows cannot be matched safely to individual NVMe results, so AgentMeter never merges these sources in a single native check.
 
 On Linux only root-owned, ordinary `attrlog.*.nvme.csv` files in `/var/lib/smartmontools`, `/var/lib/smartd` and `/usr/local/var/lib/smartmontools` are eligible. Neither the directory nor the file may be group or world writable. Only the last 4 KiB of up to 16 candidate logs is inspected. The last complete recognized record must have a unique local timestamp no more than one hour old. The app never enables logging.
 
@@ -53,7 +61,7 @@ agentmeter storage health --json
 
 Each import replaces the displayed imported set in one operation. Up to 16 regular local files of at most 1 MiB each are accepted. A malformed file leaves the previous batch intact. Each report needs the smartctl 7+ JSON version 1 envelope, device protocol, valid capture time, exit status and at least one supported measurement. Future timestamps, failed opens, inconsistent counters and final symlinks are rejected. NVMe, ATA and SCSI reports can supply normalized fields. AgentMeter uses [smartctl's normalized endurance field](https://github.com/smartmontools/smartmontools/blob/master/smartmontools/ataprint.cpp) where available and does not guess the units of vendor-specific raw ATA attributes.
 
-Use `agentmeter storage health --clear --json` to forget imported readings and their saved history. The original files, native snapshot and private matching key stay in place.
+Choose **Forget imports** in drive details or use `agentmeter storage health --clear --json` to forget imported readings and their saved history. The original files, native snapshot and private matching key stay in place.
 
 ## Interpreting the readings
 
@@ -64,9 +72,44 @@ Use `agentmeter storage health --clear --json` to forget imported readings and t
 - **Age** uses the source capture time. Direct readings are fresh for 15 minutes, smartd records for one hour and imports for 24 hours. After that, `health` becomes `unknown`. The last `observedHealth` remains visible with `state: stale`. A valid pair keeps its completed interval with `change.state` set to `historical` instead of `measured`. No writes are assumed after the second reading. Each batch reports missing, unavailable, denied, partial, timeout, stale or fresh evidence as applicable.
 - **Alerts** count warnings and failures across all readings, including those beyond the two shown on the overview. `alerts.current` counts fresh alerts. `alerts.historical` counts alerts from stale readings. A single drive can have both native and imported readings. Open **Details** to check the source and timestamp.
 
-For example, a scheduled check at 12:00 can measure 85 GB of drive writes since 06:00. At 14:00 that six-hour interval is still visible as historical. Check again for current health. For a native device, `change.observed` can show host and AI process counters from the same interval with separate coverage. These counters can span multiple drives. Imported reports may come from other computers and never acquire local process totals.
+## Compare a drive with process history
+
+For example, a scheduled check at 12:00 can measure 85 GB of drive writes since 06:00. At 14:00 that six-hour interval is still visible as historical. Check again for current health. The selected overview period does not change these two endpoints.
+
+| Field | How to interpret it |
+|---|---|
+| `hostBytesWritten` on the device | Lifetime host bytes, if reported. |
+| `change.hostBytesWritten` | Host bytes added between the two checks of this device. |
+| `change.percentUsedPoints` | Movement in the vendor's endurance indicator in percentage points. A move from 8% to 9% is one point. A displayed change of zero can accompany extensive writes. |
+| `change.observed.hostWriteBytes` | The operating system's host counter over covered samples in that interval. Its scope may differ from this controller. |
+| `change.observed.aiWriteBytes` | Recognized AI activity on the whole machine. Check `ioKind` before comparing. Windows reports process transfers. |
+| `change.observed.directWriteBytes` and `childWriteBytes` | The split between clients and tools where the collector could observe them. Use [writer history](storage.md#trace-a-write-spike) to investigate a spike. |
+| `change.observed.coveragePct` and `observerCoveragePct` | The respective host and process time coverage. A short, well-observed sample does not account for the rest of the interval. |
+
+An eligible native comparison starts within the previous 90 days. AgentMeter excludes a sample that crosses the baseline, includes samples ending at the second reading and never prorates their bytes. If a usable interval is unavailable, `observed` can be absent. The same whole-machine measurements can appear beside multiple drives. Never add those copies or allocate them to particular SSDs. Imported reports may come from other computers and never acquire local process totals.
+
+The operating system's write counters, the controller's host data units, the filesystem's allocated space and the firmware's endurance estimate describe different things. A short audit cannot measure write amplification or internal NAND programming. A lifetime estimate of 10% used and a one-week process-to-host ratio of 50% cannot establish that AI consumed five percentage points of endurance.
 
 The health result contains `volumes`, `devices`, `native` and `import`. The full storage overview nests this result at `devices`. Each device row includes `origin`, `source`, `scope`, `protocol` and `sampledAt`. Missing values are null. Decimal `…Exact` strings preserve the full reported count or byte conversion even when the numeric field exceeds the signed 64-bit range. The conversion preserves device rounding. `percentUsedAtLeast` marks saturated NVMe wear.
+
+## Inspect or refresh a managed machine
+
+In **Fleet → Management → Tools**, choose **Drive health** on a directly enrolled machine. Start with cached readings. **Review live read** retrieves that machine's latest saved device observations and current capacity without initiating a SMART check. Compare the individual `sampledAt` timestamps with the Fleet response time.
+
+```sh
+agentmeter manage inspect studio storage health --source cached --json
+agentmeter manage inspect studio storage health --source live --expected-id MACHINE --json
+agentmeter manage preview studio health-refresh --expected-id MACHINE --json
+agentmeter manage preview studio health-schedule 24 --expected-id MACHINE --json
+```
+
+Replace `studio` and `MACHINE` with your enrolled alias and verified installation ID. The first two requests require a `storage` read grant. The last two commands are independent previews for an operator with `storage` and `storage-control`. Follow the [review and apply procedure](storage.md#review-a-managed-change) for only the intended operation. A refresh returns its measurement state. Inspect the updated report afterward to see the device readings. A schedule change can have a recovery preview. A completed measurement cannot be undone. Choosing files to import and changing device access settings remain local.
+
+**Forgetting imports permanently removes the target's imported readings and their saved history.** Only an administrator with `storage`, `storage-control` and `storage-purge` can request this operation. The command below previews it. Check the machine identity and confirm the original files are available before considering an apply. The native snapshot and original files remain intact. There is no undo. Any replacement readings must be imported locally from the original files.
+
+```sh
+agentmeter manage preview studio health-clear --expected-id MACHINE --json
+```
 
 ## Capacity and privacy
 

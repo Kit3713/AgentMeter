@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine.h"
+#include "dashboardtheme.h"
 #include "testprofile.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
@@ -57,11 +58,25 @@ public:
 struct FleetToolAction {
     QString host, machineID, record, operation, title;
     qint64 expires = 0;
+    bool cost = false;
+    static const QMap<QString,QString> &shortcuts() {
+        static const QMap<QString,QString> labels{
+            {"disk-audit","Check disk activity"},{"health-refresh","Check drive health"},
+            {"health-schedule","Schedule drive checks"},{"footprint-scan","Measure AI tool files"},
+            {"footprint-schedule","Schedule AI folder scans"},{"folders-scan","Measure registered folders"},
+            {"write-budget","Set weekly write warning"},{"api-budget","Set API budget"},{"power-rate","Set electricity price"},
+            {"hardware-cost","Set hardware cost"},
+            {"update-index","Index new usage"},{"backup-index","Back up the archive"},{"poll-incidents","Poll incidents"},
+            {"load","Load model in LM Studio"},{"unload","Unload LM Studio instance"},
+            {"interval","Change polling interval"},{"suspend","Suspend polling"},{"resume","Resume polling"},
+            {"activate","Switch staged Linux version"}};
+        return labels;
+    }
     static bool id(const QString &value) {
         static const QRegularExpression key("\\A[0-9a-f]{32}\\z");
         return key.match(value).hasMatch();
     }
-    static FleetToolAction from(const QJsonObject &item,const QJsonObject &report) {
+    static FleetToolAction from(const QJsonObject &item,const QJsonObject &report,bool scan = false) {
         FleetToolAction value;
         const auto meta = report.value("fleet").toObject();
         value.host = meta.value("host").toString();
@@ -71,8 +86,11 @@ struct FleetToolAction {
         value.expires = meta.value("expiresAt").toInteger();
         if (value.host.isEmpty() || !id(value.machineID) || !id(value.record) || value.expires<=now) return {};
         if (report.value("tool")=="storage folders" && item.value("actionKind")=="folder") {
-            value.operation = "folder-schedule"; value.title = "Schedule…";
-        } else if (report.value("tool")=="incidents" && item.value("actionKind")=="incident") {
+            value.operation = scan ? "folder-scan" : "folder-schedule";
+            value.title = scan ? "Scan…" : "Schedule…";
+        } else if (!scan && (report.value("tool")=="incidents" || report.value("tool")=="incidents costs") &&
+                   item.value("actionKind")=="incident") {
+            value.cost = report.value("tool")=="incidents costs";
             const auto state = item.value("state").toString();
             if (state=="acknowledged") { value.operation = "incident-unack"; value.title = "Resume…"; }
             else if (state=="recovered") { value.operation = "incident-clear"; value.title = "Dismiss…"; }
@@ -84,23 +102,30 @@ struct FleetToolAction {
     }
     QJsonObject prefill(const QJsonObject &row) const {
         if (expires<=QDateTime::currentSecsSinceEpoch() || row.value("id")!=host ||
-            !id(machineID) || row.value("machineID")!=machineID || !id(record) ||
-            !QStringList{"folder-schedule","incident-ack","incident-unack","incident-clear"}.contains(operation))
+            !id(machineID) || row.value("machineID")!=machineID) return {};
+        if (record.isEmpty()) {
+            if (!shortcuts().contains(operation)) return {};
+        } else if (!id(record) ||
+            !QStringList{"folder-scan","folder-schedule","incident-ack","incident-unack","incident-clear"}.contains(operation))
             return {};
         for (const auto &entry : row.value("actions").toArray()) {
             auto form = entry.toObject();
             if (form.value("arguments").toArray()!=QJsonArray{"preview",host,operation}) continue;
-            auto fields = form.value("fields").toArray();
-            if (fields.size()!=(operation=="folder-schedule"?2:1)) return {};
-            auto field = fields.at(0).toObject();
-            if (!field.value("choices").toArray().isEmpty()) return {};
-            field["value"] = record;
-            field["locked"] = true;
-            fields[0] = field;
-            form["fields"] = fields;
+            if (!record.isEmpty()) {
+                auto fields = form.value("fields").toArray();
+                const bool extra = operation=="incident-ack" || operation=="folder-scan";
+                if (fields.size()!=(operation=="folder-schedule"?2:1) && !(extra && fields.size()==2)) return {};
+                auto field = fields.at(0).toObject();
+                if (!field.value("choices").toArray().isEmpty() || !field.value("flag").toString().isEmpty()) return {};
+                field["value"] = record;
+                field["locked"] = true;
+                fields[0] = field;
+                form["fields"] = fields;
+            }
             form["expectedTarget"] = machineID;
             form["selectedUntil"] = qMin(expires,QDateTime::currentSecsSinceEpoch()+120);
-            form["effect"] = "Machine · "+host+"\nInstallation · "+machineID+"\n"+form.value("effect").toString();
+            const QString warning = cost ? "Cost incidents require insights, incident-control, costs and costs-control.\n":"";
+            form["effect"] = "Machine · "+host+"\nInstallation · "+machineID+"\n"+warning+form.value("effect").toString();
             return form;
         }
         return {};
@@ -288,7 +313,21 @@ private:
         review->setEnabled(!busy && !forms.isEmpty());
         review->setVisible(!forms.isEmpty());
     }
-    bool acceptReview(const QString &title, const QString &description, qint64 expires = 0) {
+    static QPair<QString,QString> caution(const QStringList &args) {
+        if (args.value(0)!="preview") return {};
+        const auto operation = args.value(2);
+        if (operation=="health-clear")
+            return {"Remove imported readings","Removes imported drive health readings. Requires administrator access and storage-purge permission."};
+        if (operation=="index-retention")
+            return {"Apply retention","A shorter retention period can remove older measurements. Check the affected history and recovery copy. "
+                    "Requires administrator access and archive-control permission."};
+        if (operation=="restore-index")
+            return {"Restore backup","Restoring replaces the selected machine’s archive. Verify the backup and check for newer measurements before applying. "
+                    "Requires administrator access and archive-control permission."};
+        return {};
+    }
+    bool acceptReview(const QString &title, const QString &description, qint64 expires = 0,
+                      const QPair<QString,QString> &danger = {}) {
         const auto expired = [this,expires] {
             if (!expires || expires > QDateTime::currentSecsSinceEpoch()) return false;
             message->setText("The preview expired. Request a new review.");
@@ -296,7 +335,8 @@ private:
             return true;
         };
         if (expired()) return false;
-        QMessageBox box(QMessageBox::Question,title,QString(),QMessageBox::Yes|QMessageBox::No,this);
+        QMessageBox box(danger.first.isEmpty() ? QMessageBox::Question : QMessageBox::Warning,title,QString(),
+                        QMessageBox::Yes|QMessageBox::No,this);
         QTimer deadline;
         if (expires) {
             connect(&deadline, &QTimer::timeout, &box, [&box,expired] { if (expired()) box.reject(); });
@@ -304,8 +344,9 @@ private:
         }
         box.setTextFormat(Qt::PlainText);
         box.setText(description);
+        if (!danger.second.isEmpty()) box.setInformativeText(danger.second);
         box.setDefaultButton(QMessageBox::No);
-        box.button(QMessageBox::Yes)->setText("Apply");
+        box.button(QMessageBox::Yes)->setText(danger.first.isEmpty() ? QStringLiteral("Apply") : danger.first);
         return box.exec()==QMessageBox::Yes && !expired();
     }
     bool collect(const QJsonObject &form, QStringList &args) {
@@ -319,6 +360,13 @@ private:
         explanation.setWordWrap(true);
         explanation.setMinimumWidth(350);
         body.addRow(&explanation);
+        const auto danger = caution(args);
+        if (!danger.second.isEmpty()) {
+            auto *warning = new QLabel(danger.second);
+            warning->setWordWrap(true);
+            warning->setStyleSheet("font-weight:600;color:"+Dashboard::warning.name());
+            body.addRow(warning);
+        }
         QList<std::function<QString()>> readers;
         for (const auto &entry : fields) {
             const auto field=entry.toObject();
@@ -418,7 +466,7 @@ private:
                 next<<"--expected"<<expected<<"--apply";
                 if (verb=="approve-update") next<<"--manifest"<<result.value("manifest").toString();
             }
-            if (!acceptReview(action,description,expires) || ticket != revision) return;
+            if (!acceptReview(action,description,expires,caution(args)) || ticket != revision) return;
             ask(next);
         });
     }

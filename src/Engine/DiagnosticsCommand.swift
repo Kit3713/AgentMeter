@@ -3,10 +3,11 @@ import Foundation
 enum DiagnosticsCommand {
   static let help = IncidentOptions.help
 
-  static func run(_ args: [String], now: Int, expectedState:String? = nil) throws -> [String: Any] {
+  static func run(_ args: [String], now: Int, expectedState:String? = nil,
+                  excludingCosts:Bool = false) throws -> [String: Any] {
     let options = try IncidentOptions(args, now: now)
     let period = IncidentPeriod(at: options.at ?? now)
-    let scan: IncidentScan
+    var scan: IncidentScan
     do {
       if options.fleet {
         let hosts = try FleetTimeline.hosts(now: period.at, since: period.baselineFrom, until: period.until,
@@ -17,6 +18,9 @@ enum DiagnosticsCommand {
         let db = fm.fileExists(atPath: Archive.file.path) ? try Archive(resolveSessions: false) : nil
         scan = try local(db, live: live, period: period, details: options.details)
       }
+      // Filter before applying the ledger. A controller without cost control
+      // must neither consume a due cost notice nor dismiss a measured recovery.
+      if excludingCosts { scan.checks.removeAll { $0.rule == .cost } }
       var result = try IncidentState.apply(options, to: scan, file: support.appendingPathComponent("incident-state.json"),
                                            expectedState:expectedState)
       if options.display {

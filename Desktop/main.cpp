@@ -15,6 +15,7 @@
 #include "testprofile.h"
 #include "../Tests/InteractiveDesktop.h"
 #include <QtWidgets>
+#include <QRawFont>
 #include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
 
@@ -3289,6 +3290,13 @@ int main(int argc, char **argv)
         QCoreApplication app(argc,argv);
         return ipcTest();
     }
+#ifdef Q_OS_WIN
+    // The Windows offscreen plugin needs an explicit font directory. Limit
+    // this override to the disposable test process.
+    if (argc > 1 && QByteArray(argv[1]) == "--self-test" &&
+        qEnvironmentVariable("QT_QPA_PLATFORM") == "offscreen")
+        qputenv("QT_QPA_FONTDIR", QDir(qEnvironmentVariable("SystemRoot")).filePath("Fonts").toUtf8());
+#endif
     QApplication app(argc,argv);
     if (exercise && app.platformName() != "offscreen") return startupFailure("offscreen-plugin");
     if (TestProfile::interactive() && !Engine::query({"index","status"}).value("testProfile").toBool())
@@ -3296,8 +3304,13 @@ int main(int argc, char **argv)
     app.setStyle(new DashboardStyle);
     app.setStyleSheet(dashboardTheme());
     if (app.arguments().contains("--self-test")) {
-        const int code=selfTest();
         auto path=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
+        int code = 0;
+        if (!path.isEmpty()) {
+            const auto glyphs = QRawFont::fromFont(app.font(),QFontDatabase::Latin).glyphIndexesForString(QStringLiteral("Wi"));
+            if (glyphs.size()!=2 || !glyphs[0] || !glyphs[1] || glyphs[0]==glyphs[1]) code = 97;
+        }
+        if (!code) code=selfTest();
         if (code && !path.isEmpty()) {
             QFile report(path+"-result.txt");
             if (report.open(QIODevice::WriteOnly)) report.write("Desktop test exit "+QByteArray::number(code));

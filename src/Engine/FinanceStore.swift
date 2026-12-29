@@ -116,7 +116,14 @@ struct FinanceStore {
           settings.local?.usdPerKWh = value
         }
       }
-      if let price = fields["--hardware-usd"] {
+      if fields["--hardware-usd"] == "off" {
+        guard ["--months","--from","--share"].allSatisfy({ fields[$0] == nil }) else {
+          throw EngineFailure(FinanceCommand.help)
+        }
+        settings.local?.hardware = nil
+        if let local = settings.local, local.kWhByMonth == nil, local.usdPerKWh == nil,
+           local.alternatives == nil { settings.local = nil }
+      } else if let price = fields["--hardware-usd"] {
         guard let start = fields["--from"], let life = Int(fields["--months"] ?? ""),
               let share = Double(fields["--share"] ?? "100"), share.isFinite else {
           throw EngineFailure("Set hardware life in months, start month, and optional allocation percentage.")

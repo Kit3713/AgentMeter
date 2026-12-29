@@ -12,14 +12,24 @@ enum FleetControlCommand {
     agentmeter manage tools [HOST] [--json]     Local catalog and last known permissions
     agentmeter manage inspect HOST TOOL [--source cached|live] [--expected-id MACHINE]
       [--since 24h|7d|30d|90d|UNIX] [--until UNIX] [--by GROUP] [--limit 1..100]
-      [--filter-by GROUP --filter KEY] [--metric METRIC] [--month YYYY-MM] [--json]
+      [--filter-by GROUP --filter KEY] [--metric METRIC] [--month YYYY-MM] [--json | --csv]
+      [--account ID] [--model ID] [--session ID] [--root ID] [--pid ID] [--details]
+      [--left ID --right ID] [--vary runtime|model --before BUILD --after BUILD]
+      [--bucket hour|day] [--timezone ZONE] [--offset N] [--at UNIX]
+      [--compare-since UNIX --compare-until UNIX]
+    Use the current report's opaque IDs. Writer filters take 16 hexadecimal
+    characters. All other private selectors take 32. Each tool accepts only
+    the filters, switches, bounds and time zone support listed by manage tools.
     Inspect defaults to cached. A live read contacts a single fresh direct enrollment.
     Use manage tools for supported parameters. Examples include storage writers,
     storage health, impact, agents, quotas, analytics, lab, finance and index status.
+    \(FleetQuotaWait.help)
     agentmeter manage save-view NAME HOST TOOL [inspect filters] [--expected-id MACHINE]
       [--enrollment-revision PIN] [--apply]
     agentmeter manage views [--host HOST] [--expected-id MACHINE]
-    agentmeter manage open-view NAME [--source cached|live] [--revision PIN] [--expected-id MACHINE]
+    agentmeter manage open-view NAME [--source cached|live] [--revision PIN] [--expected-id MACHINE] [--json | --csv]
+    CSV exports use the controller's renderer for analytics, analytics costs,
+    storage and storage writers. Check csv in manage tools. No live read by default.
     agentmeter manage remove-view NAME [--revision PIN] [--apply]
     agentmeter manage panel | grants | audit [--request ID] [--limit 1..4096]
     agentmeter manage enroll HOST --id MACHINE --channel SSH_ALIAS [--role ROLE]
@@ -36,12 +46,17 @@ enum FleetControlCommand {
     agentmeter manage preview HOST load MODEL | unload INSTANCE    LM Studio maintenance only
     agentmeter manage preview HOST write-budget TB|off
     agentmeter manage preview HOST health-schedule 6|24|off | footprint-schedule 6|24|off
-    agentmeter manage preview HOST health-refresh | footprint-scan | folders-scan | disk-audit SECONDS
+    agentmeter manage preview HOST health-refresh | health-clear | footprint-scan | disk-audit SECONDS
+    agentmeter manage preview HOST folders-scan [MILLISECONDS] | folder-scan FOLDER_ID [MILLISECONDS]
     agentmeter manage preview HOST folder-schedule FOLDER_ID 6|24|off
-    agentmeter manage preview HOST incident-ack ID | incident-unack ID | incident-clear ID
+    agentmeter manage preview HOST incident-ack ID [SECONDS] | incident-unack ID | incident-clear ID
     Use the selected machine's managed folder or incident ID. Add --expected-id MACHINE to pin the preview.
     agentmeter manage preview HOST api-budget USD|off | power-rate USD|off
-    agentmeter manage preview HOST update-index | backup-index | poll-incidents
+    agentmeter manage preview HOST hardware-cost USD MONTHS YYYY-MM [PERCENT] | hardware-cost off
+    agentmeter manage preview HOST update-index [MILLISECONDS] | backup-index | poll-incidents [SECONDS]
+    Index updates accept 1..30000 ms (default 1000). Repeat with a new approval to continue.
+    Folder scans accept 1..30000 ms (default 5000), polls 60..86400 s and acknowledgements
+    60..604800 s (both default 3600). Disk audits require 1..30 seconds.
     agentmeter manage apply HOST REQUEST --apply
     agentmeter manage status HOST REQUEST
     agentmeter manage recover HOST REQUEST   Preview an inverse operation
@@ -54,7 +69,9 @@ enum FleetControlCommand {
     Operator permits configuration, maintenance, runtime and separately granted actions.
     Storage changes require storage,storage-control. Finance changes require costs,costs-control.
     Archive and incident actions require insights and index-control or incident-control respectively.
-    Administrator adds update. Grant only explicit operations. Sync usage
+    Cost findings also require costs,costs-control. Administrator adds update and storage-purge.
+    Health-clear forgets imported readings only and requires storage,storage-control,storage-purge.
+    Grant only explicit operations. Sync usage
     requires both history and usage. Grant duration defaults to 24 hours.
     Sync details requires --allow history,usage,details on the reporter and enrollment
     with --sync manual-details (on request) or --sync details (automatic). It adds
@@ -76,6 +93,7 @@ enum FleetControlCommand {
     var values = [String:String]()
     var positional = [String]()
     var apply = false
+    var csv = false
 
     init(_ args: [String]) throws {
       var items = args.filter { $0 != "--json" }
@@ -83,9 +101,17 @@ enum FleetControlCommand {
       var it = items.makeIterator()
       while let token = it.next() {
         guard !token.utf8.contains(0), token.utf8.count <= 256 else { throw EngineFailure(help) }
-        if token == "--apply" {
+        if token == "--csv" {
+          guard !csv, !args.contains("--json"), action == "inspect" || action == "open-view" else {
+            throw FleetToolCSV.unsupported
+          }
+          csv = true
+        } else if token == "--apply" {
           guard !apply else { throw EngineFailure(help) }
           apply = true
+        } else if (action == "inspect" || action == "save-view") && FleetToolQuery.switches.contains(token) {
+          guard values[token] == nil else { throw EngineFailure(help) }
+          values[token] = ""
         } else if token.hasPrefix("--") {
           guard values[token] == nil, let value = it.next(), !value.isEmpty, !value.hasPrefix("--"),
                 !value.utf8.contains(0), value.utf8.count <= 1024 else { throw EngineFailure(help) }
@@ -148,6 +174,9 @@ enum FleetControlCommand {
       result = try FleetTools.catalog(options,now:now)
     case "inspect":
       result = try FleetTools.inspect(options,now:now)
+    case "wait":
+      guard args.filter({ $0 == "--json" }).count <= 1 else { throw EngineFailure(FleetQuotaWait.help) }
+      result = try FleetQuotaWait.run(options,now:now)
     case "save-view","views","open-view","remove-view":
       result = try FleetSavedTools.run(options,now:now)
     case "audit":

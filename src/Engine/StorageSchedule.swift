@@ -105,20 +105,33 @@ enum StorageSchedule {
     }
   }
 
+  private static func enabled(_ profile:URL, includeProjects:Bool) -> Bool {
+    !StorageDevices.isolated && profile == support &&
+      (fm.fileExists(atPath:file.path) || (includeProjects && fm.fileExists(atPath:StorageFolders.file.path)))
+  }
+
+  /// Both collectors run at most one opted-in check on a successful tick.
+  /// Headless callers already run off the UI thread. Finish any due check
+  /// before a one-shot watcher exits, after releasing the archive lease.
+  static func runDue(_ now:Int, profile:URL, includeProjects:Bool = true) {
+    guard enabled(profile,includeProjects:includeProjects) else { return }
+    var attempted = false
+    _ = try? performDue(now:now) { topic in
+      attempted = true
+      switch topic {
+      case .health: _ = try StorageDevices.action(["--refresh"],now:now)
+      case .footprint: _ = try StorageFootprint.action(["scan"],now:now)
+      }
+    }
+    if !attempted && includeProjects { _ = try? StorageFolders.runDue(now:now) }
+  }
+
   static func enqueue(_ now:Int, profile:URL, includeProjects:Bool) {
-    guard !StorageDevices.isolated, profile == support,
-          fm.fileExists(atPath:file.path) || (includeProjects && fm.fileExists(atPath:StorageFolders.file.path)) else { return }
+    guard enabled(profile,includeProjects:includeProjects) else { return }
     let context = EngineContext.active
     DispatchQueue.global(qos:.utility).async {
       EngineContext.$active.withValue(context) {
-        guard support == profile, !StorageDevices.isolated else { return }
-        let checked = try? performDue(now:now) { topic in
-          switch topic {
-          case .health: _ = try StorageDevices.action(["--refresh"],now:now)
-          case .footprint: _ = try StorageFootprint.action(["scan"],now:now)
-          }
-        }
-        if checked != true && includeProjects { _ = try? StorageFolders.runDue(now:now) }
+        runDue(now,profile:profile,includeProjects:includeProjects)
       }
     }
   }

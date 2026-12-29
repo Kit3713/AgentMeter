@@ -1,6 +1,8 @@
-# Fleet setup · AgentMeter 0.6
+# Fleet setup
 
 Start with [diagnostics and polling controls](FLEET-DIAGNOSTICS.md). Open **Fleet → Machines** for connections and live readings. Use [Fleet → Management](docs/fleet-management.md) for host identity, tags, history sync, access grants, approvals and recovery. Monitoring a machine does not enroll it for control.
+
+To work on a specific computer, choose its name from the [desktop machine selector](docs/fleet-tools-ui.md). For a headless reporter, use [managed reports and saved views](docs/fleet-coverage.md). The controller can ask the reporter about its own resource use, storage, usage, accounts, limits, local models, costs or diagnostics. Each report shows its origin, age and permission. The reporter keeps its private files and performs the calculations locally.
 
 Choose one always-on machine as your aggregator. A Mac, Windows desktop or Linux server can collect its own readings plus reports from trusted SSH peers and a shared folder. The desktop and CLI share settings for the same user. The phone reads one private HTTPS feed. If a laptop sleeps, its row ages out and the server keeps collecting other machines.
 

@@ -618,6 +618,17 @@ struct LiveTable: View {
     }
   }
 
+  private func sessionStatus(_ status:String,color:Color,age:Int) -> some View {
+    VStack(alignment:.leading,spacing:3) {
+      HStack(spacing:6) {
+        Circle().fill(color).frame(width:6,height:6)
+        Text(status).font(.system(size:12,weight:.medium))
+      }.foregroundStyle(color)
+      Text(age <= 2 ? "Now" : duration(age) + " ago")
+        .font(.system(size:10).monospacedDigit()).foregroundStyle(soft)
+    }.frame(width:84,alignment:.leading)
+  }
+
   private func session(_ a:Agent, trend:Bool, model:Bool) -> some View {
     let now = d.meter.updated
     let live = d.activity[a.id] ?? Activity()
@@ -632,14 +643,7 @@ struct LiveTable: View {
           if model {
             Text(a.model).frame(width:166,alignment:.leading).truncationMode(.middle).foregroundStyle(soft)
           }
-          VStack(alignment:.leading,spacing:3) {
-            HStack(spacing:6) {
-              Circle().fill(stateColor).frame(width:6,height:6)
-              Text(status).font(.system(size:12,weight:.medium))
-            }.foregroundStyle(stateColor)
-            Text(now - a.last <= 2 ? "Now" : duration(now-a.last) + " ago")
-              .font(.system(size:10).monospacedDigit()).foregroundStyle(soft)
-          }.frame(width:84,alignment:.leading)
+          sessionStatus(status,color:stateColor,age:now-a.last)
           if trend { SessionTrend(activity:live,now:now,color:stateColor).frame(width:85,height:22) }
           Text(live.current.counts.uncached.formatted()).frame(width:86,alignment:.trailing)
           Text(delta).foregroundStyle(live.delta > 0 ? accent : soft).frame(width:78,alignment:.trailing)

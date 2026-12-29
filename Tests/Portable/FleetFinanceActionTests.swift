@@ -67,7 +67,7 @@ final class FleetFinanceActionTests:XCTestCase {
     }
     for op in [FleetChange.Operation.pollIncidents,.backupIndex,.updateIndex] {
       XCTAssertTrue(FleetChange(operation:op).valid)
-      for raw in ["","1","--apply","/private/folder","--backup","restore","retention","--fleet"] {
+      for raw in ["","0","--apply","/private/folder","--backup","restore","retention","--fleet"] {
         XCTAssertFalse(FleetChange(operation:op,value:raw).valid)
       }
     }
@@ -83,6 +83,95 @@ final class FleetFinanceActionTests:XCTestCase {
     XCTAssertFalse(forged.valid(for:change))
     effect.financeRevision = "private-value"
     XCTAssertFalse(effect.valid(for:change))
+  }
+
+  func testHardwareAndIndexInputsAreBoundedAndRecoverable() throws {
+    for invalid in ["1200/0/2026-12","200/601/2026-10","100/12/2026-13","1.11/12/2026-03/-1",
+                    "1/12/2026-03/101","2/36/2026-01/NaN","1000000000.01/24/2026-01",
+                    "25.00@1/12/2026-03","1/2/2026-01/10/extra","off/12/2025-11","1/01/2026-09"] {
+      XCTAssertFalse(FleetChange(operation:.hardwareCost,value:invalid).valid,invalid)
+    }
+    for invalid in ["0001","0","30001","-1","1.0","500ms"] {
+      XCTAssertFalse(FleetChange(operation:.updateIndex,value:invalid).valid,invalid)
+    }
+    for value in ["1","1500","30000"] {
+      let op = FleetChange(operation:.updateIndex,value:value)
+      let preview = try FleetFinanceAction.preview(op,now:now)
+      XCTAssertTrue(preview.valid(for:op))
+      XCTAssertTrue(preview.after.contains(value + " ms"))
+    }
+    try FleetDetailFixture.paired(now:now) { remote,actor,target,send in
+      try enroll(target)
+      try EngineContext.$active.withValue(remote) {
+        try seed()
+        try grant(actor,"costs")
+      }
+      func call(_ args:[String],_ offset:Int) throws -> ObjectMap {
+        try FleetExchange.execute(Options(args),now:now+offset,transport:{ channel,request in
+          let response = try send(channel,request)
+          try self.checkPrivate(response)
+          return response
+        })
+      }
+      func apply(_ review:ObjectMap,_ offset:Int) throws -> String {
+        let id = try XCTUnwrap(review["request"] as? String)
+        let result = try call(["apply","studio",id,"--apply"],offset)
+        XCTAssertEqual(result["phase"] as? String,"verified")
+        return id
+      }
+      func local() throws -> FinanceSettings.Local {
+        try XCTUnwrap(EngineContext.$active.withValue(remote) { try FinanceSettings.load().local })
+      }
+      let hardware = ["preview","studio","hardware-cost"]
+      let proposed = hardware + ["1200.15","36","2026-10","55.5"]
+      XCTAssertThrowsError(try call(proposed,0))
+      try EngineContext.$active.withValue(remote) { try grant(actor,"costs,costs-control") }
+      XCTAssertThrowsError(try call(hardware+["200/12/2026-02"],1))
+      let summary = try call(proposed,1)
+      XCTAssertEqual(summary["before"] as? String,"33.33/15/2026-01/100")
+      XCTAssertTrue(FleetDisplay.description(summary,action:"preview").contains("55.5%"))
+      XCTAssertEqual(try local().hardware?.purchaseCents,3333)
+      let originalRate = try local().usdPerKWh
+      let id = try apply(summary,2)
+      XCTAssertEqual(try local().hardware?.purchaseCents,120015)
+      XCTAssertEqual(try local().hardware?.allocationPct,55.5)
+      XCTAssertEqual(try local().hardware?.months,36)
+      _ = try apply(call(["recover","studio",id],3),4)
+      XCTAssertEqual(try local().hardware?.purchaseCents,3333)
+      let removed = try apply(call(hardware+["off"],5),6)
+      XCTAssertNil(try local().hardware)
+      XCTAssertEqual(try local().usdPerKWh,originalRate)
+      _ = try apply(call(["recover","studio",removed],7),8)
+      XCTAssertEqual(try local().hardware?.purchaseCents,3333)
+      _ = try apply(call(hardware+["0","600","2026-01"],9),10)
+      XCTAssertEqual(try local().hardware?.purchaseCents,0)
+      XCTAssertEqual(try local().hardware?.allocationPct,100)
+    }
+  }
+
+  func testPollCooldownRequiresOneBoundedDurationAndMatchingPreview() throws {
+    for value in ["60","61","900","3600","86400"] {
+      let change = FleetChange(operation:.pollIncidents,value:value)
+      XCTAssertTrue(change.valid)
+      let local = try IncidentOptions(["poll","--cooldown",value],now:now)
+      XCTAssertEqual(String(local.cooldown),value)
+      var effect = try FleetFinanceAction.preview(change,now:now)
+      XCTAssertTrue(effect.valid(for:change))
+      XCTAssertEqual(effect.after,"One local poll with a \(value == "3600" ? "1 h" : value + " s") cooldown")
+      XCTAssertFalse(effect.valid(for:.init(operation:.pollIncidents,value:"90")))
+      effect.financeRevision = FleetID.make()
+      XCTAssertFalse(effect.valid(for:change))
+      XCTAssertEqual(FleetChange(operation:.updateIndex,value:value).valid,(Int(value) ?? 0) <= 30_000)
+      XCTAssertFalse(FleetChange(operation:.backupIndex,value:value).valid)
+    }
+    for value in ["59","86401","-60","+60","060","60.0","60\n","--cooldown 60","1e2","120/extra"," 60",
+                  "60 90",String(repeating:"0",count:200)] {
+      let change = FleetChange(operation:.pollIncidents,value:value)
+      XCTAssertFalse(change.valid,value)
+      XCTAssertThrowsError(try FleetFinanceAction.preview(change,now:now))
+    }
+    let standard = try FleetFinanceAction.preview(.init(operation:.pollIncidents),now:now)
+    XCTAssertEqual(standard.after,"One local poll with a 1 h cooldown")
   }
 
   func testPairedBudgetPreservesWarningAndProtectsOtherSettings() throws {
@@ -276,9 +365,140 @@ final class FleetFinanceActionTests:XCTestCase {
       XCTAssertFalse(fm.fileExists(atPath:state.path))
       try apply("poll-incidents",8)
       XCTAssertTrue(fm.fileExists(atPath:state.path))
+      let saved = try JSONDecoder().decode(IncidentState.self,from:Data(contentsOf:state))
+      let entry = try XCTUnwrap(saved.entries.values.first)
+      XCTAssertEqual(entry.next-entry.changed,3600)
       let result = try EngineContext.$active.withValue(remote) { try DiagnosticsCommand.run(["list"],now:now+12) }
       XCTAssertEqual(result["suppressed"] as? Int,1)
       XCTAssertFalse(fm.fileExists(atPath:Archive.file.path))
+      XCTAssertFalse(fm.fileExists(atPath:support.appendingPathComponent("incident-state.json").path))
+    }
+  }
+
+  func testPairedPollAppliesCooldownAndPreservesUnauthorizedCostNotices() throws {
+    try FleetDetailFixture.paired(now:now) { remote,actor,target,send in
+      try enroll(target)
+      let state = remote.support.appendingPathComponent("incident-state.json")
+      func ledger() throws -> [String:IncidentState.Entry] {
+        let data = try Data(contentsOf:state)
+        let current = try JSONDecoder().decode(IncidentState.self,from:data)
+        return current.entries
+      }
+      func fixture(_ window:Int) -> [(String,Fact)] {
+        let spike = window == 0
+        let counts = Counts(fresh:spike ? 150_000 : 2_000,cached:spike ? 0 : 20_000,output:100,
+                            telemetry:["cache-observed":1,"finish-code":spike ? 5 : 1])
+        return (0..<5).map { i in
+          ("\(window)-\(i)",Fact(time:now-900*window-i,source:0,model:"gpt-6.3-astra",
+                                session:"CX-private-session",counts:counts))
+        }
+      }
+      func finding(_ rule:IncidentObservation.Rule,_ at:Int) throws -> ObjectMap {
+        let result = try EngineContext.$active.withValue(remote) { try DiagnosticsCommand.run(["list"],now:at) }
+        let rows = try XCTUnwrap(result["rows"] as? [ObjectMap])
+        return try XCTUnwrap(rows.first { $0["rule"] as? String == rule.rawValue })
+      }
+      let wire:FleetExchange.Transport = { channel,request in
+        let response = try send(channel,request)
+        try self.checkPrivate(response)
+        let text = String(decoding:try JSONEncoder().encode(response),as:UTF8.self)
+        for marker in ["cost-spike","repeated-failures","gpt-6.3-astra","financeRevision","USD",
+                       "\"rows\"","\"active\"","\"suppressed\"","nextNotification"] {
+          XCTAssertFalse(text.contains(marker),marker)
+        }
+        return response
+      }
+      func inspect(_ name:FleetToolQuery.Name,_ offset:Int) throws -> ObjectMap {
+        let query = FleetToolQuery(name:name)
+        let request = FleetRequest(kind:.inspect,id:FleetID.make(),actor:actor,target:target,at:now+offset,tool:query)
+        let reply = try send("restricted",request)
+        XCTAssertTrue(reply.matches(request,now:now+offset))
+        let page = try XCTUnwrap(reply.inspection)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with:page.data) as? ObjectMap)
+        return try FleetToolReports.checked(query,object,at:page.sampledAt)
+      }
+      func token(_ report:ObjectMap) throws -> String {
+        let rows = try XCTUnwrap(report["rows"] as? [ObjectMap])
+        return try XCTUnwrap(rows.first { $0["rule"] as? String == "cost-spike" }?["id"] as? String)
+      }
+      func act(_ change:[String],_ offset:Int) throws {
+        let before = try? Data(contentsOf:state)
+        let args = try Options(["preview","studio"] + change)
+        let preview = try FleetExchange.execute(args,now:now+offset,transport:wire)
+        XCTAssertEqual(try? Data(contentsOf:state),before)
+        XCTAssertEqual(preview["value"] as? String,change.dropFirst().joined(separator:"/"))
+        if change.first == "poll-incidents" { XCTAssertTrue(preview["recovery"] is NSNull) }
+        let id = try XCTUnwrap(preview["request"] as? String)
+        let apply = try Options(["apply","studio",id,"--apply"])
+        let result = try FleetExchange.execute(apply,now:now+offset+1,transport:wire)
+        XCTAssertEqual(result["phase"] as? String,"verified")
+      }
+      let scopes = "insights,incident-control"
+      try EngineContext.$active.withValue(remote) {
+        try grant(actor,scopes+",costs")
+        try Archive(write:true).save((0...8).flatMap(fixture),changes:[:],samples:[],index:IndexResult(now:now))
+      }
+      let costID = try XCTUnwrap(finding(.cost,now)["id"] as? String)
+      let failureID = try XCTUnwrap(finding(.failures,now)["id"] as? String)
+      try act(["poll-incidents","75"],0)
+      let failure = try XCTUnwrap(ledger()[failureID])
+      XCTAssertEqual(failure.next-failure.changed,75)
+      XCTAssertNil(try ledger()[costID])
+      // Exclude cost checks before computing totals or applying row limits.
+      let ordinary = try inspect(.incidents,5), costs = try inspect(.incidentCosts,5)
+      XCTAssertEqual(ordinary["active"] as? Int,3)
+      XCTAssertEqual(ordinary["matches"] as? Int,3)
+      XCTAssertEqual(ordinary["suppressed"] as? Int,3)
+      XCTAssertEqual(costs["active"] as? Int,1)
+      XCTAssertEqual(costs["matches"] as? Int,1)
+      XCTAssertEqual(costs["suppressed"] as? Int,0)
+      XCTAssertEqual(try finding(.failures,failure.next-1)["state"] as? String,"cooldown")
+      XCTAssertEqual(try finding(.failures,failure.next)["state"] as? String,"open")
+
+      let readOnly = try token(costs)
+      let denied = try Options(["preview","studio","incident-ack",readOnly,"125"])
+      XCTAssertThrowsError(try FleetExchange.execute(denied,now:now+6,transport:wire))
+      XCTAssertNil(try ledger()[costID])
+      try EngineContext.$active.withValue(remote) { try grant(actor,scopes+",costs,costs-control") }
+      let allowed = try token(inspect(.incidentCosts,8))
+      XCTAssertNotEqual(allowed,readOnly)
+      XCTAssertThrowsError(try FleetExchange.execute(denied,now:now+9,transport:wire))
+      try act(["incident-ack",allowed,"125"],10)
+      let muted = try XCTUnwrap(ledger()[costID])
+      XCTAssertEqual(muted.muted-muted.changed,125)
+      XCTAssertEqual(try ledger()[failureID],failure)
+      try act(["poll-incidents","60"],13)
+      XCTAssertEqual(try ledger()[costID],muted)
+      try act(["incident-unack",allowed],16)
+      XCTAssertEqual(try ledger()[costID]?.muted,0)
+      XCTAssertEqual(try ledger()[failureID],failure)
+      try act(["poll-incidents","60"],21)
+      let cost = try XCTUnwrap(ledger()[costID])
+      XCTAssertEqual(cost.next-cost.changed,60)
+      XCTAssertEqual(try ledger()[failureID],failure)
+      try EngineContext.$active.withValue(remote) { try grant(actor,scopes) }
+      try act(["poll-incidents","120"],95)
+      XCTAssertEqual(try ledger()[costID],cost)
+      let repeated = try XCTUnwrap(ledger()[failureID])
+      XCTAssertEqual(repeated.next-repeated.changed,120)
+
+      // A measured recovery is a pending notice too. Keep it until the
+      // owner or a controller authorized for costs actually consumes it.
+      try EngineContext.$active.withValue(remote) {
+        try Archive(write:true).save(fixture(-1),changes:[:],samples:[],index:IndexResult(now:now+900))
+      }
+      XCTAssertEqual(try finding(.cost,now+901)["state"] as? String,"recovered")
+      try FleetHub.save(FleetFixtures.report("studio",now+901,id:target),for:FleetPeer(host:"studio",windows:false,models:false))
+      try act(["poll-incidents","900"],902)
+      XCTAssertEqual(try ledger()[costID],cost)
+      XCTAssertNil(try ledger()[failureID])
+      try EngineContext.$active.withValue(remote) {
+        let local = try DiagnosticsCommand.run(["poll"],now:now+910)
+        let rows = try XCTUnwrap(local["rows"] as? [ObjectMap])
+        XCTAssertEqual(rows.first?["rule"] as? String,"cost-spike")
+        XCTAssertEqual(rows.first?["state"] as? String,"recovered")
+      }
+      XCTAssertNil(try ledger()[costID])
       XCTAssertFalse(fm.fileExists(atPath:support.appendingPathComponent("incident-state.json").path))
     }
   }

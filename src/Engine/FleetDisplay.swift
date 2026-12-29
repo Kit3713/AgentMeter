@@ -52,17 +52,28 @@ enum FleetDisplay {
     task(.healthSchedule,"Schedule drive checks",[cadence])
     task(.footprintSchedule,"Schedule AI folder scans",[cadence])
     task(.refreshHealth,"Check drive health")
+    task(.clearHealth,"Forget imported drive history…")
     task(.footprintScan,"Measure AI tool files")
-    task(.foldersScan,"Measure registered folders")
-    if remote { task(.folderSchedule,"Schedule a registered folder",[field("Managed folder ID"),cadence]) }
+    let budget = field("Time budget in ms (1–30,000)",default:"5000")
+    task(.foldersScan,"Measure registered folders",[budget])
+    if remote {
+      task(.folderScan,"Measure a registered folder",[field("Managed folder ID"),budget])
+      task(.folderSchedule,"Schedule a registered folder",[field("Managed folder ID"),cadence])
+    }
     task(.diskAudit,"Check disk activity",[field("Seconds",default:"10",choices:["1","3","5","10","15","30"])])
     task(.apiBudget,"Set API budget",[field("USD or off")])
     task(.powerRate,"Set electricity price",[field("USD per kWh or off")])
-    task(.updateIndex,"Index new usage")
+    task(.hardwareCost,"Set hardware cost",[field("Purchase price in USD"),field("Lifetime in months",default:"36"),
+                                          field("Start month (YYYY-MM)"),field("AI share in percent",default:"100")])
+    if capabilities.contains(.costControl) {
+      forms.append(form("Remove hardware cost",["preview",alias,"hardware-cost","off"],
+                        condition + " Remove only hardware amortization from the estimate. Keep electricity rates and usage."))
+    }
+    task(.updateIndex,"Index new usage",[field("Work budget in ms (1–30,000)",default:"1000")])
     task(.backupIndex,"Back up the archive")
-    task(.pollIncidents,"Poll incidents")
+    task(.pollIncidents,"Poll incidents",[field("Cooldown in seconds (60–86,400)",default:"3600")])
     if remote {
-      task(.incidentAck,"Acknowledge for one hour",[field("Managed incident ID")])
+      task(.incidentAck,"Acknowledge an incident",[field("Managed incident ID"),field("Seconds (60–604,800)",default:"3600")])
       task(.incidentUnack,"Resume incident notifications",[field("Managed incident ID")])
       task(.incidentClear,"Dismiss a recovered incident",[field("Managed incident ID")])
     }
@@ -166,7 +177,7 @@ enum FleetDisplay {
         actions.append(form("Check request status",["status",name,request],
                             "Read the current state of this request from " + name + "."))
         if outcome == "verified", !FleetStorageAction.oneShot(kind),
-           ![.updateIndex,.backupIndex,.pollIncidents,.incidentUnack,.incidentClear].contains(kind) {
+           ![.updateIndex,.backupIndex,.pollIncidents,.incidentUnack,.incidentClear,.clearHealth].contains(kind) {
           actions.append(form("Review recovery",["recover",name,request],
                               "Request a new preview to reverse this verified operation on " + name + "."))
         }
@@ -232,11 +243,12 @@ enum FleetDisplay {
                       [field("Controller ID"),
                        field("Actions","--allow",default:"storage,storage-control",
                              choices:["storage,storage-control","costs,costs-control",
-                                      "insights,index-control","insights,incident-control"],
+                                      "insights,index-control","insights,incident-control","insights,incident-control,costs,costs-control"],
                              labels:["storage,storage-control":"Drive checks, scans and write warnings",
                                      "costs,costs-control":"Cost settings",
                                      "insights,index-control":"Import and backup",
-                                     "insights,incident-control":"Incident management"]),
+                                     "insights,incident-control":"Incident management",
+                                     "insights,incident-control,costs,costs-control":"Incidents and cost settings"]),
                        field("Hours","--hours",default:"1",choices:["1","4","24","72","168","720"])]))
     #if os(Linux) && arch(x86_64)
     forms.append(form("Approve staged package",["approve-update"],
@@ -323,7 +335,10 @@ enum FleetDisplay {
       lines.append("Target  " + host + "  ·  " + id)
       if let permission = value["required"] as? String { lines.append("Required permission  " + permission) }
       if let before = value["before"] as? String, let after = value["after"] as? String {
-        lines.append(before + "  →  " + after + "  ·  " + phase)
+        if value["operation"] as? String == "hardware-cost" {
+          lines.append(FleetFinanceAction.hardwareLabel(before) + "  →  " +
+                       FleetFinanceAction.hardwareLabel(after) + "  ·  " + phase)
+        } else { lines.append(before + "  →  " + after + "  ·  " + phase) }
       }
       if let workload = value["workload"] as? Fields {
         let clients = (workload["affected"] as? [String] ?? []).joined(separator:", ")
@@ -342,16 +357,38 @@ enum FleetDisplay {
         lines.append("Check result  " + state)
         if let os = sample["platform"] as? String {
           let label = os == "Windows" ? "Verified request bytes" : "AI process counters"
+          if let source = sample["source"] as? String, let ms = sample["elapsedMs"] as? Int {
+            lines.append(source + "  ·  \(ms) ms")
+          }
           for (key,title) in [("observedWriteBytes","Observed host"),("controllerWriteBytes","NVMe host"),
                               ("aiWriteBytes",label),("directWriteBytes","Direct"),("childWriteBytes","Children"),
-                              ("groupWriteBytes","Eligible groups")] {
+                              ("groupWriteBytes","Eligible groups"),("unassignedWriteBytes","Unassigned")] {
             if let n = sample[key] as? Int { lines.append(title + "  " + bytes(n)) }
           }
-          for row in (sample["writers"] as? [Fields] ?? []).prefix(3) {
+          if os == "Windows", let n = sample["hostBracketBytes"] as? Int {
+            lines.append("Surrounding counter change  " + bytes(n))
+          }
+          var evidence = [String]()
+          for (key,title) in [("completedWrites","completed"),("unmatchedWrites","unmatched"),
+                              ("eventsLost","lost events"),("buffersLost","lost buffers"),
+                              ("invalidEvents","invalid events"),("sampledProcesses","sampled processes"),
+                              ("unpairedProcesses","unpaired processes"),("groupsMeasured","measured groups"),
+                              ("groupsExcluded","excluded groups"),("disksMeasured","disks"),
+                              ("processesUnavailable","unavailable processes")] {
+            if let n = sample[key] as? Int { evidence.append("\(n) " + title) }
+          }
+          if !evidence.isEmpty { lines.append(evidence.joined(separator:"  ·  ")) }
+          let rows = sample["writers"] as? [Fields] ?? []
+          for row in rows.prefix(3) {
             if let path = row["chain"] as? [String], let n = row["writeBytes"] as? Int {
               lines.append(path.joined(separator:" → ") + "  " + bytes(n))
             }
           }
+          let shown = measuredSum(rows.prefix(3).map { $0["writeBytes"] as? Int }) ?? 0
+          if let remainder = diffCounter(sample["aiWriteBytes"] as? Int,shown), remainder > 0 {
+            lines.append("Other linked writes  " + bytes(remainder))
+          }
+          if os == "Linux" { lines.append("Group charges cover isolated cgroups only. A shared terminal is excluded.") }
           lines.append("Counters have different scopes. They cannot establish application-specific SSD wear.")
         }
       }

@@ -107,19 +107,21 @@ struct StorageWorkFindings {
     var runs = Set<String>()
     var capped = false
     var example:StorageWork.Identity
+    mutating func add(_ row:StorageWork) {
+      // Parent totals were checked before the detail reached this accumulator.
+      let sum = bytes.addingReportingOverflow(row.write)
+      guard !sum.overflow else { return }
+      bytes = sum.partialValue
+      if runs.count < 256 { runs.insert(row.id.run) }
+      else if !runs.contains(row.id.run) { capped = true }
+    }
   }
   private var children = [[String]:Amount]()
   mutating func add(_ row:StorageWork) {
     guard row.id.child else { return }
     let key = StorageGroup.chain.parts(row.id)
-    guard children[key] != nil || children.count < 1024 else { return }
-    if children[key] == nil { children[key] = Amount(example:row.id) }
-    // Parent totals were checked before the detail reached this accumulator.
-    let sum = (children[key]?.bytes ?? 0).addingReportingOverflow(row.write)
-    guard !sum.overflow else { return }
-    children[key]?.bytes = sum.partialValue
-    if (children[key]?.runs.count ?? 0) < 256 { children[key]?.runs.insert(row.id.run) }
-    else if children[key]?.runs.contains(row.id.run) == false { children[key]?.capped = true }
+    guard children.count < 1024 || children[key] != nil else { return }
+    children[key,default:Amount(example:row.id)].add(row)
   }
 
   func render(labels:Bool,total:Int?) throws -> [ObjectMap] {

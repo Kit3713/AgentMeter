@@ -53,9 +53,17 @@ enum FleetBridge {
       if let folder = MachineReport.folder { try FleetTimeline.recordFolder(folder, now: now) }
       return ["recorded": true]
     case "watchHistory":
-      let reading = try? decode(Impact.self, payload["impact"])
-      let load = reading.map(StorageWatch.shared.reading) ?? (try? decode(Load.self, payload["load"]))
-      return FleetSync.observe(load, now:now, indexedPartial:payload["indexedPartial"] as? Bool)
+      let partial = payload["indexedPartial"] as? Bool
+      guard let reading = try? decode(Impact.self,payload["impact"]) else {
+        return FleetSync.observe(try? decode(Load.self,payload["load"]),now:now,indexedPartial:partial)
+      }
+      return FleetSync.observe(impact:reading,now:now,indexedPartial:partial) {
+        if payload["meter"] != nil { return try? decode(Meter.self,payload["meter"]) }
+        // A hub already collected the corresponding local evidence. Never
+        // substitute a different poll if that capture failed or was stale.
+        guard partial == nil, payload["localEvidence"] as? Bool == true else { return nil }
+        return StorageWatchMeter.local(reading)
+      }
     case "inventory":
       return try summary(MachineReport.combined(MachineReport.folder, now: now), now: now,
                          decorated: payload["decorated"] as? Bool == true)

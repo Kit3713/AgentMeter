@@ -6,19 +6,28 @@ import SwiftUI
 struct FleetSavedRoute: Identifiable, Equatable {
   let id: String, revision: String, host: String, target: String, tool: String, detail: String
   let filterBy: String?, filter: String?
+  let liveOnly:Bool
 
   static func valid(_ name:String) -> Bool {
     name.utf8.count <= 48 && name.range(of:#"\A[a-z][a-z0-9_-]{0,47}\z"#,options:.regularExpression) != nil
   }
 
+  static func label(_ key:String,_ raw:String) -> String {
+    let name = key.dropFirst(2).replacingOccurrences(of:"-",with:" ").capitalized
+    if raw.isEmpty { return name }
+    if ["--at","--since","--until","--compare-since","--compare-until"].contains(key),
+       let value = Int(raw) {
+      return name + " " + dateAt(value).formatted(date:.abbreviated,time:.shortened)
+    }
+    let value = FleetID.valid(raw) || FleetToolQuery.validFilter(raw) ? String(raw.prefix(8)) + "…" : raw
+    return name + " " + value
+  }
+
   static func describe(_ arguments:[String]) -> String {
-    // Keep the readable scope and abbreviate opaque IDs.
     var parts = [String]()
-    var it = arguments.makeIterator()
-    while let arg = it.next() {
-      guard arg.hasPrefix("--"), let raw = it.next() else { continue }
-      let value = FleetID.valid(raw) || FleetToolQuery.validFilter(raw) ? String(raw.prefix(8)) + "…" : raw
-      parts.append(arg.dropFirst(2).capitalized + " " + value)
+    for (index,key) in arguments.enumerated() where key.hasPrefix("--") {
+      let next = index+1 < arguments.count ? arguments[index+1] : ""
+      parts.append(label(key,next.hasPrefix("--") ? "" : next))
     }
     return parts.joined(separator:" · ")
   }
@@ -35,6 +44,7 @@ struct FleetSavedRoute: Identifiable, Equatable {
     self.host = host
     self.target = target
     self.tool = tool
+    liveOnly = row["liveOnly"] as? Bool == true || args.contains("--sample")
     detail = Self.describe(args)
     let query = row["query"] as? ObjectMap
     filterBy = query?["filterBy"] as? String
@@ -115,7 +125,8 @@ final class FleetSavedModel: ObservableObject {
         self.message = "The machine or selection changed. Reopen saved views."
         return
       }
-      let details = [self.tool.capitalized,FleetSavedRoute.describe(args)].filter { !$0.isEmpty }
+      let hint = result["liveOnly"] as? Bool == true ? "Live only. A separate confirmation is required on every read." : ""
+      let details = [self.tool.capitalized,FleetSavedRoute.describe(args),hint].filter { !$0.isEmpty }
       self.review = Review(name:name,title:"Save view",detail:details.joined(separator:" · "),
                            apply:request + ["--enrollment-revision",pin,"--apply"])
     }
@@ -172,10 +183,10 @@ struct FleetSavedView: View {
           HStack(spacing:10) {
             VStack(alignment:.leading,spacing:3) {
               Text(row.id).fontWeight(.semibold)
-              Text(row.tool.capitalized).font(.callout)
+              Text(row.tool.capitalized + (row.liveOnly ? " · Live only" : "")).font(.callout)
               if !row.detail.isEmpty { Text(row.detail).font(.caption).foregroundStyle(soft) }
             }.frame(maxWidth:.infinity,alignment:.leading)
-            Button("Open cached") { dismiss(); open(row) }
+            Button(row.liveOnly ? "Select view" : "Open cached") { dismiss(); open(row) }
             Button("Remove…") { model.previewRemove(row) }
           }
           Divider()
@@ -208,7 +219,7 @@ struct FleetSavedView: View {
         Text("Saved views · " + model.host).font(.title2.bold())
         if model.busy { ProgressView().controlSize(.small) }
       }
-      Text("Views remember the report and filters on this computer. Opening a view checks the local cache only.")
+      Text("Views remember the report and filters on this computer. Opening a view checks the local cache when available. Live reads always require confirmation.")
         .foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
       if !model.message.isEmpty { Text(model.message).foregroundStyle(.orange) }
       if let review = model.review {
@@ -225,9 +236,6 @@ struct FleetSavedView: View {
       .interactiveDismissDisabled(model.busy).onAppear { model.load() }
   }
 }
-#endif
-
-#if os(macOS) && !SWIFT_PACKAGE
 /// Restrict input to the controller catalog. Opaque IDs can also be picked
 /// from the currently displayed report, scoped to the selected installation.
 struct FleetFiltersView: View {
@@ -259,6 +267,71 @@ struct FleetFiltersView: View {
     return Array(Set(ids)).sorted()
   }
 
+  private func toggle(_ key:String,_ value:String = "") -> Binding<Bool> {
+    Binding(get:{draft.filters[key] != nil},set:{draft.filters[key] = $0 ? value:nil})
+  }
+
+  private func datePicker(_ key:String, title:String) -> some View {
+    let defaultTime = epoch() - (key == "--compare-since" ? 7*86400:0)
+    let date = Binding<Date>(get:{ dateAt(draft.filters[key].flatMap(Int.init) ?? defaultTime) },
+                             set:{draft.filters[key] = String(stamp($0))})
+    return HStack {
+      Toggle(title,isOn:toggle(key,String(defaultTime)))
+      Spacer()
+      DatePicker(title,selection:date,in:...Date(),displayedComponents:[.date,.hourAndMinute])
+        .labelsHidden().disabled(draft.filters[key] == nil)
+    }
+  }
+
+  private var rangeControls:some View {
+    let custom = Binding(get:{draft.until != nil},set:{ enabled in
+      if enabled {
+        let end = epoch()
+        draft.since = String(end - 7*86400)
+        draft.until = String(end)
+        draft.filters.removeValue(forKey:"--at")
+      } else {
+        draft.since = FleetToolModel.initial(item.id).since
+        draft.until = nil
+      }
+    })
+    return VStack(alignment:.leading,spacing:8) {
+      Toggle("Custom period",isOn:custom)
+      if let until = draft.until {
+        let start = Binding(get:{dateAt(Int(draft.since) ?? epoch())},set:{draft.since = String(stamp($0))})
+        let end = Binding(get:{dateAt(Int(until) ?? epoch())},set:{draft.until = String(stamp($0))})
+        DatePicker("Start",selection:start,in:...Date(),displayedComponents:[.date,.hourAndMinute])
+        DatePicker("End",selection:end,in:...Date(),displayedComponents:[.date,.hourAndMinute])
+      }
+      Divider()
+    }.frame(maxWidth:.infinity,alignment:.leading)
+  }
+
+  @ViewBuilder private func option(_ key:String) -> some View {
+    let title = key.dropFirst(2).replacingOccurrences(of:"-",with:" ").capitalized
+    if item.switches.contains(key) {
+      Toggle(item.liveOnly.contains(key) ? title + " · Live read only" : title,isOn:toggle(key))
+        .frame(maxWidth:.infinity,alignment:.leading).disabled(item.unavailable[key] != nil)
+      if let reason = item.unavailable[key] { Text(reason).foregroundStyle(soft).font(.caption) }
+    } else if key == "--offset", let bounds = item.bounds[key] {
+      HStack {
+        TextField(title,text:binding(key),prompt:Text("0–" + String(bounds[1])))
+          .frame(width:132)
+        Spacer()
+      }
+    } else if item.bounds[key] != nil {
+      datePicker(key,title:title)
+    } else if key == "--timezone" {
+      Picker("Time zone",selection:binding(key)) {
+        Text("Machine time zone").tag("")
+        Text("UTC").tag("UTC")
+        ForEach(TimeZone.knownTimeZoneIdentifiers.filter { $0 != "UTC" },id:\.self) { zone in
+          Text(zone).tag(zone)
+        }
+      }
+    } else { field(key) }
+  }
+
   private func field(_ key:String) -> some View {
     let label = key.dropFirst(2).capitalized
     let options = item.filters[key] ?? []
@@ -287,6 +360,7 @@ struct FleetFiltersView: View {
       Button("Clear filters") {
         if draft.modelComparison { draft.before = ""; draft.after = "" }
         draft.filters = [:]
+        if draft.until != nil { draft.since = FleetToolModel.initial(item.id).since; draft.until = nil }
       }
       Spacer()
       Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -307,11 +381,16 @@ struct FleetFiltersView: View {
         Text("For a comparison, group by model, provider-model or account-model with the default metric. Choose a different group ID for each side.")
           .font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
       }
+      if item.ranged || !item.bounds.isEmpty {
+        Text("Enter dates in this computer’s local time. End times are exclusive.")
+          .font(.callout).foregroundStyle(soft)
+      }
       ScrollView {
         VStack(spacing:10) {
-          ForEach(item.filters.keys.sorted(),id:\.self) { key in field(key) }
+          if item.ranged { rangeControls }
+          ForEach(item.fields,id:\.self) { key in option(key) }
         }.padding(4)
-      }.frame(height:min(318,CGFloat(item.filters.count)*36+10))
+      }.frame(height:min(318,CGFloat(item.fields.count)*36 + (item.ranged ? 134:10)))
       if let issue = draft.filterIssue(item) { Text(issue).font(.callout).foregroundStyle(.orange) }
       controls
     }.padding(20).frame(width:536).background(ink)

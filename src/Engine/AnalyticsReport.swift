@@ -383,8 +383,8 @@ final class AnalyticsReport {
     return row
   }
 
-  private var unit: String {
-    switch query.metric {
+  static func unit(_ metric:String) -> String {
+    switch metric {
     case "memory-bytes": return "bytes"
     case "write-bps": return "bytes/s"
     case "cpu-pct", "runtime-cpu-pct", "cache-rate", "output-share", "thinking-share", "write-share": return "%"
@@ -394,9 +394,9 @@ final class AnalyticsReport {
     case "responses", "peak-records-minute", "cache-reads", "long-prompts": return "records"
     case "searches", "fetches", "tool-calls": return "calls"
     default:
-      if query.metric.hasSuffix("-ms") { return "ms" }
-      if query.metric.hasSuffix("-tps") { return "tokens/s" }
-      return Report.outcomes.contains(query.metric) ? "records" : "tokens"
+      if metric.hasSuffix("-ms") { return "ms" }
+      if metric.hasSuffix("-tps") { return "tokens/s" }
+      return Report.outcomes.contains(metric) ? "records" : "tokens"
     }
   }
 
@@ -442,7 +442,7 @@ final class AnalyticsReport {
     let source = q.fleet ? (q.hostMetric ? "fleet-history" : "fleet-usage") : "archive"
     var result: [String: Any] = [
       "schema": 1, "source": source, "from": q.period.lowerBound, "until": q.period.upperBound,
-      "timezone": q.zone.identifier, "by": q.group, "metric": q.metric, "unit": unit, "labels": reportingLabels,
+      "timezone": q.zone.identifier, "by": q.group, "metric": q.metric, "unit": Self.unit(q.metric), "labels": reportingLabels,
       "matches": dimensions.count, "offset": q.offset, "truncated": q.offset > 0 || rows.count < dimensions.count,
       "overall": joined(current.total, previous?.total, compact: q.compact, overall: true), "rows": rows,
       "coverage": current.coverage, "warnings": current.warnings

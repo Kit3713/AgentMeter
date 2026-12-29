@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "fleet.h"
+#include "hub.h"
 #include "live.h"
 #include "quotaschedule.h"
 #include <cstdio>
@@ -123,6 +124,52 @@ static int agentPolicy(const QString &directory, bool standalone)
     const auto restored=readSummary("attention","",path)["attention"].toObject();
     CHECK(restored.size()==4 && restored.contains(job) && !restored.contains("old"));
     qInfo()<<"PASS shared agent policy, legacy fallback and measured dashboard values";
+    return 0;
+}
+
+// Replay a local headless capture through the same adapter as Hub::Publisher.
+// Do not open a watcher, provider, socket or OS process sampler.
+static int storageWatchHistory(const QString &directory)
+{
+    const QJsonObject profile{{"home",directory},{"accounts",QJsonArray{}}};
+    const QJsonObject empty{{"fresh",0},{"cached",0},{"output",0}};
+    const QJsonArray totals{empty,empty,empty,empty,empty};
+    constexpr qint64 born = 133456789012345670LL;
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    for (const qint64 at : {now-60,now}) {
+        Snapshot capture;
+        const QJsonObject job{{"id","watch-private-job"},{"pid",12},{"start",now-90},
+                              {"processBorn",born+1},{"tools",QJsonArray{}}};
+        const QJsonObject agent{{"id","CC-watch-private"},{"provider",1},{"model","watch-private"},
+            {"last",at},{"counts",empty},{"running",true},{"processID",11},{"processBorn",born},
+            {"jobs",QJsonArray{job}}};
+        capture.engineMeter={{"updated",at},{"today",totals},{"week",totals},{"recent",QJsonArray{agent}},
+            {"perMinute",0},{"projectedHour",0},{"limits",QJsonArray{}},{"exhaust",QJsonObject{}},
+            {"days",QJsonObject{}},{"models",QJsonObject{}},{"problems",QJsonArray{}}};
+        const QJsonObject load{{"t",at},{"seconds",60},{"cores",4},{"physical",4096},{"thermal","Unknown"},
+            {"visible",3},{"sampled",3},{"linked",3},{"written",900},{"direct",0},{"children",900}};
+        QJsonArray rows;
+        const QStringList names{"claude","sh","clang"};
+        for (int i=0; i<3; ++i) {
+            rows.append(QJsonObject{{"id",11+i},{"parent",10+i},{"root",11},{"born",born+i},
+                {"name",names.at(i)},{"provider","Claude"},{"child",i!=0},{"written",i==2 ? 900 : 0}});
+        }
+        capture.engineImpact={{"load",load},{"rows",rows},{"notes",QJsonArray{}},{"includeChildren",true}};
+        const auto simple=Hub::historyPayload(capture,false);
+        CHECK(!simple.contains("meter") && !simple.contains("indexedPartial") && simple["localEvidence"].toBool());
+        const auto full=Hub::historyPayload(capture,true);
+        CHECK(!full.contains("localEvidence") && full["meter"].isObject());
+        const auto saved=Engine::query({"manage"},full,profile);
+        CHECK(saved["recorded"].toBool() && saved["timestamp"]==at && !saved["partial"].toBool());
+        CHECK(!QJsonDocument(saved).toJson().contains("watch-private"));
+    }
+    for (const auto &group : QStringList{"session","job"}) {
+        const auto report=Engine::query({"storage","writers","--since","1h","--by",group,"--json"},{},profile);
+        const auto rows=report["rows"].toArray();
+        CHECK(rows.size()==1 && rows[0]["writeBytes"]==900);
+        CHECK(rows[0]["title"]==(group=="session" ? "Session 1" : "Job 1"));
+        CHECK(!QJsonDocument(report).toJson().contains("watch-private"));
+    }
     return 0;
 }
 
@@ -344,6 +391,7 @@ int main(int argc,char **argv)
     QCoreApplication app(argc,argv);
     QTemporaryDir dir;
     CHECK(dir.isValid());
+    if (app.arguments().contains("--watch-history")) return storageWatchHistory(dir.path());
     const bool policyOnly=app.arguments().contains("--agent-policy");
     CHECK(agentPolicy(dir.path(),policyOnly)==0);
     if (policyOnly) return 0;
@@ -436,6 +484,7 @@ int main(int argc,char **argv)
     const auto recorded = Engine::query({"manage"},tick,watcherProfile);
     CHECK(recorded["recorded"].toBool() && recorded["timestamp"]==now);
     CHECK(Engine::query({"manage"},tick,watcherProfile).value("state")=="already-sampled");
+    CHECK(storageWatchHistory(dir.filePath("writer-watch"))==0);
     QFile log(dir.filePath("usage.jsonl"));
     CHECK(log.open(QIODevice::WriteOnly));
     auto emitRow=[&](int id,int cached,qint64 at) {

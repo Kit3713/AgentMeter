@@ -62,6 +62,9 @@ enum EngineRouter {
     }
     if name == "help" || flags.contains("--help") || flags.contains("-h") {
       let verb = name == "help" ? (flags.first ?? "") : name
+      if verb == "manage", (name == "help" ? flags.dropFirst().first : flags.first) == "wait" {
+        return ["schema":1,"command":"manage","action":"wait","help":FleetQuotaWait.help]
+      }
       if verb == "storage" {
         let topic = name == "help" ? flags.dropFirst().first : flags.first
         let guides = ["folders":StorageFolders.help,"health":StorageDevices.help,"audit":StorageDiskAudit.help,
@@ -188,6 +191,7 @@ enum EngineRouter {
       if name == "lab" { return LabCommand.table(result) }
       if name == "quotas" { return QuotaCommand.table(result) }
       if name == "wait" { return QuotaWait.table(result) }
+      if name == "manage", result["action"] as? String == "wait" { return FleetQuotaWait.table(result) }
       if let name, ["impact", "disk", "diagnose"].contains(name) { return ProcessReport.text(result, topic:name) }
       if name == "incidents" { return DiagnosticsCommand.text(result) }
       if name == "query" { return Report.table(result, compare:args.contains("--compare")) }

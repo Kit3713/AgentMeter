@@ -87,8 +87,7 @@ enum DiskFormat {
     return number(seconds / 3600) + " h"
   }
   static func date(_ raw: Any?) -> String {
-    guard let n = value(raw) else { return "—" }
-    return Date(timeIntervalSince1970: n).formatted(date: .abbreviated, time: .shortened)
+    StorageDates().stamp(raw)
   }
   static func iso(_ date: Date) -> String {
     let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
@@ -96,10 +95,64 @@ enum DiskFormat {
   }
 }
 
+// Fleet reports can use the controller's explicitly requested calendar.
+// Default to the display machine's clock unless a validated zone was supplied.
+struct StorageDates {
+  let zone: TimeZone
+  let name: String?
+  init(_ snapshot: [String: Any] = [:]) {
+    let selections = snapshot["selections"] as? [String: Any]
+    let requested = selections?["--timezone"] as? String ?? snapshot["timeZone"] as? String
+    if let requested, FleetToolQuery.zones.contains(requested), let chosen = TimeZone(identifier: requested) {
+      zone = chosen
+      name = requested
+    } else {
+      zone = .current
+      name = nil
+    }
+  }
+
+  private func format(_ date: Date, _ components: Date.FormatStyle) -> String {
+    var style = components
+    style.timeZone = zone
+    return date.formatted(style)
+  }
+  func stamp(_ raw: Any?) -> String {
+    guard let n = DiskFormat.value(raw) else { return "—" }
+    return format(Date(timeIntervalSince1970: n), .init(date: .abbreviated, time: .shortened))
+  }
+  func period(_ start: Any?, _ end: Any?) -> String {
+    let suffix = name.map { " · " + $0 } ?? ""
+    return stamp(start) + " – " + stamp(end) + suffix
+  }
+  // Older managed snapshots have no schedule. A missing field is not
+  // evidence that the reporter is set to manual.
+  func scheduleRows(_ rule: [String: Any]) -> [(String, String)] {
+    switch rule["state"] as? String {
+    case "manual": return [("Schedule", "Manual only")]
+    case "unavailable": return [("Schedule", "Unavailable")]
+    case "enabled":
+      guard let hours = rule["everyHours"] as? Int, [6, 24].contains(hours) else { return [] }
+      var rows = [("Schedule", "Every \(hours) hours")]
+      if let next = DiskFormat.value(rule["nextAt"]) { rows.append(("Next check due", stamp(next))) }
+      if let last = DiskFormat.value(rule["lastAttempt"]) { rows.append(("Last scheduled attempt", stamp(last))) }
+      return rows
+    default: return []
+    }
+  }
+  func label(_ date: Date, hourly: Bool, shortRange: Bool, detailed: Bool) -> String {
+    if detailed { return format(date, .init(date: .abbreviated, time: hourly ? .shortened : .omitted)) }
+    if hourly { return format(date, .dateTime.hour()) }
+    if shortRange { return format(date, .dateTime.weekday(.abbreviated)) }
+    return format(date, .dateTime.month(.abbreviated).day())
+  }
+}
+
 // Format only the evidence in the report. An interval can have a whole-host
 // observation, a counter change on one device, both or neither.
 struct StorageDriveDisplay {
   let item: [String: Any]
+  var displayDates = StorageDates()
   private var change: StorageRow { item["change"] as? StorageRow ?? [:] }
   var historical: Bool { change["state"] as? String == "historical" }
   var hasInterval: Bool { historical || change["state"] as? String == "measured" }
@@ -125,7 +178,7 @@ struct StorageDriveDisplay {
   var status: String {
     let origin = item["origin"] as? String == "imported" ? "Imported · " : ""
     let wear = endurance == "—" ? "" : " · \(endurance) endurance used"
-    let stamp = item["state"] as? String == "stale" ? " · " + DiskFormat.date(item["sampledAt"]) : ""
+    let stamp = item["state"] as? String == "stale" ? " · " + displayDates.stamp(item["sampledAt"]) : ""
     return origin + DiskOverview.health(item) + wear + stamp
   }
   var interval: String? {
@@ -219,6 +272,7 @@ struct DiskBars: View {
   let picked: Int?
   let onChoose: (Int?) -> Void
   var inspectionOnly = false
+  var displayDates = StorageDates()
   @State private var focus: Int?
   @State private var hover: Int?
   @FocusState private var keyboard: Bool
@@ -239,12 +293,7 @@ struct DiskBars: View {
   private func label(_ index: Int, detailed: Bool = false) -> String {
     guard rows.indices.contains(index), let time = DiskFormat.value(rows[index]["from"]) else { return "—" }
     let date = Date(timeIntervalSince1970: time)
-    if detailed {
-      return date.formatted(date: .abbreviated, time: hourly ? .shortened : .omitted)
-    }
-    if hourly { return date.formatted(.dateTime.hour()) }
-    return rows.count <= 8 ? date.formatted(.dateTime.weekday(.abbreviated))
-      : date.formatted(.dateTime.month(.abbreviated).day())
+    return displayDates.label(date, hourly: hourly, shortRange: rows.count <= 8, detailed: detailed)
   }
   private func detail(_ index: Int) -> String {
     guard rows.indices.contains(index) else { return "" }
@@ -258,7 +307,7 @@ struct DiskBars: View {
     guard let start = rows.first?["from"] else { return "No recorded intervals" }
     if inspectionOnly { return "Host on left · Selection on right · Select an interval for details" }
     let end = DiskFormat.value(rows.last?["until"]).map { $0 - 1 }
-    return DiskFormat.date(start) + " – " + DiskFormat.date(end)
+    return displayDates.period(start, end)
   }
   private var evidence: String {
     guard let active, rows.indices.contains(active) else { return range }
@@ -440,6 +489,7 @@ struct StorageView: View {
   typealias Query = ([String]) throws -> [String: Any]
   private let query: Query
   private let onInspect: (([String]) -> Void)?
+  private let displayDates: StorageDates
   private var readOnly: Bool { onInspect != nil }
   @State private var overview = DiskOverview()
   @State private var writerReport: DiskOverview?
@@ -469,6 +519,7 @@ struct StorageView: View {
   init(query: @escaping Query = { try EngineRouter.query($0) }) {
     self.query = query
     self.onInspect = nil
+    self.displayDates = StorageDates()
   }
 
   // Fleet supplies one immutable, already-authorized report. No local profile
@@ -476,6 +527,7 @@ struct StorageView: View {
   init(snapshot: [String: Any], onInspect: @escaping ([String]) -> Void) {
     self.query = { _ in throw EngineFailure("This report is read-only.") }
     self.onInspect = onInspect
+    self.displayDates = StorageDates(snapshot)
     let initial = DiskOverview(data: snapshot)
     _overview = State(initialValue: initial)
     _selection = State(initialValue: initial.folders.first?["id"] as? String ?? "")
@@ -499,7 +551,8 @@ struct StorageView: View {
     overview.folders.first { $0["id"] as? String == selection } ?? [:]
   }
   private var schedule: String {
-    DiskFormat.value(folder["everyHours"]).map { String(Int($0)) } ?? "off"
+    guard let hours = folder["everyHours"] as? Int, [6, 24].contains(hours) else { return "off" }
+    return String(hours)
   }
   private func filterWriters(_ index: Int?) {
     guard let index else {
@@ -709,7 +762,7 @@ struct StorageView: View {
         Text("App coverage " + DiskFormat.percent(overview.totals["observerCoveragePct"])).foregroundStyle(DiskFormat.faint)
       }.font(.caption)
       DiskBars(rows: overview.series, hourly: overview.data["bucket"] as? String == "hour",
-               appSeries: app, picked: writerSelection, onChoose: filterWriters).id(loaded)
+               appSeries: app, picked: writerSelection, onChoose: filterWriters, displayDates: displayDates).id(loaded)
     }
   }
   private var capacity: some View {
@@ -751,7 +804,7 @@ struct StorageView: View {
             .help("Read sizes of supported AI data folders on this computer. No files are changed.")
         }
         Spacer()
-        Text(DiskFormat.value(footprint["at"]) != nil ? stale + DiskFormat.date(footprint["at"]) :
+        Text(DiskFormat.value(footprint["at"]) != nil ? stale + displayDates.stamp(footprint["at"]) :
                footprint["state"] as? String == "unavailable" ? "Unavailable" : "No scan yet")
           .font(.caption).foregroundStyle(DiskFormat.faint)
       }
@@ -767,9 +820,13 @@ struct StorageView: View {
       ForEach(history.indices.suffix(7).reversed(), id: \.self) { index in
         let item = history[index]
         let state = item["partial"] as? Bool == true ? "Incomplete" : DiskFormat.bytes(item["allocatedBytes"])
-        reading(DiskFormat.date(item["at"]), state)
+        reading(displayDates.stamp(item["at"]), state)
       }
     }
+  }
+  private func savedSchedule(_ rule: StorageRow) -> some View {
+    let rows = displayDates.scheduleRows(rule)
+    return ForEach(rows.indices, id: \.self) { index in reading(rows[index].0, rows[index].1) }
   }
   private var footprintDetails: some View {
     let snapshot = overview.footprint
@@ -777,7 +834,9 @@ struct StorageView: View {
     return ScrollView {
       VStack(alignment: .leading, spacing: 10) {
         Text("AI tool folders on the home volume").font(.headline)
-        if !readOnly {
+        if readOnly {
+          savedSchedule(overview.footprintSchedule)
+        } else {
           DiskScheduleEditor(schedule: overview.footprintSchedule, health: false) { value in
             footprintOpen = false
             refresh(["footprint", "schedule", "--every-hours", value, "--apply"], operation: "Updating AI folder scans…")
@@ -788,8 +847,8 @@ struct StorageView: View {
         reading("Total used at scan", DiskFormat.bytes(snapshot["usedBytes"]))
         reading("Logical size", DiskFormat.bytes(snapshot["logicalBytes"]))
         reading("Since previous scan", DiskFormat.change(snapshot["growthBytes"]))
-        if let previous = DiskFormat.value(snapshot["baselineAt"]) { reading("Previous scan", DiskFormat.date(previous)) }
-        reading("Last scan", DiskFormat.date(snapshot["at"]))
+        if let previous = DiskFormat.value(snapshot["baselineAt"]) { reading("Previous scan", displayDates.stamp(previous)) }
+        reading("Last scan", displayDates.stamp(snapshot["at"]))
         recentScans(snapshot)
         Divider()
         ForEach(rows.indices, id: \.self) { i in
@@ -820,7 +879,7 @@ struct StorageView: View {
         Text(overview.nativeState ?? "No device reading").font(.callout)
       }
       ForEach(0..<min(2,overview.devices.count), id: \.self) { i in
-        let reading = StorageDriveDisplay(item: overview.devices[i])
+        let reading = StorageDriveDisplay(item: overview.devices[i], displayDates: displayDates)
         Text((overview.devices.count > 1 ? "\(i+1) · " : "") + reading.status)
           .font(.callout).foregroundStyle(reading.needsAttention ? DiskFormat.caution : DiskFormat.faint)
         if overview.devices.count == 1, let interval = reading.interval {
@@ -847,12 +906,12 @@ struct StorageView: View {
   }
   @ViewBuilder private func healthReading(_ i: Int) -> some View {
     let item = overview.devices[i]
-    let display = StorageDriveDisplay(item: item)
+    let display = StorageDriveDisplay(item: item, displayDates: displayDates)
     let title = (overview.devices.count > 1 ? "\(i+1) · " : "") + (item["scope"] as? String ?? "Device")
     Divider()
     Text(title + " · " + DiskOverview.health(item)).font(.headline)
     if let source = item["source"] as? String { reading("Source", source) }
-    reading("Last reading", DiskFormat.date(item["sampledAt"]))
+    reading("Last reading", displayDates.stamp(item["sampledAt"]))
     reading("Lifetime host writes", DiskFormat.deviceWrites(item))
     reading("Endurance used", display.endurance)
     reading("Available spare", DiskFormat.percent(item["availableSparePct"]))
@@ -863,9 +922,9 @@ struct StorageView: View {
     if let delta = item["change"] as? StorageRow, display.hasInterval {
       if display.historical {
         Text("Historical interval · current health unknown").font(.callout).foregroundStyle(DiskFormat.caution)
-        reading("From " + DiskFormat.date(delta["previousAt"]), "to " + DiskFormat.date(item["sampledAt"]))
+        reading("From " + displayDates.stamp(delta["previousAt"]), "to " + displayDates.stamp(item["sampledAt"]))
       } else {
-        reading("Since " + DiskFormat.date(delta["previousAt"]), DiskFormat.duration(delta["seconds"]))
+        reading("Since " + displayDates.stamp(delta["previousAt"]), DiskFormat.duration(delta["seconds"]))
       }
       if DiskFormat.deviceWrites(delta) != "—" { reading("Drive writes", DiskFormat.deviceWrites(delta)) }
       if let points = DiskFormat.value(delta["percentUsedPoints"]) {
@@ -886,7 +945,9 @@ struct StorageView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
         Text("Device readings").font(.headline)
-        if !readOnly {
+        if readOnly {
+          savedSchedule(overview.healthSchedule)
+        } else {
           DiskScheduleEditor(schedule: overview.healthSchedule, health: true) { value in
             healthOpen = false
             refresh(["health", "schedule", "--every-hours", value, "--apply"], operation: "Updating drive checks…")
@@ -997,8 +1058,8 @@ struct StorageView: View {
       }
       if let writerReport {
         HStack {
-          Text(DiskFormat.date(writerReport.data["from"]) + " – " +
-               DiskFormat.date(DiskFormat.value(writerReport.data["until"]).map { $0 - 1 }))
+          Text(displayDates.stamp(writerReport.data["from"]) + " – " +
+               displayDates.stamp(DiskFormat.value(writerReport.data["until"]).map { $0 - 1 }))
             .font(.caption).foregroundStyle(DiskFormat.faint)
           Spacer()
           Button("All dates") { filterWriters(nil) }.buttonStyle(.link)
@@ -1026,7 +1087,7 @@ struct StorageView: View {
       }
       if let n = DiskFormat.value(source.totals["peakWriteBps"]) {
         let rate = DiskFormat.bytes(n) + "/s"
-        Text("Peak \(rate) · \(DiskFormat.date(source.totals["peakAt"]))")
+        Text("Peak \(rate) · \(displayDates.stamp(source.totals["peakAt"]))")
           .font(.caption).foregroundStyle(DiskFormat.faint)
       }
     }
@@ -1102,10 +1163,8 @@ struct StorageView: View {
                   operation: "Updating scan schedule…")
         }.disabled(requestedSchedule == nil || requestedSchedule == schedule)
       }
-      Text("Scheduled scans run only while the dashboard is open.").font(.caption).foregroundStyle(DiskFormat.faint)
-      if let next = DiskFormat.value(folder["nextScan"]) {
-        reading("Next scheduled scan", DiskFormat.date(next))
-      }
+      Text("Scheduled scans need the desktop collector or a watcher running fleet watch --history.")
+        .font(.caption).foregroundStyle(DiskFormat.faint).fixedSize(horizontal: false, vertical: true)
     }
   }
   private var workingDirectoryEditor: some View {
@@ -1135,8 +1194,11 @@ struct StorageView: View {
         scheduleEditor
         workingDirectoryEditor
       }
+      if let next = DiskFormat.value(folder["nextScan"]) {
+        reading("Next scheduled scan", displayDates.stamp(next))
+      }
       Divider()
-      reading("Last scan", DiskFormat.date(folder["lastScan"]))
+      reading("Last scan", displayDates.stamp(folder["lastScan"]))
       reading("On disk", DiskFormat.bytes(folder["allocatedBytes"]))
       reading("On-disk change since prior scan", DiskFormat.change(folder["allocatedGrowthBytes"]))
       reading("Logical size", DiskFormat.bytes(folder["logicalBytes"]))

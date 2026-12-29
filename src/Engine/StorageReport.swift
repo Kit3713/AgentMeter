@@ -10,6 +10,7 @@ struct StorageRange {
   let hourly: Bool
   let labels: Bool
   let compact: Bool
+  let csv: Bool
   let limit: Int
 
   init(_ args: [String], now: Int) throws {
@@ -32,6 +33,7 @@ struct StorageRange {
     limit = n
     labels = flags.contains("--labels") && !StorageDisclosure.remote
     compact = flags.contains("--compact")
+    csv = flags.contains("--csv")
     var cal = Calendar(identifier:.gregorian)
     if let id = values["--timezone"] {
       guard let zone = TimeZone(identifier:id) else { throw fail }
@@ -138,9 +140,7 @@ struct StorageTotals {
           (l.diskWrite ?? 0) <= 0 || diskTime > 0,
           (l.written ?? 0) <= 0 || processTime > 0 else { incomplete += 1; return false }
     lastEnd = l.t
-    #if os(Linux)
-    if l.written != nil && extra?.linuxTaskIO != true { linuxInclusive = true }
-    #endif
+    if ArchiveProcessIO.inclusive(l) { linuxInclusive = true }
     samples += 1
     if first == nil { first = l.t }
     last = l.t
@@ -331,7 +331,7 @@ enum StorageReport {
       let db = try Archive(resolveSessions:false)
       try db.withSnapshot {
         for span in merged(intervals.ranges) {
-          try db.visitLoads(span.lowerBound,span.upperBound) { try intervals.observe($0) }
+          try db.visitLoads(span.lowerBound,span.upperBound,storage:.totals) { try intervals.observe($0) }
         }
       }
       return intervals.render(devices)
@@ -351,7 +351,8 @@ enum StorageReport {
     let parts = selection.compact ? [] : try selection.slices()
     var series = parts.map(StorageTotals.init)
     var ranking = StorageEvidence.Ranking()
-    let devices = selection.compact ? [:] : StorageDevices.report(now:now)
+    let details = !selection.compact && !selection.csv
+    let devices = details ? StorageDevices.report(now:now) : [:]
     var insights = StorageWorkFindings()
     var intervals = StorageIntervals(devices,now:now)
     var bucket = 0
@@ -361,14 +362,17 @@ enum StorageReport {
       do {
         let db = try Archive(resolveSessions:false)
         try db.withSnapshot {
-          let span = merged([range,selection.week] + intervals.ranges)
+          let separateWeek = !selection.csv && selection.week != range
+          let span = merged([range] + (separateWeek ? [selection.week] : []) + intervals.ranges)
           for interval in span {
-            try db.visitLoads(interval.lowerBound,interval.upperBound) { load in
+            try db.visitLoads(interval.lowerBound,interval.upperBound,
+                              storage:details ? .all : .totals,detailIn:range) { load in
               try intervals.observe(load)
-              if selection.week.contains(load.t) { _ = try week.append(load) }
+              if separateWeek && selection.week.contains(load.t) { _ = try week.append(load) }
               guard range.contains(load.t), try totals.append(load), !selection.compact else { return }
               while bucket < parts.count && load.t >= parts[bucket].upperBound { bucket += 1 }
               if bucket < parts.count { _ = try series[bucket].append(load) }
+              guard details else { return }
               if let evidence = load.storage {
                 for item in evidence.writers.prefix(StorageEvidence.maximumWriters) { ranking.add(item) }
               }
@@ -381,6 +385,8 @@ enum StorageReport {
       } catch let error as EngineFailure { throw error }
       catch { throw EngineFailure("Storage history unavailable. Check the local index.",2) }
     }
+    if selection.csv { return ["series":series.map(\.json)] }
+    if selection.week == range { week = totals }
     if totals.samples == 0 {
       notes.append("No readings in this period. Enable process monitoring in the dashboard or run fleet watch --history on a headless host.")
     } else if totals.partial {
@@ -394,7 +400,7 @@ enum StorageReport {
     case "transfers":
       notes.append("Process transfers include file, network and other device activity. A disk-write percentage is unavailable.")
     case "inclusive-children":
-      notes.append("Earlier Linux process counters can include completed children again. Their ratios and process budget alerts are unavailable.")
+      notes.append("Earlier Linux process counters can include completed children again. Their write percentages are unavailable.")
     case "different-scopes":
       notes.append("Process writes exceed host writes in the matched windows. Their scopes differ, so the percentage is unavailable.")
     default:
@@ -403,6 +409,9 @@ enum StorageReport {
     if totals.capacityChanged { notes.append("Storage capacity changed. Space growth cannot be compared across these readings.") }
     if totals.mismatches > 0 { notes.append("Readings with a different platform counter were excluded. A combined percentage is unavailable.") }
     #if os(Linux)
+    if week.linuxInclusive {
+      notes.append("The last seven days include older Linux counters. Only host writes can trigger the weekly alert.")
+    }
     notes.append("Linux charges writes when pages are dirtied. Cancellations and delayed writeback can change what reaches a disk.")
     #endif
     if totals.trimmed || ranking.truncated {
@@ -429,9 +438,12 @@ enum StorageReport {
       "bucket":selection.hourly ? "hour":"day","timeZone":selection.calendar.timeZone.identifier,
       "archivePresent":archivePresent
     ]
+    if totals.linuxInclusive { ArchiveProcessIO.markInclusive(&result) }
     if !selection.compact {
       result["devices"] = intervals.render(devices)
-      result["writerFinding"] = try insights.render(labels:selection.labels,total:totals.written).first
+      if !totals.linuxInclusive {
+        result["writerFinding"] = try insights.render(labels:selection.labels,total:totals.written).first
+      }
       var providers = [String:String]()
       let rows:[ObjectMap] = ranking.top(selection.limit).enumerated().map { index,item in
         if providers[item.provider] == nil { providers[item.provider] = "Source \(providers.count + 1)" }
@@ -451,20 +463,20 @@ enum StorageReport {
     return result
   }
 
-  static func csv(_ result:ObjectMap) -> String {
+  static func csv(_ result:ObjectMap,context:AnalyticsExport.Context = .init(),basis:String = StorageEvidence.kind) -> String {
     let fields = ["from","until","samples","measuredSeconds","observerSeconds","matchedSeconds",
                   "hostWriteBytes","aiWriteBytes","directWriteBytes","childWriteBytes","monitorWriteBytes",
                   "matchedHostWriteBytes","matchedAIWriteBytes","aiSharePct","spaceChangeBytes","partial"]
-    let basis = StorageEvidence.kind
     let values = (result["series"] as? [ObjectMap] ?? []).map { series in
       // All exported columns are numeric, booleans and a fixed source label.
       // Free-form names, paths and aliases never reach the spreadsheet.
       let row = fields.map { key -> String in
-        guard let v = series[key], !(v is NSNull) else { return "" }
-        return String(describing:v)
+        guard let v = series[key] as? NSNumber, v.doubleValue.isFinite else { return "" }
+        return isBoolean(v) ? String(v.boolValue) : v.stringValue
       }
-      return ([basis] + row).joined(separator:",")
+      return (context.values + [basis] + row).joined(separator:",")
     }
-    return ([(["ioKind"] + fields).joined(separator:",")] + values).joined(separator:"\r\n") + "\r\n"
+    let header = (context.headings + ["ioKind"] + fields).joined(separator:",")
+    return ([header] + values).joined(separator:"\r\n") + "\r\n"
   }
 }

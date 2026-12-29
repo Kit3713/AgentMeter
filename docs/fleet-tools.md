@@ -12,12 +12,15 @@ agentmeter manage inspect studio storage --since 7d --source cached --expected-i
 
 The catalog reads controller state only. Check `controlRoute`, `machineID`, `reason` and the tool's `permission`. The reporter checks the controller's current grant on each live request. `unknown` means the controller has no local receipt for that permission. A new controller needs an explicitly granted report scope on the target. A grant for history sync alone cannot read these reports.
 
-Each tool lists its own `groups`, `metrics`, `filters`, `range` and `limited` fields. A filter with an empty choices list expects an opaque ID. The controller and reporter reject unknown options and raw labels. The UI builds its tables from validated measurements. The wire contains no UI commands. Never run arguments supplied by a report.
+Each tool lists its own `groups`, `metrics`, `filters`, `switches`, `bounds`, `timeZone`, `range` and `limited` fields. A filter with an empty choices list expects an opaque ID. Switches take no value. Numeric bounds are inclusive. The controller and reporter reject unknown options and raw labels. The UI builds its tables from validated measurements. The wire contains no UI commands. Never run arguments supplied by a report.
 
 - For reports with a range, `--since` accepts a duration such as `90m`, `24h` or `7d`, or the inclusive start in Unix seconds. `--until` is an exclusive Unix timestamp. The default period is the preceding seven days, except for `tree` which uses one hour. The maximum is 90 days. Retained history can be shorter.
 - Use the exact returned `from` and `until` for follow-up queries. Repeating a relative period on a live request advances the window. Comparing two hosts works best with the same Unix bounds.
+- For analytics, storage and writer reports, use `--timezone UTC` or an IANA time zone installed on both systems. Omit this option to use the reporter's clock. Storage buckets default to hours through 48 hours and days thereafter. Use `--bucket hour` for up to 31 days or `--bucket day` to compare days.
 - Ranked reports default to 20 rows. Request 1–100 with `--limit`. Check `matches`, `truncated`, `partial`, `coverage` and the age of the underlying sample when available. A missing value is unknown. A measured zero is meaningful.
 - `--source cached` is the default. It never contacts a machine. A live failure does not substitute a prior result. A host needs a fresh direct report for live access. The target must have managed tools support.
+
+The catalog also lists `liveOnlySwitches` and any known `unavailableSwitches`. An explicit `--sample` on `diagnose`, `impact live` or `disk live` requires `--source live`. A standalone native macOS or Linux reporter reads two sets of counters about 700 ms apart. This does not start a trace, audit or permanent collector. The measurement bypasses the snapshot cache. Audit records still apply. On Windows, omit `--sample` and inspect the collector's most recent reading.
 
 ## Trace a build
 
@@ -60,6 +63,36 @@ Usage reports here mean `query`, `analytics`, their `costs` variants and today's
 
 `agents` keeps machine-wide activity totals while narrowing its session list. `tree --state` keeps matching nodes and their descendants. Sum direct values only. A node's inclusive measurement already covers its children. For current process snapshots, `disk live` and `impact live` allow `--scope direct|children|local|all`, `--sort cpu|ram|read|write|gpu` and a public process provider. `impact` covers all workloads observed by the monitor and `matched` covers the filtered processes before the row limit.
 
+### Follow a busy session
+
+```sh
+agentmeter manage inspect studio agents --by running --details --source live --json
+agentmeter manage inspect studio tree --root JOB_ROOT --source live --json
+agentmeter manage inspect studio disk live --by tree --pid PROCESS_ID --sort write --source live --json
+```
+
+Check `sessions[].last15m`, `previous15m`, `records15m`, review outcomes and the reported context capacity. A terminal job can exist without a linked process. Use `sessions[].jobs[].root` to open its execution branch. A `processID` appears only for an unambiguous same-sample process lifetime. At that point the job's `writtenBytes` covers its own process during `sampleSeconds`. A compiler it launched can contribute separate bytes farther down the tree.
+
+Detailed agent rows retain up to 16 jobs and 16 helpers per session, or fewer with a lower `--limit`. Check `jobsPartial`, `truncated` and whether a matching process was observed. A job can end between requests. Historical storage writer keys represent the lifetimes the collector actually paired. Do not match a historical writer to a session by a similar display number or timestamp.
+
+To isolate a process, use its `rows[].processID` as `--pid`. The ID combines the process and its creation counter under the current grant. A birth time is required. Use `--by tree` to include its descendants. For an earlier moment, `disk --at UNIX` or `impact --at UNIX` reads the archived interval covering that second. Omit `--since` and `--until` in this mode. The reported tokens overlap the interval in time. This overlap alone cannot identify the writer.
+
+## Investigate a change
+
+```sh
+agentmeter manage inspect studio analytics --by model --since START --until END --compare-since PRIOR_START --compare-until PRIOR_END --details --source live --json
+agentmeter manage inspect studio query --by session --metric output --since 7d --compare --source live --json
+agentmeter manage inspect studio incidents --rule child-writes --severity review --details --source live --json
+agentmeter manage inspect studio incidents costs --at UNIX --source live --json
+```
+
+- Analytics compares the preceding equal period by default. Supply both comparison bounds in Unix seconds for a custom period of up to 90 days. Totals are unadjusted if periods overlap or differ in length. Use `--offset` with analytics and tree reports to page through a large result. For repeatability, pin the time bounds.
+- To isolate unassigned records, use `--unassigned-project`, `--unassigned-task`, `--unassigned-agent` or `--unassigned-helper` with analytics. Omit the corresponding ID filter. Synced Fleet history has a different set of assignment fields.
+- `query --compare` includes the preceding equal period. Use a separate query for `--details` or a model pair. In analytics and model profiles, `--details` retains measured histograms. Percentiles identify zero-based bins, with inclusive upper bounds and an open final bin.
+- `incidents` reports nonfinancial findings under `insights`. `incidents costs` requires `costs`. Filter either by rule and severity. `--at UNIX` replays archived evidence without live session checks or current acknowledgement actions. A detailed row can contain a masked account or model for follow-up.
+- `quotas --latest` includes saved receipts newer than the active dashboard snapshot. `accounts --models` includes today's per-account breakdown. `savings --calendar` compares today, the current week, month and all recorded usage. None of these options calls a provider.
+- `history --details` returns account columns in `keys`. Each row's `counts` uses that order. Limited results keep the newest local buckets. `prices --details` includes the rate fields and counts of custom overrides, revisions and unpriced entries. Use `--offset` for further pages or `--model` for an exact catalog ID.
+
 ## Compare models and revisions
 
 ```sh
@@ -71,11 +104,11 @@ agentmeter manage inspect studio lab compare --vary model --before BEFORE_ID --a
 
 Model comparisons accept `model`, `account-model` or `provider-model` grouping. Leave the metric at its default. Each result in `metrics` includes left and right values, their sample counts and the difference computed as left minus right. Percentage differences are percentage points. USD per priced record requires `query costs`. API-equivalent estimates are distinct from subscription bills.
 
-For matched lab comparisons use two `modelRevision` IDs for `--vary model`, or dotted version numbers for `--vary runtime`. Hardware, load and other recorded conditions must match. The lab reads local history without starting inference. A live `lab devices` request separately reads available GPU sensors.
+For matched lab comparisons use two `modelRevision` IDs for `--vary model`, or dotted version numbers for `--vary runtime`. Hardware, load and other recorded conditions must match. Use `lab --details` for a sparse timeline of measured requests and `lab compare --details` for median token counts and workload bands on each side. The lab reads local history without starting inference. A live `lab devices` request separately reads available GPU sensors.
 
 ## Cache and permissions
 
-The controller retains up to 128 selections across its managed machines. A report can be read until the earlier of 24 hours after collection and the target grant's expiry. Cache hits require matching selection, controller, machine and enrollment. Older cached data and data from a disconnected route are marked stale. Use `fleet.sampledAt`, `fleet.ageSeconds`, `fleet.stale` and `fleet.expiresAt`. Observation times inside reports can be older than their retrieval time.
+The controller retains up to 128 cached snapshots across its managed machines. Stored [view names and selections](fleet-coverage.md#save-the-selection-on-this-controller) have a separate limit of 64. A cached report can be read until the earlier of 24 hours after collection and the target grant's expiry. Cache hits require matching selection, controller, machine and enrollment. Older cached data and data from a disconnected route are marked stale. Use `fleet.sampledAt`, `fleet.ageSeconds`, `fleet.stale` and `fleet.expiresAt`. Observation times inside reports can be older than their retrieval time.
 
 Revocation on the controller blocks the enrollment immediately. An offline controller cannot learn about a remote revocation until it reconnects. A verified refusal withdraws the enrollment's earlier snapshots. A replacement grant changes its private IDs and makes previous snapshots unavailable after a successful new request. Repeat the original grouping to obtain current IDs. Saved filters containing an expired ID can give no matches.
 

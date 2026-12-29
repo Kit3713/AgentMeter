@@ -323,4 +323,42 @@ final class FleetToolsTests:XCTestCase {
         transport:{ _,_ in XCTFail("Older peer contacted"); throw FleetTools.invalid }))
     }
   }
+
+  func testVerifiedUnavailableResponseExplainsStaleInputAndHonorsGrantReplacement() throws {
+    try pair { remote,owner,_,send in
+      try grant(remote,owner,"insights,costs")
+      let args = ["inspect","studio","agents"]
+      _ = try FleetTools.inspect(Opts(args+live),now:now,transport:send)
+      let inspect:FleetExchange.Transport = { channel,request in
+        let reply = try send(channel,request)
+        let page = try XCTUnwrap(reply.inspection)
+        XCTAssertTrue(page.data.isEmpty)
+        XCTAssertEqual(page.unavailable,request.tool?.name == .savings ? .source : .stale)
+        XCTAssertTrue(reply.matches(request,now:request.at))
+        let text = String(decoding:try JSONEncoder().encode(reply),as:UTF8.self)
+        XCTAssertFalse(text.contains("private-"))
+        return reply
+      }
+      XCTAssertThrowsError(try FleetTools.inspect(Opts(["inspect","studio","savings"]+live),now:now,transport:inspect)) {
+        XCTAssertEqual(($0 as? EngineFailure)?.message,FleetInspection.Issue.source.error.message)
+      }
+      XCTAssertThrowsError(try FleetTools.inspect(Opts(args+live),now:now+120,transport:inspect)) {
+        XCTAssertEqual(($0 as? EngineFailure)?.message,FleetInspection.Issue.stale.error.message)
+      }
+      let cached = try FleetTools.inspect(Opts(args),now:now+120)
+      XCTAssertEqual((cached["fleet"] as? ObjectMap)?["sampledAt"] as? Int,now)
+      try grant(remote,owner,"insights,costs",at:now+121)
+      XCTAssertThrowsError(try FleetTools.inspect(Opts(args+live),now:now+121,transport:inspect))
+      XCTAssertThrowsError(try FleetTools.inspect(Opts(args),now:now+121))
+      XCTAssertThrowsError(try FleetTools.inspect(Opts(args+live),now:now,transport:{ channel,packet in
+        var reply = try send(channel,packet)
+        reply.inspection?.unavailable = .coverage
+        XCTAssertFalse(reply.matches(packet,now:self.now))
+        return reply
+      }))
+      let safe = FleetInspection.Issue(EngineFailure("private-note"),query:FleetToolQuery(name:.agents))
+      XCTAssertEqual(safe,.unavailable)
+      XCTAssertFalse(safe.error.message.contains("private-note"))
+    }
+  }
 }

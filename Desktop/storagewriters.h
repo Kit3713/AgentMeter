@@ -90,6 +90,7 @@ public:
     StorageWriterDialog(QWidget *parent, const QJsonObject &snapshot, Inspect inspect)
         : QDialog(parent), onInspect(std::move(inspect)), route(Route::snapshot(snapshot)), readOnly(true) {
         setWindowFlags(Qt::Widget);
+        displayDates = DiskWidgets::DisplayDates(snapshot);
         setup();
         showRoute();
         display(snapshot,0);
@@ -115,6 +116,7 @@ private:
     Inspect onInspect;
     Route route;
     bool readOnly = false, busy = false, transfers = false;
+    DiskWidgets::DisplayDates displayDates;
     QList<QPair<Route,int>> past;
     QList<QPair<QStringList,QJsonObject>> cache;
     QJsonObject document;
@@ -324,7 +326,7 @@ private:
         using namespace DiskWidgets;
         const QSignalBlocker guard(groups);
         groups->setCurrentIndex(groups->findData(route.by));
-        period->setText(date(route.from) + " – " + date(route.until-1));
+        period->setText(displayDates.period(route.from, route.until-1));
         filter->setText(route.filter.isEmpty() ? QString() : route.title.isEmpty() ? tr("Selected group") : route.title);
         filter->setToolTip(Qt::convertFromPlainText(filter->text()));
         reset->setVisible(!route.filter.isEmpty());
@@ -399,7 +401,7 @@ private:
         children->setText(percent(totals.value("indirectPct")));
         coverage->setText(percent(totals.value("observerCoveragePct")) + (totals.value("partial").toBool() ? tr(" · Partial") : QString()));
         unlinked->setText(tr("Unlinked AI activity · %1").arg(bytes(totals.value("unlinkedWriteBytes"))));
-        chart->set(value.value("series").toArray(),value.value("bucket") == "hour",selectedName->text(),true);
+        chart->set(value.value("series").toArray(),value.value("bucket") == "hour",selectedName->text(),true,displayDates);
         notice->setText(transfers ? tr("Transfers can include network traffic. These counters cannot identify disk writes or SSD wear.") :
             tr("Process counters can include deferred writes across drives. A process link cannot prove file ownership or SSD wear."));
         const int matches = value.value("matches").toInt(int(rows.size()));
@@ -471,9 +473,9 @@ private:
         add(tr("Category"),data.value("category").toString());
         add(tr("Role"),data.value("role").toString());
         if (data.value("peakWriteBps").isDouble()) add(tr("Peak"),bytes(data.value("peakWriteBps"))+"/s");
-        if (data.value("peakAt").isDouble()) add(tr("Peak at"),date(data.value("peakAt")));
-        add(tr("First seen"),date(data.value("firstAt")));
-        add(tr("Last seen"),date(data.value("lastAt")));
+        if (data.value("peakAt").isDouble()) add(tr("Peak at"),displayDates.stamp(data.value("peakAt")));
+        add(tr("First seen"),displayDates.stamp(data.value("firstAt")));
+        add(tr("Last seen"),displayDates.stamp(data.value("lastAt")));
         add(tr("Samples"),counter(data,"samples"));
         add(tr("Child runs"),(data.value("runsLimited").toBool() ? QStringLiteral("≥") : QString()) + counter(data,"runs"));
         details->verticalScrollBar()->setValue(0);

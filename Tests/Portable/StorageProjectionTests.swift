@@ -1,0 +1,151 @@
+import Foundation
+import XCTest
+@testable import AgentMeterEngine
+
+/// Validate both sides of the storage wire. All readings are synthetic and no
+/// test starts a probe, contacts a peer or uses the current user's folders.
+final class StorageProjectionTests: XCTestCase {
+  private let now = 1_798_761_900
+  private let grant = [UInt8](repeating:0x64,count:32)
+
+  private func selection(_ name:[String]) throws -> FleetToolQuery {
+    try FleetToolQuery(FleetControlCommand.Options(["inspect","studio","storage"] + name),now:now)
+  }
+
+  private func checked(_ query:FleetToolQuery, _ raw:ObjectMap) throws -> ObjectMap {
+    let data = try JSONSerialization.data(withJSONObject:raw, options:.sortedKeys)
+    XCTAssertLessThanOrEqual(data.count,FleetInspection.maximum)
+    let response = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? ObjectMap)
+    return try FleetToolReports.checked(query,response,at:now)
+  }
+
+  func testAlertsAndReadOnlySchedulesSurviveStorageAndStandaloneReports() throws {
+    try FleetFixtures.isolated {
+      try StorageDevices.$offline.withValue(true) {
+        typealias Reading = StorageDeviceReading
+        func device(_ status:Int, _ stamp:Int) -> Reading {
+          var row = Reading(source:.apple,transport:.nvme,sampledAt:stamp)
+          row.criticalWarning = status
+          row.unitsWritten = StorageCounter("20")
+          return row
+        }
+        // The active warning is beyond the two rows visible on the overview.
+        let readings = [device(0,now),device(0,now),device(2,now)]
+        try StorageDeviceStore.save(.init(sampledAt:now,current:readings),imported:false)
+        var old = Reading(source:.imported,transport:.nvme,sampledAt:now-90_000)
+        old.criticalWarning = 1
+        try StorageDeviceStore.save(.init(sampledAt:old.sampledAt,current:[old]),imported:true)
+        _ = try StorageSchedule.command(.health,["--every-hours","6","--apply"],now:now)
+        _ = try StorageSchedule.command(.footprint,["--every-hours","24","--apply"],now:now)
+        for tool in [[],["health"],["footprint"]] {
+          let query = try selection(tool)
+          let result = try checked(query,FleetToolReports.export(query,now:now,key:grant))
+          if tool != ["footprint"] {
+            let health = try XCTUnwrap(tool.isEmpty ? result["devices"] as? ObjectMap : result)
+            let alerts = try XCTUnwrap(health["alerts"] as? [String:Int])
+            XCTAssertEqual(alerts,["current":1,"historical":1])
+            let rule = try XCTUnwrap(health["schedule"] as? ObjectMap)
+            XCTAssertEqual(rule["state"] as? String,"enabled")
+            XCTAssertEqual(rule["everyHours"] as? Int,6)
+            XCTAssertEqual(rule["nextAt"] as? Int,now + 21_600)
+            XCTAssertTrue(rule["lastAttempt"] is NSNull)
+          }
+          if tool != ["health"] {
+            let footprint = try XCTUnwrap(tool.isEmpty ? result["footprint"] as? ObjectMap : result)
+            XCTAssertEqual(footprint["state"] as? String,"not-scanned")
+            let rule = try XCTUnwrap(footprint["schedule"] as? ObjectMap)
+            XCTAssertEqual(rule["everyHours"] as? Int,24)
+            XCTAssertEqual(rule["nextAt"] as? Int,now + 86_400)
+          }
+        }
+        XCTAssertFalse(fm.fileExists(atPath:StorageFootprint.file.path))
+      }
+    }
+  }
+
+  func testNoPrivateFieldsOrInvalidScheduleDataAndOldRecordsStayReadable() throws {
+    let query = try selection(["health"])
+    let projection = FleetProjection(query:query,key:grant)
+    let rule:ObjectMap = ["state":"enabled","everyHours":6,"lastAttempt":now,"nextAt":now+21_600,
+                          "path":"private-path","action":"private-action"]
+    let row:ObjectMap = ["state":"fresh","health":"warning","origin":"native","serial":"private-drive"]
+    let raw:ObjectMap = ["alerts":["current":1,"historical":0,"detail":"private-note"] as ObjectMap,
+                         "devices":[row],"schedule":rule,"observationState":"unavailable"]
+    let result = try checked(query,projection.project(raw))
+    let output = String(decoding:try JSONSerialization.data(withJSONObject:result),as:UTF8.self)
+    XCTAssertFalse(output.contains("private-"))
+    XCTAssertEqual(result["observationState"] as? String,"unavailable")
+    XCTAssertEqual((result["schedule"] as? ObjectMap)?["lastAttempt"] as? Int,now)
+    var inconsistent = result
+    inconsistent["alerts"] = ["current":0,"historical":0]
+    XCTAssertThrowsError(try checked(query,inconsistent))
+    for bad in [["state":"enabled","everyHours":5,"nextAt":now+1],
+                ["state":"enabled","everyHours":6,"nextAt":false],
+                ["state":"manual","everyHours":6],
+                ["state":"unavailable","path":"private-path"]] as [ObjectMap] {
+      inconsistent = result
+      inconsistent["schedule"] = bad
+      XCTAssertThrowsError(try checked(query,inconsistent))
+    }
+    var old = result
+    old["alerts"] = nil
+    old["schedule"] = nil
+    let legacy = try checked(query,old)
+    XCTAssertNil(legacy["alerts"])
+    XCTAssertNil(legacy["schedule"])
+  }
+
+  func testIntervalCoverageAndCallerChosenTimeZone() throws {
+    try FleetFixtures.isolated {
+      for tool in [[],["writers"]] {
+        let query = try selection(tool + ["--since","1h","--bucket","hour","--timezone","UTC"])
+        let period = try XCTUnwrap(query.interval(at:now))
+        let source:ObjectMap = ["from":period.lowerBound,"until":period.upperBound,
+                                "coveragePct":10,"observerCoveragePct":87.25,"filename":"private-filename",
+                                "measuredSeconds":360,"observerSeconds":3141,"monitorWriteBytes":0,
+                                "matchedSeconds":20,"matchedHostWriteBytes":50,"matchedAIWriteBytes":12,
+                                "aiSharePct":24,"spaceChangeBytes":-3]
+        var raw:ObjectMap = ["summary":source,"series":[source],"from":period.lowerBound,"until":period.upperBound,
+                             "timeZone":TimeZone(identifier:"UTC")!.identifier,
+                             "bucket":"hour","ioKind":"storage","rows":[ObjectMap]()]
+        let projection = FleetProjection(query:query,key:grant)
+        let result = try checked(query,projection.project(raw))
+        let point = try XCTUnwrap((result["series"] as? [ObjectMap])?.first)
+        XCTAssertEqual(point["coveragePct"] as? Int,10)
+        XCTAssertEqual(point["monitorWriteBytes"] as? Int,0)
+        XCTAssertEqual(point["observerCoveragePct"] as? Double,87.25)
+        XCTAssertNil(point["filename"])
+        if tool.isEmpty {
+          XCTAssertEqual(point["matchedSeconds"] as? Int,20)
+          XCTAssertEqual(point["matchedHostWriteBytes"] as? Int,50)
+          XCTAssertEqual(point["matchedAIWriteBytes"] as? Int,12)
+          XCTAssertEqual(point["aiSharePct"] as? Int,24)
+          XCTAssertEqual(point["spaceChangeBytes"] as? Int,-3)
+        }
+        XCTAssertEqual(result["timeZone"] as? String,"UTC")
+        XCTAssertEqual((result["selections"] as? [String:String])?["--timezone"],"UTC")
+        if tool.isEmpty {
+          var windows = raw
+          windows["ioKind"] = "transfer"
+          let output = try checked(query,projection.project(windows))
+          let transfer = try XCTUnwrap((output["series"] as? [ObjectMap])?.first)
+          XCTAssertNil(transfer["aiSharePct"])
+        }
+        var invalid = result
+        invalid["timeZone"] = "private-host"
+        XCTAssertThrowsError(try checked(query,invalid))
+        for value in [-1,101,true,"private"] as [Any] {
+          var bad = point
+          bad["observerCoveragePct"] = value
+          invalid = result
+          invalid["series"] = [bad]
+          XCTAssertThrowsError(try checked(query,invalid))
+        }
+        raw["timeZone"] = "America/New_York"
+        let unspecified = try selection(tool + ["--since","1h","--bucket","hour"])
+        let redacted = try checked(unspecified,FleetProjection(query:unspecified,key:grant).project(raw))
+        XCTAssertNil(redacted["timeZone"])
+      }
+    }
+  }
+}

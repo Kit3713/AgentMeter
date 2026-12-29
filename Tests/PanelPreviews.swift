@@ -153,7 +153,9 @@ import SwiftUI
           return row
         }
         return ["host":"demo","machineID":id,"tools":catalog,"enrolled":true,
-                "controlRoute":true,"unsupported":FleetTools.unsupported]
+                "controlRoute":true,"unsupported":FleetTools.unsupported,
+                "actions":[["name":"disk-audit","required":"storage-control","eligibleRole":false,
+                            "requiresPreview":true] as ObjectMap]]
       }
       guard args == ["manage","inspect","demo","storage","--since","7d","--expected-id",id,
                      "--source","cached","--json"] else { throw Failure.records }

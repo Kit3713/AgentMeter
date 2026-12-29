@@ -192,6 +192,12 @@ extension StorageLinuxReader {
     return values
   }
 
+  // The standalone hardware fixture uses these same kernel readers with
+  // only its own verified workers. The app keeps its normal AI selection.
+  static func live(_ probe:LinuxProbe) -> Self {
+    Self(read:kernelText,inode:identity,current:probe.current,disks:wholeDisks)
+  }
+
   static func measure(seconds:Int,gate:StorageAuditGate) -> Reading {
     guard getuid() == geteuid(), !gate.cancelled() else {
       return Reading(state:"unavailable",notes:["A regular local Linux profile is required."])
@@ -201,8 +207,7 @@ extension StorageLinuxReader {
     guard sample.load.visible > 0 else {
       return Reading(state:"unavailable",notes:["Process counters are unavailable for this account."])
     }
-    let reader = Self(read:kernelText,inode:identity,current:probe.current,disks:wholeDisks)
-    return reader.measure(rows:sample.rows,seconds:seconds,gate:gate)
+    return live(probe).measure(rows:sample.rows,seconds:seconds,gate:gate)
   }
 }
 #endif

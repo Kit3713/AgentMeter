@@ -28,7 +28,7 @@ enum FleetSavedTools {
     var valid:Bool {
       validName(name) && host == host.lowercased() && MachineReport.validName(host) &&
         FleetID.valid(target) && FleetID.valid(enrollment) && FleetID.valid(revision) &&
-        (1...4_102_444_800).contains(createdAt) && query.valid(at:createdAt)
+        (1...4_102_444_800).contains(createdAt) && query.quotaWait == nil && query.valid(at:createdAt)
     }
 
     func matches(_ binding:Binding, owner:String) -> Bool {
@@ -46,6 +46,7 @@ enum FleetSavedTools {
         item["machineID"] = target
         item["tool"] = query.name.rawValue
         item["permission"] = query.permission.rawValue
+        item["liveOnly"] = query.liveOnly
         item["arguments"] = query.arguments
         item["query"] = try JSONSerialization.jsonObject(with:JSONEncoder().encode(query))
       }
@@ -129,6 +130,7 @@ enum FleetSavedTools {
     let binding = try Binding(request.positional[0],expected:request.values["--expected-id"])
     guard owner == binding.actor, pinned.map({ $0 == binding.revision }) != false,
           binding.device.role.maximum.contains(query.permission) else { throw unavailable }
+    if query.liveOnly && binding.peer.windows { throw EngineFailure(FleetTools.sampleRequirement,2) }
     return View(name:name,host:binding.alias,target:binding.target,enrollment:binding.revision,
                 createdAt:now,revision:FleetID.make(),query:query)
   }
@@ -159,6 +161,7 @@ enum FleetSavedTools {
         result["tool"] = item.query.name.rawValue
         result["machineID"] = item.target
         result["enrollmentRevision"] = item.enrollment
+        result["liveOnly"] = item.query.liveOnly
         result["arguments"] = item.query.arguments
       }
       if !adding || options.apply { result["revision"] = item.revision }
@@ -194,10 +197,14 @@ enum FleetSavedTools {
       let selection = try lookup(options,read(owner))
       let binding = try Binding(selection.host,expected:selection.target)
       guard selection.matches(binding,owner:owner), selection.query.valid(at:now) else { throw unavailable }
-      var report = try FleetTools.inspect(binding,query:selection.query,source:source,now:now,transport:transport)
-      report["view"] = selection.name
-      report["revision"] = selection.revision
-      return report
+      // The same inspection path refuses a one-shot switch in cached mode
+      // and checks the selected platform before attempting live contact.
+      return try FleetToolCSV.response(options,query:selection.query) {
+        var report = try FleetTools.inspect(binding,query:selection.query,source:source,now:now,transport:transport)
+        report["view"] = selection.name
+        report["revision"] = selection.revision
+        return report
+      }
     default: throw invalid
     }
   }

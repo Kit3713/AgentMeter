@@ -45,7 +45,7 @@ jobs:
         run: python3 Tests/package_upgrade.py "$PACKAGED_CLI"
       - run: swift test
   linux-core:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -56,6 +56,14 @@ jobs:
       - run: python3 -B Tests/packaging_test.py
       - run: bash Tests/fleet_runtime_http.sh
       - run: swift test
+      - name: Build the separate disposable cgroup fixture
+        run: bash Tests/build_linux_cgroup.sh "$RUNNER_TEMP/amqa-cgroup"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Synthetic-cgroup-Linux
+          path: ${{ runner.temp }}/amqa-cgroup.tar.gz
+          if-no-files-found: error
+          retention-days: 2
       - run: swift run agentmeter help --json
       - name: Verify a headless server round trip
         run: |
@@ -144,6 +152,14 @@ jobs:
             build-desktop/Release/storage_process_worker.exe
           retention-days: 2
           if-no-files-found: error
+      - name: Preserve the isolated Windows panel fixture for offscreen hardware checks
+        if: runner.os == 'Windows' && steps.build_desktop.outcome == 'success' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Synthetic-panels-Windows
+          path: build-desktop/Release/panel_tests.exe
+          if-no-files-found: error
+          retention-days: 2
       - name: Verify Windows aggregation
         if: runner.os == 'Windows' && steps.build_desktop.outcome == 'success' && !cancelled()
         run: python Tests/aggregator.py build-desktop/Release/agentmeter.exe
@@ -173,27 +189,33 @@ jobs:
           python3 Tests/fleet_coverage.py .build/release/agentmeter build-desktop/agentmeter
       # The Windows offscreen plugin has no system fonts. Capture the native
       # window with synthetic records at laptop display scales as well.
-      - if: runner.os == 'Windows'
+      - name: Verify native Windows fonts and panel layout at each display scale
+        if: runner.os == 'Windows' && steps.build_desktop.outcome == 'success' && !cancelled()
         shell: pwsh
         env:
           QT_QPA_PLATFORM: windows
         run: |
+          $problems = @()
           foreach ($scale in '1', '1.25', '1.5') {
             $env:QT_SCALE_FACTOR = $scale
             $prefix = if ($scale -eq '1') { 'preview' } else { "preview-$scale" }
             $env:AGENTMETER_TEST_VIEW = Join-Path $env:GITHUB_WORKSPACE "build-desktop/$prefix"
             $p = Start-Process ./build-desktop/Release/AgentMeterDesktop.exe -ArgumentList '--self-test' -Wait -PassThru
-            if ($p.ExitCode -or !(Test-Path "$env:AGENTMETER_TEST_VIEW-narrow.png")) { throw "Native preview failed at $scale" }
+            if ($p.ExitCode -or !(Test-Path "$env:AGENTMETER_TEST_VIEW-narrow.png")) {
+              $problems += "Desktop preview at ${scale}, exit $($p.ExitCode)"
+            }
             & ./build-desktop/Release/panel_tests.exe
-            if ($LASTEXITCODE) { throw "Panel test failed at $scale" }
-            foreach ($view in 'analytics', 'execution', 'incidents', 'finance', 'laboratory', 'management', 'storage') {
+            if ($LASTEXITCODE) { $problems += "Panel check at ${scale}, exit $LASTEXITCODE" }
+            foreach ($view in 'analytics', 'execution', 'incidents', 'finance', 'laboratory', 'management', 'storage',
+                              'managed-storage', 'managed-writers', 'managed-comparison', 'managed-summary') {
               foreach ($size in 'narrow', 'wide') {
                 if (!(Test-Path "$env:AGENTMETER_TEST_VIEW-$view-$size.png")) {
-                  throw "Missing $size $view preview at $scale"
+                  $problems += "Missing $size $view preview at $scale"
                 }
               }
             }
           }
+          if ($problems.Count) { throw ($problems -join [Environment]::NewLine) }
       - if: failure() && runner.os == 'Windows'
         shell: pwsh
         run: Get-ChildItem build-desktop/preview-*.txt | Get-Content

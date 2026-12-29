@@ -73,7 +73,13 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait)
     QScrollArea scroll;
     scroll.setWidgetResizable(true);
     scroll.resize(554,560);
-    auto *remote = new StoragePanel(nullptr,sample,read);
+    auto remoteSample = sample;
+    remoteSample["selections"] = QJsonObject{{"--timezone","UTC"}};
+    auto health = remoteSample.value("devices").toObject();
+    health["schedule"] = QJsonObject{{"state","enabled"},{"everyHours",6},
+                                     {"lastAttempt",1797811200},{"nextAt",1797832800}};
+    remoteSample["devices"] = health;
+    auto *remote = new StoragePanel(nullptr,remoteSample,read);
     scroll.setWidget(remote);
     scroll.show();
     QCoreApplication::processEvents();
@@ -85,6 +91,9 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait)
     }
     const auto inspect = remote->findChild<QPushButton *>("storageWriterFinding");
     if (!inspect || !inspect->isVisible()) return false;
+    const auto *dates = remote->findChild<QLabel *>("storageDate");
+    const auto firstDay = QLocale().toString(QDate(2026,12,21),QLocale::ShortFormat);
+    if (!dates || !dates->text().endsWith(" · UTC")) return false;
     inspect->click();
     const auto focused = root + QStringList{"chain","--limit","100","--json","--filter-by","tool","--filter","1234567890abcdef"};
     if (requests.size() != 1 || requests.last() != focused) return false;
@@ -93,24 +102,37 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait)
     QKeyEvent first(QEvent::KeyPress,Qt::Key_Home,Qt::NoModifier);
     QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
     QApplication::sendEvent(history,&first);
+    if (!history->accessibleDescription().startsWith(firstDay)) return false;
     QApplication::sendEvent(history,&enter);
     if (requests.size() != 2 || requests.last() != QStringList{"storage","--since","1797811200","--until","1797897600","--json"})
         return false;
     remote->findChild<QPushButton *>("storageHealthDetails")->click();
-    const auto *page = QApplication::activeModalWidget();
+    auto *page = QApplication::activeModalWidget();
     if (!page || page->findChild<QPushButton *>("storageImportHealth") || page->findChild<QComboBox *>("storageHealthSchedule"))
         return false;
+    const auto details = page->findChild<QPlainTextEdit *>("storageDetailsText");
+    const auto last = QLocale().toString(QDateTime::fromSecsSinceEpoch(1797811200,QTimeZone::utc()),QLocale::ShortFormat);
+    const auto next = QLocale().toString(QDateTime::fromSecsSinceEpoch(1797832800,QTimeZone::utc()),QLocale::ShortFormat);
+    if (!details || !details->toPlainText().contains("Next check due · " + next) ||
+        !details->toPlainText().contains("Last scheduled attempt · " + last)) return false;
+    if (!prefix.isEmpty() && !page->grab().save(prefix+"-storage-health-remote.png")) return false;
     remote->hide();
     if (!wait([]{ return QApplication::activeModalWidget() == nullptr; })) return false;
 
     auto transfer = fixture;
     transfer["ioKind"] = "transfer";
+    transfer["timeZone"] = "UTC";
     auto *cached = new StorageWriterDialog(nullptr,transfer,read);
     scroll.setWidget(cached);
     cached->show();
     QCoreApplication::processEvents();
     auto *group = cached->findChild<QComboBox *>("writerGroup");
     auto *warning = cached->findChild<QLabel *>("writerCaveat");
+    auto *period = cached->findChild<QLabel *>("writerPeriod");
+    auto *timeline = cached->findChild<QWidget *>("writerChart");
+    if (!period || !period->text().endsWith(" · UTC") || !timeline) return false;
+    QApplication::sendEvent(timeline,&first);
+    if (!timeline->accessibleDescription().startsWith(firstDay)) return false;
     if (!group || !warning || !warning->text().contains("network") || cached->findChild<QPushButton *>("writerRefresh") ||
         requests.size() != 2 || cached->isWindow()) return false;
     if (!prefix.isEmpty() && !cached->grab().save(prefix+"-storage-writers-remote.png")) return false;

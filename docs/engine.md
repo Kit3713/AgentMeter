@@ -1,4 +1,4 @@
-# AgentMeter 0.7.0 shared engine
+# AgentMeter shared engine
 
 The macOS app, Qt desktops and standalone clients use one Swift implementation for usage accounting, archive queries and management policy. Platform adapters collect hardware and process readings. See [platform coverage](../Desktop/parity.md) and the [roadmap](../ROADMAP.md) for the boundaries of each measurement.
 
@@ -15,7 +15,13 @@ The [dashboard guide](../README.md#dashboard-and-command-line) maps seven sectio
 | What did it cost? | [Financial comparison](finance.md) | Priced and unpriced records, bills, subscriptions and power inputs |
 | Which machines can I monitor? | [Private discovery](discovery.md), [Fleet](../FLEET.md) and [control permissions](fleet-management.md) | Offline name validation, cache replay, duplicate routes, denials and recovery |
 
-### Release evidence
+### Current source and release evidence
+
+Every local tool also needs a [managed route](fleet-coverage.md). The controller sends a typed selection to the enrolled reporter. That reporter runs the shared computation, checks the grant and returns a bounded result with labels masked. Changes go through a separate [review and approval](fleet-management.md) process. The [desktop machine selector](fleet-tools-ui.md) keeps local monitoring active while reading another machine.
+
+Use the [measurement fixtures](../Tests/measurement_parity.py) to compare actual units, missing values, groupings and totals. The [execution and finance fixtures](../Tests/execution_parity.py) also exercise the native and Qt views. The [storage checks](../Tests/storage.py) follow repeated compiler launches from a weekly spike into specific tools. The [process fixture](../Tests/storage_processes.py) uses real OS counters on bounded synthetic workers, including an unrelated process with the same executable name.
+
+### Published 0.7.0 baseline
 
 The five [0.7.0 release jobs](https://github.com/Kit3713/AgentMeter/actions/runs/52045533732) passed. They cover migration from 0.6.1, clean installation and repair on Windows, Mac payload comparison, the Linux AppImage, standalone clients, desktop tests and a restricted SSH controller and reporter. The [public release](https://github.com/Kit3713/AgentMeter/releases/tag/v0.7.0) includes SHA256SUMS. The Mac application and installer were separately signed with Developer ID, notarized and verified with Gatekeeper.
 

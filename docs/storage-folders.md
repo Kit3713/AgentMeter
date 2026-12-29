@@ -20,7 +20,7 @@ Registration saves a selection without walking the folder. Scans are manual by d
 - Select a saved folder using `--id` with the opaque ID from registration, or `--alias` with its case-insensitive name. To measure every registered folder in one pass, run `agentmeter storage folders scan --all --budget-ms 10000 --json`.
 - Omit `--apply` on add, schedule or remove for a preview. Manual scans run as soon as explicitly requested.
 
-## Optional dashboard schedule
+## Optional scan schedule
 
 Enable a schedule separately for each project. Choose six or 24 hours. The first automatic measurement becomes due one interval after activation. A manual measurement restarts this interval. The following commands enable six-hour checks, show the next due time, then return the project to manual scans.
 
@@ -30,7 +30,9 @@ agentmeter storage folders list --labels --json
 agentmeter storage folders schedule --alias Workspace --every-hours off --apply --json
 ```
 
-The dashboard checks for due measurements on its background queue while running. Each check attempts one enabled folder with a budget of two seconds and 50,000 entries. Missed intervals do not queue up. A partial or unavailable reading waits until the next interval. Run a longer manual scan if the automatic budget is too short. The schedule does not apply to built-in AI data inventories.
+The desktop resource collector checks for due measurements in the background about every five minutes. On macOS, keep **Measure AI processes and system load** enabled. On a headless host use `agentmeter fleet watch --history`. After an accepted local history sample, the watcher finishes the due check before returning, including with `--once`. A skipped or duplicate minute does not start a scan.
+
+Each opportunity attempts at most one scheduled check. A due drive check or AI tool inventory takes priority over a project scan. A scheduled project scan has a two-second work budget and a 50,000-entry limit. Missed intervals do not queue up. A partial or unavailable reading waits until the next interval. Run a longer manual scan if the automatic budget is too short. [AI tool inventory and drive schedules](storage.md#optional-schedules-and-warning-threshold) have independent controls.
 
 To stop tracking a folder and forget its saved measurements, run the following command. This leaves its files in place.
 

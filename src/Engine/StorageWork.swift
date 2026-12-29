@@ -21,11 +21,15 @@ struct StorageWork: Codable {
       text.utf8.count == 16 && text.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
     static func safe(_ text:String) -> Bool {
-      !text.isEmpty && text.utf8.count <= 96 && !text.contains("/") && !text.contains("\\") &&
-        !text.unicodeScalars.contains {
-          CharacterSet.controlCharacters.contains($0) || $0.properties.generalCategory == .format ||
-          $0.properties.generalCategory == .lineSeparator || $0.properties.generalCategory == .paragraphSeparator
-        }
+      guard !text.isEmpty, text.utf8.count <= 96 else { return false }
+      // Most process basenames are printable ASCII. Validate these directly
+      // without looking up Unicode properties for every character of each row.
+      if text.utf8.allSatisfy({ (32...126).contains($0) && $0 != 47 && $0 != 92 }) { return true }
+      return !text.unicodeScalars.contains {
+        $0 == "/" || $0 == "\\" || CharacterSet.controlCharacters.contains($0) ||
+          $0.properties.generalCategory == .format || $0.properties.generalCategory == .lineSeparator ||
+          $0.properties.generalCategory == .paragraphSeparator
+      }
     }
     var valid:Bool {
       (1...49).contains(chain.count) && chain.indices.contains(anchor) &&
@@ -90,7 +94,8 @@ enum StorageTool {
   private static let categories:[String:String] = {
     var table = [String:String]()
     let groups = [
-      ("Build tools","cargo xcodebuild xcbuild swift-build swift-package make gmake mingw32-make cmake ninja bazel bazelisk msbuild devenv nmake gradle gradlew mvn mvnw ant antbuild scons meson dotnet devenv.com"),
+      ("Build tools","cargo xcodebuild xcbuild swift-build swift-package make gmake mingw32-make cmake ninja bazel bazelisk msbuild nmake gradle gradlew mvn mvnw ant antbuild scons meson"),
+      ("IDEs","devenv devenv.com"),
       ("Compilers","rustc clang clang++ clang-cl gcc g++ cc c++ cc1 cc1plus cl csc vbc swiftc swift-frontend swift-driver javac kotlinc nvcc tsc compile fsc metal"),
       ("Linkers","ld ld64 ld.lld lld lld-link link collect2 ar llvm-ar ranlib libtool wasm-ld dsymutil"),
       ("Test tools","xctest swift-test pytest junit ctest vstest.console testhost nextest cargo-nextest jest vitest"),
@@ -98,7 +103,7 @@ enum StorageTool {
       ("Version control","git git-remote-http git-remote-https git-lfs git-pack-objects hg svn"),
       ("Language services","sourcekit-lsp sourcekitservice sourcekitservice.xpc rust-analyzer clangd tsserver omnisharp gopls"),
       ("Shells","sh bash dash zsh fish pwsh powershell cmd conhost env xcrun"),
-      ("Runtimes","python python3 node nodejs bun java ruby perl deno go swift dotnet-script php"),
+      ("Runtimes","python python3 node nodejs bun java ruby perl deno go swift dotnet dotnet-script php"),
       ("File tools","cp mv rsync tar zip unzip 7z gzip xz ditto robocopy curl wget"),
       ("Bundlers","esbuild webpack vite rollup parcel")
     ]
@@ -253,13 +258,25 @@ final class StorageWatch: @unchecked Sendable {
   static let shared = StorageWatch()
   private let lock = NSLock()
   private var tracker = StorageWorkTracker()
-  private var profile:URL?
-  func reading(_ impact:Impact) -> Load {
+  private var profile:String?
+  private var catalog = [Source]()
+  func reading(_ impact:Impact, meter:Meter?, now:Int) -> Load {
     lock.lock()
     defer { lock.unlock() }
-    if profile != support { tracker = StorageWorkTracker(); profile = support }
+    // Foundation may append a directory slash on the second Qt request
+    // after the first sample creates the archive. Keep the same profile.
+    let path = support.standardizedFileURL.path
+    if profile != path || catalog != sources {
+      tracker = StorageWorkTracker()
+      profile = path
+      catalog = sources
+    }
+    let evidence = meter.flatMap {
+      $0.updated == impact.load.t && MonitorCommand.valid($0) &&
+        ExecutionSnapshot.state($0.updated,now:now) == "fresh" ? $0 : nil
+    }
     var reading = impact.storageReading(capacity:true)
-    let batch = tracker.observe(impact)
+    let batch = tracker.observe(impact,meter:evidence)
     reading.storage?.work = batch.leading
     reading.storage?.missing += batch.departed
     reading.storage?.workLimited = batch.truncated ? true : nil

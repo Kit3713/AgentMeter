@@ -3,6 +3,16 @@ import Foundation
 /// Export only the selected rows. The heatmap is a second rendering of the
 /// same events, so exporting it alongside the rows would count usage twice.
 enum AnalyticsExport {
+  /// Fixed column names and spreadsheet-safe report context shared by the
+  /// controller's analytics and storage exports. Local exports omit it.
+  struct Context {
+    let headings:[String], values:[String]
+    init(_ fields:[(String,Any?)] = []) {
+      headings = fields.map { $0.0 }
+      values = fields.map { AnalyticsExport.field($0.1) }
+    }
+  }
+
   private static func field(_ value: Any?) -> String {
     guard let value, !(value is NSNull) else { return "" }
     if let n = value as? NSNumber { return n.stringValue }
@@ -17,13 +27,14 @@ enum AnalyticsExport {
     return "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
   }
 
-  static func csv(_ report: [String: Any]) -> String {
+  static func csv(_ report: [String: Any], context:Context = Context(), includeCosts:Bool = true) -> String {
     let metadata = ["source", "from", "until", "timezone", "by", "metric", "unit", "matches", "offset", "truncated"]
     let rows = report["rows"] as? [[String: Any]] ?? []
     var fields = ["value", "state", "known", "records", "total", "input", "cached", "output",
                   "estimatedUSD", "pricedRecords", "firstAt", "lastAt", "spanSeconds",
                   "activeMinutes", "longestGapSeconds", "peakMinute", "peakMinuteAt"]
     if report["compact"] as? Bool == true { fields = ["value", "state", "known", "records", "total"] }
+    if !includeCosts { fields.removeAll { $0 == "estimatedUSD" || $0 == "pricedRecords" } }
     if report["source"] as? String == "fleet-history" {
       fields = ["value", "state", "known", "records", "missingHostMinutes", "unknownHostMinutes"]
     }
@@ -34,7 +45,8 @@ enum AnalyticsExport {
     let comparison = report["comparison"] as? [String: Any]
     let agent = report["by"] as? String == "agent"
     let fleet = report["source"] as? String == "fleet-usage"
-    let scoped = fleet && (["account"] + AnalyticsQuery.fleetDetailGroups).contains(report["by"] as? String ?? "")
+    let scoped = !context.headings.isEmpty ||
+      (fleet && (["account"] + AnalyticsQuery.fleetDetailGroups).contains(report["by"] as? String ?? ""))
     let scope = fleet ? ["scopeRecords", "observedMinutes", "firstMinute", "lastMinute", "partialRecords",
                          "offlineRecords", "unlinkedAccountRecords", "excludedUnlinkedRecords",
                          "detailRecords", "aggregateOnlyRecords", "missingModelRecords", "missingSessionRecords",
@@ -44,7 +56,7 @@ enum AnalyticsExport {
       let usage = coverage?["usage"] as? [String: Any]
       return scope.map { field(usage?[$0]) }
     }
-    var headings = metadata + scope + ["key", "bucketFrom", "bucketUntil"]
+    var headings = context.headings + metadata + scope + ["key", "bucketFrom", "bucketUntil"]
     if agent { headings.append("agentKind") }
     if scoped { headings.append("unassigned") }
     headings += fields
@@ -53,7 +65,7 @@ enum AnalyticsExport {
       headings += (scope + fields).map { "previous." + $0 }
     }
     var text = headings.joined(separator: ",") + "\r\n"
-    let prefix = metadata.map { field(report[$0]) } + counts(report)
+    let prefix = context.values + metadata.map { field(report[$0]) } + counts(report)
     let priorScope = counts(comparison)
     for row in rows {
       var values = prefix + ["key", "from", "until"].map { field(row[$0]) }

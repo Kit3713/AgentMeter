@@ -225,6 +225,18 @@ Use `agentmeter query --provider local --by model --since today` to inspect repo
 
 ## Machine reports
 
+### Use a tool on another machine
+
+Select **This computer** in the sidebar and choose a directly enrolled machine. Keep the same question in view as you switch hosts. The source and age above the report tell you which machine answered and when. For the CLI, replace `studio` with the enrolled name.
+
+```sh
+agentmeter manage tools studio --json
+agentmeter manage inspect studio storage writers --since 7d --by chain --source live --json
+agentmeter manage inspect studio storage writers --since 7d --by chain --csv
+```
+
+The last command exports the same selection from the controller’s cache. A live read needs the reporter’s permission. Changes have a separate approval step. See the [desktop guide](docs/fleet-tools-ui.md), [CLI reports and filters](docs/fleet-tools.md), [coverage and saved views](docs/fleet-coverage.md) and [access setup](docs/fleet-management.md). The same commands work with headless reporters.
+
 ### Direct connections in the Mac dashboard
 
 1. Open **Fleet → Machines → Add computer or server**. Choose a saved SSH computer or enter its short hostname, IPv4 address or SSH alias.

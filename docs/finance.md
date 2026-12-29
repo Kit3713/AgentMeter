@@ -39,6 +39,7 @@ In **Usage → Costs**, choose **Finance → Set budget and local costs**. A bla
 agentmeter finance set --api-budget 125.50
 agentmeter finance set --api-budget off
 agentmeter finance set --kwh-usd 0.15 --hardware-usd 1200 --months 36 --from 2026-12 --share 60
+agentmeter finance set --hardware-usd off
 ```
 
 Check the proposed change. Add `--apply --revision TAG` to the same command, substituting its preview revision. Applying always requires `--apply`. The optional revision check rejects a changed source or destination. The dashboard includes this check. A backup is saved before a replacement. For a first-time setup the backup represents empty settings.

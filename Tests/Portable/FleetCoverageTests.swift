@@ -40,10 +40,13 @@ final class FleetCoverageTests: XCTestCase {
       let controller = Set(["fleet","machines","report","manage"])
       let aliases = ["--json":"summary","-q":"summary","index":"index status","wait":"quotas"]
       let boundaries = ["discover":"Discovery","phone":"Phone pairing and status line",
-                        "statusline":"Phone pairing and status line","wait":"Quota wait"]
+                        "statusline":"Phone pairing and status line"]
       let admin = Set(["Working directory consent","Archive files","Finance files",
                        "Live provider check","Edit account folders"])
       XCTAssertTrue(admin.isSubset(of:limits),"Unexplained actions \(admin.subtracting(limits).sorted())")
+      XCTAssertTrue(FleetControlCommand.help.contains("manage wait HOST"))
+      XCTAssertFalse(limits.contains("Quota wait"))
+      XCTAssertFalse(limits.contains("Hardware cost inputs"))
       for desktop in [false,true] {
         let schema = Report.commandSchema(compact:false,desktop:desktop)
         let exposed = try XCTUnwrap(schema["commands"] as? [String])
@@ -65,7 +68,7 @@ final class FleetCoverageTests: XCTestCase {
       for name in ["storage writers","storage health","storage footprint","storage folders","storage budget",
                    "impact live","disk live","settings","index preview","index verify",
                    "lab devices","lab compare","finance settings","finance validate",
-                   "analytics costs","query costs"] {
+                   "analytics costs","query costs","incidents costs"] {
         XCTAssertNotNil(tools[name],"Missing managed capability \(name)")
       }
     }
@@ -80,11 +83,31 @@ final class FleetCoverageTests: XCTestCase {
         let groups = try XCTUnwrap(entry["groups"] as? [String])
         let metrics = try XCTUnwrap(entry["metrics"] as? [String])
         let filters = try XCTUnwrap(entry["filters"] as? [String:[String]])
+        let switches = try XCTUnwrap(entry["switches"] as? [String])
+        let bounds = try XCTUnwrap(entry["bounds"] as? [String:[Int]])
+        let timeZone = try XCTUnwrap(entry["timeZone"] as? Bool)
         let range = try XCTUnwrap(entry["range"] as? Bool)
         var base = ["inspect","studio"] + args + ["--source","cached","--expected-id",FleetID.make()]
-        if range { base += ["--since","2h","--until",String(now)] }
         if name == "finance" { base += ["--month","2025-01"] }
         var variants = [[]] + groups.map { ["--by",$0] } + metrics.map { ["--metric",$0] }
+        variants += switches.map { [$0] }
+        if timeZone { variants.append(["--timezone","UTC"]) }
+        if entry["limited"] as? Bool == true { variants.append(["--limit","100"]) }
+        for (flag,limits) in bounds {
+          XCTAssertEqual(limits.count,2)
+          switch flag {
+          case "--at": variants.append(["--at",String(now-35)])
+          case "--offset":
+            for value in limits { variants.append([flag,String(value)]) }
+          case "--compare-since","--compare-until":
+            XCTAssertNotNil(bounds["--compare-since"])
+            XCTAssertNotNil(bounds["--compare-until"])
+            if flag == "--compare-since" {
+              variants.append(["--compare-since",String(now-14_400),"--compare-until",String(now-7_200)])
+            }
+          default: XCTFail("Missing fixture for \(name) \(flag)")
+          }
+        }
         for (flag,choices) in filters {
           XCTAssertEqual(choices.count,Set(choices).count)
           if flag == "--left" || flag == "--right" {
@@ -105,6 +128,8 @@ final class FleetCoverageTests: XCTestCase {
         }
         for variant in variants {
           var args = base + variant
+          let hasRange = range && !variant.contains("--at")
+          if hasRange { args += ["--since","2h","--until",String(now)] }
           if pairs {
             if variant == ["--vary","model"] {
               args += ["--before",FleetID.make(),"--after",FleetID.make()]
@@ -115,7 +140,7 @@ final class FleetCoverageTests: XCTestCase {
           XCTAssertTrue(q.valid(at:now),"\(name) \(variant)")
           XCTAssertEqual(q.permission.rawValue,entry["permission"] as? String)
           XCTAssertTrue(FleetRole.observer.maximum.contains(q.permission),name)
-          XCTAssertEqual(q.interval(at:now),range ? (now-7200)..<now : nil)
+          XCTAssertEqual(q.interval(at:now),hasRange ? (now-7200)..<now : nil)
           let data = try JSONEncoder().encode(q)
           XCTAssertEqual(try JSONDecoder().decode(FleetToolQuery.self,from:data),q)
           XCTAssertTrue(Set(q.arguments).isDisjoint(with:["--source","--expected-id","--apply"]))
@@ -144,6 +169,15 @@ final class FleetCoverageTests: XCTestCase {
       XCTAssertEqual(try values("quotas"),["all","5h","7d"])
       XCTAssertEqual(try values("impact live"),["process","provider","tree"])
       XCTAssertEqual(try values("disk live"),try values("impact live"))
+      let issues = try XCTUnwrap(index["incidents"]?["filters"] as? [String:[String]])
+      let costs = try XCTUnwrap(index["incidents costs"]?["filters"] as? [String:[String]])
+      XCTAssertEqual(index["incidents"]?["permission"] as? String,"insights")
+      XCTAssertEqual(index["incidents costs"]?["permission"] as? String,"costs")
+      XCTAssertEqual(costs["--rule"],[IncidentObservation.Rule.cost.rawValue])
+      XCTAssertEqual(issues["--severity"],costs["--severity"])
+      // Report coverage is measured by this controller across peers.
+      let reportRules = IncidentObservation.Rule.allCases.filter { $0 != .coverage && $0 != .cost }
+      XCTAssertEqual(Set(try XCTUnwrap(issues["--rule"])),Set(reportRules.map(\.rawValue)))
       for name in ["query","analytics"] {
         let money = name+" costs"
         let publicMetrics = try values(name,"metrics")
@@ -176,23 +210,29 @@ final class FleetCoverageTests: XCTestCase {
       XCTAssertEqual(names.count,list.count)
       XCTAssertEqual(names,Set(FleetChange.Operation.allCases.map(\.rawValue)))
       XCTAssertTrue(names.isDisjoint(with:Set(reports.keys)))
+      let grants:[FleetCapability:FleetCapability] = [
+        .storageControl:.storage, .costControl:.costs, .indexControl:.insights, .incidentControl:.insights
+      ]
       for operation in FleetChange.Operation.allCases {
         let name = operation.rawValue
         let row = try XCTUnwrap(list.first { $0["name"] as? String == name },name)
         XCTAssertEqual(row["required"] as? String,operation.scope.rawValue,name)
+        var required = [operation.scope.rawValue]
+        if let read = grants[operation.scope] { required.append(read.rawValue) }
+        if operation.scope == .storagePurge { required += ["storage","storage-control"] }
+        let costs = operation.scope == .incidentControl ? ["costs","costs-control"] : []
+        XCTAssertEqual(row["requiresAll"] as? [String],required.sorted(),name)
+        XCTAssertEqual(row["requiresForCosts"] as? [String],costs,name)
         XCTAssertEqual(row["requiresPreview"] as? Bool,true,name)
         XCTAssertEqual(row["eligibleRole"] as? Bool,false,name)
         XCTAssertFalse((row["description"] as? String ?? "").isEmpty,name)
         XCTAssertFalse(FleetRole.observer.maximum.contains(operation.scope),name)
         XCTAssertThrowsError(try FleetToolQuery(FleetControlCommand.Options(["inspect","studio",name]),now:now))
       }
-      let grants:[FleetCapability:FleetCapability] = [
-        .storageControl:.storage, .costControl:.costs, .indexControl:.insights, .incidentControl:.insights
-      ]
+      func grant(_ role:FleetRole,_ allow:Set<FleetCapability>) -> FleetGrant {
+        FleetGrant(role:role,allow:allow,revision:FleetID.make(),expires:now+120)
+      }
       for (control,read) in grants {
-        func grant(_ role:FleetRole,_ allow:Set<FleetCapability>) -> FleetGrant {
-          FleetGrant(role:role,allow:allow,revision:FleetID.make(),expires:now+120)
-        }
         XCTAssertFalse(grant(.observer,[read,control]).valid)
         XCTAssertFalse(grant(.operations,[control]).valid)
         XCTAssertFalse(grant(.operations,[read]).permits(control,now:now))
@@ -200,6 +240,17 @@ final class FleetCoverageTests: XCTestCase {
         XCTAssertTrue(full.permits(control,now:now))
         XCTAssertFalse(full.permits(control,now:now+120))
       }
+      let purge:Set<FleetCapability> = [.storage,.storageControl,.storagePurge]
+      XCTAssertFalse(grant(.operations,purge).valid)
+      for missing in purge {
+        let incomplete = grant(.administrator,purge.subtracting([missing]))
+        XCTAssertFalse(incomplete.permits(.storagePurge,now:now))
+      }
+      let admin = grant(.administrator,purge)
+      XCTAssertTrue(admin.permits(.storagePurge,now:now))
+      XCTAssertFalse(admin.permits(.storagePurge,now:now+120))
+      XCTAssertEqual(FleetChange.Operation(rawValue:"health-clear")?.scope,.storagePurge)
+      XCTAssertEqual(FleetChange.Operation(rawValue:"folder-scan")?.scope,.storageControl)
       XCTAssertNil(try FleetPolicy.load(),"Inventory may not enroll the controller")
     }
   }
@@ -262,6 +313,59 @@ final class FleetCoverageTests: XCTestCase {
         }
         if metric != "api-microusd" { XCTAssertNil(projected["estimatedUSD"],metric) }
       }
+    }
+  }
+
+  func testHourlyCompilerWritesKeepUnlinkedBytesAndMachineEvidenceSeparate() throws {
+    try FleetFixtures.isolated {
+      let end = now / 3600 * 3600
+      let run = "1234567890abcde0"
+      let path = StorageWork.Identity(provider:"Codex",chain:["codex","private-wrapper","cargo","rustc"],
+                                      run:run,anchor:2,session:nil,job:nil,folder:nil)
+      func sample(_ time:Int,_ compiler:Int,_ disk:Int) -> Load {
+        var state = FleetFixtures.impact(time)
+        state.load.written = compiler + 10
+        state.load.direct = 10
+        state.load.children = compiler
+        state.load.diskWrite = disk
+        state.includeChildren = true
+        var saved = state.storageReading()
+        saved.storage?.linuxTaskIO = true
+        saved.storage?.work = [StorageWork(id:path,first:time-5,last:time,write:compiler,read:0,
+                                           count:1,peak:Double(compiler)/5,peakAt:time)]
+        return saved
+      }
+      let db = try Archive(write:true)
+      try db.save([],changes:[:],samples:[sample(end-4_200,120,90),sample(end-600,40,300),
+                                          sample(end,4_000,6_000)])
+      let options = ["--since",String(end-7_200),"--until",String(end),"--by","chain",
+                     "--bucket","hour","--timezone","UTC"]
+      let local = try StorageCommand.run(["writers"]+options,now:now)
+      let parsed = try FleetControlCommand.Options(["inspect","studio","storage","writers"]+options)
+      let query = try FleetToolQuery(parsed,now:now)
+      let data = try FleetToolReports.export(query,now:now,key:testKey)
+      let remote = try FleetToolReports.checked(query,data,at:now)
+      XCTAssertEqual(local["ioKind"] as? String,remote["ioKind"] as? String)
+      XCTAssertEqual((remote["selections"] as? [String:String])?["--timezone"],"UTC")
+      for result in [local,remote] {
+        let summary = try XCTUnwrap(result["summary"] as? ObjectMap)
+        XCTAssertEqual(summary["hostWriteBytes"] as? Int,390)
+        XCTAssertEqual(summary["aiWriteBytes"] as? Int,180)
+        XCTAssertEqual(summary["selectedChildWriteBytes"] as? Int,160)
+        XCTAssertEqual(summary["unlinkedWriteBytes"] as? Int,20)
+        XCTAssertEqual(summary["breakdownPartial"] as? Bool,true)
+        XCTAssertEqual(summary["runs"] as? Int,1)
+        let series = try XCTUnwrap(result["series"] as? [ObjectMap])
+        XCTAssertEqual(series.compactMap { $0["from"] as? Int },[end-7_200,end-3_600])
+        XCTAssertEqual(series.compactMap { $0["hostWriteBytes"] as? Int },[90,300])
+        XCTAssertEqual(series.compactMap { $0["childWriteBytes"] as? Int },[120,40])
+        let row = try XCTUnwrap((result["rows"] as? [ObjectMap])?.first)
+        XCTAssertEqual(row["writeBytes"] as? Int,160)
+        XCTAssertEqual(row["category"] as? String,"Compilers")
+      }
+      let json = String(decoding:try canonical(remote),as:UTF8.self)
+      XCTAssertFalse(json.contains(run))
+      XCTAssertFalse(json.contains("private-wrapper"))
     }
   }
 

@@ -150,6 +150,16 @@ if(WIN32)
     target_link_libraries(disk_audit_windows_test PRIVATE advapi32)
     add_test(NAME disk-audit-windows COMMAND disk_audit_windows_test)
     set_tests_properties(disk-audit-windows PROPERTIES TIMEOUT 15)
+    # Synthetic PnP list and IOCTL replies, including removal and timeout.
+    # No device discovery, PowerShell checks or physical disk access.
+    add_executable(storage_device_windows_test ../Tests/StorageDeviceWindows.c
+        ../SharedCore/StorageDevice.c ../SharedCore/FleetPrivacy.c)
+    set_target_properties(storage_device_windows_test PROPERTIES
+        C_STANDARD 11 C_STANDARD_REQUIRED TRUE AUTOMOC OFF AUTOUIC OFF)
+    target_include_directories(storage_device_windows_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
+    target_link_libraries(storage_device_windows_test PRIVATE bcrypt)
+    add_test(NAME storage-device-windows COMMAND storage_device_windows_test)
+    set_tests_properties(storage-device-windows PROPERTIES TIMEOUT 15)
 endif()
 if(AGENTMETER_CLI_ONLY)
     return()
@@ -173,8 +183,10 @@ endif()
 
 # Exercise the actual panel widgets against a temporary Swift history.
 qt_add_executable(panel_tests ../Tests/PanelTests.cpp)
-target_compile_definitions(panel_tests
-    PRIVATE STORAGE_PANEL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../Tests/storage-panel.fixture")
+qt_add_resources(panel_tests "storage_qa"
+    PREFIX "/qa" BASE "${CMAKE_CURRENT_SOURCE_DIR}/../Tests"
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/../Tests/storage-panel.fixture")
+target_compile_definitions(panel_tests PRIVATE STORAGE_PANEL_FIXTURE=":/qa/storage-panel.fixture")
 target_link_libraries(panel_tests
     PRIVATE
         MeterEngine

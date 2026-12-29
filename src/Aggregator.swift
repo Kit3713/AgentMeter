@@ -229,8 +229,9 @@ final class Aggregator {
   private func publish(gui:Bool,history:(([String:Any])->Void)?,completion:@escaping (String)->Void) {
       var observed: Impact?
       if !gui, let history {
-        observed = measure()
-        history(FleetSync.observe(observed.map(StorageWatch.shared.reading), now:epoch()))
+        let impact = measure()
+        observed = impact
+        history(FleetSync.observe(impact:impact,now:epoch()) { StorageWatchMeter.local(impact) })
       }
       guard let role=HubRole.load() else { completion(""); return }
       if role.phone && !self.serving {

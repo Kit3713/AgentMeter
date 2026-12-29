@@ -2,7 +2,9 @@
 
 Start with [ordinary Fleet setup](../FLEET.md) to read an existing computer, private shared folder or linked aggregator. **Observation is the default.** An existing Fleet link, phone URL, machine ID or tag grants no control rights.
 
-Open **Management** in the desktop analysis workspace. **Machines** shows the local installation and cached computers. Select a row to inspect its route, version, age and AI CPU over the last hour. A dash marks a missing reading. A short colored bar can represent a measured zero. **Access** lists grants on this computer. **Audit** lists recent requests and outcomes. Refreshing this panel reads the local cache. Operations that contact a machine name that machine during review.
+Open **Fleet → Management**. **Machines** shows the local installation and cached computers. Select a row to inspect its route, version, age and AI CPU over the last hour. A dash marks a missing reading. A short colored bar can represent a measured zero. **Access** lists grants on this computer. **Audit** lists recent requests and outcomes. Refreshing this panel reads the local cache. Operations that contact a machine name that machine during review.
+
+To use another machine’s tools, select the enrolled machine in the sidebar or choose **Tools** in Management. See [desktop navigation](fleet-tools-ui.md), [CLI reports and filters](fleet-tools.md) and [saved views and coverage](fleet-coverage.md). A headless server can answer the same requests through its installed CLI. Keep its collector running if you want continuous history.
 
 ## Inspect the cache
 
@@ -72,13 +74,48 @@ agentmeter manage preview studio interval 120
 
 | Role ceiling | Possible permissions |
 |---|---|
-| `observer` | `history` for resource samples, `usage` for aggregate traffic, `details` for opaque model, session and helper groups |
-| `operator` | Observer permissions plus `configuration` for polling interval, `maintenance` for suspend and resume, `runtime` for guarded model residency |
-| `administrator` | Operator permissions plus `update` for approved CLI slots |
+| `observer` | `history`, `usage` and `details` for synchronization. `insights`, `storage` and `costs` for individual inspections |
+| `operator` | Observer permissions plus `configuration` for polling, `maintenance` for suspension, `runtime` for model residency and separate `storage-control`, `costs-control`, `index-control` and `incident-control` grants |
+| `administrator` | Operator permissions plus `update` for approved CLI slots and `storage-purge` for imported drive records |
 
 The local enrollment limits the controller. The target grant further narrows permissions and expires after 1–720 hours, default 24. Use `manage label studio --group lab --tags gpu,east --apply` to organize machines. A dash clears a group or tags. Groups can filter the view. They cannot broadcast a command. Each preview addresses exactly one installation.
 
 The remote control request uses a fixed SSH command prefix and a bounded encoded data record. The forced command checks the actor, operation, request age and target. Unknown operations fail closed. No credentials, arbitrary shell commands, session titles or prompt data belong in these records. The requested model or version and opaque IDs may be visible in local process listings and SSH logs.
+
+### Read a tool or approve an action
+
+On the reporter, grant just the scopes required for the task. A new grant replaces the previous one. For example, `--allow storage` lets an observer inspect existing storage reports. An operator with `--allow storage,storage-control` can also request a check or schedule. The `actions` array in `manage tools HOST --json` lists each operation’s `requiresAll` permissions and any `requiresForCosts` additions. An eligible enrollment can still lack the target’s grant.
+
+Start with a short period and check the machine, coverage and observation time. Replace `studio` with your alias. For an unattended script, pin the reviewed installation with `--expected-id MACHINE` on inspection and preview.
+
+~~~sh
+agentmeter manage tools studio --json
+agentmeter manage inspect studio storage --since 7d --source live --json
+agentmeter manage inspect studio storage writers --by run --since 7d --source live --json
+agentmeter manage inspect studio storage writers --by chain --since 7d --filter-by run --filter KEY --source live --json
+agentmeter manage inspect studio storage health --source live --json
+agentmeter manage inspect studio storage folders --source live --json
+~~~
+
+Copy `KEY` from one run in the preceding report. The selector identifies an observed process launch. An agent can launch several builds in a single conversation. A folder ID identifies one directory already approved by the reporting user. The controller never sends a path. Grant changes can invalidate old identifiers.
+
+| Preview after `agentmeter manage preview studio` | What the target does on approval |
+|---|---|
+| `write-budget 1.25` or `write-budget off` | Set or remove the weekly write warning in decimal TB. No process is stopped. |
+| `health-schedule 24`, `footprint-schedule 6` | Set a drive or known-tool scan interval. Use `6`, `24` or `off` for each. |
+| `folder-schedule FOLDER_ID 24` | Set the same interval choices on one registered project. Working-directory matching requires local consent. |
+| `health-refresh` | Read available health counters. A check can wake a drive and will use existing privileges. |
+| `footprint-scan` | Measure known AI tool data using file metadata. |
+| `folder-scan FOLDER_ID 5000`, `folders-scan 5000` | Measure one selection or all registered folders, sharing a budget of 1–30,000 ms. Default 5,000 ms. |
+| `disk-audit 5` | Start a single 1–30 second check. Windows observes system disk events in memory. Linux needs isolated cgroup v2 accounting. Mac compares process, disk and NVMe counters. |
+
+For example, review `agentmeter manage preview studio health-refresh --json`. Check the target, the effect, the required permissions and the expiry. To approve only that check, run `agentmeter manage apply studio REQUEST --apply` with the returned ID. Inspect `manage status studio REQUEST` for its receipt and read `manage inspect studio storage health --source live --json` again. A verified operation can return partial or unavailable evidence. A confirmed refresh and a supported wear reading are separate facts.
+
+For a disk audit, inspect `measurement` in the receipt. Windows distinguishes completed request bytes, verified issuing threads, unmatched writes and lost events. Mac shows sampled and unpaired processes separately. Linux reports only the eligible groups and disks. `otherWriterBytes` covers linked bytes omitted from the ranking. `unassignedWriteBytes` describes requests without confirmed AI ownership. The check cannot measure how much flash wear belongs to an application. [Storage](storage.md) explains the scope of each counter.
+
+Only an administrator with all three permissions `storage,storage-control,storage-purge` can preview `health-clear`. This operation permanently forgets the reporter’s imported readings, including older values. The preview is bound to that batch. A replacement invalidates the review. Native health observations, source reports and project files remain untouched. Re-import the original reports locally to restore those readings.
+
+For costs, backups, indexing, alerts and acknowledgement intervals, see [managed finance and incidents](managed-finance.md). Cost incidents require both cost permissions in addition to `insights,incident-control`. A budget or incident read never consumes a pending notice.
 
 ### Retire a controller or machine
 

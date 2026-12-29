@@ -530,10 +530,19 @@ final class Archive: IndexDatabase {
     result["partial"] = meta["partial"].map { $0 != 0 } as Any? ?? NSNull()
     return result
   }
-  func visitLoads(_ start:Int, _ end:Int, _ visit:(Load) throws -> Void) throws {
+  func visitLoads(_ start:Int, _ end:Int, storage:StorageEvidence.Detail = .all,
+                  detailIn:Range<Int>? = nil, _ visit:(Load) throws -> Void) throws {
     let decoder = JSONDecoder()
-    try rows("SELECT data FROM machine WHERE t>=\(start) AND t<\(end) ORDER BY t") { s in
-      if let item = try? decoder.decode(Load.self, from: Data(string(s, 0).utf8)) {
+    decoder.userInfo[StorageEvidence.detailKey] = storage
+    let totals = JSONDecoder()
+    totals.userInfo[StorageEvidence.detailKey] = StorageEvidence.Detail.totals
+    // A weekly budget or drive baseline may extend beyond the visible report.
+    // Keep one indexed pass but avoid allocating detail arrays in that tail.
+    try rows("SELECT t,data FROM machine WHERE t>=\(start) AND t<\(end) ORDER BY t") { s in
+      guard let bytes = sqlite3_column_text(s,1) else { return }
+      let data = Data(bytes:bytes,count:Int(sqlite3_column_bytes(s,1)))
+      let reader = detailIn?.contains(int(s,0)) == false ? totals : decoder
+      if let item = try? reader.decode(Load.self,from:data) {
         try visit(item)
       }
     }

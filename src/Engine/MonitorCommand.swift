@@ -4,6 +4,12 @@ import Foundation
 /// standalone command and the Qt host. A scan is always explicit. It never
 /// publishes a second collector's state or triggers a provider request.
 enum MonitorCommand {
+  /// Preserve the normal visibility policy and ranking for compact reports
+  /// while allowing a caller to select by private IDs before the row limit.
+  struct SessionSelection {
+    let include:(Agent) throws -> Bool
+    let evidence:((Agent,ExecutionSnapshot) -> ObjectMap)?
+  }
   static let help = [
     "summary":"agentmeter summary [--compact] [--json] [--scan]   Current token usage, quota windows and activity.",
     "-q":"agentmeter -q [--json] [--scan]   Concise quota, pace and activity summary.",
@@ -88,7 +94,7 @@ enum MonitorCommand {
     }
   }
 
-  static func run(_ name:String, _ args:[String], now:Int) throws -> ObjectMap {
+  static func run(_ name:String, _ args:[String], now:Int, selection:SessionSelection? = nil) throws -> ObjectMap {
     let opts = try Options(name,args)
     if name == "sources" {
       let data = sources.indices.map { i -> [String:String] in
@@ -132,7 +138,7 @@ enum MonitorCommand {
     }
     switch name {
     case "agents":
-      let agents = try sessions(s,opts,now:now,flags:flags)
+      let agents = try sessions(s,opts,now:now,flags:flags,selection:selection)
       result.merge(agents) { _,new in new }
       return result
     case "brief":
@@ -209,14 +215,16 @@ enum MonitorCommand {
     }
   }
 
-  private static func sessions(_ s:Meter, _ opts:Options, now:Int, flags:String) throws -> ObjectMap {
+  private static func sessions(_ s:Meter, _ opts:Options, now:Int, flags:String,
+                               selection:SessionSelection?) throws -> ObjectMap {
     if opts.view == "attention" && s.quietReview == nil { throw EngineFailure("Update the dashboard to enable attention checks.",2) }
     if opts.view == "waiting" && s.waiting == nil { throw EngineFailure("This collector did not report waiting sessions.",2) }
     let candidates = opts.view == "waiting" ? s.waiting ?? [] : s.recent + (opts.view == "attention" ? s.quietReview ?? [] : [])
     let names = opts.compact && opts.filter.isEmpty ? [:] : (try? Archive(resolveSessions:false))?.names() ?? [:]
-    let matches = candidates.filter { a in
-      a.visible(opts.view,now:s.updated,waiting:opts.view == "waiting") &&
-        a.matches(opts.filter,title:names[a.id] ?? "")
+    let matches = try candidates.filter { a in
+      guard a.visible(opts.view,now:s.updated,waiting:opts.view == "waiting"),
+            a.matches(opts.filter,title:names[a.id] ?? "") else { return false }
+      return try selection?.include(a) ?? true
     }.sorted { $0.last == $1.last ? $0.id < $1.id : $0.last > $1.last }
     let shown = Array(matches.prefix(opts.limit ?? matches.count))
     let totals = s.activityTotals
@@ -229,8 +237,13 @@ enum MonitorCommand {
       a.activityState(now:s.updated,waiting:opts.view == "waiting")
     }
     if opts.compact {
+      let snapshot = selection?.evidence.map { _ in
+        ExecutionSnapshot(now:now,meter:s,impact:ExecutionSnapshot.read(Impact.self,Impact.file))
+      }
       result["sessions"] = shown.map { a -> ObjectMap in
-        ["id":a.id,"key":keys[a.provider],"model":a.model,"state":state(a),"last":a.last,"tokens":a.counts.total]
+        var row:ObjectMap = ["id":a.id,"key":keys[a.provider],"model":a.model,"state":state(a),"last":a.last,"tokens":a.counts.total]
+        if let snapshot, let extra = selection?.evidence?(a,snapshot) { row.merge(extra) { existing,_ in existing } }
+        return row
       }
     } else if opts.json {
       guard var rows = try JSONSerialization.jsonObject(with:JSONEncoder().encode(shown)) as? [ObjectMap] else {

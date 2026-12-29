@@ -110,6 +110,7 @@ bool preview(QWidget &panel, const QString &name)
         if (panel.width() > width || panel.height() > 650) {
             rejectedPreview = panel.size();
             qWarning() << name << "requires" << panel.size() << "at width" << width;
+            if (!prefix.isEmpty()) panel.grab().save(prefix + "-" + name + "-rejected.png");
             return false;
         }
         const auto capture = panel.grab();
@@ -994,12 +995,12 @@ int run()
     if (!laboratory()) return 7;
     if (!analytics()) return 8;
     if (!fleet()) return 9;
-    if (!FleetToolsPanels::run([](auto done){return waitFor(done);},preview)) return 16;
     if (!discovery()) return 10;
     if (!FinanceWidgets::run()) return 12;
     if (!timeline()) return 13;
     if (!storage()) return 14;
     if (!storageAuditDialog()) return 15;
+    if (!FleetToolsPanels::run([](auto done){return waitFor(done);},preview)) return 16;
     if (!retention()) return 11;
     return 0;
 }
@@ -1022,7 +1023,7 @@ int main(int argc, char **argv)
         const auto glyphs = QRawFont::fromFont(app.font(), QFontDatabase::Latin).glyphIndexesForString(QStringLiteral("Wi"));
         const bool fonts = glyphs.size()==2 && glyphs.first() && glyphs.last() && glyphs.first()!=glyphs.last();
         const bool native = app.platformName()=="windows";
-        const int result = native && !fonts ? 17 : run();
+        const int result = (native || !qEnvironmentVariableIsEmpty("AGENTMETER_TEST_VIEW")) && !fonts ? 17 : run();
         if (result) {
             // A Windows Qt warning can go to the debugger instead of CTest.
             // Only numbers from this synthetic test cross the process boundary.
@@ -1044,10 +1045,11 @@ int main(int argc, char **argv)
         env.insert(key, dir.path());
     env.remove("CODEX_HOME");
     env.remove("CLAUDE_CONFIG_DIR");
-    // The Windows offscreen plugin lacks installed system fonts. Require the
-    // real plugin for CI previews, including the initial CTest run.
+    // Only CI previews use native windows. The same fixture can be taken to
+    // an installed Windows desktop and run offscreen with its system fonts.
 #ifdef Q_OS_WIN
     const bool nativePreview = env.value("GITHUB_ACTIONS") == "true" && !env.value("AGENTMETER_TEST_VIEW").isEmpty();
+    if (!nativePreview) env.insert("QT_QPA_FONTDIR", QDir(env.value("SystemRoot")).filePath("Fonts"));
 #else
     const bool nativePreview = false;
 #endif

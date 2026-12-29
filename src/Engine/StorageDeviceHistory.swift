@@ -158,17 +158,23 @@ enum StorageDeviceStore {
     catch { throw failure }
   }
 
-  static func clearImport() throws {
+  static func clearImport(matching: ((StorageDeviceHistory) throws -> Bool)? = nil) throws {
     let url = file(imported:true)
-    guard fm.fileExists(atPath:directory.path) else { return }
+    guard fm.fileExists(atPath:directory.path) else {
+      if matching != nil { throw FleetOperator.changed }
+      return
+    }
     do {
       try ready()
       try IndexLease.withLock(url) {
-        guard fm.fileExists(atPath:url.path) else { return }
+        if let matching {
+          guard let current = try read(imported:true), try matching(current) else { throw FleetOperator.changed }
+        } else if !fm.fileExists(atPath:url.path) { return }
         guard try fm.attributesOfItem(atPath:url.path)[.type] as? FileAttributeType == .typeRegular else { throw failure }
         try fm.removeItem(at:url)
       }
-    } catch IndexDatabase.Failure.busy { throw EngineFailure("An import is being saved. Try again.",2) }
+    } catch let error as EngineFailure { throw error }
+    catch IndexDatabase.Failure.busy { throw EngineFailure("An import is being saved. Try again.",2) }
     catch { throw failure }
   }
 }

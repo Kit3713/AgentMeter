@@ -6,6 +6,7 @@ enum FinanceCommand {
   agentmeter finance settings | validate | backups
   agentmeter finance set [--api-budget USD|off] [--kwh-usd USD|off]
           [--hardware-usd USD --months N --from YYYY-MM [--share PERCENT]] [--apply [--revision TAG]]
+  agentmeter finance set --hardware-usd off [--apply [--revision TAG]]
   agentmeter finance configure --file FILE.json [--history] [--apply [--revision TAG]]
   agentmeter finance restore BACKUP [--apply [--revision TAG]]
 

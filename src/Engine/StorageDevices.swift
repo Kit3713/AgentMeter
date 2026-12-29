@@ -116,12 +116,20 @@ enum StorageDevices {
     let maximum = Int32(AM_STORAGE_DEVICE_LIMIT)
     var raw = Array(repeating:AMStorageNVMe(),count:Int(maximum))
     var coverage = AMStorageCoverage()
+    #if os(Windows)
+    var timedOut:Int32 = 0
+    let n = am_storage_windows_nvme(&raw,maximum,&coverage,key,key.count,&timedOut)
+    #else
     let n = am_storage_nvme_tagged(&raw,maximum,&coverage,key,key.count)
+    #endif
     let readings = raw.prefix(Int(n)).map { StorageDeviceReading.nvme($0,source:source,now:now) }
     var snapshot = StorageDeviceHistory(sampledAt:now,current:readings,denied:Int(coverage.denied),
       unavailable:Int(coverage.unavailable),truncated:coverage.truncated != 0)
     #if os(Windows)
-    if readings.isEmpty {
+    snapshot.timedOut = timedOut != 0
+    // Never merge anonymous reliability rows with a partial SMART inventory.
+    // A timed-out driver should not be queried again by another provider.
+    if readings.isEmpty && !snapshot.timedOut && !snapshot.truncated {
       var buffer = [UInt8](repeating:0,count:16_384)
       let count = am_storage_reliability(&buffer,16_384)
       if count > 0 {

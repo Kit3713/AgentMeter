@@ -23,6 +23,7 @@ enum FleetCapability: String, Codable, CaseIterable {
   // acquires permission to read a new family of reports.
   case storage, insights, costs
   case storageControl = "storage-control", costControl = "costs-control"
+  case storagePurge = "storage-purge"
   case indexControl = "index-control", incidentControl = "incident-control"
 }
 
@@ -50,6 +51,7 @@ struct FleetGrant: Codable, Equatable {
       (!allow.contains(.usage) || allow.contains(.history)) &&
       (!allow.contains(.details) || allow.contains(.usage)) &&
       (!allow.contains(.storageControl) || allow.contains(.storage)) &&
+      (!allow.contains(.storagePurge) || allow.contains(.storageControl)) &&
       (!allow.contains(.costControl) || allow.contains(.costs)) &&
       (allow.isDisjoint(with:[.indexControl,.incidentControl]) || allow.contains(.insights)) &&
       (1...4_102_444_800).contains(expires)

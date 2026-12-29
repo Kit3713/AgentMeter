@@ -131,6 +131,7 @@ struct Report {
       agentmeter summary [--compact] [--json] [--scan]   activity, usage and valid limits
       agentmeter discover --help      find private services on supported networks
       agentmeter manage --help        inventory and optional authorised actions
+      agentmeter manage wait --help   wait locally for a fresh quota from one enrolled machine
       agentmeter claude [--json]       Claude totals and primary quota feed status
       agentmeter brief [--json]        busiest tools, system and local runtime impact
       agentmeter report --help         headless resource and optional usage reports
@@ -240,6 +241,7 @@ struct Report {
         "accounts":"[--provider claude|codex | --account KEY] [--models] [--scan] [--json] or add, remove, link, unlink",
         "helpers":"--json [--account KEY] [--session ID] [--limit N] today by Claude helper, including parent / unattributed",
         "wait":waitGuide,
+        "manageWait":FleetQuotaWait.help,
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
         "agents":"--view recent|running|attention|waiting, --filter TEXT, review counts, machine-wide totals, busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",
@@ -608,7 +610,7 @@ struct Report {
       }
     }
     let profile = details && byModel
-    var overall = Values()
+    var overall = Values(), previousOverall = Values()
     let prior = start - (end - start)
     if compare && prior < 0 { throw EngineFailure("Select a bounded period to compare.") }
     var allowed = Set(sources.indices.filter { sources[$0].enabled })
@@ -679,9 +681,10 @@ struct Report {
         let price = pair || details || metric == "api-microusd" ? f.cost : nil
         if f.time < start {
           past[key, default: Values()].add(f.counts, at:f.time, price:price)
+          if includeRank && compare { previousOverall.add(f.counts,at:f.time,price:price) }
         } else {
           current[key, default: Values()].add(f.counts, at:f.time, price:price, profile:profile, window:profile ? start..<end : nil)
-          if details { overall.add(f.counts, at:f.time, price:price) }
+          if details || (includeRank && compare) { overall.add(f.counts, at:f.time, price:price) }
         }
       }
     } catch { throw EngineFailure("Unable to read local history.", 2) }
@@ -732,15 +735,16 @@ struct Report {
     }
     let showCoverage = Report.extras.contains(metric) ||
       ["api-microusd","cache-rate","cached","cache-reads","write","thinking","write-share","thinking-share"].contains(metric)
-    var rows = [[String: Any]]()
-    for name in labels.prefix(limit) {
-      let latest = current[name] ?? Values()
-      let earlier = past[name] ?? Values()
+    func rowFor(_ name:String,_ latest:Values,_ earlier:Values) -> [String:Any] {
       let value = latest.value(metric)
       let old = earlier.value(metric)
       var row: [String: Any] = ["key": name, "value": value as Any? ?? NSNull()]
       if let title = names[name] { row["name"] = title }
-      if showCoverage {
+      if includeRank {
+        row["records"] = latest.requests
+        row["total"] = latest.counts.total
+      }
+      if showCoverage || includeRank {
         row["known"] = latest.known(metric)
         row["requests"] = latest.requests
         if compare {
@@ -753,10 +757,16 @@ struct Report {
         if let a = value, let b = old, latest.known(metric) == latest.requests,
            earlier.known(metric) == earlier.requests { row["delta"] = a - b }
       }
-      rows.append(row)
+      return row
     }
-    return ["from":start, "until":end, "metric":metric, "by":group, "matches":labels.count,
-            "rows":rows, "warnings":warnings]
+    let rows = labels.prefix(limit).map { rowFor($0,current[$0] ?? Values(),past[$0] ?? Values()) }
+    var report:ObjectMap = ["from":start,"until":end,"metric":metric,"by":group,"matches":labels.count,
+                            "rows":rows,"warnings":warnings]
+    if includeRank && compare {
+      report["overall"] = rowFor("All matched",overall,previousOverall)
+      report["comparison"] = ["from":prior,"until":start]
+    }
+    return report
   }
 
   static func table(_ result:[String:Any], compare:Bool) -> String {

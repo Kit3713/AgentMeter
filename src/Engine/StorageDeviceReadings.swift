@@ -126,8 +126,7 @@ struct StorageDeviceReading: Codable {
     case .imported: return "imported device"
     case .linux: return "NVMe sensor"
     case .smartd: return "logged NVMe device"
-    case .reliability: return "physical device"
-    case .windows: return "system volume NVMe device"
+    case .reliability, .windows: return "physical device"
     default: return "NVMe controller"
     }
   }

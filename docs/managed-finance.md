@@ -10,9 +10,10 @@ The target owner grants access to a specific controller. Use an operator or admi
 |---|---|---|
 | `api-budget USD` or `api-budget off` | `costs,costs-control` | The monthly API-equivalent budget across projects. Other budgets stay intact. |
 | `power-rate USD` or `power-rate off` | `costs,costs-control` | The local cost model's USD per kWh. Metered energy and hardware settings stay intact. |
-| `update-index` | `insights,index-control` | One incremental import from local sources, with a 1,000 ms work budget. |
+| `hardware-cost USD MONTHS YYYY-MM [PERCENT]` or `hardware-cost off` | `costs,costs-control` | Amount, amortization period, start month and share allocated to AI. Electricity and observed bills stay intact. |
+| `update-index [MILLISECONDS]` | `insights,index-control` | One incremental import from local sources, with a 1,000 ms default work budget. |
 | `backup-index` | `insights,index-control` | One verified backup of the local archive. This consumes space on the target. |
-| `poll-incidents` | `insights,incident-control` | One local poll using the standard one-hour cooldown. This can consume due and recovered notices. |
+| `poll-incidents [SECONDS]` | `insights,incident-control` | One local poll of due and recovered notices. Cost notices additionally require `costs,costs-control`. |
 
 For example, to grant cost controls for one hour, substitute the controller's installation ID for `CONTROLLER_ID` on the target. Review each grant before applying it. A grant replaces the existing grant for that controller.
 
@@ -22,6 +23,8 @@ agentmeter manage grant CONTROLLER_ID --role operator --allow costs,costs-contro
 ```
 
 For an operation on the same computer, grant `self` and select `@local` in place of the host name. Both paths use the same checks. Ordinary [local finance commands](finance.md) remain available to the owner.
+
+For example, `agentmeter manage preview studio hardware-cost 1200 36 2026-12 60` allocates 60% of a $1,200 purchase over 36 months starting December 2026. This contributes $20 per full month during that period. Use a lifetime of 1–600 months and an allocation from 0 through 100 percent. Omitting the allocation uses 100 percent. Use `hardware-cost off` to remove that estimate. Both changes support recovery.
 
 ## Review and apply a change
 
@@ -57,15 +60,21 @@ The following examples are independent previews. Each needs its own permission, 
 ```sh
 agentmeter manage preview studio update-index
 agentmeter manage preview studio backup-index
-agentmeter manage preview studio poll-incidents
+agentmeter manage preview studio poll-incidents 900
 ```
 
-An import observes the same writer lock as the desktop collector. It does not query providers. The budget is checked between chunks and files. Opening or migrating the archive can take additional time. A verified update means one pass completed. Use `agentmeter manage inspect studio index status --source live` to check coverage and whether work remains.
+An import observes the same writer lock as the desktop collector. It does not query providers. You can request 1–30,000 milliseconds of import work per approval. The budget is checked between chunks and files. Opening or migrating the archive can take additional time. A verified update means one pass completed. Use `agentmeter manage inspect studio index status --source live` to check coverage and whether work remains.
 
 Before creating a backup, review the current index size rounded up to the next MiB. The estimate covers database pages, including committed SQLite changes. Filesystem allocation and temporary work can require additional space. If the rounded size changes before the operation, review a new preview. A backup checks and copies the archive on the target. It can take longer than an import pass. No archive data travels back with the ticket.
 
-To read findings without consuming notices, use `agentmeter manage inspect studio incidents --source live`. The separate poll action advances local notification state and leaves existing acknowledgements intact. An empty result can reflect incomplete coverage.
+To read findings without consuming notices, use `agentmeter manage inspect studio incidents --source live`. Read cost findings separately with `agentmeter manage inspect studio incidents costs --source live` and the `costs` grant. An empty result can reflect incomplete coverage.
 
-These one-time operations have no remote inverse. The controller cannot supply a source path, request archive restoration, modify retention, fetch backup files or start a recurring monitor through this interface. If a request becomes uncertain, check its status and the target's audit before requesting another operation.
+The example poll uses a 15-minute cooldown, equivalent to `agentmeter incidents poll --cooldown 900` on the target for the permitted findings. Supply whole seconds from `60` through `86400` without leading zeros, or omit the value for one hour. The interval applies only to active notices consumed by this poll. Existing cooldowns and acknowledgements stay in effect. Polling also dismisses measured recoveries in scope.
+
+Cost notices stay pending unless the same controller also holds both `costs` and `costs-control` on the target. The poll receipt confirms the operation without listing findings, counts or amounts.
+
+To mute one cost finding for 15 minutes, copy its managed ID from the live cost report and preview `agentmeter manage preview studio incident-ack INCIDENT_ID 900`. To resume notifications early, preview `agentmeter manage preview studio incident-unack INCIDENT_ID`. Each change needs a separate approval and the same four permissions. Refresh the report after a grant changes because the previous IDs expire.
+
+These one-time operations have no remote inverse. An index-control grant cannot restore an archive, change retention or fetch backup files. If a request becomes uncertain, check its status and the target's audit before requesting another operation.
 
 [Isolated tests](../Tests/Portable/FleetFinanceActionTests.swift) cover both local management and the typed controller-to-reporter exchange without opening a network connection.
