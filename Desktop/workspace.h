@@ -74,6 +74,16 @@ class SectionTabs final : public QWidget {
         const bool restoreFocus = tabs->hasFocus() || chooser->hasFocus();
         tabs->setVisible(!compact);
         chooser->setVisible(compact);
+        if (!compact) {
+            // Resizing a newly populated QTabBar can change the first and
+            // last tab's style margins. Ask for the final hint after that
+            // resize, while the selector still owns its toolbar space.
+            layout()->activate();
+            if (tabs->width() < tabs->sizeHint().width()) {
+                tabs->updateGeometry();
+                layout()->activate();
+            }
+        }
         if (restoreFocus) (compact ? static_cast<QWidget *>(chooser) : tabs)->setFocus();
         if (compact != (tabs->sizeHint().width() > width()))
             QMetaObject::invokeMethod(this, &SectionTabs::fit, Qt::QueuedConnection);
@@ -133,13 +143,9 @@ public:
             chooser->setCurrentIndex(i);
             break;
         }
-        // Invalidate the cached layout item after the first/last-tab style
-        // margins settle. Switching between sections with different counts
-        // can otherwise clip the last tab even when there is ample space.
-        QMetaObject::invokeMethod(this,[this] {
-            tabs->updateGeometry();
-            fit();
-        }, Qt::QueuedConnection);
+        // Invalidate the old section's cached size before fitting. A
+        // queued update can run before the parent toolbar has reflowed.
+        tabs->updateGeometry();
         setVisible(entry.tabs.size() > 1);
         fit();
     }

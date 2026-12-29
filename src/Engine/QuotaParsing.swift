@@ -112,7 +112,7 @@ enum ClaudeFeed {
         let last = lastEmpty() ?? 0
         if last <= 0 || last > now || now - last >= 300 {
           try ensureSupport()
-          try Data(String(now).utf8).write(to:heartbeat,options:.atomic)
+          try StateFile.replace(Data(String(now).utf8),to:heartbeat)
         }
       }
       return ["changed":false]
@@ -208,7 +208,7 @@ enum ClaudeFeed {
     // Preserve the legacy provider slot in each account's separate receipt.
     var next = update.rows
     for i in next.indices { next[i].provider = 1 }
-    try JSONEncoder().encode(next).write(to:file, options:.atomic)
+    try StateFile.replace(JSONEncoder().encode(next),to:file)
   }
   static func lastEmpty() -> Int? {
     guard let info = try? heartbeat.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey]),

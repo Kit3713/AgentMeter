@@ -95,8 +95,27 @@ enum StorageFootprint {
         "partial":partial,"stale":at > now+5 || now-at > 86400,
         "history":points.map(\.json),"rows":rows.map(\.json),"note":note]
       result["largestIncrease"] = StorageFootprint.largestIncrease(result)
+      result["homeUsedChangeBytes"] = StorageFootprint.usedChange(result)
       return result
     }
+  }
+
+  /// The chart can show a week of device counters while the two completed
+  /// folder scans are only an hour apart. Compare like endpoints here. The
+  /// two quantities overlap and do not identify who wrote the other files.
+  static func usedChange(_ report:ObjectMap) -> Int? {
+    guard report["state"] as? String == "reported", report["partial"] as? Bool == false,
+          let history = report["history"] as? [ObjectMap], history.count >= 2,
+          let first = history.dropLast().last, let last = history.last,
+          let from = first["at"] as? Int, let until = last["at"] as? Int, from > 0, until > from,
+          report["baselineAt"] as? Int == from, report["at"] as? Int == until,
+          let before = first["usedBytes"] as? Int, before >= 0,
+          let after = last["usedBytes"] as? Int, after >= 0, report["usedBytes"] as? Int == after,
+          let previous = first["allocatedBytes"] as? Int, previous >= 0,
+          let current = last["allocatedBytes"] as? Int, current >= 0,
+          report["allocatedBytes"] as? Int == current,
+          report["growthBytes"] as? Int == current - previous else { return nil }
+    return after - before
   }
 
   /// Rank the measured increase, independent of current folder size or net

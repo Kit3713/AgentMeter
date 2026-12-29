@@ -475,6 +475,7 @@
     "logicalBytes": 402000000000,
     "sharePct": 24.96,
     "growthBytes": 21800000000,
+    "homeUsedChangeBytes": 77200000000,
     "largestIncrease": {
       "label": "Local models",
       "growthBytes": 18000000000,

@@ -202,8 +202,8 @@ final class DesktopSession {
           response["localRates"] = rates(view.localRates)
           if collecting && !update.busy && (now-lastPublish >= 15 || now < lastPublish) {
             do {
-              try JSONEncoder().encode(impact).write(to:Impact.file, options:.atomic)
-              try JSONEncoder().encode(meter).write(to:cache,options:.atomic)
+              try StateFile.replace(JSONEncoder().encode(impact),to:Impact.file)
+              try StateFile.replace(JSONEncoder().encode(meter),to:cache)
               lastPublish = now
             } catch { response["cacheError"] = true }
           }

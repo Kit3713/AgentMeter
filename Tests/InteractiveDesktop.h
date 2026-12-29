@@ -37,7 +37,8 @@ class DesktopExercise final : public QObject {
                      + QByteArray::number(int(picker->isVisible()))
                      + ", room " + QByteArray::number(tabs->parentWidget()->width())
                      + ", hint " + QByteArray::number(tabs->sizeHint().width())
-                     + ", fonts " + QByteArray::number(int(realGlyphs(tabs)));
+                     + ", fonts " + QByteArray::number(int(realGlyphs(tabs)))
+                     + ", tab width " + QByteArray::number(tabs->width());
         }
         QFile report(TestProfile::data() + "/window-failure");
         if (report.open(QIODevice::WriteOnly | QIODevice::NewOnly)) report.write(message);
@@ -83,7 +84,27 @@ class DesktopExercise final : public QObject {
         if (!tabs->isVisible() || chooser->isVisible()) return false;
         spacer.setFixedWidth(usage - activity);
         row.activate();
-        return !tabs->isVisible() && chooser->isVisible() && chooser->currentText() == "History";
+        if (tabs->isVisible() || !chooser->isVisible() || chooser->currentText() != "History") return false;
+
+        // Change both the dashboard size and section before the next
+        // layout. In the failing order, queued calls run before the parent
+        // assigns Activity its 870 pixels on the wider toolbar.
+        spacer.setFixedWidth(150);
+        host.resize(690, 300);
+        bar.display(Dashboard::Page::Management);
+        row.activate();
+        QCoreApplication::sendPostedEvents(&bar, QEvent::MetaCall);
+        bar.layout()->activate();
+        if (chooser->currentText() != "Management") return false;
+        host.resize(1360, 860);
+        spacer.setFixedWidth(490);
+        bar.display(Dashboard::Page::Agents);
+        QCoreApplication::sendPostedEvents(&bar, QEvent::MetaCall);
+        row.activate();
+        bar.layout()->activate();
+        return tabs->isVisible() && !chooser->isVisible() && chooser->currentText() == "Agents"
+            && tabs->width() >= tabs->sizeHint().width()
+            && tabs->rect().contains(tabs->tabRect(0)) && tabs->rect().contains(tabs->tabRect(1));
     }
 
     struct Visit {
@@ -208,6 +229,10 @@ class DesktopExercise final : public QObject {
         if (!window->isVisible()) return;
         if (window->isMinimized() || heading->text() != "Fleet" || chooser->currentText() != "Management")
             return fail(__LINE__);
+        // Keep the owner and its socket alive through the second launcher's
+        // acknowledgement. The harness also checks that the original live
+        // CLI endpoint and collector survived the reopen before asking us to quit.
+        if (!QFileInfo::exists(TestProfile::data() + "/window-checked")) return;
         timer.stop();
         QCoreApplication::quit();
     }

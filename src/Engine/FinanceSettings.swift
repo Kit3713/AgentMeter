@@ -37,7 +37,8 @@ enum FinanceFile {
     if backup { try fm.moveItem(at: file, to: destination) }
     else if rename(file.path, destination.path) != 0 { throw CocoaError(.fileWriteUnknown) }
     #else
-    try data.write(to: destination, options: backup ? .withoutOverwriting : .atomic)
+    if backup { try data.write(to:destination,options:.withoutOverwriting) }
+    else { try StateFile.replace(data,to:destination) }
     #endif
   }
 

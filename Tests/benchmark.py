@@ -242,6 +242,39 @@ def summarize(samples):
     return dict(samples=len(samples), metrics=fields)
 
 
+def check_idle(report, sample, count, interval):
+    expected = {"bytes": 0, "events": 0, "samples": count}
+    failed = [key for key, value in expected.items() if report.get(key) != value]
+    if report.get("partial") is not False:
+        failed.append("partial")
+    minimum_ms = (count - 1) * interval * 900
+    if sample["elapsedMs"] < minimum_ms:
+        failed.append("elapsedMs")
+    if not failed:
+        return
+
+    # Index watch aggregates all polls. A partial pass can coexist with
+    # zero new bytes and the requested sample count. Keep the reason counters
+    # but never echo paths or arbitrary CLI output into a benchmark log.
+    def counter(values, key):
+        if key not in values:
+            return f"{key}=missing"
+        value = values[key]
+        if value is not None and type(value) not in (bool, int, float):
+            return f"{key}=invalid"
+        return f"{key}={json.dumps(value)}"
+
+    keys = (*expected, "partial", "files", "busy", "budgetExhausted", "offline",
+            "unreadable", "unfinished", "oversized", "interval", "durationMS")
+    observed = " ".join(counter(report, key) for key in keys)
+    measured = " ".join(counter(sample, key) for key in ("elapsedMs", "cpuMs"))
+    raise RuntimeError(
+        f"Idle watcher failed ({', '.join(failed)}). Expected bytes=0 events=0 samples={count} "
+        f"partial=false elapsedMs>={minimum_ms} at {interval}s intervals. "
+        f"Watcher reported {observed}. Process {measured}"
+    )
+
+
 def benchmark(binary, options):
     with tempfile.TemporaryDirectory(prefix="agentmeter benchmark ") as tmp:
         home = Path(tmp).resolve()
@@ -308,12 +341,8 @@ def benchmark(binary, options):
             if options.idle_count:
                 report = run("idle", "index", "watch", "--count", str(options.idle_count), "--interval",
                              str(options.interval), "--json", timeout=60 + options.idle_count * options.interval)
-                if (report.get("bytes") != 0 or report.get("events") != 0
-                        or report.get("samples") != options.idle_count or report.get("partial") is not False):
-                    raise RuntimeError("Idle watcher reread data or missed a poll")
+                check_idle(report, phases["idle"][0], options.idle_count, options.interval)
                 phases["idle"][0].update(consumedBytes=0, insertedEvents=0, polls=options.idle_count)
-                if phases["idle"][0]["elapsedMs"] < (options.idle_count - 1) * options.interval * 900:
-                    raise RuntimeError("Idle watcher returned before the requested interval")
         method = "index"
         if options.legacy:
             method = "legacy-rescan" if client == "qt" else "legacy-seeded-index"

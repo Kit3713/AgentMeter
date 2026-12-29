@@ -800,7 +800,11 @@ struct StorageView: View {
       }
       if let share { gauge(share / 100, DiskFormat.capacity) }
       if let growth = DiskFormat.value(footprint["growthBytes"]) {
-        reading("Since last complete scan", DiskFormat.change(growth))
+        reading("AI folders since last full scan", DiskFormat.change(growth))
+        if !partial, let homeChange = DiskFormat.value(footprint["homeUsedChangeBytes"]) {
+          reading("Home volume over same scans", DiskFormat.change(homeChange))
+            .help("Total space in use on the home volume includes other activity. The chart can cover a different period.")
+        }
         if !partial, let row = footprint["largestIncrease"] as? StorageRow,
            let name = row["label"] as? String, let size = DiskFormat.value(row["growthBytes"]), size > 0 {
           reading("Largest increase · " + name, DiskFormat.change(size))
@@ -864,7 +868,10 @@ struct StorageView: View {
         reading("Measured allocation", DiskFormat.bytes(snapshot["allocatedBytes"]))
         reading("Total used at scan", DiskFormat.bytes(snapshot["usedBytes"]))
         reading("Logical size", DiskFormat.bytes(snapshot["logicalBytes"]))
-        reading("Since previous scan", DiskFormat.change(snapshot["growthBytes"]))
+        reading("AI folders since last complete scan", DiskFormat.change(snapshot["growthBytes"]))
+        if let used = DiskFormat.value(snapshot["homeUsedChangeBytes"]) {
+          reading("Home volume over same scans", DiskFormat.change(used))
+        }
         if let previous = DiskFormat.value(snapshot["baselineAt"]) { reading("Previous scan", displayDates.stamp(previous)) }
         reading("Last scan", displayDates.stamp(snapshot["at"]))
         recentScans(snapshot)

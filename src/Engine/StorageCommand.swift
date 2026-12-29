@@ -87,6 +87,11 @@ enum StorageCommand {
       guard let top = data["largestIncrease"] as? ObjectMap, let name = top["label"] as? String else { return nil }
       return "Largest increase since prior complete scan · \(name) · +\(unit(top["growthBytes"]))"
     }
+    func scanComparison(_ data:ObjectMap) -> String? {
+      guard let home = data["homeUsedChangeBytes"] as? Int, let tools = data["growthBytes"] as? Int else { return nil }
+      func change(_ n:Int) -> String { (n > 0 ? "+" : "") + unit(n) }
+      return "Between complete scans · AI folders \(change(tools)) · Home volume used \(change(home))"
+    }
     if let rows = result["rows"] as? [ObjectMap], let note = result["note"] as? String {
       var lines = ["AI tool folders · \(result["state"] as? String ?? "unavailable")" +
                    (result["stale"] as? Bool == true ? " · stale" : "")]
@@ -95,9 +100,10 @@ enum StorageCommand {
         if let pct = result["sharePct"] as? Double {
           amount += String(format:" · %.2f%% of used space",pct) + " (\(unit(result["usedBytes"])))"
         }
-        if let growth = result["growthBytes"] as? Int { amount += " · Change \(unit(growth))" }
+        if scanComparison(result) == nil, let growth = result["growthBytes"] as? Int { amount += " · Change \(unit(growth))" }
         lines.append(amount)
       }
+      if let line = scanComparison(result) { lines.append(line) }
       if let line = growthLeader(result) { lines.append(line) }
       for row in rows {
         var line = "\(row["label"] as? String ?? "Folder") · \(unit(row["allocatedBytes"]))"
@@ -124,6 +130,7 @@ enum StorageCommand {
     lines.append(String(format:"Host coverage %.1f%% · Process coverage %.1f%%",s["coveragePct"] as? Double ?? 0,s["observerCoveragePct"] as? Double ?? 0))
     if let footprint = result["footprint"] as? ObjectMap, footprint["allocatedBytes"] is Int {
       lines.append("AI data allocated \(unit(footprint["allocatedBytes"])) · \(footprint["state"] as? String ?? "")")
+      if let line = scanComparison(footprint) { lines.append(line) }
       if let line = growthLeader(footprint) { lines.append(line) }
     }
     if let hardware = result["devices"] as? ObjectMap,

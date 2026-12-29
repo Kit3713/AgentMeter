@@ -56,6 +56,49 @@ class OverheadTests(unittest.TestCase):
         self.assertEqual(stats["metrics"]["readBytes"], {"median": 512, "known": 2, "p95": 1024})
         self.assertIsNone(benchmark.summarize([{"readBytes": None}])["metrics"]["readBytes"]["median"])
 
+    def test_idle_partial_reports_all_watch_counters_without_raw_output(self):
+        report = dict(bytes=0, events=0, samples=5, partial=True, files=9, busy=False,
+                      budgetExhausted=True, offline=0, unreadable=2, unfinished=1, oversized=0,
+                      interval=1, durationMS=5273, path="private-folder", notes=["private-note"])
+        with self.assertRaisesRegex(RuntimeError, r"Idle watcher failed \(partial\)") as error:
+            benchmark.check_idle(report, {"elapsedMs": 5390.5, "cpuMs": 31.25}, 5, 1)
+        message = str(error.exception)
+        for detail in ("Expected bytes=0 events=0 samples=5 partial=false elapsedMs>=3600",
+                       "bytes=0 events=0 samples=5 partial=true", "files=9", "busy=false",
+                       "budgetExhausted=true", "offline=0", "unreadable=2", "unfinished=1",
+                       "oversized=0", "interval=1", "durationMS=5273", "elapsedMs=5390.5", "cpuMs=31.25"):
+            self.assertIn(detail, message)
+        self.assertNotIn("private", message)
+
+    def test_idle_retains_every_invariant_and_the_exact_elapsed_boundary(self):
+        good = dict(bytes=0, events=0, samples=5, partial=False)
+        sample = {"elapsedMs": 7200}
+        benchmark.check_idle(good, sample, 5, 2)
+        for key, value in (("bytes", 42), ("events", 1), ("samples", 4), ("partial", 0), ("partial", None)):
+            with self.subTest(key=key, value=value):
+                with self.assertRaisesRegex(RuntimeError, rf"failed \({key}\)") as error:
+                    benchmark.check_idle({**good, key: value}, sample, 5, 2)
+                self.assertIn(f"{key}={json.dumps(value)}", str(error.exception))
+        for key in good:
+            with self.subTest(missing=key):
+                incomplete = good.copy()
+                del incomplete[key]
+                with self.assertRaisesRegex(RuntimeError, f"{key}=missing"):
+                    benchmark.check_idle(incomplete, sample, 5, 2)
+        with self.assertRaisesRegex(RuntimeError, r"failed \(elapsedMs\).*elapsedMs>=7200.*elapsedMs=7199.99"):
+            benchmark.check_idle(good, {"elapsedMs": 7199.99}, 5, 2)
+
+    def test_idle_distinguishes_concurrent_failures_and_redacts_malformed_fields(self):
+        report = dict(bytes=8, events=1, samples=3, partial=True, unreadable="private-path")
+        with self.assertRaises(RuntimeError) as error:
+            benchmark.check_idle(report, {"elapsedMs": 2000, "cpuMs": ["private-data"]}, 5, 1)
+        message = str(error.exception)
+        self.assertIn("failed (bytes, events, samples, partial, elapsedMs)", message)
+        self.assertIn("unreadable=invalid", message)
+        self.assertIn("budgetExhausted=missing", message)
+        self.assertIn("cpuMs=invalid", message)
+        self.assertNotIn("private", message)
+
     def test_linux_storage_units_and_missing_accounting(self):
         self.assertEqual(benchmark.linux_io(SimpleNamespace(ru_inblock=3, ru_oublock=19)), (1536, 9728))
         none = SimpleNamespace(ru_inblock=0, ru_oublock=0)

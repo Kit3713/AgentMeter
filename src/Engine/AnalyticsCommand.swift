@@ -335,7 +335,8 @@ private struct AnalyticsViews {
       // leaving an existing name untouched if another writer won the race.
       let staged = existing ? url : directory.appendingPathComponent("." + UUID().uuidString + ".partial")
       defer { if !existing { try? fm.removeItem(at: staged) } }
-      try data.write(to: staged, options: existing ? .atomic : .withoutOverwriting)
+      if existing { try StateFile.replace(data,to:staged) }
+      else { try data.write(to:staged,options:.withoutOverwriting) }
       #if !os(Windows)
       try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
       #endif

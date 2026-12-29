@@ -138,7 +138,7 @@ enum ProfileSettings {
         var list = try desktop(directory)
         let result = try edit(&list)
         let records = list.filter { $0.kind <= 1 }.map(Legacy.init)
-        try JSONEncoder().encode(records).write(to:destination, options:.atomic)
+        try StateFile.replace(JSONEncoder().encode(records),to:destination)
         return result
       }
     }
@@ -155,7 +155,7 @@ enum ProfileSettings {
         guard let original = try? JSONDecoder().decode([Source].self, from:bytes), original == list else { throw busy }
       } else if list != Source.defaults { throw busy }
       let result = try edit(&list)
-      try JSONEncoder().encode(list).write(to:Source.file, options:.atomic)
+      try StateFile.replace(JSONEncoder().encode(list),to:Source.file)
       return result
     #else
       throw invalid

@@ -158,6 +158,7 @@ extension FleetProjection {
     // Recompute from allowlisted tool rows. A reporter cannot inject a
     // private display name. Older responses need not have this field.
     if raw["largestIncrease"] != nil { report["largestIncrease"] = StorageFootprint.largestIncrease(report) }
+    if raw["homeUsedChangeBytes"] != nil { report["homeUsedChangeBytes"] = StorageFootprint.usedChange(report) }
     return report
   }
 

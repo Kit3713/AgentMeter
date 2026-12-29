@@ -43,6 +43,8 @@ CPU time includes user and system time. A core percentage of 100 represents one 
 
 ## Interpret regressions
 
+If a watcher fails, read the reported counters before repeating it. A nonzero `bytes` or `events` value means the fixture changed or work was repeated. A `partial` result can occur even when `samples` matches and both counters are zero. Check the reported budget, busy and file-state fields. The benchmark keeps the same pass criteria across saturated and quiet hosts.
+
 Exit 0 means all workload checks passed and no comparable threshold was exceeded. Exit 1 indicates a failed measurement or inconsistent workload. Exit 2 indicates a flagged regression after a comparison or invalid command syntax. A metric triggers a regression only if its median increases by more than both the requested percentage and its noise floor. The floors are two milliseconds for elapsed or CPU time, one MiB for peak memory and 64 KiB for reads or writes. A change from zero has a null percentage and uses the absolute floor. Review flagged changes in repeated runs on equivalent hardware. Concurrent builds, filesystem cache state and hosted-runner variability can dominate short phases.
 
 To collect pre-bridge evidence on macOS or Linux, add `--legacy` when generating the baseline. The previous native helper requires a synthetic SQLite archive and snapshot seeded before timing. The previous Qt helper rescans logs with an explicit date range. Neither supports the index or watch command. The report marks comparisons between different query methods as informational. Only like-for-like phases contribute to a regression decision. Legacy Windows profiles cannot be isolated by changing HOME, so the harness declines that mode on Windows.
@@ -50,6 +52,19 @@ To collect pre-bridge evidence on macOS or Linux, add `--legacy` when generating
 CI stores one synthetic report for each desktop OS with the workflow artifacts. These runs check accounting invariants. Differences across separate hosted machines do not establish a performance change.
 
 ## Development measurements
+
+### Matched 0.8.0 reader check
+
+On an Apple M5 Max with 18 logical CPUs, macOS 27.4 and open-source Qt 6.11.2, the first [0.8.0 candidate](https://github.com/Kit3713/AgentMeter/commit/91ac08bf468d77a250f661f4a27b411f65aa15f5) needed one retry to finish 80 unchanged scans. Median time across the 81 attempts was 90.7 ms and p95 was 324.4 ms. The much earlier 0.7.0 measurement below ran under a different background load.
+
+To compare under the same load, the 0.7.0 tag and the candidate were built with the same compiler and Qt kit. The [Reader harness](index_reader.py) was identical in the two checkouts. The two processes started 2.5 seconds apart at reduced scheduling priority. Both held the previous dashboard snapshot across polls. Each had 10,000 synthetic files, 80 polls at five-second intervals, ten appends and an offline restart. The following totals cover only the unchanged polls.
+
+| Build | Median ms | p95 ms | Total CPU s | Peak resident MiB | Process reads B | Process writes B | Budget overruns |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0.7.0 | 90.9 | 296.9 | 8.96 | 131.7 | 59,551,744 | 1,740,800 | 0 |
+| 0.8.0 candidate | 92.9 | 286.2 | 9.00 | 131.3 | 64,602,112 | 1,748,992 | 0 |
+
+Each reader examined 800,000 directory entries and retained 10,000 records and 110,000 tokens. The candidate wrote 8,192 additional bytes over the 80 polls. These process counters include filesystem work even when the log cursor did not advance. A single paired run cannot isolate small timing changes.
 
 [CI run 52026166632](https://github.com/Kit3713/AgentMeter/actions/runs/52026166632) tested [the first shared-engine checkpoint](https://github.com/Kit3713/AgentMeter/commit/3a73d94f66f86d5b0fb2ad3006a4f89b96c36512). These figures use 2,000 unique responses across two logs, five warm repetitions and one five-poll idle run with a one-second interval. Launch and query are wall-time medians. Idle CPU and writes cover the entire five-poll process, including startup. RSS is the warm query median in MiB.
 

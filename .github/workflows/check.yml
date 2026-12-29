@@ -155,6 +155,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/storage_devices.py $cli
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B Tests/storage_contention.py $cli
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/devices.py $cli
       # Keep independent diagnostics available after a failed fixture. Every
       # failure still blocks the release archives. Two isolated tests run last.

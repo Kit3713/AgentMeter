@@ -70,7 +70,7 @@ struct HubRole: Codable, Equatable {
       throw FleetPeer.Failure.storage
     }
     #if os(Windows)
-    try data.write(to: url, options: .atomic)
+    try StateFile.replace(data,to:url)
     #else
     let temp=parent.appendingPathComponent(UUID().uuidString)
     guard fm.createFile(atPath:temp.path,contents:nil,attributes:[.posixPermissions:0o600]) else { throw FleetPeer.Failure.storage }

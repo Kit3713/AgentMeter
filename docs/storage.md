@@ -111,6 +111,8 @@ The scanner deduplicates hard links across known roots, skips symlinks, placehol
 
 Use [Build folders](storage-folders.md) for source trees, dependency caches and build products. Compare changes in `target`, `.build` and `node_modules` with the writer timeline. On Mac and Linux, **Link working directory** is a separate per-folder opt-in. [Working-directory evidence](storage-work-folder.md) helps identify the project a tool was working in. It cannot prove the destination or authorship of individual files. The project and built-in inventories can overlap. Avoid adding them. Removing a tracked folder leaves its files in place.
 
+Compare `growthBytes` with `homeUsedChangeBytes` for the same two complete scans. The first measures change in known tool allocations. The second measures change in space used on the home volume. Each can rise or fall independently. Both can overlap, so their difference cannot identify a writer. Use **Build folders** to investigate projects or caches outside the known folders. Check the baseline if you move your home directory. The system capacity chart uses the period you selected separately.
+
 ## Watch the SSD
 
 ```sh

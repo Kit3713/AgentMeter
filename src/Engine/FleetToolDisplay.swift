@@ -740,6 +740,9 @@ struct FleetToolDisplay {
       notes.append("Wear is a drive-wide estimate. Lifetime bytes are device counters, not AI totals.")
     case .footprint:
       show("Known AI allocation",size(result["allocatedBytes"]),"\(text(result["state"])) · Measured \(time(result["at"]))")
+      if let change = result["homeUsedChangeBytes"] as? Int {
+        show("Home volume change",size(change),"Change since \(time(result["baselineAt"])) · AI folders \(size(result["growthBytes"]))")
+      }
       for item in data { show(text(item["label"]),size(item["allocatedBytes"]),"Change \(size(item["growthBytes"]))") }
     case .folders:
       for item in records("folders") {

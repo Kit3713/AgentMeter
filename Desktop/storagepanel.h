@@ -827,7 +827,9 @@ private:
         const auto rows = data.value("rows").toArray();
         const auto largest = rows.isEmpty() ? QJsonObject{} : rows.first().toObject();
         if (data.value("growthBytes").isDouble()) {
-            auto growth = tr("Since last complete scan · %1").arg(difference(data.value("growthBytes")));
+            auto growth = tr("AI folders since last full scan · %1").arg(difference(data.value("growthBytes")));
+            if (!partial && data.value("homeUsedChangeBytes").isDouble())
+                growth += "\n" + tr("Home volume over same scans · %1").arg(difference(data.value("homeUsedChangeBytes")));
             const auto leader = data.value("largestIncrease").toObject();
             const auto name = leader.value("label").toString();
             if (!partial && !name.isEmpty() && leader.value("growthBytes").toInteger()>0)
@@ -1135,8 +1137,10 @@ private:
         QStringList lines{tr("Measured allocation · %1").arg(bytes(data.value("allocatedBytes"))),
             tr("Total used at scan · %1").arg(bytes(data.value("usedBytes"))),
             tr("Logical size · %1").arg(bytes(data.value("logicalBytes"))),
-            tr("Since previous scan · %1").arg(difference(data.value("growthBytes"))),
+            tr("AI folders since last complete scan · %1").arg(difference(data.value("growthBytes"))),
             tr("Last scan · %1").arg(displayDates.stamp(data.value("at")))};
+        if (data.value("homeUsedChangeBytes").isDouble())
+            lines << tr("Home volume over same scans · %1").arg(difference(data.value("homeUsedChangeBytes")));
         if (data.value("baselineAt").isDouble()) lines << tr("Previous scan · %1").arg(displayDates.stamp(data.value("baselineAt")));
         savedSchedule(lines,data);
         recentScans(lines,data);

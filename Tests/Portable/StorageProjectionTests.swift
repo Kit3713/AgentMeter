@@ -19,6 +19,39 @@ final class StorageProjectionTests: XCTestCase {
     return try FleetToolReports.checked(query,response,at:now)
   }
 
+  func testToolAndVolumeChangesUseTheSameTwoCompleteScans() throws {
+    let query = try selection(["footprint"])
+    for delta in [-800,0,5000] {
+      var record = StorageFootprint.Record(at:now)
+      record.used = 1000 + delta
+      record.allocated = 90
+      record.growth = 40
+      record.comparedAt = now-60
+      record.history = [.init(at:now-60,allocated:50,used:1000)]
+      var report = record.render(now:now)
+      XCTAssertEqual(report["homeUsedChangeBytes"] as? Int,delta)
+      XCTAssertTrue(StorageCommand.text(report)?.contains("Between complete scans · AI folders +40 B") == true)
+      let projected = try FleetProjection(query:query,key:grant).project(report)
+      let received = try checked(query,projected)
+      XCTAssertEqual(received["homeUsedChangeBytes"] as? Int,delta)
+      var wrong = received
+      wrong["homeUsedChangeBytes"] = 854
+      XCTAssertThrowsError(try checked(query,wrong))
+      for field in ["baselineAt","at","history","growthBytes","allocatedBytes","usedBytes"] {
+        var missing = report
+        missing.removeValue(forKey:field)
+        XCTAssertNil(StorageFootprint.usedChange(missing),field)
+      }
+      report["partial"] = true
+      XCTAssertNil(StorageFootprint.usedChange(report))
+      report["partial"] = false
+      report["baselineAt"] = now-61
+      XCTAssertNil(StorageFootprint.usedChange(report))
+      record.history = [.init(at:now-60,allocated:50,used:nil)]
+      XCTAssertNil(record.render(now:now)["homeUsedChangeBytes"])
+    }
+  }
+
   func testLargestIncreaseDoesNotConfuseSizeGrowthAndUnreportedRoots() throws {
     let query = try selection(["footprint"])
     let rows:[ObjectMap] = [

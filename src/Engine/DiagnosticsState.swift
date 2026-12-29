@@ -141,7 +141,7 @@ struct IncidentState: Codable, Equatable {
         guard next.entries.count <= capacity else {
           throw EngineFailure("Too many active incident acknowledgements. Try again after older entries expire.", 2)
         }
-        if old != next { try JSONEncoder().encode(next).write(to: file, options: .atomic) }
+        if old != next { try StateFile.replace(JSONEncoder().encode(next),to:file) }
         return report
       }
     } catch let error as EngineFailure { throw error }
