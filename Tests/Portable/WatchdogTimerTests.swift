@@ -16,6 +16,25 @@ final class WatchdogTimerTests:XCTestCase {
     return value
   }
 
+  func testCommittedTimerReadsDoNotWaitForWritersOrClaimAlerts() throws {
+    try FleetFixtures.isolated {
+      let key = try id(command(["set","3s"]))
+      let saved = try Data(contentsOf:TimerStore.file)
+      try IndexLease.withLock(TimerStore.file) {
+        XCTAssertEqual(try TimerStore.rows(now:now+1).map(\.id),[key])
+        XCTAssertEqual(try TimerStore.status(key,now:now+2).state,"active")
+        XCTAssertEqual(TimerStore.summary(now:now+2)?.active,1)
+        XCTAssertEqual(TimerStore.peek(now:now+3)?.expired,1)
+        XCTAssertEqual(try TimerStore.rows(now:now+3,persist:false).first?.state,"expired")
+        XCTAssertEqual(try Data(contentsOf:TimerStore.file),saved)
+      }
+      XCTAssertEqual(try TimerStore.status(key,now:now+3).state,"expired")
+      XCTAssertNotEqual(try Data(contentsOf:TimerStore.file),saved)
+      XCTAssertEqual(TimerStore.collect(now:now+3).map(\.id),[key])
+      XCTAssertTrue(TimerStore.collect(now:now+4).isEmpty)
+    }
+  }
+
   func testSeparateCountdownsRenewalRestartAndOneClaimOnly() throws {
     try FleetFixtures.isolated {
       XCTAssertEqual(TimerStore.peek(now:now)?.active,0)

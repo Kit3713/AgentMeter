@@ -69,10 +69,12 @@ trailing space. Names may repeat. They stay on this machine. The store keeps
 up to 256 timers and discards the oldest canceled or acknowledged entry first
 when a new timer needs space. All active and unacknowledged timers are retained.
 
-Several commands can wait and update rules together. A change waits up to
-2.5 seconds to get its turn to save. A sleeping listener releases the file
-between checks. If a command reports a busy store, check the timer list
-before resubmitting a request. The app never repeats a completed change.
+Several commands can wait and update rules together. Ordinary status checks
+can read the last complete save while a writer prepares the next one.
+Recording an expired rule, updating evidence and claiming a desktop alert
+still require a turn to save. A writer can wait up to 2.5 seconds per attempt.
+A sleeping listener releases the file between checks. If a command reports
+a busy store, check the timer list before resubmitting a request.
 
 ## Choose a measurement
 

@@ -49,6 +49,16 @@ enum TimerStore {
       return Set(delivered).isSubset(of:Set(items.filter { $0.state == "expired" }.map(\.id)))
     }
 
+    // A wall deadline can expire on any rule. Only the requested metric
+    // rules need evidence, and each must be evaluated once under the lease.
+    func needsObservation(_ now:Int,conditions:Bool,only id:String?) -> Bool {
+      items.contains { row in
+        guard row.state == "active" else { return false }
+        if let due = row.deadline, due <= now { return true }
+        return conditions && row.watch != nil && (id == nil || id == row.id)
+      }
+    }
+
     mutating func observe(_ now:Int,conditions:Bool,only id:String? = nil) {
       // Always advance wall deadlines, even when a scoped reader cannot
       // request measurements. Never collect evidence for unrelated rules.
@@ -120,16 +130,20 @@ enum TimerStore {
   private static func load(_ url:URL,now:Int) throws -> Ledger {
     try safe(url)
     guard fm.fileExists(atPath:url.path) else { return Ledger(savedAt:now) }
-    let handle = try FileHandle(forReadingFrom:url)
-    defer { try? handle.close() }
-    guard let data = try handle.read(upToCount:maxBytes+1), data.count <= maxBytes,
+    let data:Data?
+    do {
+      let handle = try FileHandle(forReadingFrom:url)
+      defer { try? handle.close() }
+      data = try handle.read(upToCount:maxBytes+1)
+    }
+    guard let data, data.count <= maxBytes,
           let ledger = try? JSONDecoder().decode(Ledger.self,from:data), ledger.valid else { throw unavailable }
     guard ledger.savedAt <= now else { throw EarlierClock() }
     return ledger
   }
 
   private static func transact<T>(now:Int,write:Bool = true,creating:Bool = false,
-                                  conditions:Bool = true,only id:String? = nil,
+                                  conditions:Bool = true,only id:String? = nil,reading:Bool = false,
                                   _ body:(inout Ledger) throws -> T) throws -> T {
     let url = file, directory = url.deletingLastPathComponent()
     guard (1...WatchdogTimer.lastTime).contains(now) else { throw unavailable }
@@ -141,6 +155,17 @@ enum TimerStore {
       }
       try IndexDatabase.ensureDirectory(directory)
       try safe(url.appendingPathExtension("lock"))
+      // StateFile publishes a complete replacement. Plain countdown reads
+      // can use the last committed snapshot while a writer prepares the next.
+      // An expiry, condition update or notification claim that can persist
+      // must instead read again under the lease, before evaluating evidence.
+      if reading {
+        var snapshot = try load(url,now:now)
+        if !write || !snapshot.needsObservation(now,conditions:conditions,only:id) {
+          if !write { snapshot.observe(now,conditions:conditions,only:id) }
+          return try body(&snapshot)
+        }
+      }
       // Give competing saves a bounded turn. Keep read-only Fleet previews
       // short and never retry a command that has already entered its body.
       var entered = false
@@ -169,25 +194,25 @@ enum TimerStore {
   }
 
   static func rows(now:Int,includeConditions:Bool = true,persist:Bool = true,only id:String? = nil) throws -> [WatchdogTimer] {
-    try transact(now:now,write:persist,conditions:includeConditions,only:id) { state in
+    try transact(now:now,write:persist,conditions:includeConditions,only:id,reading:true) { state in
       WatchdogTimer.ordered(state.items.filter { (id == nil || $0.id == id) && (includeConditions || $0.watch == nil) })
     }
   }
 
   static func status(_ id:String,now:Int) throws -> WatchdogTimer {
     guard FleetID.valid(id) else { throw missing }
-    return try transact(now:now,only:id) { state in
+    return try transact(now:now,only:id,reading:true) { state in
       guard let row = state.items.first(where:{ $0.id == id }) else { throw missing }
       return row
     }
   }
 
   static func summary(now:Int) -> TimerSummary? {
-    try? transact(now:now) { TimerSummary($0.items,now:now) }
+    try? transact(now:now,reading:true) { TimerSummary($0.items,now:now) }
   }
 
   static func peek(now:Int) -> TimerSummary? {
-    try? transact(now:now,write:false,conditions:false) { TimerSummary($0.items,now:now) }
+    try? transact(now:now,write:false,conditions:false,reading:true) { TimerSummary($0.items,now:now) }
   }
 
   static func observe(now:Int,deliver:Bool) -> (summary:TimerSummary?,events:[WatchdogTimer]) {

@@ -184,7 +184,10 @@ enum IndexLease {
         guard let stop, sqlite3_get_autocommit(lock.db) != 0 else { throw IndexDatabase.Failure.busy }
         let remaining = stop - ProcessInfo.processInfo.systemUptime
         guard remaining > 0 else { throw IndexDatabase.Failure.busy }
-        Thread.sleep(forTimeInterval:min(remaining,Double.random(in:(delay/2)...delay)))
+        // Give an older waiter more chances than a stream of new arrivals
+        // near its deadline. Keep at least a 2 ms pause even during a burst.
+        let ceiling = min(delay,max(0.004,remaining/50))
+        Thread.sleep(forTimeInterval:min(remaining,Double.random(in:(ceiling/2)...ceiling)))
         delay = min(0.04,delay*2)
       }
     }

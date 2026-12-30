@@ -136,7 +136,11 @@ def check(program):
                 db.execute("PRAGMA journal_mode=MEMORY")
                 db.execute("BEGIN EXCLUSIVE")
                 pending = pool.submit(timer, "set", "20m")
+                # Readers still see the last completed file while the
+                # writer is in line. They never report its pending timer.
+                assert {row["id"] for row in timer("list")["rows"]} == saved | keys
                 time.sleep(1)
+                assert not pending.done()
                 db.rollback()
             created = pending.result(timeout=15)
             assert created["id"] not in saved | keys
