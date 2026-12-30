@@ -234,10 +234,19 @@ for x in reports:
 print("PASS • Fleet savings, list rates, cached inputs and per-request long pricing")
 SAVINGS
 python3 - "$dir/studio.agentmeter.json" <<'PY'
-import json,sys,time
+import json,sys
 p=sys.argv[1]
 r=json.load(open(p))
-r['timestamp']=int(time.time())-160
+# Age the snapshot and its related observations together. A new timer
+# count on an older snapshot is an invalid report, not a stale one.
+r['timestamp']-=200
+if 'timers' in r:
+    r['timers']['asOf']-=200
+if 'waiting' in r:
+    r['waiting']['observed']-=200
+if r.get('usageDayStart',0)>r['timestamp']:
+    r.pop('usageDayStart')
+r.pop('powerEnergy',None)
 r.pop('tokens',None)
 json.dump(r,open(p,'w'))
 PY

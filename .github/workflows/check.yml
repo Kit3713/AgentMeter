@@ -44,6 +44,7 @@ jobs:
       - run: python3 Tests/fleet_coverage.py "$PACKAGED_CLI"
       - run: python3 Tests/quota_pace.py "$PACKAGED_CLI"
       - run: python3 Tests/watchdog_timers.py "$PACKAGED_CLI"
+      - run: python3 Tests/power_history.py "$PACKAGED_CLI"
       - run: python3 Tests/agent_plugins.py "$PACKAGED_CLI"
       - run: python3 Tests/fleet_dashboard.py "$PACKAGED_CLI"
       - name: Upgrade from the published Mac helper with a disposable profile
@@ -214,6 +215,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/watchdog_timers.py build-desktop/Release/agentmeter.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/power_history.py build-desktop/Release/agentmeter.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/agent_plugins.py build-desktop/Release/agentmeter.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/fleet_dashboard.py build-desktop/Release/agentmeter.exe
@@ -292,6 +295,7 @@ jobs:
         run: |
           python3 Tests/quota_pace.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/watchdog_timers.py build-desktop/agentmeter
+          python3 Tests/power_history.py build-desktop/agentmeter
           python3 Tests/agent_plugins.py build-desktop/agentmeter
       - name: Rehearse local Fleet management in both client directions
         if: runner.os == 'macOS' || runner.os == 'Linux'
@@ -373,6 +377,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/fleet_coverage.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python Tests/power_history.py "$target/AgentMeter-CLI/agentmeter.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/agent_plugins.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/fleet_dashboard.py "$target/AgentMeter-CLI/agentmeter.exe"
@@ -401,6 +407,7 @@ jobs:
           python3 Tests/fleet_sleep.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_coverage.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/watchdog_timers.py "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/power_history.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/agent_plugins.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_dashboard.py "$workspace/AgentMeter-CLI/agentmeter"
       - name: Exercise the packaged controller and reporter over restricted loopback SSH
