@@ -14,7 +14,7 @@ final class MacProbe {
     self.diskOnly = diskOnly
     gpu = diskOnly ? nil : GPUProbe()
   }
-  private var priorTime: Double?, priorWall: Int?
+  private var clock = ResourceSampleClock()
   private var priorCPU: (UInt64, UInt64)?
   private var priorIO: (read:Int, write:Int, identity:UInt64)?
   private let cores = ProcessInfo.processInfo.activeProcessorCount
@@ -150,14 +150,13 @@ final class MacProbe {
     guard let (b, t) = priorCPU, total > t, busy >= b else { return nil }
     return min(100, 100 * Double(busy - b) / Double(total - t))
   }
-  func sample(_ now: Int, children: Bool, extra: Set<String> = []) -> Impact {
-    let time = ProcessInfo.processInfo.systemUptime
-    let elapsed = time - (priorTime ?? time)
-    // Sleep and clock changes break the relationship between process and disk counters.
-    let dt = am_process_interval(elapsed, Double(now) - Double(priorWall ?? now))
-    priorWall = now
+  func sample(_ stamp: Int = epoch(), children: Bool, extra: Set<String> = []) -> Impact {
+    let (now,dt) = clock.acquire(wall:stamp)
     if dt == 0 { priorIO = nil; priorCPU = nil }
-    priorTime = time
+    // Take the whole-machine deltas before the variable-length process walk.
+    let system = diskOnly ? nil : cpu()
+    let io = Drive.counters()
+    if io?.identity != priorIO?.identity { priorIO = nil }
     var swap = xsw_usage()
     var size = MemoryLayout<xsw_usage>.size
     let hasSwap = !diskOnly && sysctlbyname("vm.swapusage", &swap, &size, nil, 0) == 0
@@ -172,15 +171,14 @@ final class MacProbe {
       @unknown default: heat = "Unknown"
       }
     }
-    let io = Drive.counters()
-    if io?.identity != priorIO?.identity { priorIO = nil }
+    let available = diskOnly ? nil : availableMemory()
     let (records,complete) = counters()
     let l = Load(
-      t: now, seconds: dt, cores: cores, physical: physical, systemCPU: diskOnly ? nil : cpu(),
+      t: now, seconds: dt, cores: cores, physical: physical, systemCPU: system,
       swap: hasSwap ? Int(swap.xsu_used) : nil, thermal: heat,
       diskRead: diffCounter(io?.read, priorIO?.read), diskWrite: diffCounter(io?.write, priorIO?.write),
       direct: nil, children: nil, other: nil, visible: records.count, sampled: 0,
-      availableMemory:diskOnly ? nil : availableMemory(),processScopeComplete:diskOnly ? nil : complete)
+      availableMemory:available,processScopeComplete:diskOnly ? nil : complete)
     priorIO = io
     var result = tracker.update(
       records, load: l, monitor: Int(getpid()), children: children, extra: extra)

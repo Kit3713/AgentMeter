@@ -3,6 +3,14 @@ import Foundation
 /// One presentation for the terminal, both desktop clients and authorized
 /// machine views. No source lookups are permitted on the rendering side.
 enum PowerPresentation {
+  static let pairingNote = "No paired power reading after startup or a timing gap."
+
+  /// A visible gap carries no wattage, zero, chart point or energy estimate.
+  /// Both desktop clients use this same panel while the collector re-pairs.
+  static func unpaired(at t:Int) -> ObjectMap {
+    ["title":"System power","local":"—","source":pairingNote + " · " + time(t)]
+  }
+
   private static func quantity(_ value:Double?,_ unit:String) -> String {
     guard let value, value.isFinite, value >= 0 else { return "—" }
     let display = value > 0 && value < 0.01 ? "<0.01" :
@@ -47,7 +55,9 @@ enum PowerPresentation {
     return points.count > 1 ? ["title":"System power","style":"W","points":points] : nil
   }
   static func local(_ load:Load,now:Int) -> ObjectMap? {
-    guard let power = load.power, load.t <= now+10 else { return nil }
+    guard (1...4_102_444_800).contains(load.t), load.t <= now+10 else { return nil }
+    if load.seconds == 0 { return unpaired(at:load.t) }
+    guard let power = load.power else { return nil }
     return current(power,at:load.t,seconds:load.seconds)
   }
   static func current(_ p:PowerSample,at t:Int,seconds:Double,history:[[Int]] = [],

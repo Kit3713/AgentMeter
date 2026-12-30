@@ -13,8 +13,10 @@ final class DesktopSession {
   private var priorLive = false
   private var priorLocalOnly = false
   private var nextEvent: Int?
+  private var collectorProfile: (home: URL, support: URL)?
   private var storageWindow = StorageWindow()
   private var lastPublish = 0
+  private var cacheRecovery = ResourceCacheRecovery()
   private let savingsReader = Savings.Reader()
   private var firstLocal: Int?
   private var localUsage = [[String:Int]]()
@@ -87,6 +89,15 @@ final class DesktopSession {
     let archiveOnly = input["archiveOnly"] as? Bool == true
     guard !archiveOnly || (!current && !localOnly && input["collect"] as? Bool != true) else {
       throw EngineFailure("Select an archive range or a live collection.")
+    }
+    // Pending windows belong to the collector that observed them. Check
+    // ownership before UsageIndex can consume a window, including after a
+    // read-only query in another context or an interrupted projection.
+    if collecting && (collectorProfile?.home != context.home || collectorProfile?.support != context.support) {
+      collectorProfile = (context.home, context.support)
+      storageWindow = StorageWindow()
+      lastPublish = 0
+      cacheRecovery = ResourceCacheRecovery()
     }
     // The live meter is resolved later in this transaction. Pair it with the
     // same poll, then write completed windows at the next collector commit.
@@ -228,10 +239,12 @@ final class DesktopSession {
           response["active"] = try active(view, meter:meter, waits:&waits)
           response["waiting"] = waits
           response["localRates"] = rates(view.localRates)
-          if collecting && !update.busy && (now-lastPublish >= 15 || now < lastPublish) {
+          if collecting && !update.busy &&
+              (now-lastPublish >= 15 || now < lastPublish || cacheRecovery.shouldPublish(impact.load)) {
             do {
               try StateFile.replace(JSONEncoder().encode(impact),to:Impact.file)
               try StateFile.replace(JSONEncoder().encode(h.cachedMeter(meter)),to:cache)
+              cacheRecovery.didPublish(impact.load)
               lastPublish = now
             } catch { response["cacheError"] = true }
           }

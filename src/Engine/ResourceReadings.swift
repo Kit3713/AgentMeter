@@ -1,4 +1,35 @@
 import Foundation
+import AgentMeterCore
+
+/// Read the wall stamp and uptime together, at the start of counter acquisition.
+/// A rejected pair becomes the new baseline, never a bridge over a clock step.
+struct ResourceSampleClock {
+  private var previous: (wall: Int, uptime: Double)?
+
+  mutating func acquire(wall: Int = epoch(), uptime: Double = ProcessInfo.processInfo.systemUptime)
+    -> (time: Int, seconds: Double) {
+    defer { previous = (wall,uptime) }
+    guard let previous else { return (wall,0) }
+    return (wall,am_process_interval(uptime-previous.uptime,Double(wall)-Double(previous.wall)))
+  }
+}
+
+/// A published baseline can otherwise hide the first usable power reading for
+/// a full low-write interval. Arm once, only after a zero interval reached disk.
+struct ResourceCacheRecovery {
+  private var waitingForPair = false
+
+  mutating func didPublish(_ load: Load?) {
+    guard let load else { waitingForPair = false; return }
+    if load.seconds == 0 { waitingForPair = true }
+    else if shouldPublish(load) { waitingForPair = false }
+  }
+
+  func shouldPublish(_ load: Load?) -> Bool {
+    guard waitingForPair, let load, am_process_seconds(load.seconds) else { return false }
+    return load.power?.valid == true
+  }
+}
 
 /// One sample and its coverage. Qt supplies raw OS rates over an interval. The
 /// native collector stores byte deltas. Convert once at the adapter boundary.
@@ -9,10 +40,15 @@ struct ResourceCapture {
   var liveDashboard: Bool
   var source: String
 
-  static func savedImpact(at now:Int) -> Impact? {
+  static func savedObservation(at now:Int) -> (impact:Impact,source:String)? {
     let dashboard = ExecutionSnapshot.read(Impact.self,Impact.file)
-    if let dashboard, ExecutionSnapshot.state(dashboard.load.t,now:now) == "fresh" { return dashboard }
-    return HeadlessSample.read(now:now)?.impact ?? dashboard
+    if let dashboard, ExecutionSnapshot.state(dashboard.load.t,now:now) == "fresh" { return (dashboard,"cache") }
+    if let watcher=HeadlessSample.read(now:now) { return (watcher.impact,"history") }
+    return dashboard.map { ($0,"cache") }
+  }
+
+  static func savedImpact(at now:Int) -> Impact? {
+    savedObservation(at:now)?.impact
   }
 
   static func local(now: Int, options: ResourceOptions) throws -> ResourceCapture {
@@ -39,13 +75,9 @@ struct ResourceCapture {
       throw EngineFailure("This host must supply a native sample.", 2)
       #endif
     } else {
-      let saved = ExecutionSnapshot.read(Impact.self, Impact.file)
-      let current = saved.flatMap { ExecutionSnapshot.state($0.load.t, now: now) == "fresh" ? $0 : nil }
-      if let current { measurements = current }
-      else {
-        measurements = HeadlessSample.read(now:now)?.impact
-        watcher = measurements != nil
-      }
+      let saved = savedObservation(at:now)
+      measurements = saved.flatMap { ExecutionSnapshot.state($0.impact.load.t,now:now) == "fresh" ? $0.impact : nil }
+      watcher = saved?.source == "history"
     }
     guard measurements != nil || (options.topic == "diagnose" && active != nil) else {
       throw EngineFailure("Resource sampling is disabled, stale or unavailable. Check the collector or use --sample.", 2)

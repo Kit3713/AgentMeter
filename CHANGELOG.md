@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Pair the clocks at the time of resource sampling so a slow activity refresh cannot spoil a valid interval. After a saved gap, publish the next usable power reading without waiting for the usual cache interval.
+- Show a missing reading in the dashboard and preserve its age, source and explanation when available in Fleet and the CLI. An unpaired sample contributes neither watts nor energy.
+- Reset pending resource windows before a desktop collector opens a different profile. A completed interval from the previous profile cannot enter the new archive or delay its first report.
+
 ## 0.9.0 · Plan ahead and follow the work · December 30, 2026 UTC
 
 - See which five-hour or weekly allowance is likely to run out first. [Plan forecasts](docs/plan-forecasts.md) compare recent use with your observed weekdays and hours. The plan flags an earlier limit if you keep working at your current pace. A provider refill or changed reset starts a new estimate. Check the sessions and models active during a change, including gaps in local evidence.

@@ -573,10 +573,11 @@ QJsonObject Reader::prepareReport(const QStringList &arguments, int *status)
 
 void Reader::warmUp()
 {
+    const bool children=!reportCommand.isEmpty() || QSettings().value("includeChildren",true).toBool();
     priorSampleWall=QDateTime::currentSecsSinceEpoch();
     clock.start();
-    previous=processes(&previousSelf,!reportCommand.isEmpty() || QSettings().value("includeChildren",true).toBool());
     previousHost=hostCounters();
+    previous=processes(&previousSelf,children);
 }
 
 Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLocal, bool unlimited,
@@ -586,12 +587,6 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     if (!reportCommand.isEmpty()) resourcesOnly = true;
     const auto home = TestProfile::active() ? TestProfile::home() : requestedHome;
     const auto local = TestProfile::active() ? home + "/local" : requestedLocal;
-    const auto day = since.isValid() ? since : QDate::currentDate();
-    result.now = QDateTime::currentSecsSinceEpoch();
-    result.periodStart = (std::max)(qint64(0),day.startOfDay().toSecsSinceEpoch());
-    result.periodEnd = until.isValid()
-        ? (std::min)(result.now+1,until.addDays(1).startOfDay().toSecsSinceEpoch())
-        : result.now+1;
     result.partial = false;
     result.timers = {};
     result.timerEvents = {};
@@ -602,12 +597,20 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     Sample self;
     QSettings prefs;
     const bool children=!reportCommand.isEmpty() || prefs.value("includeChildren",true).toBool();
+    // Pair the wall clock with the monotonic interval after settings and
+    // previous-result cleanup, immediately before reading the counters.
+    result.now = QDateTime::currentSecsSinceEpoch();
     const auto elapsed = clock.isValid()
         ? am_process_interval(clock.nsecsElapsed()/1e9, double(result.now) - double(priorSampleWall)) : 0;
     priorSampleWall = result.now;
     clock.start();
-    const auto current = sampleHost ? processes(&self,children) : Processes{};
     const auto host = sampleHost ? hostCounters() : HostCounters{};
+    const auto current = sampleHost ? processes(&self,children) : Processes{};
+    const auto day = since.isValid() ? since : QDateTime::fromSecsSinceEpoch(result.now).date();
+    result.periodStart = (std::max)(qint64(0),day.startOfDay().toSecsSinceEpoch());
+    result.periodEnd = until.isValid()
+        ? (std::min)(result.now+1,until.addDays(1).startOfDay().toSecsSinceEpoch())
+        : result.now+1;
     result.sampleSeconds = elapsed;
     result.impact = rates(previous,current,elapsed,QThread::idealThreadCount());
     attachHost(result.impact,previousHost,host,elapsed);

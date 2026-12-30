@@ -6,7 +6,7 @@ import AgentMeterCore
 /// Linux host counters. Read only the calling user's process statistics, never command arguments.
 final class LinuxProbe {
   private var tracker = ProcessTracker()
-  private var priorTime: Double?, priorWall: Int?
+  private var clock = ResourceSampleClock()
   private var priorCPU: (busy: Double, total: Double)?
   private let storage = LinuxLiveStorage()
   private var priorServices = AMLinuxServiceSet()
@@ -129,13 +129,14 @@ final class LinuxProbe {
     return (read*512,write*512)
   }
 
-  func sample(_ now: Int, children: Bool, extra: Set<String> = []) -> Impact {
-    let time = ProcessInfo.processInfo.systemUptime
-    let dt = am_process_interval(time - (priorTime ?? time), Double(now) - Double(priorWall ?? now))
+  func sample(_ stamp: Int = epoch(), children: Bool, extra: Set<String> = []) -> Impact {
+    let (now,dt) = clock.acquire(wall:stamp)
     let continuous = dt > 0
     if !continuous { priorCPU = nil }
-    priorWall = now
-    priorTime = time
+    let system = systemCPU()
+    storage.startPoll()
+    let disk = storage.disks(continuous:continuous)
+    let serviceMetrics = services(seconds:dt)
     let mem = text("/proc/meminfo") ?? ""
     func bytes(_ key: String) -> Int? {
       guard let kb = Self.field(key, in: mem), kb <= Int.max / 1024 else { return nil }
@@ -143,13 +144,11 @@ final class LinuxProbe {
     }
     let physical = bytes("MemTotal") ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
     let (records,complete) = counters()
-    storage.startPoll()
-    let disk = storage.disks(continuous:continuous)
     let load = Load(t: now, seconds: dt, cores: cores, physical: physical,
-      systemCPU: systemCPU(), swap: diffCounter(bytes("SwapTotal"), bytes("SwapFree")),
+      systemCPU: system, swap: diffCounter(bytes("SwapTotal"), bytes("SwapFree")),
       thermal: "Unknown", diskRead: disk.read, diskWrite: disk.write, direct: nil, children: nil, other: nil,
       visible: records.count, sampled: 0, availableMemory: bytes("MemAvailable"),
-      processScopeComplete:complete,serviceMetrics:services(seconds:dt))
+      processScopeComplete:complete,serviceMetrics:serviceMetrics)
     var impact = tracker.update(records, load: load, monitor: Int(getpid()), children: children, extra: extra,
                                 pairedIO:storage.tasks)
     impact.ioSource = ResourceSource.io

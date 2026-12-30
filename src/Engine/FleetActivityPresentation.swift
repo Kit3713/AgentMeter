@@ -326,6 +326,8 @@ struct FleetActivityPresentation {
       let hour = PowerEnergy.checked(report["powerEnergy"],from:max(0,t+1-3600),until:t+1)
       power = PowerPresentation.current(p,at:t,seconds:seconds,
         history:report["powerHistory"] as? [[Int]] ?? [],hour:hour)
+    } else if !disk, let t = data.timestamp, Self.value(report["sampleSeconds"]) == 0 {
+      power = PowerPresentation.unpaired(at:t)
     }
     let sample = number(data.seconds," s")
     let noAI = data.noAIDetected
@@ -347,6 +349,7 @@ struct FleetActivityPresentation {
       capture["freshUntil"] = min(end,freshUntil ?? end)
     }
     if data.seconds != nil { label.append(sample + " sample") }
+    if !disk && power == nil { label.append("Power unavailable in this report") }
     let historyAt = report["lastHistoryAt"] as? Int ?? (report["sampleSource"] as? String == "history" ? data.timestamp : nil)
     if let stored = historyAt, let stamp = data.timestamp,
        (1...stamp+5).contains(stored) {

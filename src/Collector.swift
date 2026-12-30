@@ -6,6 +6,7 @@ final class Collector {
   let queue = DispatchQueue(label: "usage", qos: .utility)
   let h = History()
   var probe = MacProbe()
+  private var cacheRecovery = ResourceCacheRecovery()
   private lazy var files = IndexFileReader(h)
   private lazy var catalog = IndexCatalog(archive)
   private var archive:Archive? { files.archive }
@@ -490,7 +491,22 @@ final class Collector {
         changed.remove(path)
         if read(URL(fileURLWithPath:path)) { changed.insert(path) }
       }
-      h.tick(epoch())
+      // Session matching and projecting history can take several seconds.
+      // Sample first so the resource and usage timestamps refer to the same
+      // acquisition, even when those later steps are slow.
+      let measurement: Impact?
+      if defaults.bool(forKey: "monitor") {
+        let custom = Set(
+          (defaults.string(forKey: "extra") ?? "").lowercased().split(separator: ",").map {
+            $0.trimmingCharacters(in: .whitespaces)
+          })
+        if probe.tracker.last.isEmpty { dirty = true }
+        let children = defaults.bool(forKey: "children")
+        measurement = probe.sample(children:children,extra:custom)
+      } else {
+        measurement = nil
+      }
+      h.tick(measurement?.load.t ?? epoch())
       busy()
       if wasBusy != Set(h.lastSeen.values.filter { $0.running }.map { $0.id }) { dirty = true }
       var data = h.snapshot(reuseTimeline: h.now / 60 == lastMinute)
@@ -503,19 +519,12 @@ final class Collector {
       else if !incomplete.isEmpty || (sweep?.offline ?? 0) > 0 || (sweep?.unreadable ?? 0) > 0 {
         data.meter.problems.append("Usage index is incomplete.")
       }
-      if defaults.bool(forKey: "monitor") {
-        let custom = Set(
-          (defaults.string(forKey: "extra") ?? "").lowercased().split(separator: ",").map {
-            $0.trimmingCharacters(in: .whitespaces)
-          })
-        if probe.tracker.last.isEmpty { dirty = true }
-        var impact = probe.sample(h.now, children: defaults.bool(forKey: "children"), extra: custom)
+      if var impact = measurement {
         let l = impact.load
         if l.seconds > 0 && l.seconds <= 95 {
           trend.append(l)
           trend.removeAll { $0.t < h.now - 3600 }
         }
-        impact.includeChildren = defaults.bool(forKey: "children")
         storageWindow.observe(impact, profile:support, meter:data.meter)
         if !storageWindow.pending.isEmpty {
           samples.append(contentsOf:storageWindow.pending)
@@ -535,8 +544,10 @@ final class Collector {
         samples.append(contentsOf:storageWindow.pending)
         storageWindow.committed()
       }
-      if h.now - lastWrite >= max(defaults.bool(forKey:"lowWrite") ? 60 : 15, interval) || (dirty && queueFiles.isEmpty) {
-        commit()
+      let scheduled = h.now < lastWrite || h.now - lastWrite >= max(defaults.bool(forKey:"lowWrite") ? 60 : 15, interval)
+        || (dirty && queueFiles.isEmpty)
+      if scheduled || cacheRecovery.shouldPublish(data.impact?.load) {
+        if scheduled { commit() }
         if h.now / 60 != lastMinute {
           try? JSONEncoder().encode(data.time).write(to: Timeline.file, options: .atomic)
           lastMinute = h.now / 60
@@ -548,9 +559,10 @@ final class Collector {
             try fm.removeItem(at: Impact.file)
           }
           try JSONEncoder().encode(h.cachedMeter(data.meter)).write(to: cache, options: .atomic)
-          lastWrite = h.now
+          cacheRecovery.didPublish(data.impact?.load)
+          if scheduled { lastWrite = h.now }
         } catch { h.issues.insert("Cannot save CLI snapshot") }
-        dirty = false
+        if scheduled { dirty = false }
       }
       if h.needsSave && h.now - lastQuotas >= 300 {
         try? JSONEncoder().encode(h.quotas).write(to: qfile, options: .atomic)

@@ -45,3 +45,11 @@ The reporter stores an interval-weighted power sample with each new resource win
 A direct dashboard snapshot includes current numeric readings and, where recorded, the preceding hour of energy. Managed historical detail requires an Insights grant. Older reporters omit the fields. Offline snapshots can describe the last observation and stay out of current totals. Each machine supplies its own calibration and data. Personal rates and costs require separate permissions.
 
 Use [watchdogs](watchdog-timers.md) to observe sustained estimated watts. These rules cannot throttle a process or charge a fee.
+
+### When watts are missing
+
+The collector needs consecutive readings for a rate. Startup, sleep, a clock change or an interval longer than 95 seconds can break the pair. A missing sample contributes no energy. Check the number of current hosts before comparing Fleet totals. Check the time and duration of the sample before comparing power on two machines.
+
+In the development build after 0.9.0, the dashboard identifies an unpaired reading. The next valid power pair can refresh the CLI cache early, including with reduced disk writes enabled. This does not fill the gap or change old measurements. An older reporter may still omit power entirely.
+
+For `agentmeter power --fleet --json`, an unavailable row has `fresh: false`, `source: "unavailable"` and an explanation in `reason`. When the snapshot is readable, consult `observationSource`, `asOf`, `ageSeconds` and `sampleSeconds` for its origin, time, age and duration. A missing snapshot has no invented timestamp. The same fields are available to the agent plugins through the Fleet power tool.

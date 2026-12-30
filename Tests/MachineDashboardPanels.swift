@@ -487,6 +487,13 @@ extension MachineDashboardPanels {
     precondition(PowerPresentation.history([],from:demo.now-3600,until:demo.now) == nil)
     let instantaneous = PowerPresentation.local(powerLoads.last!,now:demo.now)!
     precondition(instantaneous["watts"] as? String == "41 W" && instantaneous["local"] as? String == "9 W")
+    var baseline = powerLoads.last!
+    baseline.seconds = 0
+    baseline.power = nil
+    let gap = PowerPresentation.local(baseline,now:demo.now)!
+    precondition((gap["source"] as? String)?.contains(PowerPresentation.pairingNote) == true)
+    precondition(gap["watts"] == nil && gap["energy"] == nil && gap["chart"] == nil)
+    precondition(gap["local"] as? String == "—")
     precondition(Plot("Power",accent,[],"W").label(41) == "41 W")
     let powered = MachineDashboardPanels()
     powered.includePower = true

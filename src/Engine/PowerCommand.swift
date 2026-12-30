@@ -29,6 +29,9 @@ enum PowerCommand {
   }
 
   static func live(_ capture:ResourceCapture,now:Int) throws -> ObjectMap {
+    if let load = capture.impact?.load, !(0.1...95).contains(load.seconds) {
+      throw EngineFailure(PowerPresentation.pairingNote,2)
+    }
     guard let load = capture.impact?.load, let power = load.power, power.valid else {
       throw EngineFailure("No power reading. Allow the collector to finish a paired sample or run agentmeter power --sample.",2)
     }
@@ -38,11 +41,56 @@ enum PowerCommand {
     return row
   }
 
+  // "unavailable" remains the existing status for older readers. Preserve
+  // the provenance of the observation separately, without publishing watts.
+  private static func unavailable(host:String,now:Int,reason:String,at:Int? = nil,
+                                  source:String? = nil,seconds:Double? = nil) -> ObjectMap {
+    var row:ObjectMap = ["host":host,"source":"unavailable","fresh":false,"reason":reason]
+    if let at, (1...4_102_444_800).contains(at) {
+      row["asOf"] = at
+      row["ageSeconds"] = max(0,now-at)
+    }
+    row["observationSource"] = source
+    if let seconds, (0...160).contains(seconds) { row["sampleSeconds"] = seconds }
+    return row
+  }
+
+  static func localFleet(now:Int) -> ObjectMap {
+    let host = "This computer"
+    guard let observation = ResourceCapture.savedObservation(at:now) else {
+      return unavailable(host:host,now:now,reason:"No readable resource snapshot. Check the local collector.")
+    }
+    let load = observation.impact.load
+    func missing(_ reason:String) -> ObjectMap {
+      unavailable(host:host,now:now,reason:reason,at:load.t,source:observation.source,seconds:load.seconds)
+    }
+    switch ExecutionSnapshot.state(load.t,now:now) {
+    case "fresh": break
+    case "clock-skew": return missing("The resource timestamp is ahead of this computer’s clock.")
+    default: return missing("The last local resource snapshot is stale.")
+    }
+    guard (0.1...95).contains(load.seconds) else {
+      return missing(PowerPresentation.pairingNote)
+    }
+    guard let power = load.power else {
+      return missing(load.systemCPU == nil ? "No paired system CPU or battery power reading." :
+        "The resource snapshot contains no power estimate.")
+    }
+    guard power.valid else { return missing("The saved power reading failed validation.") }
+    var row = sample(power,host:host,at:load.t,duration:load.seconds,now:now,
+                     source:observation.source,fresh:true)
+    row["schema"] = 1
+    return row
+  }
+
   static func current(_ report:MachineReport,now:Int,route:String,paused:Bool) -> ObjectMap {
-    guard report.valid, let power = report.power else {
-      return ["host":report.id,"fresh":false,"asOf":report.timestamp,"ageSeconds":max(0,now-report.timestamp),
-              "connection":route,"source":"unavailable",
-              "reason":"Power needs a recent reading from AgentMeter 0.9.0 or newer."]
+    let valid = report.valid
+    guard valid, let power = report.power else {
+      var row = unavailable(host:report.id,now:now,
+        reason:"Power needs a recent reading from AgentMeter 0.9.0 or newer.",at:report.timestamp,
+        source:valid ? report.collectorState ?? "report" : nil,seconds:report.sampleSeconds)
+      row["connection"] = route
+      return row
     }
     var row = sample(power,host:report.id,at:report.timestamp,duration:report.sampleSeconds,now:now,
                      source:report.collectorState ?? "report",fresh:!paused && report.fresh(now),
@@ -86,10 +134,7 @@ enum PowerCommand {
         row["schema"] = 1
         return row
       }
-      let options = try ResourceOptions(["power"],now:now)
-      let host = try? live(ResourceCapture.local(now:now,options:options),now:now)
-      let local:ObjectMap = host ?? ["host":"This computer","fresh":false,"source":"unavailable"]
-      var result = combined([local] + peer.map(reading),now:now)
+      var result = combined([localFleet(now:now)] + peer.map(reading),now:now)
       if inventory.unavailable { result["partial"] = true }
       return result
     }
@@ -125,6 +170,13 @@ enum PowerCommand {
   }
 
   static func text(_ result:ObjectMap) -> String {
+    func missing(_ host:String, _ row:ObjectMap) -> String {
+      var parts = [host,"unavailable"]
+      if let source = row["observationSource"] as? String { parts.append(source) }
+      if let age = row["ageSeconds"] as? Int { parts.append(duration(age) + " old") }
+      parts.append(row["reason"] as? String ?? "No power reading available.")
+      return parts.joined(separator:" · ")
+    }
     if let hosts = result["hosts"] as? [ObjectMap] {
       var lines = ["Fleet · \(result["reporting"] as? Int ?? 0)/\(hosts.count) current · " +
         PowerPresentation.watts(result["systemW"] as? Double) + " system · " +
@@ -134,12 +186,16 @@ enum PowerCommand {
         let status = host["source"] as? String == "unavailable" ? "unavailable" :
           (host["fresh"] as? Bool == true ? "current" : "historical")
         let age = (host["ageSeconds"] as? Int).map { " · " + duration($0) + " old" } ?? ""
-        lines.append("\(name) · \(status)\(age) · \(PowerPresentation.watts(host["systemW"] as? Double)) system · \(PowerPresentation.watts(host["aiW"] as? Double)) estimated AI")
+        if status == "unavailable" {
+          lines.append(missing(name,host))
+        } else {
+          lines.append("\(name) · \(status)\(age) · \(PowerPresentation.watts(host["systemW"] as? Double)) system · \(PowerPresentation.watts(host["aiW"] as? Double)) estimated AI")
+        }
       }
       return lines.joined(separator:"\n")
     }
     let host = result["host"] as? String ?? "This computer"
-    guard let panel = result["display"] as? ObjectMap else { return host + " · No power reading available." }
+    guard let panel = result["display"] as? ObjectMap else { return missing(host,result) }
     var parts = [host]
     if result["fresh"] as? Bool == false { parts.append("Historical") }
     if let age = result["ageSeconds"] as? Int { parts.append(duration(age) + " old") }
