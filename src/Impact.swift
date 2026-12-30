@@ -42,6 +42,15 @@ struct Load: Codable {
   var sampleSkew: Bool? = nil
   // Host-reported available bytes. The sum of process footprints cannot supply this.
   var availableMemory: Int? = nil
+  // Scope is the user running the collector. A successful scan with no
+  // linked processes differs from a sampler that returned no results.
+  var processScopeComplete: Bool? = nil
+  // Service groups may overlap process measurements. Never add these
+  // group totals to the calling user's AI counters.
+  var serviceMetrics: [RuntimeServiceReading]? = nil
+  // Captured alongside the counters. A saved poll keeps its original
+  // calibration and sensor scope even if settings change later.
+  var power: PowerSample? = nil
   // Local archive metadata only. Never attach to live or exported reports.
   var storage: StorageEvidence? = nil
 }
@@ -80,6 +89,15 @@ struct ClientLoad: Codable, Identifiable {
   }
 }
 struct Impact: Codable {
+  var noAIDetected:Bool? {
+    if load.serviceMetrics?.isEmpty == false { return false }
+    guard load.processScopeComplete == true, load.visible > 0,
+          (0.1...95).contains(load.seconds) else { return nil }
+    guard rows.isEmpty, (load.linked ?? 0) == 0, (load.measuredCPU ?? 0) == 0 else { return false }
+    guard (load.cpu ?? 0) == 0, (load.memory ?? 0) == 0, (load.read ?? 0) == 0,
+          (load.written ?? 0) == 0, (load.direct ?? 0) == 0, (load.children ?? 0) == 0 else { return nil }
+    return true
+  }
   func clients(_ sort: String) -> [ClientLoad] {
     Dictionary(grouping: rows, by: { $0.provider }).map { ClientLoad($0.key, $0.value) }.sorted {
       let a = $0.rank(sort)

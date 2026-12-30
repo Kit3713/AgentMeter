@@ -269,6 +269,20 @@ enum StorageEvidencePanels {
     precondition(StorageBuildDisplay(folder:folder)?.resumable == false)
     precondition(StorageBuildDisplay(folder:folder)?.created == "—")
     precondition(StorageBuildDisplay(folder:[:]) == nil)
+
+    let nested: [ObjectMap] = [["name":"Git object packs", "allocatedBytes":8192, "growthBytes":-4096],
+                               ["name":"Cursor state.vscdb", "allocatedBytes":1024],
+                               ["name":"synthetic-private-folder", "allocatedBytes":1024]]
+    var split: ObjectMap = ["scope":"project","source":"file-metadata","at":400,"baselineAt":100,
+                           "rows":nested,"partial":false,"writers":["from":101,"until":401,"wholeSamples":true] as ObjectMap]
+    guard let part = StorageRetainedDisplay(["retained":split]) else { fatalError("Missing Git object row") }
+    precondition(part.rows.count == 1 && part.rows[0]["name"] as? String == "Git object packs")
+    precondition(part.route?.wholeSamples == true && part.route?.from == 101 && part.route?.until == 401)
+    split["at"] = 399
+    precondition(StorageRetainedDisplay(["retained":split])?.route == nil)
+    split["scope"] = "cursor"
+    precondition(StorageRetainedDisplay(["retained":split])?.rows.first?["name"] as? String == "Cursor state.vscdb")
+    precondition(StorageRetainedDisplay([:]) == nil)
   }
 
   @MainActor static func review() {

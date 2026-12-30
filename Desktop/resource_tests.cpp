@@ -316,6 +316,27 @@ static int processAttribution()
     latest.disks[0].generation=91;
     attachHost(disk,zero,latest,2);
     CHECK(disk["diskWriteBps"].isNull());
+    // A public service reading covers the entire unit. Do not include
+    // its CPU or memory in the user's linked-process fields.
+    auto &group=zero.services.groups[0];
+    group.active=1;
+    group.filesystem=1;
+    group.inode=32;
+    group.usec=1000000;
+    group.memory=4096;
+    latest.services=zero.services;
+    latest.services.groups[0].usec+=3000000;
+    attachHost(disk,zero,latest,2);
+    const auto services=disk["serviceMetrics"].toArray();
+    CHECK(services.size()==1 && services.at(0)["id"]=="whisper-api.service");
+    CHECK(services.at(0)["cpu"]==150 && services.at(0)["memory"]==4096);
+    CHECK(services.at(0).toObject().size()==3 && !disk.contains("cpuPct") && !disk.contains("memoryBytes"));
+    latest.services.groups[0].inode++;
+    attachHost(disk,zero,latest,2);
+    CHECK(disk["serviceMetrics"].toArray().at(0)["cpu"].isUndefined());
+    latest.services={};
+    attachHost(disk,zero,latest,2);
+    CHECK(!disk.contains("serviceMetrics"));
 #endif
     from = to;
     graph[3].parent = 2;
@@ -346,6 +367,18 @@ static int processAttribution()
     over["cpuPctRaw"] = 43.01;
     attachHost(over,previous,current,1);
     CHECK(over["sampleSkew"].toBool());
+    current.physical=32768;
+    current.available=am_mac_available_memory(1,2,4096,current.physical);
+    attachHost(over,previous,current,1);
+    CHECK(over["availableBytes"]==12288 && over["physicalBytes"]==32768);
+    current.available=current.physical+1;
+    attachHost(over,previous,current,1);
+    CHECK(!over.contains("availableBytes") && over["physicalBytes"]==32768);
+    current.available=0;
+    attachHost(over,previous,current,1);
+    CHECK(over["availableBytes"]==0);
+    attachHost(over,current,HostCounters{},1);
+    CHECK(!over.contains("physicalBytes") && !over.contains("availableBytes"));
     return 0;
 }
 

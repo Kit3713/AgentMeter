@@ -106,6 +106,9 @@ struct Sample: Codable {
   var feed: String? = nil
   var weeklyOnlyPlan: String? = nil
   var profileKey:String? = nil
+  // A refill or correction can replace an observation in the same second.
+  // This local marker prevents reuse of the previous interval after restart.
+  var beginsPaceInterval:Bool? = nil
   var remaining: Int { Int(leftPct.rounded()) }
   var leftPct: Double { (max(0,100-used)*10000).rounded()/10000 }
   var window: String { minutes == 300 ? "5h" : "7d" }
@@ -124,12 +127,12 @@ struct Sample: Codable {
   }
   func state(_ now:Int) -> String {
     if reset <= now { return "reset passed" }
-    if time > now + 5 { return "clock mismatch" }
+    if now <= 0 || time > now && time-now > 5 { return "clock mismatch" }
     if !valid(now) { return "stale" }
     return "fresh"
   }
   func valid(_ now: Int) -> Bool {
-    guard QuotaPolicy.valid(self) else { return false }
+    guard (1...253_402_300_799).contains(now), QuotaPolicy.valid(self) else { return false }
     return am_quota_fresh(Int32(clamping:sources[provider].kind), Int32(clamping:minutes), used,
       Int64(reset), Int64(time), Int64(now))
   }
@@ -179,6 +182,9 @@ struct Meter: Codable {
     problems: [String]
   // Quiet sessions with recent review signals stay outside all activity estimates.
   var quietReview: [Agent]? = nil
+  var quotaPace: [String:QuotaPace]? = nil
+  // Only the local snapshot writer attaches a bounded restart history.
+  var quotaTrace: [String:QuotaPace.Trace]? = nil
   // Only counts from the strongest short-term change. No session metadata.
   var usageIncrease: [String: Int]? = nil
   // A verified wait is distinct from running or recent usage.
@@ -224,13 +230,18 @@ struct Meter: Codable {
   var checks: [String:Int]? = nil
   var fiveHourTokens: [Counts]? = nil
   func noFiveHourCap(_ i:Int, at now:Int) -> String? {
-    QuotaPolicy.noFiveHourCap(i, five:limit(i,300), week:limit(i,10080), now:now)
+    guard let week = limit(i,10080), matchesQuotaBinding(week) else { return nil }
+    let five = limit(i,300).flatMap { matchesQuotaBinding($0) ? $0 : nil }
+    return QuotaPolicy.noFiveHourCap(i, five:five, week:week, now:now)
   }
   var busyCount: Int { recent.filter { $0.running }.count }
   var childCount: Int { recent.reduce(0) { $0 + ($1.children?.count ?? 0) } }
   var totalToday: Int { sum(today).total }
   func tightest(_ p:Int) -> Sample? {
-    limits.filter { $0.provider == p && $0.valid(updated) }.max { $0.used < $1.used }
+    tightest(p,at:updated)
+  }
+  func tightest(_ p:Int,at now:Int) -> Sample? {
+    limits.filter { $0.provider == p && $0.valid(now) && matchesQuotaBinding($0) }.max { $0.used < $1.used }
   }
   func limit(_ p: Int, _ m: Int) -> Sample? { limits.first { $0.provider == p && $0.minutes == m } }
   func risk(_ p: Int, _ m: Int) -> Int? { exhaust["\(p)-\(m)"] }
@@ -238,8 +249,8 @@ struct Meter: Codable {
   /// Never recover account identities by parsing a rendered warning.
   func quotaAlerts(_ now:Int) -> [(sample:Sample, projected:Int?)] {
     limits.compactMap { sample in
-      guard sample.valid(now) else { return nil }
-      if let t = risk(sample.provider,sample.minutes), t < sample.reset { return (sample,t) }
+      guard sample.valid(now), matchesQuotaBinding(sample) else { return nil }
+      if let t = risk(sample.provider,sample.minutes), now < t, t < sample.reset { return (sample,t) }
       return sample.remaining <= 15 ? (sample,nil) : nil
     }
   }

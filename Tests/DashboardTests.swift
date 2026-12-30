@@ -3,7 +3,50 @@ import SwiftUI
 // Run the real dashboard state and background history reader with a temporary HOME.
 // No application delegate, provider login, polling or desktop windows are started.
 @main struct DashboardTests {
+  static func accessibility() {
+    typealias Preferences = ViewerAccessibility
+    let minimum = CGSize(width:890,height:610)
+    for value in [0,99,100,114,115,130,175] {
+      let scale = CGFloat(value == 115 || value == 130 ? value : 100)/100
+      let small = Preferences.Viewport(size:minimum,minimum:minimum,percent:value)
+      precondition(small.scale == scale && small.layout == minimum)
+      precondition(small.axes.contains(.horizontal) == (scale > 1))
+      precondition(small.axes.contains(.vertical) == (scale > 1))
+      precondition(small.rendered.width == minimum.width*scale)
+      let wide = Preferences.Viewport(size:CGSize(width:1600,height:980),minimum:minimum,percent:value)
+      precondition(wide.axes.isEmpty && abs(wide.rendered.width-1600) < 0.001)
+      precondition(abs(wide.rendered.height-980) < 0.001)
+    }
+    let spoken = Preferences.row("Monday",columns:["This computer","Lab"],values:["0","—"],note:"Partial day")
+    precondition(spoken == "Monday, This computer 0, Lab unavailable, Partial day")
+    precondition(Preferences.row("Friday",columns:["Host"],values:[]) == "Friday, Host unavailable")
+    precondition(Preferences.redraw(quiet:false,previous:100,next:101))
+    precondition(Preferences.redraw(quiet:true,previous:nil,next:100))
+    precondition(!Preferences.redraw(quiet:true,previous:100,next:129))
+    precondition(Preferences.redraw(quiet:true,previous:100,next:130))
+    precondition(Preferences.redraw(quiet:true,previous:100,next:99))
+    let store = Store()
+    let prefs = UserDefaults(suiteName:"app.agentmeter.testing." + UUID().uuidString)!
+    prefs.setVolatileDomain([Preferences.quiet:true],forName:UserDefaults.argumentDomain)
+    store.settings = prefs
+    var capture = History().snapshot()
+    let start = 1_800_000_000
+    capture.meter.updated = start
+    store.displayReading(capture)
+    capture.meter.updated += 5
+    store.displayReading(capture)
+    precondition(store.data?.meter.updated == start)
+    capture.timers = TimerSummary(asOf:start+5,active:0,expired:1,earliestExpired:start+4)
+    store.displayReading(capture)
+    precondition(store.data?.timers?.expired == 1 && store.data?.meter.updated == start+5)
+    capture.meter.updated += 30
+    store.displayReading(capture)
+    precondition(store.data?.meter.updated == start+35)
+    prefs.removeVolatileDomain(forName:UserDefaults.argumentDomain)
+    print("PASS • dashboard scaling, named readings and quiet display cadence")
+  }
   static func navigation() {
+    accessibility()
     let primary = DashboardArea.primary
     // Every local page has a managed destination. The two Fleet pages are
     // controller operations themselves and never recurse through inspect.

@@ -104,7 +104,7 @@ struct OperationsView: View {
     case .history: HistoryView(store:store)
     case .analytics: AnalyticsView(collector:store.retentionCollector)
     case .quotas: QuotaWorkspace(store:store,d:data)
-    case .costs: FinanceView()
+    case .costs: FinanceView(meter:data.meter)
     case .performance: SystemView(store:store,d:store.frozen ?? data,disk:false)
     case .storage: StorageView()
     case .liveIO: SystemView(store:store,d:store.frozen ?? data,disk:true)

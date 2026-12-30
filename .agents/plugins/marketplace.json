@@ -1,0 +1,20 @@
+{
+  "name": "agentmeter-plugins",
+  "interface": {
+    "displayName": "AgentMeter"
+  },
+  "plugins": [
+    {
+      "name": "agentmeter",
+      "source": {
+        "source": "local",
+        "path": "./plugins/agentmeter"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

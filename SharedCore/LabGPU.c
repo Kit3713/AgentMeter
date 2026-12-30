@@ -5,10 +5,42 @@
 // Load only the system driver's public NVML interface. No SDK, executable
 // subprocess, bundled driver or network service is needed by AgentMeter.
 #ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <cfgmgr32.h>
+#include <wchar.h>
 #include "ProcessOwner.h"
 typedef HMODULE Driver;
+// Query PnP's own state before loading NVML. No display adapter handles,
+// device power requests or commands. Skip unknown and multi-GPU results.
+int32_t am_lab_nvidia_active(void) {
+    const WCHAR display[] = L"{4d36e968-e325-11ce-bfc1-08002be10318}";
+    const WCHAR vendor[] = L"PCI\\VEN_10DE&";
+    const ULONG flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+    WCHAR ids[4096] = {0};
+    if (CM_Get_Device_ID_ListW(display, ids, ARRAYSIZE(ids), flags) != CR_SUCCESS ||
+        ids[ARRAYSIZE(ids)-1] != 0) return 0;
+    WCHAR *gpu = NULL;
+    for (WCHAR *item = ids; item < ids + ARRAYSIZE(ids)-1 && *item; item += wcslen(item)+1) {
+        if (_wcsnicmp(item, vendor, ARRAYSIZE(vendor)-1) != 0) continue;
+        if (gpu) return 0;
+        gpu = item;
+    }
+    DEVINST instance;
+    ULONG status = 0, problem = 0, type = 0;
+    CM_POWER_DATA state = {0};
+    ULONG size = sizeof state;
+    if (!gpu || CM_Locate_DevNodeW(&instance, gpu, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS ||
+        CM_Get_DevNode_Status(&status, &problem, instance, 0) != CR_SUCCESS ||
+        !(status & DN_STARTED) || (status & DN_HAS_PROBLEM) ||
+        CM_Get_DevNode_Registry_PropertyW(instance, CM_DRP_DEVICE_POWER_DATA, &type,
+                                          &state, &size, 0) != CR_SUCCESS) return 0;
+    return type == REG_BINARY && size == sizeof state && state.PD_Size == sizeof state &&
+           state.PD_MostRecentPowerState == PowerDeviceD0;
+}
 uint64_t am_lab_process_start(uint32_t pid) {
     AMProcessOwner owner;
     if (!pid || !am_process_owner(GetCurrentProcess(), &owner)) return 0;

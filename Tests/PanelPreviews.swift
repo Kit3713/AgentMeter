@@ -29,7 +29,7 @@ import SwiftUI
     }
     rows.append(("child", Fact(time: now, source: 1, model: "claude-opus-5-6", session: "CC-task",
       counts: Counts(fresh: 500, cached: 28_000, output: 600, telemetry: ["finish-code": 1]))))
-    rows.append(("sample", Fact(time: now, source: 0, model: "gpt-6.3-astra", session: "CX-orchard",
+    rows.append(("sample", Fact(time:max(midnight(now),now-90), source: 0, model: "gpt-6.3-astra", session: "CX-orchard",
       counts: Counts(fresh: 300, cached: 1200, output: 200))))
     let lab = LabEvidence(runtime: "ollama", hostID: "1234567890abcdef", platform: "linux",
       runtimeVersion: "1.0", modelRevision: "rev1", quantization: "Q4", context: 4096, concurrent: 1, state: .warm)
@@ -55,8 +55,19 @@ import SwiftUI
     try db.visit(0, now + 1) { _, fact in total += fact.counts.total }
     guard db.inserted == 124, total == 1_647_364 else { throw Failure.records }
     let job = TerminalJob(id: "compile", pid: 23, start: now - 30, tools: [], processBorn: 101)
-    var meter = History().snapshot().meter
-    meter.updated = now
+    var meter = MachineDashboardPanels.allowanceMeter(at:now)
+    for (_,fact) in rows {
+      meter.week[fact.source] += fact.counts
+      if fact.time >= midnight(now) { meter.today[fact.source] += fact.counts }
+      if fact.time >= now-18_000 { meter.fiveHourTokens?[fact.source] += fact.counts }
+    }
+    let plans = FinanceSettings(plans:[
+      .init(id:"Studio Codex",accounts:["CX"],monthlyCents:2_000),
+      .init(id:"Studio Claude",accounts:["CC"],monthlyCents:2_000)
+    ])
+    try plans.validate()
+    try fm.createDirectory(at:FinanceSettings.file.deletingLastPathComponent(),withIntermediateDirectories:true)
+    try JSONEncoder().encode(plans).write(to:FinanceSettings.file,options:.withoutOverwriting)
     meter.recent = [Agent(jobs: [job], processBorn: 100, busySince: now - 45, processID: 22,
       id: "CC-task", provider: 1, model: "claude-opus-5-6", last: now, running: true)]
     var current = samples[0]
@@ -177,7 +188,8 @@ import SwiftUI
     if let image = NSImage(contentsOf:icon) { app.applicationIconImage = image }
     for (name, page) in [
       ("analytics", AnyView(AnalyticsView())), ("execution", AnyView(ExecutionView())),
-      ("finance", AnyView(FinanceView())), ("incidents", AnyView(IncidentsView())),
+      ("finance", AnyView(FinanceView())), ("finance-pace", AnyView(FinanceView(initialSection:2))),
+      ("incidents", AnyView(IncidentsView())),
       ("laboratory", AnyView(LabView())), ("management", AnyView(FleetControlView())),
       ("storage", AnyView(storage)),
       ("storage-writers", AnyView(writers)),
@@ -201,8 +213,103 @@ import SwiftUI
 }
 
 extension MachineDashboardPanels {
+  @MainActor static func watchdogPreviews(_ destination:URL) throws {
+    let fixture = MachineDashboardPanels()
+    fixture.includeTimers = true
+    let rows = Self.timerRows(at:fixture.now)
+    for entry in rows.sorted(by:{ $0.createdAt < $1.createdAt }) {
+      _ = try TimerStore.change("set",id:entry.id,durationSeconds:entry.durationSeconds,
+        mode:entry.mode,watch:entry.watch,name:entry.name,now:entry.createdAt,apply:true)
+    }
+    let local = fixture.dashboard(.agents,machine:nil)
+    local.data?.timers = TimerSummary(rows,now:fixture.now)
+    try PanelPreviews.capture("watchdog",AnyView(WatchdogSheet(store:local,scope:.local)),destination:destination,
+                              padding:0,sizes:[("local",712,536)])
+    try PanelPreviews.capture("watchdog",AnyView(LocalWatchdogPanel(editing:true).frame(width:668,height:413)),destination:destination,
+                              sizes:[("rule",700,445)])
+    let fleet = fixture.dashboard(.machines,machine:nil)
+    fleet.data?.timers = TimerStore.peek(now:epoch())
+    let scope = DashboardReportScope(fleet)!
+    try PanelPreviews.capture("watchdog",AnyView(WatchdogSheet(store:fleet,scope:scope)),destination:destination,
+                              padding:0,sizes:[("fleet",712,536)])
+    let managed = fixture.timerModel(fleet)
+    var details = managed.selection
+    details.filters["--details"] = ""
+    managed.select(details)
+    Self.settleTimer(managed)
+    managed.preview()
+    guard let review = managed.review else { throw PanelPreviews.Failure.records }
+    managed.confirm(review)
+    Self.settleTimer(managed)
+    guard let snapshot = managed.snapshot,WatchdogList(snapshot,local:false)?.rows.count == 3 else {
+      throw PanelPreviews.Failure.records
+    }
+    let view = ManagedWatchdogs(model:managed,report:snapshot,open:{ _ in })
+    try PanelPreviews.capture("watchdog",AnyView(view.frame(width:644,height:388)),destination:destination,sizes:[("managed",676,420)])
+    managed.stop()
+    try PanelPreviews.capture("watchdog",AnyView(Dashboard(store:fleet)),destination:destination,
+                              padding:0,sizes:[("header",890,610)])
+  }
+
   @MainActor static func capture(_ remote:ObjectMap,destination:URL) throws {
     let fixture = MachineDashboardPanels()
+    for host in ["local","msi"] {
+      let selected = fixture.dashboard(.diagnostics,machine:host == "local" ? nil:host)
+      let sheet = DeveloperChecksSheet(store:selected,target:DeveloperCheckTarget(selected)!)
+      try PanelPreviews.capture("developer-checks",AnyView(sheet),destination:destination,padding:0,sizes:[(host,780,552)])
+    }
+    try watchdogPreviews(destination)
+    let loads = Self.powerLoads(fixture.now)
+    guard let energy = PowerPresentation.history(loads,from:fixture.now+1-3600,until:fixture.now+1) else {
+      throw PanelPreviews.Failure.records
+    }
+    try PanelPreviews.capture("power-history",AnyView(ScrollView {
+      MachinePowerSummary(power:energy,historical:true)
+    }),destination:destination,sizes:[("narrow",580,560),("wide",1010,380)])
+    let powerFixture = MachineDashboardPanels()
+    powerFixture.includePower = true
+    for (name,host) in [("local",""),("shared","builder"),("managed","msi")] {
+      let selected = powerFixture.dashboard(.performance,machine:host.isEmpty ? nil : host)
+      try PanelPreviews.capture("dashboard-power-"+name,AnyView(Dashboard(store:selected)),destination:destination,
+                                padding:0,sizes:[("narrow",890,610),("wide",1120,870)])
+      selected.navigate(.local)
+      try PanelPreviews.capture("local-ai-power-"+name,AnyView(Dashboard(store:selected)),destination:destination,
+                                padding:0,sizes:[("narrow",890,610)])
+    }
+    try fixture.seedDayReports()
+    for (name,section,host) in [("activity",DashboardPage.agents,""),("selected",.agents,"msi"),("fleet",.machines,"msi")] {
+      let selected = fixture.dashboard(section,machine:host.isEmpty ? nil:host)
+      guard let scope = DashboardReportScope(selected) else { throw PanelPreviews.Failure.records }
+      let report = try ActivityDays.run(scope.arguments(28),now:fixture.now)
+      guard let panel = DayHistoryPanel(report), panel.dates.count == 28, panel.weekdays.count == 7,
+            panel.dates.first?.bars.first ?? -1 >= 0 else { throw PanelPreviews.Failure.records }
+      let sheet = DayHistorySheet(store:selected,target:scope)
+      try PanelPreviews.capture("daily-"+name,AnyView(sheet),destination:destination,sizes:[("history",890,610)])
+    }
+    let target = ReporterSetupTarget(peer:FleetPeer(host:"studio-linux",windows:false,models:false),failure:.missing)
+    let setup = RemoteSetupView(fleet:DirectFleet(),target:target)
+    let amounts = FinanceAdjustment(inputs:budgetInputs,start:"2026-12") { _ in }
+    try PanelPreviews.capture("finance-budgets",AnyView(amounts),destination:destination,sizes:[("edit",620,600)])
+    try PanelPreviews.capture("reporter-setup",AnyView(setup),destination:destination,sizes:[("linux",580,570)])
+    try PanelPreviews.capture("reporter-connect",AnyView(ConnectMachine(fleet:DirectFleet())),
+                              destination:destination,sizes:[("new",550,510)])
+    let local = fixture.dashboard(.quotas,machine:nil)
+    guard let current = ExecutionSnapshot.read(Meter.self,cache) else { throw PanelPreviews.Failure.records }
+    local.data?.meter = current
+    let dimensions = [("narrow",890,610),("wide",1120,870)]
+    try PanelPreviews.capture("quota-pace",AnyView(Dashboard(store:local)),destination:destination,padding:0,sizes:dimensions)
+    for (provider,name) in [(0,"codex"),(1,"claude")] {
+      local.openSource(provider)
+      try PanelPreviews.capture("provider-pace-" + name,AnyView(Dashboard(store:local)),
+                                destination:destination,padding:0,sizes:dimensions)
+    }
+    let explanation = try fixture.query(["manage","inspect","msi","quotas","--account",String(repeating:"1",count:32),
+      "--by","5h","--explain","--latest","--expected-id",fixture.id,"--source","live","--json"])
+    guard let display = explanation["display"] as? ObjectMap,
+          let windows = explanation["windows"] as? [ObjectMap], windows.first?["explanationDisplay"] is ObjectMap
+    else { throw PanelPreviews.Failure.records }
+    let detail = MachineUsageContent(display:display,choose:nil,allowsPace:{ $0 < fixture.now + 151 })
+    try PanelPreviews.capture("quota-explanation",AnyView(detail),destination:destination,sizes:[("managed",800,850)])
     fixture.storage = fixture.windowsExample(remote)
     let store = fixture.dashboard(.storage)
     let cases:[(String,DashboardPage,String)] = [
@@ -216,8 +323,22 @@ extension MachineDashboardPanels {
       store.chooseMachine(store.machines.rows.first { $0.host == host }!.id)
       store.navigate(section)
       let narrow = [(String("narrow"),890,610)]
-      let sizes = (name == "dashboard-msi-storage" ? narrow : []) + [("wide",1120,870)]
+      let sizes = (section == .quotas || name == "dashboard-msi-storage" ? narrow : []) + [("wide",1120,870)]
       try PanelPreviews.capture(name,AnyView(Dashboard(store:store)),destination:destination,padding:0,sizes:sizes)
+    }
+    for (name,page,host,complete,service) in [
+      ("dashboard-no-ai-host",DashboardPage.performance,"builder",true,false),
+      ("dashboard-service-io",DashboardPage.liveIO,"builder",false,true),
+      ("dashboard-no-ai-managed",DashboardPage.liveIO,"msi",true,false),
+      ("dashboard-incomplete-host",DashboardPage.performance,"builder",false,false),
+      ("dashboard-no-ai-local",DashboardPage.performance,"",true,false)
+    ] {
+      let machine = MachineDashboardPanels()
+      machine.emptyProcessScan = complete
+      machine.includeService = service
+      let selected = machine.dashboard(page,machine:host.isEmpty ? nil : host)
+      try PanelPreviews.capture(name,AnyView(Dashboard(store:selected)),destination:destination,padding:0,
+                                sizes:[("narrow",890,610),("wide",1120,870)])
     }
     guard fixture.requests.contains(where:{ $0.starts(with:["manage","inspect","msi","storage"]) }),
           fixture.requests.contains(where:{ $0.starts(with:["manage","inspect","msi","disk","live"]) }) else {

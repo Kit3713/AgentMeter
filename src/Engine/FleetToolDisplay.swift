@@ -55,6 +55,18 @@ struct FleetToolDisplay {
   private mutating func show(_ title:String,_ value:String,_ note:String) {
     rows.append(["title":title,"value":value,"note":note])
   }
+  private mutating func retainedStorage(_ item:Row) {
+    guard let detail = item["retained"] as? Row else { return }
+    let previous = detail["baselineAt"] as? Int
+    let heading = detail["partial"] as? Bool == true ? "Partial metadata scan" : "File metadata"
+    for row in detail["rows"] as? [Row] ?? [] {
+      var note = "\(heading) · \(time(detail["at"])) · \(number(row["files"])) files · \(size(row["logicalBytes"])) logical"
+      if let previous { note += " · Change \(size(row["growthBytes"])) since \(time(previous))" }
+      show("  " + text(row["name"]),size(row["allocatedBytes"]),note)
+    }
+    let caveat = "Subtotals are included in each folder. Shared blocks and other workloads can affect the numbers."
+    if !notes.contains(caveat) { notes.append(caveat) }
+  }
   private mutating func action(_ kind:String,_ item:Row) {
     guard let id = item["id"] as? String, FleetID.valid(id), !rows.isEmpty else { return }
     let last = rows.count-1
@@ -224,7 +236,7 @@ struct FleetToolDisplay {
     }
   }
 
-  mutating func render(stale:Bool,platform:String) -> Row {
+  mutating func render(stale:Bool,platform:String,at now:Int = epoch(),freshUntil:Int? = nil,explain:Bool = false) -> Row {
     let summary = object("summary"), total = object("overall"), coverage = object("coverage")
     let archive = coverage["archive"] as? Row ?? [:]
     let ranged = query.name.period || query.name == .incidents || query.name == .incidentCosts || query.name == .finance
@@ -259,6 +271,8 @@ struct FleetToolDisplay {
     }
     let transfer = platform == "Windows"
     let processLabel = transfer ? "AI transfers" : "AI process writes"
+    let activity = FleetActivityPresentation.managed(query,report:result,platform:platform,stale:stale,
+                                                    at:now,freshUntil:freshUntil)
     let data = records("rows")
     if query.name == .storage || query.name == .footprint {
       let footprint = query.name == .storage ? object("footprint") : result
@@ -274,7 +288,31 @@ struct FleetToolDisplay {
         notes.append("Activity during a rise cannot identify the owner of the retained files.")
       }
     }
+    var doctor:Row?
     switch query.name {
+    case .doctor:
+      let panel = DeveloperDiagnostics.display(object("doctor"),now:now)
+      doctor = panel
+      rows += panel["rows"] as? [Row] ?? []
+      notes += panel["notes"] as? [String] ?? []
+      if stale { notes.append("Saved installation inventory. Refresh the report to check installed versions.") }
+    case .timers:
+      let totals = object("summary")
+      let count = number(totals["active"]) + " active · " + number(totals["expired"]) + " expired"
+      show(stale ? "Timers at capture" : "Timers",count,time(result["asOf"]))
+      notes.append(query.timerDetails ? FleetToolTimers.complete : FleetToolTimers.limited)
+      if stale { notes.append("Saved reading. Refresh to check timer status.") }
+      for item in data {
+        let title = masked(text(item["mode"]).capitalized,item["id"])
+        var info = ["Checked " + time(item["checkedAt"])]
+        if let end = item["deadline"] { info.append("Deadline " + time(end)) }
+        if let watch = item["watch"] as? Row,
+           let metric = TimerWatch.choices.first(where:{ $0.id == watch["metric"] as? String }) {
+          info.append(metric.title)
+        }
+        show(title,text(item["state"]).capitalized,info.joined(separator:" · "))
+        selectors(["timer":item["id"]])
+      }
     case .summary:
       show("Estimated activity",number(result["estimatedAgents"]),"\(number(result["busy"])) busy · \(number(result["recentCount"])) recent")
       show("Tokens today",number(result["totalToday"]),"\(number(result["perMinute"])) per minute · Snapshot \(time(result["asOf"]))")
@@ -404,7 +442,8 @@ struct FleetToolDisplay {
         selectors(["account":account["account"]])
         for window in account["windows"] as? [Row] ?? [] {
           let span = window["minutes"] as? Int == 300 ? "5h remaining" : "7d remaining"
-          show("  " + span,number(window["remainingPct"],"%"),text(window["state"]) + " · Reset " + time(window["reset"]))
+          let state = window["superseded"] as? Bool == true ? "Newer reading available" : text(window["state"])
+          show("  " + span,number(window["remainingPct"],"%"),state + " · Reset " + time(window["reset"]))
         }
         for model in account["models"] as? [Row] ?? [] {
           show("  " + masked("Model",model["key"]),number(model["total"]),mix(model))
@@ -415,7 +454,10 @@ struct FleetToolDisplay {
       for entry in records("windows") {
         let span = entry["minutes"] as? Int == 300 ? "5h" : "7d"
         let label = masked("Account",entry["account"]) + " · " + span
-        show(label,number(entry["remainingPct"],"%"),"\(text(entry["state"])) · Observed \(time(entry["observed"])) · Reset \(time(entry["reset"]))")
+        let state = entry["superseded"] as? Bool == true ? "Newer reading available" : text(entry["state"])
+        var note = "\(state) · Observed \(time(entry["observed"])) · Reset \(time(entry["reset"]))"
+        if let source = entry["source"] as? String, FleetQuotaPace.sources.contains(source) { note += " · " + source }
+        show(label,number(entry["remainingPct"],"%"),note)
         selectors(["account":entry["account"]])
       }
       notes.append("Remaining allowance at the time of the reading. A missing percentage is unknown.")
@@ -487,9 +529,10 @@ struct FleetToolDisplay {
       if transfer { notes.append("Windows process transfers can include network and device I/O.") }
       if result["legacyProcessIO"] as? Bool == true { notes.append("Earlier Linux process counters can include completed children more than once.") }
     case .impactLive,.diskLive:
-      let total = object("impact")
-      show("AI CPU",number(total["cpuPct"],"%"),"System \(number(total["systemCPUPercent"],"%")) · \(number(total["linkedProcesses"])) linked processes")
-      show(processLabel,size(total["writeBps"])+"/s","Host disk \(size(total["diskWriteBps"]))/s · \(number(result["sampleSeconds"]," s")) sample")
+      if let activity {
+        rows += FleetActivityPresentation.metricRows(activity)
+        notes += FleetActivityPresentation.metricNotes(activity)
+      }
       if query.selections != nil {
         let matched = object("matched")
         show("Matching processes",number(matched["processes"]),"\(size(matched["writeBps"]))/s written · Machine totals above include all workloads")
@@ -638,6 +681,20 @@ struct FleetToolDisplay {
         if budget.isEmpty { show("Monthly API budget","Off","No global API-equivalent budget") }
         else { show("Monthly API budget",cents(budget["limitCents"]),"Warning at \(number(budget["warnPct"],"%"))") }
         show("Electricity rate",cost(result["usdPerKWh"]),"USD per kWh")
+        if result["monthlyKWhBudget"] != nil {
+          let limit = result["monthlyKWhBudget"]
+          show("Local AI energy budget",limit is NSNumber ? number(limit," kWh") : "Off","Monthly goal")
+          if result["idleWatts"] != nil {
+            let idle = result["idleWatts"]
+            show("Power calibration",idle is NSNumber ? number(idle," W idle") + " · " + number(result["loadWatts"]," W load") : "Off",
+                 "Full CPU load excludes discrete GPU power")
+          }
+          for (key,title) in [("electricityBudget","Electricity budget"),("localBudget","Operating budget")] {
+            let goal = object(key)
+            show(title,goal.isEmpty ? "Off" : cents(goal["limitCents"]),
+                 goal.isEmpty ? "No monthly budget" : "Monthly warning at " + number(goal["warnPct"],"%"))
+          }
+        }
         if hardware.isEmpty { show("Hardware estimate","Off","Amortization is unavailable.") }
         else {
           let period = "\(number(hardware["months"])) months from \(text(hardware["from"]))"
@@ -662,15 +719,21 @@ struct FleetToolDisplay {
       let fees = object("subscriptions")
       show("Monthly fees",cost(fees["monthlyUSD"]),"Configured subscriptions")
       let local = object("local")
-      show("Local operating cost",cost(local["operatingUSD"]),"Measured lower bound \(cost(local["minimumOperatingUSD"]))")
+      let modeled = local["energySource"] as? String == "modeled-runtime"
+      show("Local operating cost",cost(local["operatingUSD"]),modeled ? "Includes estimated local AI energy" :
+           "Measured lower bound \(cost(local["minimumOperatingUSD"]))")
       show("Electricity",cost(local["electricityUSD"]),"\(number(local["kWh"]," kWh")) · \(text(local["energySource"]))")
       show("Hardware",cost(local["amortizationUSD"]),"Allocated amortization for the elapsed month")
+      for item in FinanceDisplay().energyRows(local,budgets:records("budgets")) {
+        show(text(item["title"]),text(item["value"]),text(item["note"]) + " · " + text(item["detail"]))
+      }
       let forecast = object("forecast")
       let explanation = ["estimate":"Priced activity","closed-month":"Month complete",
                          "incomplete-history":"Incomplete usage history","incomplete-pricing":"Missing prices",
                          "insufficient-history":"Need three consecutive prior days of priced usage"]
       show("API forecast",cost(forecast["projectedUSD"]),explanation[text(forecast["state"])] ?? "Unavailable")
       for item in records("budgets") {
+        if local["energyBudget"] != nil, let basis = item["basis"] as? String, ["electricity","local"].contains(basis) { continue }
         let scope = item["basis"] as? String == "api" ? "API" : text(item["basis"]).capitalized
         let label = scope + " budget" + (item["project"] == nil ? "" : " · " + masked("Project",item["project"]))
         let value = item["usedUSD"] is NSNull && item["minimumUSD"] != nil
@@ -684,7 +747,13 @@ struct FleetToolDisplay {
         if plans.isEmpty { show("Plan windows","No active plans","No subscription is configured for this month.") }
       }
       for plan in plans {
-        show(masked("Plan",plan["id"]),cost(plan["monthlyUSD"]),"\(number(plan["availableAccounts"]))/\(number(plan["accounts"])) accounts available · \(number(plan["tokens"])) tokens")
+        var note = "\(number(plan["availableAccounts"]))/\(number(plan["accounts"])) accounts available · \(number(plan["tokens"])) tokens"
+        if query.planWindows, !stale, let guidance = plan["planGuidance"] as? Row,
+           let summary = QuotaGuidance.current(guidance,at:now), let title = summary["title"] as? String {
+          note += " · " + title
+          if let detail = summary["detail"] as? String { note += " · " + detail }
+        }
+        show(masked("Plan",plan["id"]),cost(plan["monthlyUSD"]),note)
         if query.planWindows {
           for window in plan["windows"] as? [Row] ?? [] {
             let title = window["minutes"] as? Int == 300 ? "  5-hour window" : "  7-day window"
@@ -702,6 +771,10 @@ struct FleetToolDisplay {
             var info = [String]()
             if let observed = window["observed"] { info.append("Observed " + time(observed)) }
             if let reset = window["reset"] { info.append("Reset " + time(reset)) }
+            if !stale, let pace = FinancePlanPace.display(window,at:now) {
+              if let title = pace["title"] as? String, title != value { info.append(title) }
+              if let detail = pace["detail"] as? String { info.append(detail) }
+            }
             if window["state"] as? String == "historical" { info.append("Current limits do not describe a past month.") }
             show(title,value,info.joined(separator:" · "))
           }
@@ -789,7 +862,10 @@ struct FleetToolDisplay {
       if let change = result["homeUsedChangeBytes"] as? Int {
         show("Home volume change",size(change),"Change since \(time(result["baselineAt"])) · AI folders \(size(result["growthBytes"]))")
       }
-      for item in data { show(text(item["label"]),size(item["allocatedBytes"]),"Change \(size(item["growthBytes"]))") }
+      for item in data {
+        show(text(item["label"]),size(item["allocatedBytes"]),"Change \(size(item["growthBytes"]))")
+        retainedStorage(item)
+      }
     case .folders:
       for item in records("folders") {
         let timing = item["scheduled"] as? Bool == true ? "Every \(number(item["everyHours"])) h" : "Manual"
@@ -797,6 +873,7 @@ struct FleetToolDisplay {
         if let id = item["id"] as? String { note += "\nFolder ID " + id }
         show(masked("Folder",item["id"]),size(item["allocatedBytes"]),note)
         if !stale { action("folder",item) }
+        retainedStorage(item)
         if let analysis = item["analysis"] as? Row {
           let progress = analysis["resumable"] as? Bool == true ? " · Continue scan to finish" : ""
           show("  Files created",size(analysis["createdBytes"]),"\(time(analysis["from"])) – \(time(analysis["until"])) · Current allocation\(progress)")
@@ -845,8 +922,9 @@ struct FleetToolDisplay {
     }
     var display:Row = ["title":query.name.titles.title,"subtitle":query.name.titles.description,"partial":partial,
                        "rows":rows,"notes":notes]
-    if let usage = MachineUsagePanel.managed(query:query,report:result,stale:stale) { display["usage"] = usage }
-    display["activity"] = FleetActivityPresentation.managed(query,report:result,platform:platform,stale:stale)
+    if let usage = MachineUsagePanel.managed(query:query,report:result,stale:stale,at:now,explain:explain) { display["usage"] = usage }
+    display["doctor"] = doctor
+    display["activity"] = activity
     display["system"] = FleetSystemPresentation.managed(query.name,report:result,platform:platform)
     return display
   }

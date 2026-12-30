@@ -103,6 +103,11 @@ enum AccountCommand {
         window["minutes"] = minutes
         window["state"] = window["uncapped"] as? Bool == true ? "uncapped" :
           (window["usedPct"] != nil ? "fresh" : "unknown")
+        if window["state"] as? String == "fresh",
+           let sample = read.values[QuotaBridge.key(i,minutes)], let pace = read.pace(sample,at:now) {
+          window["pace"] = pace.json
+          window["paceDisplay"] = pace.display(at:now)
+        }
         return window
       }
       return row

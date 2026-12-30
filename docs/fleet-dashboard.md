@@ -4,6 +4,10 @@ Open **This computer** in the sidebar and choose a machine. The dashboard keeps 
 
 **Fleet → Machines** gives an overview of all available computers. Select a machine to return to the last machine-specific page. **Management** contains enrollment, access and reviewed changes.
 
+**Activity → Day history** covers the selected machine. **Fleet → Day history** compares all machines and includes the computer running the dashboard once. [Compare dates and weekdays](day-history.md).
+
+For a server without a graphical session, review the [remote setup preview](../FLEET.md) and use a single CLI collector running `agentmeter fleet watch --history`. Connecting to an existing collector preserves its settings. A read-only connection cannot silently install software or add grants. The reporter can supply system CPU, available memory, disk traffic and [power](power.md) even when no AI processes are linked. Recognized Linux services in other accounts have a separate scope. A missing counter remains unknown.
+
 ## What a machine shares
 
 - A [regular machine report](../README.md#machine-reports) can arrive by direct SSH, shared folder or a linked hub. A headless CLI can produce one. The basic report includes measured resources. The [shared-folder examples](../README.md#shared-folders-on-all-platforms) use `--details` for provider usage and costs. A direct `--snapshot` can also include anonymous session counters and current quota windows.
@@ -25,7 +29,7 @@ The second column lists what the regular report can supply when collected. The l
 | Usage → Analytics | Provider and anonymous model totals | `analytics --since 7d --by provider --metric total --details` | `insights` |
 | Usage → Quotas | Current shared limits and resets | `quotas --by all --latest` | `insights` |
 | Usage → Costs | Estimated API cost and pricing coverage | `finance --by provider --details` | `costs` |
-| Performance | CPU, memory and recent samples | `impact live --by process` | `insights` |
+| Performance | CPU, memory, power and recent samples | `impact live --by process` | `insights` |
 | Storage → Overview | Host, client and child I/O rates | `storage --since 7d` | `storage` |
 | Storage → Live I/O | Measured process rates | `disk live --by process` | `insights` |
 | Local AI → Overview | Runtime activity and local usage | `savings` | `costs` |

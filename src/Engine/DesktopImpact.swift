@@ -70,6 +70,22 @@ extension Impact {
     // An unreadable detail row still counts toward the adapter's inventory.
     // Otherwise its absence could be mistaken for a verified exit.
     load.linked = max(load.visible,inventory.count)
+    load.serviceMetrics = RuntimeServiceReading.desktop(snapshot["serviceMetrics"],seconds:seconds)
+    load.power = PowerSample.checked(snapshot["power"])
+    // linkedProcesses is a subset of the user inventory. Legacy adapters
+    // lack the explicit survey result and cannot establish an empty scope.
+    if let complete = snapshot["processScopeComplete"] as? NSNumber, isBoolean(complete) {
+      load.processScopeComplete = false
+      if complete.boolValue, let visible = count(snapshot["visibleProcesses"]),
+         (1...10_000_000).contains(visible), visible > rows.count,
+         snapshot["serviceMetrics"] == nil || load.serviceMetrics != nil,
+         let linked = count(snapshot["linkedProcesses"]), linked == rows.count,
+         snapshot["processes"] is [ObjectMap], inventory.count == rows.count,
+         let measured = load.measuredCPU, measured <= linked {
+        load.processScopeComplete = true
+        load.visible = visible
+      }
+    }
     load.directCPU = cpuSum(rows.filter { !$0.child })
     load.childCPU = cpuSum(rows.filter { $0.child })
     let local = rows.filter { $0.isLocal }

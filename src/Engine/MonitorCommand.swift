@@ -74,8 +74,15 @@ enum MonitorCommand {
   private static func scan(_ now: Int) throws -> ViewData {
     let update = try UsageIndex.update(now:now, budgetMS:0)
     if update.busy { throw EngineFailure("A collector is updating this archive. Retry without --scan.",2) }
+    return try fromArchive(now,partial:update.partial)
+  }
+
+  static func fromArchive(_ now:Int,partial:Bool,matching:Int? = nil) throws -> ViewData {
     let db = try Archive()
     return try db.withSnapshot {
+      if let t = matching, try db.loads(t,t+1).first?.t != t {
+        throw EngineFailure("The local history observation is no longer available.",2)
+      }
       let h = History()
       h.tick(now)
       h.restoring = true
@@ -86,10 +93,12 @@ enum MonitorCommand {
         if let helper = f.helper { h.child(f.session,helper,f.time,f.model) }
       }
       _ = try DesktopSession.applySignals(h,db:db,signals:[],impact:nil)
-      let samples = try db.quotaSamples(now-86400,now+1)
+      let series = try db.quotaSeries(Array(sources.indices),now:now)
+      let samples = series.observations
+      h.quotaEvidence(samples + series.evidence)
       for q in samples { h.observe(q) }
       _ = try QuotaBridge.local([:],now:now,samples:samples,history:h)
-      if update.partial { h.issues.insert("Usage index is incomplete.") }
+      if partial { h.issues.insert("Usage index is incomplete.") }
       return h.snapshot()
     }
   }
@@ -196,8 +205,13 @@ enum MonitorCommand {
       if !opts.json { result["text"] = data.map { [$0["key"],$0["label"],$0["state"]].compactMap { $0 }.joined(separator:" ") }.joined(separator:"\n") }
       return result
     }
-    let view = opts.scan ? try scan(now) : nil
-    let current = (view?.meter ?? ExecutionSnapshot.read(Meter.self,cache)).flatMap { valid($0) ? $0 : nil }
+    let saved = opts.scan ? nil : ExecutionSnapshot.read(Meter.self,cache)
+    var view = opts.scan ? try scan(now) : nil
+    if !opts.scan, ExecutionSnapshot.state(saved?.updated,now:now) != "fresh",
+       let sample = HeadlessSample.read(now:now) {
+      view = try? sample.usage(now:now)
+    }
+    let current = (view?.meter ?? saved).flatMap { valid($0) ? $0 : nil }
     if archiveFallback, opts.json, !opts.scan,
        name == "history" || name == "tokens" || (name == "summary" && opts.compact),
        current.map({ ExecutionSnapshot.state($0.updated,now:now) != "fresh" ||
@@ -205,9 +219,10 @@ enum MonitorCommand {
        fm.fileExists(atPath:Archive.file.path) {
       return try archived(name,interval:opts.interval,now:now)
     }
-    guard let s = current else {
+    guard var s = current else {
       throw EngineFailure("No matching dashboard snapshot. Open AgentMeter or use --scan.",2)
     }
+    if s.quotaTrace != nil { s.limits = s.limits.filter(s.matchesQuotaBinding) }
     let age = now - s.updated
     let state = ExecutionSnapshot.state(s.updated,now:now)
     let stale = state != "fresh"
@@ -216,7 +231,7 @@ enum MonitorCommand {
     }
     let flags = (stale ? "STALE \(duration(age)) " : "") + (s.problems.isEmpty ? "" : "PARTIAL ")
     var result:ObjectMap = ["schema":1,"asOf":s.updated,"ageSeconds":age,"stale":stale,"snapshotState":state,
-                            "partial":!s.problems.isEmpty,"warnings":s.problems,"source":opts.scan ? "scan" : "dashboard"]
+                            "partial":!s.problems.isEmpty,"warnings":s.problems,"source":opts.scan ? "scan" : view == nil ? "dashboard" : "archive"]
     func finish(_ lines: [String]) -> ObjectMap {
       if !opts.json { result["text"] = lines.joined(separator:"\n") }
       return result
@@ -301,7 +316,19 @@ enum MonitorCommand {
       }
       let quota = s.visible.map { "\(keys[$0]):\(percent($0,300))/\(percent($0,10080))" }.joined(separator:" ")
       if opts.json && !opts.compact {
-        let bytes = try JSONEncoder().encode(s)
+        // Restart evidence and directory fingerprints belong only in the
+        // local cache. Recheck estimates at the summary's actual read time.
+        var summary = s
+        summary.quotaTrace = nil
+        if s.quotaPace != nil {
+          var valid = [String:QuotaPace]()
+          for row in s.limits where !stale {
+            valid["\(row.provider)-\(row.minutes)"] = s.pace(row.provider,row.minutes,at:now)
+          }
+          summary.quotaPace = valid.isEmpty ? nil : valid
+          summary.exhaust = valid.compactMapValues { value in value.remainingSeconds.map { value.asOf+$0 } }
+        }
+        let bytes = try JSONEncoder().encode(summary)
         guard let stored = try JSONSerialization.jsonObject(with:bytes) as? ObjectMap else { throw EngineFailure("Snapshot unavailable.",2) }
         result.merge(stored) { existing,_ in existing }
         result["providers"] = providers
@@ -348,7 +375,7 @@ enum MonitorCommand {
     }
     if opts.compact {
       let snapshot = selection?.evidence.map { _ in
-        ExecutionSnapshot(now:now,meter:s,impact:ExecutionSnapshot.read(Impact.self,Impact.file))
+        ExecutionSnapshot(now:now,meter:s,impact:ResourceCapture.savedImpact(at:now))
       }
       result["sessions"] = shown.map { a -> ObjectMap in
         var row:ObjectMap = ["id":a.id,"key":keys[a.provider],"model":a.model,"state":state(a),"last":a.last,"tokens":a.counts.total]

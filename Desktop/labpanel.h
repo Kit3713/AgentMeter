@@ -1,5 +1,6 @@
 #pragma once
 
+#include "accessibility.h"
 #include "engine.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
@@ -76,7 +77,9 @@ class Timeline final : public QWidget {
     }
 protected:
     void mousePressEvent(QMouseEvent *event) override { inspectPointer(event); }
-    void mouseMoveEvent(QMouseEvent *event) override { inspectPointer(event); }
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (!Dashboard::accessibility.quietLiveUpdates) inspectPointer(event);
+    }
     void keyPressEvent(QKeyEvent *event) override
     {
         switch (event->key()) {

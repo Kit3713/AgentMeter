@@ -65,6 +65,22 @@ enum FleetFinanceAction {
      number(item.allocationPct ?? 100)].joined(separator:"/")
   }
 
+  private static func calibration(_ raw:String) -> String? {
+    if raw == "off" { return raw }
+    guard raw.utf8.count <= 35 else { return nil }
+    let parts = raw.split(separator:"/",omittingEmptySubsequences:false)
+    guard parts.count == 2, let idle = FinanceSettings.Local.limit(String(parts[0])),
+          let load = FinanceSettings.Local.limit(String(parts[1])),
+          FinanceSettings.Local.validCalibration(idle,load) else { return nil }
+    return [idle,load].map(FinanceSettings.Local.limitText).joined(separator:"/")
+  }
+
+  static func calibrationLabel(_ raw:String) -> String {
+    guard let value = calibration(raw), value != "off" else { return "Off" }
+    let parts = value.components(separatedBy:"/")
+    return parts[0] + " W idle, " + parts[1] + " W full CPU"
+  }
+
   static func hardwareLabel(_ value:String) -> String {
     guard let item = hardware(value) else { return "Off" }
     return "USD " + Budget(cents:item.purchaseCents,warning:nil).money +
@@ -89,9 +105,13 @@ enum FleetFinanceAction {
 
   static func valid(_ change:FleetChange) -> Bool {
     switch change.operation {
-    case .apiBudget:
+    case .apiBudget,.electricityBudget,.localBudget:
       guard let raw = change.value else { return false }
       return raw == "off" || Budget.parse(raw) != nil
+    case .kWhBudget:
+      guard let raw = change.value else { return false }
+      return raw == "off" || FinanceSettings.Local.limit(raw) != nil
+    case .powerCalibration: return change.value.flatMap(calibration) != nil
     case .powerRate:
       guard let raw = change.value else { return false }
       return raw == "off" || rate(raw,upper:10_000) != nil
@@ -105,10 +125,25 @@ enum FleetFinanceAction {
     }
   }
 
+  private static func budgetBasis(_ op:Operation) -> String? {
+    switch op {
+    case .apiBudget: return "api"
+    case .electricityBudget: return "electricity"
+    case .localBudget: return "local"
+    default: return nil
+    }
+  }
+
   private static func value(_ settings:FinanceSettings, for op:Operation) -> String {
+    if op == .powerCalibration {
+      guard let idle = settings.local?.idleWatts, let load = settings.local?.loadWatts else { return "off" }
+      return [idle,load].map(FinanceSettings.Local.limitText).joined(separator:"/")
+    }
     if op == .powerRate { return settings.local?.usdPerKWh.map(number) ?? "off" }
     if op == .hardwareCost { return settings.local?.hardware.map(hardwareValue) ?? "off" }
-    guard let entry = settings.budgets?.first(where:{ $0.basis == "api" && $0.project == nil }) else { return "off" }
+    if op == .kWhBudget { return settings.local?.monthlyKWhBudget.map(FinanceSettings.Local.limitText) ?? "off" }
+    guard let basis = budgetBasis(op),
+          let entry = settings.budgets?.first(where:{ $0.basis == basis && $0.project == nil }) else { return "off" }
     return Budget(cents:entry.limitCents,warning:entry.warnPct).value
   }
 
@@ -117,13 +152,18 @@ enum FleetFinanceAction {
   private static func next(_ change:FleetChange, before:String) -> String? {
     guard let raw = change.value else { return nil }
     switch change.operation {
-    case .apiBudget:
+    case .apiBudget,.electricityBudget,.localBudget:
       let previous = Budget.parse(before)
       guard before == "off" || previous?.value == before else { return nil }
       if raw == "off" { return "off" }
       guard let desired = Budget.parse(raw),
             previous == nil || desired.warning == nil || desired.warning == previous?.warning else { return nil }
       return Budget(cents:desired.cents,warning:previous?.warning ?? desired.warning).value
+    case .kWhBudget:
+      guard before == "off" || FinanceSettings.Local.limit(before).map(FinanceSettings.Local.limitText) == before
+      else { return nil }
+      return raw == "off" ? raw : FinanceSettings.Local.limit(raw).map(FinanceSettings.Local.limitText)
+    case .powerCalibration: return calibration(before) == before ? calibration(raw) : nil
     case .powerRate:
       guard before == "off" || rate(before,upper:10_000).map(number) == before else { return nil }
       return raw == "off" ? raw : rate(raw,upper:10_000).map(number)
@@ -146,10 +186,9 @@ enum FleetFinanceAction {
   // The same callback creates a preview and checks a committed edit. Apply
   // reaches it under FinanceStore's local writer lease, before any backup.
   private static func setting(_ change:FleetChange, expected:FleetEffect?, now:Int) throws -> FleetEffect {
-    guard [.apiBudget,.powerRate,.hardwareCost].contains(change.operation),
-          let raw = change.value else { throw FleetOperator.denied }
+    guard change.operation.scope == .costControl, let raw = change.value else { throw FleetOperator.denied }
     let op = change.operation
-    let budget = op == .apiBudget ? Budget.parse(raw) : nil
+    let budget = budgetBasis(op) != nil ? Budget.parse(raw) : nil
     let fields:[String:String]
     if op == .hardwareCost {
       if raw == "off" { fields = ["--hardware-usd":"off"] }
@@ -158,9 +197,15 @@ enum FleetFinanceAction {
         fields = ["--hardware-usd":Budget(cents:item.purchaseCents,warning:nil).money,
                   "--months":String(item.months),"--from":item.from,"--share":number(item.allocationPct ?? 100)]
       }
-    } else {
-      fields = op == .apiBudget ? ["--api-budget":budget?.money ?? "off"] : ["--kwh-usd":raw]
-    }
+    } else if op == .powerCalibration {
+      guard let pair = calibration(raw) else { throw FleetOperator.denied }
+      let values = pair.components(separatedBy:"/")
+      fields = ["--idle-watts":values[0],"--load-watts":values.last ?? "off"]
+    } else if let basis = budgetBasis(op) {
+      fields = ["--\(basis)-budget":budget?.money ?? "off"]
+    } else if op == .kWhBudget { fields = ["--kwh-budget":raw] }
+    else if op == .powerRate { fields = ["--kwh-usd":raw] }
+    else { throw FleetOperator.denied }
     let store = FinanceStore()
     // Do not follow a redirected account settings directory for a Fleet edit.
     if (try? fm.destinationOfSymbolicLink(atPath:store.preferences.path)) != nil { throw unavailable }
@@ -250,7 +295,7 @@ enum FleetFinanceAction {
     else { throw FleetOperator.changed }
     do {
       switch ticket.change.operation {
-      case .apiBudget,.powerRate,.hardwareCost:
+      case .apiBudget,.powerRate,.hardwareCost,.kWhBudget,.electricityBudget,.localBudget,.powerCalibration:
         _ = try setting(ticket.change,expected:ticket.effect,now:now)
       case .updateIndex:
         guard let ms = importBudget(ticket.change.value), ticket.expires-now > (ms+999)/1000 + 1 else {

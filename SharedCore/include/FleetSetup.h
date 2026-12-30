@@ -9,6 +9,11 @@ extern "C" {
 int am_setup(char *out,size_t capacity,const char *os,const char *target,
              const char *hub,const char *peer,int install,int phone,int share,
              int link,int windows,int start);
+// Existing callers keep polling-only startup. Opting into local history
+// requires an explicit per-user watcher and does not change Fleet grants.
+int am_setup_with_history(char *out,size_t capacity,const char *os,const char *target,
+                          const char *hub,const char *peer,int install,int phone,int share,
+                          int link,int windows,int start,int history);
 #ifdef __cplusplus
 }
 #endif

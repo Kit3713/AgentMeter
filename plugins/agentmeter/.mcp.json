@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "agentmeter": {
+      "command": "agentmeter",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

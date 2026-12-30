@@ -188,6 +188,7 @@ enum FleetTimeline {
     let end = min(now + 1, until)
     let oldest = max(0,now - retention)
     let start = max(oldest,since)
+    let paused = FleetHub.Pauses(peers)
     var hosts = [String: Host]()
     var cached = [String: MachineReport]()
     var keys = Set<String>()
@@ -269,7 +270,7 @@ enum FleetTimeline {
       if live, let last, last > now + 10 {
         host.state = "clock-skew"
       } else if let seen = host.timestamp {
-        let stale = (live && !host.cached) || end - 1 - seen > 150
+        let stale = (live && (!host.cached || paused.contains(alias,via:host.route))) || end - 1 - seen > 150
         host.state = stale ? "stale" : host.partial ? "partial" : "fresh"
       }
       return host

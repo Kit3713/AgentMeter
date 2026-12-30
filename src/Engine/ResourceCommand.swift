@@ -9,7 +9,7 @@ struct ResourceOptions {
 
   init(_ args: [String], now: Int) throws {
     let invalid = EngineFailure(ProcessReport.guide)
-    guard let verb = args.first, ["impact", "disk", "diagnose"].contains(verb),
+    guard let verb = args.first, ["impact", "disk", "diagnose", "power"].contains(verb),
           (1...32_503_680_000).contains(now) else { throw invalid }
     topic = verb
     sort = topic == "disk" ? "write" : "cpu"
@@ -66,6 +66,9 @@ struct ResourceOptions {
     if historical && !seen.isSubset(of: ["--at", "--since", "--until", "--json", "--compact", "--details"]) {
       throw invalid
     }
+    if topic == "power" && !seen.isSubset(of:["--at","--since","--until","--details","--sample","--json"]) {
+      throw EngineFailure(PowerCommand.help)
+    }
   }
 }
 
@@ -90,6 +93,7 @@ enum ProcessReport {
     GPU-ms/s estimates driver time, which can overlap. Missing values are unknown.
     Date ranges use sample end times in [since, until). --at joins usage by time only.
     --details includes up to 120 nonempty time buckets, with measured CPU, peak memory and I/O rates.
+    Use agentmeter power for system and estimated AI watts, energy and coverage.
     """
 
   static func run(_ args: [String], now: Int, payload: ObjectMap = [:]) throws -> ObjectMap {
@@ -154,6 +158,9 @@ enum ProcessReport {
         "\(result["tokens"] as? Int ?? 0) tokens in \(result["records"] as? Int ?? 0) records · time overlap only",
       ]
       let amounts = result["tokensByModel"] as? [String: Int] ?? [:]
+      if let power = PowerSample.checked(result["power"]) {
+        lines.append("Power · \(PowerPresentation.watts(power.systemW)) system · \(PowerPresentation.watts(power.aiW)) estimated AI")
+      }
       for key in amounts.keys.sorted(by: {
         amounts[$0] == amounts[$1] ? $0 < $1 : amounts[$0, default: 0] > amounts[$1, default: 0]
       }) { lines.append("\(key) \(amounts[key, default: 0])") }
@@ -167,6 +174,10 @@ enum ProcessReport {
                    "\(incoming) \(bytes(result["read"] as? Int)) · \(outgoing) \(bytes(result["written"] as? Int)) · Direct \(bytes(result["direct"] as? Int)) · Children \(bytes(result["children"] as? Int))",
                    "Host disk reads \(bytes(result["diskRead"] as? Int)) · Writes \(bytes(result["diskWrite"] as? Int))"]
       if transfers { lines.append("Process transfers include file, network and device I/O.") }
+      if let start = result["from"] as? Int, let end = result["until"] as? Int,
+         let e = PowerEnergy.checked(result["powerEnergy"],from:start,until:end) {
+        lines.append("Energy · \(PowerPresentation.energy(e.systemWh)) system · \(PowerPresentation.energy(e.aiWh)) estimated AI · \(duration(Int(e.seconds))) covered")
+      }
       if let elapsed = result["runtimeObservedSeconds"] as? Double, elapsed > 0,
          let used = result["runtimeCoreSeconds"] as? Double {
         lines.append("Local runtime subset · \(String(format: "%.1f", used)) core-seconds in \(duration(Int(elapsed)))")
@@ -202,6 +213,19 @@ enum ProcessReport {
       "Host disk reads \(rate("diskReadBps", in:impact)) · Writes \(rate("diskWriteBps", in:impact))",
       impact["ioSource"] as? String ?? "",
     ]
+    if let host = impact["systemCPUPercent"] as? Double {
+      lines.insert("Host CPU \(pct(host)) · Available \(bytes(impact["availableBytes"] as? Int)) of \(bytes(impact["physicalBytes"] as? Int)) RAM",at:0)
+    }
+    if impact["noAIDetected"] as? Bool == true {
+      lines.insert("No AI detected in checked processes.",at:0)
+    }
+    for service in impact["services"] as? [ObjectMap] ?? [] {
+      guard let name = service["id"] as? String else { continue }
+      lines.append("\(name) service · \(pct(service["cpuPercent"] as? Double)) CPU · \(bytes(service["memoryBytes"] as? Int)) RAM · separate scope")
+    }
+    if topic == "impact", let p = PowerSample.checked(impact["power"]) {
+      lines.append("Power · \(PowerPresentation.watts(p.systemW)) system · \(PowerPresentation.watts(p.aiW)) estimated AI · \(PowerPresentation.watts(p.childrenW)) children")
+    }
     if result["sampleSkew"] as? Bool == true {
       lines.append("CPU totals reflect different observation times. Check adjacent samples.")
     }

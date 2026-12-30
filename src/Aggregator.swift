@@ -323,13 +323,13 @@ extension Aggregator {
 // from remote inventory, and importing a report never invokes setup.
 struct RemoteSetup {
   var host="",os="linux",hub="",peer=""
-  var install=false,phone=false,share=false,link=false,windows=false,start=false
+  var install=false,phone=false,share=false,link=false,windows=false,start=false,history=false
   var target:FleetPeer { FleetPeer(host:host,windows:os=="windows",models:false) }
   var command:String? {
     var bytes=[CChar](repeating:0,count:8192)
     guard target.valid,[hub,os,peer].allSatisfy({!$0.utf8.contains(0)}),
-      am_setup(&bytes,8192,os,host,hub,peer,install ? 1:0,phone ? 1:0,share ? 1:0,
-               link ? 1:0,windows ? 1:0,start ? 1:0)==1 else { return nil }
+      am_setup_with_history(&bytes,8192,os,host,hub,peer,install ? 1:0,phone ? 1:0,share ? 1:0,
+                            link ? 1:0,windows ? 1:0,start ? 1:0,history ? 1:0)==1 else { return nil }
     let cmd=String(cString:bytes)
     if os=="windows" {
       guard let data=cmd.data(using:.utf16LittleEndian) else { return nil }
@@ -339,14 +339,29 @@ struct RemoteSetup {
   }
   var preview:String {
     var lines=["SSH to "+host+" ("+os+")"]
-    if install { lines.append("Install AgentMeter "+String(AM_VERSION)+" from GitHub for this user. Existing installations are preserved.") }
+    if install {
+      let package = os=="macos" ? "signed Mac app and its CLI helper" : "CLI only"
+      lines.append("Install AgentMeter "+String(AM_VERSION)+" ("+package+") from GitHub for this user. Existing installations are preserved.")
+    }
     if !peer.isEmpty { lines.append("Register "+peer+" as "+(link ? "an aggregator":"a reporter")+" on "+host+" using its own SSH access.") }
     if !hub.isEmpty {
       lines.append("Set aggregator name to "+hub+". Replace sharing settings.")
       if phone { lines.append("Enable loopback phone feed and rotate its private path.") }
       if share { lines.append("Enable SSH export of local and direct reports.") }
     }
-    if start { lines.append("Start fleet watch as a user service or login task.") }
+    if start {
+      let watcher = history ? "fleet watch --history" : "fleet watch"
+      let service = os=="linux" ? "a systemd user service" : os=="macos" ? "a login LaunchAgent" : "a limited logon task"
+      lines.append("Start "+watcher+" as "+service+". Existing startup entries are preserved.")
+      if history {
+        lines.append("Index usage and save minute resource readings on "+host+". Previously scheduled storage checks can run. This grants no new access.")
+      } else {
+        lines.append("Poll configured Fleet connections without recording local usage or minute resource history.")
+      }
+      lines.append(os=="linux"
+        ? "The systemd user manager must be running. Collection after logout depends on that manager staying active."
+        : "Background collection requires a signed-in user.")
+    }
     lines.append("Verify the remote CLI. No SSH keys are copied. Choose a reporting login separately after setup.")
     return lines.joined(separator:"\n")
   }
@@ -358,7 +373,7 @@ struct RemoteSetup {
     case .failure(let e): return e.rawValue
     }
   }
-  static let help="agentmeter fleet setup HOST --os linux|macos|windows [--install] [--hub NAME --phone|--share] [--add HOST | --link HUB] [--windows] [--start] [--apply]"
+  static let help="agentmeter fleet setup HOST --os linux|macos|windows [--install] [--hub NAME --phone|--share] [--add HOST | --link HUB] [--windows] [--start [--history]] [--apply]"
   static func response(_ args:[String]) throws -> [String:Any] {
     guard args.count>=4,args[2]=="--os" else { throw EngineFailure(help) }
     var plan=Self(host:args[1],os:args[3]),apply=false
@@ -370,6 +385,7 @@ struct RemoteSetup {
       case "--phone": plan.phone=true
       case "--share": plan.share=true
       case "--start": plan.start=true
+      case "--history": plan.history=true
       case "--apply": apply=true
       case "--windows": plan.windows=true
       case "--hub":
@@ -381,6 +397,7 @@ struct RemoteSetup {
       default: throw EngineFailure(help)
       }
     }
+    guard !plan.history || plan.start else { throw EngineFailure("Use --history with --start to save local usage and minute resource readings.") }
     guard plan.command != nil else { throw EngineFailure(help) }
     if apply,let error=plan.apply() { throw EngineFailure(error+" Check the target before retrying. Earlier steps may have completed.",2) }
     let viewing:ObjectMap = ["os":plan.os,"registeredBySetup":false,"includeModels":false,

@@ -27,6 +27,8 @@ static inline int64_t am_lab_worker_bytes(const AMLabWorker *worker, int32_t dev
 }
 #ifdef _WIN32
 uint64_t am_lab_process_start(uint32_t pid);
+// One present NVIDIA display adapter, started and last reported at D0.
+int32_t am_lab_nvidia_active(void);
 #endif
 
 // On-demand, read-only NVML query. Returns the number of rows populated,

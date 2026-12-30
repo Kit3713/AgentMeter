@@ -5,7 +5,11 @@ struct LocalView: View {
   let d: ViewData
   var body: some View {
     HStack {
-      Text("This Mac · Live · up to \(store.chartMinutes) min").foregroundStyle(soft)
+      TimelineView(.periodic(from:.now,by:5)) { clock in
+        let state = ExecutionSnapshot.state(d.impact?.load.t,now:stamp(clock.date))
+        Text("This Mac · " + (state == "fresh" ? "Live" : "Last sample") + " · up to \(store.chartMinutes) min")
+          .foregroundStyle(soft)
+      }
       Spacer()
       Button("View all machines in Fleet") { store.show(8) }
     }
@@ -22,6 +26,59 @@ struct LocalView: View {
             .font(.caption).foregroundStyle(soft)
         }
       }
+  }
+}
+
+/// Only the local runtime slice belongs here. System and other client
+/// estimates retain their separate labels in Performance.
+struct RuntimePowerSummary:View {
+  let power:ObjectMap
+  let host:String
+  let sample:Int
+  let current:(Int)->Bool
+  let open:()->Void
+
+  var body:some View {
+    if let value = power["local"] as? String, !value.isEmpty {
+      let context = ["localNote","source","coverage"].compactMap { power[$0] as? String }
+        .filter { !$0.isEmpty }.joined(separator:" · ")
+      TimelineView(.periodic(from:.now,by:5)) { clock in
+        let now = stamp(clock.date)
+        let valid = current(now)
+        let age = sample > now+10 ? "Check clock" : duration(now-sample) + " ago"
+        VStack(alignment:.leading,spacing:5) {
+          HStack(spacing:9) {
+            Label("Estimated local runtime power",systemImage:"bolt").font(.headline)
+            Text(verbatim:value).font(.headline.monospacedDigit()).foregroundStyle(valid ? accent : soft)
+            Spacer(minLength:0)
+            Text(verbatim:[host,valid ? age:"Historical · " + age].joined(separator:" · "))
+              .font(.caption).foregroundStyle(valid ? soft : .orange)
+            Button("Open Performance",action:open).fixedSize()
+          }
+          if !context.isEmpty {
+            Text(verbatim:context).font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+          }
+        }.help((power["notes"] as? [String] ?? []).joined(separator:"\n"))
+      }.modifier(Panel())
+    }
+  }
+}
+
+struct MachineRuntimePower:View {
+  @EnvironmentObject var store:Store
+  let host:DashboardMachine
+
+  var body:some View {
+    if let panel = host.display(.performance)?["activity"] as? ObjectMap,
+       let power = panel["power"] as? ObjectMap, let sample = panel["sample"] as? ObjectMap,
+       let at = sample["at"] as? Int, at > 0 {
+      RuntimePowerSummary(power:power,host:host.host,sample:at,current:{ now in
+        host.fresh(at:now) && panel["historical"] as? Bool != true && now < (sample["freshUntil"] as? Int ?? 0)
+      },open:{
+        guard store.machines.active?.id == host.id else { return }
+        store.navigate(.performance)
+      })
+    }
   }
 }
 
@@ -62,6 +119,11 @@ private struct RuntimePanel: View {
       Stat("Runtime RAM",bytes(l.runtimeMemory),"Process footprints",palette[3])
       Stat("Reads / sec",bytes(perSecond(l.runtimeRead,l.seconds)),"All volumes",palette[0])
       Stat("Writes / sec",bytes(perSecond(l.runtimeWritten,l.seconds)),"All volumes",palette[1])
+    }
+    if let power = PowerPresentation.local(l,now:epoch()) {
+      RuntimePowerSummary(power:power,host:"This Mac",sample:l.t,current:{
+        ExecutionSnapshot.state(l.t,now:$0) == "fresh"
+      },open:{ store.navigate(.performance) })
     }
     RuntimeGPU(load:l,samples:samples)
     if !clients.isEmpty || !cpu.isEmpty || !ram.isEmpty {
@@ -326,14 +388,14 @@ struct MachineList: View {
           Text("Computers and servers").font(.headline)
           Spacer()
           if state.refreshing { ProgressView().controlSize(.small) }
-          Button("Remote setup…") { direct.settingUp=true }
-            .sheet(isPresented:$direct.settingUp) { RemoteSetupView(fleet:direct) }
+          Button("Set up reporter…") { direct.setup=ReporterSetupTarget() }
+            .sheet(item:$direct.setup) { target in RemoteSetupView(fleet:direct,target:target,inventory:state.result) }
           Button("Refresh") { direct.refresh(); state.revision += 1 }.disabled(state.refreshing)
         }
         HStack(alignment:.top,spacing:12) {
           VStack(alignment:.leading,spacing:8) {
             Label("Direct SSH",systemImage:"terminal").bold()
-            Text("Poll a trusted computer every minute, including over Tailscale.").foregroundStyle(soft)
+            Text("Poll a trusted computer every minute. Set up its watcher to keep local history.").foregroundStyle(soft)
             Button("Add computer or server…") { direct.adding=true }.buttonStyle(.borderedProminent)
               .disabled(direct.peers.count>=16)
           }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
@@ -345,7 +407,7 @@ struct MachineList: View {
               if state.path != nil { Button("Disconnect") { state.disconnect() } }
             }
           }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
-        }.sheet(isPresented:$direct.adding) { ConnectMachine(fleet:direct) }
+        }.sheet(isPresented:$direct.adding) { ConnectMachine(fleet:direct,inventory:state.result) }
         HubSettings(direct:direct).modifier(Panel())
         if let sample=local.impact {
           DisclosureGroup("This Mac · local readings · excluded from remote totals") {
@@ -355,14 +417,31 @@ struct MachineList: View {
         if !direct.error.isEmpty { Text(direct.error).foregroundStyle(.orange) }
         if !direct.peers.isEmpty { Text("Updates automatically every minute while AgentMeter runs.").font(.caption).foregroundStyle(soft) }
         ForEach(direct.peers) { peer in
+          let target = direct.target(peer,in:state.result)
+          let paused = direct.pausedIDs.contains(peer.id)
           HStack {
             Image(systemName:peer.windows ? "pc" : "server.rack")
-            Text(verbatim:peer.host).bold()
-            if peer.hub==true { Text("Aggregator").foregroundStyle(accent) }
-            if direct.busy.contains(peer.id) { ProgressView().controlSize(.small) }
-            let paused=direct.pausedIDs.contains(peer.id)
-            Text(paused ? "Polling paused" : direct.messages[peer.id] ?? "Connecting…").font(.callout).foregroundStyle(soft)
+            VStack(alignment:.leading,spacing:3) {
+              HStack {
+                Text(verbatim:peer.host).bold()
+                if peer.hub==true { Text("Aggregator").foregroundStyle(accent) }
+                if direct.busy.contains(peer.id) { ProgressView().controlSize(.small) }
+                if paused {
+                  Text("Polling paused").font(.callout).foregroundStyle(soft)
+                } else if peer.hub == true || (target.failure != .missing && target.failure != .revoked) {
+                  Text(direct.messages[peer.id] ?? "Connecting…").font(.callout).foregroundStyle(soft)
+                }
+              }
+              if peer.hub != true && (target.observed != nil || !direct.busy.contains(peer.id)) {
+                Text(verbatim:target.status(at:now)).font(.caption)
+                  .foregroundStyle(target.failure == .missing ? .orange : soft)
+                  .fixedSize(horizontal:false,vertical:true)
+              }
+            }
             Spacer()
+            Button("Set up reporter…") { direct.setup = target }
+              .disabled(direct.busy.contains(peer.id) || target.failure == .revoked)
+              .help("Review CLI installation and local history choices for this computer.")
             Button(paused ? "Resume" : "Pause") { direct.togglePolling(peer) }
               .help("Pause polling here. Running tasks on the other computer continue.")
             Button("Disconnect") { direct.remove(peer) }

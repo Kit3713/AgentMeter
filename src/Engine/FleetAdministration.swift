@@ -156,6 +156,9 @@ extension FleetControlCommand {
       do {
         policy.revision = FleetID.make()
         try policy.save()
+        ActivityReceipts.revoke(before.devices.filter { name,prior in
+          !prior.revoked && policy.devices[name]?.revoked == true
+        })
         // A new enrollment revision (even for the same channel) requires a
         // fresh grant receipt. Reads recheck policy even if cleanup is busy.
         for (name, prior) in before.devices where prior.synchronization.permitsDetails && !prior.revoked {

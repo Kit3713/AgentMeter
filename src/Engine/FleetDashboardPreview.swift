@@ -38,6 +38,13 @@ struct FleetDashboardPreview {
     if let report {
       row["sampleSeconds"] = report.sampleSeconds
       row["cores"] = report.cores
+      row["physicalBytes"] = report.physicalBytes
+      row["availableBytes"] = report.availableBytes
+      row["noAIDetected"] = report.noAIDetected
+      row["lastHistoryAt"] = report.lastHistoryAt
+      if let source = report.collectorState, ["desktop","history","on-demand","unknown"].contains(source) {
+        row["collectorState"] = source
+      } else if report.collectorSnapshot == true { row["collectorState"] = "desktop" }
       row["systemCPUPercent"] = report.systemCPUPercent
       row["aiCPUPercent"] = report.aiCPUPercent
       row["runtimeCPUPercent"] = report.runtimeCPUPercent
@@ -89,6 +96,7 @@ struct FleetDashboardPreview {
     guard let captured, captured > 0, captured <= now+10 else { return [:] }
     var row = metrics
     row["fresh"] = fresh
+    row["freshUntil"] = captured+151
     row["timestamp"] = captured
     row["ageSeconds"] = max(0,now-captured)
     row["history"] = history
@@ -98,6 +106,18 @@ struct FleetDashboardPreview {
       row["platform"] = platform
     }
     guard var report else { return row }
+    row["services"] = FleetResourceSample.services(report.serviceMetrics,cores:report.cores,seconds:report.sampleSeconds)
+    // Only this reporter's validated system series is eligible. The older
+    // AI history has different units and cannot stand in for these readings.
+    let system = (Array((report.systemHistory ?? []).suffix(60)) + [report.systemPoint]).filter {
+      MachineReport.validSystemPoint($0,at:captured)
+    }
+    row["systemHistory"] = FleetResourceSample.recent(system,through:captured)
+    if report.validPower {
+      row["power"] = report.power?.json
+      row["powerHistory"] = report.powerHistory
+      row["powerEnergy"] = report.powerEnergy?.json
+    }
     row["tokensSince"] = report.tokensSince
     row["tokensPartial"] = report.tokensPartial
     row["truncated"] = report.truncated
@@ -126,14 +146,55 @@ struct FleetDashboardPreview {
     var readings = [String:[ObjectMap]]()
     for (group,entries) in report.readings ?? [:] {
       guard let fields = Self.fields[group] else { continue }
-      readings[group] = entries.compactMap { entry -> ObjectMap? in
-        guard Self.safe(entry.tool), group != "quotas" || (fresh && entry.current(now)) else { return nil }
+      let visible = entries.filter { Self.safe($0.tool) && (group != "quotas" || (fresh && $0.current(now))) }
+      // Number same-provider accounts within this snapshot. A 5h and a 7d
+      // reading for one account share a label without exposing the link.
+      var accounts = [String:[String:Int]]()
+      if group == "quotas" {
+        for entry in visible {
+          guard let account = entry.account, accounts[entry.tool]?[account] == nil else { continue }
+          let next = (accounts[entry.tool]?.count ?? 0) + 1
+          accounts[entry.tool,default:[:]][account] = next
+        }
+      }
+      var records = visible.map { entry -> ObjectMap in
         let values = entry.values.filter { fields.contains($0.key) && $0.value >= 0 }
         var result:ObjectMap = ["tool":entry.tool,"values":values]
         result["cacheKnown"] = entry.cacheKnown
         result["records"] = entry.records
+        if let account = entry.account, let positions = accounts[entry.tool], positions.count > 1 {
+          result["accountOrdinal"] = positions[account]
+        }
+        if group == "quotas", let pace = entry.quotaPace(at:now),
+           let kind = values["sourceIndex"].flatMap(Int32.init(exactly:)),
+           pace.validUntil <= pace.asOf + Int(am_quota_lifetime(kind)) {
+          let cutoff = min(pace.validUntil,captured+151)
+          result["pace"] = pace.json
+          result["paceDisplay"] = FleetQuotaPace.display(pace,at:now,until:cutoff)
+          result["paceValidUntil"] = cutoff
+        }
         return result
       }
+      if group == "quotas" {
+        // Use the existing account token only inside this projection. Never
+        // join two anonymous readings merely because the provider matches.
+        var groups = [String:[Int]]()
+        for i in visible.indices {
+          guard let account = visible[i].account else { continue }
+          groups[visible[i].tool + "/" + account,default:[]].append(i)
+        }
+        for indices in groups.values {
+          let windows = indices.map { index -> ObjectMap in
+            var row = records[index]["values"] as? ObjectMap ?? [:]
+            row["pace"] = records[index]["pace"]
+            row["paceValidUntil"] = records[index]["paceValidUntil"]
+            return row
+          }
+          guard let plan = FleetQuotaPace.guidance(windows,at:now) else { continue }
+          for index in indices where records[index]["pace"] != nil { records[index]["planGuidance"] = plan }
+        }
+      }
+      readings[group] = records
     }
     if readings["models"]?.isEmpty != false, let models = report.models {
       readings["models"] = models.filter { Self.safe($0.tool) }.map { m -> ObjectMap in
@@ -152,6 +213,8 @@ struct FleetDashboardPreview {
 
   func overview(_ data:ObjectMap) -> String {
     var parts = [String]()
+    if let cpu = data["systemCPUPercent"] as? Double { parts.append(pct(cpu) + " system CPU") }
+    if data["noAIDetected"] as? Bool == true { parts.append("No AI detected in checked processes") }
     if let n = data["estimatedAgents"] as? Int { parts.append("≈\(n) " + (n == 1 ? "agent" : "agents")) }
     if let n = data["totalTokens"] as? Int { parts.append(compact(n) + " tokens") }
     if let cpu = data["aiCPUPercent"] as? Double { parts.append(pct(cpu) + " AI CPU") }
@@ -186,6 +249,7 @@ struct FleetDashboardPreview {
       add(name,total.formatted() + " tokens","\(input.formatted()) input · \(cached) cached · \(output.formatted()) output")
     }
     let records = shared["readings"] as? [String:[ObjectMap]] ?? [:]
+    let activity = FleetActivityPresentation.shared(name,report:shared)
     switch name {
     case .agents,.tree:
       count("Estimated agents","estimatedAgents","Across reported tools")
@@ -215,7 +279,8 @@ struct FleetDashboardPreview {
               let minutes = v["minutes"], let observed = v["observed"], let reset = v["reset"] else { continue }
         let label = v["uncapped"] == 1 ? "No 5h cap" : pct(v["remainingPct"]) + " left"
         let note = "Observed " + duration(now-Int(observed)) + " ago · Reset in " + duration(Int(reset)-now)
-        add(tool + (minutes == 300 ? " · 5h" : " · 7d"),label,note)
+        let name = FleetQuotaPace.sharedLabel(tool,row:row)
+        add(name + (minutes == 300 ? " · 5h" : " · 7d"),label,note)
       }
       if rows.isEmpty { notes.append("No current quota window is available from this reporter.") }
     case .finance:
@@ -223,15 +288,12 @@ struct FleetDashboardPreview {
         add(t.id,t.costText,"API estimate · \(t.priced) of \(t.records) records priced")
       }
       notes.append("Estimates cover reported API usage. Bills, plans and budgets need separate cost access.")
-    case .impactLive:
-      cpu("AI CPU","aiCPUPercent","Share of total machine capacity")
-      cpu("System CPU","systemCPUPercent")
-      if let n = shared["aiMemoryBytes"] as? Int { add("AI memory",bytes(n)) }
-      count("Measured processes","measured","Processes with a CPU reading")
-      for t in tools where t.cpuPercent != nil || t.memoryBytes != nil {
-        add(t.id,pct(t.cpuPercent),bytes(t.memoryBytes) + " memory")
+    case .impactLive,.diskLive:
+      if let activity {
+        rows = FleetActivityPresentation.metricRows(activity)
+        notes += FleetActivityPresentation.metricNotes(activity)
       }
-    case .storage,.diskLive:
+    case .storage:
       rate("Host disk writes","diskWriteBytesPerSecond","All workloads")
       rate(writeLabel,"writeBytesPerSecond","Across tracked AI activity")
       rate("Direct clients","directWriteBytesPerSecond")
@@ -264,7 +326,9 @@ struct FleetDashboardPreview {
     default: break
     }
     if rows.isEmpty && notes.isEmpty { notes.append("This reporter has no shared measurements for this page.") }
-    return ["title":titles.area == titles.page ? titles.page : titles.area + " · " + titles.page,
-            "subtitle":subtitle,"rows":rows,"notes":notes,"partial":!fresh || host.partial || rows.isEmpty]
+    var page:ObjectMap = ["title":titles.area == titles.page ? titles.page : titles.area + " · " + titles.page,
+                          "subtitle":subtitle,"rows":rows,"notes":notes,"partial":!fresh || host.partial || rows.isEmpty]
+    page["activity"] = activity
+    return page
   }
 }

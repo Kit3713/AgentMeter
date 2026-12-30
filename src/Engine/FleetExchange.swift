@@ -20,6 +20,15 @@ struct FleetRequest: Codable, Equatable {
   var details: Bool?
   var tool: FleetToolQuery?
   var inspectionFormat:InspectionFormat?
+  // 0.8.1 understands only format 2. Its decoder ignores an unfamiliar
+  // sibling field and returns its original quota windows unchanged.
+  var quotaPace:Bool?
+  // A controller must understand the distinction between an empty process
+  // scan and missing counters before a reporter sends the status.
+  var resourceScope:Bool?
+  // Only send nested allocation details to controllers that can validate them.
+  var retainedStorage:Bool?
+  var energyBudget:Bool?
   var wantsDetails: Bool { details == true }
 
   var valid: Bool {
@@ -27,13 +36,27 @@ struct FleetRequest: Codable, Equatable {
           [id, actor, target].allSatisfy(FleetID.valid) else { return false }
     if kind == .inspect {
       guard let tool, tool.valid(at:at) else { return false }
+      if let quotaPace {
+        guard quotaPace, inspectionFormat == .expanded, tool.supportsQuotaPace else { return false }
+      }
+      if tool.explainQuota && quotaPace != true { return false }
+      if let resourceScope {
+        guard resourceScope, inspectionFormat == .expanded, tool.supportsResourceScope else { return false }
+      }
+      if let retainedStorage {
+        guard retainedStorage, inspectionFormat == .expanded, tool.supportsRetainedStorage else { return false }
+      }
+      if let energyBudget {
+        guard energyBudget, inspectionFormat == .expanded, tool.supportsEnergyBudget else { return false }
+      }
       if inspectionFormat == nil && (((tool.name == .impact || tool.name == .disk) && tool.details) || tool.wholeSamples) {
         return false
       }
       return actor != target && change == nil && recover == nil && since == nil && until == nil
         && !usage && details == nil
     }
-    guard tool == nil, inspectionFormat == nil else { return false }
+    guard tool == nil, inspectionFormat == nil, quotaPace == nil, resourceScope == nil,
+          retainedStorage == nil, energyBudget == nil else { return false }
     if kind == .sync {
       guard let since, let until, since >= 0, until > since,
             until <= at, until - since <= 86_400, since % 60 == 0, until % 60 == 0 else { return false }
@@ -239,21 +262,27 @@ enum FleetExchange {
       let count = options.positional.count
       let invalid = EngineFailure(FleetControlCommand.help)
       guard (2...6).contains(count), let op = FleetChange.Operation(rawValue:options.positional[1]) else { throw invalid }
-      try options.check(count,["--expected-id"])
+      try options.check(count,op == .timerSet ? FleetTimerAction.fields : ["--expected-id"])
       if let expected = options.values["--expected-id"], expected != target { throw FleetOperator.changed }
       let fields = options.positional.dropFirst(2)
       let value:String?
       switch op {
-      case .folderSchedule,.folderScan,.incidentAck,.hardwareCost:
+      case .folderSchedule,.folderScan,.incidentAck,.hardwareCost,.powerCalibration:
         guard fields.allSatisfy({ !$0.isEmpty && !$0.contains("/") }) else { throw invalid }
         value = fields.joined(separator:"/")
       default:
         guard fields.count <= 1 else { throw invalid }
         value = fields.first
       }
-      let change = FleetChange(operation:op,value:value)
+      let change = op == .timerSet ? try FleetTimerAction.proposed(value,options.values) : FleetChange(operation:op,value:value)
       guard change.valid else { throw EngineFailure(FleetControlCommand.help) }
       guard destination.role.maximum.contains(op.scope) else { throw FleetOperator.denied }
+      if op.scope == .timerControl, let host = destination.report, !FleetTools.supports090(host.agentMeterVersion) {
+        throw EngineFailure("Timers require AgentMeter 0.9.0 or later on the selected machine.",2)
+      }
+      if let watch = change.timerWatch, let host = destination.report, !watch.supported(on:host.platform) {
+        throw EngineFailure("Windows reports process transfers that can include network traffic. Choose host-writes for disk activity.",2)
+      }
       request = FleetRequest(kind:.preview, id:FleetID.make(), actor:actor, target:target, at:now, change:change)
     case "recover", "apply", "status":
       try options.check(2, change:action == "apply")

@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "dashboardtheme.h"
 #include "testprofile.h"
+#include "timerpanel.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
 #include <algorithm>
@@ -14,41 +15,82 @@ class FleetMinuteChart final : public QWidget {
     Q_DISABLE_COPY_MOVE(FleetMinuteChart)
     QJsonArray values;
     qint64 from = 0;
+    QString overview;
+    int selected=-1;
+    QString reading(int i) const {
+        if (i<0 || i>=values.size()) return {};
+        const auto stamp=QDateTime::fromSecsSinceEpoch(from+i*60).toString("hh:mm");
+        const auto value=values.at(i);
+        const auto label=value.isDouble() ? QString::number(value.toDouble(),'f',1)+"%" : tr("No reading");
+        return stamp+"  ·  "+label;
+    }
+    void describe() {
+        const auto current=reading(selected<0 ? int(values.size())-1 : selected);
+        setAccessibleDescription(overview.isEmpty() ? current : current + "  ·  " + overview);
+        update();
+    }
+    void keyPressEvent(QKeyEvent *event) override {
+        if (values.isEmpty()) return QWidget::keyPressEvent(event);
+        const auto last=int(values.size())-1;
+        switch (event->key()) {
+        case Qt::Key_Left: selected=selected<0 ? last : qMax(0,selected-1); break;
+        case Qt::Key_Right: selected=qMin(last,selected+1); break;
+        case Qt::Key_Home: selected=0; break;
+        case Qt::Key_End: selected=last; break;
+        case Qt::Key_Escape: selected=-1; break;
+        default: return QWidget::keyPressEvent(event);
+        }
+        describe();
+    }
 
     void paintEvent(QPaintEvent *) override {
         if (values.isEmpty()) return;
         QPainter painter(this);
         const double unit=double(width())/values.size();
+        const bool label=Dashboard::accessibility.showChartValues || selected>=0;
+        const int plot=height()-(label ? fontMetrics().height()+4 : 0);
+        if (label) {
+            painter.setPen(Dashboard::text);
+            painter.drawText(rect().adjusted(3,0,-3,-2),Qt::AlignBottom|Qt::AlignLeft,
+                             reading(selected<0 ? int(values.size())-1 : selected));
+        }
         painter.setPen(Qt::NoPen);
         for (int i=0;i<values.size();++i) {
             const auto sample=values.at(i);
             const double ratio=std::clamp(sample.toDouble()/100,0.0,1.0);
-            const double h=sample.isDouble() ? (std::max)(3.,height()*ratio) : 1.;
-            const QRectF bar(i*unit,height()-h,(std::max)(1.,unit-2.),h);
+            const double h=sample.isDouble() ? (std::max)(3.,plot*ratio) : 1.;
+            const QRectF bar(i*unit,plot-h,(std::max)(1.,unit-2.),h);
             painter.fillRect(bar,sample.isDouble() ? QColor("#4bc9b4") : QColor("#727b89"));
+            if (i==selected) painter.fillRect(QRectF(i*unit,0,unit,3),Dashboard::text);
+        }
+        if (hasFocus()) {
+            painter.setPen(QPen(Dashboard::text,2));
+            painter.drawRect(rect().adjusted(1,1,-1,-1));
         }
     }
     bool event(QEvent *event) override {
         if (event->type()==QEvent::ToolTip && width()>0 && !values.isEmpty()) {
             const auto *hover=static_cast<QHelpEvent *>(event);
             const int i=std::clamp(int(hover->x()*values.size()/width()),0,int(values.size())-1);
-            const auto stamp=QDateTime::fromSecsSinceEpoch(from+i*60).toString("hh:mm");
-            const auto value=values.at(i);
-            const auto label=value.isDouble() ? QString::number(value.toDouble(),'f',1)+"%" : QString("No reading");
-            QToolTip::showText(hover->globalPos(),stamp+"  ·  "+label,this);
+            if (!Dashboard::accessibility.quietLiveUpdates)
+                QToolTip::showText(hover->globalPos(),reading(i),this);
             return true;
         }
         return QWidget::event(event);
     }
 public:
-    FleetMinuteChart() { setFixedHeight(58); }
+    FleetMinuteChart() {
+        setFixedHeight(Dashboard::typeSize(72));
+        setFocusPolicy(Qt::StrongFocus);
+    }
     void showSeries(const QJsonObject &series) {
         from=series.value("from").toInteger();
         values=series.value("values").toArray();
         setVisible(values.size()==60);
         setAccessibleName(series.value("label").toString());
-        setAccessibleDescription(series.value("tooltip").toString());
-        update();
+        overview=series.value("tooltip").toString();
+        selected=-1;
+        describe();
     }
 };
 
@@ -60,12 +102,17 @@ struct FleetToolAction {
     qint64 expires = 0;
     bool cost = false;
     bool resume = false;
+    qint64 timerGeneration = 0;
     static const QMap<QString,QString> &shortcuts() {
         static const QMap<QString,QString> labels{
             {"disk-audit","Check disk activity"},{"health-refresh","Check drive health"},
             {"health-schedule","Schedule drive checks"},{"footprint-scan","Measure AI tool files"},
             {"footprint-schedule","Schedule AI folder scans"},{"folders-scan","Measure registered folders"},
             {"write-budget","Set weekly write warning"},{"api-budget","Set API budget"},{"power-rate","Set electricity price"},
+            {"kwh-budget","Set monthly energy limit"},{"electricity-budget","Set monthly electricity cost limit"},
+            {"local-budget","Set monthly local AI cost limit"},
+            {"power-calibration","Calibrate power estimates"},
+            {"timer-set","Set a timer"},
             {"hardware-cost","Set hardware cost"},
             {"index-retention","Change archive retention"},
             {"update-index","Index new usage"},{"backup-index","Back up the archive"},{"poll-incidents","Poll incidents"},
@@ -77,6 +124,57 @@ struct FleetToolAction {
     static bool id(const QString &value) {
         static const QRegularExpression key("\\A[0-9a-f]{32}\\z");
         return key.match(value).hasMatch();
+    }
+    static bool energyOperation(const QString &op) {
+        return op=="kwh-budget" || op=="electricity-budget" || op=="local-budget" || op=="power-rate" ||
+               op=="power-calibration";
+    }
+    static bool timerOperation(const QString &op) {
+        return op=="timer-set" || op=="timer-check-in" || op=="timer-cancel" || op=="timer-acknowledge";
+    }
+    static bool timerEligible(const QString &op,const QJsonArray &catalog) {
+        if (!timerOperation(op)) return false;
+        for (const QJsonValue row : catalog) {
+            if (row["name"]!=op) continue;
+            const auto scopes=row["requiresAll"].toArray();
+            return row["eligibleRole"].toBool() && row["requiresPreview"].toBool() &&
+                row["required"]=="timer-control" && scopes.size()==2 &&
+                scopes.contains("timers") && scopes.contains("timer-control");
+        }
+        return false;
+    }
+    static FleetToolAction timer(const QString &op,const QJsonObject &row,const QJsonObject &report) {
+        const auto now=QDateTime::currentSecsSinceEpoch();
+        const auto meta=report.value("fleet").toObject();
+        if (!timerOperation(op) || report.value("tool")!="timers" || meta.value("permission")!="timers" ||
+            meta.value("host").toString().isEmpty() || !id(meta.value("machineID").toString()) ||
+            !Dashboard::Watchdogs::current(report,now) || !Dashboard::Watchdogs::permitted(row,op,now)) return {};
+        FleetToolAction value;
+        value.host=meta.value("host").toString();
+        value.machineID=meta.value("machineID").toString();
+        value.operation=op;
+        value.expires=qMin(meta.value("expiresAt").toInteger(),meta.value("freshUntil").toInteger());
+        if (op!="timer-set") {
+            if (!report.value("rows").toArray().contains(row) || row.value("generation").toInteger()<1) return {};
+            if (row.value("mode")=="condition" && (!report.value("includesConditions").toBool() ||
+                !meta.value("permissions").toArray().contains("insights"))) return {};
+            value.record=row.value("id").toString();
+            value.timerGeneration=row.value("generation").toInteger();
+            if (row.value("state")=="active" && row.value("deadline").isDouble())
+                value.expires=qMin(value.expires,row.value("deadline").toInteger());
+        }
+        return value;
+    }
+    static bool energyEligible(const QString &op,const QJsonArray &catalog) {
+        if (!energyOperation(op)) return false;
+        for (const QJsonValue entry : catalog) {
+            if (entry["name"]!=op) continue;
+            const auto scopes=entry["requiresAll"].toArray();
+            return entry["eligibleRole"].toBool() && entry["requiresPreview"].toBool() &&
+                entry["required"]=="costs-control" && scopes.size()==2 && scopes.contains("costs") &&
+                scopes.contains("costs-control");
+        }
+        return false;
     }
     static bool adminOperation(const QString &name) {
         return name=="restore-index" || name=="index-retention" || name=="restore-finance";
@@ -168,10 +266,13 @@ struct FleetToolAction {
         if (expires<=QDateTime::currentSecsSinceEpoch() || row.value("id")!=host ||
             !id(machineID) || row.value("machineID")!=machineID) return {};
         if (adminOperation(operation) && row.value("role")!="administrator") return {};
+        if ((energyOperation(operation) || timerOperation(operation)) &&
+            row.value("role")!="operator" && row.value("role")!="administrator") return {};
         if (record.isEmpty()) {
             if (!shortcuts().contains(operation)) return {};
         } else if (!id(record) ||
-            !QStringList{"folder-scan","folder-schedule","incident-ack","incident-unack","incident-clear","restore-index","restore-finance"}.contains(operation))
+            !QStringList{"folder-scan","folder-schedule","incident-ack","incident-unack","incident-clear","restore-index","restore-finance",
+                         "timer-check-in","timer-cancel","timer-acknowledge"}.contains(operation))
             return {};
         for (const auto &entry : row.value("actions").toArray()) {
             auto form = entry.toObject();
@@ -193,6 +294,7 @@ struct FleetToolAction {
                 form["fields"] = fields;
             }
             form["expectedTarget"] = machineID;
+            if (timerGeneration>0) form["timerGeneration"]=timerGeneration;
             form["selectedUntil"] = qMin(expires,QDateTime::currentSecsSinceEpoch()+120);
             QString warning = cost ? "Cost incidents require insights, incident-control, costs and costs-control.\n":"";
             if (adminOperation(operation)) warning += adminHelp(operation)+"\n";
@@ -201,12 +303,29 @@ struct FleetToolAction {
         }
         return {};
     }
-    static bool matchesPreview(const QJsonObject &response,const QStringList &args) {
+    static bool matchesPreview(const QJsonObject &response,const QStringList &args,qint64 timerGeneration=0) {
         const auto operation = args.value(2);
         if (args.value(0)!="preview" || !args.contains("--expected-id")) return true;
         if (args.size()<5 || args.at(args.size()-2)!="--expected-id" || !id(args.last()) ||
             !id(response.value("request").toString()) || response.value("target")!=args.last() ||
             response.value("host")!=args.at(1) || response.value("operation")!=operation) return false;
+        if (energyOperation(operation)) {
+            const bool pair=operation=="power-calibration" && args.value(3)!="off";
+            return args.size()==(pair ? 7 : 6) && response.value("required")=="costs-control";
+        }
+        if (timerOperation(operation)) {
+            const auto timer=response.value("timer").toObject();
+            const auto scopes=response.value("requiresAll").toArray();
+            const bool condition=timer.value("mode")=="condition";
+            if (response.value("required")!="timer-control" || !id(timer.value("id").toString()) ||
+                !scopes.contains("timers") || !scopes.contains("timer-control") ||
+                scopes.size()!=(condition ? 3:2) || scopes.contains("insights")!=condition) return false;
+            if (operation=="timer-set")
+                return timer.value("beforeState")=="new" && timer.value("afterState")=="active" &&
+                    args.contains("--watch")==condition;
+            return args.size()==6 && timer.value("id")==args.at(3) && response.value("value")==args.at(3) &&
+                (!timerGeneration || timer.value("beforeGeneration").toInteger()==timerGeneration);
+        }
         if (!adminOperation(operation)) return true;
         if (args.size()!=6 || response.value("required")!=adminScope(operation) ||
             response.value("value")!=args.at(3)) return false;
@@ -452,6 +571,12 @@ private:
         return box.exec()==QMessageBox::Yes && !expired();
     }
     bool collect(const QJsonObject &form, QStringList &args) {
+        if (args.value(0)=="preview" && args.value(2)=="timer-set") {
+            Dashboard::Watchdogs::Editor editor(this,form.value("metrics").toArray(),true,form.value("effect").toString());
+            if (editor.exec()!=QDialog::Accepted || editor.arguments().isEmpty()) return false;
+            args<<editor.arguments();
+            return true;
+        }
         const auto fields=form.value("fields").toArray();
         QDialog dialog(this);
         dialog.setWindowTitle(form.value("title").toString());
@@ -555,7 +680,7 @@ private:
             args << "--expected-id" << target;
         }
         if (verb=="sync") { ask(args); return; }
-        ask(args,[this,args,action,verb,ticket](const QJsonObject &result) {
+        ask(args,[this,args,action,verb,ticket,generation=form.value("timerGeneration").toInteger()](const QJsonObject &result) {
             if (verb=="history" || verb=="status") {
                 message->setText(result.value("description").toString());
                 message->show();
@@ -569,7 +694,7 @@ private:
                 const auto id=result.value("request").toString();
                 expires = result.value("expires").toInteger();
                 if (id.isEmpty() || result.value("phase")!="prepared" || expires <= 0) return;
-                if (!FleetToolAction::matchesPreview(result,args)) {
+                if (!FleetToolAction::matchesPreview(result,args,generation)) {
                     message->setText("The preview did not match the selected machine and operation. Refresh the report and review again.");
                     message->show();
                     return;
@@ -620,7 +745,7 @@ public:
         auto *body = new QVBoxLayout(this);
         body->setContentsMargins(12,12,12,12);
         auto *top = new QHBoxLayout;
-        summary->setStyleSheet("font-size:18px;font-weight:600;color:#60e4c7;");
+        summary->setObjectName("fleetSummary");
         for (auto *label : {summary,note,coverage,detail,message}) {
             label->setTextFormat(Qt::PlainText);
             label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);

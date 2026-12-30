@@ -580,7 +580,7 @@ void Reader::warmUp()
 }
 
 Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLocal, bool unlimited,
-                      bool resourcesOnly, bool localOnly, bool collect)
+                      bool resourcesOnly, bool localOnly, bool collect, bool notifyTimers)
 {
     encodedReport.clear();
     if (!reportCommand.isEmpty()) resourcesOnly = true;
@@ -593,6 +593,8 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         ? (std::min)(result.now+1,until.addDays(1).startOfDay().toSecsSinceEpoch())
         : result.now+1;
     result.partial = false;
+    result.timers = {};
+    result.timerEvents = {};
     result.collectionError.clear();
     result.coverage = {};
     result.preparedFindings = QJsonValue::Undefined;
@@ -609,6 +611,10 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     result.sampleSeconds = elapsed;
     result.impact = rates(previous,current,elapsed,QThread::idealThreadCount());
     attachHost(result.impact,previousHost,host,elapsed);
+    if (sampleHost) {
+        result.impact["processScopeComplete"] = self.processScopeComplete;
+        result.impact["visibleProcesses"] = self.visibleProcesses;
+    }
     previousHost=host;
     auto own=rates({{1,previousSelf}},{{1,self}},elapsed,QThread::idealThreadCount());
     previousSelf=self;
@@ -666,6 +672,7 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     QJsonObject payload = {{"now",result.now},{"from",result.periodStart},{"until",result.periodEnd},
         {"live",!since.isValid()},{"cores",coreCount},{"impact",result.impact},{"localOnly",localOnly},
         {"resourcesOnly",resourcesOnly},{"collect",collect},{"unlimited",unlimited},{"archiveOnly",archiveOnly}};
+    if (collect && notifyTimers) payload["notifyTimers"] = true;
     if (!reportCommand.isEmpty()) payload["reportCommand"] = reportCommand;
     if (!resourcesOnly && !localOnly && !since.isValid()) {
         if (!TestProfile::active()) payload["signals"]=claudeSignals(home,current,result.now);
@@ -700,6 +707,12 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         return result;
     }
     result.engineImpact=answer.value("impact").toObject();
+    result.timers=answer.value("timers").toObject();
+    result.timerEvents=answer.value("timerEvents").toArray();
+    const auto power=result.engineImpact.value("load").toObject().value("power");
+    if (power.isObject()) result.impact["power"]=power;
+    const auto empty=answer.value("noAIDetected");
+    if (empty.isBool()) result.impact["noAIDetected"]=empty;
     if (resourcesOnly) return result;
     const auto update=answer.value("index").toObject();
     result.files=update.value("files").toInt();

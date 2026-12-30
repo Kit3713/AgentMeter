@@ -63,6 +63,15 @@ inline QJsonObject report(QJsonObject sample, bool managed, bool resume) {
     footprint["balance"] = QJsonObject{{"state","reported"},{"from",from},{"until",footprint.value("at")},
         {"samples",4},{"homeUsedChangeBytes",2000000000LL},{"toolChangeBytes",4000000000LL},
         {"gapBytes",-2000000000LL},{"stale",true},{"scopeVerified",false},{"peak",peak}};
+    const QJsonObject weights{{"name","GGUF weights"},{"files",4},{"allocatedBytes",4096},{"logicalBytes",8100},
+                              {"growthBytes",-2048},{"logicalGrowthBytes",-1024}};
+    const QJsonObject model{{"scope","models"},{"source","file-metadata"},{"at",1798324200},{"baselineAt",1797811200},
+                            {"partial",false},{"rows",QJsonArray{weights}},
+                            {"writers",QJsonObject{{"from",1797811201},{"until",1798324201},{"wholeSamples",true}}}};
+    auto inventory = footprint.value("rows").toArray();
+    inventory.append(QJsonObject{{"label","LM Studio"},{"allocatedBytes",4096},{"category","Models"},
+                                 {"state","reported"},{"retained",model}});
+    footprint["rows"] = inventory;
     sample["footprint"] = footprint;
     auto entry = sample.value("folders").toObject().value("folders").toArray().first().toObject();
     if (managed) {
@@ -84,6 +93,8 @@ inline QJsonObject report(QJsonObject sample, bool managed, bool resume) {
         {"basis","footprint"},{"rows",QJsonArray{build,target}}};
     if (!resume) analysis["baselineAt"] = 1797812200;
     entry["analysis"] = analysis;
+    entry["retained"] = QJsonObject{{"scope","project"},{"source","file-metadata"},{"at",1798415910},{"partial",true},
+        {"rows",QJsonArray{QJsonObject{{"name","Git object packs"},{"files",7},{"logicalBytes",8765},{"allocatedBytes",8192}}}}};
     sample["folders"] = QJsonObject{{"folders",QJsonArray{entry}}};
     return sample;
 }
@@ -119,12 +130,12 @@ inline bool inspectRise(QWidget *panel) {
     auto *dialog = QApplication::activeModalWidget();
     auto *explore = dialog ? dialog->findChild<QPushButton *>("storagePeakWriters") : nullptr;
     const auto *body = dialog ? dialog->findChild<QPlainTextEdit *>("storageDetailsText") : nullptr;
-    if (!explore || !explore->isVisible() || !body) return false;
+    if (!explore || !explore->isVisible() || !body || !dialog->findChild<QPushButton *>("storageRetainedWriters")) return false;
     const auto content = body->toPlainText();
     for (const auto &expected : QStringList{signedBytes(18000000000LL),bytes(703000000000LL),bytes(264000000000LL),
             bytes(91000000000LL),bytes(173000000000LL),percent(84.5),percent(70.5),"Partial coverage",
             "Linux paired task storage counters","count child writes twice","Missing process samples","totals only",
-            "omit child processes","whole machine","retained"})
+            "omit child processes","whole machine","retained","GGUF weights",signedBytes(-2048)})
         if (!content.contains(expected)) return false;
     explore->click();
     return QApplication::activeModalWidget()!=dialog;
@@ -273,7 +284,17 @@ inline bool dashboardNavigation(const QJsonObject &snapshot) {
         } else dialog->close();
         QCoreApplication::processEvents();
     }
-    return drill.size()==3 || fail(__LINE__);
+    if (drill.size()!=3) return fail(__LINE__);
+    auto *between = new StoragePanel(nullptr,snapshot,[&drill](QStringList args){ drill << args; });
+    scroll.setWidget(between);
+    between->show();
+    QCoreApplication::processEvents();
+    between->findChild<QPushButton *>("storageDataDetails")->click();
+    auto *dialog = QApplication::activeModalWidget();
+    auto *betweenButton = dialog ? dialog->findChild<QPushButton *>("storageRetainedWriters") : nullptr;
+    if (!betweenButton || !betweenButton->isVisible()) return fail(__LINE__);
+    betweenButton->click();
+    return (drill.size()==4 && drill.last()==peakWriterArgs(false)) || fail(__LINE__);
 }
 
 template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
@@ -342,6 +363,7 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
     if (!health.contains("18446744073709551617") || !health.contains("Power cycles · 0") ||
         !health.contains("zero change") || !folder.contains("APFS private allocation · —") ||
         !folder.contains("Net change · —") || !folder.contains("previous complete") ||
+        !folder.contains("Git object packs") || !folder.contains("Partial metadata scan") ||
         calls->writers || !inspectRise(local)) return fail(__LINE__);
     const auto writersReady = [&] {
         auto *dialog = QApplication::activeModalWidget();
@@ -563,7 +585,8 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
         !text(remote,"storageDeviceTrend").contains(bytes(216010714817LL))) return fail(__LINE__);
     const auto masked = details(remote,"storageFolderDetails");
     const auto expectedEntry = "Subfolder 1 · " + bytes(71000000000LL) + " on disk · " + bytes(28000000000LL) + " added";
-    if (!masked.contains("Largest entries") || !masked.contains(expectedEntry) || masked.contains("synthetic-private-folder"))
+    if (!masked.contains("Largest entries") || !masked.contains(expectedEntry) || !masked.contains("Git object packs") ||
+        masked.contains("synthetic-private-folder"))
         return fail(__LINE__);
     reviewScan->click();
     const auto action = fleet.selectedAction();

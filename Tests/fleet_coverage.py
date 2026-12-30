@@ -14,10 +14,11 @@ import tempfile
 
 # Every public entry point must map to a read or a concrete controller task.
 # A profile-specific requirement below must also be visible in manage tools.
-ALIASES = {"--json": "summary", "-q": "summary", "index": "index status", "wait": "quotas"}
-CONTROLLER = {"report", "fleet", "machines", "manage"}
+ALIASES = {"--json": "summary", "-q": "summary", "index": "index status", "wait": "quotas",
+           "power": "impact", "timer": "timers", "watchdog": "timers"}
+CONTROLLER = {"report", "fleet", "machines", "manage", "days", "mcp"}
 REQUIREMENTS = {"phone": "Phone pairing and status line", "statusline": "Phone pairing and status line",
-                "discover": "Discovery"}
+                "discover": "Discovery", "update": "Software installation"}
 # Validate both halves of mixed report / operator features. Keep actions
 # distinct from inspection even if they appear on the same local page.
 OPERATIONS = {
@@ -27,22 +28,26 @@ OPERATIONS = {
                         "health-refresh", "footprint-scan", "folders-scan", "folder-scan",
                         "folder-schedule", "disk-audit"},
     "storage-purge": {"health-clear"},
-    "costs-control": {"api-budget", "power-rate", "hardware-cost"},
+    "costs-control": {"api-budget", "power-rate", "hardware-cost",
+                      "kwh-budget", "electricity-budget", "local-budget", "power-calibration"},
     "finance-restore": {"restore-finance"},
     "index-control": {"update-index", "backup-index"},
     "archive-control": {"index-retention", "restore-index"},
     "incident-control": {"poll-incidents", "incident-ack", "incident-unack", "incident-clear"},
+    "timer-control": {"timer-set", "timer-check-in", "timer-cancel", "timer-acknowledge"},
 }
 ADDITIONAL_SCOPES = {
     "storage-control": {"storage"}, "storage-purge": {"storage", "storage-control"},
     "costs-control": {"costs"}, "index-control": {"insights"}, "incident-control": {"insights"},
     "archive-control": {"insights", "index-control"},
     "finance-restore": {"costs", "costs-control"},
+    "timer-control": {"timers"},
 }
 
 # Explicit subcommand counterparts. Direct reports (e.g. lab devices) are
 # discovered by their own names. These mappings cannot authorize a command.
 REPORT_MODES = {"lab summary": "lab", "incidents list": "incidents", "local --status": "local",
+                "timer list": "timers", "timer status": "timers",
                 "storage folders list": "storage folders", "storage folders history": "storage folders"}
 ACTION_MODES = {
     "storage health schedule": "health-schedule", "storage footprint schedule": "footprint-schedule",
@@ -53,6 +58,8 @@ ACTION_MODES = {
     "incidents poll": "poll-incidents", "incidents ack": "incident-ack",
     "incidents unack": "incident-unack", "incidents clear": "incident-clear",
     "finance set": "api-budget", "finance restore": "restore-finance",
+    "timer set": "timer-set", "timer check-in": "timer-check-in",
+    "timer cancel": "timer-cancel", "timer acknowledge": "timer-acknowledge",
 }
 DEVICE_MODES = {
     "Edit account folders": {"accounts add", "accounts remove", "accounts link", "accounts unlink"},
@@ -62,7 +69,7 @@ DEVICE_MODES = {
     "Working directory consent": {"storage folders add", "storage folders remove", "storage folders context"},
 }
 CONTROLLER_MODES = {"analytics save": "save-view", "analytics list": "views",
-                    "analytics open": "open-view", "analytics remove": "remove-view"}
+                    "analytics open": "open-view", "analytics remove": "remove-view", "timer wait": "timer-wait"}
 
 
 def modes(guides):
@@ -115,6 +122,10 @@ def report_options(row):
         assert live == {"--plan-windows"} and row["permission"] == "costs"
         assert row["switchPermissions"] == {"--plan-windows": ["costs", "insights"]}
         assert "--plan-windows" not in row["unavailableSwitches"]
+    elif row["name"] == "timers":
+        assert not live and row["permission"] == "timers"
+        assert set(row["switchPermissions"]["--details"]) == {"timers", "insights"}
+        assert "--timer" in row["filters"] and "--details" in row["switches"]
     else:
         assert live == ({"--sample"} if row["name"] in {"diagnose", "impact live", "disk live"} else set())
         assert not row["switchPermissions"] and "--plan-windows" not in row["switches"]
@@ -179,6 +190,8 @@ def review_options(schema, tools, actions, limits):
         assert selectors[role] == selectors[role + " costs"], ("inconsistent selectors", role)
         assert "model" in selectors[role]
     assert "Inspection size" in limits
+    assert tools["doctor"]["permission"] == "insights"
+    assert tools["doctor"]["area"] == "Diagnostics" and not selectors["doctor"]
     assert tools["incidents"]["permission"] == "insights", "incident details need insights"
     assert tools["incidents costs"]["permission"] == "costs", "cost incidents require costs"
     assert tools["incidents costs"]["filters"]["--rule"] == ["cost-spike"]
@@ -197,6 +210,27 @@ def review_options(schema, tools, actions, limits):
     # Enrollment, aggregation and the reporter run on the controller or
     # profile owner. Reporters cannot forward a request to a third machine.
     route("fleet", "windows no-models by host filter limit", "fleet")
+    route("days", "days machine fleet", "days")
+    # The help text also illustrates timer wait --json as a separate
+    # command. Only the mcp invocation itself can advertise MCP flags.
+    usage = [line.strip() for line in guides["mcp"].splitlines()
+             if line.strip().startswith("agentmeter mcp")]
+    assert usage and all(line in {"agentmeter mcp", "agentmeter mcp [--help]", "agentmeter mcp --help"}
+                         for line in usage), "MCP only accepts local stdio and help"
+    assert remaining["mcp"] <= {"help"}
+    if "help" in flags["mcp"]:
+        route("mcp", "help", "mcp")
+    route("doctor", "machine", "fleet")
+    route("doctor update", "refresh", "Version catalog refresh")
+    route("update", "version sha256 apply", "Software installation")
+    route("timer", "fleet machine", "fleet")
+    route("timer", "name", "Private labels")
+    route("timer manage", "heartbeat watch provider window above at-least", "timer-set")
+    route("timer", "timeout wait any", "timer-wait")
+    route("manage", "any details timeout", "timer-wait")
+    route("power", "machine fleet", "fleet")
+    route("power", "since until at details", "impact")
+    route("power", "sample", "impact live")
     route("machines", "name folder compact", "machines")
     route("report", "name tokens details snapshot models history folder every", "report")
     if "phone" in schema["commands"]:  # Qt omits advertisement on the headless reporter.
@@ -244,7 +278,11 @@ def review_options(schema, tools, actions, limits):
     # separate reviewed operations. Their limits are enforced on the reporter.
     route("-q accounts agents alerts brief claude helpers history resets savings summary tokens", "scan", "update-index")
     route("finance", "api-budget apply", "api-budget")
+    route("finance", "source", "manage")
+    for goal in ("kwh-budget", "electricity-budget", "local-budget"):
+        route("finance", goal, goal)
     route("finance", "kwh-usd", "power-rate")
+    route("finance", "idle-watts load-watts", "power-calibration")
     route("finance", "hardware-usd from months share", "hardware-cost")
     route("finance", "file history revision", "Finance files")
     route("finance", "apply revision", "restore-finance")
@@ -281,6 +319,10 @@ def validate(schema, catalog, denied):
         assert item["area"] and item["page"] and item["reason"].strip(), item["name"]
     commands = set(schema["commands"])
     assert set(schema["engine"]) <= commands and CONTROLLER <= commands
+    assert CONTROLLER.isdisjoint(tools), "A reporter cannot forward a second controller session"
+    accessibility = limits["Display accessibility"]
+    assert accessibility["area"] == "Settings"
+    assert "local and selected-machine views" in accessibility["reason"] and "never sent" in accessibility["reason"]
     for verb in commands:
         if verb in REQUIREMENTS:
             assert REQUIREMENTS[verb] in limits, ("missing device requirement", verb)
@@ -291,7 +333,7 @@ def validate(schema, catalog, denied):
     for name, report in tools.items():
         assert report["access"] == "unknown" and blocked[name]["access"] == "blocked", name
         assert report["arguments"] == name.split(), name
-        assert report["permission"] in {"insights", "storage", "costs"}, name
+        assert report["permission"] in {"insights", "storage", "costs", "timers"}, name
         for key in ("title", "area", "page", "description", "displayType"):
             assert report[key].strip(), (name, key)
         for field in ("groups", "metrics"):
@@ -339,6 +381,8 @@ def validate(schema, catalog, denied):
             money = ["costs", "costs-control"] if scope == "incident-control" else []
             assert row["requiresAll"] == required, (name, required)
             assert row["requiresForCosts"] == money, (name, money)
+            if scope == "timer-control":
+                assert row["requiresForConditions"] == ["insights"], name
             assert row["requiresPreview"] is True and row["eligibleRole"] is False, name
             assert re.search(r"\b" + re.escape(name) + r"\b", schema["engine"]["manage"]), ("help", name)
     for form in ("folders-scan [MILLISECONDS]", "folder-scan FOLDER_ID [MILLISECONDS]",
@@ -391,6 +435,7 @@ def check(cli):
         fresh("before")
         schema = call("help")
         assert schema["commands"] == call("help", "--compact")["commands"]
+        assert schema["engine"]["mcp"] == call("help", "mcp")["help"]
         info = call("manage", "tools")
         denied = call("manage", "tools", "fixture")
         tools, actions, limits, options = validate(schema, info, denied)

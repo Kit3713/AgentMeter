@@ -10,6 +10,50 @@ struct FinanceStore {
   var history: URL { directory.appendingPathComponent("price-history.json") }
   var archive: URL { directory.appendingPathComponent("finance-backups") }
 
+  /// One cached pair for the active settings file. A new file, even one
+  /// replaced in the same clock tick, must be checked before sampling.
+  private final class CalibrationCache:@unchecked Sendable {
+    private struct Stamp:Equatable {
+      let file:URL
+      let modified:Date
+      let created:Date?
+      let size:Int
+      let inode:UInt64?
+      init?(_ url:URL) {
+        guard let meta = try? fm.attributesOfItem(atPath:url.path),
+              meta[.type] as? FileAttributeType == .typeRegular,
+              let size = (meta[.size] as? NSNumber)?.intValue, (1...FinanceFile.maxBytes).contains(size),
+              let modified = meta[.modificationDate] as? Date else { return nil }
+        file = url
+        self.modified = modified
+        self.size = size
+        created = meta[.creationDate] as? Date
+        inode = (meta[.systemFileNumber] as? NSNumber)?.uint64Value
+      }
+    }
+    private let lock = NSLock()
+    private var stamp:Stamp?
+    private var pair:(idle:Double,load:Double)?
+
+    func read(_ url:URL) -> (idle:Double,load:Double)? {
+      lock.lock()
+      defer { lock.unlock() }
+      guard let current = Stamp(url) else { stamp = nil; pair = nil; return nil }
+      if current == stamp { return pair }
+      stamp = nil
+      pair = nil
+      let settings = try? FinanceSettings.load(url:url)
+      guard Stamp(url) == current else { return nil }
+      stamp = current
+      if let idle = settings?.local?.idleWatts, let load = settings?.local?.loadWatts {
+        pair = (idle,load)
+      }
+      return pair
+    }
+  }
+  private static let calibration = CalibrationCache()
+  func powerCalibration() -> (idle:Double,load:Double)? { Self.calibration.read(preferences) }
+
   private func isDirectory(_ url: URL) -> Bool {
     (try? fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeDirectory
   }
@@ -36,10 +80,18 @@ struct FinanceStore {
     try settings.validate()
     var summary = ["\(settings.plans?.count ?? 0) plans", "\(settings.bills?.count ?? 0) bills",
                    "\(settings.budgets?.count ?? 0) budgets", "\(settings.allocations?.count ?? 0) allocations"]
-    if let budget = settings.budgets?.first(where: { $0.basis == "api" && $0.project == nil }) {
-      summary.append("API limit " + (Double(budget.limitCents) / 100).formatted() + " USD")
+    if let limit = settings.local?.monthlyKWhBudget {
+      summary.append("Monthly energy budget " + FinanceSettings.Local.limitText(limit) + " kWh")
+    }
+    for (basis,title) in [("api","API limit"),("electricity","Electricity budget"),("local","Operating budget")] {
+      if let budget = settings.budgets?.first(where: { $0.basis == basis && $0.project == nil }) {
+        summary.append(title + " " + (Double(budget.limitCents) / 100).formatted() + " USD")
+      }
     }
     if let rate = settings.local?.usdPerKWh { summary.append(rate.formatted() + " USD/kWh") }
+    if let idle = settings.local?.idleWatts, let load = settings.local?.loadWatts {
+      summary.append("Power calibration \(FinanceSettings.Local.limitText(idle)) W idle · \(FinanceSettings.Local.limitText(load)) W CPU load")
+    }
     if let item = settings.local?.hardware {
       summary.append("Hardware " + (Double(item.purchaseCents) / 100).formatted() + " USD over " +
                      String(item.months) + " months from " + item.from + " at " + (item.allocationPct ?? 100).formatted() + "%")
@@ -67,9 +119,15 @@ struct FinanceStore {
         result["hardwareEstimate"] = ["purchaseCents":hardware.purchaseCents,"months":hardware.months,
           "from":hardware.from,"allocationPct":hardware.allocationPct ?? 100] as ObjectMap
       } else { result["hardwareEstimate"] = NSNull() }
-      if let limit = current.budgets?.first(where: { $0.basis == "api" && $0.project == nil }) {
-        result["apiBudget"] = ["limitCents":limit.limitCents,"warnPct":limit.warnPct ?? 80] as ObjectMap
-      } else { result["apiBudget"] = NSNull() }
+      result["monthlyKWhBudget"] = current.local?.monthlyKWhBudget as Any? ?? NSNull()
+      result["idleWatts"] = current.local?.idleWatts as Any? ?? NSNull()
+      result["loadWatts"] = current.local?.loadWatts as Any? ?? NSNull()
+      for basis in ["api","electricity","local"] {
+        let key = basis + "Budget"
+        if let limit = current.budgets?.first(where: { $0.basis == basis && $0.project == nil }) {
+          result[key] = ["limitCents":limit.limitCents,"warnPct":limit.warnPct ?? 80] as ObjectMap
+        } else { result[key] = NSNull() }
+      }
     }
     return result
   }
@@ -116,21 +174,46 @@ struct FinanceStore {
     return try change(prices: false, apply: apply, revision: revision, now: now) { original,exists in
       var settings = try FinanceFile.decode(FinanceSettings.self, from: original)
       let before = settings
-      if let budget = fields["--api-budget"] {
+      for basis in ["api","electricity","local"] {
+        guard let budget = fields["--\(basis)-budget"] else { continue }
         var limits = settings.budgets ?? []
-        let index = limits.firstIndex { $0.basis == "api" && $0.project == nil }
+        let index = limits.firstIndex { $0.basis == basis && $0.project == nil }
         let prior = index.map { limits.remove(at: $0) }
         if budget != "off" {
-          limits.insert(.init(basis:"api",limitCents:try cents(budget),warnPct:prior?.warnPct ?? restoredWarning),
+          limits.insert(.init(basis:basis,limitCents:try cents(budget),warnPct:prior?.warnPct ?? restoredWarning),
                         at:index ?? limits.count)
         }
         settings.budgets = limits
       }
+      if let raw = fields["--kwh-budget"] {
+        if raw == "off" {
+          settings.local?.monthlyKWhBudget = nil
+        } else {
+          guard let limit = FinanceSettings.Local.limit(raw) else {
+            throw EngineFailure("Use a positive monthly kWh budget with at most six decimal places, or off.")
+          }
+          if settings.local == nil { settings.local = FinanceSettings.Local() }
+          settings.local?.monthlyKWhBudget = limit
+        }
+      }
+      if fields["--idle-watts"] != nil || fields["--load-watts"] != nil {
+        if fields["--idle-watts"] == "off" && fields["--load-watts"] == "off" {
+          settings.local?.idleWatts = nil
+          settings.local?.loadWatts = nil
+        } else {
+          guard let idle = fields["--idle-watts"].flatMap(FinanceSettings.Local.limit),
+                let load = fields["--load-watts"].flatMap(FinanceSettings.Local.limit),
+                FinanceSettings.Local.validCalibration(idle,load) else {
+            throw EngineFailure("Enter idle and higher full CPU watts together, or set both to off.")
+          }
+          if settings.local == nil { settings.local = FinanceSettings.Local() }
+          settings.local?.idleWatts = idle
+          settings.local?.loadWatts = load
+        }
+      }
       if let rate = fields["--kwh-usd"] {
         if rate == "off" {
           settings.local?.usdPerKWh = nil
-          if let local = settings.local, local.kWhByMonth == nil, local.hardware == nil,
-             local.alternatives == nil { settings.local = nil }
         } else {
           guard let value = Double(rate), value.isFinite else { throw EngineFailure("Expected USD per kWh.") }
           if settings.local == nil { settings.local = FinanceSettings.Local() }
@@ -142,8 +225,6 @@ struct FinanceStore {
           throw EngineFailure(FinanceCommand.help)
         }
         settings.local?.hardware = nil
-        if let local = settings.local, local.kWhByMonth == nil, local.usdPerKWh == nil,
-           local.alternatives == nil { settings.local = nil }
       } else if let price = fields["--hardware-usd"] {
         guard let start = fields["--from"], let life = Int(fields["--months"] ?? ""),
               let share = Double(fields["--share"] ?? "100"), share.isFinite else {
@@ -152,6 +233,7 @@ struct FinanceStore {
         if settings.local == nil { settings.local = FinanceSettings.Local() }
         settings.local?.hardware = .init(purchaseCents: try cents(price), months: life, from: start, allocationPct: share)
       }
+      if settings.local?.empty == true { settings.local = nil }
       try settings.validate()
       if let review {
         try before.validate()

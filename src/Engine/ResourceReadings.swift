@@ -9,10 +9,17 @@ struct ResourceCapture {
   var liveDashboard: Bool
   var source: String
 
+  static func savedImpact(at now:Int) -> Impact? {
+    let dashboard = ExecutionSnapshot.read(Impact.self,Impact.file)
+    if let dashboard, ExecutionSnapshot.state(dashboard.load.t,now:now) == "fresh" { return dashboard }
+    return HeadlessSample.read(now:now)?.impact ?? dashboard
+  }
+
   static func local(now: Int, options: ResourceOptions) throws -> ResourceCapture {
     let meter = options.topic == "diagnose" ? ExecutionSnapshot.read(Meter.self, cache) : nil
     let active = meter.flatMap { $0.matchesProfiles && ExecutionSnapshot.state($0.updated, now: now) == "fresh" ? $0 : nil }
     let measurements: Impact?
+    var watcher = false
     if options.sample {
       guard EngineContext.active == nil, ProcessInfo.processInfo.environment["AGENTMETER_TEST_HOME"] == nil else {
         throw EngineFailure("Live sampling is unavailable in an isolated profile.", 2)
@@ -33,7 +40,12 @@ struct ResourceCapture {
       #endif
     } else {
       let saved = ExecutionSnapshot.read(Impact.self, Impact.file)
-      measurements = saved.flatMap { ExecutionSnapshot.state($0.load.t, now: now) == "fresh" ? $0 : nil }
+      let current = saved.flatMap { ExecutionSnapshot.state($0.load.t, now: now) == "fresh" ? $0 : nil }
+      if let current { measurements = current }
+      else {
+        measurements = HeadlessSample.read(now:now)?.impact
+        watcher = measurements != nil
+      }
     }
     guard measurements != nil || (options.topic == "diagnose" && active != nil) else {
       throw EngineFailure("Resource sampling is disabled, stale or unavailable. Check the collector or use --sample.", 2)
@@ -45,7 +57,7 @@ struct ResourceCapture {
     }
     return ResourceCapture(impact: measurements, signals: signals,
       updated: measurements?.load.t ?? active?.updated ?? now, liveDashboard: false,
-      source: options.sample ? "sample" : "cache")
+      source: options.sample ? "sample" : watcher ? "history" : "cache")
   }
 
   static func desktop(_ payload: ObjectMap, now: Int, topic: String) throws -> ResourceCapture {
@@ -125,10 +137,16 @@ struct ResourceCapture {
     let l = data.load, rows = data.rows
     var result = counters(cpu:l.cpu, memory:l.memory, read:l.read, written:l.written)
     let childCount = rows.filter(\.child).count
-    result["linkedProcesses"] = rows.count
-    result["directProcesses"] = rows.count - childCount
-    result["childProcesses"] = childCount
-    result["cpuSamples"] = rows.filter { $0.cpu != nil }.count
+    let linked = max(rows.count,l.linked ?? 0)
+    result["linkedProcesses"] = linked
+    result["noAIDetected"] = data.noAIDetected
+    result["services"] = FleetResourceSample.services(l)
+    if let power = l.power, power.valid { result["power"] = power.json }
+    if linked == rows.count {
+      result["directProcesses"] = rows.count - childCount
+      result["childProcesses"] = childCount
+    }
+    result["cpuSamples"] = max(rows.filter { $0.cpu != nil }.count,l.measuredCPU ?? 0)
     result["memorySamples"] = rows.filter { $0.memory != nil }.count
     result["readSamples"] = rows.filter { $0.read != nil }.count
     result["writeSamples"] = rows.filter { $0.written != nil }.count
@@ -195,6 +213,7 @@ struct ResourceCapture {
   }
 
   func output(_ options: ResourceOptions, now: Int) throws -> ObjectMap {
+    if options.topic == "power" { return try PowerCommand.live(self,now:now) }
     if options.topic == "diagnose" { return diagnostics(now: now) }
     guard var current = impact, current.load.cores > 0, current.load.seconds.isFinite,
           current.rows.allSatisfy({ $0.id > 0 }), Set(current.rows.map(\.id)).count == current.rows.count else {

@@ -4,6 +4,12 @@ Choose a working directory to see how much space it occupies and how that change
 
 For an explicit inventory of known AI tool data, use `agentmeter storage footprint scan --json`. It has its own scope and history. Avoid adding its result to project totals, since the same storage can appear in both. Incomplete inventories report measured subtotals and leave `sharePct` unknown.
 
+## What stayed on disk
+
+In **Storage → AI tool folders → Details**, compare the latest complete scans. A Codex worktree can hold source files, build products and dependencies. Cursor's database and its supporting files can grow outside the project. Local model stores can hold weights, blobs, manifests and snapshots. A selected project can also contain large Git object packs and loose objects.
+
+These groups describe where files reside. Shared files, repository history and material created by other tools can appear in the same folders. No total promises that many bytes of reclaimable space. A scan never removes history, caches or model files. Use **Explore writers** to compare the interval with observed process activity.
+
 ## Choose a folder and measure it
 
 ```sh

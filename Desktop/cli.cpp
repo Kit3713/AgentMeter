@@ -68,6 +68,8 @@ int runQuery(int argc, char **argv)
         return 2;
     }
     if (QStringList{"impact","disk","diagnose"}.contains(requested.value(0))) return resourceQuery(requested);
+    if (requested.value(0)=="power" && !requested.contains("--fleet") && !requested.contains("--machine"))
+        return resourceQuery(requested);
     if (requested.isEmpty()) return Engine::command({"summary"});
     const auto topic = requested.value(requested.first() == "help" ? 1 : 0);
     if (topic == "report" || topic == "machines") return machineCommand(requested);
@@ -229,7 +231,7 @@ int runQuery(int argc, char **argv)
             }
         }
         Reader reader;
-        QJsonArray history;
+        QJsonArray history,systemHistory,powerHistory;
         auto scan=[&]{return reader.scan(QDir::homePath(),QSettings().value("local").toString(),!interval);};
         reader.warmUp();
         QThread::sleep(1);
@@ -237,7 +239,7 @@ int runQuery(int argc, char **argv)
             auto s=scan();
             auto elapsed=s.sampleSeconds;
             auto report=Fleet::report(s,name,elapsed,parser.isSet("models"),snapshot);
-            if (elapsed>0 && elapsed<=95 && parser.isSet("history")) Fleet::includeHistory(report,history);
+            if (elapsed>0 && elapsed<=95 && parser.isSet("history")) Fleet::includeHistory(report,history,16384,&systemHistory,&powerHistory);
             if (elapsed<=0 || elapsed>95 || !deliver(report)) {
                 QTextStream(stderr)<<"Unable to save Fleet report."<<Qt::endl;
                 return 2;

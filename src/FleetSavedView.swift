@@ -8,12 +8,16 @@ struct FleetSavedRoute: Identifiable, Equatable {
   let filterBy: String?, filter: String?
   let liveOnly:Bool
   let wholeSamples:Bool
+  let explainsQuota:Bool
+  let timerDetails:Bool
+  let timerID:String?
 
   static func valid(_ name:String) -> Bool {
     name.utf8.count <= 48 && name.range(of:#"\A[a-z][a-z0-9_-]{0,47}\z"#,options:.regularExpression) != nil
   }
 
   static func label(_ key:String,_ raw:String) -> String {
+    if key == "--explain" { return "Explain change" }
     let name = key.dropFirst(2).replacingOccurrences(of:"-",with:" ").capitalized
     if raw.isEmpty { return name }
     if ["--at","--since","--until","--compare-since","--compare-until"].contains(key),
@@ -47,6 +51,12 @@ struct FleetSavedRoute: Identifiable, Equatable {
     self.tool = tool
     liveOnly = row["liveOnly"] as? Bool == true || args.contains("--sample") || args.contains("--plan-windows")
     wholeSamples = tool == "storage writers" && args.contains("--whole-samples")
+    explainsQuota = tool == "quotas" && args.contains("--explain")
+    timerDetails = tool == "timers" && args.contains("--details")
+    if tool == "timers", let index = args.firstIndex(of:"--timer") {
+      guard args.indices.contains(index+1), FleetID.valid(args[index+1]) else { return nil }
+      timerID = args[index+1]
+    } else { timerID = nil }
     detail = Self.describe(args)
     let query = row["query"] as? ObjectMap
     filterBy = query?["filterBy"] as? String
@@ -310,12 +320,20 @@ struct FleetFiltersView: View {
   }
 
   @ViewBuilder private func option(_ key:String) -> some View {
-    let title = key.dropFirst(2).replacingOccurrences(of:"-",with:" ").capitalized
+    let title = key == "--explain" ? "Explain change" : key.dropFirst(2).replacingOccurrences(of:"-",with:" ").capitalized
     if item.switches.contains(key) {
       Toggle(item.liveOnly.contains(key) ? title + " · Live read only" : title,isOn:toggle(key))
         .frame(maxWidth:.infinity,alignment:.leading).disabled(item.unavailable[key] != nil)
       if key == "--plan-windows" {
         Text("Show each plan’s 5-hour and 7-day quota readings. Requires costs and insights access.")
+          .foregroundStyle(soft).font(.caption)
+      }
+      if key == "--explain" {
+        Text("Compare allowance changes with recorded usage on the reporter. Review a live read to refresh the explanation.")
+          .foregroundStyle(soft).font(.caption)
+      }
+      if key == "--details",item.id == "timers" {
+        Text("Include watch rules. This requires both timers and insights access.")
           .foregroundStyle(soft).font(.caption)
       }
       if let reason = item.unavailable[key] { Text(reason).foregroundStyle(soft).font(.caption) }

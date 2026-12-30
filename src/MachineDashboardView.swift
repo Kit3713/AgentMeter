@@ -1,6 +1,27 @@
 #if os(macOS) && !SWIFT_PACKAGE
 import SwiftUI
 
+/// A wait is shorter lived than the surrounding machine report. Retain
+/// only the controller's summary, with no prompt or session identifiers.
+struct DashboardWait {
+  let count:Int
+  let summary:String
+  let observed:Int
+  let validUntil:Int
+  init?(_ raw:Any?) {
+    guard let value = raw as? ObjectMap, value["state"] as? String == "current",
+          let count = value["count"] as? Int, (1...65_536).contains(count),
+          let observed = value["observed"] as? Int, (1...4_102_444_800).contains(observed),
+          let until = value["validUntil"] as? Int, until > observed, until <= observed+91,
+          let summary = value["summary"] as? String, !summary.isEmpty else { return nil }
+    self.count = count
+    self.summary = summary
+    self.observed = observed
+    validUntil = until
+  }
+  func current(at now:Int) -> Bool { observed <= now+5 && now < validUntil }
+}
+
 /// The alias alone cannot establish identity. Preserve the selection if a
 /// report disappears, but remove every reading and capability for that alias.
 struct DashboardMachine:Identifiable {
@@ -15,6 +36,10 @@ struct DashboardMachine:Identifiable {
   let managed:Bool, route:Bool, controlRoute:Bool, role:String
   let pages:[String:ObjectMap]
   let summary:ObjectMap?
+  let quotaRevision:String?
+  let timers:TimerSummary?
+  let waiting:DashboardWait?
+  let waitStatus:String?
   var host:String { id.host }
   var symbol:String {
     switch platform {
@@ -44,12 +69,20 @@ struct DashboardMachine:Identifiable {
     route = managed && connection == "ssh" && row["readRoute"] as? Bool == true
     controlRoute = route && row["controlRoute"] as? Bool == true
     summary = row["sharedReport"] as? ObjectMap
+    quotaRevision = row["quotaRevision"] as? String
+    if let stamp = timestamp,let summary = TimerSummary(panel:row["timers"]),summary.valid(at:stamp) {
+      timers = summary
+    } else { timers = nil }
+    waiting = DashboardWait(row["waiting"])
+    waitStatus = (row["waiting"] as? ObjectMap)?["summary"] as? String
   }
   func display(_ page:DashboardPage) -> ObjectMap? { pages[page.area.title + "/" + page.title] }
   func decorate(_ source:ObjectMap, page:DashboardPage) -> ObjectMap {
     var report = source
     report["machinePage"] = display(page)
     report["hostReport"] = summary
+    report["summaryHost"] = host
+    report["summaryMachineID"] = id.installation
     return report
   }
   func status(at now:Int) -> String {
@@ -71,6 +104,11 @@ struct DashboardMachine:Identifiable {
 
 struct DashboardMachines {
   var rows = [DashboardMachine]()
+  var localWaiting:DashboardWait?
+  var localWaitStatus:String?
+  var waitingTarget:DashboardMachine.ID?
+  var timerTarget:DashboardMachine.ID?
+  var localTimers:TimerSummary?
   var selected:DashboardMachine.ID?
   var local:Bool { selected == nil }
   var active:DashboardMachine? { rows.first { $0.id == selected } }
@@ -87,6 +125,9 @@ struct DashboardMachines {
   }
   mutating func replace(_ value:ObjectMap?, now:Int) {
     loading = false
+    localWaiting = nil
+    localTimers = nil
+    localWaitStatus = nil
     loadedAt = now
     guard let raw = value?["dashboard"] as? [ObjectMap],
           raw.first?["local"] as? Bool == true, raw.first?["host"] as? String == "@local" else {
@@ -95,6 +136,9 @@ struct DashboardMachines {
       error = "The machine list is unavailable. Refresh to check Fleet access."
       return
     }
+    localWaiting = DashboardWait(raw.first?["waiting"])
+    localTimers = TimerSummary(panel:raw.first?["timers"])
+    localWaitStatus = (raw.first?["waiting"] as? ObjectMap)?["summary"] as? String
     let candidates = raw.dropFirst().compactMap(DashboardMachine.init)
     let aliases = Dictionary(grouping:candidates) { $0.host.lowercased() }
     rows = candidates.filter { aliases[$0.host.lowercased()]?.count == 1 }
@@ -128,6 +172,8 @@ extension Store {
     guard id == nil || machines.rows.contains(where:{ $0.id == id }) else { return }
     let leavingFleet = page.area == .fleet
     guard machines.selected != id || leavingFleet || inspector != nil || fleetTools != nil else { return }
+    machines.waitingTarget = nil
+    machines.timerTarget = nil
     ticket += 1
     loading = false
     inspector = nil
@@ -150,6 +196,17 @@ extension Store {
     if leavingFleet { navigate(lastMachinePage) }
     else if id == nil { reload() }
     if machines.active?.pages.isEmpty == true { refreshMachines(force:true) }
+  }
+  func showWaiting(on id:DashboardMachine.ID?,now:Int = epoch()) {
+    guard page == .machines else { return }
+    if let id {
+      guard let host = machines.rows.first(where:{ $0.id == id }), host.fresh(at:now),
+            host.waiting?.current(at:now) == true else { return }
+    } else if machines.localWaiting?.current(at:now) != true { return }
+    lastMachinePage = .agents
+    chooseMachine(id)
+    if let id { machines.waitingTarget = id }
+    else { filter = ""; agentView = "waiting" }
   }
   func refreshMachines(force:Bool = false) {
     let now = epoch()
@@ -218,6 +275,8 @@ struct DashboardMachineMenu:View {
       Button("All computers",systemImage:"network") { store.navigate(.machines) }
       Button("Refresh machine list",systemImage:"arrow.clockwise") { store.refreshMachines(force:true) }
         .disabled(store.machines.loading)
+      Divider()
+      Button("Accessibility…",systemImage:"accessibility") { store.accessibilityPresented = true }
     } label: {
       HStack(spacing:8) {
         Image(systemName:symbol).frame(width:20)
@@ -302,6 +361,35 @@ struct DashboardMachineInfo:View {
   }
 }
 
+/// A first failed connection has no dashboard row yet. Keep its recovery
+/// action visible without requiring a successful report or a managed grant.
+private struct MissingReporters:View {
+  @ObservedObject var fleet:DirectFleet
+  let inventory:MachineReport.Inventory
+  @State private var setup:ReporterSetupTarget?
+
+  var body:some View {
+    let missing = fleet.peers.filter {
+      fleet.failures[$0.id] == .missing && !fleet.pausedIDs.contains($0.id)
+    }
+    if !missing.isEmpty {
+      VStack(alignment:.leading,spacing:8) {
+        ForEach(missing) { peer in
+          HStack {
+            Label(peer.host,systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+            Text("No AgentMeter CLI found for this login.").foregroundStyle(soft)
+            Spacer()
+            Button("Set up reporter…") { setup = fleet.target(peer,in:inventory) }
+              .disabled(fleet.busy.contains(peer.id))
+          }
+        }
+      }.modifier(Panel()).sheet(item:$setup) { target in
+        RemoteSetupView(fleet:fleet,target:target,inventory:inventory)
+      }
+    }
+  }
+}
+
 struct DashboardFleetView:View {
   @ObservedObject var store:Store
   @State private var connections = false
@@ -313,37 +401,51 @@ struct DashboardFleetView:View {
     let recent = host?.fresh(at:now) ?? current
     let status = host?.age(at:now) ?? (current ? "This Mac" : "Waiting for readings")
     let title = host?.host ?? "This computer"
-    return Button {
-      store.chooseMachine(host?.id)
-    } label: {
-      HStack(spacing:14) {
-        Image(systemName:host?.symbol ?? "desktopcomputer").font(.title2)
-          .foregroundStyle(recent ? accent : soft).frame(width:28)
-        VStack(alignment:.leading,spacing:5) {
-          HStack(spacing:8) {
-            Text(verbatim:title).font(.headline).lineLimit(1).truncationMode(.middle)
-            if let host {
-              Text(host.platform + " · " + host.origin).foregroundStyle(soft).font(.callout)
-              if !host.managed { Text("Read only").foregroundStyle(soft).font(.caption) }
+    let waiting = host == nil ? store.machines.localWaiting : host?.waiting
+    let waitStatus = host == nil ? store.machines.localWaitStatus : host?.waitStatus
+    let currentWait = waiting?.current(at:now) == true && host?.fresh(at:now) != false
+    return HStack(spacing:12) {
+      Button {
+        store.chooseMachine(host?.id)
+      } label: {
+        HStack(spacing:14) {
+          Image(systemName:host?.symbol ?? "desktopcomputer").font(.title2)
+            .foregroundStyle(recent ? accent : soft).frame(width:28)
+          VStack(alignment:.leading,spacing:5) {
+            HStack(spacing:8) {
+              Text(verbatim:title).font(.headline).lineLimit(1).truncationMode(.middle)
+              if let host {
+                Text(host.platform + " · " + host.origin).foregroundStyle(soft).font(.callout)
+                if !host.managed { Text("Read only").foregroundStyle(soft).font(.caption) }
+              }
             }
-          }
-          if let host {
-            Text(verbatim:host.overview.isEmpty ? host.detail : host.overview)
-          } else if let local, current {
-            Text(localSummary(local,now:now))
-          } else {
-            Text("No current local sample")
-          }
-        }.lineLimit(2).font(.callout.monospacedDigit()).frame(maxWidth:.infinity,alignment:.leading)
-        Text(verbatim:status).foregroundStyle(recent ? accent : .orange).font(.callout.monospacedDigit())
-        Image(systemName:"chevron.right").foregroundStyle(soft)
-      }.modifier(Panel()).contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityHint("Open " + store.lastMachinePage.menuTitle + " on " + title)
+            if let host {
+              Text(verbatim:host.overview.isEmpty ? host.detail : host.overview)
+            } else if let local, current {
+              Text(localSummary(local,now:now))
+            } else {
+              Text("No current local sample")
+            }
+          }.lineLimit(2).font(.callout.monospacedDigit()).frame(maxWidth:.infinity,alignment:.leading)
+          Text(verbatim:status).foregroundStyle(recent ? accent : .orange).font(.callout.monospacedDigit())
+          Image(systemName:"chevron.right").foregroundStyle(soft)
+        }.contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityHint("Open " + store.lastMachinePage.menuTitle + " on " + title)
+        .help(waiting != nil && !currentWait ? "Wait report expired" : waitStatus ?? "Wait status unavailable")
+      if let waiting, currentWait {
+        Button(waiting.summary) { store.showWaiting(on:host?.id) }
+          .controlSize(.small).tint(.orange).help("Show waiting sessions on " + title)
+          .accessibilityLabel(title + " · " + waiting.summary)
+      }
+    }.modifier(Panel())
   }
   private func localSummary(_ data:ViewData, now:Int) -> String {
     var text = String(data.meter.busyCount) + " busy"
-    if let load = data.impact?.load, ExecutionSnapshot.state(load.t,now:now) == "fresh" {
-      text += "   ·   AI CPU " + pct(load.machineShare) + "   ·   Memory " + bytes(load.memory)
+    if let impact = data.impact, ExecutionSnapshot.state(impact.load.t,now:now) == "fresh" {
+      let load = impact.load
+      if let cpu = load.systemCPU { text += "   ·   System CPU " + pct(cpu) }
+      if impact.noAIDetected == true { return text + "   ·   No AI detected" }
+      text += "   ·   AI CPU " + pct(load.machineShare) + "   ·   AI memory " + bytes(load.memory)
       if let rate = perSecond(load.written,load.seconds) { text += "   ·   Writes " + bytes(rate) + "/s" }
     }
     return text
@@ -369,6 +471,7 @@ struct DashboardFleetView:View {
         ScrollView {
           LazyVStack(alignment:.leading,spacing:9) {
             row(nil,now:now)
+            MissingReporters(fleet:store.inventory.direct,inventory:store.inventory.result)
             ForEach(rows) { host in row(host,now:now) }
             if rows.isEmpty {
               Text("Open Connections to add a computer, a headless reporter or a shared folder.")
@@ -385,7 +488,9 @@ struct DashboardFleetView:View {
             Spacer()
             Button("Done") { connections = false }.keyboardShortcut(.cancelAction)
           }
-          MachineList(now:data.meter.updated,state:store.inventory,local:data)
+          TimelineView(.periodic(from:.now,by:5)) { clock in
+            MachineList(now:stamp(clock.date),state:store.inventory,local:data)
+          }
         }.padding(18).frame(width:810,height:560).background(ink)
       }
     }
@@ -401,6 +506,214 @@ struct DashboardFleetView:View {
         store.fleetTools = FleetToolLaunch(host:host,page:.storage)
       }
     } else { overview }
+  }
+}
+
+/// This selection mirrors the visible page. Fleet never inherits the host
+/// that happened to be selected before opening All computers.
+enum DashboardReportScope:Hashable,Identifiable {
+  case local, selected(DashboardMachine.ID), fleet([DashboardMachine.ID])
+  var id:Self { self }
+  init?(_ store:Store) {
+    if store.page.area == .fleet { self = .fleet(store.machines.rows.map(\.id)) }
+    else if store.page.area != .activity { return nil }
+    else if store.machines.local { self = .local }
+    else if let active = store.machines.active { self = .selected(active.id) }
+    else { return nil }
+  }
+  func arguments(_ days:Int) -> [String] {
+    let base = ["days","--days",String(days)]
+    switch self {
+    case .local: return base
+    case .selected(let machine): return base + ["--machine",machine.installation ?? machine.host]
+    case .fleet: return base + ["--fleet"]
+    }
+  }
+  func matches(_ store:Store) -> Bool { Self(store) == self }
+  var label:String {
+    switch self {
+    case .local: return "This computer"
+    case .selected(let machine): return machine.host
+    case .fleet: return "All computers"
+    }
+  }
+}
+
+struct DayHistoryPanel {
+  struct Row {
+    let label:String, note:String
+    let cells:[String],bars:[Double]
+    init?(_ item:ObjectMap,count:Int) {
+      guard let label = item["label"] as? String, let cells = item["cells"] as? [String],
+            cells.count == count else { return nil }
+      self.label = label
+      self.cells = cells
+      note = item["note"] as? String ?? ""
+      let raw = item["bars"] as? [Any] ?? []
+      bars = cells.indices.map { i in
+        guard raw.indices.contains(i), let n = QuotaPolicy.number(raw[i])?.doubleValue,
+              (0...1).contains(n) else { return -1 }
+        return n
+      }
+    }
+  }
+  let title:String, summary:String, subtitle:String
+  let columns:[String],notes:[String]
+  let dates:[Row], weekdays:[Row]
+  init?(_ report:ObjectMap) {
+    guard let display = report["display"] as? ObjectMap, let title = display["title"] as? String,
+          let columns = display["columns"] as? [String], !columns.isEmpty,
+          let dates = display["dates"] as? [ObjectMap], let weekdays = display["weekdays"] as? [ObjectMap]
+    else { return nil }
+    self.title = title
+    self.columns = columns
+    self.dates = dates.compactMap { Row($0,count:columns.count) }
+    self.weekdays = weekdays.compactMap { Row($0,count:columns.count) }
+    summary = display["summary"] as? String ?? ""
+    subtitle = display["subtitle"] as? String ?? ""
+    notes = display["notes"] as? [String] ?? []
+  }
+}
+
+private struct DayHistoryTable:View {
+  let panel:DayHistoryPanel
+  @State private var weekdays = false
+  @State private var selected:Int?
+  private var rows:[DayHistoryPanel.Row] { weekdays ? panel.weekdays:panel.dates }
+  private func line(_ row:DayHistoryPanel.Row?,active:Bool) -> some View {
+    let name = row?.label ?? (weekdays ? "Weekday":"Date")
+    return HStack(spacing:5) {
+      // Keep the date attached to its values as a wide fleet scrolls.
+      Text(verbatim:name).fontWeight(.medium).padding(.leading,8)
+        .frame(width:139,height:32,alignment:.leading).background(panelSurface)
+        .visualEffect { content,space in
+          content.offset(x:max(0,-space.frame(in:.named("activityDays")).minX))
+        }.zIndex(1)
+      ForEach(panel.columns.indices,id:\.self) { i in
+        let value = row?.cells[i] ?? panel.columns[i]
+        let fraction = row?.bars[i] ?? -1
+        Text(verbatim:value).lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
+          .monospacedDigit().fontWeight(row == nil || i == 0 ? .semibold:.regular)
+          .foregroundStyle(row == nil || fraction < 0 ? soft : primaryText)
+          .padding(.horizontal,7).frame(width:123,height:29,alignment:.trailing)
+          .background(alignment:.leading) {
+            if fraction >= 0 {
+              RoundedRectangle(cornerRadius:4).fill((i == 0 ? accent : palette[i % palette.count]).opacity(0.20))
+                .frame(width:123*CGFloat(fraction),height:23)
+            }
+          }
+          .help(row == nil ? value : [name,panel.columns[i],value,row?.note ?? ""].joined(separator:" · "))
+      }
+    }.font(.callout).background(active ? accent.opacity(0.11):panelSurface)
+      .accessibilityElement(children:.combine)
+  }
+  var body:some View {
+    VStack(alignment:.leading,spacing:8) {
+      Text(verbatim:panel.subtitle).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+      HStack {
+        Picker("Group by",selection:$weekdays) {
+          Text("Dates").tag(false)
+          Text("Weekdays").tag(true)
+        }.labelsHidden().pickerStyle(.segmented).frame(width:198)
+        Text(verbatim:panel.summary).font(.callout.monospacedDigit()).lineLimit(2).help(panel.summary)
+      }.onChange(of:weekdays) { _,_ in selected = nil }
+      if rows.isEmpty {
+        ContentUnavailableView("No recorded usage for this period",systemImage:"calendar")
+      } else {
+        ScrollView([.horizontal,.vertical]) {
+          LazyVStack(alignment:.leading,spacing:1,pinnedViews:[.sectionHeaders]) {
+            Section {
+              ForEach(rows.indices,id:\.self) { i in
+                let row = rows[i]
+                Button { selected = i } label: {
+                  line(row,active:selected == i).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                  .accessibilityLabel(ViewerAccessibility.row(row.label,columns:panel.columns,values:row.cells,note:row.note))
+                  .accessibilityAddTraits(selected == i ? .isSelected : [])
+                Divider()
+              }
+            } header: { line(nil,active:false) }
+          }
+        }.coordinateSpace(name:"activityDays")
+          .background(panelSurface,in:RoundedRectangle(cornerRadius:8))
+        if let selected, rows.indices.contains(selected), !rows[selected].note.isEmpty {
+          Text(verbatim:rows[selected].label + " · " + rows[selected].note).font(.callout).textSelection(.enabled)
+        }
+      }
+      ForEach(panel.notes.indices,id:\.self) { i in
+        Text(verbatim:panel.notes[i]).font(.caption).foregroundStyle(soft)
+          .fixedSize(horizontal:false,vertical:true)
+      }
+    }
+  }
+}
+
+struct DayHistorySheet:View {
+  @ObservedObject var store:Store
+  let target:DashboardReportScope
+  @Environment(\.dismiss) private var dismiss
+  @State private var days = 28
+  @State private var refresh = 0
+  @State private var panel:DayHistoryPanel?
+  @State private var failure = ""
+  private var current:Bool { target.matches(store) }
+
+  var body:some View {
+    VStack(alignment:.leading,spacing:12) {
+      HStack {
+        Label(panel?.title ?? (target.label + " · Day history"),systemImage:"calendar")
+          .font(.title2.bold()).lineLimit(1).truncationMode(.middle)
+        Spacer()
+        Picker("Period",selection:$days) {
+          ForEach([7,28,84],id:\.self) { Text("\($0) days").tag($0) }
+        }.labelsHidden().pickerStyle(.segmented).frame(width:240)
+        Button("Refresh",systemImage:"arrow.clockwise") { refresh += 1 }
+        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+      }
+      if current, let panel {
+        DayHistoryTable(panel:panel).id(days)
+      } else if !failure.isEmpty {
+        ContentUnavailableView("Day history unavailable",systemImage:"calendar.badge.exclamationmark",
+                               description:Text(verbatim:failure))
+      } else {
+        ProgressView("Reading daily history…").frame(maxWidth:.infinity,maxHeight:.infinity)
+      }
+    }.padding(18).background(ink)
+      .modifier(ViewerAccessibilityModifier(minimum:CGSize(width:635,height:421)))
+      .frame(width:844,height:554)
+      .onChange(of:current) { _,valid in if !valid { dismiss() } }
+      .task(id:[days,refresh]) {
+        panel = nil
+        failure = ""
+        guard current else { return }
+        let args = target.arguments(days)
+        let context = EngineContext.active
+        do {
+          let loaded = try await Task.detached(priority:.userInitiated) {
+            try EngineContext.$active.withValue(context ?? EngineContext.fixture()) {
+              DayHistoryPanel(try ActivityDays.run(args,now:epoch()))
+            }
+          }.value
+          guard !Task.isCancelled, current else { return }
+          if let loaded { panel = loaded }
+          else { failure = "The selected report did not provide daily totals." }
+        } catch {
+          guard !Task.isCancelled, current else { return }
+          failure = (error as? EngineFailure)?.message ?? "The selected history could not be read."
+        }
+      }
+  }
+}
+
+struct DayHistoryButton:View {
+  @ObservedObject var store:Store
+  @State private var target:DashboardReportScope?
+  var body:some View {
+    Button("Day history…",systemImage:"calendar") { target = DashboardReportScope(store) }
+      .fixedSize().disabled(DashboardReportScope(store) == nil)
+      .help("Review recorded activity by date and weekday.")
+      .sheet(item:$target) { scope in DayHistorySheet(store:store,target:scope) }
+      .onChange(of:DashboardReportScope(store)) { _,scope in if target != scope { target = nil } }
   }
 }
 
@@ -425,8 +738,9 @@ struct DashboardSharedPage:View {
         } else if display["activity"] is ObjectMap {
           MachineSharedActivityView(report:report)
         } else if display["usage"] is ObjectMap {
-          MachineUsageContent(display:display,choose:nil)
+          MachineUsageContent(display:display,choose:nil,allowsPace:{ host.fresh(at:$0) })
         } else if [.local,.settings,.diagnostics].contains(page.area) {
+          if page == .local { MachineRuntimePower(host:host) }
           MachineSharedSystemView(report:report)
         } else {
           FleetToolTable(report:report,canManage:false,canRestore:false,open:{ _ in })

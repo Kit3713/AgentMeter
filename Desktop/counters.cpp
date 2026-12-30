@@ -6,6 +6,9 @@
 #include "../SharedCore/ProcessOwner.h"
 #include "../SharedCore/WindowsDiskCounter.h"
 #elif defined(Q_OS_LINUX)
+#include "testprofile.h"
+#include <cerrno>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #elif defined(Q_OS_MACOS)
@@ -13,6 +16,7 @@
 #include <sys/proc.h>
 #include <IOKit/IOKitLib.h>
 #include <CoreFoundation/CFNumber.h>
+#include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <unistd.h>
 #endif
@@ -68,6 +72,10 @@ Processes processes(Sample *self,bool children)
 {
     Processes found;
     QHash<qint64,qint64> parents;
+#if !defined(AM_STORAGE_PROCESS_PROBE)
+    // An earlier successful observation cannot cover a failed inventory.
+    if (self) *self=Sample{};
+#endif
 #if defined(Q_OS_LINUX) && !defined(AM_STORAGE_PROCESS_PROBE)
     // Linux already has the complete process graph from stat. Route it
     // once before opening any task I/O counter.
@@ -113,22 +121,35 @@ Processes processes(Sample *self,bool children)
     GetSystemTimeAsFileTime(&captured);
     auto list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
     if (list == INVALID_HANDLE_VALUE) return found;
+    [[maybe_unused]] bool complete=false;
     PROCESSENTRY32W info{};
     info.dwSize = sizeof(info);
     AMProcessOwner owner{};
     if (am_process_owner(GetCurrentProcess(),&owner) && Process32FirstW(list,&info)) {
+        complete=true;
         do {
 #if defined(AM_STORAGE_PROCESS_PROBE)
             if (!fixtures.contains(info.th32ProcessID)) continue;
 #endif
-            const auto name = QString::fromWCharArray(info.szExeFile);
-            if (validProcessName(name)) remember(info.th32ProcessID, info.th32ParentProcessID, name);
+            if (!info.th32ProcessID) continue; // System idle pseudo-process.
+            const auto length=std::find(info.szExeFile,info.szExeFile+MAX_PATH,L'\0')-info.szExeFile;
+            const auto name = QString::fromWCharArray(info.szExeFile,qsizetype(length));
+            if (length>=MAX_PATH-1 || !validProcessName(name) || names.contains(info.th32ProcessID)) {
+                complete=false;
+                continue;
+            }
+            remember(info.th32ProcessID, info.th32ParentProcessID, name);
         } while (Process32NextW(list,&info));
+        if (GetLastError()!=ERROR_NO_MORE_FILES) complete=false;
         for (auto [pid,name] : std::as_const(names).asKeyValueRange()) {
             if (!candidate(pid)) continue;
             auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,FALSE,DWORD(pid));
-            if (!handle) continue;
-            if (!am_process_owned_by(handle,&owner)) { CloseHandle(handle); continue; }
+            if (!handle) { complete=false; continue; }
+            // An identified process of another user is outside this scan.
+            // An unreadable candidate might belong to the current account.
+            AMProcessOwner observed{};
+            if (!am_process_owner(handle,&observed)) { complete=false; CloseHandle(handle); continue; }
+            if (!EqualSid(owner.token.User.Sid,observed.token.User.Sid)) { CloseHandle(handle); continue; }
             FILETIME start,exit,kernel,user;
             if (GetProcessTimes(handle,&start,&exit,&kernel,&user) && ticks(start) > 0 &&
                 ticks(start) <= ticks(captured)) {
@@ -148,7 +169,8 @@ Processes processes(Sample *self,bool children)
                 // An exited process can return STILL_ACTIVE (259) as its
                 // exit code. Verify the held identity after reading its I/O.
                 if (WaitForSingleObject(handle,0) == WAIT_TIMEOUT) found.insert(pid,p);
-            }
+                else complete=false;
+            } else complete=false;
             CloseHandle(handle);
         }
     }
@@ -157,10 +179,14 @@ Processes processes(Sample *self,bool children)
     const auto ticks = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
     if (ticks <= 0 || page <= 0) return found;
     // Validate the owner of the opened file, not an earlier path lookup.
-    const auto owned = [](QFile &file) {
+    bool complete = true;
+    const auto owned = [&](QFile &file) {
         struct stat metadata{};
-        return file.open(QIODevice::ReadOnly) && fstat(file.handle(), &metadata) == 0 &&
-               metadata.st_uid == geteuid();
+        if (!file.open(QIODevice::ReadOnly) || fstat(file.handle(), &metadata) != 0) {
+            complete = false;
+            return false;
+        }
+        return metadata.st_uid == geteuid();
     };
     qint64 boot=0;
     QFile kernel("/proc/stat");
@@ -168,7 +194,13 @@ Processes processes(Sample *self,bool children)
         const auto entries=kernel.read(4*1024*1024).split('\n');
         for (const auto &line : entries) if (line.startsWith("btime ")) boot=line.mid(6).toLongLong();
     }
-    for (const QString &id : QDir("/proc").entryList(QDir::Dirs | QDir::NoDotAndDotDot,QDir::Unsorted)) {
+    DIR *inventory = opendir("/proc");
+    if (!inventory) return found;
+    for (;;) {
+        errno = 0;
+        const auto entry = readdir(inventory);
+        if (!entry) { if (errno) complete = false; break; }
+        const auto id = QString::fromLatin1(entry->d_name);
         if (id.toInt() <= 0) continue;
 #if defined(AM_STORAGE_PROCESS_PROBE)
         if (!fixtures.contains(id.toLongLong())) continue;
@@ -178,11 +210,11 @@ Processes processes(Sample *self,bool children)
         if (!owned(f)) continue;
         const auto stat = f.read(4096);
         const auto start = stat.indexOf('('), end = stat.lastIndexOf(')');
-        if (start < 0 || end <= start) continue;
+        if (start < 0 || end <= start || !stat.startsWith(id.toLatin1()+" (")) { complete=false; continue; }
         const auto name = QString::fromUtf8(stat.mid(start+1,end-start-1));
-        if (!validProcessName(name)) continue;
+        if (!validProcessName(name)) { complete=false; continue; }
         const auto fields = stat.mid(end+2).split(' ');
-        if (fields.size() < 22 || fields[0] == "Z" || fields[0] == "X") continue;
+        if (fields.size() < 22 || fields[0] == "Z" || fields[0] == "X") { complete=false; continue; }
         // /proc/PID/stat field 22 is the raw start time in clock ticks since
         // boot. Preserve that value even when the wall clock is unavailable.
         Sample p;
@@ -192,18 +224,23 @@ Processes processes(Sample *self,bool children)
         bool userOK = false, kernelOK = false, rssOK = false;
         const auto user = fields[11].toULongLong(&userOK);
         const auto system = fields[12].toULongLong(&kernelOK);
+        bool parentOK = false;
+        const auto parent = fields[1].toLongLong(&parentOK);
+        if (!userOK || !kernelOK || !parentOK || parent<0 || !p.born) complete=false;
         if (userOK && kernelOK) p.seconds = (double(user) + double(system)) / ticks;
         const auto rss = fields[21].toLongLong(&rssOK);
         if (rssOK && rss >= 0 && rss <= INT64_MAX / page) p.memory = rss * page;
-        remember(id.toLongLong(),fields[1].toLongLong(),name);
+        remember(id.toLongLong(),parent,name);
 #if defined(AM_STORAGE_PROCESS_PROBE)
         if (!candidate(id.toLongLong())) continue;
 #endif
         found.insert(id.toLongLong(),p);
     }
+    closedir(inventory);
 #elif defined(Q_OS_MACOS)
     const auto uid = geteuid();
     if (getuid() != uid) return found;
+    [[maybe_unused]] bool complete=true;
     mach_timebase_info_data_t scale{};
     mach_timebase_info(&scale);
 #if defined(AM_STORAGE_PROCESS_PROBE)
@@ -218,8 +255,9 @@ Processes processes(Sample *self,bool children)
     // potentially truncated process graph before attributing children.
     const int estimate = proc_listpids(PROC_UID_ONLY,uid,nullptr,0) / int(sizeof(int));
     QVector<int> ids(qBound(2048,estimate+512,65536));
-    const int n = proc_listpids(PROC_UID_ONLY,uid,ids.data(),int(ids.size()*sizeof(int))) / int(sizeof(int));
-    if (n <= 0 || n >= ids.size()) return found;
+    const int bytes = proc_listpids(PROC_UID_ONLY,uid,ids.data(),int(ids.size()*sizeof(int)));
+    const int n = bytes / int(sizeof(int));
+    if (n <= 0 || n >= ids.size() || bytes % int(sizeof(int))) return found;
     ids.resize(n);
 #endif
     QHash<qint64,quint64> births;
@@ -233,12 +271,13 @@ Processes processes(Sample *self,bool children)
         return QString::fromUtf8(info.pbi_comm, strnlen(info.pbi_comm, sizeof info.pbi_comm));
     };
     for (const auto pid : std::as_const(ids)) {
-        if (pid <= 0) continue;
+        if (pid <= 0 || births.contains(pid)) { complete=false; continue; }
         proc_bsdinfo info{};
         if (proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof(info)) != sizeof(info) ||
-            info.pbi_pid != uint32_t(pid) || info.pbi_uid != uid || info.pbi_status == SZOMB) continue;
+            info.pbi_pid != uint32_t(pid) || info.pbi_uid != uid || !info.pbi_start_tvsec ||
+            info.pbi_status == SZOMB) { complete=false; continue; }
         const auto name = basename(info);
-        if (!validProcessName(name)) continue;
+        if (!validProcessName(name)) { complete=false; continue; }
         births.insert(pid, birth(info));
         remember(pid,info.pbi_ppid,name);
     }
@@ -251,7 +290,7 @@ Processes processes(Sample *self,bool children)
             identity.pbi_pid != uint32_t(pid) || identity.pbi_uid != uid || identity.pbi_status == SZOMB ||
             (measured && usage.ri_proc_exit_abstime != 0) ||
             birth(identity) != births.value(pid) || basename(identity) != name ||
-            parents.value(pid) != identity.pbi_ppid) continue;
+            parents.value(pid) != identity.pbi_ppid) { complete=false; continue; }
         Sample p;
         p.name = name;
         p.born = birth(identity);
@@ -287,6 +326,8 @@ Processes processes(Sample *self,bool children)
 #else
     if (self) {
         *self = found.value(me);
+        self->processScopeComplete = complete && found.contains(me);
+        self->visibleProcesses = found.size();
         if (self->born) capture(me,*self);
     }
     auto selected = attributeProcesses(found,me,children);
@@ -299,7 +340,15 @@ Processes processes(Sample *self,bool children)
 #if defined(AM_STORAGE_PROCESS_PROBE)
     return found.size()==fixtures.size() ? found : Processes{};
 #else
-    if (self) *self=found.value(me);
+    if (self) {
+        *self=found.value(me);
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        self->processScopeComplete=complete && self->born>0;
+        // Report only lifetime-checked, same-account candidates and the
+        // monitor. Other users' process counts never enter the projection.
+        self->visibleProcesses=found.size();
+#endif
+    }
     return attributeProcesses(found,me,children);
 #endif
 #endif
@@ -466,8 +515,22 @@ HostCounters hostCounters()
     h.disks = QList<AMLinuxIOCounter>(scratch.begin(),scratch.begin()+sample.count);
     h.read = sample.read;
     h.written = sample.written;
+#if !defined(AM_STORAGE_PROCESS_PROBE)
+    if (!TestProfile::active())
+        am_linux_service_capture(&h.services,h.disks.constData(),int32_t(h.disks.size()));
+#endif
 #elif defined(Q_OS_MACOS)
-    h.physical=sysconf(_SC_PHYS_PAGES)*qint64(sysconf(_SC_PAGESIZE));
+    const auto pages=sysconf(_SC_PHYS_PAGES), size=sysconf(_SC_PAGESIZE);
+    if (pages>0 && size>0 && pages<=INT64_MAX/size) h.physical=pages*qint64(size);
+    const auto host=mach_host_self();
+    vm_statistics64_data_t memory{};
+    vm_size_t pageSize=0;
+    mach_msg_type_number_t count=HOST_VM_INFO64_COUNT;
+    if (host_page_size(host,&pageSize)==KERN_SUCCESS &&
+        host_statistics64(host,HOST_VM_INFO64,reinterpret_cast<host_info64_t>(&memory),&count)==KERN_SUCCESS &&
+        count==HOST_VM_INFO64_COUNT)
+        h.available=am_mac_available_memory(memory.free_count,memory.inactive_count,pageSize,h.physical);
+    mach_port_deallocate(mach_task_self(),host);
     io_service_t disk=IOServiceGetMatchingService(kIOMainPortDefault,IOBSDNameMatching(kIOMainPortDefault,0,"disk0"));
     if (disk) {
         io_registry_entry_t parent=0;
@@ -516,6 +579,22 @@ void attachHost(QJsonObject &out,const HostCounters &old,const HostCounters &h,d
         if (!am_windows_disk_advanced(old.writeStamp,h.writeStamp)) out["diskWriteBps"]=QJsonValue::Null;
     }
 #elif defined(Q_OS_LINUX)
+    std::array<AMLinuxServiceMetric, AM_LINUX_SERVICE_COUNT> metrics{};
+    const int32_t count=am_linux_service_metrics(&old.services,&h.services,seconds,metrics.data(),
+                                                int32_t(metrics.size()));
+    if (count>=0) {
+        QJsonArray services;
+        for (int32_t i=0;i<count;++i) {
+            const auto &metric=metrics[size_t(i)];
+            QJsonObject row{{"id",QString::fromLatin1(am_linux_service_name(metric.index))}};
+            if (metric.cpu>=0) row["cpu"]=metric.cpu;
+            if (metric.memory>=0) row["memory"]=qint64(metric.memory);
+            if (metric.read>=0) row["read"]=qint64(metric.read);
+            if (metric.written>=0) row["written"]=qint64(metric.written);
+            services.append(row);
+        }
+        out["serviceMetrics"]=services;
+    } else out.remove("serviceMetrics");
     if (old.diskSample || h.diskSample) {
         const auto disk = am_linux_io_delta(old.disks.constData(),int32_t(old.disks.size()),
                                              h.disks.constData(),int32_t(h.disks.size()),1);
@@ -526,7 +605,9 @@ void attachHost(QJsonObject &out,const HostCounters &old,const HostCounters &h,d
     }
 #endif
     if (h.physical>0) out["physicalBytes"]=h.physical;
-    if (h.available>=0) out["availableBytes"]=h.available;
+    else out.remove("physicalBytes");
+    if (h.available>=0 && (h.physical<=0 || h.available<=h.physical)) out["availableBytes"]=h.available;
+    else out.remove("availableBytes");
 #if defined(Q_OS_WIN)
     out["ioSource"]="Windows process transfers (file, network and device)";
     out["diskSource"]="Windows PhysicalDisk total";

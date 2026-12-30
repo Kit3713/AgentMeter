@@ -1,5 +1,6 @@
 #pragma once
 
+#include "accessibility.h"
 #include <QtWidgets>
 #include <algorithm>
 
@@ -8,11 +9,16 @@ inline const QString accent = QStringLiteral("#55d7bf");
 inline const QColor text("#edf2f8"), muted("#a6b2c2"), warning("#ffbf74"), grid("#2b3744");
 inline const QColor fresh("#55d7bf"), cached("#918cdc"), output("#f1b16c");
 
+inline QColor plotGrid()
+{
+    return accessibility.increaseContrast ? QColor("#788da0") : grid;
+}
+
 inline int typeSize(int size)
 {
     // Qt handles screen scaling. Retain a larger desktop font preference too.
     static const int base = (std::max)(16, QFontInfo(QApplication::font()).pixelSize());
-    return (size * base + 8) / 16;
+    return (size * base * accessibility.textScale + 800) / 1600;
 }
 
 inline QColor activeColor()
@@ -27,6 +33,38 @@ class DashboardStyle final : public QProxyStyle {
     Q_DISABLE_COPY_MOVE(DashboardStyle)
 public:
     DashboardStyle() : QProxyStyle("Fusion") {}
+    using QProxyStyle::polish;
+    void polish(QWidget *widget) override {
+        QProxyStyle::polish(widget);
+        if (auto *table=qobject_cast<QTableView *>(widget)) {
+            if (table->editTriggers()==QAbstractItemView::NoEditTriggers) table->setTabKeyNavigation(false);
+            table->installEventFilter(this);
+        }
+    }
+    bool eventFilter(QObject *watched,QEvent *event) override {
+        if (event->type()==QEvent::KeyPress) {
+            auto *key=static_cast<QKeyEvent *>(event);
+            auto *table=qobject_cast<QTableView *>(watched);
+            if (table && key->key()==Qt::Key_F2 && key->modifiers()==Qt::NoModifier &&
+                table->editTriggers()==QAbstractItemView::NoEditTriggers) {
+                const auto text=Dashboard::tableReading(table);
+                if (!text.isEmpty()) {
+                    const auto rect=table->visualRect(table->currentIndex());
+                    auto *surface=table->viewport();
+                    QToolTip::showText(surface->mapToGlobal(rect.bottomLeft()),Qt::convertFromPlainText(text),surface,rect);
+                    return true;
+                }
+            }
+        }
+        return QProxyStyle::eventFilter(watched,event);
+    }
+    int styleHint(StyleHint hint,const QStyleOption *option=nullptr,const QWidget *widget=nullptr,
+                  QStyleHintReturn *result=nullptr) const override {
+        if (Dashboard::accessibility.reduceMotion &&
+            (hint==SH_Widget_Animation_Duration || hint==SH_Widget_Animate || hint==SH_Menu_FadeOutOnHide))
+            return 0;
+        return QProxyStyle::styleHint(hint,option,widget,result);
+    }
     void drawPrimitive(PrimitiveElement pe,const QStyleOption *opt,QPainter *p,const QWidget *widget) const override {
         if (pe!=PE_IndicatorCheckBox) { QProxyStyle::drawPrimitive(pe,opt,p,widget); return; }
         p->save();
@@ -69,6 +107,9 @@ inline QString dashboardTheme(const QString &accent = Dashboard::accent, bool de
         QLabel#brand { font-weight:600; font-size:@brandpx; }
         QLabel#caption { color:#a6b2c2; padding:5px 10px; font-weight:500; font-size:@metapx; letter-spacing:1px; }
         QLabel#heading { font-weight:600; font-size:@titlepx; }
+        QLabel#fleetSummary { font-size:@summarypx; font-weight:600; color:#60e4c7; }
+        QLabel#reportedMetric { font-size:@metricpx; font-weight:600; color:@accent; }
+        QLabel[allowanceNote="true"] { font-size:@smallpx; color:#a6b2c2; }
         QLabel#status, QLabel#subtle { color:#a6b2c2; font-size:@controlpx; }
         QLabel#tile { background:#181e26; border:1px solid #2b3441; border-radius:9px; padding:@tile; color:#c6d0dd; font-size:@controlpx; }
         QFrame#metrics { background:#181e26; border:1px solid #2a3441; border-radius:9px; }
@@ -125,6 +166,29 @@ inline QString dashboardTheme(const QString &accent = Dashboard::accent, bool de
         QMenu::item:selected { background:@selection; }
         QToolTip { background:#242e3b; border:1px solid #435165; color:white; font-size:@controlpx; }
     )");
+    if (Dashboard::accessibility.increaseContrast) {
+        for (const auto *color : {"#11151c","#0f1319","#151b23","#171d26","#181e26"})
+            css.replace(color,"#000000");
+        for (const auto *color : {"#edf2f8","#a6b2c2","#bfcbda","#b9c5d2","#afbbca","#e4ebf3","#c6d0dd"})
+            css.replace(color,"#ffffff");
+        for (const auto *color : {"#29323f","#2a3441","#2b3441","#364252","#323e4c","#4b596a","#384454"})
+            css.replace(color,"#b5c9dc");
+        css.replace("#8895a6","#c3cad3");
+        css += QStringLiteral(R"(
+            QPushButton:focus, QToolButton:focus, QComboBox:focus, QLineEdit:focus,
+            QAbstractSpinBox:focus, QTableView:focus, QTreeView:focus,
+            QWidget#rail QPushButton#nav:focus, QWidget#rail QPushButton#dashboardSettings:focus {
+                border:2px solid #fff073; }
+            QCheckBox:focus { color:#fff073; text-decoration:underline; }
+            QTableView::item:selected, QTreeView::item:selected, QMenu::item:selected {
+                color:white; background:#134f80; }
+            QTabBar::tab:selected, QTabBar[segmented=true]::tab:selected {
+                color:white; background:#134f80; border-bottom:3px solid #fff073; }
+            QWidget#rail QPushButton#nav:checked { color:white; background:#134f80; border-left:4px solid #fff073; }
+            QScrollBar:horizontal { height:15px; }
+            QScrollBar:vertical { width:15px; }
+        )");
+    }
     const auto shade = [&](int mix) {
         const QColor chosen(accent);
         const auto channel = [mix](int fg, int bg) { return (fg * mix + bg * (100 - mix)) / 100; };
@@ -134,6 +198,7 @@ inline QString dashboardTheme(const QString &accent = Dashboard::accent, bool de
     css.replace("@accent", accent).replace("@active", shade(15)).replace("@selection", shade(24))
        .replace("@body", px(16)).replace("@control", px(14)).replace("@meta", px(12))
        .replace("@brand", px(19)).replace("@title", px(25))
+       .replace("@summary",px(18)).replace("@metric",px(20)).replace("@small",px(13))
        .replace("@tile", dense ? "8px" : "12px").replace("@nav", dense ? "6px 10px" : "9px 10px");
     return css;
 }

@@ -49,12 +49,18 @@ struct ResourceSeries {
     var samples = 0, latest = 0
     var memory:Int?
     var cpu = Mean(), system = Mean(), reads = Mean(), writes = Mean(), direct = Mean(), children = Mean()
+    var systemPower = Mean(), aiPower = Mean()
     mutating func append(_ l:Load) {
       samples += 1
       latest = max(latest,l.t)
       if let n = l.peakMemoryBytes ?? l.memory, n >= 0 { memory = max(memory ?? 0,n) }
       cpu.observe(l.machineShare.map { $0*l.seconds },seconds:l.seconds)
       system.observe(l.systemCPU.map { $0*l.seconds },seconds:l.seconds)
+      if let power = l.power, power.valid {
+        let dt = l.seconds*power.coverage
+        systemPower.observe(power.systemW*dt,seconds:dt)
+        aiPower.observe(power.aiW.map { $0*dt },seconds:dt)
+      }
       reads.observe(l.read.map(Double.init),seconds:l.seconds)
       writes.observe(l.written.map(Double.init),seconds:l.seconds)
       direct.observe(l.direct.map(Double.init),seconds:l.seconds)
@@ -64,6 +70,8 @@ struct ResourceSeries {
       var point:ObjectMap = ["sampleEnd":latest,"samples":samples]
       point["cpuPercent"] = cpu.value
       point["systemCPUPercent"] = system.value
+      point["systemW"] = systemPower.value
+      point["aiW"] = aiPower.value
       point["peakMemoryBytes"] = memory
       point["readBps"] = reads.value
       point["writeBps"] = writes.value
@@ -86,7 +94,7 @@ struct ResourceSeries {
     let series = ResourceSeries(range)
     guard rows.count <= limit, samples >= 0 else { throw FleetTools.corrupt }
     let keys:Set<String> = ["cpuPercent","systemCPUPercent","peakMemoryBytes","readBps",
-                            "writeBps","directWriteBps","childWriteBps"]
+                            "writeBps","directWriteBps","childWriteBps","systemW","aiW"]
     var previous = -1, remaining = samples
     for row in rows {
       guard let t = row["sampleEnd"] as? Int, range.contains(t),
@@ -102,6 +110,10 @@ struct ResourceSeries {
               number.doubleValue.isFinite, number.doubleValue >= 0, number.doubleValue < Double(Int.max),
               key != "peakMemoryBytes" || number as? Int != nil else { throw FleetTools.corrupt }
       }
+      if let w = row["systemW"] as? NSNumber {
+        guard w.doubleValue > 0, w.doubleValue <= PowerSample.maximum,
+              (row["aiW"] as? NSNumber)?.doubleValue ?? 0 <= PowerSample.maximum else { throw FleetTools.corrupt }
+      } else if row["aiW"] != nil { throw FleetTools.corrupt }
     }
     guard remaining == 0 else { throw FleetTools.corrupt }
     return rows
@@ -215,18 +227,29 @@ extension ProcessReport {
             "ioSource": ResourceSource.io, "diskSource": ResourceSource.disk,
           ]
           if ArchiveProcessIO.inclusive(l) { ArchiveProcessIO.markInclusive(&result) }
+          if options.topic != "disk", let power = l.power, power.valid {
+            result["power"] = power.json
+          }
           if !options.compact { result["tokensByModel"] = traffic.byModel }
           return result
         }
         guard let interval = options.interval else { throw EngineFailure(guide) }
         var summary = ResourceHistory(interval: interval)
         var series = options.details ? ResourceSeries(interval) : nil
-        try db.visitLoads(interval.lowerBound, interval.upperBound, storage:.totals) { load in
+        var energy = PowerEnergy(from:interval.lowerBound,until:interval.upperBound)
+        let tail = options.topic == "disk" ? 0 : 160
+        try db.visitLoads(interval.lowerBound, min(now+1,interval.upperBound+tail), storage:.totals) { load in
+          if options.topic != "disk" { energy.add(load) }
+          guard load.t < interval.upperBound else { return }
           try summary.append(load)
           series?.append(load)
         }
         var result = summary.json
         result["series"] = series?.rows
+        if energy.samples > 0 {
+          result["powerEnergy"] = energy.json
+          if let series { result["powerPanel"] = PowerPresentation.history(energy,series:series.rows) }
+        }
         return result
       }
     } catch let error as EngineFailure { throw error }

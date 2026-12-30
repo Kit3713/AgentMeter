@@ -185,6 +185,16 @@ def verify(exe):
         assert "My private build" not in json.dumps(request("folders", "list"))
         scan = request("folders", "scan", "--id", rowid)["folders"][0]
         assert scan["logicalBytes"] == 2200 and not scan["partial"], scan
+        assert "retained" not in scan
+        pack = folder / ".git/objects/pack/private-synthetic.pack"
+        pack.parent.mkdir(parents=True)
+        pack.write_bytes(b"p" * 8192)
+        project = request("folders", "scan", "--id", rowid)["folders"][0]
+        assert project["logicalBytes"] == 2200 + 8192
+        split = project["retained"]
+        assert split["scope"] == "project" and split["source"] == "file-metadata" and not split["partial"]
+        assert [(row["name"], row["logicalBytes"]) for row in split["rows"]] == [("Git object packs", 8192)]
+        assert "private-synthetic" not in json.dumps(project)
         for freq in ["24", "off"]:
             response = request("folders", "schedule", "--id", rowid, "--every-hours", freq, "--apply")
             assert response["scheduled"] == (freq != "off")
@@ -195,9 +205,15 @@ def verify(exe):
         models = root / ".ollama/models"
         models.mkdir(parents=True)
         (models / "not-a-label").write_bytes(b"x" * 7654)
+        (models / "blobs").mkdir()
+        (models / "blobs/private-name").write_bytes(b"w" * 4123)
         data = request("footprint", "scan")
         model = next(row for row in data["rows"] if row["label"] == "Ollama")
-        assert model["logicalBytes"] == 7654
+        assert model["logicalBytes"] == 7654 + 4123
+        assert {r["name"]: r["logicalBytes"] for r in model["retained"]["rows"]} == {
+            "Model blobs": 4123, "Other model files": 7654
+        }
+        assert "private-name" not in json.dumps(data)
         assert request()["footprint"]["at"] == data["at"]
         plan = ["footprint", "schedule", "--every-hours", "6"]
         assert request(*plan)["applied"] is False

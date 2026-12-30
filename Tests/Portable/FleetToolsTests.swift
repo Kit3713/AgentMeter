@@ -209,7 +209,7 @@ final class FleetToolsTests:XCTestCase {
 
   func testGrantedReportsAreBoundedAndPrivacyProjected() throws {
     try pair { remote,owner,_,send in
-      try grant(remote,owner,"insights,storage,costs")
+      try grant(remote,owner,"insights,storage,costs,timers")
       // Never start a hardware query in this transport fixture.
       for name in FleetToolQuery.Name.allCases where name != .savings && name != .devices {
         var args = ["inspect","studio"] + name.rawValue.split(separator:" ").map(String.init)

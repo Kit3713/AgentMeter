@@ -2,6 +2,7 @@
 
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonHMAC.h>
+#include <CommonCrypto/CommonDigest.h>
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -17,6 +18,7 @@
 // can still report aggregates without an OpenSSL 3 startup dependency.
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static __typeof__(&EVP_Q_mac) mac;
+static __typeof__(&EVP_Q_digest) digest;
 static void load_provider(void) {
     static const char *const paths[] = {
 #if defined(__x86_64__)
@@ -30,12 +32,39 @@ static void load_provider(void) {
         void *library = dlopen(paths[i], RTLD_NOW | RTLD_LOCAL);
         if (!library) continue;
         mac = (__typeof__(mac))dlsym(library, "EVP_Q_mac");
+        digest = (__typeof__(&EVP_Q_digest))dlsym(library, "EVP_Q_digest");
         if (mac) return;
+        digest = NULL;
         dlclose(library);
     }
 }
 #endif
 #endif
+
+// The updater supplies a read-only mapping of an already bounded release
+// asset. Share the same OS providers as the existing Fleet integrity checks.
+int32_t am_update_sha256(const uint8_t *input, size_t size, uint8_t *output, size_t capacity) {
+    if (!input || !size || size > 192u * 1024u * 1024u || !output || capacity != 32) return 0;
+#if defined(__APPLE__)
+    return CC_SHA256(input, (CC_LONG)size, output) == output;
+#elif defined(_WIN32)
+    BCRYPT_ALG_HANDLE algorithm = NULL;
+    BCRYPT_HASH_HANDLE hash = NULL;
+    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, NULL, 0))) return 0;
+    const int ok = BCRYPT_SUCCESS(BCryptCreateHash(algorithm, &hash, NULL, 0, NULL, 0, 0)) &&
+                   BCRYPT_SUCCESS(BCryptHashData(hash, (PUCHAR)input, (ULONG)size, 0)) &&
+                   BCRYPT_SUCCESS(BCryptFinishHash(hash, output, 32, 0));
+    if (hash) BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    return ok;
+#elif defined(AM_FLEET_EVP)
+    if (pthread_once(&once, load_provider) || !digest) return 0;
+    size_t written = 0;
+    return digest(NULL, "SHA256", NULL, input, size, output, &written) && written == 32;
+#else
+    return 0;
+#endif
+}
 
 int32_t am_fleet_hmac_sha256(const uint8_t *key, size_t key_count,
                              const uint8_t *input, size_t input_count,

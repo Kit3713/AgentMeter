@@ -2,6 +2,8 @@
 
 #include <QtWidgets>
 #include "dashboardtheme.h"
+#include "planpace.h"
+#include "quotadays.h"
 #include <functional>
 #include <cmath>
 
@@ -10,6 +12,16 @@
 namespace Dashboard {
 namespace Usage {
 using Choose = std::function<void(const QString &,const QString &)>;
+using Explain = std::function<void(QString,int)>;
+
+inline int paceSection(const QJsonArray &parts) {
+    for (int i=0;i<parts.size();++i) {
+        const auto section=parts.at(i).toObject();
+        const auto windows=section.value("paceRows").toArray();
+        if (!windows.isEmpty() && windows.size()==section.value("rows").toArray().size()) return i;
+    }
+    return -1;
+}
 
 inline QLabel *label(const QString &value,const QString &style = {}) {
     auto *out = new QLabel;
@@ -63,8 +75,7 @@ public:
             box->addWidget(label(key,"subtle"));
             auto *value=label(item["value"].toString("—"));
             value->setAccessibleName(key);
-            value->setStyleSheet(QStringLiteral("font-size:%1px;font-weight:600;color:%2;")
-                                 .arg(typeSize(20)).arg(activeColor().name()));
+            value->setObjectName("reportedMetric");
             box->addWidget(value);
             if (!item["detail"].toString().isEmpty()) box->addWidget(label(item["detail"].toString(),"subtle"));
             cards.append(frame);
@@ -113,26 +124,64 @@ class Chart final : public QWidget {
     }
 protected:
     void mouseMoveEvent(QMouseEvent *event) override {
+        if (accessibility.quietLiveUpdates) return;
+        inspectPoint(event->position());
+    }
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button()==Qt::LeftButton) inspectPoint(event->position());
+        else QWidget::mousePressEvent(event);
+    }
+    void keyPressEvent(QKeyEvent *event) override {
+        if (cells.isEmpty()) return QWidget::keyPressEvent(event);
+        const auto last=int(cells.size())-1;
+        int position=selected;
+        if (calendar()) {
+            for (int i=0;i<hours.size();++i) {
+                if (hours.at(i).toInt(-1)==selected) { position=i; break; }
+            }
+        }
+        int next=position;
+        switch (event->key()) {
+        case Qt::Key_Home: focusRow(0); return;
+        case Qt::Key_End: focusRow(last); return;
+        case Qt::Key_Left: --next; break;
+        case Qt::Key_Right: ++next; break;
+        case Qt::Key_Up: next-=calendar() ? 24 : 1; break;
+        case Qt::Key_Down: next+=calendar() ? 24 : 1; break;
+        default: return QWidget::keyPressEvent(event);
+        }
+        if (!calendar()) focusRow(qBound(0,next,last));
+        else for (int i=next;i>=0 && i<hours.size();i+=next-position) {
+            const int candidate=hours.at(i).toInt(-1);
+            if (candidate>=0 && candidate<=last) { focusRow(candidate); break; }
+        }
+    }
+    void inspectPoint(const QPointF &p) {
         if (calendar()) {
             const int left=typeSize(42),top=typeSize(22);
-            const auto p=event->position();
             if (width()<=left || height()<=top || p.x()<left || p.y()<top) return;
             const int hour=int((p.x()-left)*24/(width()-left));
             const int day=int((p.y()-top)*7/(height()-top));
             if (day<7 && hour<24) focusRow(hours.at(day*24+hour).toInt(-1));
             return;
         }
-        if (width()>0) focusRow(int(event->position().x()*cells.size()/width()));
+        if (width()>0) focusRow(int(p.x()*cells.size()/width()));
     }
     void paintEvent(QPaintEvent *) override {
         if (points.isEmpty() || series.isEmpty() || width()<=0) return;
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        if (calendar()) { drawHours(painter); return; }
+        const auto focus=[&] {
+            if (!hasFocus()) return;
+            painter.setPen(QPen(text,2));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(rect().adjusted(1,1,-1,-1));
+        };
+        if (calendar()) { drawHours(painter); focus(); return; }
         const int bottom=height()-fontMetrics().height()-8;
         const double step=double(width())/points.size();
         const double bar=qMin(46.,step*0.78/series.size());
-        painter.setPen(grid);
+        painter.setPen(plotGrid());
         for (const int y : {1,bottom/2,bottom}) painter.drawLine(0,y,width(),y);
         painter.setPen(Qt::NoPen);
         for (int i=0;i<points.size();++i) {
@@ -159,6 +208,7 @@ protected:
         };
         tick(0,0,Qt::AlignLeft);
         if (cells.size()>1) tick(int(cells.size()-1),width()-extent,Qt::AlignRight);
+        focus();
     }
 public:
     Chart(const QJsonObject &section,QLabel *text)
@@ -167,6 +217,7 @@ public:
          hours(section["slots"].toArray()),days(section["days"].toArray()),detail(text) {
         setObjectName("machineUsageChart");
         setAccessibleName(section["title"].toString());
+        setFocusPolicy(Qt::StrongFocus);
         setMouseTracking(true);
         setFixedHeight(typeSize(calendar() ? 174 : 144));
         const auto mode=section["mode"].toString();
@@ -186,7 +237,7 @@ public:
     }
 };
 
-inline QWidget *section(const QJsonObject &part) {
+inline QWidget *section(const QJsonObject &part,qint64 reportUntil=0,Explain explain={}) {
     auto *body = new QWidget;
     auto *box = new QVBoxLayout(body);
     box->setSpacing(8);
@@ -235,6 +286,18 @@ inline QWidget *section(const QJsonObject &part) {
             table->setItem(i,j,cell);
         }
     }
+    PlanPace *pace=nullptr;
+    const auto readings=part.value("paceRows").toArray();
+    if (!readings.isEmpty() && readings.size()==cells.size() && columns.size()>=2) {
+        // Keep the original captured cells for the chart. The extra column
+        // must age independently of the historical allowance and reset.
+        constexpr int column=2;
+        box->setAlignment(Qt::AlignTop);
+        table->insertColumn(column);
+        table->setCurrentCell(0,0);
+        pace=new PlanPace(table,body);
+        pace->display(readings,column,false,reportUntil);
+    }
     table->horizontalHeader()->setResizeContentsPrecision(100);
     table->horizontalHeader()->setMinimumSectionSize(typeSize(86));
     table->resizeColumnsToContents();
@@ -245,13 +308,22 @@ inline QWidget *section(const QJsonObject &part) {
     if (graph) QObject::connect(table,&QTableWidget::currentCellChanged,graph,
                                 [graph](int row,int,int,int){graph->focusRow(row);});
     box->addWidget(table);
+    if (pace) box->addWidget(pace);
+    if (pace && explain) {
+        auto *button=new QPushButton(QObject::tr("History && changes…"));
+        button->setObjectName("machineQuotaExplain");
+        button->setToolTip(QObject::tr("Review daily and weekday usage for the selected account and window."));
+        box->addWidget(button,0,Qt::AlignLeft);
+        pace->onExplain(button,explain);
+    }
     return body;
 }
 } // namespace Usage
 
-inline QWidget *machineUsageContent(QWidget *parent,const QJsonObject &display,Usage::Choose choose) {
+inline QWidget *machineUsageContent(QWidget *parent,const QJsonObject &display,Usage::Choose choose,qint64 reportUntil=0,
+                                    Usage::Explain explain={},const QJsonObject &days={}) {
     const auto data=display["usage"].toObject();
-    if (data.isEmpty()) return nullptr;
+    if (data.isEmpty() && days.isEmpty()) return nullptr;
     auto *body=new QWidget(parent);
     body->setObjectName("machineUsage");
     auto *layout=new QVBoxLayout(body);
@@ -279,8 +351,15 @@ inline QWidget *machineUsageContent(QWidget *parent,const QJsonObject &display,U
     layout->addLayout(heading);
     const auto cards=data["cards"].toArray();
     if (!cards.isEmpty()) layout->addWidget(new Usage::Metrics(cards));
+    if (!days.isEmpty()) {
+        auto *history=new PlanAllowance::DayHistory(body);
+        history->display(days,days.value("historical").toBool() ? days.value("accessUntil").toInteger() : reportUntil);
+        layout->addWidget(history);
+    }
     const auto parts=data["sections"].toArray();
     if (!parts.isEmpty()) {
+        // A reviewed plan-window read should open directly on its result.
+        const int start=qMax(0,Usage::paceSection(parts));
         auto *panel=new QFrame;
         panel->setObjectName("chartBox");
         auto *box=new QVBoxLayout(panel);
@@ -294,17 +373,18 @@ inline QWidget *machineUsageContent(QWidget *parent,const QJsonObject &display,U
             selector->setMinimumContentsLength(14);
             selector->setMaximumWidth(typeSize(480));
             for (const auto &part : parts) selector->addItem(part.toObject()["title"].toString());
+            selector->setCurrentIndex(start);
             box->addWidget(selector);
-            QObject::connect(selector,&QComboBox::currentIndexChanged,panel,[box,parts](int i) {
+            QObject::connect(selector,&QComboBox::currentIndexChanged,panel,[box,parts,reportUntil,explain](int i) {
                 if (i<0 || i>=parts.size()) return;
                 if (auto *old=box->takeAt(1)) {
                     if (auto *widget=old->widget()) { widget->hide(); widget->deleteLater(); }
                     delete old;
                 }
-                box->addWidget(Usage::section(parts.at(i).toObject()));
+                box->addWidget(Usage::section(parts.at(i).toObject(),reportUntil,explain));
             });
         } else { box->addWidget(Usage::label(parts.at(0).toObject()["title"].toString(),"chartTitle")); }
-        box->addWidget(Usage::section(parts.at(0).toObject()));
+        box->addWidget(Usage::section(parts.at(start).toObject(),reportUntil,explain));
         layout->addWidget(panel);
     }
     for (const auto &source : {display,data}) {
@@ -318,11 +398,28 @@ inline QWidget *machineUsageContent(QWidget *parent,const QJsonObject &display,U
 }
 
 inline QWidget *machineUsage(QWidget *parent,const QString &area,const QString &page,
-                             const QJsonObject &report,Usage::Choose choose) {
+                             const QJsonObject &report,Usage::Choose choose,Usage::Explain explain={}) {
     if (area!="Usage" || (page!="History" && page!="Analytics" && page!="Quotas" && page!="Costs"))
         return nullptr;
-    if (report["sharedReport"].toBool()) choose={};
+    const bool shared=report["sharedReport"].toBool();
+    if (shared) choose={};
     auto display=report["display"].toObject();
+    const auto source=report[shared ? "hostReport":"fleet"].toObject();
+    const bool stale=shared ? !source.value("fresh").toBool() : source.value("stale").toBool();
+    auto until=source.value("freshUntil").toInteger();
+    const auto expiry=source.value("expiresAt").toInteger();
+    if (expiry>0 && (!until || expiry<until)) until=expiry;
+    if (stale) until=1;
+    if (shared || stale || report.value("tool")!="quotas" || source.value("permission")!="insights" ||
+        until<=QDateTime::currentSecsSinceEpoch()) explain={};
+    if (!shared && report.value("tool")=="finance" && !report.contains("view")) {
+        const auto plans=report.value("subscriptions").toObject().value("plans").toArray();
+        if (!plans.isEmpty() && !plans.first().toObject().contains("windows")) {
+            auto notes=display.value("notes").toArray();
+            notes.append(QObject::tr("For current plan estimates, open Report options → Filters → Plan windows and review a live read. Costs and insights access are required."));
+            display["notes"]=notes;
+        }
+    }
     const auto catalog=report["machinePage"].toObject()["choices"].toArray();
     if (choose && !catalog.isEmpty() && display["usage"].isObject()) {
         auto usage=display["usage"].toObject();
@@ -334,6 +431,27 @@ inline QWidget *machineUsage(QWidget *parent,const QString &area,const QString &
         usage["links"]=links;
         display["usage"]=usage;
     }
-    return machineUsageContent(parent,display,choose);
+    QJsonObject days;
+    const auto flags=report.value("selections").toObject();
+    const auto account=flags.value("--account").toString();
+    const auto now=QDateTime::currentSecsSinceEpoch();
+    if (!shared && source.value("permission")=="insights" && !source.value("quotaSuperseded").toBool() &&
+        expiry>now && report.value("tool")=="quotas" && flags.value("--explain")=="" && !account.isEmpty()) {
+        const auto detail=display.value("usage").toObject();
+        const auto history=detail.value("days").toObject(report.value("days").toObject());
+        const bool historical=history.value("historical").toBool();
+        auto candidates=report.value("windows").toArray();
+        if (candidates.isEmpty())
+            for (const QJsonValue section : detail.value("sections").toArray())
+                for (const QJsonValue row : section["paceRows"].toArray()) candidates.append(row);
+        for (const QJsonValue row : std::as_const(candidates)) {
+            if (row["account"]!=account || row["superseded"].toBool() || (!historical && (stale || until<=now))) continue;
+            if (!PlanAllowance::DayHistory::matches(history,row.toObject(),now)) continue;
+            days=history;
+            days["accessUntil"]=expiry;
+            break;
+        }
+    }
+    return machineUsageContent(parent,display,choose,until,explain,days);
 }
 } // namespace Dashboard

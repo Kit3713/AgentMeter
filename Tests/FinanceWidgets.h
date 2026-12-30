@@ -118,6 +118,59 @@ bool submit(QPushButton *settings, const QString &amount, Pause &pause)
     return waitFor([&] { return failed || confirmed; }) && confirmed;
 }
 
+bool energy()
+{
+    const auto current=Engine::query({"finance","settings"});
+    for (const auto *name : {"monthlyKWhBudget","electricityBudget","localBudget","usdPerKWh","idleWatts","loadWatts"})
+        if (!current.contains(name)) return false;
+    const QJsonObject sample{{"monthlyKWhBudget",120.5},{"usdPerKWh",0.15},{"idleWatts",22},{"loadWatts",110},
+        {"electricityBudget",QJsonObject{{"limitCents",2500},{"warnPct",77}}},
+        {"localBudget",QJsonObject{{"limitCents",4200},{"warnPct",80}}}};
+    EnergyBudgetEditor editor(nullptr,sample);
+    editor.show();
+    auto *buttons=editor.findChild<QDialogButtonBox *>();
+    auto *kwh=editor.findChild<QLineEdit *>("energy-monthlyKWhBudget");
+    auto *power=editor.findChild<QLineEdit *>("energy-electricityBudget");
+    auto *local=editor.findChild<QLineEdit *>("energy-localBudget");
+    auto *rate=editor.findChild<QLineEdit *>("energy-usdPerKWh");
+    auto *idle=editor.findChild<QLineEdit *>("energy-idleWatts");
+    auto *load=editor.findChild<QLineEdit *>("energy-loadWatts");
+    if (!buttons || !kwh || !power || !local || !rate || !idle || !load || idle->text()!="22" ||
+        load->text()!="110" || power->text()!="25" || local->text()!="42" ||
+        !power->toolTip().contains("77") || buttons->button(QDialogButtonBox::Ok)->isEnabled()) return false;
+    const auto prefix=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
+    if (!prefix.isEmpty() && !editor.grab().save(prefix+"-energy-limits.png")) return false;
+    idle->setText("110");
+    if (buttons->button(QDialogButtonBox::Ok)->isEnabled()) return false;
+    idle->clear();
+    if (buttons->button(QDialogButtonBox::Ok)->isEnabled()) return false;
+    load->clear();
+    if (!buttons->button(QDialogButtonBox::Ok)->isEnabled() ||
+        editor.changes()!=QStringList{"set","--idle-watts","off","--load-watts","off"}) return false;
+    idle->setText("24");
+    load->setText("110");
+    if (editor.changes()!=QStringList{"set","--idle-watts","24","--load-watts","110"}) return false;
+    {
+        const auto preview=Engine::query(QStringList{"finance"}+editor.changes());
+        if (!preview.value("changed").toBool() || preview.value("applied").toBool()) return false;
+    }
+    idle->setText("22");
+    kwh->setText(QString("100.625").replace(".",QLocale().decimalPoint()));
+    if (editor.changes()!=QStringList{"set","--kwh-budget","100.625"}) return false;
+    power->clear();
+    local->setText("0");
+    if (buttons->button(QDialogButtonBox::Ok)->isEnabled()) return false;
+    local->setText("50");
+    rate->setText("0");
+    const auto args=editor.changes();
+    if (!buttons->button(QDialogButtonBox::Ok)->isEnabled() ||
+        args!=QStringList{"set","--kwh-budget","100.625","--electricity-budget","off","--local-budget","50","--kwh-usd","0"})
+        return false;
+    const auto preview=Engine::query(QStringList{"finance"}+args);
+    return preview.value("changed").toBool() && !preview.value("applied").toBool() &&
+        !preview.value("revision").toString().isEmpty() && Engine::query({"finance","settings"})==current;
+}
+
 bool panel()
 {
     FinancePanel view;
@@ -150,6 +203,11 @@ bool panel()
     }
     if (!waitFor(ready) || rows->findItems("claude-opus-5-6", Qt::MatchExactly).isEmpty()) return false;
     tabs->setCurrentIndex(1);
+    auto *energy=view.findChild<QPushButton *>("financeEnergyBudgets");
+    if (!energy || !energy->isVisible() || !energy->isEnabled()) return false;
+    tabs->setCurrentIndex(3);
+    if (!energy->isVisible()) return false;
+    tabs->setCurrentIndex(1);
     for (const bool stale : {false, true}) {
         {
             Pause pause;
@@ -179,6 +237,7 @@ bool run()
 {
     if (!Engine::query({"index", "status"}).value("testProfile").toBool()) return false;
     if (!prices()) { qWarning() << "Price editor check failed"; return false; }
+    if (!energy()) { qWarning() << "Energy budget preview failed"; return false; }
     if (!panel()) { qWarning() << "Finance lifecycle check failed"; return false; }
     return true;
 }

@@ -28,6 +28,8 @@ enum StorageCommand {
     --labels reveals local process and directory names. CSV includes time
     buckets only. --compact omits labels, charts, devices and directory scans.
     footprint scan measures allocated space in known AI data folders by metadata.
+    Details include Codex worktrees, Cursor state databases and local model
+    caches. A registered project scan also breaks out Git objects and packs.
     The balance compares home usage and tool allocation over the same complete
     scans. Build analysis ranks the files still present from the largest rise.
     For writers, --whole-samples excludes any reading crossing the opening
@@ -91,13 +93,42 @@ enum StorageCommand {
       guard let value = value as? Int, (0...253_402_300_799).contains(value) else { return "—" }
       return ISO8601DateFormatter().string(from:Date(timeIntervalSince1970:Double(value)))
     }
+    var writerWindows = Set<Range<Int>>()
+    func retained(_ parent:ObjectMap) -> [String] {
+      guard let detail = parent["retained"] as? ObjectMap, let rows = detail["rows"] as? [ObjectMap],
+            !rows.isEmpty else { return [] }
+      var heading = "  Included subtotals · File metadata · " + stamp(detail["at"])
+      if detail["partial"] as? Bool == true { heading += " · Partial scan" }
+      if let baseline = detail["baselineAt"] as? Int { heading += " · Change since " + stamp(baseline) }
+      var lines = [heading]
+      for row in rows {
+        let name = row["name"] as? String ?? "Other"
+        var amount = unit(row["allocatedBytes"]) + " on disk"
+        if let n = row["growthBytes"] as? Int { amount += " · Change " + (n > 0 ? "+" : "") + unit(n) }
+        amount += " · " + unit(row["logicalBytes"]) + " logical"
+        if let n = row["logicalGrowthBytes"] as? Int { amount += " · Change " + (n > 0 ? "+" : "") + unit(n) }
+        lines.append("    \(name) · \(amount) · \(row["files"] as? Int ?? 0) files")
+      }
+      if let range = detail["writers"] as? ObjectMap, let a = range["from"] as? Int,
+         let b = range["until"] as? Int, a < b, writerWindows.insert(a..<b).inserted {
+        lines.append("  Writers between scans · agentmeter storage writers --since \(a) --until \(b) --whole-samples --by chain")
+      }
+      return lines
+    }
     func evidence(_ rows:[ObjectMap]) -> [String] {
       var lines = [String]()
       for row in rows {
-        guard let analysis = row["analysis"] as? ObjectMap else { continue }
         let key = row["alias"] as? String ?? row["id"] as? String ?? "Folder"
+        let split = retained(row)
+        guard let analysis = row["analysis"] as? ObjectMap else {
+          // An opted-in scheduled scan has current subtotals even if the
+          // user has never requested a manual creation-time analysis.
+          if !split.isEmpty { lines += [key] + split }
+          continue
+        }
         let range = stamp(analysis["from"]) + " – " + stamp(analysis["until"])
         lines.append("\(key) · \(analysis["state"] as? String ?? "unavailable") · \(analysis["entries"] as? Int ?? 0) entries")
+        lines += split
         lines.append("Retained files created in \(range) · \(unit(analysis["createdBytes"]))")
         if let n = analysis["createdPrivateBytes"] as? Int { lines.append("APFS private allocation in those files · \(unit(n))") }
         if let unknown = analysis["unknownCreatedBytes"] as? Int, unknown > 0 {
@@ -110,7 +141,7 @@ enum StorageCommand {
         if let t = analysis["baselineAt"] as? Int { lines.append("Net changes since \(stamp(t))") }
         if analysis["resumable"] as? Bool == true { lines.append("Repeat the scan to continue. These are measured subtotals.") }
       }
-      if !lines.isEmpty { lines.append("Surviving files can reflect other workloads. Creation times cannot prove authorship.") }
+      if !lines.isEmpty { lines.append("Surviving files can reflect other workloads and share blocks. Creation times cannot prove authorship.") }
       return lines
     }
     func growthLeader(_ data:ObjectMap) -> String? {
@@ -164,6 +195,7 @@ enum StorageCommand {
         if let growth = row["growthBytes"] as? Int { line += " · Change \(unit(growth))" }
         if let state = row["state"] as? String, state != "reported" { line += " · " + state }
         lines.append(line)
+        lines += retained(row)
       }
       return (lines + [note]).joined(separator:"\n")
     }
@@ -196,6 +228,10 @@ enum StorageCommand {
       if let line = scanComparison(footprint) { lines.append(line) }
       lines += changes(footprint)
       if let line = growthLeader(footprint) { lines.append(line) }
+      for row in footprint["rows"] as? [ObjectMap] ?? [] where row["retained"] != nil {
+        lines.append(row["label"] as? String ?? "Folder")
+        lines += retained(row)
+      }
     }
     if let hardware = result["devices"] as? ObjectMap,
        let volumes = hardware["volumes"] as? [ObjectMap], let drive = volumes.first {

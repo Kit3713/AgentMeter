@@ -22,6 +22,8 @@ enum EngineRouter {
     "prices": "agentmeter prices [--json]   Effective USD rates per million tokens and dated revisions.",
     "manage": FleetControlCommand.help,
     "analytics": AnalyticsCommand.help,
+    "days": ActivityDays.help,
+    "mcp": AgentPlugin.help,
     "query": Report.queryGuide,
     "models": "agentmeter models [--json]   Today's archived model profiles by account.",
     "tps": "agentmeter tps [--json]   Last completed clock minute, with measured throughput where available.",
@@ -29,9 +31,13 @@ enum EngineRouter {
     "quotas": QuotaCommand.help,
     "wait": Report.waitGuide,
     "impact": ProcessReport.guide,
+    "power": PowerCommand.help,
+    "timer": TimerCommand.help,
     "disk": ProcessReport.guide,
     "storage": StorageCommand.help,
     "diagnose": ProcessReport.guide,
+    "doctor": DeveloperDiagnostics.help,
+    "update": UpdateCommand.help,
     "incidents": DiagnosticsCommand.help,
     "lab": LabCommand.help,
     "finance": FinanceCommand.help,
@@ -65,6 +71,9 @@ enum EngineRouter {
       if verb == "manage", (name == "help" ? flags.dropFirst().first : flags.first) == "wait" {
         return ["schema":1,"command":"manage","action":"wait","help":FleetQuotaWait.help]
       }
+      if verb == "manage", (name == "help" ? flags.dropFirst().first : flags.first) == "timer-wait" {
+        return ["schema":1,"command":"manage","action":"timer-wait","help":FleetTimerWait.help]
+      }
       if verb == "storage" {
         let topic = name == "help" ? flags.dropFirst().first : flags.first
         let guides = ["folders":StorageFolders.help,"health":StorageDevices.help,"audit":StorageDiskAudit.help,
@@ -97,15 +106,27 @@ enum EngineRouter {
       return result
     case "manage": return try FleetControlCommand.run(flags, now:now, payload:payload)
     case "analytics": return try AnalyticsCommand.run(flags, now:now)
+    case "days": return try ActivityDays.run(args,now:now)
+    case "doctor": return try DeveloperDiagnostics.run(flags,now:now)
+    case "update": return try UpdateCommand.run(flags,now:now)
     case "tree": return try ExecutionCommand.run(flags, now:now)
     case "quotas": return try QuotaCommand.run(flags, now:now)
     case "wait": return try QuotaWait.run(flags, now:now)
     case "quota-bridge": return try QuotaBridge.run(flags, now:now, payload:payload)
     case "resource-bridge": return try ProcessReport.bridge(flags, now:now, payload:payload)
     case "impact", "disk", "diagnose": return try ProcessReport.run(args, now:now)
+    case "power": return try PowerCommand.run(args,now:now)
+    case "timer": return try TimerCommand.run(flags,now:now)
     case "storage": return try StorageCommand.run(flags, now:now)
     case "incidents": return try DiagnosticsCommand.run(flags, now:now)
-    case "finance": return try FinanceCommand.run(flags, now:now)
+    case "finance":
+      if flags == ["--refresh-plans"], payload.count == 1,
+         let panel = payload["panel"] as? ObjectMap, panel.count <= 8,
+         let sections = panel["sections"] as? [ObjectMap], (1...4).contains(sections.count),
+         sections.allSatisfy({ ($0["rows"] as? [ObjectMap])?.count ?? Int.max <= 512 }) {
+        return try FinanceCommand.refreshPlans(panel,now:now)
+      }
+      return try FinanceCommand.run(flags, now:now)
     case "savings": return try SavingsCommand.run(flags, now:now)
     case "lab": return try LabCommand.run(flags, now:now)
     case "query", "models", "tps":
@@ -162,11 +183,20 @@ enum EngineRouter {
   /// Stale cached summaries still carry useful data on stdout. Preserve that
   /// distinction from a failed request, which only has an error on stderr.
   static func command(_ args:[String], now:Int = epoch(), desktop:Bool = false) throws -> (String,Int32) {
+    if args == ["mcp"] {
+      try AgentPlugin.serve()
+      return ("",0)
+    }
     let helpRequest = ["help","--help","-h"].contains(args.first ?? "")
     let result = try StorageDiskAudit.$foregroundCLI.withValue(args.starts(with:["storage","audit"])) {
-      try query(args,now:now,payload:helpRequest && desktop ? ["qt":true] : [:])
+      try UpdateCommand.$cli.withValue(true) {
+        try query(args,now:now,payload:helpRequest && desktop ? ["qt":true] : [:])
+      }
     }
     let stale = MonitorCommand.help[args.first ?? ""] != nil && result["stale"] as? Bool == true
+    if args.first == "timer" || (args.first == "manage" && result["action"] as? String == "timer-wait") {
+      return (try output(args,result:result),TimerCommand.exitCode(result))
+    }
     return (try output(args, result:result), stale ? 2 : 0)
   }
 
@@ -178,6 +208,11 @@ enum EngineRouter {
       if let name, MonitorCommand.help[name] != nil, let text = result["text"] as? String { return text }
       if args.contains("--csv"), let csv = result["csv"] as? String { return csv }
       if name == "savings" { return SavingsCommand.table(result) }
+      if name == "days" { return ActivityDays.text(result) }
+      if name == "doctor" { return DeveloperDiagnostics.text(result) }
+      if name == "update" { return UpdateCommand.text(result) }
+      if name == "power" { return PowerCommand.text(result) }
+      if name == "timer" { return TimerCommand.table(result) }
       if name == "prices", let catalog = result["rates"] as? [String:[Double]] {
         let head = (["Model"] + PriceBook.fields).joined(separator:"\t")
         let rows = catalog.keys.sorted().map { key in
@@ -192,6 +227,7 @@ enum EngineRouter {
       if name == "quotas" { return QuotaCommand.table(result) }
       if name == "wait" { return QuotaWait.table(result) }
       if name == "manage", result["action"] as? String == "wait" { return FleetQuotaWait.table(result) }
+      if name == "manage", result["action"] as? String == "timer-wait" { return FleetTimerWait.table(result) }
       if let name, ["impact", "disk", "diagnose"].contains(name) { return ProcessReport.text(result, topic:name) }
       if name == "incidents" { return DiagnosticsCommand.text(result) }
       if name == "query" { return Report.table(result, compare:args.contains("--compare")) }

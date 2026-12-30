@@ -23,7 +23,7 @@ inline bool valid(const QString &name) {
     return pattern.match(name).hasMatch();
 }
 inline QJsonObject report(const Snapshot &s, const QString &name, double elapsed,
-                          bool shareModels=false, bool snapshot=false) {
+                          bool shareModels=false, bool snapshot=false, bool desktop=false) {
 #if defined(Q_OS_WIN)
     const QString platform="Windows";
 #elif defined(Q_OS_MACOS)
@@ -35,20 +35,33 @@ inline QJsonObject report(const Snapshot &s, const QString &name, double elapsed
                          {"timestamp",s.now},{"sampleSeconds",elapsed},
                          {"cores",qMax(1,QThread::idealThreadCount())},
                          {"partial",s.partial || s.unreadable>0},
-                         {"models",shareModels},{"snapshot",snapshot}};
+                         {"models",shareModels},{"snapshot",snapshot},{"desktop",desktop}};
     if (!s.engineMeter.isEmpty()) payload["meter"]=s.engineMeter;
     if (!s.engineImpact.isEmpty()) payload["impact"]=s.engineImpact;
     if (!s.localUsage.isEmpty()) payload["localUsage"]=s.localUsage;
     const auto value=Engine::query({"manage"},payload,s.engineContext);
     return value.contains("error") ? QJsonObject{} : value;
 }
-inline void includeHistory(QJsonObject &report, QJsonArray &history, int limit=16384) {
+inline void includeHistory(QJsonObject &report, QJsonArray &history, int limit=16384,
+                           QJsonArray *systemHistory=nullptr,QJsonArray *powerHistory=nullptr) {
     report.remove("history");
+    report.remove("systemHistory");
+    report.remove("powerHistory");
     const auto result=Engine::query({"manage"},{{"fleetAction","history"},{"report",report},
-                                                {"history",history},{"limit",limit}});
+                                                {"history",history},{"systemHistory",systemHistory ? *systemHistory : QJsonArray{}},
+                                                {"powerHistory",powerHistory ? *powerHistory : QJsonArray{}},
+                                                {"limit",limit}});
     if (!result.value("history").isArray()) return;
     history=result.value("history").toArray();
     report["history"]=history;
+    if (systemHistory && result.value("systemHistory").isArray()) {
+        *systemHistory=result.value("systemHistory").toArray();
+        report["systemHistory"]=*systemHistory;
+    }
+    if (powerHistory && result.value("powerHistory").isArray()) {
+        *powerHistory=result.value("powerHistory").toArray();
+        if (!powerHistory->isEmpty()) report["powerHistory"]=*powerHistory;
+    }
 }
 inline bool write(const QString &path, const QJsonObject &report) {
     const auto name=report["id"].toString();

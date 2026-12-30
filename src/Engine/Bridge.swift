@@ -12,7 +12,7 @@ enum EngineBridge {
   static func fleetMetadataOnly(_ args:[String], payload:[String:Any], folder:Bool) -> Bool {
     guard args.first == "manage" else { return false }
     if let action = payload["fleetAction"] as? String {
-      if action == "machineHelp" || (action == "machines" && !folder) { return true }
+      if action == "machineHelp" || action == "localPresentation" || (action == "machines" && !folder) { return true }
       guard action == "command", let command = (payload["arguments"] as? [String])?.first else { return false }
       return ["list","add","remove","pause","resume","hub","address","setup","help","--help"].contains(command)
     }
@@ -20,7 +20,7 @@ enum EngineBridge {
     // Direct inspections and saved selections resolve an enrollment, then
     // use its cache or reporter. Never enumerate the controller's usage
     // folders to do that. The receiving "serve" path still needs its feeds.
-    if ["tools","inspect","wait","views","open-view","save-view","remove-view"].contains(verb) {
+    if ["tools","inspect","wait","timer-wait","views","open-view","save-view","remove-view"].contains(verb) {
       return !args.contains("@local")
     }
     if ["identity","grants","grant","deny","audit","revoke","forget","enroll","label","disable",

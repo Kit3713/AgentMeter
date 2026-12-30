@@ -1,10 +1,432 @@
 import SwiftUI
 
+/// A provider can refill an allowance before its advertised reset, including
+/// within the same timestamp. Replacing the anchor dismisses old evidence.
+struct QuotaObservationKey:Hashable {
+  let provider:Int, minutes:Int, observed:Int, reset:Int
+  let used:Double
+  let profile:String?, source:String, plan:String?
+  let from:Int?, baseline:Double?
+
+  init(_ sample:Sample,pace:QuotaPace?) {
+    provider = sample.provider
+    minutes = sample.minutes
+    observed = sample.time
+    reset = sample.reset
+    used = sample.used
+    profile = sample.profileKey
+    source = sample.origin
+    plan = sample.weeklyOnlyPlan
+    from = pace?.from
+    baseline = pace?.startUsedPct
+  }
+
+  static func observations(_ meter:Meter?) -> [Self] {
+    guard let meter, meter.matchesProfiles else { return [] }
+    return meter.limits.compactMap { sample in
+      guard QuotaPolicy.valid(sample), meter.matchesQuotaBinding(sample) else { return nil }
+      return Self(sample,pace:meter.quotaPace?["\(sample.provider)-\(sample.minutes)"])
+    }
+  }
+}
+
+/// The engine supplies the estimate and its evidence. UI state only selects
+/// the wording that is still valid at the time the row is on screen.
+struct PlanPatternText {
+  let title:String, detail:String, evidence:String, state:String
+  var tint:Color { state == "projected" ? .orange : accent }
+  var context:String { [detail,evidence].filter { !$0.isEmpty }.joined(separator:" · ") }
+  init?(_ raw:ObjectMap?,reading:QuotaPace,at now:Int) {
+    guard let raw, let title = raw["title"] as? String, let detail = raw["detail"] as? String,
+          let evidence = raw["evidence"] as? String, let state = raw["state"] as? String,
+          raw["asOf"] as? Int == reading.asOf, let end = raw["validUntil"] as? Int, now < end else { return nil }
+    self.title = title
+    self.detail = detail
+    self.evidence = evidence
+    self.state = state
+  }
+}
+
+struct PlanPaceText {
+  let title:String
+  let detail:String
+  let state:String
+  var reading:QuotaPace? = nil
+  var pattern:PlanPatternText? = nil
+  var recentTitle:String { pattern == nil ? title : "Recent pace · " + title }
+  var learningPattern:Bool { pattern == nil && (reading?.pointsPerHour ?? 0) > 0 }
+
+  var tint:Color {
+    switch state {
+    case "projected","exhausted": return .orange
+    case "reset-first": return accent
+    default: return soft
+    }
+  }
+
+  static func current(_ pace:QuotaPace?,at now:Int) -> Self? {
+    guard let pace, let text = pace.presentation(at:now) else { return nil }
+    let usual = PlanPatternText(pace.patternDisplay(at:now),reading:pace,at:now)
+    return Self(title:text.title,detail:text.detail,state:pace.state,reading:pace,pattern:usual)
+  }
+
+  static func guidance(_ raw:ObjectMap?,at now:Int) -> Self? {
+    guard let raw, let row = QuotaGuidance.current(raw,at:now),
+          let title = row["title"] as? String, let detail = row["detail"] as? String,
+          let state = row["state"] as? String else { return nil }
+    return Self(title:title,detail:detail,state:state)
+  }
+
+  // Projected reports are independent of the controller's active accounts.
+  // Read only verified numbers or an explicit controller-issued plan issue.
+  static func reported(_ window:ObjectMap,at now:Int) -> Self? {
+    if let reset = window["reset"] as? Int, reset <= now { return nil }
+    if let expiry = window["validUntil"] as? Int, now >= expiry { return nil }
+    if let raw = window["pace"] as? ObjectMap {
+      return current(QuotaPace.checked(raw,window:window,at:now),at:now)
+    }
+    guard window["paceIssue"] is String, let message = FinancePlanPace.display(window,at:now),
+          let title = message["title"] as? String else { return nil }
+    return Self(title:title,detail:message["detail"] as? String ?? "",state:"unavailable")
+  }
+}
+
+struct PlanDayTable {
+  struct Row {
+    let label:String, value:String, detail:String
+    init?(_ raw:ObjectMap) {
+      guard let label = raw["label"] as? String, let value = raw["value"] as? String else { return nil }
+      self.label = label
+      self.value = value
+      detail = raw["detail"] as? String ?? ""
+    }
+  }
+  let title:String, detail:String
+  let weekdays:[Row], dates:[Row]
+  init?(_ raw:ObjectMap?,minutes:Int,reading:QuotaPace?,at now:Int) {
+    guard let raw, let title = raw["title"] as? String,
+          raw["minutes"] as? Int == minutes, let at = raw["asOf"] as? Int, at > 0 else { return nil }
+    if raw["historical"] as? Bool == true {
+      guard at <= now, raw["validUntil"] == nil, raw["reset"] == nil else { return nil }
+    } else {
+      guard let reading, reading.minutes == minutes, at == reading.asOf, raw["reset"] as? Int == reading.reset,
+            let until = raw["validUntil"] as? Int, now < until, until <= reading.validUntil else { return nil }
+    }
+    self.title = title
+    detail = raw["detail"] as? String ?? ""
+    weekdays = (raw["weekdays"] as? [ObjectMap] ?? []).compactMap(Row.init)
+    dates = (raw["dates"] as? [ObjectMap] ?? []).compactMap(Row.init)
+  }
+}
+
+struct QuotaChangeText {
+  let title:String
+  let detail:String
+  let rows:[String]
+  let history:PlanDayTable?
+
+  init?(_ raw:ObjectMap?,for reading:QuotaPace,at now:Int,days:ObjectMap? = nil) {
+    guard let raw, let end = raw["validUntil"] as? Int, now < end,
+          raw["asOf"] as? Int == reading.asOf, reading.presentation(at:now) != nil,
+          let title = raw["title"] as? String, let detail = raw["detail"] as? String else { return nil }
+    self.title = title
+    self.detail = detail
+    rows = raw["rows"] as? [String] ?? []
+    history = PlanDayTable(days ?? raw["days"] as? ObjectMap,minutes:reading.minutes,reading:reading,at:now)
+  }
+}
+
+struct QuotaChangeEvidence:View {
+  let value:QuotaChangeText?
+  let history:PlanDayTable?
+  @State private var section:Int
+  init(value:QuotaChangeText? = nil,history:PlanDayTable? = nil) {
+    self.value = value
+    self.history = history ?? value?.history
+    _section = State(initialValue:value == nil ? 1 : 0)
+  }
+  var body:some View {
+    VStack(alignment:.leading,spacing:7) {
+      if history != nil {
+        Picker("Usage evidence",selection:$section) {
+          if value != nil { Text("Explain change").tag(0) }
+          Text("Weekdays").tag(1)
+          Text("Dates").tag(2)
+        }.pickerStyle(.segmented).labelsHidden()
+      }
+      if section > 0, let day = history {
+        Text(verbatim:day.title).font(.headline)
+        Text(verbatim:day.detail).foregroundStyle(soft)
+        let rows = section == 1 ? day.weekdays:day.dates
+        ForEach(rows.indices,id:\.self) { i in
+          Divider()
+          VStack(alignment:.leading,spacing:3) {
+            HStack {
+              Text(verbatim:rows[i].label).fontWeight(.medium)
+              Spacer()
+              Text(verbatim:rows[i].value).monospacedDigit()
+            }
+            Text(verbatim:rows[i].detail).font(.caption).foregroundStyle(soft)
+          }.accessibilityElement(children:.combine)
+        }
+      } else if let value {
+        Text(verbatim:value.title).font(.headline)
+        Text(verbatim:value.detail).foregroundStyle(soft)
+        ForEach(value.rows.indices,id:\.self) { i in
+          Text(verbatim:value.rows[i]).monospacedDigit()
+        }
+      }
+    }.font(.callout).fixedSize(horizontal:false,vertical:true)
+      .textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+  }
+}
+
+/// Opening this popover is the only operation that visits usage history.
+/// Keep the captured reading separate from the collector's next update.
+private struct LocalAllowanceHistory:View {
+  let provider:Int
+  let minutes:Int
+  let reading:QuotaPace?
+  let now:Int
+  @State private var response:ObjectMap?
+  @State private var finished = false
+
+  var body:some View {
+    ScrollView {
+      if let reading, let value = QuotaChangeText(response,for:reading,at:now) {
+        QuotaChangeEvidence(value:value)
+      } else if let day = PlanDayTable(response,minutes:minutes,reading:nil,at:now) {
+        QuotaChangeEvidence(history:day)
+      } else if finished {
+        Text("No matching usage is available for this reading.").foregroundStyle(soft)
+      } else {
+        ProgressView("Checking recorded usage…").controlSize(.small)
+      }
+    }.frame(height:375).task {
+      let context = EngineContext.active
+      let value = await Task.detached(priority:.userInitiated) { [reading,provider,minutes] in
+        EngineContext.$active.withValue(context) {
+          if let reading { return QuotaExplanation.display(for:provider,pace:reading,at:epoch()) }
+          return QuotaDays.history(for:provider,minutes:minutes,at:epoch())
+        }
+      }.value
+      guard !Task.isCancelled else { return }
+      response = value
+      finished = true
+    }
+  }
+}
+
+private struct ExplainAllowance:View {
+  let provider:Int
+  let meter:Meter
+  @Environment(\.agentMeterTextScale) private var textScale
+  @State private var open = false
+  @State private var minutes = 300
+
+  var body:some View {
+    Button("History & changes…") {
+      minutes = meter.planGuidance(provider,at:epoch())?["minutes"] as? Int ?? 300
+      open = true
+    }.fixedSize()
+      .accessibilityLabel("History and changes for " + providers[provider])
+      .help("Explain an allowance change or review recorded usage by date and weekday.")
+      .popover(isPresented:$open) {
+        let factor = CGFloat(textScale)/100
+        TimelineView(.periodic(from:.now,by:1)) { clock in
+          let now = stamp(clock.date)
+          let reading = meter.pace(provider,minutes,at:now)
+          let key = meter.limit(provider,minutes).map { QuotaObservationKey($0,pace:reading) }
+          VStack(alignment:.leading,spacing:10) {
+            HStack {
+              Text(verbatim:providers[provider]).fontWeight(.semibold).lineLimit(1)
+              Spacer()
+              Picker("Allowance",selection:$minutes) {
+                Text("5h").tag(300)
+                Text("7d").tag(10080)
+              }.pickerStyle(.segmented).labelsHidden().frame(width:115)
+              Button("Done") { open = false }.keyboardShortcut(.cancelAction)
+            }
+            LocalAllowanceHistory(provider:provider,minutes:minutes,reading:reading,now:now)
+              .id(key).id(minutes)
+          }.padding(16)
+            .modifier(ViewerAccessibilityModifier(minimum:CGSize(width:435,height:447)))
+            .frame(width:500*factor,height:447*factor)
+        }
+      }
+  }
+}
+
+/// Plan and machine reports use the controller's labels and observation
+/// deadlines. Never match a remote row to a provider on this computer.
+struct ReportedPlanPace {
+  let label:String
+  let source:String
+  let reset:String?
+  let pace:PlanPaceText
+
+  init?(_ window:ObjectMap,localPlan:Bool,at now:Int) {
+    guard let value = PlanPaceText.reported(window,at:now),
+          let minutes = window["minutes"] as? Int, QuotaPolicy.windows.contains(minutes) else { return nil }
+    let span = minutes == 300 ? "5h":"7d"
+    label = localPlan ? span : window["label"] as? String ?? span
+    let age = (window["observed"] as? Int).map { duration(now-$0) + " ago" }
+    source = [window["source"] as? String,age].compactMap { $0 }.joined(separator:" · ")
+    reset = (window["reset"] as? Int).map { "Resets in " + duration($0-now) }
+    pace = value
+  }
+}
+
+struct ReportedPlanPaces:View {
+  let windows:[ObjectMap]
+  let guidance:ObjectMap?
+
+  var body:some View {
+    TimelineView(.periodic(from:.now,by:1)) { clock in
+      let now = stamp(clock.date)
+      let rows = windows.compactMap { ReportedPlanPace($0,localPlan:true,at:now) }
+      VStack(alignment:.leading,spacing:7) {
+        if rows.isEmpty {
+          Text("Pace unavailable · waiting for a current reading").font(.caption).foregroundStyle(soft)
+        } else {
+          if let summary = PlanPaceText.guidance(guidance,at:now) {
+            Text(verbatim:"Plan estimate · " + summary.title).font(.callout.weight(.semibold)).foregroundStyle(summary.tint)
+            Text(verbatim:summary.detail).font(.caption).foregroundStyle(soft)
+          } else {
+            Text("At current pace").font(.caption.weight(.semibold)).foregroundStyle(soft)
+          }
+          ForEach(rows.indices,id:\.self) { i in
+            let row = rows[i]
+            VStack(alignment:.leading,spacing:2) {
+              HStack(alignment:.firstTextBaseline,spacing:9) {
+                Text(verbatim:row.label).fontWeight(.medium)
+                Text(verbatim:row.pace.pattern?.title ?? row.pace.title)
+                  .fontWeight(.semibold).foregroundStyle(row.pace.pattern?.tint ?? row.pace.tint)
+                Spacer(minLength:0)
+                if let reset = row.reset { Text(verbatim:reset).foregroundStyle(soft) }
+              }.font(.callout)
+              if let usual = row.pace.pattern {
+                Text(verbatim:usual.context).font(.caption).foregroundStyle(soft)
+                Text(verbatim:row.pace.recentTitle).font(.callout).foregroundStyle(row.pace.tint)
+              }
+              Text(verbatim:[row.pace.detail,row.source].filter { !$0.isEmpty }.joined(separator:" · "))
+                .font(.caption).foregroundStyle(soft)
+            }.fixedSize(horizontal:false,vertical:true).accessibilityElement(children:.combine)
+          }
+        }
+      }.monospacedDigit().frame(maxWidth:.infinity,alignment:.leading)
+    }
+  }
+}
+
+struct ProviderAllowance {
+  let label:String
+  let balance:String
+  let source:String
+  let uncappedPlan:String?
+  let reset:String?
+  let remaining:Double?
+  let pace:PlanPaceText?
+  let hint:String
+
+  init(_ meter:Meter, provider:Int, minutes:Int, at now:Int) {
+    label = minutes == 300 ? "5h" : "7d"
+    uncappedPlan = minutes == 300 ? meter.noFiveHourCap(provider,at:now) : nil
+    if let plan = uncappedPlan {
+      balance = "Unlimited"
+      source = plan
+      hint = "No five-hour cap. The weekly allowance still applies."
+      reset = nil
+      remaining = nil
+      pace = nil
+      return
+    }
+    let previous = meter.limit(provider,minutes).flatMap { meter.matchesQuotaBinding($0) ? $0:nil }
+    guard let sample = previous, sample.valid(now) else {
+      balance = previous?.state(now).capitalized ?? "Not reported"
+      source = previous.map { $0.origin + ($0.time > 0 && $0.time <= now ? " · " + duration(now-$0.time) + " ago":"") } ?? ""
+      hint = previous == nil ? "No allowance reading for this window." : "Waiting for a new provider reading."
+      reset = nil
+      remaining = nil
+      pace = nil
+      return
+    }
+    remaining = sample.leftPct
+    balance = sample.leftPct.formatted(.number.precision(.fractionLength(0...4))) + "% left"
+    source = sample.origin + " · " + duration(now-sample.time) + " ago"
+    reset = "Resets in " + duration(sample.reset-now)
+    pace = PlanPaceText.current(meter.pace(provider,minutes,at:now),at:now)
+    hint = [sample.summary,source,"Resets " + dateAt(sample.reset).formatted(date:.abbreviated,time:.shortened),
+            pace?.pattern?.title ?? "",pace?.pattern?.context ?? "",pace?.recentTitle ?? "Pace unavailable",
+            pace?.detail ?? ""].filter { !$0.isEmpty }.joined(separator:" · ")
+  }
+}
+
+private struct ProviderAllowances:View {
+  let meter:Meter
+  let provider:Int
+
+  private func window(_ minutes:Int,_ now:Int) -> some View {
+    let row = ProviderAllowance(meter,provider:provider,minutes:minutes,at:now)
+    return VStack(alignment:.leading,spacing:3) {
+      HStack(alignment:.firstTextBaseline,spacing:7) {
+        Text(row.label).font(.callout.weight(.bold)).foregroundStyle(palette[provider])
+        Text(verbatim:row.balance).font(.headline)
+        Spacer(minLength:3)
+        if let reset = row.reset { Text(verbatim:reset).font(.callout).foregroundStyle(soft) }
+      }
+      if let pace = row.pace {
+        if let usual = pace.pattern {
+          Text(verbatim:usual.title).font(.callout.weight(.semibold)).foregroundStyle(usual.tint)
+          Text(verbatim:usual.context).font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+        }
+        HStack(alignment:.firstTextBaseline) {
+          Text(verbatim:pace.recentTitle).font(.callout.weight(.semibold)).foregroundStyle(pace.tint)
+          Spacer(minLength:0)
+          Text(verbatim:row.source).font(.caption2).foregroundStyle(soft).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        Text(verbatim:pace.detail).font(.caption).foregroundStyle(soft)
+          .fixedSize(horizontal:false,vertical:true)
+        if pace.learningPattern {
+          Text("Usual pattern needs more history").font(.caption2).foregroundStyle(soft)
+        }
+      } else {
+        let hint = row.remaining == nil ? row.hint : "Pace unavailable"
+        Text(verbatim:[row.source,hint].filter { !$0.isEmpty }.joined(separator:" · "))
+          .font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+      }
+    }.monospacedDigit().frame(maxWidth:.infinity,alignment:.topLeading)
+      .accessibilityElement(children:.contain).accessibilityHint(row.hint)
+      .help(row.hint).accessibilityIdentifier("providerAllowance\(minutes)")
+  }
+
+  var body:some View {
+    TimelineView(.periodic(from:.now,by:1)) { clock in
+      let now = stamp(clock.date)
+      ViewThatFits(in:.horizontal) {
+        HStack(alignment:.top,spacing:14) {
+          window(300,now).frame(minWidth:292)
+          Divider()
+          window(10080,now).frame(minWidth:292)
+        }.fixedSize(horizontal:false,vertical:true)
+        VStack(alignment:.leading,spacing:9) {
+          window(300,now)
+          Divider()
+          window(10080,now)
+        }
+      }
+    }.padding(.horizontal,12).padding(.vertical,7)
+      .background(panelSurface,in:RoundedRectangle(cornerRadius:10))
+      .overlay(RoundedRectangle(cornerRadius:10).stroke(panelEdge))
+  }
+}
+
 // Each page owns view preferences only. The one collector publishes data to the dashboard.
 struct ProviderView: View {
   @ObservedObject var page: Store
   let i: Int
   let d: ViewData
+  var compactHeight = false
   let back: () -> Void
 
   private var scoped: ViewData {
@@ -13,23 +435,6 @@ struct ProviderView: View {
     return subset
   }
   private var live: Bool { page.group == "Live agents" }
-  private func quota(_ minutes: Int) -> some View {
-    let m = d.meter, now = m.updated
-    let reading = m.limit(i,minutes)
-    let plan = minutes == 300 ? m.noFiveHourCap(i,at:now) : nil
-    return HStack(spacing:5) {
-      Text(minutes == 300 ? "5h" : "7d").foregroundStyle(soft)
-      if let plan {
-        Text(plan + " ∞").foregroundStyle(palette[i])
-      } else if let q = reading, q.valid(now) {
-        Text("\(q.remaining)% left").bold()
-        Text("· " + duration(q.reset-now)).foregroundStyle(soft)
-      } else {
-        Text(reading?.state(now) ?? "—").foregroundStyle(soft)
-      }
-    }.font(.callout.monospacedDigit()).help(m.windowDetail(i,minutes))
-  }
-
   var body: some View {
     let busy = d.meter.recent.filter { $0.provider == i && $0.running }.count
     HStack(spacing:10) {
@@ -38,6 +443,7 @@ struct ProviderView: View {
       Text(providers[i]).font(.title2.bold()).lineLimit(1)
       Spacer()
       if page.loading { ProgressView().controlSize(.small) }
+      if QuotaPolicy.supported(i) { ExplainAllowance(provider:i,meter:d.meter) }
       if !live { PeriodPicker(store:page) }
       Text(dateAt(d.meter.updated).formatted(date:.omitted,time:.standard))
         .font(.caption.monospacedDigit()).foregroundStyle(soft).help("Latest collector update")
@@ -50,9 +456,23 @@ struct ProviderView: View {
         Text("Live agents · \(busy)").tag("Live agents")
       }.pickerStyle(.segmented).labelsHidden().frame(width:365)
       Spacer()
-      quota(300)
-      quota(10080)
+      if QuotaPolicy.supported(i) {
+        TimelineView(.periodic(from:.now,by:1)) { clock in
+          let now = stamp(clock.date)
+          if let summary = PlanPaceText.guidance(d.meter.planGuidance(i,at:now),at:now) {
+            VStack(alignment:.trailing,spacing:3) {
+              Text(verbatim:"Plan estimate · " + summary.title).font(.callout.weight(.semibold))
+                .foregroundStyle(summary.tint)
+              Text(verbatim:summary.detail).font(.caption).foregroundStyle(soft)
+                .lineLimit(2).multilineTextAlignment(.trailing)
+            }.monospacedDigit().help(summary.detail).accessibilityElement(children:.combine)
+          } else {
+            Text("Plan allowance at current pace").foregroundStyle(soft).font(.callout)
+          }
+        }
+      }
     }.lineLimit(1).minimumScaleFactor(0.8)
+    if QuotaPolicy.supported(i) { ProviderAllowances(meter:d.meter,provider:i) }
     if live {
       LiveControls(store:page)
       LiveTable(store:page,d:scoped)
@@ -61,7 +481,9 @@ struct ProviderView: View {
       if d.indexing > 0 {
         Text("Indexing · totals may change as records arrive.").font(.caption).foregroundStyle(soft)
       }
-      HistoryView(store:page, pinned:true)
+      VStack(alignment:.leading,spacing:compactHeight ? 4:14) {
+        HistoryView(store:page,pinned:true,compactHeight:compactHeight)
+      }
     }
   }
 }

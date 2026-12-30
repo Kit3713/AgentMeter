@@ -6,8 +6,8 @@ struct FleetToolQuery: Codable, Equatable {
   enum Name:String, Codable, CaseIterable {
     case storage, writers = "storage writers", health = "storage health", footprint = "storage footprint"
     case folders = "storage folders", budget = "storage budget"
-    case summary, agents, tree, history, tokens, quotas, analytics, query, models, tps
-    case impact, disk, diagnose, incidents, lab, finance, savings, prices
+    case summary, agents, tree, history, tokens, quotas, analytics, query, models, tps, timers
+    case impact, disk, diagnose, doctor, incidents, lab, finance, savings, prices
     case sources, accounts, settings, index = "index status", local
     case brief, alerts, resets, claude, helpers
     case impactLive = "impact live", diskLive = "disk live"
@@ -19,6 +19,7 @@ struct FleetToolQuery: Codable, Equatable {
 
     var permission:FleetCapability {
       switch self {
+      case .timers: return .timers
       case .storage, .writers, .health, .footprint, .folders, .budget: return .storage
       case .finance, .savings, .prices, .financeSettings, .financeValidate, .financeBackups,
            .analyticsCosts, .queryCosts, .incidentCosts: return .costs
@@ -27,6 +28,7 @@ struct FleetToolQuery: Codable, Equatable {
     }
     var titles:(area:String,page:String,title:String,description:String) {
       switch self {
+      case .doctor: return ("Diagnostics","Overview","Developer diagnostics","Installed versions, host capabilities and collector coverage. Catalog refresh stays on this computer.")
       case .summary: return ("Activity","Agents","Activity","Busy sessions, recent activity and pace from the latest snapshot.")
       case .brief: return ("Activity","Agents","Workload overview","CPU, memory and busiest linked writers from a fresh dashboard sample.")
       case .helpers: return ("Activity","Execution tree","Helper usage","Claude helper and unattributed usage today under anonymous group IDs.")
@@ -34,16 +36,17 @@ struct FleetToolQuery: Codable, Equatable {
       case .resets: return ("Usage","Quotas","Upcoming resets","Only fresh windows with known reset times.")
       case .claude: return ("Usage","Quotas","Claude usage","All enabled Claude accounts and recorded primary quota windows.")
       case .agents: return ("Activity","Agents","Sessions","Recent, running, waiting or flagged sessions with masked identities.")
+      case .timers: return ("Activity","Agents","Timers",FleetToolTimers.limited)
       case .tree: return ("Activity","Execution tree","Execution tree","Direct usage and inclusive rollups for sessions, helpers and processes.")
       case .history: return ("Usage","History","History","Recorded token totals in time buckets.")
       case .tokens: return ("Usage","History","Token mix","Fresh, cached and output tokens for the current day and week.")
-      case .quotas: return ("Usage","Quotas","Quota windows","Remaining percentages and reset times from saved readings.")
+      case .quotas: return ("Usage","Quotas","Quota windows","Remaining allowance, reset times and pace from recorded readings when available.")
       case .analytics: return ("Usage","Analytics","Historical analytics","Compare the selected metric to the preceding equal period.")
       case .query: return ("Usage","Analytics","Usage breakdown","Indexed counters grouped by provider, model, account or time.")
       case .models: return ("Usage","Analytics","Model profiles","Current-day usage and latency by masked model.")
       case .tps: return ("Usage","Analytics","Throughput","Output rates in the last complete minute, with reporting counts.")
-      case .impact: return ("Performance","Performance","Performance","Measured process CPU, peak memory and I/O coverage.")
-      case .impactLive: return ("Performance","Performance","Live resources","Current process or provider counters, ranked by CPU.")
+      case .impact: return ("Performance","Performance","Performance","CPU, memory, I/O and energy across the recorded interval.")
+      case .impactLive: return ("Performance","Performance","Live resources","Host CPU, memory, disk and available power readings alongside linked AI processes.")
       case .diskLive: return ("Storage","Live I/O","Live writers","Current process or provider counters, ranked by writes or transfers.")
       case .storage: return ("Storage","Overview","Storage","Host writes, AI-related I/O, measured tool data and saved drive checks.")
       case .writers: return ("Storage","Overview","Write attribution","Trace build chains and compare agent and descendant writes.")
@@ -67,7 +70,7 @@ struct FleetToolQuery: Codable, Equatable {
       case .savings: return ("Local AI","Overview","Local comparison","Cached local token equivalents at reference prices.")
       case .prices: return ("Usage","Costs","Price catalog","Recorded model rates under masked model labels.")
       case .sources: return ("Settings","Settings","Usage sources","Configured source availability without private names or paths.")
-      case .accounts: return ("Settings","Settings","Account usage","Account usage and quota coverage with masked identities.")
+      case .accounts: return ("Settings","Settings","Account usage","Account usage, quota coverage and pace with masked identities.")
       case .settings: return ("Settings","Settings","Settings","Local monitoring limits and collection settings.")
       case .index: return ("Diagnostics","Overview","Archive status","Schema, generation, migration and archive coverage.")
       case .indexPreview: return ("Diagnostics","Overview","Migration preview","Check whether opening the current archive for writing would require migration.")
@@ -98,15 +101,16 @@ struct FleetToolQuery: Codable, Equatable {
     }
     var catalog:ObjectMap {
       let t = titles
-      let switchPermissions:[String:[String]] = self == .finance
-        ? ["--plan-windows":FleetToolQuery.planPermissions.map(\.rawValue)] : [:]
+      var switchPermissions = [String:[String]]()
+      if self == .finance { switchPermissions["--plan-windows"] = FleetToolQuery.planPermissions.map(\.rawValue) }
+      if self == .timers { switchPermissions["--details"] = FleetToolQuery.timerPermissions.map(\.rawValue) }
       return ["name":rawValue,"title":t.title,"area":t.area,"page":t.page,"permission":permission.rawValue,
               "description":t.description,"range":period,"groups":groups,"metrics":metrics,"pairs":self == .compare,
               "filters":filterOptions,"switches":switches,"bounds":bounds,"timeZone":timeZone,
               "csv":FleetToolCSV.supports(self),
               "liveOnlySwitches":liveOnlySwitches,"unavailableSwitches":[String:String](),
               "switchPermissions":switchPermissions,
-              "limited":[Self.storage,.writers,.agents,.tree,.history,.tokens,.quotas,.analytics,.query,.models,
+              "limited":[Self.storage,.writers,.agents,.tree,.history,.tokens,.quotas,.analytics,.query,.models,.timers,
                          .tps,.incidents,.lab,.finance,.prices,.sources,.accounts,.resets,.helpers,.impactLive,
                          .diskLive,.compare,.analyticsCosts,.queryCosts,.incidentCosts,.financeBackups,.alerts].contains(self),
               "displayType":self == .storage ? "storage" : self == .writers ? "writers" : "table",
@@ -129,6 +133,8 @@ struct FleetToolQuery: Codable, Equatable {
   // Only the controller's foreground wait can request this one-shot
   // eligibility check. Ordinary reads and saved views omit the field.
   var quotaWait:Bool?
+  var supportsResourceScope:Bool { name == .impactLive || name == .diskLive || name == .impact }
+  var supportsEnergyBudget:Bool { name == .finance || name == .financeSettings }
   var permission:FleetCapability { name.permission }
 
   init(name:Name) {
@@ -222,6 +228,13 @@ enum FleetTools {
   static let corrupt = EngineFailure("The selected machine returned an incompatible report. Check its version and identity.",2)
   static let sampleRequirement = "One-shot sampling needs a native macOS or Linux CLI reporter. To inspect the latest Windows collector reading, clear --sample."
   static let seriesRequirement = "Archive charts require AgentMeter 0.8.1 or later. Clear Details to read the period totals."
+  static let explanationRequirement = "Explain change requires AgentMeter 0.9.0 or later on the selected machine. Clear Explain change to read its quota windows."
+  static let timerRequirement = "Timer reports require AgentMeter 0.9.0 or later on the selected machine."
+  static let doctorRequirement = "Developer diagnostics require AgentMeter 0.9.0 or later on the selected machine."
+  static func supports090(_ release:String?) -> Bool {
+    guard let release, FleetID.validVersion(release) else { return false }
+    return release.compare("0.9.0",options:.numeric) != .orderedAscending
+  }
   static let wholeSamplesRequirement = "Filtering out overlapping readings requires an AgentMeter 0.8.1 or newer reporter."
   static func supportsSeries(_ release:String?) -> Bool {
     guard let release, FleetID.validVersion(release) else { return false }
@@ -234,6 +247,9 @@ enum FleetTools {
     }
     return [
       row("Live provider check","Usage","Quotas","Credentials, provider sign-in and terminal checks stay on the reporting machine."),
+      row("Version catalog refresh","Diagnostics","Overview","Use doctor --refresh on this computer to update the version catalog. A managed report reads installed versions only."),
+      row("Software installation","Diagnostics","Overview","Run update on the machine that owns the installation. On Linux, managed activation requires a previously staged and approved version."),
+      row("Display accessibility","Settings","Settings","Your display and accessibility settings apply to both local and selected-machine views. They stay on your computer and are never sent to other machines."),
       row("Diagnostic sample","Diagnostics","Overview",sampleRequirement),
       row("Private labels","Activity","Agents","Raw labels, free-text searches, account names and model substrings stay on the reporter. Select exact opaque IDs to narrow a managed report."),
       row("Inspection size","Usage","Analytics","Inspect up to 90 days and 100 rows per request. For hourly storage buckets use up to 31 days. Reduce the row limit or range if a detailed report exceeds 256 KiB."),
@@ -308,10 +324,19 @@ enum FleetTools {
       if entry == .writers, let binding, !supportsSeries(binding.report?.agentMeterVersion) {
         row["unavailableSwitches"] = ["--whole-samples":wholeSamplesRequirement]
       }
+      if entry == .quotas, let binding, !supports090(binding.report?.agentMeterVersion) {
+        row["unavailableSwitches"] = ["--explain":explanationRequirement]
+      }
       row["access"] = name != nil && binding == nil ? "blocked" : "unknown"
       if let latest = seen[entry.permission] {
         row["access"] = latest.state
         row["expiresAt"] = latest.expiry
+      }
+      if entry == .timers || entry == .doctor, let binding, !supports090(binding.report?.agentMeterVersion) {
+        let reason = entry == .timers ? timerRequirement : doctorRequirement
+        if seen[entry.permission]?.state != "authorized" { row["access"] = "blocked" }
+        row["description"] = reason
+        row["unsupportedReason"] = reason
       }
       return row
     }
@@ -320,13 +345,24 @@ enum FleetTools {
       ? "An active direct enrollment with a verified installation ID is required." : route
       ? "The target checks its current grant on each live request."
       : "A fresh direct report is required for live inspection. Unexpired snapshots can still be read."
+    let supportsCurrent = supports090(binding?.report?.agentMeterVersion)
     let operations = FleetChange.Operation.allCases.map { op -> ObjectMap in
-      ["name":op.rawValue,"required":op.scope.rawValue,
+      var row:ObjectMap = ["name":op.rawValue,"required":op.scope.rawValue,
        "requiresAll":op.requiresAll,"requiresForCosts":op.requiresForCosts,
        "description":FleetChange(operation:op).description,
        "eligibleRole":binding?.device.role.maximum.contains(op.scope) ?? false,"requiresPreview":true]
+      if op.scope == .timerControl { row["requiresForConditions"] = ["insights"] }
+      if binding != nil, !supportsCurrent,
+         op.scope == .timerControl || [.kWhBudget,.electricityBudget,.localBudget,.powerCalibration].contains(op) {
+        let reason = "This operation requires AgentMeter 0.9.0 or later on the selected machine."
+        row["eligibleRole"] = false
+        row["unsupportedReason"] = reason
+        row["description"] = reason
+      }
+      return row
     }
     return ["tools":tools,"unsupported":unsupported,"actions":operations,"asOf":now,"reason":reason,"controlRoute":route,
+            "quotaRevision":FleetQuotaFreshness.revision(binding?.report,at:now),
             "enrolled":binding != nil,"host":binding?.alias ?? name ?? "",
             "machineID":binding?.target as Any? ?? NSNull()]
   }
@@ -363,6 +399,11 @@ enum FleetTools {
       return try page.result(binding:current,source:source,now:now)
     }
     guard !latest.needsUpdate else { throw EngineFailure("Update the reporter to AgentMeter 0.8.0 or later for live tool access.",2) }
+    if query.name == .timers, !supports090(latest.report?.agentMeterVersion) { throw EngineFailure(timerRequirement,2) }
+    if query.name == .doctor, !supports090(latest.report?.agentMeterVersion) { throw EngineFailure(doctorRequirement,2) }
+    if query.explainQuota, !supports090(latest.report?.agentMeterVersion) {
+      throw EngineFailure(explanationRequirement,2)
+    }
     if (query.name == .impact || query.name == .disk), query.details,
        !supportsSeries(latest.report?.agentMeterVersion) { throw EngineFailure(seriesRequirement,2) }
     if query.wholeSamples, !supportsSeries(latest.report?.agentMeterVersion) {
@@ -388,7 +429,10 @@ enum FleetTools {
     let destination = try FleetExchange.Destination(binding.alias,now:now,mutation:false)
     guard destination.device == binding.device, destination.actor == binding.actor else { throw FleetOperator.changed }
     let packet = FleetRequest(kind:.inspect,id:FleetID.make(),actor:binding.actor,target:binding.target,at:now,
-                              tool:query,inspectionFormat:.expanded)
+                              tool:query,inspectionFormat:.expanded,quotaPace:query.supportsQuotaPace ? true : nil,
+                              resourceScope:query.supportsResourceScope ? true : nil,
+                              retainedStorage:query.supportsRetainedStorage ? true : nil,
+                              energyBudget:query.supportsEnergyBudget ? true : nil)
     let journal = try FleetJournal()
     let start = ProcessInfo.processInfo.systemUptime
     try journal.audit(query.permission.rawValue,"requested",actor:binding.actor,target:binding.target,
@@ -398,9 +442,12 @@ enum FleetTools {
       let finish = now+Int((ProcessInfo.processInfo.systemUptime-start).rounded(.up))
       guard finish >= now, finish <= now+60 else { throw FleetOperator.unavailable }
       if response.refusedTool(packet,now:finish) {
-        try FleetToolCache.withdraw(binding,permission:query.planWindows ? nil : query.permission,now:finish)
+        try FleetToolCache.withdraw(binding,permission:query.combinedScopes == nil ? query.permission : nil,now:finish)
         if query.planWindows {
           throw EngineFailure("Plan windows require active costs and insights permissions on the selected machine.",2)
+        }
+        if query.timerDetails {
+          throw EngineFailure("Conditional watchdogs require both timers and insights access on the selected machine.",2)
         }
         throw FleetOperator.denied
       }

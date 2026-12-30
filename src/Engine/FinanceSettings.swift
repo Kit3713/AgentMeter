@@ -123,6 +123,38 @@ struct FinanceSettings: Codable {
     var kWhByMonth: [String: Double]?
     var hardware: Hardware?
     var alternatives: [String]?
+    var monthlyKWhBudget: Double?
+    var idleWatts:Double?
+    var loadWatts:Double?
+
+    var empty:Bool {
+      usdPerKWh == nil && kWhByMonth == nil && hardware == nil && alternatives == nil &&
+        monthlyKWhBudget == nil && idleWatts == nil && loadWatts == nil
+    }
+
+    static func validLimit(_ kWh:Double) -> Bool {
+      (0.000001...1_000_000_000).contains(kWh) && (kWh*1e6).rounded()/1e6 == kWh
+    }
+
+    static func validCalibration(_ idle:Double,_ load:Double) -> Bool {
+      idle >= 0.1 && idle < load && load <= 100_000 && validLimit(idle) && validLimit(load)
+    }
+
+    static func limit(_ raw:String) -> Double? {
+      guard raw.utf8.count <= 17,
+            raw.range(of:#"\A(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,6})?\z"#,options:.regularExpression) != nil,
+            let kWh = Double(raw), validLimit(kWh) else { return nil }
+      return kWh
+    }
+
+    // Use a decimal spelling even for small amounts, so approved recovery
+    // values pass the same parser as local edits.
+    static func limitText(_ kWh:Double) -> String {
+      var text = String(format:"%.6f",locale:Locale(identifier:"en_US_POSIX"),kWh)
+      while text.last == "0" { text.removeLast() }
+      if text.last == "." { text.removeLast() }
+      return text
+    }
   }
   struct Hardware: Codable {
     let purchaseCents: Int
@@ -184,6 +216,14 @@ struct FinanceSettings: Codable {
       else { throw EngineFailure("Use unique billing IDs, calendar months and signed integer cents.", 2) }
     }
     if let local {
+      if local.idleWatts != nil || local.loadWatts != nil {
+        guard let idle = local.idleWatts, let load = local.loadWatts, Local.validCalibration(idle,load) else {
+          throw EngineFailure("Enter idle and full CPU watts together, from 0.1 to 100,000 W. Load must exceed idle.",2)
+        }
+      }
+      if let kWh = local.monthlyKWhBudget, !Local.validLimit(kWh) {
+        throw EngineFailure("Use a monthly energy budget of 0.000001 to 1,000,000,000 kWh with at most six decimals.",2)
+      }
       let meter = local.kWhByMonth ?? [:]
       let alternatives = local.alternatives ?? []
       guard (0...10_000).contains(local.usdPerKWh ?? 0), meter.count <= 1200,
@@ -200,7 +240,7 @@ struct FinanceSettings: Codable {
     }
     var limits = Set<String>()
     for item in budgets ?? [] {
-      guard ["api", "billing", "subscriptions", "local"].contains(item.basis), item.limitCents > 0,
+      guard ["api", "billing", "subscriptions", "local", "electricity"].contains(item.basis), item.limitCents > 0,
             validCents.contains(item.limitCents), (0...100).contains(item.warnPct ?? 80),
             (item.warnPct ?? 80) > 0, item.project.map({ item.basis == "api" && FinanceFile.label($0) }) ?? true,
             limits.insert(item.basis + "/" + (item.project ?? "")).inserted else {

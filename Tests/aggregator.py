@@ -50,8 +50,20 @@ def check(cli, reader):
             assert preview["applied"] is False and preview==run(*args,exe=reader)
             assert preview["viewing"]["registeredBySetup"] is False and preview["viewing"]["os"] == target
             assert preview["viewing"]["includeModels"] is False and "server" not in preview["viewing"].values()
+            assert "fleet watch --history" not in preview["plan"]
+            for installation in ((), ("--install",)):
+                start=("setup","server","--os",target,*installation,"--start","--history")
+                collector=run(*start)
+                assert collector==run(*start,exe=reader) and collector["applied"] is False
+                assert "fleet watch --history" in collector["plan"]
+                assert "minute resource readings" in collector["plan"]
+                assert "no new access" in collector["plan"]
+                if installation and target!="macos":
+                    assert "CLI only" in collector["plan"]
+                assert collector["viewing"]==preview["viewing"]
             assert not (root/"aggregator.json").exists()
-        for args in [("--add","../bad"),("--hub","secret"),("--phone",),("--add","x","--link","y"),("--add","self name")]:
+        for args in [("--add","../bad"),("--hub","secret"),("--phone",),("--add","x","--link","y"),("--add","self name"),
+                     ("--history",),("--install","--history"),("--start","--history","--history")]:
             run("setup","server","--os","linux",*args,ok=False)
         run("export",ok=False)
         run("hub","bad/name","--phone",ok=False)

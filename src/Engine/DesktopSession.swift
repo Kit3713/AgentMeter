@@ -23,6 +23,8 @@ final class DesktopSession {
   private var widgetComparison = ObjectMap()
   private var names = [String:String]()
   private var limits = [Sample]()
+  private var quotaHistory = [Sample]()
+  private var restoredQuotas = [Sample]()
   private var truncated = false
   private var reporting: (reporter: MachineCommand.Reporter, home: URL, support: URL, sources: [Source])?
 
@@ -57,7 +59,8 @@ final class DesktopSession {
     let current = input["live"] as? Bool == true
     let collecting = current && input["collect"] as? Bool == true
     let localOnly = input["localOnly"] as? Bool == true
-    let impact = Impact.desktop(input["impact"] as? ObjectMap ?? [:], at:now, cores:cores)
+    var impact = Impact.desktop(input["impact"] as? ObjectMap ?? [:], at:now, cores:cores)
+    if current || input["resourcesOnly"] as? Bool == true { PowerEstimator.capture(&impact) }
     if report != nil || reporting != nil {
       // Report sessions cannot fall through to ingestion, even on a malformed
       // second request. Never reuse ephemeral cursors across profiles.
@@ -75,7 +78,9 @@ final class DesktopSession {
       return ["text":data.map { String(decoding:$0,as:UTF8.self) } ?? ""]
     }
     if input["resourcesOnly"] as? Bool == true {
-      return ["impact":try object(impact)]
+      var fields:ObjectMap = ["impact":try object(impact)]
+      fields["noAIDetected"] = impact.noAIDetected
+      return fields
     }
     // A date selection in a running dashboard reads the collector's committed
     // snapshot. An explicit CLI --scan may still import on a headless host.
@@ -90,13 +95,19 @@ final class DesktopSession {
       if collecting { storageWindow.observe(impact,profile:context.support,meter:sampledMeter) }
     }
     var update = IndexResult(now:now)
+    let inputWindows = input["quotas"] as? ObjectMap ?? [:]
+    let receipts = current && !localOnly ? QuotaBridge.localReceipts(at:now) : []
     if !archiveOnly {
+      let evidence = collecting && !localOnly
+        ? QuotaPatternHistory.evidence(inputWindows,receipts:receipts,now:now) : []
       update = try UsageIndex.update(now:now, budgetMS:input["unlimited"] as? Bool == true ? 0 : 400,
-                                     localOnly:localOnly, samples:collecting ? storageWindow.pending : [], cache:indexCache)
+                                     localOnly:localOnly, samples:collecting ? storageWindow.pending : [],
+                                     quotaEvidence:evidence,cache:indexCache)
       if collecting && !update.busy { storageWindow.committed() }
     }
     let db = try Archive(resolveSessions:!localOnly)
     var response: ObjectMap = ["index":update.json, "impact":try object(impact)]
+    response["noAIDetected"] = impact.noAIDetected
     let profileChanged = prior?.home != context.home || prior?.support != context.support ||
                          prior?.sources != context.sources || priorLive != current || priorLocalOnly != localOnly ||
                          prior?.pricing.matches(context.pricing) != true
@@ -119,13 +130,27 @@ final class DesktopSession {
         if let upcoming = nextEvent, upcoming < end || earliest != nil {
           earliest = min(earliest ?? upcoming, upcoming)
         }
-        if current && (generation != version || reset) {
-          limits = try db.quotaSamples(now - 86_400, now+1)
+        let newLimits = current && !localOnly && (generation != version || reset)
+        var refreshEvidence = newLimits
+        if newLimits {
+          let series = try db.quotaSeries(Array(sources.indices),now:now)
+          quotaHistory = series.observations + series.evidence
+          limits = Array(QuotaPolicy.latest(series.observations,now:now,allowStale:true).values)
+          if profileChanged {
+            restoredQuotas = []
+            if let meter = ExecutionSnapshot.read(Meter.self,cache), meter.matchesProfiles {
+              restoredQuotas = meter.limits.flatMap { meter.retainedQuotaSamples($0) }
+            }
+          }
         }
         if let dirty = earliest {
           let from = max(start,dirty - dirty % 60)
           let rebuild = dirty == 0 || dirty < start || reset || history == nil
           if rebuild {
+            if current && !localOnly && !profileChanged, let previous = history {
+              restoredQuotas = previous.carryQuotaEvidence(restoredQuotas)
+              refreshEvidence = true
+            }
             let h = History()
             h.tick(now)
             h.restoring = true
@@ -185,11 +210,11 @@ final class DesktopSession {
         }
         if current && !localOnly, let h = history {
           h.tick(now)
+          if refreshEvidence { h.quotaEvidence(quotaHistory + restoredQuotas) }
           h.issues.removeAll()
           if update.partial { h.issues.insert("Usage index is incomplete.") }
           if truncated { h.issues.insert("Display limit reached. Narrow the requested period.") }
-          response["quotas"] = try QuotaBridge.local(input["quotas"] as? ObjectMap ?? [:],now:now,
-                                                     samples:limits,history:h)
+          response["quotas"] = try QuotaBridge.local(inputWindows,now:now,samples:limits,history:h,receipts:receipts)
           let waiting = try Self.applySignals(h, db:db, signals:input["signals"] as? [ObjectMap] ?? [], impact:impact)
           var view = h.snapshot(reuseTimeline:true,activityOnly:true)
           view.applyWaiting(waiting)
@@ -206,7 +231,7 @@ final class DesktopSession {
           if collecting && !update.busy && (now-lastPublish >= 15 || now < lastPublish) {
             do {
               try StateFile.replace(JSONEncoder().encode(impact),to:Impact.file)
-              try StateFile.replace(JSONEncoder().encode(meter),to:cache)
+              try StateFile.replace(JSONEncoder().encode(h.cachedMeter(meter)),to:cache)
               lastPublish = now
             } catch { response["cacheError"] = true }
           }
@@ -221,6 +246,17 @@ final class DesktopSession {
       generation = nil
       history = nil
       throw error
+    }
+    if collecting && !localOnly {
+      let timers = TimerEvidence.withReadings(meter:sampledMeter,impact:impact) {
+        TimerStore.observe(now:now,deliver:input["notifyTimers"] as? Bool == true)
+      }
+      response["timers"] = timers.summary?.json
+      // Private to the in-process Qt bridge. A notification does not
+      // acknowledge a rule and is never forwarded over the local socket.
+      if !timers.events.isEmpty {
+        response["timerEvents"] = timers.events.map { $0.json(at:now) }
+      }
     }
     response["truncated"] = truncated
     response["localUsage"] = localUsage

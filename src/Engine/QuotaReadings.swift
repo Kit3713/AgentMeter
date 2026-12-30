@@ -10,30 +10,76 @@ struct QuotaReadings {
   let values: [String:Sample]
   let warnings: [String]
   let indexed: Bool
+  private let earlier:[String:[Sample]]
 
-  init(_ profiles:[Int], now:Int, latest:Bool, waiting:Bool = false) {
+  func pace(_ sample:Sample, at now:Int) -> QuotaPace? {
+    guard QuotaPolicy.valid(sample) else { return nil }
+    let key = QuotaBridge.key(sample.provider,sample.minutes)
+    guard let selected = values[key], QuotaPace.sameReading(selected,sample) else { return nil }
+    return QuotaPace.resolve(earlier[key] ?? [],through:sample,meter:snapshot,at:now)
+  }
+
+  /// Watches compare the measured rate only. They never load the separate
+  /// weekday model, and a recently reported correction overrides old evidence.
+  func timerPace(_ sample:Sample,at now:Int) -> QuotaPace? {
+    guard sample.valid(now) else { return nil }
+    let key = QuotaBridge.key(sample.provider,sample.minutes)
+    guard let chosen = values[key], QuotaPace.sameReading(chosen,sample) else { return nil }
+    var history = earlier[key] ?? []
+    if let active, let previous = active.limit(sample.provider,sample.minutes),
+       previous.time <= sample.time, previous.time <= active.updated+5, active.matchesQuotaBinding(previous) {
+      if QuotaPace.sameReading(previous,sample), sample.beginsPaceInterval != true,
+         let latest = active.pace(sample.provider,sample.minutes,at:now) { return latest }
+      history += active.retainedQuotaSamples(previous)
+      history.append(previous)
+    }
+    return QuotaPace.recent(history,through:sample,at:now)
+  }
+
+  func dayChange(_ provider:Int,pace:QuotaPace,at now:Int) -> ObjectMap? {
+    let key = QuotaBridge.key(provider,pace.minutes)
+    guard let sample = values[key] else { return nil }
+    var history = earlier[key] ?? []
+    if let snapshot, let last = snapshot.limit(provider,pace.minutes), last.time <= sample.time {
+      history += snapshot.retainedQuotaSamples(last)
+    }
+    return pace.dayChange(history,through:sample,at:now)
+  }
+
+  init(_ profiles:[Int], now:Int, latest:Bool, waiting:Bool = false, explaining:Bool = false) {
     let cached = ExecutionSnapshot.read(Meter.self,cache)
     snapshot = cached.flatMap { $0.matchesProfiles ? $0 : nil }
     status = ExecutionSnapshot.state(snapshot?.updated,now:now)
     let current = status == "fresh" ? snapshot : nil
-    var records = current?.limits ?? []
+    var records = current.map { meter in meter.limits.filter(meter.matchesQuotaBinding) } ?? []
     var messages = current?.problems ?? []
     var available = false
-    if latest || current == nil {
+    var history = [Sample]()
+    let independent = latest || current == nil
+    if independent || (!waiting && (explaining || current?.quotaPace == nil) && !records.isEmpty) {
       if current == nil { records += Self.legacy(now:now) }
       if let db = try? Archive(resolveSessions:false) {
         do {
           try db.withSnapshot {
             let heartbeat = waiting ? try db.settings()["lastIndexed"] : nil
             if !waiting || ExecutionSnapshot.state(heartbeat,now:now) == "fresh" {
-              records += try db.quotaSamples(now-1800,now+6)
+              if waiting { records += try db.quotaSamples(now-1800,now+6) }
+              else {
+                let series = try db.quotaSeries(profiles,now:now)
+                history = series.observations + series.evidence
+                // Older observations inform a trend only. A normal query
+                // still has the exact cutoff of its dashboard snapshot.
+                if independent { records += series.observations.filter { $0.time >= now-1800 } }
+              }
               available = true
             }
           }
         } catch { messages.append("Could not read indexed plan windows.") }
       }
-      for index in profiles where sources[index].kind == 1 {
-        records += QuotaBridge.receipts(index,now:now)
+      if independent {
+        for index in profiles where sources[index].kind == 1 {
+          records += QuotaBridge.receipts(index,now:now)
+        }
       }
     }
     if cached != nil && snapshot == nil {
@@ -41,6 +87,7 @@ struct QuotaReadings {
     }
     let selected = Set(profiles)
     values = QuotaPolicy.latest(records.filter { selected.contains($0.provider) },now:now,allowStale:!waiting)
+    earlier = Dictionary(grouping:history) { QuotaBridge.key($0.provider,$0.minutes) }
     indexed = available
     warnings = messages
   }

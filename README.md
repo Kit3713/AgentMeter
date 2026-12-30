@@ -10,7 +10,7 @@ Find the coding session consuming tokens, the compiler driving up CPU use, or th
 
 Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://github.com/abc3-Mac). We welcome questions, measurements, patches and new integrations.
 
-[Roadmap](ROADMAP.md) · [Join Discussions](https://github.com/Kit3713/AgentMeter/discussions) · [Report an issue](https://github.com/Kit3713/AgentMeter/issues/new/choose) · [Get help](SUPPORT.md) · [Community guidelines](CODE_OF_CONDUCT.md) · [Private reports](SECURITY.md)
+[Roadmap](ROADMAP.md) · [Join Discussions](https://github.com/Kit3713/AgentMeter/discussions) · [Report an issue](https://github.com/Kit3713/AgentMeter/issues/new/choose) · [Get help](SUPPORT.md) · [Accessibility](ACCESSIBILITY.md) · [Community guidelines](CODE_OF_CONDUCT.md) · [Private reports](SECURITY.md)
 
 [Website](https://kit3713.github.io/AgentMeter/) · [Download the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE) · [Website and hosting](website/README.md)
 
@@ -22,7 +22,15 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 [Seven desktop sections](#dashboard-and-command-line) group related views. Choose an enrolled machine to use [managed tools](docs/fleet-coverage.md) through the same [Swift engine](docs/engine.md). [Fleet management](docs/fleet-management.md) is opt-in. See the [roadmap checks and limitations](docs/verification-0.8.md).
 
-**New in 0.8.1** · Use [This computer](docs/fleet-dashboard.md) to keep your page while switching machines. The selected reporter supplies the measurements. A shared report provides an overview and a scoped enrollment adds detail. [Compare SSD readings](docs/storage-health.md) and [investigate a rise in occupied space](docs/storage-folders.md#investigate-a-rise-in-occupied-space). Read the [Fleet connection evaluation](docs/fleet-transport-research.md) for the installation and viewing tradeoffs. See the [0.8.1 release checks](docs/verification-0.8.1.md) for the tested platforms and remaining limits.
+## What to check before the next build
+
+- **Will my plan last?** Choose a plan to compare [recent pace and your usual week](docs/plan-forecasts.md). See which window could interrupt the build first. Open **History & changes** to see which models and sessions were active between two readings.
+- **What needs attention?** Look for verified Claude waits or create [watchdog timers](docs/watchdog-timers.md) in the app, CLI or [Claude Code and Codex plugins](docs/agent-plugins.md).
+- **Where did the work happen?** Choose a machine in the sidebar. [Day history](docs/day-history.md) compares dates and weekdays on that computer or across Fleet. [Headless reporters](docs/fleet-dashboard.md) can show host load and supported AI services even when the reporting user has no active agent.
+- **What did the build leave behind?** Compare [retained files](docs/storage-folders.md) with writes by compilers and other children. Check [estimated power](docs/power.md), covered energy and a [monthly energy budget](docs/finance.md).
+- **Is this environment current?** Review [developer tools, system limits and drivers](docs/developer-system.md). Check for an [AgentMeter update](docs/verified-updates.md) and review the matching package.
+
+Read the [community research behind 0.9.0](docs/usage-research-0.9.md) and the [Fleet connection evaluation](docs/fleet-transport-research.md).
 
 ## Windows, Linux and macOS downloads
 
@@ -82,13 +90,13 @@ Press ⌘1 through ⌘7 on Mac or Ctrl+1 through Ctrl+7 on Windows and Linux. Ea
 
 | Key | Section | Views | Terminal example |
 |---|---|---|---|
-| 1 | Activity | Agents, [Execution tree](docs/execution.md) | `agentmeter tree --since 1h --limit 20 --json` |
+| 1 | Activity | Agents, [Execution tree](docs/execution.md), [Day history](docs/day-history.md), [Timers](docs/watchdog-timers.md) | `agentmeter days --days 28 --json` |
 | 2 | Usage | History, [Analytics](docs/analytics.md), [Quotas](docs/quotas.md), [Costs](docs/finance.md) | `agentmeter analytics --since 7d --by day --compare --heatmap --json` |
-| 3 | Performance | Performance | `agentmeter impact --by provider --json` |
+| 3 | Performance | Performance, [Power](docs/power.md) | `agentmeter power --since 1h --json` |
 | 4 | [Storage](docs/storage.md) | Overview, Live I/O | `agentmeter storage --since 7d --json` |
 | 5 | Local AI | Overview, [Model lab](docs/laboratory.md) | `agentmeter lab --since 24h --details --json` |
 | 6 | Fleet | [All machines](docs/fleet-dashboard.md), [Connections](FLEET.md), [Management](docs/fleet-management.md) | `agentmeter manage list --dashboard --json` |
-| 7 | Diagnostics | Overview, [Incidents](docs/diagnostics.md) | `agentmeter incidents --details --json` |
+| 7 | Diagnostics | Overview, [Incidents](docs/diagnostics.md), [Developer checks](docs/developer-system.md) | `agentmeter doctor --json` |
 
 The examples below use the native macOS app. For Qt, see [Windows and Linux CLI examples](Desktop/README.md#agent-queries) and [platform differences](Desktop/README.md#platform-differences).
 
@@ -180,7 +188,7 @@ Detailed SSH snapshots include opaque profile keys or link codes. They omit loca
 
 - **Claude Code** runs its built-in `/usage` command in a separate terminal using safe mode with tools and MCP integrations disabled for that check. The reader accepts recognizable English session and all-models weekly reports with reset times. It ignores model-specific pools. The terminal CLI needs to be signed in to your subscription. If the CLI shows API billing or is signed out, use `claude auth login --claudeai` in Terminal once. The desktop login alone may be insufficient. A trust prompt or unsupported CLI screen will leave a gap. AgentMeter never approves prompts. The optional **Settings → Optional Claude status line** status line supplies numeric [Claude Code limits](https://code.claude.com/docs/en/statusline) during eligible interactive sessions and preserves custom status lines.
 - **Codex** reads session reports and checks account limits through the local Codex app server. **Antigravity** runs `agy usage` for the Gemini and Claude/GPT pools. The Antigravity pool is separate from a Claude subscription.
-- **Settings** controls the three automatic checks. Enabled CLIs can contact their providers. Choose a one-, three- or five-minute interval. The default is three minutes, with recent local weekly reports suppressing redundant requests. **Usage → Quotas → Refresh limits** requests an earlier check with a 15-second cooldown. The dashboard refreshes from local reports between checks. Observation times show when a percentage was obtained. Check times include unsuccessful attempts.
+- **Settings** controls the three automatic checks. Enabled CLIs can contact their providers. Choose a one-, three- or five-minute interval. The default is three minutes. Fresh local evidence for the applicable windows can suppress a redundant request. **Usage → Quotas → Refresh limits** requests an earlier check with a 15-second cooldown. The dashboard refreshes from local reports between checks. Observation times show when a percentage was obtained. Check times include unsuccessful attempts.
 - **Grok**, additional profiles and local models have token reporting only. Missing or expired percentages are unknown. The CLI and GUI never infer a percentage from token volume.
 
 ### Live monitoring
@@ -377,7 +385,7 @@ Switch to AgentMeter with the Dock or ⌘Tab. Click the Dock icon to restore the
 - **Storage → Overview** tracks [writes, folder growth and drive health](docs/storage.md). Select a spike to see which tools wrote during that interval. Check **Storage → Live I/O** for the current process tree. An agent can launch a shell that starts a compiler. Its writes count once under child processes. **Measure AI data** shows how much space known AI tool folders occupy. A project's growth and an SSD's wear cannot be assigned to a process from timing alone.
 - **Diagnostics → Overview** flags resource thresholds, sustained busy signals without usage, large changes in token consumption, stale data and quota risks. The monitor reports its own load separately.
 - **Usage → History** supports today, seven days, current calendar month, trailing 30 days, all indexed history and custom inclusive dates. Hover over a chart or switch the table between providers, accounts, models, sessions and days. Short ranges support minute-level detail.
-- **Usage → Quotas** shows available five-hour and weekly windows. Gray means unknown. The menu uses the lowest fresh balance. Next-hour projections use the last 60 completed minutes. Estimated exhaustion needs 15 minutes of observations and one percentage point of change within a window.
+- **Usage → Quotas** shows available five-hour and weekly windows. Gray means unknown. The menu uses the lowest fresh balance. Next-hour projections use the last 60 completed minutes. [Run-out estimates](docs/plan-forecasts.md) use changes in each window's own balance and adapt to observed resets.
 - **Desktop panel** is an optional small view of limits, tokens, active agents, estimated API cost of local usage and machines. Turn it on in **Settings → Dashboard** or with **Window → Show or Hide Desktop Panel**. It sits under ordinary windows on every Space. Drag it to move it. It returns to that display after a restart and waits on the main display while that one is disconnected. Double-click it to open the dashboard and right-click it to choose sections or float it above windows. **Save PNG snapshot**, in the same menu and in the Window menu, writes the panel to `Pictures/AgentMeter`. The panel and its snapshots show session titles, which you can switch off there. To see live tokens per second, the model and the graphics temperature of local machines, enter the address of an [AI speed monitor](https://github.com/abc3-Mac/ai-speed-monitor) you run in **Settings → Dashboard**. AgentMeter then reads that address every few seconds while the panel is in view. It sends no usage data, and without an address it makes no such requests. The panel updates while AgentMeter runs.
 - **Settings** lets you choose the startup page, live window (5–60 minutes), CPU chart and cores column. It adjusts sampling from 3 to 30 seconds, thresholds, source folders, menu rings, child attribution, additional executable names and Antigravity polling. Automatic monitoring is read-only. It never terminates your agents.
 

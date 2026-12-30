@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "FleetRuntime.h"
 
 #if defined(__linux__) || defined(AM_FLEET_RUNTIME_MOCK)
@@ -148,7 +151,117 @@ done:
     api.slist_free_all(fields);
     return result;
 }
+#if defined(__linux__)
+#include <unistd.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdlib.h>
+
+typedef struct {
+    AMBuffer output;
+    int fd;
+} AMReleaseBuffer;
+
+static size_t release_write(char *ptr, size_t size, size_t count, void *opaque) {
+    AMReleaseBuffer *dest = opaque;
+    AMBuffer *sink = &dest->output;
+    if (dest->fd < 0) return receive(ptr, size, count, sink);
+    if (!size || count > (sink->capacity - sink->count) / size) return 0;
+    const size_t length = size * count;
+    size_t offset = 0;
+    while (offset < length) {
+        ssize_t n = write(dest->fd, ptr + offset, length - offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return 0;
+        offset += (size_t)n;
+    }
+    sink->count += length;
+    return length;
+}
+
+static bool release_url(const char *url, int fd) {
+    if (fd >= 0) {
+        const char *prefix = "https://github.com/Kit3713/AgentMeter/releases/download/v";
+        return !strncmp(url, prefix, strlen(prefix));
+    }
+    static const char *const feeds[] = {
+        "https://api.github.com/repos/Kit3713/AgentMeter/releases/latest",
+        "https://api.github.com/repos/ollama/ollama/releases/latest",
+        "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest",
+        "https://registry.npmjs.org/@openai%2fcodex/latest",
+        "https://registry.npmjs.org/@anthropic-ai%2fclaude-code/latest",
+        "https://registry.npmjs.org/@google%2fgemini-cli/latest",
+        "https://lmstudio.ai/download",
+        "https://pypi.org/pypi/vllm/json",
+        "https://pypi.org/pypi/mlx-lm/json"
+    };
+    for (size_t i = 0; i < sizeof feeds / sizeof *feeds; ++i)
+        if (strcmp(feeds[i], url) == 0) return true;
+    return false;
+}
+
+int32_t am_release_read(const char *url, uint8_t *response, size_t capacity, int32_t fd) {
+    if (!url || !capacity || (fd >= 0 ? response || capacity > 201326592 : !response || capacity > 2097152) ||
+        !release_url(url, fd) || pthread_once(&initialize, load_transport) || !api.easy_init) return 0;
+    CURL *client = api.easy_init();
+    if (!client) return 0;
+    AMReleaseBuffer sink = {{response, capacity, 0}, fd};
+    AMBuffer headers = {NULL, 65536, 0};
+    int32_t result = 0;
+    char *redirect = NULL;
+#define OPT(option, value) do { \
+    if (api.easy_setopt(client, CURLOPT_##option, value) != CURLE_OK) goto finished; \
+} while (0)
+    OPT(URL, url);
+    OPT(NOSIGNAL, 1L);
+    OPT(PROXY, "");
+    OPT(FOLLOWLOCATION, 0L);
+    OPT(HTTPAUTH, (long)CURLAUTH_NONE);
+    OPT(NETRC, (long)CURL_NETRC_IGNORED);
+    OPT(USERAGENT, "AgentMeter release check");
+    OPT(HTTPGET, 1L);
+    OPT(CONNECTTIMEOUT_MS, 3500L);
+    OPT(TIMEOUT_MS, fd >= 0 ? 120000L : 6500L);
+    OPT(MAXFILESIZE, (long)capacity);
+    OPT(HEADERFUNCTION, receive);
+    OPT(HEADERDATA, (void *)&headers);
+    OPT(WRITEFUNCTION, release_write);
+    OPT(WRITEDATA, (void *)&sink);
+    for (int hop = 0; hop < 2; ++hop) {
+        long status = 0;
+        if (api.easy_perform(client) != CURLE_OK ||
+            api.easy_getinfo(client, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK) break;
+        if (status == 200) {
+            result = (int32_t)sink.output.count;
+            break;
+        }
+        if (fd < 0 || hop || !(status == 302 || status == 307)) break;
+        // Never forward the request or any application data to an arbitrary host.
+        const char *prefix = "https://release-assets.githubusercontent.com/";
+        char *target = NULL;
+        if (api.easy_getinfo(client, CURLINFO_REDIRECT_URL, &target) != CURLE_OK ||
+            !target || strncmp(target,prefix,strlen(prefix)) || strlen(target) > 8192) break;
+        const size_t n = strlen(target) + 1;
+        redirect = malloc(n);
+        if (!redirect || ftruncate(fd, 0) != 0 || lseek(fd, 0, SEEK_SET) != 0) break;
+        memcpy(redirect, target, n);
+        sink.output.count = 0;
+        OPT(URL, redirect);
+    }
+#undef OPT
+finished:
+    api.easy_cleanup(client);
+    free(redirect);
+    return result;
+}
+#endif
 #else
+#if defined(__linux__)
+int32_t am_release_read(const char *url, uint8_t *response, size_t capacity, int32_t fd) {
+    (void)url; (void)response; (void)capacity; (void)fd;
+    return 0;
+}
+#endif
 int32_t am_lmstudio_request(AMRuntimeOperation op, const uint8_t *body, size_t length,
                             uint8_t *response, size_t capacity) {
     (void)op; (void)body; (void)length; (void)response; (void)capacity;

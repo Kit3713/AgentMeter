@@ -1,10 +1,51 @@
 #pragma once
 #include <QtWidgets>
 #include "dashboardtheme.h"
+#include "machineview.h"
 #include <functional>
 #include <utility>
 
 namespace Dashboard {
+
+// Runtime service counters can overlap the process table. Keep the two
+// sources independent even when their display names are identical.
+inline QWidget *machineServices(QWidget *parent,const QJsonObject &panel)
+{
+    const auto rows=panel.value("services").toArray();
+    if (rows.isEmpty()) return nullptr;
+    auto *frame=new QFrame(parent);
+    frame->setObjectName("metrics");
+    frame->setAccessibleName(QObject::tr("Runtime services"));
+    auto *grid=new QGridLayout(frame);
+    auto add=[&](int row,int column,const QString &text,int span=1) {
+        auto *label=new QLabel(frame);
+        label->setTextFormat(Qt::PlainText);
+        label->setText(text);
+        label->setObjectName(row==0 ? "chartTitle":row==1 || span>1 ? "subtle":"");
+        label->setWordWrap(true);
+        label->setMinimumWidth(0);
+        label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        label->setAlignment(Qt::AlignVCenter|(column>0 ? Qt::AlignRight:Qt::AlignLeft));
+        grid->addWidget(label,row,column,1,span);
+    };
+    add(0,0,QObject::tr("Runtime services"),5);
+    const QStringList header{QObject::tr("Service"),QObject::tr("CPU"),QObject::tr("Memory"),
+                             QObject::tr("Reads"),QObject::tr("Writes")};
+    for (int i=0;i<5;++i) {
+        add(1,i,header[i]);
+        grid->setColumnStretch(i,i==0 ? 2:1);
+    }
+    int line=2;
+    for (const auto &item:rows) {
+        const auto cells=item.toObject().value("cells").toArray();
+        if (cells.size()!=5) continue;
+        for (int i=0;i<5;++i) add(line,i,cells[i].toString());
+        ++line;
+    }
+    if (!panel.value("serviceNote").toString().isEmpty())
+        add(line,0,panel.value("serviceNote").toString(),5);
+    return frame;
+}
 
 // Display-only timeline. The Swift engine chooses the period, measurements,
 // units and scope. Keep the timestamps so missing minutes stay visible.
@@ -25,11 +66,16 @@ class MachineActivityChart final : public QWidget {
     QString reading(int index) const {
         return time(index) + " · " + points[index].label;
     }
+    QString description() const {
+        if (points.isEmpty()) return tr("No measured samples yet");
+        if (current>=0) return reading(current);
+        return tr("Latest %1 · Peak %2. Use the arrow keys to inspect the samples and Escape to clear.")
+            .arg(reading(int(points.size())-1),points[peak].label);
+    }
     void select(int index) {
         if (index==current) return;
         current=index;
-        setAccessibleDescription(current>=0 ? reading(current) :
-            tr("Use the arrow keys to inspect the samples and Escape to clear."));
+        setAccessibleDescription(description());
         update();
     }
     double position(int index) const {
@@ -52,9 +98,11 @@ class MachineActivityChart final : public QWidget {
         }
         else QWidget::mousePressEvent(e);
     }
-    void mouseMoveEvent(QMouseEvent *e) override { inspect(e->position().x()); }
+    void mouseMoveEvent(QMouseEvent *e) override {
+        if (!accessibility.quietLiveUpdates) inspect(e->position().x());
+    }
     void leaveEvent(QEvent *event) override {
-        if (selected) select(pinned);
+        if (selected && !accessibility.quietLiveUpdates) select(pinned);
         QWidget::leaveEvent(event);
     }
     void keyPressEvent(QKeyEvent *e) override {
@@ -80,15 +128,16 @@ class MachineActivityChart final : public QWidget {
         p.setFont(small);
         const auto fm=p.fontMetrics();
         const int h=fm.height(), w=qMax(1,width()-24), top=2*h+11, bottom=height()-h-8;
-        p.setPen(hasFocus()? activeColor():grid);
+        p.setPen(hasFocus()? activeColor():plotGrid());
         p.drawRoundedRect(rect().adjusted(1,1,-1,-1),8,8);
         p.setPen(text);
         p.drawText(12,5+fm.ascent(),fm.elidedText(title,Qt::ElideRight,w));
         p.setPen(current<0? muted:color);
-        const auto detail=current<0 ? tr("Peak %1").arg(points[peak].label) : reading(current);
+        const auto detail=current>=0 ? reading(current) : accessibility.showChartValues ?
+            tr("Latest %1 · Peak %2").arg(points.constLast().label,points[peak].label) : tr("Peak %1").arg(points[peak].label);
         p.drawText(12,7+h+fm.ascent(),fm.elidedText(detail,Qt::ElideMiddle,w));
         if (bottom<=top) return;
-        p.setPen(grid);
+        p.setPen(plotGrid());
         for (int i=0;i<=3;++i) {
             const int y=top+(bottom-top)*i/3;
             p.drawLine(12,y,12+w,y);
@@ -149,7 +198,122 @@ public:
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName(title);
-        setAccessibleDescription(tr("Use the arrow keys to inspect the samples and Escape to clear."));
+        setAccessibleDescription(description());
+    }
+};
+
+// Every value and evidence label comes from the same Swift presentation.
+// No prices, wattage assumptions or scope arithmetic are applied here.
+class MachinePowerPanel final : public QFrame {
+    Q_DISABLE_COPY_MOVE(MachinePowerPanel)
+    Q_DECLARE_TR_FUNCTIONS(MachinePowerPanel)
+    QBoxLayout *details=nullptr;
+    QLabel *source=nullptr;
+    QString evidence;
+    QTimer expiry;
+    static QLabel *line(const QString &text,const char *style="subtle") {
+        auto *label=new QLabel;
+        label->setObjectName(style);
+        label->setTextFormat(Qt::PlainText);
+        label->setText(text);
+        label->setWordWrap(true);
+        label->setMinimumWidth(0);
+        label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);
+        return label;
+    }
+    void resizeEvent(QResizeEvent *event) override {
+        QFrame::resizeEvent(event);
+        if (details) details->setDirection(width()<typeSize(680) ? QBoxLayout::TopToBottom:QBoxLayout::LeftToRight);
+    }
+    void historical() {
+        source->setText(tr("Historical observation · %1").arg(evidence));
+    }
+public:
+    explicit MachinePowerPanel(QWidget *parent,const QJsonObject &panel,std::function<void()> open={})
+        : QFrame(parent) {
+        setObjectName("chartBox");
+        setProperty("machinePower",true);
+        const auto power=panel.value("power").toObject();
+        const bool local=bool(open);
+        const auto title=local ? tr("Local AI power"):power.value("title").toString(tr("Power"));
+        setAccessibleName(title);
+        auto *layout=new QVBoxLayout(this);
+        layout->setSpacing(7);
+        layout->setAlignment(Qt::AlignTop);
+        setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Maximum);
+        auto *header=new QHBoxLayout;
+        header->setSpacing(18);
+        header->addWidget(line(title,"chartTitle"),1);
+        const QStringList fields=local ? QStringList{"local"}:QStringList{"watts","energy"};
+        for (const auto &field:fields) {
+            const auto value=power.value(field).toString();
+            if (value.isEmpty()) continue;
+            auto *number=line(value,"brand");
+            number->setProperty("powerReading",field);
+            number->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
+            number->setAccessibleName((field=="energy" ? tr("Energy "):tr("Power "))+value);
+            header->addWidget(number);
+        }
+        if (local) {
+            auto *button=new QPushButton(tr("Performance"),this);
+            button->setObjectName("machinePowerDetails");
+            button->setAccessibleName(tr("Open power details in Performance"));
+            connect(button,&QPushButton::clicked,this,[open] { open(); });
+            header->addWidget(button);
+        }
+        layout->addLayout(header);
+        evidence=power.value("source").toString();
+        source=line(evidence);
+        layout->addWidget(source);
+        const auto until=panel.value("sample").toObject().value("freshUntil").toInteger();
+        const auto now=QDateTime::currentSecsSinceEpoch();
+        if (panel.value("historical").toBool() || (until>0 && until<=now)) historical();
+        else if (until>now) {
+            expiry.setSingleShot(true);
+            expiry.setTimerType(Qt::PreciseTimer);
+            connect(&expiry,&QTimer::timeout,this,[this] { historical(); });
+            expiry.start(int(qMin<qint64>(86400,until-now)*1000));
+        }
+        QStringList scope;
+        for (const auto &key:{"scope","coverage"}) {
+            const auto detail=power.value(key).toString();
+            if (!detail.isEmpty()) scope.append(detail);
+        }
+        if (!scope.isEmpty()) layout->addWidget(line(scope.join(" · ")));
+        if (local) {
+            const auto note=power.value("localNote").toString();
+            if (!note.isEmpty()) layout->addWidget(line(note));
+            return;
+        }
+        details=new QBoxLayout(QBoxLayout::LeftToRight);
+        details->setSpacing(16);
+        layout->addLayout(details);
+        const auto rows=power.value("rows").toArray();
+        if (!rows.isEmpty()) {
+            auto *grid=new QGridLayout;
+            grid->setColumnStretch(0,2);
+            grid->setColumnStretch(2,3);
+            int i=0;
+            for (const auto &raw:rows) {
+                const auto item=raw.toObject();
+                grid->addWidget(line(item.value("title").toString(),"chartTitle"),i,0);
+                auto *value=line(item.value("value").toString("—"),"");
+                value->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
+                value->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+                grid->addWidget(value,i,1);
+                grid->addWidget(line(item.value("note").toString()),i,2);
+                ++i;
+            }
+            details->addLayout(grid,1);
+        }
+        const auto chart=power.value("chart").toObject();
+        if (!chart.value("points").toArray().isEmpty()) {
+            auto *plot=new MachineActivityChart(chart,cached,this);
+            plot->setObjectName("machinePowerPlot");
+            details->addWidget(plot,1);
+        }
+        for (const auto &note:power.value("notes").toArray()) layout->addWidget(line(note.toString()));
     }
 };
 
@@ -164,6 +328,16 @@ class MachineActivityPanel final : public QWidget {
     QGridLayout *tiles=nullptr,*plots=nullptr;
     QList<QWidget *> cards;
     QList<MachineActivityChart *> charts;
+    QLabel *chartSource=nullptr;
+    QLabel *sharedEnergy=nullptr;
+    qint64 reportUntil=0;
+    bool wantsEnergy=false,wantsPowerChart=false;
+    QTimer historyExpiry;
+    QTimer waitExpiry;
+    QLabel *waitStatus=nullptr,*waitScope=nullptr;
+    bool sharedStatus=false;
+    QString supplementaryTool;
+    int hostCards=0;
     qint64 selectedEnd=0;
     QJsonArray rows;
     bool narrow=false;
@@ -183,7 +357,8 @@ class MachineActivityPanel final : public QWidget {
         const int columns=compact ? 2:4;
         for (int i=0;i<cards.size();++i) {
             tiles->removeWidget(cards[i]);
-            tiles->addWidget(cards[i],i/columns,i%columns);
+            const int index=i<hostCards ? i : i-hostCards+((hostCards+columns-1)/columns)*columns;
+            tiles->addWidget(cards[i],index/columns,index%columns);
         }
         const int perRow=compact ? 1:2;
         for (int i=0;i<charts.size();++i) {
@@ -195,6 +370,22 @@ class MachineActivityPanel final : public QWidget {
         QWidget::resizeEvent(event);
         const bool compact=event->size().width()<typeSize(660);
         if (compact!=narrow) arrange(compact);
+    }
+    void setCharts(const QJsonObject &source) {
+        qDeleteAll(charts);
+        charts.clear();
+        sharedEnergy->setText(source.value("sharedEnergy").toString());
+        sharedEnergy->setVisible(!sharedEnergy->text().isEmpty());
+        const auto groups=source.value("charts").toArray();
+        chartSource->setText(source.value("chartSource").toString());
+        chartSource->setVisible(!groups.isEmpty() && !chartSource->text().isEmpty());
+        for (const auto &raw:groups) {
+            const auto item=raw.toObject();
+            auto *chart=new MachineActivityChart(item,charts.size()%2?cached:activeColor(),this);
+            chart->setObjectName(item.value("scope")=="host" ? "machineHostPlot":"machineActivityPlot");
+            charts.append(chart);
+        }
+        arrange(narrow);
     }
     QJsonObject current() const {
         const int i=table->currentRow();
@@ -242,6 +433,56 @@ class MachineActivityPanel final : public QWidget {
     }
 
 public:
+    // Only the pinned dashboard supplies a same-installation shared page.
+    // Its chart timestamps have a separate lifetime from the scoped reading.
+    void updateHistory(const QJsonObject &page) {
+        if (waitStatus) {
+            waitExpiry.stop();
+            const auto wait=page.value("waiting").toObject();
+            const auto now=QDateTime::currentSecsSinceEpoch();
+            const bool visible=activeWait(wait,now);
+            waitScope->setText(sharedStatus ? page.value("waitingScope").toString():QString{});
+            waitScope->setVisible(!waitScope->text().isEmpty());
+            waitStatus->setVisible(visible || (sharedStatus && !wait.isEmpty()));
+            if (visible) {
+                auto text=tr("Shared report · %1").arg(wait.value("summary").toString());
+                if (sharedStatus) text+="   ·   "+tr("Session details require a managed report with insights access.");
+                waitStatus->setText(text);
+                waitExpiry.start(int(wait.value("validUntil").toInteger()-now)*1000);
+            } else {
+                const bool expired=wait.value("state")=="current" && wait.value("validUntil").toInteger()<=now;
+                waitStatus->setText(expired ? tr("Wait report expired") : wait.value("summary").toString());
+            }
+        }
+        if (supplementaryTool.isEmpty()) return;
+        historyExpiry.stop();
+        const auto shared=page.value("activity").toObject();
+        const auto sample=shared.value("sample").toObject();
+        const auto now=QDateTime::currentSecsSinceEpoch();
+        const auto stamp=sample.value("at").toInteger(), expires=qMin(reportUntil,sample.value("freshUntil").toInteger());
+        if (shared.value("tool")!=supplementaryTool || shared.value("historical").toBool(true) ||
+            stamp<=0 || stamp>now+10 || expires<=now) {
+            setCharts({});
+            return;
+        }
+        auto supplemental=shared;
+        const auto power=shared.value("power").toObject();
+        if (wantsEnergy && !power.value("energy").toString().isEmpty() &&
+            !power.value("coverage").toString().isEmpty() && !power.value("source").toString().isEmpty()) {
+            supplemental["sharedEnergy"]=tr("Shared energy %1 · %2 · %3")
+                .arg(power.value("energy").toString(),power.value("source").toString(),power.value("coverage").toString());
+            auto plot=power.value("chart").toObject();
+            if (wantsPowerChart && !plot.value("points").toArray().isEmpty()) {
+                auto groups=shared.value("charts").toArray();
+                plot["title"]=tr("Shared system power");
+                groups.append(plot);
+                supplemental["charts"]=groups;
+            }
+        }
+        setCharts(supplemental);
+        historyExpiry.start(int(qMin<qint64>(expires-now,86400)*1000));
+    }
+
     MachineActivityPanel(QWidget *parent,const QJsonObject &report,const QJsonObject &panel,
                          std::function<void(const QString &,const QString &)> choose,
                          std::function<void(const QString &)> focus,
@@ -250,6 +491,10 @@ public:
         auto *page=new QVBoxLayout(this);
         page->setContentsMargins(0,0,0,8);
         page->setSpacing(10);
+        const auto sample=panel.value("sample").toObject().value("label").toString();
+        if (!sample.isEmpty()) page->addWidget(label(sample));
+        const auto attribution=panel.value("attribution").toString();
+        if (!attribution.isEmpty()) page->addWidget(label(attribution,"chartTitle"));
         tiles=new QGridLayout;
         tiles->setSpacing(8);
         page->addLayout(tiles);
@@ -258,29 +503,65 @@ public:
             const auto item=raw.toObject();
             auto *tile=new QFrame(this);
             tile->setObjectName("metrics");
+            tile->setProperty("scope",item.value("scope").toString());
+            tile->setAccessibleName(item.value("title").toString()+" · "+item.value("value").toString());
             auto *stack=new QVBoxLayout(tile);
             stack->setSpacing(3);
             stack->addWidget(label(item.value("title").toString()));
             stack->addWidget(label(item.value("value").toString(),"brand"));
             stack->addWidget(label(item.value("note").toString()));
-            cards.append(tile);
+            if (item.value("scope")=="host") cards.insert(hostCards++,tile);
+            else cards.append(tile);
         }
+        if (!panel.value("power").toObject().isEmpty()) page->addWidget(new MachinePowerPanel(this,panel));
+        if (auto *services=machineServices(this,panel)) page->addWidget(services);
         const auto name=panel.value("tool").toString();
-        auto source=panel;
-        if (source.value("charts").toArray().isEmpty() && (name=="agents" || name=="impact live" || name=="disk live")) {
-            const auto shared=report.value("machinePage").toObject().value("activity").toObject();
-            if (shared.value("tool")==name && !shared.value("historical").toBool(true)) source=shared;
-        }
-        const auto groups=source.value("charts").toArray();
-        if (!groups.isEmpty()) page->addWidget(label(source.value("chartSource").toString()));
+        const bool managed=report.value("sharedReport")!=true;
+        sharedEnergy=label({});
+        sharedEnergy->setProperty("sharedEnergy",true);
+        page->addWidget(sharedEnergy);
+        chartSource=label({});
+        page->addWidget(chartSource);
         plots=new QGridLayout;
         page->addLayout(plots);
-        for (const auto &raw:groups) {
-            auto *chart=new MachineActivityChart(raw.toObject(),charts.size()%2?cached:activeColor(),this);
-            charts.append(chart);
+        narrow=true;
+        const auto sharedPage=report.value("machinePage").toObject();
+        if (name=="agents") {
+            sharedStatus=!managed;
+            waitStatus=label({},"chartTitle");
+            waitScope=label({});
+            waitStatus->setProperty("machineWaiting",true);
+            page->insertWidget(0,waitStatus);
+            page->insertWidget(1,waitScope);
+            waitExpiry.setSingleShot(true);
+            waitExpiry.setTimerType(Qt::PreciseTimer);
+            connect(&waitExpiry,&QTimer::timeout,this,[this]{
+                waitStatus->setText(tr("Wait report expired"));
+                waitStatus->setVisible(sharedStatus);
+            });
+            updateHistory(sharedPage);
         }
-        arrange(true);
-        const bool managed=report.value("sharedReport")!=true;
+        const auto receipt=report.value("fleet").toObject();
+        const auto id=report.value("summaryMachineID").toString();
+        const bool supplement=managed && !panel.value("historical").toBool(true) &&
+            panel.value("charts").toArray().isEmpty() && id.size()==32 && receipt.value("machineID")==id &&
+            !report.value("summaryHost").toString().isEmpty() && receipt.value("host")==report.value("summaryHost") &&
+            receipt.value("expiresAt").toInteger()>QDateTime::currentSecsSinceEpoch();
+        if (supplement && (name=="impact live" || name=="disk live")) {
+            supplementaryTool=name;
+            reportUntil=qMin(receipt.value("expiresAt").toInteger(),panel.value("sample")["freshUntil"].toInteger());
+            wantsEnergy=name=="impact live" && panel.value("power")["energy"].toString().isEmpty();
+            wantsPowerChart=panel.value("power")["chart"].toObject().isEmpty();
+            historyExpiry.setSingleShot(true);
+            historyExpiry.setTimerType(Qt::PreciseTimer);
+            connect(&historyExpiry,&QTimer::timeout,this,[this] { setCharts({}); });
+            updateHistory(sharedPage);
+        } else {
+            const auto shared=sharedPage.value("activity").toObject();
+            const bool agents=supplement && name=="agents" && shared.value("tool")==name &&
+                              !shared.value("historical").toBool(true);
+            setCharts(agents ? shared : panel);
+        }
         if (managed && at && (name=="impact" || name=="disk") && !charts.isEmpty()) {
             auto *action=new QHBoxLayout;
             const auto prompt=tr("Select a chart point to inspect its last sample.");
@@ -379,7 +660,7 @@ public:
     }
 };
 
-inline QWidget *machineActivity(QWidget *parent,const QString &area,const QString &page,
+inline MachineActivityPanel *machineActivity(QWidget *parent,const QString &area,const QString &page,
                                 const QJsonObject &report,
                                 std::function<void(const QString &,const QString &)> choose,
                                 std::function<void(const QString &)> focus={},

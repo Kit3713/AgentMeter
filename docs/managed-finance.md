@@ -10,6 +10,10 @@ The target owner grants access to a specific controller. Use an operator or admi
 |---|---|---|
 | `api-budget USD` or `api-budget off` | `costs,costs-control` | The monthly API-equivalent budget across projects. Other budgets stay intact. |
 | `power-rate USD` or `power-rate off` | `costs,costs-control` | The local cost model's USD per kWh. Metered energy and hardware settings stay intact. |
+| `kwh-budget KWH` or `kwh-budget off` | `costs,costs-control` | Monthly local AI energy goal in kWh. |
+| `electricity-budget USD` or `electricity-budget off` | `costs,costs-control` | Monthly electricity budget for local AI. |
+| `local-budget USD` or `local-budget off` | `costs,costs-control` | Monthly operating budget including electricity and allocated hardware. |
+| `power-calibration IDLE_W LOAD_W` or `power-calibration off` | `costs,costs-control` | Paired idle and full CPU wattage for future runtime energy estimates. |
 | `hardware-cost USD MONTHS YYYY-MM [PERCENT]` or `hardware-cost off` | `costs,costs-control` | Amount, amortization period, start month and share allocated to AI. Electricity and observed bills stay intact. |
 | `update-index [MILLISECONDS]` | `insights,index-control` | One incremental import from local sources, with a 1,000 ms default work budget. |
 | `backup-index` | `insights,index-control` | One verified backup of the local archive. This consumes space on the target. |
@@ -25,6 +29,23 @@ agentmeter manage grant CONTROLLER_ID --role operator --allow costs,costs-contro
 For an operation on the same computer, grant `self` and select `@local` in place of the host name. Both paths use the same checks. Ordinary [local finance commands](finance.md) remain available to the owner.
 
 For example, `agentmeter manage preview studio hardware-cost 1200 36 2026-12 60` allocates 60% of a $1,200 purchase over 36 months starting December 2026. This contributes $20 per full month during that period. Use a lifetime of 1–600 months and an allocation from 0 through 100 percent. Omitting the allocation uses 100 percent. Use `hardware-cost off` to remove that estimate. Both changes support recovery.
+
+## Review local AI energy
+
+Choose the reporting machine in **Usage → Costs**. Its monthly energy goal, electricity budget and operating budget are independent of provider quotas. An observer with `costs` can inspect these values. Changes require the operator or administrator role and both cost permissions. AgentMeter 0.9.0 or later is required for these new fields and controls.
+
+```sh
+agentmeter manage inspect studio finance settings --source live --json
+agentmeter manage inspect studio finance --source live --json
+agentmeter manage preview studio kwh-budget 30
+agentmeter manage preview studio electricity-budget 5
+agentmeter manage preview studio local-budget 25
+agentmeter manage preview studio power-calibration 22.5 139
+```
+
+Each preview is independent. Review and apply one change before previewing the next. Enter both calibration values together, in watts from 0.1 to 100,000. Use a higher reading for full CPU load with the discrete GPU idle. Clear both with `power-calibration off`. The energy goal accepts 0.000001 to 1,000,000,000 kWh with up to six decimals. Monetary budgets accept $0.01 to $1,000,000,000 with up to two decimals. None stops jobs.
+
+Check `local.energySource`, `local.energyBudget` and `fleet.sampledAt`. An entered monthly meter takes precedence. Recorded request energy comes next. When neither exists, complete modeled coverage can supply an estimated balance. Partial estimates show sampled time, without a projected crossing or an assumed balance. See [how the monthly energy budget works](finance.md#budget-local-ai-energy). A cached report retains its original observation time and may predate a settings edit.
 
 ## Inspect subscription quota windows
 
@@ -47,7 +68,9 @@ Inspect `subscriptions.plans[].windows` for `minutes`, `state`, `usedPct` and av
 | `stale`, `reset passed`, `clock mismatch` | Check the age, reset time or clock before requesting new data. |
 | `historical` | A past month has no current quota reading. |
 
-Only fresh windows have a percentage. The others return `null`. The controller verifies `fleet.permissions` for both scopes. The reply expires within 150 seconds, or earlier if the grant or a current window expires. No snapshot of this report is cached. A saved view remembers only the selection and requires fresh confirmation on each use. For scripts, include `--source live` on each `manage open-view` request. Older reporters that do not support the option must be updated.
+Only fresh windows have a percentage. The others return `null`. Where both ends support pace, check `windows[].pace` and `planGuidance` for the estimate, the window that may run out first and any coverage gaps. Plans grouping unrelated accounts have no combined forecast. Older reporters that support plan windows continue to return percentages without pace.
+
+The controller verifies `fleet.permissions` for both scopes. The reply expires within 150 seconds, or earlier if the grant, a current window or an estimate expires. No snapshot of this report is cached. A saved view remembers only the selection and requires fresh confirmation on each use. For scripts, include `--source live` on each `manage open-view` request. Older reporters that do not support the option must be updated.
 
 ## Review and apply a change
 

@@ -28,7 +28,8 @@ enum FleetDisplay {
   }
 
   private static func controls(_ alias: String, capabilities: Set<FleetCapability>,
-                               linux: Bool, suspended: Bool? = nil) -> [Fields] {
+                               linux: Bool, suspended: Bool? = nil,version:String? = nil,
+                               platform:String = FleetInspection.platformName) -> [Fields] {
     let remote = alias != "@local"
     let condition = remote ? "This review contacts the selected target over its restricted SSH channel."
       : "Only this computer’s configuration is affected."
@@ -62,6 +63,12 @@ enum FleetDisplay {
     }
     task(.diskAudit,"Check disk activity",[field("Seconds",default:"10",choices:["1","3","5","10","15","30"])])
     task(.apiBudget,"Set API budget",[field("USD or off")])
+    if !remote || FleetTools.supports090(version) {
+      task(.kWhBudget,"Set local AI energy budget",[field("Monthly kWh or off")])
+      task(.electricityBudget,"Set electricity budget",[field("Monthly USD or off")])
+      task(.localBudget,"Set local operating budget",[field("Monthly USD or off")])
+      task(.powerCalibration,"Set power calibration",[field("Idle watts or off"),field("Full CPU watts",optional:true)])
+    }
     task(.powerRate,"Set electricity price",[field("USD per kWh or off")])
     task(.hardwareCost,"Set hardware cost",[field("Purchase price in USD"),field("Lifetime in months",default:"36"),
                                           field("Start month (YYYY-MM)"),field("AI share in percent",default:"100")])
@@ -75,6 +82,16 @@ enum FleetDisplay {
     task(.restoreIndex,"Restore archive…",[field("Backup ID from Index status")])
     task(.restoreFinance,"Restore cost settings or prices…",[field("Backup ID from Cost backups")])
     task(.pollIncidents,"Poll incidents",[field("Cooldown in seconds (60–86,400)",default:"3600")])
+    if capabilities.contains(.timerControl), !remote || FleetTools.supports090(version) {
+      var timer = form("Set a timer",["preview",alias,"timer-set"],
+                       condition + " " + FleetChange(operation:.timerSet).description,
+                       [field("Duration (1s to 30d)",default:"15m")])
+      timer["metrics"] = capabilities.contains(.insights) ? TimerCommand.catalog(on:platform) : []
+      forms.append(timer)
+      task(.timerCheckIn,"Check in on a timer",[field("Active timer ID")])
+      task(.timerCancel,"Cancel a timer",[field("Active timer ID")])
+      task(.timerAcknowledge,"Acknowledge a timer",[field("Expired timer ID")])
+    }
     if remote {
       task(.incidentAck,"Acknowledge an incident",[field("Managed incident ID"),field("Seconds (60–604,800)",default:"3600")])
       task(.incidentUnack,"Resume incident notifications",[field("Managed incident ID")])
@@ -237,18 +254,23 @@ enum FleetDisplay {
                       "Replace the controller’s grant. Storage includes write chains, drive readings and folder sizes. Insights includes activity, usage, quotas, diagnostics, local AI and settings. Costs includes bills and budgets. Reports omit personal labels and paths. Previously received snapshots are available offline until expiry.",
                       [field("Controller ID"),
                        field("Tool access","--allow",default:"storage",
-                             choices:["storage","insights","costs","storage,insights","storage,insights,costs"],
+                             choices:["storage","insights","costs","timers","timers,insights","storage,insights","storage,insights,costs",
+                                      "storage,insights,costs,timers"],
                              labels:["storage":"Storage only","insights":"Insights only","costs":"Costs only",
-                                     "storage,insights":"Storage and insights","storage,insights,costs":"All read-only tools"]),
+                                     "timers":"Countdown and heartbeat timers","timers,insights":"Timers, conditions and insights",
+                                     "storage,insights":"Storage and insights","storage,insights,costs":"Storage, insights and costs",
+                                     "storage,insights,costs,timers":"All read-only tools"]),
                        field("Hours","--hours",default:"1",choices:["1","4","24","72","168","720"])]))
     forms.append(form("Grant specific operator access",["grant","--role","operator"],
                       "A grant replaces that controller's previous permissions. Operators can review and apply the selected actions, including scheduled metadata scans or disk checks. No sign-in credentials are shared.",
                       [field("Controller ID"),
                        field("Actions","--allow",default:"storage,storage-control",
-                             choices:["storage,storage-control","costs,costs-control",
+                             choices:["storage,storage-control","costs,costs-control","timers,timer-control","timers,timer-control,insights",
                                       "insights,index-control","insights,incident-control","insights,incident-control,costs,costs-control"],
                              labels:["storage,storage-control":"Drive checks, scans and write warnings",
                                      "costs,costs-control":"Cost settings",
+                                     "timers,timer-control":"Manage countdown and heartbeat timers",
+                                     "timers,timer-control,insights":"Manage all timers and read insights",
                                      "insights,index-control":"Import and backup",
                                      "insights,incident-control":"Incident management",
                                      "insights,incident-control,costs,costs-control":"Incidents and cost settings"]),
@@ -277,7 +299,8 @@ enum FleetDisplay {
        host["machineID"] as? String == device.machineID, FleetID.valid(device.machineID) {
       // The alias can point to a replacement after the panel is rendered.
       // Every remote preview must reach the installation the user selected.
-      forms += controls(alias,capabilities:device.role.maximum,linux:host["platform"] as? String == "Linux").map { value in
+      forms += controls(alias,capabilities:device.role.maximum,linux:host["platform"] as? String == "Linux",
+                        version:host["version"] as? String,platform:host["platform"] as? String ?? "").map { value in
         var pinned = value
         if (value["arguments"] as? [String])?.first == "preview" { pinned["expectedTarget"] = device.machineID }
         return pinned
@@ -343,11 +366,26 @@ enum FleetDisplay {
       let id = value["target"] as? String ?? ""
       let phase = value["phase"] as? String ?? ""
       lines.append("Target  " + host + "  ·  " + id)
-      if let permission = value["required"] as? String { lines.append("Required permission  " + permission) }
+      if let permissions = value["requiresAll"] as? [String] {
+        lines.append("Required permissions  " + permissions.joined(separator:", "))
+      } else if let permission = value["required"] as? String { lines.append("Required permission  " + permission) }
+      if let timer = value["timer"] as? Fields, let id = timer["id"] as? String {
+        lines.append("Timer ID  " + id)
+        if let time = timer["beforeDeadline"] as? Int { lines.append("Previous deadline  " + moment(time)) }
+        if let receipt = value["timerReceipt"] as? Fields, let at = receipt["changedAt"] as? Int {
+          lines.append("Changed  " + moment(at))
+          if let deadline = receipt["deadline"] as? Int, receipt["state"] as? String == "active" {
+            lines.append("Deadline  " + moment(deadline))
+          }
+        }
+      }
       if let before = value["before"] as? String, let after = value["after"] as? String {
         if value["operation"] as? String == "hardware-cost" {
           lines.append(FleetFinanceAction.hardwareLabel(before) + "  →  " +
                        FleetFinanceAction.hardwareLabel(after) + "  ·  " + phase)
+        } else if value["operation"] as? String == "power-calibration" {
+          lines.append(FleetFinanceAction.calibrationLabel(before) + "  →  " +
+                       FleetFinanceAction.calibrationLabel(after) + "  ·  " + phase)
         } else { lines.append(before + "  →  " + after + "  ·  " + phase) }
       }
       if let review = value["archive"] as? Fields {

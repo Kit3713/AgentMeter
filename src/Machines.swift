@@ -151,6 +151,41 @@ struct MachineReport: Identifiable, Codable {
   // Set only when a one-shot poll uses the reporter's own recent collector.
   // Timestamp and sampleSeconds always remain the actual observation.
   var collectorSnapshot:Bool?
+  // These optional v1 fields describe the host, separate from the linked
+  // AI process sample. Old reporters cannot establish an empty scan.
+  var physicalBytes:Int?, availableBytes:Int?
+  var noAIDetected:Bool?
+  var collectorState:String?, lastHistoryAt:Int?
+  var serviceMetrics:[RuntimeServiceReading]?
+  var waiting:FleetWaiting?
+  var timers:TimerSummary?
+  var power:PowerSample?, powerHistory:[[Int]]?, powerEnergy:PowerEnergy?
+  // Bound the already shared tool totals to the reporter's actual day.
+  var usageDayStart:Int?
+  mutating func setCollection(source:String,snapshot:Bool) {
+    collectorState = source
+    if source == "desktop" || source == "history" { collectorSnapshot = true }
+    if source == "history" { lastHistoryAt = timestamp }
+    if snapshot { timers = TimerStore.peek(now:timestamp) }
+    else { serviceMetrics = nil; waiting = nil; timers = nil }
+  }
+  var systemHistory:[[Int]]?
+  var systemPoint:[Int] {
+    let cpu = Self.cpu(systemCPUPercent).map { Int(($0 * 10).rounded()) } ?? -1
+    return [timestamp,cpu,availableBytes ?? -1,diskReadBytesPerSecond ?? -1,diskWriteBytesPerSecond ?? -1]
+  }
+  static func validSystemPoint(_ point:[Int], at timestamp:Int) -> Bool {
+    guard point.count == 5, (1...4_102_444_800).contains(timestamp),
+          point[0] > 0, point[0] <= timestamp, point[0] > timestamp-3600,
+          (-1...1000).contains(point[1]) else { return false }
+    return point.dropFirst(2).allSatisfy { (-1...1_000_000_000_000_000).contains($0) }
+  }
+  mutating func includeSystemHistory(_ prior:inout [[Int]]) {
+    prior.removeAll { !Self.validSystemPoint($0,at:timestamp) ||
+                      $0[0]/60 <= timestamp/60-60 || $0[0]/60 >= timestamp/60 }
+    prior.append(systemPoint)
+    systemHistory = prior
+  }
   // A reordered account list can keep the same length. Never attach today's
   // per-profile totals to a different identity, date or stale observation.
   static func currentMeter(_ meter:Meter, now:Int) -> Bool {
@@ -249,6 +284,7 @@ struct MachineReport: Identifiable, Codable {
       models = Array(rows.sorted { $0.input+$0.cached+$0.output > $1.input+$1.cached+$1.output }.prefix(24))
     }
     tools = groups.values.sorted { $0.id < $1.id }
+    if midnight(meter.updated) == midnight(timestamp) { usageDayStart = midnight(timestamp) }
   }
   let id: String, platform: String, timestamp: Int, cores: Int
   let sampleSeconds: Double
@@ -301,6 +337,13 @@ struct MachineReport: Identifiable, Codable {
     cores = l.cores
     sampleSeconds = l.seconds
     systemCPUPercent = Self.cpu(l.systemCPU)
+    physicalBytes = l.physical > 0 ? l.physical : nil
+    if let available = l.availableMemory, available >= 0, available <= l.physical {
+      availableBytes = available
+    }
+    noAIDetected = sample.noAIDetected
+    power = l.power
+    serviceMetrics = platform == "Linux" ? l.serviceMetrics : nil
     aiCPUPercent = Self.cpu(l.machineShare)
     aiMemoryBytes = l.memory
     runtimeCPUPercent = Self.cpu(l.share(cpuSum(sample.localRows)))
@@ -311,8 +354,8 @@ struct MachineReport: Identifiable, Codable {
     diskWriteBytesPerSecond = perSecond(l.diskWrite, l.seconds)
     directWriteBytesPerSecond = perSecond(l.direct, l.seconds)
     childWriteBytesPerSecond = perSecond(l.children, l.seconds)
-    linked = sample.rows.count
-    measured = sample.rows.filter { $0.cpu != nil }.count
+    linked = max(sample.rows.count,l.linked ?? 0)
+    measured = max(sample.rows.filter { $0.cpu != nil }.count,l.measuredCPU ?? 0)
     runtimes = Set(sample.localRows.map { $0.provider }).sorted()
   }
   func fresh(_ now: Int) -> Bool { (now - 150...now + 10).contains(timestamp) }
@@ -325,6 +368,35 @@ struct MachineReport: Identifiable, Codable {
       (0...10000000).contains(linked), (0...linked).contains(measured),
       runtimes.count <= 16, runtimes.allSatisfy(LocalEngine.isLocal)
     else { return false }
+    if let physicalBytes, !(1...1_000_000_000_000_000).contains(physicalBytes) { return false }
+    if let availableBytes, availableBytes < 0 || availableBytes > (physicalBytes ?? -1) { return false }
+    if let collectorState, !["desktop","history","on-demand","unknown"].contains(collectorState) { return false }
+    if let lastHistoryAt, lastHistoryAt <= 0 || lastHistoryAt > timestamp+5 { return false }
+    if let waiting, !waiting.valid(at:timestamp) || (waiting.tools.first?.count ?? 0) > linked { return false }
+    guard validPower else { return false }
+    if let timers, !timers.valid(at:timestamp) { return false }
+    if let start = usageDayStart {
+      guard tools != nil, (0...timestamp).contains(start), timestamp-start <= 90_000,
+            tokensSince == nil || tokensSince == start else { return false }
+    }
+    if let serviceMetrics {
+      guard platform == "Linux", serviceMetrics.count <= RuntimeServiceReading.ids.count,
+            Set(serviceMetrics.map(\.id)).count == serviceMetrics.count,
+            serviceMetrics.allSatisfy(\.valid) else { return false }
+    }
+    if noAIDetected == true {
+      guard linked == 0, measured == 0, serviceMetrics?.isEmpty != false, (aiCPUPercent ?? 0) == 0,
+            [aiMemoryBytes,writeBytesPerSecond,readBytesPerSecond,directWriteBytesPerSecond,childWriteBytesPerSecond]
+              .allSatisfy({ ($0 ?? 0) == 0 }) else { return false }
+    }
+    if let systemHistory {
+      guard !systemHistory.isEmpty, systemHistory.count <= 60 else { return false }
+      var previous = -1
+      for point in systemHistory {
+        guard Self.validSystemPoint(point,at:timestamp), point[0]/60 > previous else { return false }
+        previous = point[0]/60
+      }
+    }
     if let history {
       guard !history.isEmpty, history.count<=60 else { return false }
       var previous:Int64=0
@@ -570,17 +642,21 @@ enum MachineCommand {
     let options: Options
     let name: String
     private var counter: TokenCounter?
-    private var history = [[Int]]()
+    private var history = [[Int]](), systemHistory = [[Int]](), powerHistory = [[Int]]()
+    private var recentHeadless:HeadlessSample?
 
     init(_ options: Options, now: Int) throws {
       guard options.reporting, let name = options.name else { throw EngineFailure(guide) }
       self.options = options
       self.name = name
+      if options.snapshot, !options.tokens, !options.history, options.interval == 0, options.folder == nil {
+        recentHeadless = HeadlessSample.read(now:now)
+      }
       // Import before the first process sample. Reuse these same cursors
       // between intervals without starting an archive writer or collector.
       if options.tokens || (options.details && MachineReport.cachedMeter(now:now) == nil) {
         counter = TokenCounter(includeDetailedSources:options.details)
-        if options.interval == 0 { _ = counter?.update(now) }
+        if options.interval == 0 && recentHeadless == nil { _ = counter?.update(now) }
       }
     }
 
@@ -591,7 +667,13 @@ enum MachineCommand {
     /// their own sampling windows and cursors.
     func published(now:Int, platform:String) -> Data? {
       guard options.snapshot, !options.tokens, !options.history, options.interval == 0,
-            options.folder == nil, let sample = ExecutionSnapshot.read(Impact.self,Impact.file),
+            options.folder == nil else { return nil }
+      let desktop = ExecutionSnapshot.read(Impact.self,Impact.file)
+      if let saved = recentHeadless, saved.impact.load.t > (desktop?.load.t ?? 0),
+         let view = try? saved.usage(now:now) {
+        return try? encode(saved.impact,platform:platform,published:view.meter,headless:saved)
+      }
+      guard let sample = desktop,
             (now-30...now).contains(sample.load.t), midnight(sample.load.t) == midnight(now),
             (1...65_536).contains(sample.load.cores), sample.rows.count <= 65_536,
             am_process_seconds(sample.load.seconds),
@@ -600,7 +682,8 @@ enum MachineCommand {
       return try? encode(sample,platform:platform,published:meter)
     }
 
-    func encode(_ sample: Impact, platform: String, published:Meter? = nil) throws -> Data? {
+    func encode(_ sample: Impact, platform: String, published:Meter? = nil,
+                headless:HeadlessSample? = nil) throws -> Data? {
       let load = sample.load
       // Qt may have no recognized AI process on an otherwise readable host.
       let observed = load.visible > 0 || load.monitorMemory != nil || load.monitorCPU != nil
@@ -609,6 +692,12 @@ enum MachineCommand {
         throw EngineFailure("No usable sample. Retry after wake.",2)
       }
       var report = MachineReport(name:name,platform:platform,sample:sample)
+      report.setCollection(source:headless != nil ? "history" : published == nil ? "on-demand" : "desktop",
+                           snapshot:options.snapshot)
+      if options.snapshot {
+        report.waiting = headless?.waiting
+        report.includeHourEnergy()
+      }
       if published != nil {
         report.collectorSnapshot = true
         if sample.includeChildren == false { report.truncated = true }
@@ -634,11 +723,17 @@ enum MachineCommand {
         if options.interval > 0 { return nil }
         throw EngineFailure("No usable sample. Retry after wake.",2)
       }
-      if options.history { report.includeHistory(&history) }
+      if options.history {
+        report.includeHistory(&history)
+        report.includeSystemHistory(&systemHistory)
+        report.includePowerHistory(&powerHistory)
+      }
       let limit = options.snapshot ? 524_288 : 16_384
       var bytes = try JSONEncoder().encode(report)
       while bytes.count > limit, (report.history?.count ?? 0) > 1 {
         report.history?.removeFirst()
+        if (report.systemHistory?.count ?? 0) > 1 { report.systemHistory?.removeFirst() }
+        if (report.powerHistory?.count ?? 0) > 1 { report.powerHistory?.removeFirst() }
         bytes = try JSONEncoder().encode(report)
       }
       guard bytes.count <= limit else { throw EngineFailure("Report too large. Try without --models.",2) }

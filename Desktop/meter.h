@@ -108,6 +108,9 @@ struct Sample {
     QList<AMLinuxIOCounter> taskIO;
     bool taskSample = false, taskPartial = false;
 #endif
+    // Only populated on the monitor's own sample after a full user scan.
+    bool processScopeComplete = false;
+    qint64 visibleProcesses = 0;
 };
 using Processes = QHash<qint64, Sample>;
 QJsonArray processTree(const QJsonArray &rows, const QString &rank = "cpuPct", qint64 root = 0);
@@ -123,6 +126,7 @@ struct HostCounters {
 #if defined(Q_OS_LINUX)
     QList<AMLinuxIOCounter> disks;
     bool diskSample = false;
+    AMLinuxServiceSet services{};
 #elif defined(Q_OS_WIN)
     uint64_t readStamp = 0, writeStamp = 0;
 #endif
@@ -140,6 +144,8 @@ struct Snapshot {
     int files = 0, unreadable = 0;
     bool partial = false;
     QJsonObject impact, quotas, localRates;
+    QJsonObject timers; // Aggregate watchdog counts only, not the local labels.
+    QJsonArray timerEvents; // Local delivery only. Never appears in Snapshot::json.
     // In-process only. Never include profile paths in remote or IPC replies.
     QJsonObject engineContext, engineMeter, engineImpact, estimated, activityCounters;
     QMap<QString,QJsonObject> activity;
@@ -223,5 +229,6 @@ public:
     QJsonObject prepareReport(const QStringList &arguments, int *status);
     const QString &reportText() const { return encodedReport; }
     void setQuotaObservations(const QJsonObject &windows) { result.quotas=windows; }
-    Snapshot scan(const QString &home, const QString &local = {}, bool unlimited = false,bool resourcesOnly=false,bool localOnly=false,bool collect=false);
+    Snapshot scan(const QString &home, const QString &local = {}, bool unlimited = false,bool resourcesOnly=false,
+                  bool localOnly=false,bool collect=false,bool notifyTimers=false);
 };

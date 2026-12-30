@@ -1,0 +1,122 @@
+import Foundation
+
+/// The four attributable buckets are mutually exclusive. A compiler is a
+/// child of its owner, even when its CPU time dwarfs that of the AI client.
+/// Device and service readings are context. They may overlap these buckets.
+struct PowerSample: Codable, Equatable {
+  enum Source: String, Codable, CaseIterable {
+    case battery, calibrated, device, modeled, mixed
+  }
+  var systemW: Double
+  var source: Source
+  var localW: Double?
+  var clientW: Double?
+  var localChildW: Double?
+  var clientChildW: Double?
+  var packageW: Double?
+  var deviceW: Double?
+  var deviceType: String?
+  var serviceW: Double?
+  var serviceOnly = false
+  var mixedService: Bool?
+  var serviceIncluded: Bool { serviceOnly || mixedService == true }
+  var gpuActive = false
+  var gpuLinked = false
+  var partial = false
+  // A minute can include a sensor gap or only a partial process survey.
+  // The averages are per covered host second. Missing time does not create
+  // observed watt-hours and remains explicit in the attribution coverage.
+  var coverage = 1.0
+  var attributionCoverage: Double?
+  var attributed: Double { attributionCoverage ?? (localW == nil ? 0 : 1) }
+  var childrenW: Double? {
+    guard let localChildW, let clientChildW else { return nil }
+    return localChildW + clientChildW
+  }
+  var localTotalW: Double? { localW.map { $0 + (localChildW ?? 0) } }
+  var aiW: Double? {
+    guard let localW, let clientW else { return nil }
+    return localW + clientW + (childrenW ?? 0)
+  }
+  var otherW: Double? { aiW.map { max(0,systemW-$0) } }
+  static let maximum = 250_000.0
+  var valid: Bool {
+    guard systemW > 0, (0...1).contains(coverage), coverage > 0,
+          (0...1).contains(attributed), (attributed > 0) == (localW != nil),
+          (localW == nil) == (clientW == nil), (localChildW == nil) == (clientChildW == nil),
+          localChildW == nil || localW != nil, (aiW ?? 0) <= systemW + 0.000001,
+          (deviceW == nil) == (deviceType == nil),
+          deviceType.map({ ["AMD","NVIDIA"].contains($0) }) ?? true,
+          (serviceW ?? 0) <= systemW + 0.000001,
+          !serviceOnly || (serviceW != nil && localW == serviceW && clientW == 0 && (childrenW ?? 0) == 0),
+          mixedService == nil || (mixedService == true && !serviceOnly && localW != nil),
+          !gpuLinked || gpuActive && localW != nil,
+          coverage == 1 && attributed == 1 || partial else { return false }
+    return [systemW, localW, clientW, localChildW, clientChildW, packageW, deviceW, serviceW]
+      .compactMap { $0 }.allSatisfy { (0...Self.maximum).contains($0) }
+  }
+
+  var json: ObjectMap { PowerWire.object(self) }
+  static func checked(_ raw: Any?) -> Self? {
+    guard let sample: Self = PowerWire.decode(raw), sample.valid else { return nil }
+    return sample
+  }
+
+  /// Aggregate the same intervals as the machine archive. Averaging the final
+  /// poll and stretching it to a minute would hide short, expensive builds.
+  static func rollup(_ items:[Load]) -> Self? {
+    let duration = items.reduce(0.0) { $0 + $1.seconds }
+    guard duration.isFinite, duration > 0 else { return nil }
+    let inputs = items.compactMap { item -> (Self,Double)? in
+      guard let row = item.power, row.valid, item.seconds > 0 else { return nil }
+      return (row,item.seconds * row.coverage)
+    }
+    guard let (first,_) = inputs.first else { return nil }
+    let observed = inputs.reduce(0.0) { $0 + $1.1 }
+    let linked = inputs.reduce(0.0) { $0 + $1.0.attributed * $1.1 }
+    func mean(_ key: KeyPath<Self, Double?>, requireAll: Bool = false) -> Double? {
+      var sum = 0.0, any = false
+      for (sample,dt) in inputs {
+        if let value = sample[keyPath:key] { sum += value * dt; any = true }
+        else if requireAll { return nil }
+      }
+      return any ? sum / observed : nil
+    }
+    let sameSource = inputs.allSatisfy { $0.0.source == first.source }
+    let device = inputs.allSatisfy { $0.0.deviceType == first.deviceType } ? first.deviceType : nil
+    let watts = inputs.reduce(0.0) { $0 + $1.0.systemW * $1.1 } / observed
+    var sample = Self(systemW:watts,source:sameSource ? first.source : .mixed,
+                      localW:mean(\.localW),clientW:mean(\.clientW),
+                      localChildW:mean(\.localChildW),clientChildW:mean(\.clientChildW))
+    sample.coverage = min(1,observed/duration)
+    sample.attributionCoverage = min(1,linked/observed)
+    sample.packageW = mean(\.packageW,requireAll:true)
+    sample.deviceW = device == nil ? nil : mean(\.deviceW,requireAll:true)
+    sample.deviceType = sample.deviceW == nil ? nil : device
+    sample.serviceW = mean(\.serviceW,requireAll:true)
+    sample.serviceOnly = inputs.allSatisfy { $0.0.serviceOnly }
+    if !sample.serviceOnly && inputs.contains(where:{ $0.0.serviceIncluded }) { sample.mixedService = true }
+    sample.gpuActive = inputs.contains { $0.0.gpuActive }
+    sample.gpuLinked = inputs.contains { $0.0.gpuLinked }
+    sample.partial = sample.coverage < 1 || sample.attributed < 1 || inputs.contains { $0.0.partial }
+    return sample.valid ? sample : nil
+  }
+}
+
+/// Only exact, typed, small numeric documents can cross the Fleet boundary.
+/// In particular, optional fields cannot carry arbitrary labels or identity.
+enum PowerWire {
+  static func object<T:Encodable>(_ value:T) -> ObjectMap {
+    guard let bytes = try? JSONEncoder().encode(value),
+          let row = try? JSONSerialization.jsonObject(with:bytes) as? ObjectMap else { return [:] }
+    return row
+  }
+  static func decode<T:Codable>(_ raw:Any?) -> T? {
+    guard let row = raw as? ObjectMap, row.count <= 32,
+          JSONSerialization.isValidJSONObject(row),
+          let bytes = try? JSONSerialization.data(withJSONObject:row), bytes.count <= 2048,
+          let value = try? JSONDecoder().decode(T.self,from:bytes),
+          Set(object(value).keys) == Set(row.keys) else { return nil }
+    return value
+  }
+}

@@ -5,8 +5,11 @@ import Foundation
 /// to the engine router, start a collector, or invoke a provider CLI.
 enum FleetToolReports {
   static func export(_ query:FleetToolQuery,now:Int,key:[UInt8],
-                     inspectionFormat:FleetRequest.InspectionFormat? = .expanded) throws -> ObjectMap {
-    guard query.valid(at:now), key.count == 32 else { throw FleetTools.invalid }
+                     inspectionFormat:FleetRequest.InspectionFormat? = .expanded,
+                     quotaPace:Bool = true,resourceScope:Bool = true,retainedStorage:Bool = true,
+                     energyBudget:Bool = true) throws -> ObjectMap {
+    guard query.valid(at:now), key.count == 32,
+          !query.explainQuota || (quotaPace && inspectionFormat == .expanded) else { throw FleetTools.invalid }
     let selection = FleetToolFilters(query,key:key)
     let limit = ["--limit",String(query.limit)]
     let group = query.by.map { ["--by",$0] } ?? []
@@ -20,6 +23,8 @@ enum FleetToolReports {
     let seconds = range.map { ["--since",String($0.lowerBound),"--until",String($0.upperBound)] } ?? []
     let raw:ObjectMap
     switch query.name {
+    case .timers: raw = try FleetToolTimers.read(query,at:now)
+    case .doctor: raw = ["asOf":now,"doctor":DeveloperDiagnostics.capture(now:now)]
     case .storage, .writers, .health, .footprint, .folders, .budget:
       raw = try StorageDisclosure.$fleetKey.withValue(key) {
         switch query.name {
@@ -96,7 +101,8 @@ enum FleetToolReports {
         raw = try FleetQuotaWait.read(query,selection:selection,now:now)
       } else {
         let flags = query.by == "all" ? [] : ["--window",query.by ?? "5h"]
-        raw = try QuotaCommand.run(flags + selection.account() + selection.flags(["--latest"]) + ["--json"],now:now)
+        let switches = selection.flags(["--latest","--explain"])
+        raw = try QuotaCommand.run(flags + selection.account() + switches + ["--json"],now:now)
       }
     case .impact, .disk:
       let flags = time + selection.flags(["--at","--details"])
@@ -130,7 +136,9 @@ enum FleetToolReports {
       raw = readings
     case .finance:
       let month = query.month.map { ["--month",$0] } ?? []
-      raw = try FinanceCommand.run(group + limit + month + ["--json"],now:now,includeWindowExpiry:query.planWindows)
+      raw = try FinanceCommand.run(group + limit + month + ["--json"],now:now,
+                                   includeWindowExpiry:query.planWindows,includeWindows:query.planWindows,
+                                   includeModeled:energyBudget && inspectionFormat == .expanded)
     case .financeSettings, .financeValidate:
       raw = try FinanceStore().inspect(numericInputs:query.name == .financeSettings)
     case .financeBackups: raw = try FleetFinanceBackups.report(query,key:key)
@@ -143,12 +151,17 @@ enum FleetToolReports {
       let action = query.name == .indexVerify ? "verify" : query.name == .indexPreview ? "preview" : "status"
       raw = try IndexCommand.run([action,"--json"],now:now)
     }
-    return try FleetProjection(query:query,key:key,inspectionFormat:inspectionFormat).project(raw)
+    return try FleetProjection(query:query,key:key,inspectionFormat:inspectionFormat,
+                               includeQuotaPace:quotaPace,inspectionAt:now,includeResourceScope:resourceScope,
+                               includeRetainedStorage:retainedStorage,includeEnergyBudget:energyBudget).project(raw)
   }
 
-  static func checked(_ query:FleetToolQuery,_ object:ObjectMap,at:Int) throws -> ObjectMap {
+  static func checked(_ query:FleetToolQuery,_ object:ObjectMap,at:Int,quotaPace:Bool = true,
+                      resourceScope:Bool = true,retainedStorage:Bool = true,energyBudget:Bool = true) throws -> ObjectMap {
     guard query.valid(at:at) else { throw FleetTools.invalid }
-    let clean = try FleetProjection(query:query,key:nil).project(object)
+    let clean = try FleetProjection(query:query,key:nil,includeQuotaPace:quotaPace,inspectionAt:at,
+                                    includeResourceScope:resourceScope,includeRetainedStorage:retainedStorage,
+                                    includeEnergyBudget:energyBudget).project(object)
     // Enforce an exact projection at receipt and at each cache read. Reject
     // unrecognized additions instead of handing opaque data to a dashboard.
     // Foundation's NSDictionary equality bridges JSON booleans through
@@ -201,6 +214,14 @@ struct FleetProjection {
   // Only the exporting reporter needs to restrict fields for older
   // controllers. Receipt and cache validation remain exact projections.
   var inspectionFormat:FleetRequest.InspectionFormat? = .expanded
+  var includeQuotaPace = true
+  var inspectionAt:Int?
+  var includeResourceScope = true
+  var resourceScope:Bool { includeResourceScope && inspectionFormat == .expanded && query.supportsResourceScope }
+  var includeRetainedStorage = true
+  var includeEnergyBudget = true
+  var energyBudget:Bool { includeEnergyBudget && inspectionFormat == .expanded && query.supportsEnergyBudget }
+  var quotaPace:Bool { includeQuotaPace && inspectionFormat == .expanded && query.supportsQuotaPace }
   static let providers = Set(["Codex","Claude","Claude Code","Antigravity","Grok","Cursor","OpenCode",
     "Windsurf","Gemini","ChatGPT","Local AI","Other","Ollama","LM Studio","llama.cpp","vLLM","MLX",
     "LocalAI","KoboldCpp","GPT4All"])
@@ -222,7 +243,7 @@ struct FleetProjection {
   static let model = "activeMinutes avgInput avgOutput avgUncached cachedRecords longInput longPrompts longestGapSeconds outputSharePct peakInput peakMinute peakMinuteAt peakOutput peakRecordsMinute peakUncached peakUncachedAt sharePct tokensPerActiveMinute thinkingSharePct writeSharePct"
   static let execution = "processes cpuPercent cpuCores memoryBytes readBytes writtenBytes gpuMsPerSecond cpuKnown memoryKnown readKnown writtenKnown gpuKnown toolCalls toolCallsKnown stopKnown failed blocked limited"
   private static let flags:Set<String> = [
-    "partial","stale","truncated","legacyProcessIO","suspended","includeChildren","limitedGroups","configured","readable",
+    "partial","stale","truncated","legacyProcessIO","suspended","includeChildren","noAIDetected","limitedGroups","configured","readable",
     "exists","detected","linked","child","sampleSkew","backupBeforeMigration","migrationRequired","impactFresh","replay",
     "hardware","electricity","valid","over","warning","runtimeCoverageUnknown","directOnly","writersTruncated","runsLimited",
     "breakdownPartial","comparable","archivePresent","writersLimited","scheduled","onDemand","sameAsSystem","timedOut",
@@ -248,6 +269,24 @@ struct FleetProjection {
     guard let text = raw as? String, text.utf8.count <= 128, allowed.contains(text) else { return nil }
     return text
   }
+  /// A current sample belongs to the reporter observation. An archived
+  /// sample must cover the exact second selected on the controller.
+  private func power(_ raw:Any?,in report:ObjectMap) throws -> ObjectMap? {
+    guard resourceScope, query.name == .impactLive || query.name == .impact,
+          let raw, !(raw is NSNull) else { return nil }
+    let live = query.name == .impactLive
+    guard let stamp = report[live ? "asOf":"sampleEnd"] as? Int, (1...4_102_444_800).contains(stamp),
+          let seconds = (report[live ? "sampleSeconds":"seconds"] as? NSNumber)?.doubleValue,
+          (0.1...(live ? 95.0:160.0)).contains(seconds),
+          let sample = PowerSample.checked(raw) else { throw FleetTools.corrupt }
+    if live {
+      if let sampled = inspectionAt, !(sampled-90...sampled+5).contains(stamp) { throw FleetTools.corrupt }
+    } else {
+      guard let selected = query.selections?["--at"].flatMap(Int.init),
+            stamp >= selected, stamp-selected < max(1,Int(seconds.rounded())) else { throw FleetTools.corrupt }
+    }
+    return sample.json
+  }
   func state(_ row:ObjectMap,_ field:String = "state") -> String? { allowed(row[field],Self.states) }
   private func intervalLabel(_ label:String) -> Bool {
     guard let by = query.by, label.utf8.count <= 24 else { return false }
@@ -271,6 +310,20 @@ struct FleetProjection {
   }
 
   func project(_ input:ObjectMap) throws -> ObjectMap {
+    guard !query.explainQuota || quotaPace else { throw FleetTools.invalid }
+    if query.name == .doctor {
+      guard let at = inspectionAt ?? input["asOf"] as? Int,
+            let stamp = input["asOf"] as? NSNumber, !isBoolean(stamp), stamp as? Int == at,
+            let report = DeveloperDiagnostics.checked(input["doctor"],at:at),
+            let version = report["version"] as? String, FleetTools.supports090(version),
+            DeveloperDiagnostics.safeVersion(version),
+            report["asOf"] as? Int == at else { throw FleetTools.corrupt }
+      return ["asOf":at,"doctor":report]
+    }
+    if query.name == .timers {
+      guard let at = inspectionAt ?? input["asOf"] as? Int else { throw FleetTools.corrupt }
+      return try FleetToolTimers.project(input,query:query,at:at)
+    }
     if query.permission == .storage {
       var value = try storage(input)
       if let selections = query.selections { value["selections"] = selections }
@@ -283,7 +336,9 @@ struct FleetProjection {
       output["timezone"] = zone
     }
     if [.impactLive,.diskLive,.diagnose].contains(query.name) {
-      output["sampleSource"] = allowed(input["sampleSource"] ?? input["source"],["sample","cache","dashboard"])
+      var sources:Set<String> = ["sample","cache","dashboard"]
+      if resourceScope { sources.insert("history") }
+      output["sampleSource"] = allowed(input["sampleSource"] ?? input["source"],sources)
     } else if [.summary,.tokens,.history].contains(query.name) {
       output["sampleSource"] = allowed(input["sampleSource"] ?? input["source"],["dashboard","archive"])
     }
@@ -292,6 +347,21 @@ struct FleetProjection {
       var child = fields(raw,names)
       child["state"] = state(raw)
       output[field] = child
+    }
+    func attachPace(_ raw:ObjectMap,to row:inout ObjectMap) throws {
+      row["source"] = allowed(raw["source"],FleetQuotaPace.sources)
+      guard let rawPace = raw["pace"], !(rawPace is NSNull) else { return }
+      guard let observed = row["observed"] as? Int, QuotaPolicy.number(row["remainingPct"]) != nil,
+            input["stale"] as? Bool != true else { throw FleetTools.corrupt }
+      let at = inspectionAt ?? observed
+      row["pace"] = try FleetQuotaPace.project(rawPace,window:row,at:at)
+      if query.explainQuota, let raw = raw["explanation"] {
+        guard let explanation = raw as? ObjectMap,
+              let checked = QuotaExplanation.checked(explanation,window:row,at:at) else {
+          throw FleetTools.corrupt
+        }
+        row["explanation"] = checked
+      }
     }
     func add(_ names:String) { output.merge(fields(input,names)) { _,new in new } }
     func rows(_ source:String = "rows",_ transform:(ObjectMap) throws -> ObjectMap) rethrows {
@@ -416,29 +486,66 @@ struct FleetProjection {
       if query.details { output.merge(try history(input)) { _,new in new } }
       else { rows { fields($0,"start total") } }
     case .quotas, .resets:
+      var seen = [String:Set<Int>]()
       try rows("windows") { raw in
         let extra = query.quotaWait == true ? "validUntil" : "last300CompleteMinutesTokens"
         var row = fields(raw,"minutes observed reset usedPct remainingPct " + extra)
         row["state"] = state(raw)
         if query.quotaWait == nil { row["provider"] = allowed(raw["provider"],Self.providers) }
         row["account"] = try secret(raw["account"] ?? raw["key"],section:"account")
+        if quotaPace {
+          guard let account = row["account"] as? String, FleetID.valid(account),
+                query.selections?["--account"].map({ $0 == account }) != false,
+                let minutes = row["minutes"] as? Int, QuotaPolicy.windows.contains(minutes),
+                query.by == "all" || query.by == (minutes == 300 ? "5h" : "7d"),
+                seen[account,default:[]].insert(minutes).inserted else { throw FleetTools.corrupt }
+          try attachPace(raw,to:&row)
+        }
         return row
+      }
+      if query.explainQuota, query.selections?["--account"] != nil,
+         let raw = input["days"] as? ObjectMap, let windows = output["windows"] as? [ObjectMap] {
+        guard let at = inspectionAt ?? output["asOf"] as? Int else { throw FleetTools.corrupt }
+        output["days"] = try FleetQuotaPace.days(raw,query:query,windows:windows,at:at)
       }
     case .impact, .disk:
       add(Self.resource+" legacyProcessIO runtimeRead runtimeWritten runtimeReadSamples runtimeWrittenSamples")
       if query.selections?["--at"] != nil {
         add("sampleEnd seconds cpuPercent cpuCores memoryBytes tokens records")
+        output["power"] = try power(input["power"],in:output)
         output["tokensByModel"] = try models(input["tokensByModel"],dimension:"account-model",counts:false)
-      } else if query.details, let rows = input["series"] as? [ObjectMap] {
-        guard let from = input["from"] as? Int, let until = input["until"] as? Int,
-              from > 0, until > from, until-from <= 90*86400,
-              let samples = input["samples"] as? Int else { throw FleetTools.corrupt }
-        output["series"] = try ResourceSeries.checked(rows,range:from..<until,samples:samples)
+      } else {
+        if resourceScope, let raw = input["powerEnergy"], !(raw is NSNull) {
+          guard let from = output["from"] as? Int, let until = output["until"] as? Int,
+                from > 0, until > from, until-from <= 90*86400,
+                let energy = PowerEnergy.checked(raw,from:from,until:until) else { throw FleetTools.corrupt }
+          output["powerEnergy"] = energy.json
+        }
+        if query.details, let rows = input["series"] as? [ObjectMap] {
+          guard let from = input["from"] as? Int, let until = input["until"] as? Int,
+                from > 0, until > from, until-from <= 90*86400,
+                let samples = input["samples"] as? Int else { throw FleetTools.corrupt }
+          // Old controllers validate an exact graph schema. Keep the original
+          // non-power rows for those readers and for disk-only queries.
+          let points = resourceScope ? rows : rows.map { $0.filter { $0.key != "systemW" && $0.key != "aiW" } }
+          output["series"] = try ResourceSeries.checked(points,range:from..<until,samples:samples)
+        }
       }
     case .impactLive, .diskLive:
       add("cores sampleSeconds sampleSkew returnedCount")
+      output["power"] = try power(input["power"] ?? (input["impact"] as? ObjectMap)?["power"],in:output)
       let resource = "cpuPct cpuPctRaw memoryBytes readBps writeBps directWriteBps childWriteBps linkedProcesses childProcesses directProcesses cpuSamples memorySamples readSamples writeSamples sampleSkew"
-      sub("impact",resource + " physicalBytes availableBytes systemCPUPercent systemGPUPercent aiGPUMsPerSecond runtimeGPUMsPerSecond diskReadBps diskWriteBps includeChildren")
+      let scope = resourceScope ? " noAIDetected" : ""
+      sub("impact",resource + " physicalBytes availableBytes systemCPUPercent systemGPUPercent aiGPUMsPerSecond runtimeGPUMsPerSecond diskReadBps diskWriteBps includeChildren" + scope)
+      if resourceScope, var impact = output["impact"] as? ObjectMap {
+        let current = input["impact"] as? ObjectMap
+        impact["services"] = try FleetResourceSample.checkedServices(current?["services"])
+        if impact["noAIDetected"] is NSNull { impact["noAIDetected"] = nil }
+        output["impact"] = impact
+        if let absent = impact["noAIDetected"] as? NSNumber, absent.boolValue {
+          guard FleetResourceSample(output,shared:false).noAIDetected else { throw FleetTools.corrupt }
+        }
+      }
       sub("matched",resource + " processes")
       let source = query.by == "provider" ? "clients" : "rows"
       try rows(source) { raw in
@@ -619,6 +726,7 @@ struct FleetProjection {
       if query.name == .index { try FleetArchiveAction.backups(input,key:key,into:&output) }
     case .local: add("configured readable")
     case .accounts:
+      var accounts = Set<String>()
       try rows("accounts") { raw in
         var row = fields(raw,Self.token+" detected linked busy")
         row["account"] = try secret(raw["account"],section:"account")
@@ -627,9 +735,23 @@ struct FleetProjection {
           row["models"] = try models(raw["models"],dimension:"model",counts:true)
         }
         if let windows = raw["windows"] as? [ObjectMap] {
-          row["windows"] = windows.prefix(2).map { entry -> ObjectMap in
+          if quotaPace {
+            guard let account = row["account"] as? String, FleetID.valid(account),
+                  accounts.insert(account).inserted,
+                  query.selections?["--account"].map({ $0 == account }) != false,
+                  query.selections?["--provider"].map({ $0 == row["provider"] as? String }) != false else {
+              throw FleetTools.corrupt
+            }
+          }
+          var seen = Set<Int>()
+          row["windows"] = try windows.prefix(2).map { entry -> ObjectMap in
             var window = fields(entry,"minutes observed reset usedPct remainingPct")
             window["state"] = state(entry)
+            if quotaPace {
+              guard let minutes = window["minutes"] as? Int, QuotaPolicy.windows.contains(minutes),
+                    seen.insert(minutes).inserted else { throw FleetTools.corrupt }
+              try attachPace(entry,to:&window)
+            }
             return window
           }
         }

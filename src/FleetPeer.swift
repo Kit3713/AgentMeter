@@ -117,7 +117,8 @@ struct FleetPeer: Codable, Identifiable, Equatable {
   func request(setup:String?=nil, control:FleetRequest?=nil, controlTimeout:TimeInterval?=nil) -> Result<Data, Failure> {
     let seconds:TimeInterval
     if let controlTimeout {
-      guard control?.tool?.quotaWait == true, controlTimeout > 0, controlTimeout <= 55 else {
+      guard control?.tool?.quotaWait == true || control?.tool?.name == .timers,
+            controlTimeout > 0, controlTimeout <= 55 else {
         return .failure(.rejected)
       }
       seconds = controlTimeout
@@ -175,6 +176,16 @@ struct FleetReading: Codable {
   // Keep additions outside values. Version 1 controllers validate every
   // key in that numeric dictionary and ignore optional sibling properties.
   var cacheKnown:Int?, records:Int?
+  var pace:QuotaPace?
+
+  /// Match evidence to this exact window. Historical records may outlive the
+  /// rate, so validate on receipt and check freshness again when displaying.
+  func quotaPace(at now:Int) -> QuotaPace? {
+    guard let pace, values["uncapped"] == nil, current(now) else { return nil }
+    var window = values as ObjectMap
+    window["state"] = "fresh"
+    return QuotaPace.checked(pace.json,window:window,at:now)
+  }
   var cacheReading:CacheReading {
     let tokens = values["cached"].flatMap(Int.init(exactly:)) ?? -1
     return CacheReading(tokens,known:cacheKnown,records:records ?? values["records"].flatMap(Int.init(exactly:)))
@@ -195,6 +206,7 @@ struct FleetReading: Codable {
     }
     guard FleetTool(id:tool).valid, values.allSatisfy({ Self.allowed.contains($0.key) && $0.value.isFinite && abs($0.value)<=1e16 }) else { return false }
     if let model, !FleetModel(tool:tool,model:model,input:0,cached:0,output:0).valid { return false }
+    if let pace, group != "quotas" || quotaPace(at:pace.asOf) == nil { return false }
     if cacheKnown != nil || records != nil {
       guard ["usage","models","agents"].contains(group),
             FleetCacheCoverage.valid(known:cacheKnown,records:cacheReading.records,
@@ -279,6 +291,8 @@ struct FleetAccount:Identifiable {
 
 extension MachineReport {
   mutating func capture(_ sample:Impact,_ meter:Meter,_ modelsEnabled:Bool) {
+    if waiting == nil { waiting = FleetWaiting.capture(meter,sample) }
+    if platform == "Linux" { serviceMetrics = sample.load.serviceMetrics }
     var result=[String:[FleetReading]]()
     let families=["Codex","Claude","Antigravity","Antigravity","Grok","Other","Local AI"]
     func family(_ i:Int) -> String { families[sources[i].kind] }
@@ -290,10 +304,12 @@ extension MachineReport {
       return row
     }
     func add(_ group:String,_ tool:String,_ values:[String:Double],_ model:String?=nil,
-             account:Int?=nil,cache:CacheReading?=nil) {
+             account:Int?=nil,cache:CacheReading?=nil,pace:QuotaPace?=nil) {
       if (result[group]?.count ?? 0)>=96 { truncated=true; return }
       var row=FleetReading(tool:tool,model:modelsEnabled ? model : nil,values:values,
                            cacheKnown:cache?.known,records:cache?.records)
+      row.pace = pace
+      if pace != nil && row.quotaPace(at:timestamp) == nil { row.pace = nil }
       if let i=account,sources[i].kind<=1 { row.account=sources[i].fleetID ?? keys[i] }
       if !row.valid(group) { row.model=nil }
       if row.valid(group) { result[group,default:[]].append(row) }
@@ -334,7 +350,7 @@ extension MachineReport {
         guard let q=meter.limit(i,uncapped ? 10080 : minutes), q.valid(timestamp) else { continue }
         var row=["sourceIndex":Double(sources[i].kind),"minutes":Double(minutes),"observed":Double(q.time),"reset":Double(q.reset)]
         if uncapped { row["uncapped"]=1 } else { row["usedPct"]=q.used; row["remainingPct"]=q.leftPct }
-        add("quotas",family(i),row,account:i)
+        add("quotas",family(i),row,account:i,pace:uncapped ? nil : meter.pace(i,minutes,at:timestamp))
       }
     }
     for p in sample.rows {
@@ -376,6 +392,20 @@ enum FleetHub {
   // Keep the pause marker independent of the registration and cached readings.
   static func marker(_ peer:FleetPeer) -> URL { root.appendingPathComponent(peer.id+".paused") }
   static func paused(_ peer:FleetPeer) -> Bool { peer.valid && fm.fileExists(atPath:marker(peer).path) }
+  /// Freeze the connection state once per query. A pause on an SSH alias
+  /// also covers reports received through that hub, but does not invalidate
+  /// an independent shared-folder observation with the same label.
+  struct Pauses {
+    private let ids:Set<String>
+    init(_ peers:[FleetPeer] = FleetHub.list()) {
+      ids = Set(peers.filter(FleetHub.paused).map { $0.id.lowercased() })
+    }
+    func contains(_ host:String, via route:String?) -> Bool {
+      if route == "ssh" { return ids.contains(host.lowercased()) }
+      guard let route, route.hasPrefix("hub:") else { return false }
+      return ids.contains(String(route.dropFirst(4)).lowercased())
+    }
+  }
   static func pause(_ peer:FleetPeer,_ value:Bool) throws {
     guard list().contains(peer) else { throw FleetPeer.Failure.rejected }
     guard value != paused(peer) else { return }
@@ -389,6 +419,7 @@ enum FleetHub {
       _ = try FleetControlCommand.run(["revoke",peer.id,"--expected",policy.revision,"--apply"],now:epoch())
     }
     try fm.removeItem(at:config(peer))
+    ActivityReceipts.clear(peer.id)
     FleetRetry.clear(peer)
     if paused(peer) { try fm.removeItem(at:marker(peer)) }
     if peer.hub==true && fm.fileExists(atPath:HubRole.bundle(peer).path) { try fm.removeItem(at:HubRole.bundle(peer)) }
@@ -401,13 +432,19 @@ enum FleetHub {
     let last=MachineReport.read(dest)
     if let last, last.timestamp>received.timestamp && last.fresh(epoch()) { return }
     guard try FleetPolicy.load()?.accepts(received) != false else { throw FleetPeer.Failure.rejected }
-    var history = last?.machineID == received.machineID ? last?.history ?? [] : []
+    let same = last?.machineID == received.machineID && last?.platform == received.platform && last?.id == received.id
+    var history = same ? last?.history ?? [] : []
+    var system = same ? last?.systemHistory ?? [] : []
+    var watts = same ? last?.powerHistory ?? [] : []
     var report = received
     report.includeHistory(&history)
+    report.includeSystemHistory(&system)
+    report.includePowerHistory(&watts)
     let data=try JSONEncoder().encode(report)
     guard data.count<=524288, report.valid else { throw FleetPeer.Failure.rejected }
     try HubRole.write(data,dest)
     if !list().contains(peer) { try? fm.removeItem(at:dest); return }
+    ActivityReceipts.record(last,replacingWith:report)
     try FleetTimeline.record(.init(items:[report], connections:[peer.id:"ssh"]), now: epoch())
   }
   static func pull(_ peer: FleetPeer, automatic: Bool = false) -> Result<Void, FleetPeer.Failure> {
@@ -451,12 +488,14 @@ enum FleetHub {
       catch { return .failure(.storage) }
     }
   }
-  static let groups=["hosts","providers","history","diagnostics","accounts"]+FleetReading.groups
+  static let groups=["hosts","providers","history","diagnostics","accounts","waiting"]+FleetReading.groups
   static let guide="""
   agentmeter fleet                        Cached totals, no SSH requests
   agentmeter fleet --by agents --limit 3 --json
   agentmeter fleet --by models --host msi --filter Claude --details --json
-  agentmeter fleet --by hosts|providers|accounts|usage|models|agents|quotas|processes|history|diagnostics
+  agentmeter fleet --by waiting [--host HOST|@local] --json
+    Current verified decisions by computer and tool. Unknown coverage is separate from zero.
+  agentmeter fleet --by hosts|providers|accounts|usage|models|agents|quotas|processes|history|diagnostics|waiting
     [--host HOST] [--filter TEXT] [--limit 1..100] [--details] [--json]
   agentmeter fleet add HOST [--windows] [--no-models]
   \(RemoteSetup.help)
@@ -628,6 +667,11 @@ enum FleetHub {
           $0.id.lowercased() == p.id || ($0.machineID != nil && $0.machineID == inventory.directAliases[p.id])
         })}.map(\.id)]
       if inventory.unavailable || inventory.ignored>0 { out["incomplete"]=true }
+      if group=="waiting" {
+        let missing = Set(out["missing"] as? [String] ?? [])
+        return try FleetWaiting.queue(inventory:inventory,reports:reports,missing:peers.filter { missing.contains($0.id) },
+                                      host:host,filter:filter,limit:limit,now:now)
+      }
       if group=="hosts" {
         out["tokens"]=total.tokens; out["estimatedAgents"]=total.estimatedAgents; out["estimatedUSD"]=total.estimatedUSD
         out["aiCPUPercent"]=total.aiCPUPercent; out["memoryBytes"]=total.memoryBytes
@@ -702,6 +746,10 @@ enum FleetHub {
             var fields:[String:Any]=["tool":row.tool]
             fields["model"]=row.model
             fields["account"]=row.account
+            if group == "quotas", let pace = row.quotaPace(at:now) {
+              fields["pace"] = pace.json
+              fields["paceDisplay"] = pace.display(at:now)
+            }
             for (key,value) in v where detailed || ["total","output","estimatedUSD","running","last15mUncached","cpuPct","memoryBytes","minutes","remainingPct","reset","uncapped","sourceIndex"].contains(key) { fields[key]=value }
             if ["usage","models","agents"].contains(group) {
               fields["cached"]=v["cached"]

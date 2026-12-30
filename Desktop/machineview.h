@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dashboardtheme.h"
+#include "timerpanel.h"
 #include <QtWidgets>
 #include <functional>
 
@@ -42,6 +43,15 @@ inline QJsonObject localMachine() {
     return {{"host","@local"},{"selectionKey","@local"},{"local",true},{"label","This computer"}};
 }
 
+// The reporter's wait proof expires before a general machine heartbeat.
+inline bool activeWait(const QJsonObject &item,qint64 now=QDateTime::currentSecsSinceEpoch()) {
+    const auto observed=item.value("observed").toInteger(), until=item.value("validUntil").toInteger();
+    const auto count=item.value("count").toInt();
+    return item.value("state")=="current" && count>0 && count<=65536 &&
+           observed>0 && observed<=now+5 && until>observed && until<=observed+91 && now<until &&
+           !item.value("summary").toString().isEmpty();
+}
+
 class MachineOverview final : public QWidget {
     Q_DISABLE_COPY_MOVE(MachineOverview)
     Q_DECLARE_TR_FUNCTIONS(MachineOverview)
@@ -57,6 +67,8 @@ class MachineOverview final : public QWidget {
     }
 public:
     std::function<void(const QJsonObject &)> open;
+    std::function<void(const QJsonObject &)> openWaiting;
+    std::function<void(const QJsonObject &)> openTimers;
     explicit MachineOverview(QWidget *parent=nullptr) : QWidget(parent) {
         setObjectName("machineOverview");
         rows->setContentsMargins(0,0,0,0);
@@ -95,13 +107,56 @@ public:
             const auto summary=here ? local : row.value("overview").toString();
             if (!summary.isEmpty()) info->addWidget(line(summary,"machineReadings"));
             box->addLayout(info,1);
+            const auto wait=row.value("waiting").toObject();
+            const auto now=QDateTime::currentSecsSinceEpoch();
+            const auto clocks=row.value("timers").toObject();
+            const auto until=row.value("freshUntil").toInteger();
+            const bool past=!here && (!row.value("fresh").toBool() || until<=now);
+            const Watchdogs::Summary timers(clocks,past,now);
+            if (timers.available && (timers.active || timers.expired)) {
+                auto *state=line(tr("Timers · %1").arg(timers.text()),"timerOverview");
+                if (timers.due()) state->setStyleSheet(QStringLiteral("color:%1;").arg(warning.name()));
+                info->addWidget(state);
+                const auto cutoff=timers.next>now && (here || timers.next<until) ? timers.next : until;
+                if (!past && cutoff>now) QTimer::singleShot(std::chrono::seconds(cutoff-now),Qt::PreciseTimer,state,[state,clocks] {
+                    state->setStyleSheet({});
+                    state->setText(tr("Timers · %1").arg(Watchdogs::Summary(clocks,true).text()));
+                });
+            }
+            if ((here || row.value("state")=="fresh") && activeWait(wait,now)) {
+                auto *pending=new QPushButton(wait.value("summary").toString());
+                pending->setObjectName("openMachineWaits");
+                pending->setAccessibleName(name+" · "+wait.value("summary").toString());
+                pending->setToolTip(tr("Show waiting sessions on %1").arg(name));
+                pending->setProperty("host",row.value("host").toString());
+                connect(pending,&QPushButton::clicked,this,[this,row,wait] {
+                    if (openWaiting && activeWait(wait)) openWaiting(row);
+                });
+                QTimer::singleShot(int(wait.value("validUntil").toInteger()-now)*1000,
+                                   Qt::PreciseTimer,pending,&QWidget::hide);
+                box->addWidget(pending,0,Qt::AlignVCenter);
+            } else title->setToolTip(wait.value("state")=="current" && wait.value("count").toInt()>0
+                ? tr("Wait report expired"):wait.value("summary").toString(tr("Wait status unavailable")));
             auto *view=new QPushButton(tr("Open"));
             view->setObjectName("openMachine");
             view->setAccessibleName(tr("Open %1").arg(name));
             view->setProperty("host",row.value("host").toString());
             view->setCursor(Qt::PointingHandCursor);
             connect(view,&QPushButton::clicked,this,[this,row] { if (open) open(row); });
-            box->addWidget(view,0,Qt::AlignVCenter);
+            auto *controls=new QVBoxLayout;
+            controls->setAlignment(Qt::AlignVCenter);
+            controls->addWidget(view);
+            if (openTimers && (here || (row.value("mode")=="managed" && row.value("enrolled").toBool()))) {
+                auto *button=new QPushButton(tr("Timers…"));
+                button->setObjectName("openMachineTimers");
+                button->setAccessibleName(tr("Timers for %1").arg(name));
+                button->setProperty("host",row.value("host").toString());
+                button->setToolTip(here ? tr("View and set timers on this computer.") :
+                    tr("Read timers for %1 with a timers grant. Changes require separate review.").arg(name));
+                connect(button,&QPushButton::clicked,this,[this,row] { if (openTimers) openTimers(row); });
+                controls->addWidget(button);
+            }
+            box->addLayout(controls);
             rows->addWidget(card);
             if (!focus.isEmpty() && focus==card->property("key").toString()) view->setFocus();
         }

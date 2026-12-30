@@ -32,7 +32,8 @@ extension QuotaBridge {
       return i
     }
     func merge(_ incoming: [Sample], at: Int) -> ObjectMap {
-      ["windows":windows(previous + incoming, now:at)]
+      let updates = payload["updates"] as? ObjectMap ?? [:]
+      return ["windows":windows(previous + incoming,now:at,retaining:[updates,input])]
     }
     switch action {
     case "select-profile":

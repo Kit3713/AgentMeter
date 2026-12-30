@@ -26,6 +26,35 @@ enum FleetBridge {
 
   static func respond(_ payload: [String: Any], now: Int) throws -> [String: Any] {
     switch payload["fleetAction"] as? String {
+    case "localPresentation":
+      guard let raw = payload["impact"] as? ObjectMap, let t = payload["timestamp"] as? Int,
+            let cores = payload["cores"] as? Int, (1...65_536).contains(cores),
+            let platform = payload["platform"] as? String, ["Linux","Windows","macOS"].contains(platform),
+            let disk = payload["disk"] as? Bool else { throw invalid }
+      let sample = Impact.desktop(raw,at:t,cores:cores)
+      guard var result = FleetActivityPresentation.local(sample,platform:platform,disk:disk,at:now) else {
+        throw unavailable
+      }
+      if !disk, let p = sample.load.power, let prior = payload["powerSamples"] as? [ObjectMap] {
+        var timeline = [Int:[Int]](), previous = 0
+        var energy = PowerEnergy(from:max(0,t+1-3600),until:t+1)
+        for item in prior.suffix(3600) {
+          guard let end = QuotaPolicy.number(item["timestamp"]) as? Int, (t-3599..<t).contains(end),
+                end > previous,
+                let seconds = QuotaPolicy.number(item["sampleSeconds"])?.doubleValue,
+                (0.1...95).contains(seconds), let sample = PowerSample.checked(item["power"]),
+                let point = MachineReport.powerPoint(sample,at:end) else { continue }
+          previous = end
+          timeline[end/60] = point
+          energy.add(sample,at:end,seconds:seconds)
+        }
+        energy.add(sample.load)
+        timeline[t/60] = MachineReport.powerPoint(p,at:t)
+        let points = timeline.keys.sorted().suffix(60).compactMap { timeline[$0] }
+        result["power"] = PowerPresentation.current(p,at:t,seconds:sample.load.seconds,history:points,
+                                                     hour:energy.samples > 1 ? energy : nil)
+      }
+      return result
     case "machineHelp":
       if payload["json"] as? Bool == true {
         let schema = Report.commandSchema(compact:payload["compact"] as? Bool == true,desktop:true)
@@ -47,7 +76,12 @@ enum FleetBridge {
             let peer = FleetHub.list().first(where: { $0.id == id }) else { throw invalid }
       switch FleetHub.pull(peer, automatic: payload["automatic"] as? Bool == true) {
       case .success: return ["status": "ok"]
-      case .failure(let reason): return ["status": reason.rawValue]
+      case .failure(let reason):
+        var reply:ObjectMap = ["status":reason.rawValue]
+        if reason == .missing { reply["cliMissing"] = true }
+        if reason == .deferred { reply["deferred"] = true }
+        if reason == .revoked { reply["revoked"] = true }
+        return reply
       }
     case "recordFolder":
       if let folder = MachineReport.folder { try FleetTimeline.recordFolder(folder, now: now) }
@@ -82,7 +116,14 @@ enum FleetBridge {
       return try object(capture(payload,now:now))
     case "decode":
       var row = try report(payload)
-      if payload["snapshot"] as? Bool != true { row.readings = nil; row.truncated = nil }
+      if payload["snapshot"] as? Bool != true {
+        row.readings = nil
+        row.truncated = nil
+        row.waiting = nil
+        row.serviceMetrics = nil
+        row.timers = nil
+        row.powerEnergy = nil
+      }
       let total = FleetSummary([row], now: row.timestamp)
       return ["report": try object(row), "tokens": total.tokens, "agents": total.estimatedAgents]
     case "history":
@@ -91,14 +132,22 @@ enum FleetBridge {
       guard [16_384, 524_288].contains(limit) else { throw invalid }
       var history = payload["history"] as? [[Int]] ?? []
       guard history.count <= 60, history.allSatisfy({ $0.count == 5 }) else { throw invalid }
+      var system = payload["systemHistory"] as? [[Int]] ?? []
+      guard system.count <= 60, system.allSatisfy({ $0.count == 5 }) else { throw invalid }
+      var watts = payload["powerHistory"] as? [[Int]] ?? []
+      guard watts.count <= 60, watts.allSatisfy({ $0.count == 5 }) else { throw invalid }
       row.includeHistory(&history)
+      row.includeSystemHistory(&system)
+      row.includePowerHistory(&watts)
       guard row.valid else { throw invalid }
       while history.count > 1 {
         if try JSONEncoder().encode(row).count <= limit { break }
         history.removeFirst()
         row.history = history
+        if system.count > 1 { system.removeFirst(); row.systemHistory = system }
+        if watts.count > 1 { watts.removeFirst(); row.powerHistory = watts }
       }
-      return ["history": history]
+      return ["history": history,"systemHistory":system,"powerHistory":watts]
     case "publish":
       let row = try report(payload)
       guard let role = HubRole.load(), role.name == row.id, row.fresh(now) else { throw unavailable }
@@ -138,6 +187,8 @@ enum FleetBridge {
       impact = Impact(load: load, rows: [], notes: [])
     }
     var row = MachineReport(name: name, platform: os, sample: impact)
+    if snapshot { row.includeHourEnergy() }
+    row.setCollection(source:payload["desktop"] as? Bool == true ? "desktop" : "on-demand",snapshot:snapshot)
     row.tokensPartial = payload["partial"] as? Bool == true || payload["meter"] == nil
     if let input = payload["meter"] {
       let meter = try decode(Meter.self, input)
@@ -174,6 +225,7 @@ enum FleetBridge {
       fields["fresh"] = r.fresh(now)
       fields["ageSeconds"] = now - r.timestamp
       if decorated {
+        fields["freshUntil"] = r.timestamp + 151
         if r.fresh(now), let usage = r.savings { fields["localComparison"] = usage.comparison(display: true) }
         fields["diagnostics"] = r.diagnostics(at: now).map { diagnostic -> [String:Any] in
           var row = diagnostic.fields(true)

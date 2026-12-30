@@ -13,6 +13,10 @@ struct FleetFinanceFacts:Codable,Equatable {
   let bytes:Int
   var plans:Int?, bills:Int?, budgets:Int?, allocations:Int?
   var apiBudgetCents:Int?, warnPct:Double?, usdPerKWh:Double?
+  var monthlyKWhBudget:Double?
+  var idleWatts:Double?, loadWatts:Double?
+  var electricityBudgetCents:Int?, electricityWarnPct:Double?
+  var localBudgetCents:Int?, localWarnPct:Double?
   var purchaseCents:Int?, months:Int?, from:String?, allocationPct:Double?
   var revisions:Int?, changes:Int?, lastEffective:Int?
 
@@ -32,6 +36,17 @@ struct FleetFinanceFacts:Codable,Equatable {
       budgets = settings.budgets?.count ?? 0
       allocations = settings.allocations?.count ?? 0
       usdPerKWh = settings.local?.usdPerKWh
+      monthlyKWhBudget = settings.local?.monthlyKWhBudget
+      idleWatts = settings.local?.idleWatts
+      loadWatts = settings.local?.loadWatts
+      if let item = settings.budgets?.first(where:{ $0.basis == "electricity" }) {
+        electricityBudgetCents = item.limitCents
+        electricityWarnPct = item.warnPct ?? 80
+      }
+      if let item = settings.budgets?.first(where:{ $0.basis == "local" }) {
+        localBudgetCents = item.limitCents
+        localWarnPct = item.warnPct ?? 80
+      }
       if let item = settings.budgets?.first(where:{ $0.basis == "api" && $0.project == nil }) {
         apiBudgetCents = item.limitCents
         warnPct = item.warnPct ?? 80
@@ -52,18 +67,27 @@ struct FleetFinanceFacts:Codable,Equatable {
             (n == 0) == (lastEffective == nil),
             lastEffective.map({ (0...32_503_680_000).contains($0) }) != false else { return false }
       return plans == nil && bills == nil && budgets == nil && allocations == nil && apiBudgetCents == nil &&
+        monthlyKWhBudget == nil && idleWatts == nil && loadWatts == nil &&
+        electricityBudgetCents == nil && electricityWarnPct == nil &&
+        localBudgetCents == nil && localWarnPct == nil &&
         warnPct == nil && usdPerKWh == nil && purchaseCents == nil && months == nil && from == nil && allocationPct == nil
     }
     guard kind == "finance", revisions == nil, changes == nil, lastEffective == nil,
           let plans, (0...256).contains(plans), let bills, (0...8192).contains(bills),
           let budgets, (0...128).contains(budgets), let allocations, (0...8192).contains(allocations),
-          (apiBudgetCents == nil) == (warnPct == nil), apiBudgetCents == nil || budgets > 0,
+          (apiBudgetCents == nil) == (warnPct == nil),
+          (electricityBudgetCents == nil) == (electricityWarnPct == nil),
+          (localBudgetCents == nil) == (localWarnPct == nil),
           (purchaseCents == nil) == (months == nil), (purchaseCents == nil) == (from == nil),
           (purchaseCents == nil) == (allocationPct == nil) else { return false }
     // Use exactly the local validators for money, term, date and percentages.
     var values = FinanceSettings()
-    if let cents = apiBudgetCents { values.budgets = [.init(basis:"api",limitCents:cents,warnPct:warnPct)] }
-    values.local = .init(usdPerKWh:usdPerKWh)
+    values.budgets = [("api",apiBudgetCents,warnPct),("local",localBudgetCents,localWarnPct),
+                      ("electricity",electricityBudgetCents,electricityWarnPct)].compactMap { basis,amount,pct in
+      amount.map { .init(basis:basis,limitCents:$0,warnPct:pct) }
+    }
+    guard (values.budgets?.count ?? 0) <= budgets else { return false }
+    values.local = .init(usdPerKWh:usdPerKWh,monthlyKWhBudget:monthlyKWhBudget,idleWatts:idleWatts,loadWatts:loadWatts)
     if let purchaseCents, let months, let from {
       values.local?.hardware = .init(purchaseCents:purchaseCents,months:months,from:from,allocationPct:allocationPct)
     }
@@ -75,6 +99,16 @@ struct FleetFinanceFacts:Codable,Equatable {
     func money(_ cents:Int) -> String { "\(cents / 100)." + (cents % 100 < 10 ? "0" : "") + "\(cents % 100) USD" }
     var text = "\(plans ?? 0) plans · \(bills ?? 0) bills · \(budgets ?? 0) budgets · \(allocations ?? 0) allocations"
     if let cents = apiBudgetCents, let warnPct { text += " · API budget \(money(cents)) at \(warnPct)%" }
+    if let value = monthlyKWhBudget { text += " · Energy budget \(FinanceSettings.Local.limitText(value)) kWh" }
+    if let idleWatts, let loadWatts {
+      text += " · Power calibration \(FinanceSettings.Local.limitText(idleWatts)) W idle, \(FinanceSettings.Local.limitText(loadWatts)) W CPU load"
+    }
+    if let cents = electricityBudgetCents, let pct = electricityWarnPct {
+      text += " · Electricity budget \(money(cents)) at \(pct)%"
+    }
+    if let cents = localBudgetCents, let pct = localWarnPct {
+      text += " · Operating budget \(money(cents)) at \(pct)%"
+    }
     if let usdPerKWh { text += " · \(usdPerKWh) USD/kWh" }
     if let purchaseCents, let months, let from, let allocationPct {
       text += " · Hardware \(money(purchaseCents)), \(months) months from \(from) at \(allocationPct)%"
@@ -88,6 +122,13 @@ struct FleetFinanceFacts:Codable,Equatable {
     result["budgets"] = budgets
     result["allocations"] = allocations
     result["apiBudgetCents"] = apiBudgetCents
+    result["monthlyKWhBudget"] = monthlyKWhBudget
+    result["idleWatts"] = idleWatts
+    result["loadWatts"] = loadWatts
+    result["electricityBudgetCents"] = electricityBudgetCents
+    result["electricityWarnPct"] = electricityWarnPct
+    result["localBudgetCents"] = localBudgetCents
+    result["localWarnPct"] = localWarnPct
     result["warnPct"] = warnPct
     result["usdPerKWh"] = usdPerKWh
     result["purchaseCents"] = purchaseCents

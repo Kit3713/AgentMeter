@@ -190,7 +190,7 @@ enum LabDevices {
     var devices = [LabDevice]()
     var adapters = [String: String]()
     var truncated = false
-    let impact = ExecutionSnapshot.read(Impact.self, Impact.file)
+    let impact = ResourceCapture.savedImpact(at:now)
     #if os(macOS)
     if let state = am_gpu_create() {
       defer { am_gpu_free(state) }

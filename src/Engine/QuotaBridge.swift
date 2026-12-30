@@ -41,6 +41,19 @@ enum QuotaPolicy {
     return allowStale ? rows : rows.filter { $0.value.valid(now) }
   }
 
+  /// A recent weekly receipt cannot conceal a short-window reset. An
+  /// enabled account check can yield to local receipts only when all
+  /// applicable windows are still covered by the same profile.
+  static func coveredByReceipts(_ index:Int,five:Sample?,week:Sample?,now:Int,cadence:Int) -> Bool {
+    func recent(_ row:Sample?,duration:Int) -> Bool {
+      guard let row, row.provider == index, row.minutes == duration, row.feed == nil,
+            row.valid(now), now-row.time < min(120,cadence) else { return false }
+      return true
+    }
+    return recent(week,duration:10080) && (recent(five,duration:300) ||
+      noFiveHourCap(index,five:five,week:week,now:now) != nil)
+  }
+
   static func noFiveHourCap(_ index: Int, five: Sample?, week: Sample?, now: Int) -> String? {
     guard supported(index), five?.valid(now) != true,
           let week, week.provider == index, week.minutes == 10080,
@@ -85,7 +98,8 @@ enum QuotaBridge {
     observations(input).filter { $0.valid(now) }
   }
 
-  static func windows(_ values: [Sample], now: Int) -> [String: Any] {
+  static func windows(_ values: [Sample], now: Int, history:History? = nil,
+                      retaining prior:[ObjectMap] = []) -> [String: Any] {
     let latest = QuotaPolicy.latest(values, now:now)
     var result = [String: Any]()
     for (name, value) in latest {
@@ -93,6 +107,29 @@ enum QuotaBridge {
         "provider": displayName(value.provider), "minutes": value.minutes, "usedPct": value.used,
         "remainingPct": value.leftPct, "reset": value.reset, "observed": value.time, "source": value.origin
       ]
+      row["validUntil"] = value.quotaDeadline
+      var pace = history?.pace(value,at:now)
+      // A Qt refresh can merge a receipt with the desktop's newer view.
+      // Keep only a verified match and always regenerate its display text.
+      if history == nil {
+        for source in prior {
+          guard let previous = source[name] as? ObjectMap, previous["source"] as? String == value.origin,
+                previous["plan"] as? String == value.weeklyOnlyPlan,
+                QuotaPolicy.number(previous["minutes"]) as? Int == value.minutes,
+                QuotaPolicy.number(previous["observed"]) as? Int == value.time,
+                QuotaPolicy.number(previous["reset"]) as? Int == value.reset,
+                QuotaPolicy.number(previous["usedPct"])?.doubleValue == value.used,
+                let raw = previous["pace"] as? ObjectMap,
+                let retained = QuotaPace.checked(raw,window:row,at:now),
+                retained.validUntil <= (value.quotaDeadline ?? 0) else { continue }
+          pace = retained
+          break
+        }
+      }
+      if let pace {
+        row["pace"] = pace.json
+        row["paceDisplay"] = pace.display(at:now)
+      }
       if value.minutes == 10080,
          let plan = QuotaPolicy.noFiveHourCap(value.provider, five:nil, week:value, now:now) {
         row["plan"] = plan
@@ -100,6 +137,23 @@ enum QuotaBridge {
         if latest[five] == nil { result[five] = ["plan":plan,"uncapped":true] as ObjectMap }
       }
       result[name] = row
+    }
+    if history != nil || !prior.isEmpty {
+      for provider in Set(latest.values.map(\.provider)) {
+        let names = QuotaPolicy.windows.map { key(provider,$0) }
+        let windows:[ObjectMap] = zip(names,QuotaPolicy.windows).compactMap { name, minutes in
+          guard var row = result[name] as? ObjectMap else { return nil }
+          row["minutes"] = minutes
+          row["provider"] = displayName(provider)
+          return row
+        }
+        guard let plan = QuotaGuidance.plan(windows,at:now) else { continue }
+        for name in names {
+          guard var row = result[name] as? ObjectMap, row["usedPct"] != nil else { continue }
+          row["planGuidance"] = plan
+          result[name] = row
+        }
+      }
     }
     return result
   }
@@ -141,15 +195,28 @@ enum QuotaBridge {
     return values
   }
 
+  static func localReceipts(at now:Int) -> [Sample] {
+    sources.indices.filter { sources[$0].kind == 1 && sources[$0].enabled }
+      .flatMap { receipts($0,now:now) }
+  }
+
   static func local(_ input: [String: Any], now: Int, samples incoming: [Sample] = [],
-                    history: History? = nil) throws -> [String: Any] {
-    var values = observations(input) + incoming
-    for i in sources.indices where sources[i].kind == 1 && sources[i].enabled {
-      values += receipts(i, now:now)
-    }
-    let selected = QuotaPolicy.latest(values, now:now, allowStale:true).values.filter { $0.time <= now+5 }
+                    history: History? = nil, receipts captured:[Sample]? = nil) throws -> [String: Any] {
+    // A live account check can correct an indexed value in the same second.
+    var values = incoming + observations(input)
+    values += captured ?? localReceipts(at:now)
+    var selected = QuotaPolicy.latest(values, now:now, allowStale:true).values.filter { $0.time <= now+5 }
     // Persist expired corrections in the snapshot, never as live percentages.
-    if let history { for sample in selected { history.observe(sample) } }
-    return windows(selected, now:now)
+    if let history {
+      selected = selected.map { sample in
+        let key = "\(sample.provider)-\(sample.minutes)"
+        // A corrected deadline may have passed before a different feed
+        // refreshes. The older, longer-lived reading must stay retired.
+        if let prior = history.quotas[key]?.last, prior.time > sample.time, prior.time <= now+5 { return prior }
+        history.observe(sample)
+        return history.quotas[key]?.last ?? sample
+      }
+    }
+    return windows(selected, now:now,history:history,retaining:[input])
   }
 }

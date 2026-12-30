@@ -9,6 +9,8 @@
 struct FleetSavedRoute {
     QString name, revision, host, target, tool, detail, filterBy, filter;
     bool liveOnly = false, wholeSamples = false;
+    QJsonObject explanationFilters;
+    QJsonObject timerFilters;
     static bool validName(const QString &value) {
         static const QRegularExpression pattern("\\A[a-z][a-z0-9_-]{0,47}\\z");
         return pattern.match(value).hasMatch();
@@ -50,9 +52,32 @@ struct FleetSavedRoute {
             row.value("state")!="ready" || row.value("host")!=machine || row.value("machineID")!=identity ||
             tool.isEmpty() || words.join(' ')!=tool) return {};
         const auto q = row.value("query").toObject();
+        QJsonObject explanation;
+        if (tool=="quotas" && args.contains("--explain")) {
+            explanation["--explain"]=QString();
+            if (args.contains("--latest")) explanation["--latest"]=QString();
+            for (qsizetype i=0;i<args.size();++i) if (args.at(i)=="--account") {
+                if (i+1>=args.size() || !validID(args.at(i+1).toString())) return {};
+                explanation["--account"]=args.at(i+1);
+            }
+        }
+        QJsonObject timers;
+        if (tool=="timers") {
+            if (args.contains("--details")) timers["--details"]=QString();
+            for (qsizetype i=0;i<args.size();++i) {
+                const auto key=args.at(i).toString();
+                if (key!="--timer" && key!="--offset") continue;
+                if (++i>=args.size() || timers.contains("--timer") || timers.contains("--offset")) return {};
+                const auto value=args.at(i).toString();
+                if (key=="--timer") {
+                    if (!validID(value)) return {};
+                } else if (value!=QString::number(value.toInt()) || value.toInt()<0 || value.toInt()>255) return {};
+                timers[key]=value;
+            }
+        }
         return {name,revision,machine,identity,tool,describe(args),q.value("filterBy").toString(),q.value("filter").toString(),
             row.value("liveOnly").toBool() || args.contains("--sample") || args.contains("--plan-windows"),
-            tool=="storage writers" && args.contains("--whole-samples")};
+            tool=="storage writers" && args.contains("--whole-samples"),explanation,timers};
     }
     bool active() const { return !name.isEmpty(); }
     bool matches(const QJsonObject &result) const {
@@ -269,7 +294,7 @@ class FleetFiltersDialog final : public QDialog {
 public:
     using Selections = QMap<QString,QString>;
     static QStringList fields(const QJsonObject &entry) {
-        static const QStringList choices{"--account","--session","--helper","--model","--agent","--project",
+        static const QStringList choices{"--account","--timer","--session","--helper","--model","--agent","--project",
             "--task","--provider","--hour","--weekday","--state","--scope","--sort","--runtime","--left",
             "--right","--vary","--root","--rule","--severity","--bucket","--pid"};
         static const QStringList flags{"--calendar","--latest","--models","--details","--sample","--plan-windows","--unassigned-project",
@@ -280,6 +305,7 @@ public:
         const auto bounds = entry.value("bounds").toObject();
         for (const auto &field : choices) if (options.value(field).isArray()) list << field;
         for (const auto &field : flags) if (switches.contains(field)) list << field;
+        if (entry.value("name")=="quotas" && switches.contains("--explain")) list << "--explain";
         if (entry.value("name")=="storage writers" && switches.contains("--whole-samples")) list << "--whole-samples";
         for (const auto &field : {"--at","--offset","--compare-since","--compare-until"})
             if (bounds.value(field).toArray().size()==2) list << field;
@@ -326,6 +352,8 @@ public:
         }
         if (entry.value("name")=="accounts" && selected.contains("--account") && selected.contains("--provider"))
             return tr("Choose either an account or a provider.");
+        if (entry.value("name")=="timers" && selected.contains("--timer") && selected.contains("--offset"))
+            return tr("Clear the offset before selecting one timer.");
         if (selected.contains("--left") || selected.contains("--right")) {
             if (selected.contains("--details")) return tr("Clear details before comparing model groups.");
             if (!selected.contains("--left") || !selected.contains("--right") || selected.value("--left")==selected.value("--right"))
@@ -429,6 +457,8 @@ private:
         const auto choices = entry.value("filters").toObject().value(key).toArray();
         if (entry.value("switches").toArray().contains(key)) {
             if (key=="--plan-windows") label = tr("Plan windows (costs + insights)");
+            if (key=="--explain") label = tr("Explain allowance changes");
+            if (key=="--details" && entry.value("name")=="timers") label = tr("Condition timers (timers + insights)");
             if (key=="--whole-samples") label = tr("Use only samples entirely inside the period");
             if (entry.value("liveOnlySwitches").toArray().contains(key)) label += tr(" · Live read only");
             auto *flag = new QCheckBox(label);

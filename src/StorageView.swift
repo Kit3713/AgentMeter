@@ -397,6 +397,29 @@ struct StorageBalanceDisplay {
   }
 }
 
+/// Only the engine's fixed metadata labels belong in this breakdown.
+struct StorageRetainedDisplay {
+  let item: ObjectMap
+  let rows: [ObjectMap]
+  init?(_ parent: ObjectMap) {
+    guard let item = parent["retained"] as? ObjectMap, item["source"] as? String == "file-metadata",
+          let scope = StorageRetained.Scope(rawValue: item["scope"] as? String ?? "") else { return nil }
+    let rows = (item["rows"] as? [ObjectMap] ?? []).filter {
+      guard let group = StorageRetained.Group(rawValue: $0["name"] as? String ?? "") else { return false }
+      return scope.permits(group)
+    }
+    guard !rows.isEmpty else { return nil }
+    self.item = item
+    self.rows = rows
+  }
+  var route: StorageWriterRoute? {
+    guard item["partial"] as? Bool == false, let raw = item["writers"] as? ObjectMap,
+          let route = StorageWriterRoute(raw), route.wholeSamples, route.from > 0,
+          route.from - 1 == item["baselineAt"] as? Int, route.until - 1 == item["at"] as? Int else { return nil }
+    return route
+  }
+}
+
 /// A bounded pass may already have useful observations. Keep creation
 /// evidence, the scan itself and the previous growth baseline separate.
 struct StorageBuildDisplay {
@@ -503,6 +526,9 @@ struct DiskBars: View {
   var displayDates = StorageDates()
   @State private var focus: Int?
   @State private var hover: Int?
+  @Environment(\.agentMeterChartValues) private var showValues
+  @Environment(\.agentMeterReducedMotion) private var reduced
+  @Environment(\.agentMeterQuietUpdates) private var quiet
   @FocusState private var keyboard: Bool
 
   private var active: Int? { hover ?? focus ?? picked }
@@ -533,6 +559,7 @@ struct DiskBars: View {
   private var range: String {
     if let active, rows.indices.contains(active) { return detail(active) }
     guard let start = rows.first?["from"] else { return "No recorded intervals" }
+    if showValues { return "Latest · " + detail(rows.count-1) }
     if inspectionOnly { return "Host on left · Selection on right · Select an interval for details" }
     let end = DiskFormat.value(rows.last?["until"]).map { $0 - 1 }
     return displayDates.period(start, end)
@@ -596,6 +623,7 @@ struct DiskBars: View {
           }
           .contentShape(Rectangle())
           .onContinuousHover { phase in
+            guard !quiet, !reduced else { return }
             if case let .active(point) = phase { hover = hit(point.x) } else { hover = nil }
           }
           .onTapGesture { point in
@@ -1251,6 +1279,35 @@ struct StorageView: View {
     if let limits = activity.limitations { note(limits, warning: true) }
     note("These counters can span multiple drives. They cannot establish how much space the files retained or which process caused the increase.")
   }
+  @ViewBuilder private func retainedWriters(_ details: [StorageRetainedDisplay]) -> some View {
+    if let route = details.compactMap(\.route).first,
+       !readOnly || FleetToolSelection.drill(route.remoteArguments, snapshot: overview.data) != nil {
+      Button("Writers between scans") {
+        footprintOpen = false
+        openWriters(route)
+      }.buttonStyle(.link)
+        .help("Compare whole-machine activity over the same dates. Folder growth cannot identify its writer.")
+    }
+  }
+  private func retainedStorage(_ detail: StorageRetainedDisplay) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      let partial = detail.item["partial"] as? Bool == true
+      let source = partial ? "Partial metadata scan" : "File metadata"
+      note(source + " · " + displayDates.stamp(detail.item["at"]), warning: partial)
+      if let baseline = detail.item["baselineAt"] as? Int {
+        note("Change since " + displayDates.stamp(baseline))
+      }
+      ForEach(detail.rows.indices, id: \.self) { index in
+        let row = detail.rows[index]
+        let amount = DiskFormat.bytes(row["allocatedBytes"])
+        let change = row["growthBytes"] == nil ? "" : " · " + DiskFormat.signedBytes(row["growthBytes"])
+        reading(row["name"] as? String ?? "Other", amount + change)
+        let logical = DiskFormat.bytes(row["logicalBytes"]) + " logical"
+        let delta = row["logicalGrowthBytes"] == nil ? "" : " · " + DiskFormat.signedBytes(row["logicalGrowthBytes"])
+        note(DiskFormat.counter(row, "files") + " files · " + logical + delta)
+      }
+    }.padding(.leading, 10)
+  }
   private var footprintDetails: some View {
     let snapshot = overview.footprint
     let rows = snapshot["rows"] as? [StorageRow] ?? []
@@ -1286,6 +1343,7 @@ struct StorageView: View {
         }
         if let previous = DiskFormat.value(snapshot["baselineAt"]) { reading("Previous scan", displayDates.stamp(previous)) }
         reading("Last scan", displayDates.stamp(snapshot["at"]))
+        retainedWriters(rows.compactMap(StorageRetainedDisplay.init))
         recentScans(snapshot)
         Divider()
         ForEach(rows.indices, id: \.self) { i in
@@ -1294,9 +1352,10 @@ struct StorageView: View {
             reading(row["label"] as? String ?? "AI data", DiskFormat.bytes(row["allocatedBytes"]))
             Text(DiskFormat.category(row))
               .font(.caption).foregroundStyle(DiskFormat.faint)
+            if let detail = StorageRetainedDisplay(row) { retainedStorage(detail) }
           }
         }
-        Text(snapshot["note"] as? String ?? "Measure supported AI data folders and caches. Development folders are tracked separately.")
+        Text(snapshot["note"] as? String ?? "Each subtotal is included once. Shared blocks and other workloads can affect the numbers.")
           .foregroundStyle(DiskFormat.faint).fixedSize(horizontal: false, vertical: true)
       }.padding()
     }.frame(width: 420, height: 405)
@@ -1798,6 +1857,13 @@ struct StorageView: View {
     let largest = folder["largest"] as? [StorageRow] ?? []
     return VStack(alignment: .leading, spacing: 9) {
       Text(StorageBuildDisplay.label(folder, managed: readOnly)).font(.headline)
+      if let detail = StorageRetainedDisplay(folder) {
+        Text("Included in this folder").font(.subheadline.weight(.semibold))
+        retainedStorage(detail)
+        retainedWriters([detail])
+        note("Shared blocks and other workloads can affect these sizes. A Git object can serve several checkouts.")
+        Divider()
+      }
       if let evidence = StorageBuildDisplay(folder: folder) { retainedFiles(evidence) }
       if !readOnly {
         scheduleEditor

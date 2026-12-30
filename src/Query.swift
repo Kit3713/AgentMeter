@@ -132,8 +132,14 @@ struct Report {
       agentmeter discover --help      find private services on supported networks
       agentmeter manage --help        inventory and optional authorised actions
       agentmeter manage wait --help   wait locally for a fresh quota from one enrolled machine
+      agentmeter manage timer-wait --help   wait for a watchdog alert from an enrolled machine
       agentmeter claude [--json]       Claude totals and primary quota feed status
       agentmeter brief [--json]        busiest tools, system and local runtime impact
+      agentmeter days [--days 7|28|84] [--fleet|--machine HOST]    date and weekday comparison
+      agentmeter timer --help          countdowns, heartbeats and usage watchdogs
+      agentmeter mcp                  local stdio server for the Claude Code and Codex plugins
+      Display accessibility settings follow the viewer on this computer and across Fleet views.
+      agentmeter timer set --watch quota-used --provider claude --window 7d --at-least 80 --wait --json
       agentmeter report --help         headless resource and optional usage reports
       agentmeter fleet --help          add SSH hosts, watch or query the local fleet cache
       agentmeter phone --help          send readings to your own phone feed, off by default
@@ -162,10 +168,14 @@ struct Report {
       agentmeter quotas [--json]       used and left, sources, timestamps and stale windows
       agentmeter history 5m            1m, 5m, 15m, 1h or 1d buckets
       agentmeter impact [--json]       process and machine load
+      agentmeter power [--fleet|--machine HOST]            current system watts and estimated AI share
+      agentmeter power --since 24h --details --json       energy and observed intervals
       agentmeter impact --tree        show linked processes, optionally below --pid N
       agentmeter impact --at UNIX     archived sample and overlapping usage
       agentmeter --version [--json]    identify the installed helper
       agentmeter diagnose              resource warnings and session changes
+      agentmeter doctor [--refresh] [--machine HOST]   AI tool updates, drivers and system checks
+      agentmeter update --refresh       check for a stable AgentMeter update and preview the package
       agentmeter disk                  host, client and child process writes
       agentmeter storage [--since 7d] [--json]   Host and AI writes, space, disk health and folder growth
       agentmeter resets | alerts       fresh windows or attention needed
@@ -231,17 +241,20 @@ struct Report {
   static func commandSchema(compact:Bool, desktop:Bool) -> ObjectMap {
     let platformCommands = commands.filter { !desktop || $0 != "phone" }
     let verbs = Set(platformCommands).union(EngineRouter.help.keys).sorted()
-    let codes = ["0": "ok", "1": "invalid", "2": "missing/stale", "3":"wait timeout"]
+    let codes = ["0": "ok", "1": "invalid", "2": "missing/stale", "3":"wait timeout",
+                 "4":"timer wait timeout", "5":"timer stopped"]
     if compact { return ["commands":verbs,"version":AM_VERSION,"schema":1,"exit":codes] }
     var result:ObjectMap = [
         "commands": verbs, "version": AM_VERSION, "schema": 1,
         "engine": EngineRouter.help,
+        "timerExit":["0":"ok or watchdog fired", "3":"expired timer status", "4":"timer wait timeout", "5":"timer stopped"],
         "tps":"--json for the last full clock minute, observed output vs timed decode and prefill tok/s",
         "models":"--json for account-model totals, size and timing distributions, API cost, coverage and outcomes",
         "accounts":"[--provider claude|codex | --account KEY] [--models] [--scan] [--json] or add, remove, link, unlink",
         "helpers":"--json [--account KEY] [--session ID] [--limit N] today by Claude helper, including parent / unattributed",
         "wait":waitGuide,
         "manageWait":FleetQuotaWait.help,
+        "manageTimerWait":FleetTimerWait.help,
         "quotas":"reported windows, used and remaining percent, source, age and reset, --json",
         "agents":"--view recent|running|attention|waiting, --filter TEXT, review counts, machine-wide totals, busySince, signal, processID when verified, contextCapacity if reported, models15m, records15m, last15m, previous15m and recent subagents, --json",
         "claude":"today across enabled Claude accounts, primary quota health, --json",

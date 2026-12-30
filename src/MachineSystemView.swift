@@ -78,7 +78,21 @@ struct MachineSystemView:View {
   }
 
   var body:some View {
-    if let display = MachineSystemContent.display(report) {
+    VStack(alignment:.leading,spacing:10) {
+      if model.launch.section == .local, let host = model.activeMachine {
+        MachineRuntimePower(host:host)
+      }
+      reportContent
+    }
+  }
+
+  @ViewBuilder private var reportContent:some View {
+    if report["tool"] as? String == "accounts",
+       let display = report["display"] as? ObjectMap,
+       let usage = display["usage"] as? ObjectMap,
+       let sections = usage["sections"] as? [ObjectMap], !sections.isEmpty {
+      MachineUsageView(report:report,model:model,open:open)
+    } else if let display = MachineSystemContent.display(report) {
       let shown = sensorCards(display)
       MachineUsageContent(display:shown,choose:model.saved == nil ? choose : nil,extra:AnyView(detail(display)))
     } else {

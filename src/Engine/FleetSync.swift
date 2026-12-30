@@ -12,20 +12,32 @@ enum FleetSync {
   /// or a failed writer lease must not trigger another local evidence scan.
   static func observe(impact:Impact, now:Int, indexedPartial:Bool? = nil,
                       meter:() -> Meter?) -> ObjectMap {
-    record(impact.load,now:now,indexedPartial:indexedPartial) { _ in
-      StorageWatch.shared.reading(impact,meter:meter(),now:now)
+    var accepted:Meter?
+    let outcome = record(impact.load,now:now,indexedPartial:indexedPartial,prepare:{ _ in
+      accepted = meter()
+      return StorageWatch.shared.reading(impact,meter:accepted,now:now)
+    },published:{ partial in
+      try HeadlessSample(impact,meter:accepted,partial:partial).save(now:now)
+    })
+    if outcome["recorded"] as? Bool == true {
+      // The ownership-only watcher meter has no usage totals. Read those
+      // from the paired archive after its writer has released the lease.
+      _ = TimerEvidence.withReadings(meter:nil,impact:impact,source:"archive") {
+        TimerStore.observe(now:now,deliver:false)
+      }
     }
+    return outcome
   }
 
   // The opt-in headless watcher writes the same local samples as the
   // dashboard. It never publishes a dashboard snapshot or claims a work
   // queue, and yields to a running collector or an existing minute.
   static func observe(_ load: Load?, now: Int, indexedPartial: Bool? = nil) -> [String:Any] {
-    record(load,now:now,indexedPartial:indexedPartial) { $0 }
+    record(load,now:now,indexedPartial:indexedPartial,prepare:{ $0 })
   }
 
   private static func record(_ load:Load?, now:Int, indexedPartial:Bool?,
-                             prepare:(Load) -> Load) -> ObjectMap {
+                             prepare:(Load) -> Load, published:((Bool) throws -> Void)? = nil) -> ObjectMap {
     func skipped(_ reason: String) -> [String:Any] {
       ["state":reason, "recorded":false, "partial":true]
     }
@@ -44,19 +56,26 @@ enum FleetSync {
         let minute = load.t - load.t % 60
         if try !db.loads(minute,minute+60).isEmpty { return skipped("already-sampled") }
         let sample = prepare(load)
+        let evidence = QuotaPatternHistory.evidence(receipts:QuotaBridge.localReceipts(at:now),now:now)
         let partial: Bool
         if let indexedPartial {
           // A Qt hub already ingested usage while making the same report.
-          try db.save([],changes:[:],samples:[sample],pairedIndexAt:indexedPartial ? nil : load.t)
+          try db.save([],changes:[:],samples:[sample],quotaEvidence:evidence,
+                      pairedIndexAt:indexedPartial ? nil : load.t)
           partial = indexedPartial
         } else {
-          let update = try UsageIndex.update(db, now:now, budgetMS:400, samples:[sample])
+          let update = try UsageIndex.update(db, now:now, budgetMS:400, samples:[sample],quotaEvidence:evidence)
           partial = update.partial
         }
         guard try db.loads(minute,minute+60).contains(where: { $0.t == load.t }) else {
           return skipped("unavailable")
         }
-        return ["state":"recorded", "recorded":true, "timestamp":load.t, "partial":partial]
+        var outcome:ObjectMap = ["state":"recorded", "recorded":true, "timestamp":load.t, "partial":partial]
+        if let published {
+          do { try published(partial); outcome["liveSample"] = true }
+          catch { outcome["liveSample"] = false }
+        }
+        return outcome
       }
       if result["recorded"] as? Bool == true { StorageSchedule.runDue(now,profile:support) }
       return result

@@ -10,5 +10,10 @@ work/
 *.db*
 *.sqlite*
 *.json
+!/.agents/plugins/marketplace.json
+!/.claude-plugin/marketplace.json
+!/plugins/agentmeter/.mcp.json
+!/plugins/agentmeter/.claude-plugin/plugin.json
+!/plugins/agentmeter/.codex-plugin/plugin.json
 
 /build-desktop/

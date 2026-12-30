@@ -8,11 +8,15 @@ struct FleetChange: Codable, Equatable {
     case refreshHealth = "health-refresh", footprintScan = "footprint-scan", foldersScan = "folders-scan"
     case diskAudit = "disk-audit", folderScan = "folder-scan", clearHealth = "health-clear"
     case apiBudget = "api-budget", powerRate = "power-rate", hardwareCost = "hardware-cost"
+    case kWhBudget = "kwh-budget", electricityBudget = "electricity-budget", localBudget = "local-budget"
+    case powerCalibration = "power-calibration"
     case updateIndex = "update-index", backupIndex = "backup-index", pollIncidents = "poll-incidents"
     case indexRetention = "index-retention", restoreIndex = "restore-index"
     case restoreFinance = "restore-finance"
     case folderSchedule = "folder-schedule"
     case incidentAck = "incident-ack", incidentUnack = "incident-unack", incidentClear = "incident-clear"
+    case timerSet = "timer-set", timerCheckIn = "timer-check-in", timerCancel = "timer-cancel"
+    case timerAcknowledge = "timer-acknowledge"
     var scope: FleetCapability {
       switch self {
       case .interval: return .configuration
@@ -21,13 +25,15 @@ struct FleetChange: Codable, Equatable {
       case .load, .unload: return .runtime
       case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
         return .storageControl
-      case .apiBudget,.powerRate,.hardwareCost: return .costControl
+      case .apiBudget,.powerRate,.hardwareCost,.kWhBudget,.electricityBudget,.localBudget,.powerCalibration:
+        return .costControl
       case .updateIndex,.backupIndex: return .indexControl
       case .indexRetention,.restoreIndex: return .archiveControl
       case .restoreFinance: return .financeRestore
       case .pollIncidents,.incidentAck,.incidentUnack,.incidentClear: return .incidentControl
       case .folderSchedule,.folderScan: return .storageControl
       case .clearHealth: return .storagePurge
+      case .timerSet,.timerCheckIn,.timerCancel,.timerAcknowledge: return .timerControl
       }
     }
 
@@ -40,6 +46,7 @@ struct FleetChange: Codable, Equatable {
       case .financeRestore: grants = [.costs,.costControl,scope]
       case .costControl: grants = [.costs,scope]
       case .incidentControl,.indexControl: grants = [.insights,scope]
+      case .timerControl: grants = [.timers,scope]
       default: grants = [scope]
       }
       return grants.map(\.rawValue).sorted()
@@ -51,8 +58,11 @@ struct FleetChange: Codable, Equatable {
   }
   let operation: Operation
   var value: String?
+  var timerWatch:TimerWatch?
+  var heartbeat:Bool?
 
   var valid: Bool {
+    if operation != .timerSet && (timerWatch != nil || heartbeat != nil) { return false }
     switch operation {
     case .interval:
       guard let raw = value, let seconds = Int(raw) else { return false }
@@ -62,11 +72,14 @@ struct FleetChange: Codable, Equatable {
     case .load, .unload: return value.map(FleetRuntime.validModel) == true
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
       return FleetStorageAction.valid(self)
-    case .apiBudget,.powerRate,.hardwareCost,.updateIndex,.backupIndex,.pollIncidents: return FleetFinanceAction.valid(self)
+    case .apiBudget,.powerRate,.hardwareCost,.kWhBudget,.electricityBudget,.localBudget,.powerCalibration,
+         .updateIndex,.backupIndex,.pollIncidents: return FleetFinanceAction.valid(self)
     case .indexRetention,.restoreIndex: return FleetArchiveAction.valid(self)
     case .restoreFinance: return FleetFinanceRestore.valid(self)
     case .folderSchedule,.folderScan,.clearHealth,.incidentAck,.incidentUnack,.incidentClear:
       return FleetSelectionAction.valid(self)
+    case .timerSet,.timerCheckIn,.timerCancel,.timerAcknowledge:
+      return FleetTimerAction.valid(self)
     }
   }
 
@@ -88,6 +101,10 @@ struct FleetChange: Codable, Equatable {
     case .clearHealth: return "Permanently forget all imported drive readings on this machine. Original reports and native readings stay in place. Re-import the original files to restore them."
     case .diskAudit: return "Run one bounded disk check using existing access. Windows can collect system disk events. Only measured totals and masked tool chains are returned."
     case .apiBudget: return "Update the monthly API-equivalent budget in USD on this host."
+    case .kWhBudget: return "Set a monthly local AI energy budget in kWh. It never stops jobs."
+    case .electricityBudget: return "Set a monthly electricity budget in USD for local AI on this host."
+    case .localBudget: return "Set a monthly operating budget in USD for local AI electricity and allocated hardware."
+    case .powerCalibration: return "Set idle and full CPU watts for local AI energy estimates. Exclude discrete GPU load. Use off to clear both."
     case .powerRate: return "Update the electricity price in USD per kWh used for local cost estimates."
     case .hardwareCost: return "Update the purchase cost, lifetime and AI allocation used for local hardware estimates."
     case .updateIndex: return "Run one bounded import from the configured local sources without contacting providers."
@@ -102,6 +119,11 @@ struct FleetChange: Codable, Equatable {
       return "Mute this current finding for \(seconds) seconds on the reporting machine."
     case .incidentUnack: return "Resume notifications for this acknowledged finding."
     case .incidentClear: return "Dismiss one recovered finding. An active finding cannot be cleared."
+    case .timerSet:
+      return "Start one timer on the selected computer. Conditions also require insights. Names remain local."
+    case .timerCheckIn: return "Restart one active timer with its existing duration and rule. Conditions also require insights."
+    case .timerCancel: return "Cancel one active timer on the selected computer. Conditions also require insights."
+    case .timerAcknowledge: return "Acknowledge one expired timer on the selected computer. Conditions also require insights."
     }
   }
 }
@@ -114,12 +136,14 @@ struct FleetEffect: Codable, Equatable {
   var financeRevision:String?
   var archive:FleetArchiveEvidence?
   var financeRestore:FleetFinanceEvidence?
+  var timer:FleetTimerEvidence?
 
   func valid(for change: FleetChange) -> Bool {
     guard change.valid, before != after, recovery?.valid != false else { return false }
     if change.operation.scope != .costControl && financeRevision != nil { return false }
     guard (change.operation.scope == .archiveControl) == (archive != nil) else { return false }
     guard (change.operation.scope == .financeRestore) == (financeRestore != nil) else { return false }
+    guard (change.operation.scope == .timerControl) == (timer != nil) else { return false }
     switch change.operation {
     case .interval:
       return after == change.value && recovery == FleetChange(operation:.interval, value:before) && runtime == nil
@@ -135,11 +159,14 @@ struct FleetEffect: Codable, Equatable {
         && after == (change.operation == .load ? "loaded" : "unloaded")
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
       return FleetStorageAction.validate(self,for:change)
-    case .apiBudget,.powerRate,.hardwareCost,.updateIndex,.backupIndex,.pollIncidents: return FleetFinanceAction.validate(self,for:change)
+    case .apiBudget,.powerRate,.hardwareCost,.kWhBudget,.electricityBudget,.localBudget,.powerCalibration,
+         .updateIndex,.backupIndex,.pollIncidents: return FleetFinanceAction.validate(self,for:change)
     case .indexRetention,.restoreIndex: return FleetArchiveAction.validate(self,for:change)
     case .restoreFinance: return FleetFinanceRestore.validate(self,for:change)
     case .folderSchedule,.folderScan,.clearHealth,.incidentAck,.incidentUnack,.incidentClear:
       return FleetSelectionAction.validate(self,for:change)
+    case .timerSet,.timerCheckIn,.timerCancel,.timerAcknowledge:
+      return FleetTimerAction.validate(self,for:change)
     }
   }
 }
@@ -156,6 +183,7 @@ struct FleetTicket: Codable, Equatable {
   var measurement: FleetStorageReceipt?
   var archiveReceipt:FleetArchiveReceipt?
   var financeReceipt:FleetFinanceReceipt?
+  var timerReceipt:FleetTimerReceipt?
 
   private var archiveValid:Bool {
     guard phase == .verified, change.operation.scope == .archiveControl else { return archiveReceipt == nil }
@@ -172,7 +200,7 @@ struct FleetTicket: Codable, Equatable {
   var valid: Bool {
     archiveValid && financeValid && [id, actor, target, grant, revision, nextRevision].allSatisfy(FleetID.valid) &&
       (1...4_102_444_800).contains(issued) && expires > issued && expires <= issued + 120 &&
-      effect.valid(for:change) && (effect.runtime.map { $0.machineID == target } ?? true) &&
+      effect.valid(for:change) && FleetTimerAction.validate(self) && (effect.runtime.map { $0.machineID == target } ?? true) &&
       (instance.map(FleetRuntime.validModel) ?? true) &&
       (measurement.map { phase == .verified && $0.valid(for:change,from:issued,until:expires) } ??
         (phase != .verified || !FleetStorageAction.oneShot(change.operation))) &&
@@ -210,6 +238,11 @@ struct FleetTicket: Codable, Equatable {
     if let receipt = archiveReceipt { result["archiveReceipt"] = receipt.json }
     if let review = effect.financeRestore { result["financeRestore"] = review.json }
     if let receipt = financeReceipt { result["financeReceipt"] = receipt.json }
+    if let timer = effect.timer {
+      result["timer"] = timer.json
+      result["requiresAll"] = timer.permissions.map(\.rawValue).sorted()
+    }
+    if let timerReceipt { result["timerReceipt"] = timerReceipt.json }
     if let runtime = effect.runtime { result["workload"] = runtime.json }
     if phase == .uncertain || phase == .executing {
       result["warning"] = "Outcome uncertain. Check the target and audit. Do not retry automatically."
@@ -218,12 +251,14 @@ struct FleetTicket: Codable, Equatable {
   }
 
   func matches(_ other: FleetTicket) -> Bool {
+    if phase == .verified, other.phase == .verified, timerReceipt != other.timerReceipt { return false }
     var preview = other
     preview.phase = phase
     preview.instance = instance
     preview.measurement = measurement
     preview.archiveReceipt = archiveReceipt
     preview.financeReceipt = financeReceipt
+    preview.timerReceipt = timerReceipt
     return self == preview
   }
 }
@@ -238,7 +273,7 @@ enum FleetOperator {
   static let uncertain = EngineFailure("Outcome uncertain. Check request status and audit before taking further action.", 2)
 
   static func effect(_ change: FleetChange, policy: FleetPolicy, now: Int, actor:String? = nil,
-                     runtime: FleetRuntime = .local) throws -> FleetEffect {
+                     runtime: FleetRuntime = .local, reviewedTimer:FleetTimerEvidence? = nil) throws -> FleetEffect {
     guard change.valid else { throw EngineFailure(FleetControlCommand.help) }
     let result: FleetEffect
     switch change.operation {
@@ -255,7 +290,8 @@ enum FleetOperator {
       result = try runtime.preview(change, policy:policy, now:now)
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
       result = try FleetStorageAction.preview(change,now:now)
-    case .apiBudget,.powerRate,.hardwareCost,.updateIndex,.backupIndex,.pollIncidents:
+    case .apiBudget,.powerRate,.hardwareCost,.kWhBudget,.electricityBudget,.localBudget,.powerCalibration,
+         .updateIndex,.backupIndex,.pollIncidents:
       result = try FleetFinanceAction.preview(change,now:now)
     case .indexRetention,.restoreIndex:
       result = try FleetArchiveAction.preview(change,policy:policy,actor:actor ?? policy.machineID,now:now)
@@ -263,6 +299,9 @@ enum FleetOperator {
       result = try FleetFinanceRestore.preview(change,policy:policy,actor:actor ?? policy.machineID,now:now)
     case .folderSchedule,.folderScan,.clearHealth,.incidentAck,.incidentUnack,.incidentClear:
       result = try FleetSelectionAction.preview(change,policy:policy,actor:actor ?? policy.machineID,now:now)
+    case .timerSet,.timerCheckIn,.timerCancel,.timerAcknowledge:
+      result = try FleetTimerAction.preview(change,policy:policy,actor:actor ?? policy.machineID,
+                                            now:now,reviewed:reviewedTimer)
     }
     guard result.valid(for:change) else { throw EngineFailure("No change is necessary.", 2) }
     return result
@@ -335,7 +374,8 @@ enum FleetOperator {
           guard grant.permits(change.operation.scope, now:now) else { throw denied }
           let expected = try effect(change, policy:policy, now:now, actor:boundActor,runtime:runtime)
           guard original?.permitsRecovery(expected) != false else { throw changed }
-          let expires = min(now + 120, grant.expires, (expected.runtime?.expires ?? (now + 155)) - 35)
+          let expires = min(now + 120, grant.expires, (expected.runtime?.expires ?? (now + 155)) - 35,
+                            expected.timer?.actionDeadline ?? Int.max)
           guard expires > current() else { throw changed }
           let ticket = FleetTicket(id:request.id, actor:boundActor, target:policy.machineID,
                                    issued:now, expires:expires,
@@ -347,10 +387,12 @@ enum FleetOperator {
           var ticket = try journal.plan(request.id, binding:policy.machineID)
           guard ticket.actor == boundActor, ticket.target == policy.machineID,
                 grant.permits(ticket.change.operation.scope, now:now), grant.revision == ticket.grant else { throw denied }
+          if let timer = ticket.effect.timer, !timer.permitted(by:grant,now:now) { throw denied }
           if request.kind == .apply {
             guard ticket.phase == .prepared, ticket.issued <= now + 10, ticket.expires > now,
                   policy.revision == ticket.revision,
-                  try effect(ticket.change, policy:policy, now:now, actor:boundActor,runtime:runtime) == ticket.effect,
+                  try effect(ticket.change, policy:policy, now:now, actor:boundActor,runtime:runtime,
+                             reviewedTimer:ticket.effect.timer) == ticket.effect,
                   current() < ticket.expires, try FleetPolicy.load() == policy else { throw changed }
             ticket.phase = .executing
             try journal.store(ticket, binding:policy.machineID, replacing:.prepared, now:current())
@@ -363,6 +405,7 @@ enum FleetOperator {
               ticket.measurement = nil
               ticket.archiveReceipt = nil
               ticket.financeReceipt = nil
+              ticket.timerReceipt = nil
               ticket.phase = .uncertain
             }
             do { try journal.store(ticket, binding:policy.machineID, replacing:.executing, now:current()) }
@@ -396,7 +439,8 @@ enum FleetOperator {
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
       ticket.measurement = try FleetStorageAction.commit(ticket,now:current())
       guard current() < ticket.expires else { throw changed }
-    case .apiBudget,.powerRate,.hardwareCost,.updateIndex,.backupIndex,.pollIncidents:
+    case .apiBudget,.powerRate,.hardwareCost,.kWhBudget,.electricityBudget,.localBudget,.powerCalibration,
+         .updateIndex,.backupIndex,.pollIncidents:
       let at = current()
       let grant = policy.grants[ticket.actor]
       let costs = grant?.permits(.costs,now:at) == true && grant?.permits(.costControl,now:at) == true
@@ -410,6 +454,9 @@ enum FleetOperator {
       guard current() < ticket.expires else { throw changed }
     case .restoreFinance:
       ticket.financeReceipt = try FleetFinanceRestore.commit(ticket,policy:policy,current:current)
+      guard current() < ticket.expires else { throw changed }
+    case .timerSet,.timerCheckIn,.timerCancel,.timerAcknowledge:
+      ticket.timerReceipt = try FleetTimerAction.commit(ticket,policy:policy,current:current)
       guard current() < ticket.expires else { throw changed }
     }
     if ticket.change.operation.scope == .configuration || ticket.change.operation.scope == .maintenance {

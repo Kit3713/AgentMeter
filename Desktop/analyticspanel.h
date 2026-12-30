@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dashboardtheme.h"
 #include "engine.h"
 #include "testprofile.h"
 
@@ -14,7 +15,7 @@
 // All data, period boundaries, comparisons, drill targets, column units and
 // export snapshots come from the shared engine. The expiry timer clears
 // sensitive detail without polling or contacting another machine.
-class AnalyticsPanel final : public QWidget
+class AnalyticsPanel final : public QWidget, public Dashboard::AccessibilityView
 {
     Q_DISABLE_COPY_MOVE(AnalyticsPanel)
     Q_DECLARE_TR_FUNCTIONS(AnalyticsPanel)
@@ -34,7 +35,11 @@ class AnalyticsPanel final : public QWidget
             p->setPen(option.state & focus ? QPen(QColor("#eff8f8"), 1.5) : QPen(Qt::NoPen));
             const auto rect = option.rect.adjusted(1, 1, -1, -1);
             p->drawRoundedRect(rect, 3, 3);
-            if (!index.data(Qt::DisplayRole).toString().isEmpty()) {
+            const auto marker=index.data(Qt::DisplayRole).toString();
+            if (marker=="?") {
+                p->setPen(Qt::black);
+                p->drawText(rect,Qt::AlignCenter,marker);
+            } else if (!marker.isEmpty()) {
                 p->setBrush(QColor("#5fe1ca"));
                 p->setPen(Qt::NoPen);
                 p->drawEllipse(rect.center(), 2, 2);
@@ -85,6 +90,7 @@ class AnalyticsPanel final : public QWidget
     QWidget *receipt = new QWidget(this);
     QLabel *outcome = new QLabel(receipt);
     QLabel *activity = new QLabel(this);
+    QLabel *hourReading = new QLabel(this);
     QLabel *breakdown = new QLabel(this);
     QLabel *timingTitle = new QLabel(this);
     QToolButton *lifetime = new QToolButton(this);
@@ -576,13 +582,27 @@ class AnalyticsPanel final : public QWidget
             const auto amount = entry.value("value").toString();
             const auto detail = entry.value("detail").toString();
             const auto tint = i == tileCount - 1 ? colors.last() : colors.at(i);
-            label->setText(title.toHtmlEscaped() + "<br><span style='font-size:18px;font-weight:600;color:" +
+            label->setText(title.toHtmlEscaped() + "<br><span style='font-size:" +
+                           QString::number(Dashboard::typeSize(18)) + "px;font-weight:600;color:" +
                            tint + "'>" + amount.toHtmlEscaped() + "</span><br>" + detail.toHtmlEscaped());
             label->setToolTip(hint);
             label->setAccessibleName(title + " " + amount + " " + detail);
         }
         columns = 0;
         arrangeCards();
+    }
+
+    void applyAccessibility() override {
+        displayCards();
+        refreshCaption();
+    }
+
+    void refreshCaption() {
+        auto *cell=heatmap->currentItem();
+        if (!cell && Dashboard::accessibility.showChartValues) cell=heatmap->item(0,0);
+        const auto reading=cell ? cell->data(Qt::AccessibleTextRole).toString() : QString();
+        hourReading->setText(reading);
+        hourReading->setVisible(!reading.isEmpty());
     }
 
     void displayHeatmap()
@@ -604,7 +624,10 @@ class AnalyticsPanel final : public QWidget
                 color.setAlphaF(float(0.18 + 0.82 * std::sqrt(value.toDouble() / peak)));
                 if (value.toDouble() == 0) item->setText("•");
             }
-            if (entry["state"].toString() != "empty") item->setBackground(color);
+            if (entry["state"].toString() != "empty") {
+                item->setBackground(color);
+                if (!value.isDouble()) item->setText("?");
+            }
             item->setTextAlignment(Qt::AlignCenter);
             const auto dayName = heatmap->verticalHeaderItem(day)->text();
             const auto hint = dayName + " " + QString::number(hour) + ":00\n" + entry["hint"].toString();
@@ -613,6 +636,7 @@ class AnalyticsPanel final : public QWidget
             item->setData(Qt::UserRole, entry["destination"].toObject());
             heatmap->setItem(day, hour, item);
         }
+        refreshCaption();
     }
 
     static void put(QTableWidget *table, int row, int column, const QString &value, const QString &hint)
@@ -851,7 +875,7 @@ public:
         charts->addWidget(scopeNote);
         message->setStyleSheet("QLabel { color:#ffb570; }");
         charts->addWidget(message);
-        activity->setText(tr("Activity by hour   ·   Gray = no records    Orange = unknown    Dot = zero"));
+        activity->setText(tr("Activity by hour   ·   Empty = no records    ? = unknown    Dot = zero"));
         charts->addWidget(activity);
         heatmap->setObjectName("analyticsHeatmap");
         heatmap->setAccessibleName(tr("Usage by weekday and hour. Activate a cell to filter."));
@@ -871,6 +895,12 @@ public:
                                 heatmap->horizontalHeader()->sizeHint().height() + 6);
         heatmap->setCursor(Qt::PointingHandCursor);
         charts->addWidget(heatmap);
+        hourReading->setObjectName("hourReading");
+        hourReading->setTextFormat(Qt::PlainText);
+        hourReading->setWordWrap(true);
+        hourReading->hide();
+        charts->addWidget(hourReading);
+        connect(heatmap,&QTableWidget::currentItemChanged,this,[this] { refreshCaption(); });
         auto *heading = new QHBoxLayout;
         breakdown->setObjectName("chartTitle");
         heading->addWidget(breakdown, 1);

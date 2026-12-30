@@ -28,10 +28,12 @@ struct FleetToolAction {
   let expires: Int
   var cost = false
   private var resume = false
+  private var timerSelection:WatchdogTimer?
   static let adminOperations:Set<String> = ["index-retention","restore-index","restore-finance"]
   static let archiveScopes:Set<String> = ["insights","index-control","archive-control"]
   static let financeScopes:Set<String> = ["costs","costs-control","finance-restore"]
   static let restores = ["index status":"restore-index","finance backups":"restore-finance"]
+  static let selectedTimerOperations:Set<String> = ["timer-check-in","timer-cancel","timer-acknowledge"]
   static let archiveHelp = "Requires an administrator with insights, index-control and archive-control access."
   static let financeHelp = "Requires an administrator with costs, costs-control and finance-restore access."
   static func scope(_ op:String) -> String { op=="restore-finance" ? "finance-restore" : "archive-control" }
@@ -58,6 +60,10 @@ struct FleetToolAction {
     "health-schedule":"Schedule drive checks", "footprint-scan":"Measure AI tool files",
     "footprint-schedule":"Schedule AI folder scans", "folders-scan":"Measure registered folders",
     "write-budget":"Set weekly write warning", "api-budget":"Set API budget", "power-rate":"Set electricity price",
+    "kwh-budget":"Set local AI energy budget","electricity-budget":"Set electricity budget",
+    "local-budget":"Set local operating budget","power-calibration":"Set power calibration",
+    "timer-set":"New timer or rule","timer-check-in":"Check in on timer",
+    "timer-cancel":"Cancel timer","timer-acknowledge":"Acknowledge timer",
     "hardware-cost":"Set hardware cost",
     "index-retention":"Change archive retention",
     "update-index":"Index new usage", "backup-index":"Back up the archive", "poll-incidents":"Poll incidents",
@@ -66,13 +72,38 @@ struct FleetToolAction {
     "activate":"Switch staged Linux version"
   ]
   init?(shortcut:String,host:String,target:String,now:Int = epoch()) {
-    guard let title = Self.shortcuts[shortcut], MachineReport.validName(host), FleetID.valid(target) else { return nil }
+    guard !Self.selectedTimerOperations.contains(shortcut),let title = Self.shortcuts[shortcut],
+          MachineReport.validName(host), FleetID.valid(target) else { return nil }
     self.host = host
     machineID = target
     record = ""
     operation = shortcut
     self.title = title
     expires = now+120
+  }
+
+  init?(timer review:WatchdogReview,report:ObjectMap,now:Int = epoch()) {
+    guard let timer = review.timer, report["tool"] as? String == "timers",
+          let meta = report["fleet"] as? ObjectMap, meta["permission"] as? String == "timers",
+          let host = meta["host"] as? String, MachineReport.validName(host),
+          let target = meta["machineID"] as? String, FleetID.valid(target),
+          let expires = meta["expiresAt"] as? Int, expires > now,
+          !FleetObservationAge(meta).stale(at:now),timer.name == nil, !timer.atDeadline(now),
+          timer.availableActions.contains(review.verb),
+          WatchdogList(report,local:false)?.rows.contains(timer) == true else { return nil }
+    if timer.mode == "condition" {
+      guard report["includesConditions"] as? Bool == true,
+            meta["permissions"] as? [String] == ["timers","insights"] else { return nil }
+    }
+    let cutoff = FleetToolTimers.cutoff(report,until:min(expires,FleetObservationAge(meta).freshUntil))
+    guard cutoff > now else { return nil }
+    self.host = host
+    machineID = target
+    record = timer.id
+    operation = review.operation
+    title = review.title
+    self.expires = cutoff
+    timerSelection = timer
   }
 
   init?(item:ObjectMap, report:ObjectMap, scan:Bool = false, now:Int = epoch()) {
@@ -142,6 +173,10 @@ struct FleetToolAction {
       form["fields"] = fields
     }
     form["expectedTarget"] = machineID
+    if let timerSelection {
+      guard ["operator","administrator"].contains(row["role"] as? String ?? "") else { return nil }
+      form["selectedTimer"] = timerSelection.json(at:now)
+    }
     form["selectedUntil"] = min(expires,now+120)
     var warning = cost ? "Cost incidents require insights, incident-control, costs and costs-control.\n" : ""
     if Self.adminOperations.contains(operation) {
@@ -154,6 +189,25 @@ struct FleetToolAction {
   /// Verify the same typed action was prepared before offering Apply.
   /// This check is additional to the controller's single-use ticket binding.
   static func matchesPreview(_ response:ObjectMap, form:ObjectMap, input:[String]) -> Bool {
+    if let selected = form["selectedTimer"] as? ObjectMap {
+      guard let args = form["arguments"] as? [String], args.count == 3,
+            let operation = FleetChange.Operation(rawValue:args[2]),selectedTimerOperations.contains(args[2]),
+            let target = form["expectedTarget"] as? String,response["target"] as? String == target,
+            response["host"] as? String == args[1],response["operation"] as? String == args[2],
+            response["required"] as? String == "timer-control", let chosen = selected["id"] as? String,
+            input == [chosen],response["value"] as? String == chosen,
+            let value = response["timer"] as? ObjectMap, JSONSerialization.isValidJSONObject(value),
+            let data = try? JSONSerialization.data(withJSONObject:value),
+            let evidence = try? JSONDecoder().decode(FleetTimerEvidence.self,from:data),
+            evidence.valid(for:FleetChange(operation:operation,value:chosen)),
+            let original = try? JSONSerialization.data(withJSONObject:selected),
+            let timer = try? JSONDecoder().decode(WatchdogTimer.self,from:original),
+            evidence.mode == timer.mode,evidence.watch == timer.watch,
+            evidence.durationSeconds == timer.durationSeconds,evidence.beforeState == timer.state,
+            evidence.beforeGeneration == timer.generation,evidence.beforeCheckedAt == timer.checkedAt,
+            evidence.beforeDeadline == timer.deadline,evidence.beforeReset == timer.observation?.reset else { return false }
+      return true
+    }
     guard let target = form["expectedTarget"] as? String, let args = form["arguments"] as? [String],
           args.count == 3, args.first == "preview", adminOperations.contains(args[2]) else { return true }
     let op = args[2]
@@ -181,6 +235,7 @@ struct FleetToolChoice: Identifiable {
   let switches:Set<String>
   let liveOnly:Set<String>
   let unavailable:[String:String]
+  let unsupportedReason:String?
   let bounds:[String:[Int]]
   let timeZone:Bool
   var fields:[String] {
@@ -211,6 +266,7 @@ struct FleetToolChoice: Identifiable {
     switches = Set(item["switches"] as? [String] ?? []).intersection(FleetToolSelection.flags)
     liveOnly = Set(item["liveOnlySwitches"] as? [String] ?? [])
     unavailable = item["unavailableSwitches"] as? [String:String] ?? [:]
+    unsupportedReason = item["unsupportedReason"] as? String
     bounds = (item["bounds"] as? [String:[Int]] ?? [:]).filter { key,values in
       FleetToolSelection.numeric.contains(key) && values.count == 2 && values[0] <= values[1]
     }
@@ -226,9 +282,9 @@ struct FleetToolSelection: Equatable {
   static let periods = ["1h","6h","24h","7d","30d","90d"]
   static let allowed:Set<String> = ["--account","--session","--helper","--model","--agent","--project","--task",
     "--provider","--hour","--weekday","--state","--scope","--sort","--runtime","--left","--right","--vary","--root",
-    "--pid","--bucket","--severity","--rule"]
+    "--pid","--bucket","--severity","--rule","--timer"]
   static let flags:Set<String> = ["--details","--latest","--models","--calendar","--compare","--sample","--plan-windows",
-    "--unassigned-agent","--unassigned-helper","--unassigned-project","--unassigned-task","--whole-samples"]
+    "--unassigned-agent","--unassigned-helper","--unassigned-project","--unassigned-task","--whole-samples","--explain"]
   static let numeric:Set<String> = ["--at","--offset","--compare-since","--compare-until"]
   var tool: String
   var since = "7d"
@@ -256,6 +312,9 @@ struct FleetToolSelection: Equatable {
   }
 
   func filterIssue(_ choice:FleetToolChoice) -> String? {
+    if choice.id == "timers" && filters["--timer"] != nil && filters["--offset"] != nil {
+      return "Choose one timer ID or an offset."
+    }
     if let until {
       guard choice.ranged, filters["--at"] == nil, let start = Int(since), let end = Int(until),
             start > 0, end > start, end <= epoch()+1, end-start <= 90*86400 else {
@@ -406,8 +465,21 @@ struct FleetToolReview: Identifiable {
   let expiry: Int
   let revision: Int
   let summary: String
+  var requestedQuota:FleetToolSelection? = nil
+  var timerConditions = false
 
   func consent(liveOnly:Bool) -> String {
+    if query.tool == "doctor" {
+      return "Read installed AI tool versions, driver status and system measurements from " + host +
+        " using Insights access. This inspection stays between the two computers and cannot install an update."
+    }
+    if query.tool == "timers" {
+      let rules = timerConditions || query.filters["--details"] != nil || arguments.contains("--details")
+      let scope = rules ? "timers and insights access to read timers and watch rules" :
+        "timers access to read countdowns and check-in timers"
+      return "Confirm one read from " + host + " using " + scope +
+        ". Names stay on the selected computer. This read cannot change or acknowledge timers."
+    }
     if liveOnly && query.tool == "finance" {
       return "This controller needs costs and insights access on " + host +
         ". Confirm one live read of costs and masked subscription quotas over restricted SSH. " +
@@ -512,7 +584,7 @@ final class FleetToolModel: ObservableObject {
   var canContact: Bool {
     guard preservedArguments == nil else { return false }
     if launch.machine != nil && (activeMachine?.route != true || activeMachine?.fresh(at:epoch()) != true) { return false }
-    return route && canRead && chosen?.access != "blocked"
+    return route && canRead && chosen?.access != "blocked" && chosen?.unsupportedReason == nil
   }
   var canExport:Bool {
     canRead && chosen?.csv == true && !liveOnly && evidence != nil &&
@@ -524,6 +596,9 @@ final class FleetToolModel: ObservableObject {
     return !choice.liveOnly.isDisjoint(with:selection.filters.keys)
   }
   var planWindows:Bool { selection.tool == "finance" && liveOnly }
+  var timerDetails:Bool {
+    selection.tool == "timers" && (saved?.timerDetails ?? (selection.filters["--details"] != nil))
+  }
   var canManage: Bool {
     if launch.machine != nil && (activeMachine?.controlRoute != true || activeMachine?.fresh(at:epoch()) != true) {
       return false
@@ -659,6 +734,8 @@ final class FleetToolModel: ObservableObject {
   private func preferredTool(previous:String) -> FleetToolChoice? {
     if launch.machine != nil {
       if let previous = choices.first(where:{ $0.id == previous }) { return previous }
+      if let host = launch.machine, dashboard?.machines.timerTarget == host.id, launch.section == .agents,
+         let timers = choices.first(where:{ $0.id == "timers" }) { return timers }
       guard let name = FleetDashboard.primary.first(where:{
         $0.titles.area == launch.area && $0.titles.page == launch.page
       }) else { return nil }
@@ -718,6 +795,13 @@ final class FleetToolModel: ObservableObject {
       }
       self.route = catalog["controlRoute"] as? Bool == true
       self.accessNote = self.route ? "" : (catalog["reason"] as? String ?? "No fresh direct connection. Cached reads only.")
+      if !keepSelection, preferred.id == "agents", let pinned = self.launch.machine,
+         self.dashboard?.machines.waitingTarget == pinned.id {
+        guard preferred.groups.contains("waiting"), preferred.switches.contains("--details"),
+              preferred.unavailable["--details"] == nil else { self.sharedOnly = true; return }
+        self.selection.group = "waiting"
+        self.selection.filters["--details"] = ""
+      }
       if keepSelection {
         guard preferred.id == previous, let args = self.selection.arguments(for:preferred),
               self.preservedArguments == nil || self.preservedArguments == args else {
@@ -756,12 +840,23 @@ final class FleetToolModel: ObservableObject {
     select(Self.initial(first.id))
   }
 
+  func showTimers() {
+    guard launch.section == .agents, activeMachine != nil, review == nil,
+          choices.contains(where:{ $0.id == "timers" && $0.available }) else { return }
+    if saved != nil { saved = nil }
+    sharedOnly = false
+    if selection.tool != "timers" || snapshot == nil { select(Self.initial("timers")) }
+  }
+
   func select(_ next:FleetToolSelection, drill:Bool = false) {
     if launch.machine != nil && !choices.contains(where:{ $0.id == next.tool }) { return }
     guard saved == nil, let choice = tools.first(where: { $0.id == next.tool }),
           !choice.available || choice.pair || next.arguments(for:choice) != nil else { return }
     if drill { path = Array((path + [selection]).suffix(12)) }
     else { path = [] }
+    if next.tool != "timers",dashboard?.machines.timerTarget == launch.machine?.id {
+      dashboard?.machines.timerTarget = nil
+    }
     preservedArguments = nil
     selection = next
     read()
@@ -811,6 +906,7 @@ final class FleetToolModel: ObservableObject {
   func preview(now:Int = epoch()) {
     guard canContact, let choice = chosen, let args = request(for:choice) else { return }
     var scope = [choice.summary]
+    if timerDetails { scope.append("Includes watch rules with timers and insights access.") }
     if planWindows { scope.append("Includes 5-hour and 7-day windows from the reporter’s recorded readings.") }
     else if liveOnly { scope.append("Takes a new one-time system sample. This report is available only by live read.") }
     if let saved {
@@ -830,13 +926,56 @@ final class FleetToolModel: ObservableObject {
     if saved == nil && choice.limited { scope.append("Limit · " + String(selection.limit)) }
     if selection.filter != nil { scope.append("Includes the selected private group ID.") }
     review = .init(host:host,machineID:machineID,title:choice.title,permission:choice.permission,
-                   query:selection,arguments:args,expiry:now+120,revision:generation,summary:scope.joined(separator:"\n"))
+                   query:selection,arguments:args,expiry:now+120,revision:generation,
+                   summary:scope.joined(separator:"\n"),timerConditions:timerDetails)
+  }
+
+  var canExplainQuota:Bool {
+    guard saved == nil, !sharedOnly, canContact, let machine = activeMachine,
+          let choice = chosen, choice.id == "quotas", choice.permission == "insights",
+          choice.switches.contains("--explain"), choice.unavailable["--explain"] == nil,
+          selection.filters["--explain"] == nil else { return false }
+    return FleetTools.supports090(evidence?["version"] as? String ?? machine.version)
+  }
+
+  private func quotaDrill(_ account:String,minutes:Int,at now:Int) -> FleetToolSelection? {
+    guard canExplainQuota, FleetID.valid(account), QuotaPolicy.windows.contains(minutes), let choice = chosen,
+          let evidence, !FleetObservationAge(evidence).stale(at:now),
+          (evidence["expiresAt"] as? Int ?? 0) > now,
+          let windows = snapshot?["windows"] as? [ObjectMap],
+          windows.contains(where:{ $0["account"] as? String == account && $0["minutes"] as? Int == minutes &&
+            $0["superseded"] as? Bool != true }) else { return nil }
+    var next = selection
+    next.group = minutes == 300 ? "5h":"7d"
+    next.filters = ["--account":account,"--explain":""]
+    next.filters["--latest"] = selection.filters["--latest"]
+    return next.arguments(for:choice) == nil ? nil : next
+  }
+
+  // Leave the original table and selection intact if the user cancels.
+  func reviewQuotaChange(_ account:String,minutes:Int,generation ticket:Int,now:Int = epoch()) {
+    guard ticket == generation, review == nil, let choice = chosen,
+          let next = quotaDrill(account,minutes:minutes,at:now), let args = next.arguments(for:choice) else { return }
+    let scope = "Compare the " + next.group + " allowance for " + FleetSavedRoute.label("--account",account) +
+      " with recorded usage and daily patterns on " + host + ". No provider check or setting change."
+    review = .init(host:host,machineID:machineID,title:"History & changes",permission:choice.permission,
+                   query:selection,arguments:["inspect",host]+args,expiry:now+120,revision:generation,
+                   summary:scope,requestedQuota:next)
   }
 
   func confirm(_ item:FleetToolReview, now:Int = epoch()) {
     guard review?.id == item.id else { return }
     guard item.revision == generation, item.host == host, item.machineID == machineID,
           selection == item.query, canContact, item.expiry > now else { review = nil; return }
+    if let next = item.requestedQuota {
+      guard let account = next.filters["--account"],
+            quotaDrill(account,minutes:next.group == "5h" ? 300:10080,at:now) == next else {
+        review = nil
+        return
+      }
+      path = Array((path + [selection]).suffix(12))
+      selection = next
+    }
     review = nil
     read(approved:item.arguments)
   }
@@ -854,8 +993,8 @@ final class FleetToolModel: ObservableObject {
           !sharedOnly, preservedArguments == nil, !dashboard.machines.paused,
           route, let choice = chosen, choice.available,
           !refusedPermissions.contains(choice.permission),
-          matchesSection(choice), saved == nil, !liveOnly,
-          !["lab devices","index verify"].contains(choice.id),
+          matchesSection(choice), saved == nil, !liveOnly, selection.filters["--explain"] == nil,
+          choice.unsupportedReason == nil,!["lab devices","index verify","timers","doctor"].contains(choice.id),
           let name = FleetToolQuery.Name(rawValue:choice.id), name.permission.rawValue == choice.permission,
           current.pages.values.contains(where:{
             $0["permission"] as? String == choice.permission && $0["automatic"] as? Bool == true
@@ -869,6 +1008,28 @@ final class FleetToolModel: ObservableObject {
     if automaticRead(at:epoch()) { read() }
     else if canContact { preview() }
     else { cached() }
+  }
+
+  /// A new report can replace an allowance even before its scheduled reset.
+  /// Discard the old review first, then follow normal read permissions. A
+  /// request for private plan windows or an explanation is never replayed.
+  func quotaChanged(_ revision:String?,observedAt:Int? = nil) {
+    guard !sharedOnly, selection.tool == "quotas" || selection.tool == "accounts" || planWindows,
+          let revision, let evidence, let previous = evidence["quotaRevision"] as? String,
+          revision != previous, let snapshot else { return }
+    if let observedAt {
+      let readings = FleetQuotaFreshness.windows(snapshot)
+      if !readings.isEmpty && readings.allSatisfy({ $0.observed > observedAt }) { return }
+    }
+    if planWindows || saved?.explainsQuota == true {
+      clear()
+      message = "An allowance changed. Review a new read for the current details."
+      return
+    }
+    if selection.filters.removeValue(forKey:"--explain") != nil, path.last?.tool == "quotas" {
+      selection = path.removeLast()
+    }
+    read(automatic:launch.machine != nil)
   }
 
   func refreshResourceIfDue(at now:Int) {
@@ -904,7 +1065,7 @@ final class FleetToolModel: ObservableObject {
     if !live && launch.machine != nil {
       let valid = choice.access == "authorized" && (choice.expires ?? 0) > epoch()
       if refusedPermissions.contains(choice.permission) || (!valid && !(canContact && choice.access == "unknown")) {
-        message = "No current grant for the saved report. Refresh access to check permissions."
+        message = choice.unsupportedReason ?? "No current grant for the saved report. Refresh access to check permissions."
         return
       }
     }
@@ -947,6 +1108,30 @@ final class FleetToolModel: ObservableObject {
         guard StorageWriterRoute.sampleMode(value) == expected else {
           self.clear()
           self.message = "The writer report did not match the sample selection. Refresh the report."
+          return
+        }
+      }
+      if choice.id == "quotas" {
+        let requested = self.saved?.explainsQuota ?? (self.selection.filters["--explain"] != nil)
+        let reported = value["selections"] as? [String:String] ?? [:]
+        guard requested == (reported["--explain"] == ""),
+              !requested || self.saved != nil || reported == self.selection.filters else {
+          self.clear()
+          self.message = "The allowance report did not match the selected account or explanation."
+          return
+        }
+      }
+      if choice.id == "timers" {
+        let withRules = self.timerDetails
+        let selected = (value["selections"] as? [String:String])?["--timer"]
+        let filter = self.saved?.timerID ?? self.selection.filters["--timer"]
+        guard value["includesConditions"] as? Bool == withRules,
+              !withRules || meta["permissions"] as? [String] == ["timers","insights"],
+              let list = WatchdogList(value,local:false), selected == filter,
+              list.rows.allSatisfy({ (withRules || $0.mode != "condition") && (filter == nil || filter == $0.id) })
+        else {
+          self.clear()
+          self.message = "Timer scope changed. Refresh access and review the report again."
           return
         }
       }
@@ -1026,7 +1211,10 @@ final class FleetToolModel: ObservableObject {
         // A live-only sample leaves no on-disk receipt. Unknown is expected
         // until another report has been read under this grant.
         let ephemeral = self.liveOnly && state == "unknown" && self.evidence?["source"] as? String == "live"
-        guard latest?["host"] as? String == name, latest?["enrolled"] as? Bool == true,
+        let insights = tools.contains { $0["permission"] as? String == "insights" &&
+          $0["access"] as? String == "authorized" && ($0["expiresAt"] as? Int ?? 0) >= expiry }
+        guard !self.timerDetails || insights,
+              latest?["host"] as? String == name, latest?["enrolled"] as? Bool == true,
               latest?["machineID"] as? String == self.machineID, cachedGrant || ephemeral else {
           self.clear()
           self.route = false
@@ -1045,6 +1233,7 @@ final class FleetToolModel: ObservableObject {
         let current = FleetToolAction.permittedAdminActions(latest ?? [:],role:role)
         if self.adminActions != current { self.adminActions = current }
         self.accessNote = self.route ? "" : latest?["reason"] as? String ?? "Cached reads only."
+        self.quotaChanged(latest?["quotaRevision"] as? String)
         self.refreshResourceIfDue(at:epoch())
       }
     }
@@ -1190,7 +1379,8 @@ private struct FleetActionsMenu:View {
   @ObservedObject var model:FleetToolModel
   let selected:(FleetToolAction) -> Void
   private var groups:[String:[ObjectMap]] {
-    Dictionary(grouping:model.actions,by:{ $0["required"] as? String ?? "" })
+    let available = model.actions.filter { !FleetToolAction.selectedTimerOperations.contains($0["name"] as? String ?? "") }
+    return Dictionary(grouping:available,by:{ $0["required"] as? String ?? "" })
   }
   private func group(_ scope:String,entries:[ObjectMap]) -> some View {
     Menu(scope) {
@@ -1356,8 +1546,9 @@ struct FleetToolsView: View {
           .disabled(!model.busy.isEmpty)
       }
       Spacer(minLength:4)
-      let access = model.snapshot == nil ? (model.planWindows ? "checked on read" : choice.access) : "authorized"
-      let scope = model.planWindows ? "Costs + insights" : choice.permission.capitalized
+      let combined = model.planWindows || model.timerDetails
+      let access = model.snapshot == nil ? (combined ? "checked on read" : choice.access) : "authorized"
+      let scope = model.planWindows ? "Costs + insights" : model.timerDetails ? "Timers + insights" : choice.permission.capitalized
       Text(choice.available ? "\(scope) access · \(access)" : "Restricted")
         .font(.callout).foregroundStyle(soft)
     }
@@ -1383,6 +1574,14 @@ struct FleetToolsView: View {
   }
 
   @ViewBuilder private func detail(_ report:ObjectMap) -> some View {
+    if model.chosen?.id == "timers" {
+      ManagedWatchdogs(model:model,report:report,open:open)
+    } else {
+      reportDetail(report)
+    }
+  }
+
+  @ViewBuilder private func reportDetail(_ report:ObjectMap) -> some View {
     switch model.chosen?.display {
     case "storage":
       let ticket = model.generation
@@ -1549,7 +1748,7 @@ struct FleetToolsView: View {
       }
       if !model.sharedOnly, let choice = model.chosen {
         if !model.automaticRead(at:epoch()) && model.canContact {
-          if choice.access == "unknown" && !model.liveOnly && host.route {
+          if choice.access == "unknown" && !model.liveOnly && host.route && !["timers","doctor"].contains(choice.id) {
             Button("Live reports…") { visit = .init(target:host.id,requested:epoch()) }
           } else {
             Button("Review live read…") { model.preview() }
@@ -1589,6 +1788,15 @@ struct FleetToolsView: View {
       if !model.sharedOnly, let snapshot = model.snapshot, model.activeMachine?.id == host.id {
         detail(snapshot).id(model.generation)
           .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+      } else if !model.sharedOnly,model.chosen?.id == "timers" {
+        let message = model.chosen?.access == "blocked" ? model.chosen?.summary :
+          model.timerDetails ? "Review a read with timers and insights access to include watch rules." :
+          "Review a live read to inspect countdowns and check-in timers. A timers grant is required."
+        ContentUnavailableView("Timers on " + host.host,systemImage:"timer",
+                               description:Text(verbatim:message ?? "Check timer access."))
+      } else if !model.sharedOnly,model.chosen?.id == "doctor" {
+        ContentUnavailableView("Developer checks on " + host.host,systemImage:"stethoscope",
+          description:Text("Open Developer checks for the current shared report, or review a live inventory with Insights access."))
       } else {
         DashboardSharedPage(host:host,page:model.launch.section)
           .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
@@ -1632,6 +1840,9 @@ struct FleetToolsView: View {
         visit = nil
         showFilters = false
         model.refreshRoute()
+      }
+      .onChange(of:machine?.quotaRevision) { _,revision in
+        model.quotaChanged(revision,observedAt:machine?.timestamp)
       }
       .onDisappear { model.stop() }
       .onReceive(Timer.publish(every:1,on:.main,in:.common).autoconnect()) { date in

@@ -196,6 +196,9 @@ class Panels final : public QWidget {
 
 public:
     FleetControlPanel::Inspect inspect;
+    void allowancesChanged() {
+        if (active && active==views.value(Page::Costs)) static_cast<FinancePanel *>(active)->allowancesChanged();
+    }
     void selectMachine(const QString &machine, FleetToolAction action, const QJsonValue &installation) {
         if (auto *panel = static_cast<FleetControlPanel *>(views.value(Page::Management)))
             panel->selectMachine(machine,std::move(action),installation);

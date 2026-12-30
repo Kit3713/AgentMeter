@@ -4,7 +4,13 @@ import SwiftUI
 struct RootView: View {
   @ObservedObject var store: Store
   var body: some View {
-    if store.setup { Setup(store: store) } else { Dashboard(store: store) }
+    if store.setup {
+      Setup(store:store)
+        .modifier(ViewerAccessibilityModifier(minimum:CGSize(width:886,height:700)))
+        .sheet(isPresented:$store.accessibilityPresented) { ViewerAccessibilitySheet() }
+    } else {
+      Dashboard(store:store)
+    }
   }
 }
 @main final class App: NSObject, NSApplicationDelegate, NSMenuItemValidation {
@@ -22,6 +28,7 @@ struct RootView: View {
     withExtendedLifetime(delegate) { app.run() }
   }
   func applicationDidFinishLaunching(_ notification: Notification) {
+    WatchdogNotices.install()
     store.retentionCollector = collector
     UserDefaults.standard.register(defaults: [
       "dashboardSlot0":14,"dashboardSlot1":1,"dashboardSlot2":4,"dashboardSlot3":5,
@@ -82,10 +89,14 @@ struct RootView: View {
       alert.runModal()
       NSApp.terminate(nil)
     }
+    store.refreshVisibleReading = { [weak self] in
+      guard let self else { return }
+      self.store.data = self.latest
+    }
     collector.publish = { [weak self] d in
       self?.latest = d
       if self?.window.occlusionState.contains(.visible) == true {
-        self?.store.data = d
+        self?.store.displayReading(d)
       }
       self?.panel?.update(d)
       self?.menu(d)
@@ -130,6 +141,9 @@ struct RootView: View {
     app.addItem(withTitle: "About AgentMeter", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
     app.addItem(.separator())
     app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+    let accessibility = app.addItem(withTitle:"Accessibility…",action:#selector(openAccessibility),keyEquivalent:"a")
+    accessibility.keyEquivalentModifierMask = [.command,.option]
+    accessibility.target = self
     app.addItem(.separator())
     app.addItem(withTitle: "Hide AgentMeter", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
@@ -210,6 +224,10 @@ struct RootView: View {
     if !store.setup { store.show(6) }
     show()
   }
+  @objc private func openAccessibility() {
+    show()
+    store.accessibilityPresented = true
+  }
   @objc func updateVisibility() {
     let visible = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
     store.dashboardVisible = visible
@@ -255,6 +273,9 @@ struct RootView: View {
     let title = indices.map { providers[$0] + " " + (m.tightest($0).map { $0.window + " " + $0.summary } ?? "—") }
       .joined(separator: "   ")
     status.button?.toolTip = title + " • \(m.busyCount) busy · \(m.recent.count - m.busyCount) recent"
+    if let timers = data.timers, timers.active > 0 || timers.expired > 0 {
+      status.button?.toolTip?.append(" • \(timers.active) active timers · \(timers.expired) watchdog alerts")
+    }
     let mode = prefs.integer(forKey:"menuIcon")
     if mode > 0 {
       let key = "mode" + String(mode)

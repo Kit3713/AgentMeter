@@ -99,7 +99,11 @@ struct ExecutionSnapshot {
   }
 
   static func load(now: Int) -> ExecutionSnapshot {
-    ExecutionSnapshot(now: now, meter: read(Meter.self, cache), impact: read(Impact.self, Impact.file))
+    let current = ExecutionSnapshot(now: now, meter: read(Meter.self, cache), impact: read(Impact.self, Impact.file))
+    guard current.impact == nil, current.meter == nil, let sample = HeadlessSample.read(now:now) else {
+      return current
+    }
+    return ExecutionSnapshot(now:now,meter:try? sample.usage(now:now).meter,impact:sample.impact)
   }
 
   init(now: Int, meter: Meter? = nil, impact: Impact? = nil) {

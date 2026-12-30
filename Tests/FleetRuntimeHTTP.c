@@ -1,5 +1,8 @@
 // Compile the production request path against the installed curl headers.
 // Replace the loader in this translation unit only. No socket or live service.
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <dlfcn.h>
 #include <stdarg.h>

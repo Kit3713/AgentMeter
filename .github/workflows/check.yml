@@ -7,7 +7,7 @@ jobs:
     runs-on: macos-latest
     # This job compiles the app, standalone dashboard harness and SwiftPM
     # package independently. The three builds can take over 24 minutes.
-    timeout-minutes: 38
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,6 +42,9 @@ jobs:
       - run: python3 Tests/fleet_management.py "$PACKAGED_CLI"
       - run: python3 Tests/fleet_sleep.py "$PACKAGED_CLI"
       - run: python3 Tests/fleet_coverage.py "$PACKAGED_CLI"
+      - run: python3 Tests/quota_pace.py "$PACKAGED_CLI"
+      - run: python3 Tests/watchdog_timers.py "$PACKAGED_CLI"
+      - run: python3 Tests/agent_plugins.py "$PACKAGED_CLI"
       - run: python3 Tests/fleet_dashboard.py "$PACKAGED_CLI"
       - name: Upgrade from the published Mac helper with a disposable profile
         if: runner.arch == 'ARM64'
@@ -49,7 +52,7 @@ jobs:
       - run: swift test
   linux-core:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,6 +60,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4-openssl-dev libssl-dev
       - run: python3 -B Tests/benchmark_test.py
       - run: python3 -B Tests/packaging_test.py
+      - run: python3 -B Packaging/plugins.py "$RUNNER_TEMP/plugin-build"
       - run: bash Tests/fleet_runtime_http.sh
       - run: swift test
       - name: Build the separate disposable cgroup fixture
@@ -104,7 +108,7 @@ jobs:
       matrix:
         os: [windows-2022, ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -206,6 +210,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/fleet_coverage.py build-desktop/Release/agentmeter.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/quota_pace.py build-desktop/Release/agentmeter.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/watchdog_timers.py build-desktop/Release/agentmeter.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/agent_plugins.py build-desktop/Release/agentmeter.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/fleet_dashboard.py build-desktop/Release/agentmeter.exe
       - if: runner.os == 'Linux'
         run: |
@@ -277,6 +287,12 @@ jobs:
           python3 Desktop/check.py build-desktop/AgentMeterDesktop.app/Contents/MacOS/AgentMeterDesktop
       - if: runner.os == 'Linux'
         run: python3 Desktop/check.py build-desktop/AgentMeterDesktop
+      - name: Check personalized plans, independent watchdogs and interactive agent tools
+        if: runner.os != 'Windows'
+        run: |
+          python3 Tests/quota_pace.py .build/release/agentmeter build-desktop/agentmeter
+          python3 Tests/watchdog_timers.py build-desktop/agentmeter
+          python3 Tests/agent_plugins.py build-desktop/agentmeter
       - name: Rehearse local Fleet management in both client directions
         if: runner.os == 'macOS' || runner.os == 'Linux'
         shell: bash
@@ -357,6 +373,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/fleet_coverage.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python Tests/agent_plugins.py "$target/AgentMeter-CLI/agentmeter.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/fleet_dashboard.py "$target/AgentMeter-CLI/agentmeter.exe"
       - name: Build and test the Linux AppImage
         if: runner.os == 'Linux'
@@ -382,6 +400,8 @@ jobs:
           python3 Tests/fleet_management.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_sleep.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_coverage.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/watchdog_timers.py "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/agent_plugins.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_dashboard.py "$workspace/AgentMeter-CLI/agentmeter"
       - name: Exercise the packaged controller and reporter over restricted loopback SSH
         if: runner.os == 'Linux' && runner.environment == 'github-hosted' && github.repository == 'Kit3713/AgentMeter' && github.event_name == 'push'

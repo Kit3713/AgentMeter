@@ -4,6 +4,13 @@ AgentMeter uses the [shared Swift engine](../docs/engine.md) and SQLite archive 
 
 | Task | macOS native | Windows x64 | Linux x86-64 |
 |---|---|---|---|
+| [Plan forecasts](../docs/plan-forecasts.md) and [day history](../docs/day-history.md) | Local, selected machine and Fleet comparisons | Same | Same |
+| [Watchdogs](../docs/watchdog-timers.md) | Desktop, CLI and scoped management | Same | Same |
+| [Claude Code and Codex plugins](../docs/agent-plugins.md) | CLI on PATH and a supported client | Same | Same |
+| [Power](../docs/power.md) | Battery or estimated system watts | Battery or estimated system watts | Battery or estimated system watts, optional CPU package and service readings |
+| [Developer checks](../docs/developer-system.md) | OS build and Metal evidence | Display drivers and OS evidence | Kernel and GPU driver evidence |
+| [Updates](../docs/verified-updates.md) | Signed installer or app ZIP | Unsigned Setup or CLI ZIP | Unsigned AppImage or CLI archive |
+| [Accessibility settings](../ACCESSIBILITY.md) | Five preferences on the viewing computer | Same | Same |
 | [Claude and Codex profiles](../README.md#multiple-accounts) | Separate folders, limits, helper filters, Fleet links | Same | Same |
 | Local model API comparison | Local AI, Fleet, desktop panel, CLI | Local AI, Fleet, widget, CLI | Local AI, Fleet, widget, CLI |
 | Local comparison periods | Today, 7 days, all recorded | Same | Same |

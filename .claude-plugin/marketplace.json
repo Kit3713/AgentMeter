@@ -1,0 +1,16 @@
+{
+  "name": "agentmeter-plugins",
+  "owner": {
+    "name": "AgentMeter contributors"
+  },
+  "plugins": [
+    {
+      "name": "agentmeter",
+      "source": "./plugins/agentmeter",
+      "description": "Check AI plan headroom, compare Fleet activity and energy, and set local watchdogs for coding tasks."
+    }
+  ],
+  "metadata": {
+    "description": "Local AI usage, resource and watchdog tools for AgentMeter."
+  }
+}

@@ -44,7 +44,8 @@ final class Collector {
       return false
     }
   }
-  func restore() throws {
+  @discardableResult
+  func restore() throws -> Meter? {
     let db = try Archive(write: true)
     let policy = try db.settings()
     if let days = policy["retentionDays"] {
@@ -65,10 +66,13 @@ final class Collector {
       if let helper = f.helper { h.child(f.session,helper,f.time,f.model) }
     }
     let archived = try h.restoreTurnSignals(from:db)
+    var restored:Meter?
     if let previous = ExecutionSnapshot.read(Meter.self,cache), MonitorCommand.valid(previous) {
       h.resume(previous,excluding:archived)
+      restored = previous
     }
     try files.attach(db)
+    return restored
   }
 
   /// The running collector owns the writer lock. Never contend with our own
@@ -195,31 +199,38 @@ final class Collector {
   var onBlocked: ((String)->Void)?
   deinit { if lockFD >= 0 { close(lockFD) } }
   func begin() {
+    var previous:Meter?
     do {
       try ensureSupport()
-      try restore()
+      previous = try restore()
     } catch { h.issues.insert("History unavailable") }
     scan()
     if let data = try? Data(contentsOf: qfile),
       let samples = try? JSONDecoder().decode([String: [Sample]].self, from: data)
     {
       // Numeric source positions may have changed since the previous run.
+      let changed = Set(previous.map { meter in
+        meter.limits.filter { !meter.matchesQuotaBinding($0) }.map(\.provider)
+      } ?? [])
       for series in samples.values {
-        for var reading in series where reading.time>=h.quotaStart {
+        for var reading in series.suffix(QuotaPace.sampleLimit) where reading.time>=h.quotaStart && reading.time<=h.now+5 {
           if let id=reading.profileKey {
             guard let i=keys.firstIndex(of:id) else { continue }
             reading.provider=i
           } else if reading.provider>=5 { continue }
-          guard available.contains(reading.provider) else { continue }
+          guard available.contains(reading.provider), !changed.contains(reading.provider),
+                QuotaPolicy.valid(reading) else { continue }
           h.quotas["\(reading.provider)-\(reading.minutes)",default:[]].append(reading)
         }
       }
     }
     // Resume recent readings from an earlier portable sweep. A cursor at
     // EOF cannot recover these from the provider log a second time.
-    if let rows = try? archive?.quotaSamples(h.now-86_400,h.now+1) {
-      for sample in rows { h.observe(sample) }
-    }
+    let series = try? archive?.quotaSeries(Array(sources.indices),now:h.now)
+    let rows = series?.observations ?? []
+    let retained = previous.map { meter in meter.limits.flatMap { meter.retainedQuotaSamples($0) } } ?? []
+    h.quotaEvidence(rows + (series?.evidence ?? []) + retained)
+    for sample in rows { h.observe(sample) }
     let roots = catalog.folders.map(\.root).filter { IndexMetadata($0.path)?.kind == .directory }
     guard !roots.isEmpty else {
       run()
@@ -385,7 +396,9 @@ final class Collector {
     }
     for i in sources.indices where sources[i].kind==1 && sources[i].enabled {
       for l in QuotaBridge.receipts(i,now:h.now) where l.time <= h.now + 5 {
-        if l.time > (h.quotas["\(i)-\(l.minutes)"]?.last?.time ?? 0) { dirty=true }
+        if let prior = h.quotas["\(i)-\(l.minutes)"]?.last {
+          if l.time >= prior.time && !QuotaPace.sameReading(prior,l) { dirty = true }
+        } else { dirty = true }
         h.observe(l)
       }
     }
@@ -412,8 +425,8 @@ final class Collector {
       }
       guard checking.count<2, !checking.contains(key) else { continue }
       let age = now - (checked[key] ?? 0)
-      let local = h.quotas["\(i)-10080"]?.last
-      if !force && local?.feed == nil, let local, local.valid(now), now-local.time < min(120,cadence) { continue }
+      let week = h.quotas["\(i)-10080"]?.last, five = h.quotas["\(i)-300"]?.last
+      if !force && QuotaPolicy.coveredByReceipts(i,five:five,week:week,now:now,cadence:cadence) { continue }
       if age >= 0 && age < (force ? 15 : cadence) { continue }
       checking.insert(key)
       let override = kind == 1 ? PlanProbe.claudeOverride(sources[i],root:root) : (i < 2 ? nil : root)
@@ -426,7 +439,11 @@ final class Collector {
           self.h.now = epoch()
           self.h.issues = self.h.issues.filter { !$0.hasPrefix(key + " quota") }
           if let problem { self.h.issues.insert(i<2 ? problem : key+" quota unavailable for "+providers[i]) }
-          for var l in limits { l.provider=i; self.h.observe(l) }
+          for var l in limits {
+            l.provider = i
+            l.profileKey = keys[i]
+            self.h.observe(l)
+          }
           self.dirty = true
         }
       }
@@ -530,7 +547,7 @@ final class Collector {
           } else if fm.fileExists(atPath: Impact.file.path) {
             try fm.removeItem(at: Impact.file)
           }
-          try JSONEncoder().encode(data.meter).write(to: cache, options: .atomic)
+          try JSONEncoder().encode(h.cachedMeter(data.meter)).write(to: cache, options: .atomic)
           lastWrite = h.now
         } catch { h.issues.insert("Cannot save CLI snapshot") }
         dirty = false
@@ -540,6 +557,11 @@ final class Collector {
         lastQuotas = h.now
         h.needsSave = false
       }
+      let timers = TimerEvidence.withReadings(meter:data.meter,impact:data.impact) {
+        TimerStore.observe(now:h.now,deliver:WatchdogNotices.available && defaults.bool(forKey:"notifyTimers"))
+      }
+      data.timers = timers.summary
+      if !timers.events.isEmpty { WatchdogNotices.post(count:timers.events.count) }
       let copy = data
       DispatchQueue.main.async { self.publish?(copy) }
       cycle += 1

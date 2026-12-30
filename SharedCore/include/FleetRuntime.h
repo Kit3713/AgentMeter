@@ -19,6 +19,12 @@ typedef enum {
 int32_t am_lmstudio_request(AMRuntimeOperation op, const uint8_t *body, size_t length,
                             uint8_t *response, size_t capacity);
 
+#if defined(__linux__)
+// Bounded HTTPS release reads, with no dependency on Swift FoundationNetworking.
+// The caller supplies either a metadata buffer or a new private staging file.
+int32_t am_release_read(const char *url, uint8_t *response, size_t capacity, int32_t fd);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

@@ -46,9 +46,9 @@ class UsageChart final : public QWidget {
                "\n" + bucket.cacheCoverage();
     }
     void describe() {
-        setAccessibleDescription(selected<0
-            ? tr("Use Left and Right to inspect intervals, Home and End to jump, Escape to clear.")
-            : detail(selected));
+        const auto instructions=tr("Use Left and Right to inspect intervals, Home and End to jump, Escape to clear.");
+        setAccessibleDescription(selected>=0 ? detail(selected) :
+            (current>=0 ? detail(current)+"\n" : QString()) + instructions);
     }
     void selectInterval(int i) {
         if (!inspect || i>current || i>=values.size() || i==selected) return;
@@ -108,6 +108,7 @@ protected:
         if (i>=0) selectInterval(selected==i ? -1 : i);
     }
     void mouseMoveEvent(QMouseEvent *event) override {
+        if (Dashboard::accessibility.quietLiveUpdates) return;
         QToolTip::showText(event->globalPosition().toPoint(),detail(hit(event->position().x())),this);
     }
     void keyPressEvent(QKeyEvent *event) override {
@@ -139,22 +140,30 @@ protected:
         const double peak = (std::max<qint64>)(1, peakValue());
         const int baseline = height() - p.fontMetrics().height() - 9;
         p.setPen(Dashboard::muted);
+        int top=5;
+        if (current>=0 && (Dashboard::accessibility.showChartValues || selected>=0)) {
+            const auto value=detail(selected<0 ? current : selected).section('\n',0,0);
+            p.setPen(Dashboard::text);
+            p.drawText(0,top+p.fontMetrics().ascent(),p.fontMetrics().elidedText(value,Qt::ElideMiddle,width()));
+            top+=p.fontMetrics().height()+3;
+        }
+        if (top>=baseline) return;
         for (int j = 0; j <= 4; ++j) {
-            const int y = 5 + j*(baseline-5)/4;
-            p.fillRect(edge,y,plotWidth,1,Dashboard::grid);
+            const int y = top + j*(baseline-top)/4;
+            p.fillRect(edge,y,plotWidth,1,Dashboard::plotGrid());
             if (edge && j % 2 == 0 && peakValue())
                 p.drawText(QRect(0,y-7,edge-8,16),Qt::AlignVCenter|Qt::AlignRight,tick(peak * (4-j)/4.));
         }
         const auto accent = Dashboard::activeColor();
         auto dim = accent;
         dim.setAlpha(125);
-        QLinearGradient fill(0,5,0,baseline);
+        QLinearGradient fill(0,top,0,baseline);
         fill.setColorAt(0,accent);
         fill.setColorAt(1,dim);
         for (int i = 0; i < values.size(); ++i) {
-            if (i==selected) p.fillRect(QRectF(edge+w*i,0,w,baseline+2),QColor("#405266"));
+            if (i==selected) p.fillRect(QRectF(edge+w*i,top,w,baseline-top+2),QColor("#405266"));
             const auto x = edge + w * i + (w - barWidth) / 2;
-            const double h = (baseline-5)*(std::max<qint64>)(0,values.at(i))/peak;
+            const double h = (baseline-top)*(std::max<qint64>)(0,values.at(i))/peak;
             const auto &bucket = buckets.at(i);
             if (overview && h > 0) {
                 p.fillRect(QRectF(x, baseline-h, barWidth, h),fill);
@@ -173,7 +182,7 @@ protected:
                 if (values.at(i)<0 && bucket.records)
                     p.fillRect(QRectF(x,baseline-3,barWidth,3),Dashboard::warning);
             }
-            if (i == selected) p.fillRect(QRectF(x,0,barWidth,2),Dashboard::text);
+            if (i == selected) p.fillRect(QRectF(x,top,barWidth,2),Dashboard::text);
         }
         const int labels = (std::min)(int(values.size()),std::clamp(plotWidth / (labelWidth + 20), 2, overview ? 3 : 5));
         p.setPen(Dashboard::muted);

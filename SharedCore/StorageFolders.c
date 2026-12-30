@@ -21,13 +21,13 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <sys/attr.h>
 #include <sys/mount.h>
 #include <sys/vnode.h>
-#include <strings.h>
 #elif defined(__linux__)
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
@@ -586,6 +586,11 @@ static void enumerate(Walk *w, int root, size_t base) {
         if (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) { ++w->result->special; continue; }
         AMStorageEntry entry = observation(w, &st, birth, depth + 1, name);
         if (!entry.directory) {
+            if (size == 11 && !strcmp(name, "state.vscdb")) entry.fileClass = AM_STORAGE_FILE_VSCDB;
+            else if (size == 15 && !strcmp(name, "state.vscdb-wal")) entry.fileClass = AM_STORAGE_FILE_VSCDB_WAL;
+            else if (size == 15 && !strcmp(name, "state.vscdb-shm")) entry.fileClass = AM_STORAGE_FILE_VSCDB_SHM;
+            else if (size > 5 && !strcasecmp(name+size-5, ".gguf")) entry.fileClass = AM_STORAGE_FILE_GGUF;
+            else if (size > 12 && !strcasecmp(name+size-12, ".safetensors")) entry.fileClass = AM_STORAGE_FILE_SAFETENSORS;
 #ifdef AM_APFS_BULK
             if (fast) {
                 entry.privateBytes = row.privateBytes;
@@ -878,6 +883,12 @@ static void enumerate(Walk *w, HANDLE root, size_t base) {
                     entry.depth = depth + 1;
                     if (w->evidence) timestamps(&entry, row->CreationTime, row->LastWriteTime, row->ChangeTime);
                     if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                        // FILE_ID_EXTD_DIR_INFO contains a counted, unterminated name.
+                        if (n == 11 && !_wcsnicmp(name, L"state.vscdb", n)) entry.fileClass = AM_STORAGE_FILE_VSCDB;
+                        else if (n == 15 && !_wcsnicmp(name, L"state.vscdb-wal", n)) entry.fileClass = AM_STORAGE_FILE_VSCDB_WAL;
+                        else if (n == 15 && !_wcsnicmp(name, L"state.vscdb-shm", n)) entry.fileClass = AM_STORAGE_FILE_VSCDB_SHM;
+                        else if (n > 5 && !_wcsnicmp(name+n-5, L".gguf", 5)) entry.fileClass = AM_STORAGE_FILE_GGUF;
+                        else if (n > 12 && !_wcsnicmp(name+n-12, L".safetensors", 12)) entry.fileClass = AM_STORAGE_FILE_SAFETENSORS;
                         entry.logical = row->EndOfFile.QuadPart;
                         entry.allocated = attributes & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)
                             ? -1 : row->AllocationSize.QuadPart;

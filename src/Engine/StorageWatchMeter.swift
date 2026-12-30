@@ -66,7 +66,7 @@ enum StorageWatchMeter {
     }()
     let hz = Int64(sysconf(Int32(_SC_CLK_TCK)))
     #endif
-    return collect(impact,profiles:available) { row, session in
+    return collect(impact,profiles:available,reportWaiting:true) { row, session in
       #if os(macOS)
       guard let pid = Int32(exactly:row.id),
             let (jobs,partial,owner) = terminalJobs(pid:pid,session:session) else { return nil }
@@ -87,7 +87,7 @@ enum StorageWatchMeter {
   /// Only the enabled profiles' sibling sessions directories are considered.
   /// Abandon an incomplete scan rather than choosing the first of conflicting
   /// owners. The normal ExecutionSnapshot checks still apply to every claim.
-  static func collect(_ impact:Impact, profiles:[Int], budgetMS:Int = 50,
+  static func collect(_ impact:Impact, profiles:[Int], budgetMS:Int = 50, reportWaiting:Bool = false,
                       owner:(ImpactRow,String) -> Owner?) -> Meter? {
     let now = impact.load.t
     guard (1...32_503_680_000).contains(now), impact.rows.count <= 8192, budgetMS > 0 else { return nil }
@@ -96,10 +96,28 @@ enum StorageWatchMeter {
         row.root == row.id && (row.born ?? 0) > 0 && ProcessTracker.brand(row.name) == "Claude" {
       guard clients.updateValue(row,forKey:row.id) == nil else { return nil }
     }
-    guard !clients.isEmpty else { return nil }
+    // Reuse this bounded pass for the headless decision count. A missing
+    // provider file or an ambiguous owner cannot establish zero waits.
+    var agents = [Agent](), waits = [Agent]()
+    var claimed = Set<Int>()
+    var complete = impact.rows.filter { !$0.child && $0.provider == "Claude" }.count == clients.count
+    func result() -> Meter? {
+      let covered = reportWaiting && complete && claimed.count == clients.count &&
+        impact.load.processScopeComplete == true && impact.load.visible > 0
+      guard !agents.isEmpty || covered else { return nil }
+      let empty = Array(repeating:Counts(),count:sources.count)
+      var meter = Meter(updated:now,today:empty,week:empty,recent:agents,perMinute:0,projectedHour:0,
+                        limits:[],exhaust:[:],days:[:],models:[:],problems:[],profileKeys:keys)
+      if covered {
+        let waiting = Set(waits.map(\.id))
+        meter.recent.removeAll { waiting.contains($0.id) }
+        meter.waiting = waits
+      }
+      return meter
+    }
+    guard !clients.isEmpty else { return result() }
     let deadline = DispatchTime.now() + .milliseconds(budgetMS)
     var entries = 256, bytes = 2*1024*1024
-    var agents = [Agent]()
     let decoder = JSONDecoder()
     for index in profiles where sources.indices.contains(index) && sources[index].enabled && sources[index].kind == 1 {
       guard DispatchTime.now() < deadline else { return nil }
@@ -139,17 +157,22 @@ enum StorageWatchMeter {
         guard at <= now+5, let live = owner(row,status.sessionId), live.born == row.born,
               live.started > 0, live.started <= now else { continue }
         let state = status.status ?? ""
-        let waiting = ExecutionSnapshot.waitSignal(state) != nil && at <= now
-        guard !live.jobs.isEmpty || (at >= live.started && (state == "busy" || waiting)) else { continue }
+        let signal = ExecutionSnapshot.waitSignal(state)
+        let waiting = signal != nil && at <= now
         let key = keys[index]+"-"+status.sessionId.suffix(10)
+        if reportWaiting, at >= live.started, at <= now, signal != nil || state == "busy" || state == "idle" {
+          if !claimed.insert(row.id).inserted { complete = false }
+          if let signal {
+            waits.append(Agent(jobs:live.jobs,processBorn:live.born,jobsPartial:live.partial,signal:signal,
+                               processID:row.id,id:key,provider:index,model:"",last:at))
+          }
+        }
+        guard !live.jobs.isEmpty || (at >= live.started && (state == "busy" || waiting)) else { continue }
         agents.append(Agent(jobs:live.jobs,processBorn:live.born,jobsPartial:live.partial,
                             processID:row.id,id:key,provider:index,model:"",last:now))
       }
       guard !incomplete, DispatchTime.now() < deadline, StorageWorkFolder.identity(path) == identity else { return nil }
     }
-    guard !agents.isEmpty else { return nil }
-    let empty = Array(repeating:Counts(),count:sources.count)
-    return Meter(updated:now,today:empty,week:empty,recent:agents,perMinute:0,projectedHour:0,
-                 limits:[],exhaust:[:],days:[:],models:[:],problems:[],profileKeys:keys)
+    return result()
   }
 }

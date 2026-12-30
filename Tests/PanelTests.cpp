@@ -11,6 +11,7 @@
 #include "../Desktop/fleetcontrol.h"
 #include "FleetToolsPanels.h"
 #include "MachineReportPanels.h"
+#include "MachinePacePanels.h"
 #include "MachineExtrasPanels.h"
 #include "../Desktop/incidentspanel.h"
 #include "../Desktop/labpanel.h"
@@ -1044,6 +1045,7 @@ int run()
     if (!storageAuditDialog()) return 15;
     if (!FleetToolsPanels::run([](auto done){return waitFor(done);},preview)) return 16;
     if (!MachineReportPanels::run([](auto done){return waitFor(done);},preview)) return 18;
+    if (!MachinePacePanels::run([](auto done){return waitFor(done);},preview)) return 20;
     if (!MachineExtrasPanels::run()) return 19;
     if (!retention()) return 11;
     return 0;

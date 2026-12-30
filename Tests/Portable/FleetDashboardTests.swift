@@ -233,7 +233,9 @@ final class FleetDashboardTests:XCTestCase {
       XCTAssertThrowsError(try FleetTools.inspect(Options(request),now:now+3600))
       try FleetHub.pause(peer,true)
       XCTAssertEqual(try settings()["automatic"] as? Bool,false)
+      XCTAssertEqual(try row()["fresh"] as? Bool,false)
       try FleetHub.pause(peer,false)
+      XCTAssertEqual(try row()["fresh"] as? Bool,true)
       source.agentMeterVersion = "0.7.0"
       try save(source,in:MachineReport.direct)
       XCTAssertEqual(try settings()["automatic"] as? Bool,false)

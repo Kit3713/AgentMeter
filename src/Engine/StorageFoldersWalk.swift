@@ -114,7 +114,7 @@ struct StorageFolderSize:Codable,Equatable {
     return logicalBytes > other.logicalBytes
   }
 
-  fileprivate mutating func add(_ logical:Int, _ allocated:Int, removing:Bool = false) -> Bool {
+  mutating func add(_ logical:Int, _ allocated:Int, removing:Bool = false) -> Bool {
     let sign = removing ? -1 : 1
     let (value,overflow) = logicalBytes.addingReportingOverflow(logical * sign)
     guard !overflow, value >= 0 else { return false }
@@ -156,6 +156,7 @@ struct StorageFolderMeasurement {
   var largest = [StorageFolderChild]()
   var largestComplete = true
   var analysis:StorageBuildEvidence?
+  var retained:StorageRetained?
   var progress:[StorageFolderProgress.Page]?
 }
 
@@ -196,6 +197,7 @@ final class StorageFolderWalk {
     let root:Int
     var kind:FolderKind
     var child:Int
+    var retained:StorageRetained.Group?
     let logical:Int
     let allocated:Int
   }
@@ -207,6 +209,7 @@ final class StorageFolderWalk {
   private var seen = [StorageFolderIdentity:Credit]()
   private var excluded = Set<StorageFolderIdentity>()
   private var layers = [FolderKind]()
+  private var retainedLayers = [StorageRetained.Layer]()
   private var currentChild = -1
   private var children = [StorageFolderChild]()
   private var categories = [FolderKind:StorageFolderSize]()
@@ -233,6 +236,7 @@ final class StorageFolderWalk {
   }
 
   func measure(_ path:String, excluding roots:Set<StorageFolderIdentity> = [], diagnostic:Diagnostic? = nil,
+               retained:StorageRetained.Scope? = nil,
                observe:((StorageFolderFile) -> Void)? = nil) throws -> StorageFolderMeasurement {
     guard !measuring else { throw EngineFailure("A folder measurement is already in progress.",2) }
     measuring = true
@@ -244,6 +248,10 @@ final class StorageFolderWalk {
     unique = StorageFolderSize()
     stopped = nil
     layers = [FolderKind(name:String(folder.split(separator:"/").last ?? ""))]
+    if let retained {
+      measurement.retained = StorageRetained(scope:retained)
+      retainedLayers = [.root(retained,path:folder)]
+    }
     currentChild = -1
     children.removeAll(keepingCapacity:true)
     categories.removeAll(keepingCapacity:true)
@@ -365,13 +373,21 @@ final class StorageFolderWalk {
     if item.directory != 0 {
       if excluded.contains(id) { return stop("An overlapping selection was excluded.") }
       if depth < 0 { return 1 }
-      if depth == 0 { measurement.identity = id; return 1 }
+      if depth == 0 {
+        measurement.identity = id
+        measurement.retained?.identity = id
+        return 1
+      }
       guard depth <= layers.count else { return stop("The directory changed during this scan.") }
       if !descending { measurement.directories += 1 }
       let name = item.directoryName.flatMap { String(validatingCString:$0) } ?? ""
       let parent = layers[depth-1]
       if layers.count > depth { layers.removeSubrange(depth...) }
       layers.append(parent == .other ? FolderKind(name:name) : parent)
+      if measurement.retained != nil {
+        if retainedLayers.count > depth { retainedLayers.removeSubrange(depth...) }
+        retainedLayers.append(retainedLayers[depth-1].enter(name))
+      }
       if diagnostic {
         if buildLayers.count > depth { buildLayers.removeSubrange(depth...) }
         buildLayers.append(buildLayers[depth-1].descend(name))
@@ -396,12 +412,16 @@ final class StorageFolderWalk {
     // single-root diagnostic. Missing link counts always take the safe path.
     let track = !diagnostic || item.links != 1
     let prior = track ? seen[id] : nil
+    let group:StorageRetained.Group?
+    if let scope = measurement.retained?.scope {
+      group = retainedLayers[depth-1].group(item.fileClass,scope:scope,category:kind.rawValue)
+    } else { group = nil }
     if let previous = prior, previous.logical != logical || previous.allocated != allocated {
       return stop("A linked file changed during the scan.")
     }
     if var previous = prior, previous.root == order {
       measurement.hardLinks += 1
-      let oldKind = previous.kind, oldChild = previous.child
+      let oldKind = previous.kind, oldChild = previous.child, oldRetained = previous.retained
       // A hard link seen under distinct groups belongs to neither alone.
       // Resolve it once, independent of directory enumeration order.
       if previous.kind != kind && previous.kind != .shared {
@@ -413,8 +433,17 @@ final class StorageFolderWalk {
         _ = children[previous.child].size.add(logical,allocated,removing:true)
         previous.child = -1
       }
+      if let source = previous.retained, source != group, source != .shared {
+        guard measurement.retained?.add(source,logical:logical,allocated:allocated,removing:true) == true,
+              measurement.retained?.add(.shared,logical:logical,allocated:allocated) == true else {
+          return stop("A shared file could not be reconciled.")
+        }
+        previous.retained = .shared
+      }
       seen[id] = previous
-      if diagnostic, previous.kind != oldKind || previous.child != oldChild { recordLink(id,credit:previous) }
+      if diagnostic, previous.kind != oldKind || previous.child != oldChild || previous.retained != oldRetained {
+        recordLink(id,credit:previous)
+      }
       return 1
     }
     if diagnostic {
@@ -426,8 +455,15 @@ final class StorageFolderWalk {
     guard total.add(logical,allocated) else { return stop("The measured total exceeds the supported range.") }
     if prior == nil { _ = unique.add(logical,allocated) }
     else { measurement.sharedWithEarlier += 1 }
+    // Known-tool rows credit the first location once across all roots. A
+    // selected project's detail follows its own standalone folder total.
+    let credited = prior == nil || measurement.retained?.scope == .project ? group : nil
+    if let credited, credited != .outside,
+       measurement.retained?.add(credited,logical:logical,allocated:allocated) != true {
+      return stop("A retained storage subtotal exceeds the supported range.")
+    }
     if track {
-      let credit = Credit(root:order,kind:kind,child:child,logical:logical,allocated:allocated)
+      let credit = Credit(root:order,kind:kind,child:child,retained:credited,logical:logical,allocated:allocated)
       seen[id] = credit
       if diagnostic { recordLink(id,credit:credit) }
     }
@@ -510,7 +546,9 @@ private extension StorageFolderWalk {
   private func recordLink(_ id:StorageFolderIdentity,credit:Credit) {
     guard hasRoom, recordedLinks < StorageFolderProgress.maxLinks,
           let kind = FolderKind.allCases.firstIndex(of:credit.kind) else { hasRoom = false; return }
-    let metadata = UInt64(kind) << 32 | UInt64(credit.child+1)
+    // Keep the 40-byte record. Older pages used only the low category byte.
+    let retained = credit.retained.flatMap { StorageRetained.Group.allCases.firstIndex(of:$0) } ?? 0
+    let metadata = UInt64(retained) << 40 | UInt64(kind) << 32 | UInt64(credit.child+1)
     var words = (id.high.littleEndian,id.low.littleEndian,UInt64(credit.logical).littleEndian,
                  UInt64(bitPattern:Int64(credit.allocated)).littleEndian,metadata.littleEndian)
     withUnsafeBytes(of:&words) { linkEdits.append(contentsOf:$0) }
@@ -520,19 +558,23 @@ private extension StorageFolderWalk {
   func loadLinks(_ data:Data,_ state:StorageFolderProgress) -> Bool {
     guard let volume = state.frames.first?.directory.volume else { return false }
     let kinds = FolderKind.allCases
+    let retained = StorageRetained.Group.allCases
     return data.withUnsafeBytes { raw -> Bool in
       for index in stride(from:0,to:raw.count,by:StorageFolderProgress.stride) {
         func word(_ at:Int) -> UInt64 {
           UInt64(littleEndian:raw.loadUnaligned(fromByteOffset:index+at*8,as:UInt64.self))
         }
         let id = StorageFolderIdentity(volume:volume,high:word(0),low:word(1))
-        let metadata = word(4), kind = Int(metadata >> 32), child = Int(metadata & 0xffff_ffff)-1
+        let metadata = word(4), kind = Int((metadata >> 32) & 0xff), child = Int(metadata & 0xffff_ffff)-1
+        let group = Int(metadata >> 40)
         guard id.valid, let logical = Int(exactly:word(2)),
               let allocated = Int(exactly:Int64(bitPattern:word(3))), allocated >= -1,
-              kinds.indices.contains(kind), child < state.children.count else { return false }
+              kinds.indices.contains(kind), child < state.children.count, retained.indices.contains(group),
+              group == 0 || state.retained?.scope.permits(retained[group]) == true else { return false }
         if let before = seen[id], before.root == order,
            before.logical != logical || before.allocated != allocated { return false }
-        seen[id] = Credit(root:order,kind:kinds[kind],child:child,logical:logical,allocated:allocated)
+        seen[id] = Credit(root:order,kind:kinds[kind],child:child,
+                          retained:state.retained == nil ? nil : retained[group],logical:logical,allocated:allocated)
         recordedLinks += 1
       }
       return true
@@ -549,7 +591,8 @@ private extension StorageFolderWalk {
             (saved?.children.count ?? 0) <= header.children.count else { return false }
       saved = header
     }
-    guard let header = saved, header.total.files == earlier.total.files,
+    guard let header = saved, header.retained == nil || measurement.retained?.scope == header.retained?.scope,
+          header.total.files == earlier.total.files,
           header.total.allocatedBytes == earlier.total.completeAllocation else { return false }
     for (key,size) in header.groups {
       guard let kind = FolderKind(rawValue:key) else { return false }
@@ -574,6 +617,9 @@ private extension StorageFolderWalk {
     measurement.mounts = header.mounts
     changedPrefix = header.changedPrefix
     measurement.analysis = earlier
+    // A pre-upgrade prefix has no object-store split. Finish it without
+    // inventing values for the earlier files. The next new scan can split it.
+    measurement.retained = header.retained
     measurement.analysis?.resumable = false
     measurement.analysis?.passes += 1
     measurement.analysis?.sampledAt = request.now
@@ -590,7 +636,8 @@ private extension StorageFolderWalk {
       total:total,directories:measurement.directories,hardLinks:measurement.hardLinks,
       elapsedMs:measurement.durationMs,skippedLinks:measurement.symlinks,special:measurement.special,
       denied:measurement.denied,errors:measurement.errors,depthLimit:measurement.depthLimit,
-      placeholders:measurement.placeholders,mounts:measurement.mounts,changedPrefix:changedPrefix)
+      placeholders:measurement.placeholders,mounts:measurement.mounts,changedPrefix:changedPrefix,
+      retained:measurement.retained)
     return try header.save(links:linkEdits)
   }
 }

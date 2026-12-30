@@ -25,6 +25,8 @@ final class LinuxLiveStorage {
   private var prior = [Int:LinuxIOCapture]()
   private var next = [Int:LinuxIOCapture]()
   private var priorDisks:LinuxIOCapture?
+  // Reuse the host poll's verified whole disks to check cgroup I/O.
+  var sampledDisks:[AMLinuxIOCounter] { priorDisks?.counters ?? [] }
   private var remaining = Int32(AM_LINUX_IO_TASK_BUDGET)
 
   func startPoll() {

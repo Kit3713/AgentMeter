@@ -9,6 +9,13 @@ extern "C" {
 
 // Internal metadata-only walker. The only names sent to the visitor are
 // directory basenames borrowed for the duration of a synchronous call.
+#define AM_STORAGE_FILE_OTHER 0
+#define AM_STORAGE_FILE_VSCDB 1
+#define AM_STORAGE_FILE_VSCDB_WAL 2
+#define AM_STORAGE_FILE_VSCDB_SHM 3
+#define AM_STORAGE_FILE_GGUF 4
+#define AM_STORAGE_FILE_SAFETENSORS 5
+
 typedef struct {
     uint64_t volume, high, low;
     int64_t logical, allocated;  // -1 means unavailable
@@ -25,6 +32,7 @@ typedef struct {
     // A directory's timestamp does not track every write to its descendants.
     int64_t changeSeconds;         // Unix seconds, -1 when unavailable
     int32_t changeNanos;           // fractional nanoseconds, -1 when unavailable
+    uint32_t fileClass;            // fixed editor/model classification, no regular file names
 } AMStorageEntry;
 
 #define AM_FOLDER_WALK_OK 0

@@ -1,6 +1,6 @@
 // The desktop's isolated self-test injects all targets, tools and requests.
 // No real profile, reporter, filesystem scan or account is consulted.
-bool Window::exerciseMachines(const Snapshot &snapshot) {
+bool Window::exerciseMachines(const Snapshot &snapshot,const Snapshot &resource) {
     if (!testing || TestProfile::interactive()) return failure(__LINE__);
     const auto fail=[](int line) { qWarning() << "Machine switch assertion at line" << line; return false; };
     const auto wait=[](auto ready) {
@@ -167,6 +167,37 @@ bool Window::exerciseMachines(const Snapshot &snapshot) {
     }
     openSettings();
     if (heading->text()!="Settings" || !shared() || !concealed()) return fail(__LINE__);
+    // Opening display preferences for a read-only headless host may never
+    // switch hosts, initiate a remote query or authorize an action.
+    const auto accessibleViews=[&] {
+        navigate(Page::Performance);
+        if (!shared() || !concealed() || !choose("@local") || !localPage()) return false;
+        auto current=resource;
+        current.now=snapshot.now+2;
+        auto previous=current;
+        previous.now-=15;
+        previous.files+=17;
+        display(previous);
+        const auto priorStatus=status->accessibleName();
+        display(current,true);
+        if (data.now!=current.now || status->accessibleName()!=priorStatus) return false;
+        display(data);
+        if (status->accessibleName()==priorStatus) return false;
+        screenshot("accessibility-performance");
+        navigate(Page::Local);
+        if (!insights->isVisible() || !Dashboard::accessibility.increaseContrast) return false;
+        screenshot("accessibility-local-ai");
+        navigate(Page::Machines);
+        if (!allMachines->isVisible()) return false;
+        screenshot("accessibility-fleet");
+        if (!choose("test-headless") || !concealed() || !shared()) return false;
+        display(snapshot);
+        openSettings();
+        return accessibilityButton->isVisible() && Dashboard::accessibility.textScale==130;
+    };
+    if (!accessibilityButton->isVisible() || !AccessibilityPanels::run(accessibilityButton,prefs,accessibleViews) ||
+        !shared() || !concealed() || state->queries || machinePanel->selectedMachine()!="test-headless")
+        return fail(__LINE__);
     if (!choose("test-win") || !machineSettings || !shared() || !concealed()) return fail(__LINE__);
     navigate(Page::Machines);
     if (!choose("test-headless") || !machineSettings || heading->text()!="Settings" || !shared())
@@ -175,8 +206,9 @@ bool Window::exerciseMachines(const Snapshot &snapshot) {
     QTimer checkDialog;
     QTimer::singleShot(0,&checkDialog,[&] {
         auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget());
-        sawSettings=dialog && dialog->windowTitle()=="AgentMeter settings";
-        if (sawSettings) dialog->reject();
+        sawSettings=dialog && dialog->windowTitle()=="AgentMeter settings" &&
+                    dialog->findChild<QWidget *>("accessibilityPanel");
+        if (dialog) dialog->reject();
     });
     if (!choose("@local") || !sawSettings || !localPage() || machineSettings) return fail(__LINE__);
     navigate(Page::Storage);
@@ -283,6 +315,31 @@ bool Window::exerciseMachines(const Snapshot &snapshot) {
     navigate(Page::Agents);
     if (!choose("@local") || remotePage() || machinePanel || !traffic->isVisible() || !status->isVisible() ||
         !metrics->isVisible() || state->unexpected) return fail(__LINE__);
+    const auto stamp=QDateTime::currentSecsSinceEpoch();
+    const QJsonObject active{{"state","current"},{"count",2},{"observed",stamp},{"validUntil",stamp+91},
+                             {"summary","Claude · 2 waiting · oldest 1m 42s"}};
+    if (Dashboard::activeWait(active,stamp+91)) return fail(__LINE__);
+    auto pending=remote,here=local,expired=offline;
+    pending["waiting"]=active;
+    here["waiting"]=active;
+    expired["waiting"]=active;
+    receiveMachines({{"dashboard",QJsonArray{here,pending,expired}}});
+    const auto openWait=[&](const QString &alias) {
+        QCoreApplication::processEvents();
+        for (auto *button:allMachines->findChildren<QPushButton *>("openMachineWaits")) {
+            if (button->isVisible() && button->property("host")==alias) { button->click(); return true; }
+        }
+        return false;
+    };
+    navigate(Page::Machines);
+    screenshot("fleet-waiting");
+    if (openWait("test-win") || !openWait("test-headless") || currentPage!=Page::Agents ||
+        !shared() || !concealed() || state->unexpected) return fail(__LINE__);
+    navigate(Page::Machines);
+    if (!openWait("@local")) return fail(__LINE__);
+    if (currentPage!=Page::Agents || !localPage()) return fail(__LINE__);
+    if (view->currentData()!="waiting") return fail(__LINE__);
+    view->setCurrentIndex(0);
     resize(oldSize);
     machineQuery={};
     receiveMachines({{"dashboard",QJsonArray{local}}});

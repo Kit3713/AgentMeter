@@ -1,8 +1,8 @@
 # Sourced by the native app and standalone Swift test builds from the repo root.
 # Keep these direct swiftc builds on the same engine sources as Package.swift.
 engine_sources=(src/{Shared,Query,Impact,Archive,Drive,MacProbe,LinuxProbe,Machines,FleetPeer,Aggregator,PhoneFeed,Tokens,History,ReadLogs,Antigravity}.swift src/Engine/*.swift)
-dashboard_sources=(src/{PhoneView,Views,LocalView,DirectFleet,Collector,Setup,Brand,Dashboard,ProviderView,DesktopPanel}.swift)
-for panel in Analytics Execution Finance FleetControl FleetTools FleetSaved MachineDashboard MachineActivity MachineUsage MachineSystem Incidents Lab Operations Storage StorageAudit StorageWriter; do
+dashboard_sources=(src/{PhoneView,Views,LocalView,DirectFleet,Collector,Setup,Brand,Dashboard,ProviderView,DesktopPanel,WatchdogNotifications}.swift)
+for panel in Accessibility Analytics DeveloperChecks Execution Finance FleetControl FleetTools FleetSaved MachineDashboard MachineActivity MachineUsage MachineSystem Incidents Lab Operations Storage StorageAudit StorageWriter Watchdog; do
   dashboard_sources+=("src/${panel}View.swift")
 done
 engine_objects=()

@@ -89,6 +89,205 @@ final class MachineReportFind: ObservableObject {
   }
 }
 
+/// Read the engine's evidence labels verbatim. Device power and assigned
+/// portions can overlap, so the view never combines or extrapolates them.
+struct MachinePowerSummary: View {
+  let power:ObjectMap
+  var historical = false
+  var validUntil:Int?
+  @State private var selected:Int?
+
+  private var breakdown:some View {
+    let rows = power["rows"] as? [ObjectMap] ?? []
+    return Grid(alignment:.leading,horizontalSpacing:15,verticalSpacing:7) {
+      ForEach(rows.indices,id:\.self) { i in
+        GridRow {
+          Text(verbatim:rows[i]["title"] as? String ?? "—").fontWeight(.medium)
+          Text(verbatim:rows[i]["value"] as? String ?? "—").monospacedDigit().gridColumnAlignment(.trailing)
+          Text(verbatim:rows[i]["note"] as? String ?? "").foregroundStyle(soft)
+            .frame(maxWidth:.infinity,alignment:.leading)
+        }
+      }
+    }.font(.callout).fixedSize(horizontal:false,vertical:true)
+  }
+
+  private func plot(_ chart:ObjectMap) -> some View {
+    let samples = chart["points"] as? [ObjectMap] ?? []
+    let points = samples.compactMap { item -> (Int,Double)? in
+      guard let at = item["time"] as? Int, at > 0, let n = item["value"] as? NSNumber,
+            !isBoolean(n), n.doubleValue.isFinite, n.doubleValue >= 0 else { return nil }
+      return (at,n.doubleValue)
+    }
+    return VStack(alignment:.leading,spacing:4) {
+      Plot(chart["title"] as? String ?? "Power",palette[3],points,chart["style"] as? String ?? "W",
+           bars:chart["bars"] as? Bool == true,selected:selected,
+           select:{ t in selected = t == selected ? nil : t }).frame(height:132)
+      if let selected, let value = samples.first(where:{ $0["time"] as? Int == selected })?["text"] as? String {
+        Text(dateAt(selected).formatted(date:.abbreviated,time:.standard) + " · " + value)
+          .font(.caption.monospacedDigit()).foregroundStyle(soft)
+      }
+    }
+  }
+
+  var body:some View {
+    VStack(alignment:.leading,spacing:8) {
+      HStack(spacing:16) {
+        Text(verbatim:power["title"] as? String ?? "Power").font(.headline)
+        Spacer(minLength:4)
+        if let watts = power["watts"] as? String, !watts.isEmpty {
+          Text(verbatim:watts).foregroundStyle(accent).accessibilityLabel("Power " + watts)
+        }
+        if let energy = power["energy"] as? String, !energy.isEmpty {
+          Text(verbatim:energy).accessibilityLabel("Energy " + energy)
+        }
+      }.font(.title2.weight(.semibold)).monospacedDigit().minimumScaleFactor(0.8)
+      if let source = power["source"] as? String {
+        TimelineView(.periodic(from:.now,by:10)) { clock in
+          let past = historical || (validUntil ?? Int.max) <= stamp(clock.date)
+          Text(verbatim:(past ? "Historical observation · " : "") + source)
+            .font(.callout).fixedSize(horizontal:false,vertical:true)
+        }
+      }
+      let scope = ["scope","coverage"].compactMap { power[$0] as? String }.filter { !$0.isEmpty }
+      if !scope.isEmpty { Text(verbatim:scope.joined(separator:" · ")).font(.caption).foregroundStyle(soft) }
+      if let chart = power["chart"] as? ObjectMap, !(chart["points"] as? [ObjectMap] ?? []).isEmpty {
+        ViewThatFits(in:.horizontal) {
+          HStack(alignment:.center,spacing:18) {
+            breakdown.frame(minWidth:338)
+            plot(chart).frame(minWidth:285)
+          }
+          VStack(alignment:.leading,spacing:8) { breakdown; plot(chart) }
+        }
+      } else { breakdown }
+      ForEach(Array((power["notes"] as? [String] ?? []).enumerated()),id:\.offset) { _,text in
+        Text(verbatim:text).font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+      }
+    }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel()).textSelection(.enabled)
+  }
+}
+
+/// Local measurements and Fleet pages share the same metric groups and units.
+struct MachineResourceSummary:View {
+  let panel:ObjectMap
+
+  @ViewBuilder private func strip(_ entries:[ObjectMap]) -> some View {
+    if !entries.isEmpty {
+      let tiles = ForEach(entries.indices,id:\.self) { index in
+        let metric = entries[index]
+        let title = metric["title"] as? String ?? "—"
+        let value = metric["value"] as? String ?? "—"
+        let note = metric["note"] as? String ?? ""
+        Stat(title,value,note).help([title,value,note].joined(separator:" · "))
+      }
+      ViewThatFits(in:.horizontal) {
+        MetricStrip { tiles }.frame(minWidth:690)
+        LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:8) { tiles }
+      }
+    }
+  }
+
+  var body:some View {
+    let entries = panel["metrics"] as? [ObjectMap] ?? []
+    VStack(alignment:.leading,spacing:8) {
+      if let sample = panel["sample"] as? ObjectMap, let label = sample["label"] as? String {
+        Text(verbatim:label).font(.caption.monospacedDigit()).foregroundStyle(soft)
+          .fixedSize(horizontal:false,vertical:true)
+      }
+      strip(entries.filter { $0["scope"] as? String == "host" })
+      if let note = panel["attribution"] as? String, !note.isEmpty {
+        Text(verbatim:note).font(.callout.weight(.medium)).fixedSize(horizontal:false,vertical:true)
+      }
+      strip(entries.filter { $0["scope"] as? String != "host" })
+      if let power = panel["power"] as? ObjectMap, !power.isEmpty {
+        MachinePowerSummary(power:power,historical:panel["historical"] as? Bool == true,
+                            validUntil:(panel["sample"] as? ObjectMap)?["freshUntil"] as? Int)
+      }
+      if let services = panel["services"] as? [ObjectMap], !services.isEmpty {
+        VStack(alignment:.leading,spacing:7) {
+          Text("Runtime services").font(.headline)
+          Grid(alignment:.leading,horizontalSpacing:16,verticalSpacing:5) {
+            GridRow {
+              Text("Service")
+              Text("CPU").gridColumnAlignment(.trailing)
+              Text("Memory").gridColumnAlignment(.trailing)
+              Text("Reads").gridColumnAlignment(.trailing)
+              Text("Writes").gridColumnAlignment(.trailing)
+            }.foregroundStyle(soft)
+            ForEach(services.indices,id:\.self) { i in
+              if let values = services[i]["cells"] as? [String], values.count == 5 {
+                GridRow {
+                  ForEach(values.indices,id:\.self) { j in Text(verbatim:values[j]) }
+                }
+              }
+            }
+          }.monospacedDigit()
+          if let note = panel["serviceNote"] as? String {
+            Text(verbatim:note).font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+          }
+        }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
+      }
+    }.frame(maxWidth:.infinity,alignment:.leading)
+  }
+}
+
+struct MachineResourcePlots:View {
+  let source:ObjectMap
+  let selected:Int?
+  let select:(Int) -> Void
+
+  /// The shell binds machinePage to the selected installation. A shared
+  /// history supplements a current report only while its own sample is fresh.
+  static func source(_ panel:ObjectMap,report:ObjectMap,now:Int) -> ObjectMap {
+    if let own = panel["charts"] as? [ObjectMap], !own.isEmpty { return panel }
+    guard let tool = panel["tool"] as? String, ["agents","impact live","disk live"].contains(tool),
+          panel["historical"] as? Bool == false,
+          let meta = report["fleet"] as? ObjectMap, let id = report["summaryMachineID"] as? String,
+          FleetID.valid(id), meta["machineID"] as? String == id, let alias = report["summaryHost"] as? String,
+          meta["host"] as? String == alias, (meta["expiresAt"] as? Int ?? 0) > now,
+          let page = report["machinePage"] as? ObjectMap, let shared = page["activity"] as? ObjectMap,
+          shared["tool"] as? String == tool, shared["historical"] as? Bool == false else { return [:] }
+    if tool != "agents" {
+      guard let sample = shared["sample"] as? ObjectMap, let at = sample["at"] as? Int,
+            at > 0, at <= now + 10, (sample["freshUntil"] as? Int ?? 0) > now,
+            let own = panel["sample"] as? ObjectMap, (own["freshUntil"] as? Int ?? 0) > now else { return [:] }
+      if tool == "impact live", let recent = shared["power"] as? ObjectMap,
+         let energy = recent["energy"] as? String, let coverage = recent["coverage"] as? String,
+         let source = recent["source"] as? String,
+         (panel["power"] as? ObjectMap)?["energy"] == nil {
+        var data = shared
+        data["sharedEnergy"] = ["Shared energy " + energy,source,coverage].joined(separator:" · ")
+        if var plot = recent["chart"] as? ObjectMap, (panel["power"] as? ObjectMap)?["chart"] == nil {
+          plot["title"] = "Shared system power"
+          data["charts"] = (shared["charts"] as? [ObjectMap] ?? []) + [plot]
+        }
+        return data
+      }
+    }
+    return shared
+  }
+
+  private func chart(_ group:ObjectMap,index:Int) -> some View {
+    let points = (group["points"] as? [ObjectMap] ?? []).compactMap { p -> (Int,Double)? in
+      guard let t = p["time"] as? Int, let n = p["value"] as? NSNumber, n.doubleValue.isFinite,
+            n.doubleValue >= 0, n.doubleValue < Double(Int.max) else { return nil }
+      return (t,n.doubleValue)
+    }
+    return Plot(group["title"] as? String ?? "",index.isMultiple(of:2) ? accent : palette[3],
+                points,group["style"] as? String ?? "n",bars:group["bars"] as? Bool == true,
+                selected:selected,select:select)
+      .frame(height:142)
+  }
+
+  @ViewBuilder var body:some View {
+    if let series = source["charts"] as? [ObjectMap], !series.isEmpty {
+      if let caption = source["chartSource"] as? String { Text(caption).font(.caption).foregroundStyle(soft) }
+      LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
+        ForEach(series.indices,id:\.self) { i in chart(series[i],index:i) }
+      }
+    }
+  }
+}
+
 private struct MachineActivityContent:View {
   let report:ObjectMap
   let panel:ObjectMap
@@ -104,7 +303,6 @@ private struct MachineActivityContent:View {
   private var columns:[String] { panel["columns"] as? [String] ?? [] }
   private var tool:String { panel["tool"] as? String ?? "" }
   private var items:[ObjectMap] { panel["rows"] as? [ObjectMap] ?? [] }
-  private var metrics:[ObjectMap] { panel["metrics"] as? [ObjectMap] ?? [] }
   private var tableRows:[MachineActivityLine] {
     let find = search.trimmingCharacters(in:.whitespacesAndNewlines)
     return items.enumerated().compactMap { index,row in
@@ -116,42 +314,13 @@ private struct MachineActivityContent:View {
     }
   }
 
-  // Only a live report may display recent shared history alongside it.
-  // Historical charts always come from the requested interval.
-  private var chartPanel:ObjectMap {
-    if let own = panel["charts"] as? [ObjectMap], !own.isEmpty { return panel }
-    guard ["agents","impact live","disk live"].contains(tool),
-          let page = report["machinePage"] as? ObjectMap, let shared = page["activity"] as? ObjectMap,
-          shared["tool"] as? String == tool, shared["historical"] as? Bool == false else { return [:] }
-    return shared
-  }
-
-  private var tiles:some View {
-    ForEach(metrics.indices,id:\.self) { index in
-      let metric = metrics[index]
-      Stat(metric["title"] as? String ?? "—",metric["value"] as? String ?? "—",metric["note"] as? String ?? "")
+  @ViewBuilder private func charts(now:Int) -> some View {
+    let data = MachineResourcePlots.source(panel,report:report,now:now)
+    if let energy = data["sharedEnergy"] as? String {
+      Text(verbatim:energy).font(.callout.monospacedDigit()).fixedSize(horizontal:false,vertical:true)
     }
-  }
-
-  private func chart(_ group:ObjectMap,index:Int) -> some View {
-    let points = (group["points"] as? [ObjectMap] ?? []).compactMap { p -> (Int,Double)? in
-      guard let t = p["time"] as? Int, let n = p["value"] as? NSNumber, n.doubleValue.isFinite,
-            n.doubleValue >= 0, n.doubleValue < Double(Int.max) else { return nil }
-      return (t,n.doubleValue)
-    }
-    return Plot(group["title"] as? String ?? "",index.isMultiple(of:2) ? accent : palette[3],
-                points,group["style"] as? String ?? "n",bars:group["bars"] as? Bool == true,
-                selected:sample,select:{ value in sample = sample == value ? nil : value })
-      .frame(height:142)
-  }
-
-  @ViewBuilder private var charts:some View {
-    let data = chartPanel
     if let series = data["charts"] as? [ObjectMap], !series.isEmpty {
-      if let source = data["chartSource"] as? String { Text(source).font(.caption).foregroundStyle(soft) }
-      LazyVGrid(columns:[GridItem(.adaptive(minimum:270),spacing:10)],spacing:10) {
-        ForEach(series.indices,id:\.self) { i in chart(series[i],index:i) }
-      }
+      MachineResourcePlots(source:data,selected:sample,select:{ value in sample = sample == value ? nil : value })
       if let sample {
         let detail = series.map { group -> String in
           let points = group["points"] as? [ObjectMap] ?? []
@@ -220,11 +389,35 @@ private struct MachineActivityContent:View {
     let rows = tableRows
     ScrollView {
       VStack(alignment:.leading,spacing:10) {
-        ViewThatFits(in:.horizontal) {
-          MetricStrip { tiles }.frame(minWidth:690)
-          LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:8) { tiles }
+        if tool == "agents", let page = report["machinePage"] as? ObjectMap {
+          let shared = report["sharedReport"] as? Bool == true
+          let raw = page["waiting"] as? ObjectMap
+          let wait = DashboardWait(raw)
+          TimelineView(.periodic(from:.now,by:5)) { clock in
+            VStack(alignment:.leading,spacing:4) {
+              if let wait, wait.current(at:stamp(clock.date)) {
+                Text("Shared report · " + wait.summary).font(.callout.weight(.medium)).foregroundStyle(.orange)
+                if shared {
+                  Text("Session details require a managed report with insights access.")
+                    .font(.caption).foregroundStyle(soft)
+                }
+              } else if shared, let raw, let summary = raw["summary"] as? String {
+                let expired = (raw["validUntil"] as? Int ?? .max) <= stamp(clock.date)
+                Text(expired ? "Wait report expired" : summary).font(.callout).foregroundStyle(soft)
+              }
+              if shared, let scope = page["waitingScope"] as? String {
+                Text(verbatim:scope).font(.caption).foregroundStyle(soft)
+              }
+            }
+          }
         }
-        charts
+        MachineResourceSummary(panel:panel)
+        if ["impact live","disk live"].contains(tool), report["sharedReport"] as? Bool != true,
+           (panel["charts"] as? [ObjectMap] ?? []).isEmpty {
+          TimelineView(.periodic(from:.now,by:5)) { clock in charts(now:stamp(clock.date)) }
+        } else {
+          charts(now:epoch())
+        }
         HStack {
           Text(panel["title"] as? String ?? "").font(.headline)
           if items.first?["direct"] != nil {

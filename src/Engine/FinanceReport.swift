@@ -85,14 +85,107 @@ struct FinanceAmounts {
   }
 }
 
+/// Project only a run of completed local days with recorded request energy.
+/// A monthly meter is one balance without a time series. Neither it nor a
+/// device-wide power sample supplies a rate for local AI requests.
+private struct FinanceEnergyBudget {
+  var daily = [Int:Double]()
+  var observedAt:Int?
+
+  mutating func add(_ wh:Double,day:Int,time:Int) {
+    daily[day,default:0] += wh
+    observedAt = max(observedAt ?? 0,time)
+  }
+
+  static func reaches(_ period:FinancePeriod,limit:Double,used:Double?,projected:Double?) -> Int? {
+    guard period.current, period.until < period.end, let used, let projected, used < limit,
+          projected.isFinite, projected >= limit else { return nil }
+    let remaining = Double(period.end-period.until)
+    let seconds = ((limit-used)/(projected-used)*remaining).rounded(.up)
+    return min(period.end,period.until+max(1,Int(seconds)))
+  }
+
+  func report(_ period:FinancePeriod,source:String,limit:Double?,used:Double?,recorded:Double?,modeled:Double?)
+      -> (json:ObjectMap,projected:Double?) {
+    let today = period.days.lastIndex(where:{ $0 <= period.now }) ?? 0
+    var start = today, wh = 0.0
+    if source == "recorded-requests", period.current {
+      while start > 0, today-start < 14, let value = daily[start-1] {
+        wh += value
+        start -= 1
+      }
+    }
+    let span = period.days[today]-period.days[start]
+    let rateState:String
+    if !period.current || period.until == period.end { rateState = "closed-month" }
+    else if source == "configured-month" { rateState = "meter-only" }
+    else if source == "modeled-runtime" { rateState = "modeled" }
+    else if source == "partial-runtime" { rateState = "partial" }
+    else if source == "partial-requests" { rateState = "partial" }
+    else if used == nil { rateState = "unknown" }
+    else if today-start < 3 || span <= 0 { rateState = "insufficient-history" }
+    else { rateState = wh > 0 ? "estimate" : "idle" }
+    let rate = rateState == "estimate" || rateState == "idle" ? wh/1000/Double(span) : nil
+    let left = Double(period.end-period.until)
+    let projected = rate.flatMap { perSecond in used.map { $0 + perSecond*left } }
+    let minimum = used == nil ? recorded : nil
+    let coverage:String
+    switch source {
+    case "configured-month": coverage = "entered"
+    case "recorded-requests": coverage = "recorded"
+    case "modeled-runtime": coverage = "estimated"
+    case "partial-runtime","partial-requests": coverage = "partial"
+    default: coverage = "unknown"
+    }
+    var result:ObjectMap = [
+      "source":source,"coverage":coverage,"periodEnd":period.end,
+      "elapsedPct":amount(period.fraction*100),"usedKWh":amount(used),"minimumKWh":amount(minimum),
+      "state":"off","limitKWh":amount(limit),"rateState":rateState,"rateDays":today-start,
+      "rateSeconds":span,"rateKWhPerDay":amount(rate.map { $0*86400 }),"projectedKWh":amount(projected)
+    ]
+    if source != "configured-month" { result["observedAt"] = observedAt }
+    if start < today {
+      result["rateFrom"] = period.days[start]
+      result["rateUntil"] = period.days[today]
+    }
+    if let limit {
+      let state:String
+      if let n = used ?? minimum {
+        let value = (n*1e9).rounded()/1e9
+        if value >= limit { state = "reached" }
+        else if let projected, projected >= limit { state = "projected" }
+        else if value >= limit*0.8 { state = "near" }
+        else { state = used == nil ? "partial" : "below" }
+      } else { state = source == "partial-runtime" ? "partial" : "unknown" }
+      result["state"] = state
+      result["warnPct"] = 80
+      result["usedPct"] = amount(used.map { $0/limit*100 })
+      result["minimumPct"] = amount(minimum.map { $0/limit*100 })
+      if source == "partial-runtime", let modeled {
+        result["sampledKWh"] = amount(modeled)
+        result["sampledPct"] = amount(modeled/limit*100)
+      }
+      result["allowanceToDateKWh"] = amount(limit*period.fraction)
+      let remaining = used.map { max(0,limit-$0) }
+      result["remainingKWh"] = amount(remaining)
+      result["dailyAllowanceKWh"] = amount(left > 0 ? remaining.map { $0*86400/left } : nil)
+      if state == "projected" {
+        result["exhaustsAt"] = Self.reaches(period,limit:limit,used:used,projected:projected)
+      }
+    }
+    return (result,projected)
+  }
+}
+
 /// Meter readings and per-request energy are alternatives, never additive.
 /// Local alternatives remain independent scenarios even when all are priced.
 private struct FinanceLocal {
   var usage = Savings.Period(id: "Month")
   var measuredWh = 0.0, measured = 0, energyObservations = 0
+  var energy = FinanceEnergyBudget()
   var alternatives = [String: APICost]()
 
-  mutating func add(_ fact: Fact, settings: FinanceSettings.Local?, catalog: PriceBook.Catalog) {
+  mutating func add(_ fact: Fact, day:Int, settings: FinanceSettings.Local?, catalog: PriceBook.Catalog) {
     let c = fact.counts
     // Standard text tokens only, using the same write assumption as savings.
     let text = Counts(fresh: c.fresh, cached: c.cached, output: c.output)
@@ -102,25 +195,49 @@ private struct FinanceLocal {
       usage.longCounts += text
       usage.longRecords += 1
     }
-    observeEnergy(c.lab?.energyWh)
+    observeEnergy(c.lab?.energyWh,day:day,time:fact.time)
     for model in settings?.alternatives ?? [] {
       alternatives[model, default: APICost()] += priced(catalog.quote(model, at: fact.time, counts: text).cost)
     }
   }
 
-  mutating func observeEnergy(_ wh: Double?) {
+  mutating func observeEnergy(_ wh: Double?,day:Int,time:Int) {
     energyObservations += 1
     if let wh, (0...1e6).contains(wh) {
       measuredWh += wh
       measured += 1
+      energy.add(wh,day:day,time:time)
     }
   }
 
-  func report(_ period: FinancePeriod, settings: FinanceSettings.Local?, incomplete: Bool)
-      -> (json: ObjectMap, usd: Double?, minimum: Double?) {
+  func report(_ period: FinancePeriod, settings: FinanceSettings.Local?, incomplete: Bool,power:PowerEnergy?)
+      -> (json:ObjectMap,usd:Double?,minimum:Double?,electricity:Double?,minimumElectricity:Double?,
+          projectedElectricity:Double?,projectedOperating:Double?) {
     let meter = settings?.kWhByMonth?[period.month]
     let recorded = measured > 0 ? measuredWh / 1000 : nil
-    let kWh = meter ?? (!incomplete && measured == energyObservations ? recorded : nil)
+    let sample = power.flatMap { value -> PowerEnergy? in
+      guard value.from == period.from, value.until == period.until, value.localSeconds > 0,
+            value.localWh != nil, value.lastLocalAt != nil else { return nil }
+      return value
+    }
+    let modeled = sample?.localWh.map { $0/1000 }
+    let partialModel = sample?.partial != false || incomplete
+    // Select one source for costs. An estimated share of sampled machine
+    // power is never a measured lower bound or a supplement to recorded Wh.
+    let kWh:Double?, source:String
+    if let meter {
+      kWh = meter
+      source = "configured-month"
+    } else if let recorded {
+      kWh = !incomplete && measured == energyObservations ? recorded : nil
+      source = kWh != nil ? "recorded-requests" : "partial-requests"
+    } else if let modeled {
+      kWh = partialModel ? nil : modeled
+      source = partialModel ? "partial-runtime" : "modeled-runtime"
+    } else {
+      kWh = nil
+      source = "unknown"
+    }
     let energyCost = settings?.usdPerKWh.flatMap { unit in kWh.map { $0 * unit } }
     var amortization: Double?
     if let hardware = settings?.hardware {
@@ -133,8 +250,8 @@ private struct FinanceLocal {
     let operating = energyCost.flatMap { energy in amortization.map { energy + $0 } }
     // Missing requests cannot reduce measured usage. A monthly meter replaces
     // the observations completely, including when it explicitly reads zero.
-    let knownPower = settings?.usdPerKWh.flatMap { unit in (meter ?? recorded).map { $0 * unit } }
-    let subtotal = (knownPower ?? 0) + (amortization ?? 0)
+    let knownPower = settings?.usdPerKWh.flatMap { unit in (kWh ?? recorded).map { $0 * unit } }
+    let subtotal = (source == "modeled-runtime" ? 0 : knownPower ?? 0) + (amortization ?? 0)
     let minimum = operating == nil && subtotal > 0 ? subtotal : nil
     // A full-month meter cannot be compared to a truncated set of API requests.
     let comparable = incomplete ? nil : operating
@@ -160,19 +277,30 @@ private struct FinanceLocal {
         }
       }
     }
-    let source = meter != nil ? "configured-month" :
-      (kWh != nil ? "recorded-requests" : recorded != nil ? "partial-requests" : "unknown")
-    let json: ObjectMap = [
+    let budget = energy.report(period,source:source,limit:settings?.monthlyKWhBudget,
+                                used:kWh,recorded:recorded,modeled:modeled)
+    let projectedElectricity = settings?.usdPerKWh.flatMap { unit in budget.projected.map { $0*unit } }
+    let projectedOperating = projectedElectricity.flatMap { bill in amortization.map { bill + $0/period.fraction } }
+    var json: ObjectMap = [
       "records": usage.records, "tokens": usage.counts.total, "energyRecords": measured, "energyObservations": energyObservations,
       "recordedWh": amount(measured > 0 ? measuredWh : nil), "energySource": source,
       "kWh": amount(kWh), "usdPerKWh": amount(settings?.usdPerKWh),
       "electricityUSD": amount(energyCost), "amortizationUSD": amount(amortization),
       "operatingUSD": amount(operating), "minimumOperatingUSD": amount(minimum),
-      "incompleteHistory": incomplete, "alternatives": rows,
+      "energyBudget":budget.json,"incompleteHistory": incomplete, "alternatives": rows,
       "assumptions": "Independent text API comparisons. Equal tokens can produce different results. " +
-        "Writes use normal input prices. Hardware is prorated by elapsed month. Only recorded or entered energy is covered."
+        "Writes use normal input prices. Hardware is prorated by elapsed month. Meter, request and modeled energy overlap."
     ]
-    return (json, operating, minimum)
+    if let sample, let modeled {
+      json["modeledWh"] = amount(sample.localWh)
+      json["modeledSeconds"] = amount(sample.localSeconds)
+      json["modeledAt"] = sample.lastLocalAt
+      json["modeledCoveragePct"] = amount(min(100,100*sample.localSeconds/Double(period.until-period.from)))
+      json["modeledPartial"] = partialModel
+      json["modeledSource"] = sample.sources.count == 1 ? sample.sources[0].rawValue : "mixed"
+      json["modeledElectricityUSD"] = amount(settings?.usdPerKWh.map { modeled*$0 })
+    }
+    return (json,operating,minimum,energyCost,energyCost == nil ? knownPower : nil,projectedElectricity,projectedOperating)
   }
 }
 
@@ -275,7 +403,8 @@ struct FinanceReport {
           event.time >= period.from, event.time < period.until,
           profiles.indices.contains(event.source), profiles[event.source].enabled, profiles[event.source].kind == 6
     else { return }
-    local.observeEnergy(event.evidence.energyWh)
+    let day = period.days.lastIndex(where:{ $0 <= event.time }) ?? 0
+    local.observeEnergy(event.evidence.energyWh,day:day,time:event.time)
   }
 
   /// Archive.visit is chronological. Keep a bounded number of groups in memory.
@@ -297,7 +426,7 @@ struct FinanceReport {
     last = max(last ?? fact.time, fact.time)
     if account.kind == 6 {
       row.local = 1
-      local.add(fact, settings: settings.local, catalog: catalog)
+      local.add(fact,day:dayIndex,settings:settings.local,catalog:catalog)
     } else {
       let price = catalog.quote(fact.model, at: fact.time, counts: c)
       versions[price.version, default: 0] += 1
@@ -322,71 +451,112 @@ struct FinanceReport {
 }
 
 extension FinanceReport {
-  private func windows(_ plan: FinanceSettings.Plan, meter: Meter?, readings: [Sample],
-                       includeWindowExpiry:Bool) -> [ObjectMap] {
-    let indexes = Set(profiles.indices.filter { profiles[$0].enabled && plan.accounts.contains(profiles[$0].key) })
-    let values = (readings + (meter?.limits ?? [])).filter { indexes.contains($0.provider) && QuotaPolicy.valid($0) }
+  // A billing group alone says nothing about which provider allowance its
+  // accounts consume. Even linked aliases keep independent sample histories.
+  private func singleAllowance(_ plan:FinanceSettings.Plan,_ indexes:[Int]) -> Bool {
+    guard indexes.count == plan.accounts.count, let first = indexes.first else { return false }
+    if indexes.count == 1 { return true }
+    guard let link = profiles[first].fleetID, Source.validLink(link) else { return false }
+    return indexes.allSatisfy { profiles[$0].kind == profiles[first].kind && profiles[$0].fleetID == link }
+  }
+
+  private func windows(_ plan: FinanceSettings.Plan, meter: Meter?, readings: [Int:[Sample]],
+                       earlier:[Int:[Sample]], includeWindowExpiry:Bool) -> [ObjectMap] {
+    let indexes = profiles.indices.filter {
+      profiles[$0].enabled && plan.accounts.contains(profiles[$0].key) && QuotaPolicy.supported($0) &&
+        profiles[$0].key == sources[$0].key && profiles[$0].kind == sources[$0].kind
+    }
+    let oneAccount = singleAllowance(plan,indexes)
+    let values = indexes.flatMap { readings[$0] ?? [] }
     let current = QuotaPolicy.latest(values, now: period.now, allowStale: true)
     func selected(_ minutes: Int) -> Sample? {
       let options = current.values.filter { $0.minutes == minutes }
-      return options.filter { $0.valid(period.now) }.max { $0.time < $1.time }
-        ?? options.max { $0.time < $1.time }
+      func earlier(_ a:Sample,_ b:Sample) -> Bool {
+        a.time == b.time ? a.provider > b.provider : a.time < b.time
+      }
+      // A newer correction for an explicitly linked account can invalidate
+      // an older reading whose reset still looks fresh.
+      if oneAccount, let latest = options.filter({ $0.time <= period.now+5 }).max(by:earlier) {
+        return latest
+      }
+      return options.filter { $0.valid(period.now) }.max(by:earlier) ?? options.max(by:earlier)
     }
     func conflict(_ q: Sample) -> Bool {
       values.contains { other in
-        other.minutes == q.minutes && other.time == q.time && other.valid(period.now) &&
+        other.minutes == q.minutes && other.time == q.time && (q.valid(period.now) || other.valid(period.now)) &&
           (other.used != q.used || other.reset != q.reset || other.weeklyOnlyPlan != q.weeklyOnlyPlan)
       }
     }
     let weekly = selected(10080)
-    // Fleet needs the actual selected source's deadline without its name.
-    // A transport delay cannot extend a short-lived quota observation.
-    func deadline(_ sample:Sample) -> Int {
-      min(sample.reset,sample.time + Int(am_quota_lifetime(Int32(sources[sample.provider].kind))))
-    }
     return QuotaPolicy.windows.map { minutes -> ObjectMap in
       var row: ObjectMap = ["minutes": minutes, "usedPct": NSNull(), "state": "unknown"]
       guard period.current else { row["state"] = "historical"; return row }
       let sample = selected(minutes)
-      if minutes == 300, let weekly, !conflict(weekly),
+      if let q = sample, conflict(q) {
+        row["observed"] = q.time
+        row["state"] = "conflict"
+        row["paceIssue"] = "conflict"
+      } else if minutes == 300, let weekly, !conflict(weekly),
          let tier = QuotaPolicy.noFiveHourCap(weekly.provider, five: sample, week: weekly, now: period.now) {
         row["state"] = "uncapped"
         row["plan"] = tier
         row["observed"] = weekly.time
-        if includeWindowExpiry { row["validUntil"] = deadline(weekly) }
+        if includeWindowExpiry { row["validUntil"] = weekly.quotaDeadline }
       } else if let q = sample {
         row["observed"] = q.time
-        if q.valid(period.now) && conflict(q) {
-          row["state"] = "conflict"
-        } else {
-          row["state"] = q.state(period.now)
-          row["reset"] = q.reset
-          if q.valid(period.now) {
-            row["usedPct"] = q.used
-            if includeWindowExpiry { row["validUntil"] = deadline(q) }
+        row["state"] = q.state(period.now)
+        row["reset"] = q.reset
+        if q.valid(period.now) {
+          row["usedPct"] = q.used
+          if includeWindowExpiry { row["validUntil"] = q.quotaDeadline }
+          if oneAccount {
+            let history = (earlier[q.provider] ?? []) + (readings[q.provider] ?? [])
+            if let pace = QuotaPace.resolve(history,through:q,meter:meter,at:period.now) {
+              row["pace"] = pace.json
+            }
+          } else {
+            row["paceIssue"] = "multiple-accounts"
           }
         }
       }
+      row["paceDisplay"] = FinancePlanPace.display(row,at:period.now)
       return row
     }
   }
 
-  private func subscriptions(_ meter: Meter?, readings: [Sample], includeWindowExpiry:Bool) -> (json: ObjectMap, usd: Double?) {
+  private func subscriptions(_ meter: Meter?, readings: [Sample], earlier:[Sample],
+                             includeWindowExpiry:Bool) -> (json: ObjectMap, usd: Double?) {
     let monthly = activePlans.isEmpty ? nil : Double(activePlans.reduce(0) { $0 + $1.monthlyCents }) / 100
+    let current = meter.flatMap {
+      $0.matchesProfiles && ExecutionSnapshot.state($0.updated,now:period.now) == "fresh" ? $0 : nil
+    }
+    let bound = current.map { meter in
+      meter.limits.filter { $0.time <= meter.updated+5 && meter.matchesQuotaBinding($0) }
+    } ?? []
+    let recent = Dictionary(grouping:(readings + bound).filter(QuotaPolicy.valid),by:\.provider)
+    let history = Dictionary(grouping:earlier.filter(QuotaPolicy.valid),by:\.provider)
     let rows = activePlans.map { plan -> ObjectMap in
       let fee = Double(plan.monthlyCents) / 100, usage = planUsage[plan.id] ?? FinanceAmounts()
       let available = profiles.filter { $0.enabled && plan.accounts.contains($0.key) }.count
-      return ["id": plan.id, "accounts": plan.accounts.count, "availableAccounts": available,
+      let values = windows(plan,meter:current,readings:recent,earlier:history,includeWindowExpiry:includeWindowExpiry)
+      var result:ObjectMap = ["id": plan.id, "accounts": plan.accounts.count, "availableAccounts": available,
               "monthlyUSD": fee, "records": usage.records, "tokens": usage.tokens.total,
               "pricedRecords": usage.cost.priced, "estimatedUSD": amount(usage.estimate),
               "usdPerRecord": amount(usage.records > 0 ? fee / Double(usage.records) : nil),
               "usdPerMillionTokens": amount(usage.tokens.total > 0 ? 1e6 * fee / Double(usage.tokens.total) : nil),
-              "windows": windows(plan, meter: meter, readings: readings, includeWindowExpiry:includeWindowExpiry)]
+              "windows": values]
+      result["planGuidance"] = FinancePlanPace.guidance(values,at:period.now)
+      return result
     }
     return (["monthlyUSD": amount(monthly), "basis": "configured monthly fees", "plans": rows], monthly)
   }
 
+  func planReadings(meter:Meter?,readings:[Sample],earlier:[Sample]) -> [ObjectMap] {
+    subscriptions(meter,readings:readings,earlier:earlier,includeWindowExpiry:true).json["plans"] as? [ObjectMap] ?? []
+  }
+
   private func checks(billed: Double?, recurring: Double?, operating: Double?, minimumLocal: Double?,
+                      electricity:Double?,minimumElectricity:Double?,projectedElectricity:Double?,projectedLocal:Double?,
                       projected: Double?, incomplete: Bool) -> [ObjectMap] {
     (settings.budgets ?? []).map { budget -> ObjectMap in
       let limit = Double(budget.limitCents) / 100, warn = budget.warnPct ?? 80
@@ -395,13 +565,19 @@ extension FinanceReport {
       case "subscriptions": usd = recurring; unpriced = 0
       case "billing": usd = billed; unpriced = 0
       case "local": usd = operating; unpriced = 0
+      case "electricity": usd = electricity; unpriced = 0
       default:
         let scope = budget.project.flatMap { projects[$0] } ?? overall
         usd = scope.estimate
         unpriced = scope.unpriced
       }
-      let prediction = budget.basis == "api" && budget.project == nil ? projected : nil
-      let minimum = budget.basis == "local" ? minimumLocal : nil
+      let prediction:Double?, minimum:Double?
+      switch budget.basis {
+      case "electricity": prediction = projectedElectricity; minimum = minimumElectricity
+      case "local": prediction = projectedLocal; minimum = minimumLocal
+      case "api" where budget.project == nil: prediction = projected; minimum = nil
+      default: prediction = nil; minimum = nil
+      }
       let state: String
       if let raw = usd ?? minimum {
         let value = (raw * 1e9).rounded() / 1e9
@@ -414,6 +590,16 @@ extension FinanceReport {
                             "usedUSD": amount(usd), "usedPct": amount(usd.map { 100 * $0 / limit }),
                             "unpricedRecords": unpriced, "projectedUSD": amount(prediction)]
       if let project = budget.project { row["project"] = project }
+      if budget.basis == "electricity" || budget.basis == "local" {
+        let remaining = usd.map { max(0,limit-$0) }
+        let left = Double(period.end-period.until)
+        row["remainingUSD"] = amount(remaining)
+        row["allowanceToDateUSD"] = amount(limit*period.fraction)
+        row["dailyAllowanceUSD"] = amount(left > 0 ? remaining.map { $0*86400/left } : nil)
+        if state == "projected" {
+          row["exhaustsAt"] = FinanceEnergyBudget.reaches(period,limit:limit,used:usd,projected:prediction)
+        }
+      }
       if let minimum {
         row["minimumUSD"] = amount(minimum)
         row["minimumPct"] = amount(100 * minimum / limit)
@@ -422,8 +608,8 @@ extension FinanceReport {
     }
   }
 
-  func result(limit: Int, meter: Meter? = nil, readings: [Sample] = [], archive: ObjectMap = [:],
-              includeWindowExpiry:Bool = false) throws -> ObjectMap {
+  func result(limit: Int, meter: Meter? = nil, readings: [Sample] = [], earlier:[Sample] = [], archive: ObjectMap = [:],
+              includeWindowExpiry:Bool = false,power:PowerEnergy? = nil) throws -> ObjectMap {
     guard !invalid else { throw EngineFailure("Invalid token counts in the selected archive period.", 2) }
     var remainder = other, rows = [ObjectMap]()
     let ordered = groups.sorted { lhs, rhs in
@@ -440,13 +626,20 @@ extension FinanceReport {
     }
     let bills = (settings.bills ?? []).filter { $0.month == period.month }
     let billed = bills.isEmpty ? nil : Double(bills.reduce(0) { $0 + $1.cents }) / 100
-    let fees = subscriptions(meter, readings: readings, includeWindowExpiry:includeWindowExpiry)
+    let fees = subscriptions(meter, readings: readings, earlier:earlier, includeWindowExpiry:includeWindowExpiry)
     let incomplete = (archive["partial"] as? Bool == true) || (archive["retentionCutoff"] as? Int ?? 0) > period.from || archive["state"] as? String == "missing"
     let estimate = forecast.report(period, totals: overall, incomplete: incomplete)
-    let model = local.report(period, settings: settings.local, incomplete: incomplete)
+    let model = local.report(period, settings:settings.local,incomplete:incomplete,power:power)
     let budgets = checks(billed: billed, recurring: fees.usd, operating: model.usd, minimumLocal: model.minimum,
+                         electricity:model.electricity,minimumElectricity:model.minimumElectricity,
+                         projectedElectricity:model.projectedElectricity,projectedLocal:model.projectedOperating,
                          projected: estimate.usd, incomplete: incomplete)
-    let alerts = budgets.filter { ["near", "projected", "reached"].contains($0["state"] as? String ?? "") }
+    let warning = ["near", "projected", "reached"]
+    var alerts = budgets.filter { warning.contains($0["state"] as? String ?? "") }
+    if var energy = model.json["energyBudget"] as? ObjectMap, warning.contains(energy["state"] as? String ?? "") {
+      energy["basis"] = "energy"
+      alerts.append(energy)
+    }
     let coverage: ObjectMap = [
       "firstAt": first as Any? ?? NSNull(), "lastAt": last as Any? ?? NSNull(), "activeDays": days.count,
       "pricedPct": amount(overall.cost.records == 0 ? nil : 100 * Double(overall.cost.priced) / Double(overall.cost.records)),

@@ -144,8 +144,13 @@ struct StorageFolderProgress:Codable {
   let placeholders:Int
   let mounts:Int
   let changedPrefix:Bool
+  var retained:StorageRetained?
 
   var valid:Bool {
+    if let retained {
+      guard retained.valid, retained.scope == .project, retained.previous == nil,
+            retained.identity == frames.first?.directory else { return false }
+    }
     guard UUID(uuidString:folder) != nil, (1...Self.maxPasses).contains(sequence),
           (1...257).contains(frames.count), frames.allSatisfy(\.valid),
           children.count <= 8192, groups.count <= 20, currentChild >= -1, currentChild < children.count,

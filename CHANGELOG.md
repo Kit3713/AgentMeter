@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.0 · Plan ahead and follow the work · December 30, 2026 UTC
+
+- See which five-hour or weekly allowance is likely to run out first. [Plan forecasts](docs/plan-forecasts.md) compare recent use with your observed weekdays and hours. A provider refill or changed reset starts a new estimate. Check the sessions and models active during a change, including gaps in local evidence.
+- Compare [dates and weekdays](docs/day-history.md) on a plan, on a selected computer and across Fleet. A measured quiet hour and a missing reading have different meanings.
+- Locate verified Claude waits. Run concurrent [watchdogs](docs/watchdog-timers.md) for deadlines, check-ins, inactivity, thresholds or sustained rates. Use desktop notifications or wait for one JSON result in the CLI. The optional [Claude Code and Codex plugins](docs/agent-plugins.md) include eight tools.
+- Compare system [power and energy](docs/power.md) with estimates for local runtimes, other AI clients and their children. See the source and observed duration. Set [energy and electricity budgets](docs/finance.md) for local AI.
+- See whole-machine memory, CPU and disk activity on a [headless computer](docs/fleet-dashboard.md), including supported Linux services outside the current user’s processes. Switch machines without reusing another computer's readings.
+- Inspect [retained storage](docs/storage-folders.md) in Codex worktrees, Git objects, Cursor databases and model files. The inventory leaves files in place.
+- Check [tool versions, system limits and driver evidence](docs/developer-system.md). Review an [AgentMeter update](docs/verified-updates.md) before downloading the matching package. Installing it is a separate decision.
+- Customize [text size, contrast, motion, chart values and live refresh](ACCESSIBILITY.md) across local and Fleet views.
+
+Read the [five community findings and the checks they inspired](docs/usage-research-0.9.md).
+
 ## 0.8.1 · Switch machines and investigate SSD activity · December 30, 2026 UTC
 
 - Switch machines from the sidebar while keeping the current dashboard page. [Fleet](docs/fleet-dashboard.md) groups the machines in one overview. A selected machine supplies its own history, live readings and permissioned details. Offline views identify the last observation.

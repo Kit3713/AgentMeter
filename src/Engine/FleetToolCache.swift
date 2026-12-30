@@ -55,6 +55,30 @@ final class FleetToolCache:IndexDatabase {
       let state = denied ? "denied" : end <= now ? "expired" : "authorized"
       states[scope] = Access(state:state,expiry:denied ? nil : end)
     }
+    // Timers without conditions never attest to Insights. When the
+    // combined report is the only current receipt, make both expirations
+    // available to the desktop's ordinary local authorization check.
+    if states[.timers]?.state == "authorized", states[.insights]?.state != "authorized" {
+      let detail = try database.prepare("""
+        SELECT response,checked,expiry,grantID FROM snapshots
+        WHERE target=? AND actor=? AND binding=? AND scope='timers'
+          AND instr(selector,'"--details"') AND expiry>? AND checked<=?
+        ORDER BY checked DESC LIMIT 1
+        """)
+      defer { sqlite3_finalize(detail) }
+      try database.identity(detail,binding)
+      try database.check(database.bind(detail,4,now))
+      try database.check(database.bind(detail,5,now+10))
+      try database.rows(detail) { row in
+        guard sqlite3_column_bytes(row,0) <= 524_288,
+              let page = try? JSONDecoder().decode(FleetInspection.self,from:Data(database.string(row,0).utf8)),
+              page.query.timerDetails, page.valid(at:now), page.unavailable == nil,
+              page.actor == binding.actor, page.target == binding.target,
+              page.sampledAt == database.int(row,1), page.expiresAt == database.int(row,2),
+              page.grant == database.string(row,3) else { return }
+        states[.insights] = Access(state:"authorized",expiry:page.expiresAt)
+      }
+    }
     return states
   }
 
@@ -91,6 +115,49 @@ final class FleetToolCache:IndexDatabase {
     }
     guard let response else { throw FleetTools.cacheMiss }
     return response
+  }
+
+  /// An explanation and a routine quota refresh have different selectors.
+  /// Consult only current receipts from the same grant, without polling a
+  /// machine, changing any archived response or retaining wait operations.
+  static func quotaUpdates(_ binding:Binding,after page:FleetInspection,now:Int) throws -> [FleetQuotaFreshness.Window] {
+    guard page.query.permission == .insights, now < page.sampledAt+151,
+          fm.fileExists(atPath:file.path) else { return [] }
+    let database = try FleetToolCache(write:false)
+    let stmt = try database.prepare("""
+      SELECT response,checked,expiry,selector FROM snapshots
+      WHERE target=? AND actor=? AND binding=? AND scope='insights' AND grantID=?
+        AND checked>=? AND checked<=? AND expiry>? AND selector<>?
+        AND (instr(selector,'"name":"quotas"') OR instr(selector,'"name":"accounts"')
+             OR instr(selector,'"name":"resets"'))
+      ORDER BY checked DESC LIMIT 128
+      """)
+    defer { sqlite3_finalize(stmt) }
+    try database.identity(stmt,binding)
+    try database.check(database.bind(stmt,4,page.grant))
+    try database.check(database.bind(stmt,5,page.sampledAt))
+    try database.check(database.bind(stmt,6,now+10))
+    try database.check(database.bind(stmt,7,now))
+    try database.check(database.bind(stmt,8,selector(page.query)))
+    var result = [FleetQuotaFreshness.Window]()
+    var bytes = 1_048_576
+    try database.rows(stmt) { row in
+      let count = Int(sqlite3_column_bytes(row,0))
+      guard count <= min(bytes,524_288) else { throw FleetTools.corrupt }
+      bytes -= count
+      let value = try JSONDecoder().decode(FleetInspection.self,from:Data(database.string(row,0).utf8))
+      guard value.valid(at:now), value.unavailable == nil, value.grant == page.grant,
+            value.target == page.target, value.actor == page.actor, value.platform == page.platform,
+            value.sampledAt == database.int(row,1), value.expiresAt == database.int(row,2),
+            try selector(value.query) == database.string(row,3),
+            [.quotas,.accounts,.resets].contains(value.query.name), value.query.quotaWait == nil,
+            let raw = try JSONSerialization.jsonObject(with:value.data) as? ObjectMap else {
+        throw FleetTools.corrupt
+      }
+      let checked = try FleetToolReports.checked(value.query,raw,at:value.sampledAt,quotaPace:value.quotaPace == true)
+      result += FleetQuotaFreshness.windows(checked)
+    }
+    return result
   }
 
   static func save(_ binding:Binding,page:FleetInspection,now:Int) throws {

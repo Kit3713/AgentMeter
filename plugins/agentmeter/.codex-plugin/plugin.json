@@ -1,0 +1,40 @@
+{
+  "name": "agentmeter",
+  "version": "0.9.0",
+  "description": "Check AI plan headroom, compare Fleet activity and energy, and set local watchdogs for coding tasks.",
+  "author": {
+    "name": "AgentMeter contributors",
+    "url": "https://github.com/Kit3713/AgentMeter"
+  },
+  "homepage": "https://kit3713.github.io/AgentMeter/",
+  "repository": "https://github.com/Kit3713/AgentMeter",
+  "license": "MIT",
+  "keywords": [
+    "usage",
+    "quotas",
+    "power",
+    "watchdogs",
+    "fleet"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "AgentMeter",
+    "shortDescription": "Monitor AI usage, power and tasks across computers",
+    "longDescription": "Check AI plan headroom, compare Fleet activity and energy, and set local watchdogs for coding tasks.",
+    "developerName": "AgentMeter contributors",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://kit3713.github.io/AgentMeter/",
+    "defaultPrompt": [
+      "How long will my current plan last?",
+      "Compare AI power usage on my computers.",
+      "Watch for 80% of my weekly Codex limit."
+    ],
+    "brandColor": "#39BEAA",
+    "logo": "./assets/AgentMeter.png"
+  }
+}

@@ -4,7 +4,7 @@
 namespace Hub {
 struct Setup {
     QString host,os="linux",hub,peer;
-    bool install=false,phone=false,share=false,link=false,windows=false,start=false;
+    bool install=false,phone=false,share=false,link=false,windows=false,start=false,history=false;
 
     QStringList arguments() const {
         QStringList args{"setup",host,"--os",os};
@@ -15,6 +15,7 @@ struct Setup {
         if (!peer.isEmpty()) args<<(link ? "--link" : "--add")<<peer;
         if (windows) args<<"--windows";
         if (start) args<<"--start";
+        if (history) args<<"--history";
         return args;
     }
     QString preview() const { return command(arguments()).value("plan").toString(); }

@@ -16,6 +16,7 @@ final class Archive: IndexDatabase {
   private var parents = [Int:[String:String]]()
   private var visible: String { ids.values.map(String.init).joined(separator: ",") }
   private(set) var inserted = 0
+  var pendingQuotaChanges = [(generation:Int, earliest:Int)]()
 
   init(write: Bool = false, url: URL = Archive.file, resolveSessions: Bool = true,
        registerSources: Bool = true) throws {
@@ -84,16 +85,19 @@ final class Archive: IndexDatabase {
   func save(_ batch: [(String, Fact)], changes: [String: Int], samples: [Load],
     names: [String: String] = [:], timings: [(Int,String,[String:Int])] = [], toolCalls: [(Int,String,Set<Int>)] = [],
     helperLinks: [(Int,String,String,String)] = [], labEvents: [LabEvent] = [], turns: [ExecutionTurn] = [],
-    quotas: [Sample] = [], index: IndexResult? = nil, joiningImport: Bool = false,
+    quotas: [Sample] = [], quotaEvidence:[Sample] = [], index: IndexResult? = nil, joiningImport: Bool = false,
     pairedIndexAt: Int? = nil
   ) throws {
     inserted = 0
     if batch.isEmpty && changes.isEmpty && samples.isEmpty && names.isEmpty && timings.isEmpty &&
-      toolCalls.isEmpty && helperLinks.isEmpty && labEvents.isEmpty && turns.isEmpty && quotas.isEmpty && index == nil { return }
+      toolCalls.isEmpty && helperLinks.isEmpty && labEvents.isEmpty && turns.isEmpty && quotas.isEmpty &&
+      quotaEvidence.isEmpty && index == nil { return }
+    var quotaChange:(generation:Int,earliest:Int)?
     try withTransaction(joiningImport:joiningImport) {
       let before = sqlite3_total_changes(db)
       let floor = try advanceRetention(at:index?.now ?? epoch())
-      var dirty:Int? = sqlite3_total_changes(db) == before ? nil : 0
+      let pruned = sqlite3_total_changes(db) != before
+      var dirty:Int? = pruned ? 0 : nil
       let encoder = JSONEncoder()
       let event = try prepare("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?,?,?)")
       defer { sqlite3_finalize(event) }
@@ -208,7 +212,10 @@ final class Archive: IndexDatabase {
       if !labEvents.isEmpty || batch.contains(where:{ $0.1.counts.lab != nil }) {
         try storeLab(batch, labEvents, floor:floor)
       }
+      let beforeQuotas = sqlite3_total_changes(db)
       if !quotas.isEmpty { try storeQuotas(quotas, floor:floor) }
+      if !quotaEvidence.isEmpty { try storeQuotas(quotaEvidence, floor:floor, evidenceOnly:true) }
+      let quotaChanged = sqlite3_total_changes(db) != beforeQuotas
       if !changes.isEmpty {
         let cursor = try prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
         defer { sqlite3_finalize(cursor) }
@@ -263,10 +270,22 @@ final class Archive: IndexDatabase {
         var auxiliary:Int?
         for l in samples { auxiliary = min(auxiliary ?? Int.max,l.t) }
         for q in quotas { auxiliary = min(auxiliary ?? Int.max,q.time) }
+        for q in quotaEvidence { auxiliary = min(auxiliary ?? Int.max,q.time) }
         for e in labEvents { auxiliary = min(auxiliary ?? Int.max,e.time) }
         for (_,f) in batch where f.counts.lab != nil { auxiliary = min(auxiliary ?? Int.max,f.time) }
         try IndexSchema.markChanged(self,dirty:dirty,auxiliary:auxiliary)
+        if dirty == 0 && !pruned {
+          // A title or helper-link change invalidates all token groups.
+          // Only a quota mutation can invalidate completed allowance days.
+          let first = quotaChanged ? min(quotas.lazy.map(\.time).min() ?? Int.max,
+                                         quotaEvidence.lazy.map(\.time).min() ?? Int.max) : Int.max
+          quotaChange = (try generation(),first)
+        }
       }
+    }
+    if let quotaChange {
+      pendingQuotaChanges.append(quotaChange)
+      if !joiningImport { finishQuotaChanges(committed:true) }
     }
   }
 
@@ -358,20 +377,55 @@ final class Archive: IndexDatabase {
     for e in events { try add(e.source,e.id,e.time,e.model,e.evidence) }
   }
 
-  private func storeQuotas(_ quotas:[Sample], floor:Int) throws {
+  private func storeQuotas(_ quotas:[Sample], floor:Int, evidenceOnly:Bool = false) throws {
     // A native usage commit can run several times before the legacy quota
     // snapshot is due. Repeating the same measurement must be a read-only no-op.
-    let insert = try prepare("""
-      INSERT OR REPLACE INTO quota_samples SELECT ?1,?2,?3,?4 WHERE NOT EXISTS
-        (SELECT 1 FROM quota_samples WHERE src=?1 AND minutes=?2 AND t=?3 AND data=?4)
-      """)
+    let lookup = try prepare("SELECT data FROM quota_samples WHERE src=? AND minutes=? AND t=?")
+    defer { sqlite3_finalize(lookup) }
+    let insert = try prepare("INSERT OR REPLACE INTO quota_samples VALUES(?,?,?,?)")
     defer { sqlite3_finalize(insert) }
     let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
     encoder.outputFormatting = .sortedKeys
-    for q in quotas {
+    func encode(_ row:Sample) throws -> String {
+      if evidenceOnly {
+        let receipt = QuotaPatternReceipt(reading:row,binding:QuotaBridge.binding(row.provider))
+        return String(decoding:try encoder.encode(receipt),as:UTF8.self)
+      }
+      return String(decoding:try encoder.encode(row),as:UTF8.self)
+    }
+    for var q in quotas {
       guard let profile = ids[q.provider], q.time >= floor, [300,10080].contains(q.minutes) else { continue }
+      if evidenceOnly && !QuotaPolicy.valid(q) { continue }
+      try check(bind(lookup,1,profile)); try check(bind(lookup,2,q.minutes)); try check(bind(lookup,3,q.time))
+      var prior:String?
+      try rows(lookup) { s in prior = sqlite3_column_bytes(s,0) <= 4096 ? string(s,0) : "" }
+      var encoded = try encode(q)
+      if let prior {
+        if prior == encoded { continue }
+        let bytes = Data(prior.utf8)
+        let archived = try? decoder.decode(QuotaPatternReceipt.self,from:bytes)
+        // A history-only receipt cannot evict a normal session reading
+        // for the same account, window and second.
+        if evidenceOnly && archived == nil { continue }
+        // A replacement in the same second can erase the only higher usage
+        // observation that proves an early refill. Keep that boundary even
+        // when a later index pass replays the same provider value.
+        var boundary = true
+        if var old = archived?.reading ?? (try? decoder.decode(Sample.self,from:bytes)) {
+          old.provider = q.provider
+          boundary = old.beginsPaceInterval == true || !QuotaPolicy.valid(old) ||
+            (archived != nil && archived?.binding != QuotaBridge.binding(q.provider)) ||
+            QuotaPace.newInterval(q,after:old)
+        }
+        if boundary {
+          q.beginsPaceInterval = true
+          encoded = try encode(q)
+          if prior == encoded { continue }
+        }
+      }
       try check(bind(insert,1,profile)); try check(bind(insert,2,q.minutes)); try check(bind(insert,3,q.time))
-      try check(bind(insert,4,String(decoding:try encoder.encode(q),as:UTF8.self)))
+      try check(bind(insert,4,encoded))
       try step(insert)
     }
   }
@@ -529,6 +583,99 @@ final class Archive: IndexDatabase {
       result.append(sample)
     }
     return result
+  }
+
+  /// Use the (src, minutes, t) primary key backwards. One busy profile
+  /// cannot evict the history of a quieter allowance or force a full scan.
+  func quotaHistory(_ profiles:[Int], now:Int) throws -> [Sample] {
+    try quotaSeries(profiles,now:now).observations
+  }
+
+  /// A retained provider check can help measure pace after a restart only
+  /// when the account still has an independently confirmed reading.
+  func quotaSeries(_ profiles:[Int], now:Int) throws -> (observations:[Sample],evidence:[Sample]) {
+    guard version > 0, !ids.isEmpty, (1...253_402_300_799).contains(now) else { return ([],[]) }
+    let statement = try prepare("""
+      SELECT t,data FROM quota_samples WHERE src=?1 AND minutes=?2 AND t>=?3 AND t<?4
+        ORDER BY t DESC LIMIT ?5
+      """)
+    defer { sqlite3_finalize(statement) }
+    let decoder = JSONDecoder()
+    var result = [Sample](), evidence = [Sample]()
+    try check(bind(statement,3,now-QuotaPace.lookback))
+    try check(bind(statement,4,now+6))
+    try check(bind(statement,5,QuotaPace.sampleLimit))
+    for provider in Set(profiles).sorted() where QuotaPolicy.supported(provider) {
+      guard let source = ids[provider] else { continue }
+      let binding = QuotaBridge.binding(provider)
+      try check(bind(statement,1,source))
+      for window in QuotaPolicy.windows {
+        try check(bind(statement,2,window))
+        let offset = result.count, saved = evidence.count
+        try rows(statement) { s in
+          guard (1...4096).contains(sqlite3_column_bytes(s,1)), let bytes = sqlite3_column_text(s,1),
+                let entry = QuotaPatternReceipt.unpack(Data(bytes:bytes,count:Int(sqlite3_column_bytes(s,1))),
+                                                      binding:binding,decoder:decoder),
+                entry.point.minutes == window, entry.point.time == int(s,0) else { return }
+          var sample = entry.point
+          sample.provider = provider
+          guard QuotaPolicy.valid(sample) else { return }
+          if entry.evidence { evidence.append(sample) }
+          else { result.append(sample) }
+        }
+        result[offset...].reverse()
+        evidence[saved...].reverse()
+      }
+    }
+    return (result,evidence)
+  }
+
+  // The unique (src,eid) event owns its tokens. Both optional tables have
+  // exactly one row per event. Do not join turns, tools or session names.
+  // Resolve helper identities only for grouping inside this read transaction.
+  func quotaActivity(_ provider:Int,from:Int,through end:Int,limit:Int,
+                     visit:(String,String,String,Int,Counts) throws -> Void) throws -> Bool {
+    guard version > 0, let source = ids[provider], QuotaPolicy.supported(provider),
+          from > 0, end > from, end-from <= QuotaPace.lookback,
+          (1...QuotaExplanation.limit).contains(limit) else { throw Failure.database }
+    let meta = hasTelemetry ? "telemetry.data" : "NULL"
+    let join = hasTelemetry ? "LEFT JOIN telemetry USING(src,eid)" : ""
+    let helper = hasHelpers ? "helper_links.helper" : "NULL"
+    let owner = hasHelpers ? """
+      CASE WHEN helper_links.eid IS NULL THEN 0
+           WHEN helper_links.helper IS NULL OR helper_links.parent IS NOT events.session THEN 2
+           ELSE 1 END
+      """ : "2"
+    let link = hasHelpers ? "LEFT JOIN helper_links USING(src,eid)" : ""
+    let statement = try prepare("""
+      SELECT events.model,events.session,\(helper),\(owner),fresh,cached,output,\(meta)
+        FROM events INDEXED BY profileTime \(join) \(link)
+        WHERE events.src=?1 AND events.t>?2 AND events.t<=?3 ORDER BY events.t DESC LIMIT ?4
+      """)
+    defer { sqlite3_finalize(statement) }
+    try check(bind(statement,1,source))
+    try check(bind(statement,2,from))
+    try check(bind(statement,3,end))
+    try check(bind(statement,4,limit+1))
+    var count = 0
+    let decoder = JSONDecoder()
+    try rows(statement) { s in
+      count += 1
+      guard count <= limit else { return }
+      for index:Int32 in [4,5,6] {
+        guard sqlite3_column_type(s,index) == SQLITE_INTEGER,
+              (0...QuotaExplanation.maxTokens).contains(int(s,index)) else { throw Failure.database }
+      }
+      var counts = Counts(fresh:int(s,4),cached:int(s,5),output:int(s,6))
+      if sqlite3_column_type(s,7) != SQLITE_NULL && sqlite3_column_bytes(s,7) <= 16_384 {
+        counts.telemetry = try? decoder.decode([String:Int].self,from:Data(string(s,7).utf8))
+      }
+      func label(_ index:Int32) -> String {
+        (1...512).contains(sqlite3_column_bytes(s,index)) ? string(s,index) : ""
+      }
+      try visit(label(0),label(1),label(2),int(s,3),counts)
+    }
+    return count > limit
   }
 
   func coverage() throws -> [String:Any] {

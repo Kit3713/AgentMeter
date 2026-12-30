@@ -1,6 +1,6 @@
 #ifndef AGENT_METER_CORE_H
 #define AGENT_METER_CORE_H
-#define AM_VERSION "0.8.1"
+#define AM_VERSION "0.9.0"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -10,9 +10,13 @@
 #include "FleetRuntime.h"
 #include "FleetPrivacy.h"
 #include "Discovery.h"
+#include "DeveloperSystem.h"
 #include "LabGPU.h"
+#include "PowerSensor.h"
+#include "DeveloperTools.h"
 #include "StorageDevice.h"
 #include "LinuxStorageIO.h"
+#include "LinuxRuntime.h"
 #include "StorageDiskAudit.h"
 #include "Pricing.h"
 #include "ModelProfile.h"
@@ -171,6 +175,16 @@ static inline bool am_quota_fresh(int kind, int minutes, double used,
 static inline bool am_weekly_plan(int provider, const char *plan) {
     return (provider==1 && !strcmp(plan,"Ultra")) ||
         (provider==0 && (!strcmp(plan,"Pro Max") || !strcmp(plan,"Pro") || !strcmp(plan,"Pro Lite")));
+}
+
+// Mach free_count already includes speculative pages. Inactive pages are
+// potentially reclaimable. Reject incomplete or inconsistent measurements.
+static inline int64_t am_mac_available_memory(uint64_t free_pages, uint64_t inactive_pages,
+                                              uint64_t page_size, int64_t physical) {
+    if (physical<=0 || !page_size || page_size>(uint64_t)physical) return -1;
+    const uint64_t capacity=(uint64_t)physical/page_size;
+    if (free_pages>capacity || inactive_pages>capacity-free_pages) return -1;
+    return (int64_t)((free_pages+inactive_pages)*page_size);
 }
 
 static inline double am_gpu_rate(uint64_t current, uint64_t previous, double seconds) {

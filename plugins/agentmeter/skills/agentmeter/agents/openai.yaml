@@ -1,0 +1,4 @@
+interface:
+  display_name: "AgentMeter"
+  short_description: "Check AI usage, device power and watchdog alerts"
+  default_prompt: "Use $agentmeter to review my remaining plan time and current machine activity."

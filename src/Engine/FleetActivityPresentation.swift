@@ -7,18 +7,48 @@ struct FleetActivityPresentation {
   typealias Row = ObjectMap
   typealias Name = FleetToolQuery.Name
   private let transfer:Bool
+  private let estimatedMemory:Bool
+  private var memoryTitle:String { estimatedMemory ? "Available memory (est.)" : "Available memory" }
   private var metrics = [Row]()
   private var notes = [String]()
   private var columns = [String]()
   private var rows = [Row]()
   private var charts = [Row]()
   private var chartSource:String?
+  private var observation:Row?
+  private var attribution:String?
+  private var power:Row?
+  private var services = [Row]()
   private var empty = "No matching observations. Try a different range or filter."
   private var write:String { transfer ? "Transfers" : "Writes" }
   private var read:String { transfer ? "In" : "Read" }
   private var out:String { transfer ? "Out" : "Write" }
 
-  private init(platform:String) { transfer = platform == "Windows" }
+  private init(platform:String) {
+    transfer = platform == "Windows"
+    estimatedMemory = platform == "macOS"
+  }
+
+  /// The simple report table and richer dashboard use the same measurements.
+  static func metricRows(_ panel:Row) -> [Row] {
+    var rows = panel["metrics"] as? [Row] ?? []
+    if let power = panel["power"] as? Row, let watts = power["watts"] as? String {
+      rows.append(["title":power["title"] as? String ?? "System power","value":watts,
+                   "note":power["source"] as? String ?? "Estimate","scope":"host"])
+    }
+    for service in panel["services"] as? [Row] ?? [] {
+      guard let fields = service["cells"] as? [String], fields.count == 5 else { continue }
+      rows.append(["title":fields[0] + " · Service","value":fields[1] + " CPU",
+                   "note":fields[2] + " memory · " + fields[3] + " read · " + fields[4] + " written",
+                   "scope":"service"])
+    }
+    return rows
+  }
+
+  static func metricNotes(_ panel:Row) -> [String] {
+    let label = (panel["sample"] as? Row)?["label"] as? String
+    return [label,panel["attribution"] as? String,panel["serviceNote"] as? String].compactMap { $0 }
+  }
 
   private static func value(_ x:Any?) -> Double? {
     guard let n = x as? NSNumber, !isBoolean(n), n.doubleValue.isFinite, n.doubleValue >= 0 else { return nil }
@@ -53,8 +83,10 @@ struct FleetActivityPresentation {
     return label + " " + String(id.prefix(8))
   }
 
-  private mutating func stat(_ title:String,_ value:String,_ note:String) {
-    metrics.append(["title":title,"value":value,"note":note])
+  private mutating func stat(_ title:String,_ value:String,_ note:String,scope:String? = nil) {
+    var item:Row = ["title":title,"value":value,"note":note]
+    item["scope"] = scope
+    metrics.append(item)
   }
 
   private mutating func add(_ cells:[String], _ detail:[String], depth:Int = 0, direct:[String]? = nil,
@@ -76,15 +108,24 @@ struct FleetActivityPresentation {
     var doc:Row = ["tool":name.rawValue,"title":name.titles.title,"metrics":metrics,"columns":columns,
                    "rows":rows,"notes":context,"charts":charts,"empty":empty,"historical":stale]
     doc["chartSource"] = chartSource
+    doc["sample"] = observation
+    doc["attribution"] = attribution
+    doc["power"] = power
+    if !services.isEmpty {
+      doc["services"] = services
+      doc["serviceNote"] = "Each service includes its child processes. It can overlap linked processes. Read each service separately."
+    }
     return doc
   }
 
-  static func managed(_ query:FleetToolQuery,report:Row,platform:String,stale:Bool) -> Row? {
+  static func managed(_ query:FleetToolQuery,report:Row,platform:String,stale:Bool,at now:Int = epoch(),
+                      freshUntil:Int? = nil) -> Row? {
     var p = Self(platform:platform)
     switch query.name {
     case .agents: p.agents(report,details:query.details)
     case .tree: p.tree(report)
-    case .impactLive,.diskLive: p.resources(report,disk:query.name == .diskLive,shared:false)
+    case .impactLive,.diskLive:
+      p.resources(report,disk:query.name == .diskLive,shared:false,at:now,freshUntil:freshUntil)
     case .impact,.disk: p.archive(report,disk:query.name == .disk)
     default: return nil
     }
@@ -102,7 +143,11 @@ struct FleetActivityPresentation {
     var p = Self(platform:platform)
     switch name {
     case .agents,.tree: p.sharedAgents(report,tree:name == .tree)
-    case .impactLive,.diskLive: p.resources(report,disk:name == .diskLive,shared:true)
+    case .impactLive,.diskLive:
+      let age = (report["ageSeconds"] as? Int).flatMap { (0...4_102_444_800).contains($0) ? $0 : nil }
+      p.resources(report,disk:name == .diskLive,shared:true,at:age.map { at+$0 },
+                  freshUntil:report["freshUntil"] as? Int)
+      p.history(report["systemHistory"] as? [[Int]] ?? [],at:at,disk:name == .diskLive,host:true)
     default: return nil
     }
     if name != .tree { p.history(report["history"] as? [[Int]] ?? [],at:at,disk:name == .diskLive) }
@@ -110,13 +155,21 @@ struct FleetActivityPresentation {
       p.notes.append("Partial shared report. Some readings may be absent.")
     }
     var doc = p.result(name,stale:!fresh)
-    doc["chartSource"] = "Shared observations through " + p.time(at) + " · Latest sample per minute"
+    doc["chartSource"] = (fresh ? "Shared observations through " : "Historical observations through ") +
+      p.time(at) + " · Latest sample per minute"
     return doc
   }
 
-  private mutating func history(_ points:[[Int]],at:Int,disk:Bool) {
-    let definitions = disk ? [(3,"AI " + write.lowercased(),"B/s"),(1,"AI CPU","%")] :
-                             [(1,"AI CPU","%"),(2,"AI memory","B")]
+  private mutating func history(_ points:[[Int]],at:Int,disk:Bool,host:Bool = false) {
+    let definitions:[(Int,String,String)]
+    if host {
+      let load = [(1,"System CPU","%"),(2,memoryTitle,"B")]
+      let io = [(3,"Host disk reads","B/s"),(4,"Host disk writes","B/s")]
+      definitions = disk ? io + load : load + io
+    } else {
+      definitions = disk ? [(3,"AI " + write.lowercased(),"B/s"),(1,"AI CPU","%")] :
+                           [(1,"AI CPU","%"),(2,"AI memory","B")]
+    }
     for (index,title,unit) in definitions {
       var readings = [Row]()
       var previous = 0
@@ -129,7 +182,9 @@ struct FleetActivityPresentation {
         let text = unit == "%" ? number(v,"%") : amount(v,rate:unit == "B/s")
         readings.append(["time":t,"value":v,"text":text])
       }
-      if !readings.isEmpty { charts.append(["title":title,"style":unit,"points":readings]) }
+      if !readings.isEmpty {
+        charts.append(["title":title,"style":unit,"points":readings,"scope":host ? "host" : "ai"])
+      }
     }
   }
 
@@ -264,33 +319,107 @@ struct FleetActivityPresentation {
     notes.append("Branch includes descendants. Only direct counters can be added across rows.")
   }
 
-  private mutating func resources(_ report:Row,disk:Bool,shared:Bool) {
-    let r = shared ? report : report["impact"] as? Row ?? [:]
-    let sample = number(report["sampleSeconds"]," s")
-    let count = number(r[shared ? "linked" : "linkedProcesses"])
-    let observed = number(r[shared ? "measured" : "cpuSamples"])
-    let reads = r[shared ? "readBytesPerSecond" : "readBps"]
-    let writes = r[shared ? "writeBytesPerSecond" : "writeBps"]
-    let host = r[shared ? "diskWriteBytesPerSecond" : "diskWriteBps"]
-    let cpu = r[shared ? "aiCPUPercent" : (r["cpuPctRaw"] is NSNumber ? "cpuPctRaw" : "cpuPct")]
-    if disk {
-      stat("AI clients",amount(r[shared ? "directWriteBytesPerSecond" : "directWriteBps"],rate:true),"Direct " + write.lowercased())
-      stat("Child tools",amount(r[shared ? "childWriteBytesPerSecond" : "childWriteBps"],rate:true),"Linked " + write.lowercased())
-      stat("AI " + write.lowercased(),amount(writes,rate:true),read + " " + amount(reads,rate:true))
-      stat("Host disk",amount(host,rate:true),"All disk writes")
+  private mutating func resources(_ report:Row,disk:Bool,shared:Bool,at now:Int?,freshUntil:Int?) {
+    let data = FleetResourceSample(report,shared:shared)
+    let r = data.values
+    if !disk, let t = data.timestamp, let seconds = data.seconds, let p = PowerSample.checked(report["power"]) {
+      let hour = PowerEnergy.checked(report["powerEnergy"],from:max(0,t+1-3600),until:t+1)
+      power = PowerPresentation.current(p,at:t,seconds:seconds,
+        history:report["powerHistory"] as? [[Int]] ?? [],hour:hour)
+    }
+    let sample = number(data.seconds," s")
+    let noAI = data.noAIDetected
+    var capture:Row = ["source":data.source]
+    capture["at"] = data.timestamp
+    capture["seconds"] = data.seconds
+    capture["linked"] = data.linked
+    capture["measured"] = data.measured
+    if noAI { capture["noAIDetected"] = true }
+    var label = [data.source]
+    if let t = data.timestamp {
+      label.append(time(t))
+      if let now {
+        let age = max(0,now-t)
+        capture["ageSeconds"] = age
+        label.append((age < 60 ? String(age) + " s" : duration(age)) + " old at refresh")
+      }
+      let end = t + (shared ? 151 : 91)
+      capture["freshUntil"] = min(end,freshUntil ?? end)
+    }
+    if data.seconds != nil { label.append(sample + " sample") }
+    let historyAt = report["lastHistoryAt"] as? Int ?? (report["sampleSource"] as? String == "history" ? data.timestamp : nil)
+    if let stored = historyAt, let stamp = data.timestamp,
+       (1...stamp+5).contains(stored) {
+      capture["lastHistoryAt"] = stored
+      label.append("History saved " + time(stored))
+    }
+    capture["label"] = label.joined(separator:" · ")
+    observation = capture
+
+    if data.hasHostMetrics {
+      func host(_ title:String, _ value:String, _ note:String) -> Row {
+        ["title":title,"value":value,"note":note,"scope":"host"]
+      }
+      let installed = data.physical.map { amount($0) + " installed" } ?? "Total unknown"
+      let basis = estimatedMemory && data.available != nil ? "Free + inactive pages · " : ""
+      let memory = data.available == nil && data.physical != nil
+        ? host("Installed memory",amount(data.physical),"Availability unknown")
+        : host(data.available == nil ? "Available memory" : memoryTitle,amount(data.available),basis + installed)
+      let load = [host("System CPU",number(data.cpu,"%"),"All workloads"),memory]
+      let io = [host("Host disk reads",amount(data.reads,rate:true),"All workloads"),
+                host("Host disk writes",amount(data.writes,rate:true),"All workloads")]
+      metrics.append(contentsOf:disk ? io + load : load + io)
     } else {
-      stat("AI CPU",number(cpu,"%"),"System " + number(r["systemCPUPercent"],"%"))
-      stat("AI memory",amount(r[shared ? "aiMemoryBytes" : "memoryBytes"]),shared ?
-            "Runtime " + amount(r["runtimeMemoryBytes"]) : "Installed " + amount(r["physicalBytes"]))
-      stat(transfer ? "Incoming" : "AI reads",amount(reads,rate:true),sample + " sample")
-      stat(transfer ? "Outgoing" : "AI writes",amount(writes,rate:true),"Disk " + amount(host,rate:true))
+      notes.append("This sample has no whole-machine CPU, memory or disk readings.")
     }
-    var scope = "\(observed) / \(count) linked processes reporting CPU · \(sample) sample"
+
+    func ai(_ scoped:String,_ usual:String) -> Double? {
+      noAI ? 0 : FleetResourceSample.value(r[shared ? usual : scoped])
+    }
+    let reads = ai("readBps","readBytesPerSecond")
+    let writes = ai("writeBps","writeBytesPerSecond")
+    if disk {
+      stat("AI clients",amount(ai("directWriteBps","directWriteBytesPerSecond"),rate:true),
+           "Direct " + write.lowercased(),scope:"ai")
+      stat("Child tools",amount(ai("childWriteBps","childWriteBytesPerSecond"),rate:true),
+           "Linked " + write.lowercased(),scope:"ai")
+    } else {
+      let raw = r["cpuPctRaw"] is NSNumber ? "cpuPctRaw" : "cpuPct"
+      stat("AI CPU",number(ai(raw,"aiCPUPercent"),"%"),"Share of machine capacity",scope:"ai")
+      let runtime = FleetResourceSample.value(r["runtimeMemoryBytes"])
+      stat("AI memory",amount(ai("memoryBytes","aiMemoryBytes")),
+           runtime.map { amount($0) + " in local runtimes" } ?? "Linked processes",scope:"ai")
+    }
+    stat(transfer ? "AI incoming" : "AI reads",amount(reads,rate:true),"Linked processes",scope:"ai")
+    stat(transfer ? "AI outgoing" : "AI writes",amount(writes,rate:true),"Linked processes",scope:"ai")
+
+    for row in (try? FleetResourceSample.checkedServices(r["services"])) ?? [] {
+      guard let id = row["id"] as? String else { continue }
+      let title = String(id.dropLast(".service".count))
+      var item = row
+      item["title"] = title
+      item["cells"] = [title,number(row["cpuPercent"],"%"),amount(row["memoryBytes"]),
+                       amount(row["readBps"],rate:true),amount(row["writeBps"],rate:true)]
+      services.append(item)
+    }
+    if noAI {
+      attribution = "No AI detected in the processes checked. AI totals are zero for this sample."
+    } else if data.linked == 0 && !services.isEmpty {
+      attribution = "AI services detected. No AI processes were linked individually in this sample."
+    } else if data.linked == 0 {
+      attribution = "No linked AI in visible processes. Process coverage is unconfirmed."
+    } else if let count = data.linked {
+      let measured = data.measured.map { number($0) + " reporting CPU" } ?? "CPU coverage unknown"
+      attribution = number(count) + " linked AI " + (count == 1 ? "process" : "processes") + " · " + measured
+    } else {
+      attribution = "AI process coverage was unavailable for this sample."
+    }
     if !shared {
-      scope += " · \(number(r["writeSamples"])) reporting \(write.lowercased())"
-      if r["includeChildren"] as? Bool == false { scope += " · Direct clients only" }
+      if data.linked != 0, let count = FleetResourceSample.value(r["writeSamples"]) {
+        notes.append(number(count) + " processes reporting " + write.lowercased() + ".")
+      }
+      if r["includeChildren"] as? Bool == false { notes.append("Only direct AI clients were included.") }
     }
-    notes.append(scope)
     if r["systemGPUPercent"] is NSNumber || r["aiGPUMsPerSecond"] is NSNumber {
       notes.append("System GPU \(number(r["systemGPUPercent"],"%")) · Linked GPU \(number(r["aiGPUMsPerSecond"]," ms/s")) · Runtime \(number(r["runtimeGPUMsPerSecond"]," ms/s"))")
     }
@@ -321,7 +450,9 @@ struct FleetActivityPresentation {
     if let subset = report["matched"] as? Row, let n = subset["processes"] as? Int {
       notes.append("Matching \(n) processes · \(number(subset["cpuPct"],"% CPU")) · \(amount(subset["memoryBytes"])) memory · \(amount(subset["writeBps"],rate:true)) \(write.lowercased()). Totals above cover the full sample.")
     }
-    if shared { empty = "The reporter did not share process or client details." }
+    if noAI || data.linked == 0 {
+      empty = noAI ? "No AI detected in this sample." : "No AI processes linked in this sample."
+    } else if shared { empty = "The reporter did not share process or client details." }
   }
 
   private mutating func archiveCharts(_ r:Row,disk:Bool) {
@@ -349,7 +480,14 @@ struct FleetActivityPresentation {
   private mutating func archive(_ r:Row,disk:Bool) {
     let c = r["coverage"] as? Row ?? [:]
     let sample = r["sampleEnd"] as? Int
+    if !disk, let from = r["from"] as? Int, let until = r["until"] as? Int,
+       let energy = PowerEnergy.checked(r["powerEnergy"],from:from,until:until) {
+      power = PowerPresentation.history(energy,series:r["series"] as? [Row] ?? [])
+    }
     if let sample {
+      if !disk, let p = PowerSample.checked(r["power"]), let seconds = Self.value(r["seconds"]) {
+        power = PowerPresentation.current(p,at:sample,seconds:seconds)
+      }
       stat("AI CPU",number(r["cpuPercent"],"%"),number(r["cpuCores"]," cores"))
       stat("Memory",amount(r["memoryBytes"]),number(r["seconds"]," s sample"))
       stat("AI " + write.lowercased(),amount(r["written"]),read + " " + amount(r["read"]))

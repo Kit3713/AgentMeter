@@ -30,6 +30,11 @@ ASSETS = {
         "linux": ("Linux-x86_64-CLI.tar.gz", "97d0caff0e9a87fd8eee5120aa2535aad14d4e28304ba083a1b09593ba4090a6"),
         "win32": ("Windows-x64-Setup.exe", "86106ef82563334f7c51bffb42232001f0b2935629284bb14b8968e1c471dc35"),
     },
+    "0.8.1": {
+        "darwin": ("macOS-arm64.zip", "22f70a5400de4ad37e709a3f02e4ed5606f98d937eea8dc04849a160ea49f523"),
+        "linux": ("Linux-x86_64-CLI.tar.gz", "8e79daed66aa761fe52c8f05afb2c5d114ff0ea0b9c86c70d0b6823fce481359"),
+        "win32": ("Windows-x64-Setup.exe", "2cb152ab966ab367213b1053bce1701b0988d519f813f2c8534415859540710f"),
+    },
 }
 
 
@@ -217,7 +222,7 @@ def check_legacy(home, call, old, prior, current, version):
     print(f"PASS v0.6.1 to {version} with account, plan, quota windows, duplicate usage and offline restart")
 
 
-def check_engine(home, call, old, current, version):
+def check_engine(home, call, old, current, version, previous):
     """Read an existing v2 archive offline before allowing the first new write."""
     initial = call(old, "index", "status", "--json")
     if initial.get("testProfile") is not True or initial["exists"]:
@@ -233,7 +238,7 @@ def check_engine(home, call, old, current, version):
         "rate_limits": {"five_hour": {"used_percentage": 0, "resets_at": now + 3600}}})
     imported = call(old, "index", "update", "--json")
     if imported["events"] != 1 or imported["partial"]:
-        raise RuntimeError("0.7.0 did not index the duplicate fixture exactly once")
+        raise RuntimeError(f"{previous} did not index the duplicate fixture exactly once")
     call(old, "index", "retention", "--days", "14", "--apply", "--json")
     call(old, "analytics", "save", "upgrade", "--by", "model", "--since", "all",
          "--account", "CC", "--metric", "cached", "--json")
@@ -298,7 +303,7 @@ def check_engine(home, call, old, current, version):
     saved = call(current, "analytics", "open", "upgrade", "--json")["overall"]
     if added["events"] != 1 or (saved["total"], saved["value"], saved["records"]) != (58, 16, 2):
         raise RuntimeError("The upgraded archive could not add new usage alongside the retained event")
-    print(f"PASS v0.7.0 to {version} with preserved settings, offline usage and legacy machine history")
+    print(f"PASS v{previous} to {version} with preserved settings, offline usage and legacy machine history")
 
 
 def check(directory, current, version, previous, releases=None):
@@ -311,13 +316,13 @@ def check(directory, current, version, previous, releases=None):
     if previous == "0.6.1":
         check_legacy(home, call, old, prior, current, version)
     else:
-        check_engine(home, call, old, current, version)
+        check_engine(home, call, old, current, version, previous)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path, help="current CLI, or Setup EXE on Windows CI")
-    parser.add_argument("--releases", type=Path, help="offline directory containing v0.6.1/ and v0.7.0/ packages")
+    parser.add_argument("--releases", type=Path, help="offline directory containing each pinned release under vVERSION/")
     args = parser.parse_args()
     if sys.platform == "win32" and not approved_host():
         parser.error("Windows setup tests are only supported on disposable GitHub-hosted runners")

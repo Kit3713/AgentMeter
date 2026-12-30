@@ -36,6 +36,7 @@ enum StorageFootprint {
     let skippedLinks: Int
     let shared: Int
     let placeholders: Int
+    var retained:StorageRetained?
 
     var json: ObjectMap {
       ["label":label,"category":category,"state":state,"files":files,
@@ -60,6 +61,7 @@ enum StorageFootprint {
     // Carry a single complete baseline across interrupted scans. The chart
     // history still stores totals only. Keys are built-in tool labels.
     var carriedAllocations:[String:Int]?
+    var carriedRetained:[String:StorageRetained]?
     var absent:[String]?
     // Kept on the reporter. Only a same-volume comparison leaves it.
     var volume:UInt64?
@@ -85,6 +87,12 @@ enum StorageFootprint {
       for row in rows where row.state == "reported" { values[row.label] = row.allocated }
       return values
     }
+    var retainedBaseline:[String:StorageRetained]? {
+      if partial { return history?.last == nil ? nil : carriedRetained }
+      var values = [String:StorageRetained]()
+      for row in rows where row.state == "reported" { values[row.label] = row.retained?.baseline() }
+      return values.isEmpty ? nil : values
+    }
     var point:Point? {
       guard !partial, let allocated else { return nil }
       return Point(at:at,allocated:allocated,used:used,volume:volume,capacity:capacity)
@@ -95,12 +103,14 @@ enum StorageFootprint {
       (absent ?? []).count <= 64 && (absent ?? []).allSatisfy { $0.utf8.count <= 96 } &&
       (carriedAllocations?.count ?? 0) <= 64 &&
       (carriedAllocations ?? [:]).allSatisfy { $0.key.utf8.count <= 96 && $0.value >= 0 } &&
+      (carriedRetained ?? [:]).allSatisfy { $0.value.valid && $0.value.scope == StorageRetained.Scope.known($0.key) } &&
       (history ?? []).count <= 366 && (history ?? []).allSatisfy { $0.valid && $0.at < at } &&
       [used,logical,allocated].compactMap { $0 }.allSatisfy { $0 >= 0 } && point?.valid != false &&
       Set(rows.map(\.label)).count == rows.count &&
       rows.allSatisfy { row in
         row.files >= 0 && row.label.utf8.count <= 96 && row.category.utf8.count <= 48 &&
-        [row.logical,row.allocated].compactMap { $0 }.allSatisfy { $0 >= 0 }
+        [row.logical,row.allocated].compactMap { $0 }.allSatisfy { $0 >= 0 } &&
+        row.retained.map { $0.valid && $0.scope == StorageRetained.Scope.known(row.label) } != false
       }
     }
     func render(now:Int, period:Range<Int>? = nil) -> ObjectMap {
@@ -109,13 +119,18 @@ enum StorageFootprint {
       let state = allocated == nil ? "unavailable" : partial ? "partial" : "reported"
       let points = (history ?? []) + [point].compactMap { $0 }
       let scans = StorageBalance.history(points)
-      let note = "Known AI data directories on the home volume. Filesystem allocations may share blocks. Project folders are measured separately. A partial scan reports only observed files."
+      let note = "Known tool folders on the home volume. Subtotals are included once. Allocations can share blocks and include other work. Growth cannot establish authorship or recoverable space. A partial scan reports only observed files."
+      let rendered = rows.map { row -> ObjectMap in
+        var item = row.json
+        item["retained"] = row.retained?.render(at:at,baselineAt:comparedAt,partial:partial || row.state != "reported",now:now)
+        return item
+      }
       var result:ObjectMap = ["schema":1,"at":at,"state":state,"usedBytes":used as Any? ?? NSNull(),
         "allocatedBytes":allocated as Any? ?? NSNull(),"logicalBytes":logical as Any? ?? NSNull(),
         "sharePct":pct as Any? ?? NSNull(),"growthBytes":growth as Any? ?? NSNull(),
         "baselineAt":comparedAt as Any? ?? NSNull(),"durationMs":durationMs,
         "partial":partial,"stale":at > now+5 || now-at > 86400,
-        "history":scans,"rows":rows.map(\.json),"note":note,"asOf":now,
+        "history":scans,"rows":rendered,"note":note,"asOf":now,
         "balance":StorageBalance.report(scans,period:period,now:now,partial:partial)]
       result["largestIncrease"] = StorageFootprint.largestIncrease(result)
       result["homeUsedChangeBytes"] = StorageFootprint.usedChange(result)
@@ -228,6 +243,7 @@ enum StorageFootprint {
     let walker = StorageFolderWalk(budgetMS:budgetMS,entryLimit:entryLimit)
     var record = Record(at:now)
     let baseline = prior.flatMap { $0.valid && $0.at < now ? $0.baseline : nil }
+    let retainedBaseline = baseline != nil ? prior?.retainedBaseline : nil
     var absent = [String]()
     guard let volume = volume(home) else { throw EngineFailure("Home volume is unavailable for measurement.",2) }
     record.volume = volume
@@ -236,7 +252,7 @@ enum StorageFootprint {
       record.captureCapacity(v)
     }
     for root in roots {
-      let r = try walker.measure(root.url.path)
+      let r = try walker.measure(root.url.path,retained:StorageRetained.Scope.known(root.label))
       guard r.state != "missing" else { absent.append(root.label); continue }
       let same = r.volume == volume
       let logical = same ? r.observedUniqueLogicalBytes : nil
@@ -248,9 +264,11 @@ enum StorageFootprint {
       }
       let state = complete ? "reported" : r.volume != nil && !same ? "other-volume" :
         r.state == "ready" ? "partial" : r.state
+      var retained = same && r.retained?.valid == true ? r.retained : nil
+      if complete { retained?.compare(retainedBaseline?[root.label]) }
       record.rows.append(.init(label:root.label,category:root.category,state:state,files:r.files,
         logical:logical,allocated:allocated,growth:growth,skippedLinks:r.symlinks,
-        shared:r.hardLinks+r.sharedWithEarlier,placeholders:r.placeholders))
+        shared:r.hardLinks+r.sharedWithEarlier,placeholders:r.placeholders,retained:retained))
       if !complete { record.partial = true }
     }
     // An empty, completed scan is genuine zero in this scope. Failed reads
@@ -270,7 +288,10 @@ enum StorageFootprint {
       }
     }
     if record.partial {
-      if record.history?.last != nil { record.carriedAllocations = baseline }
+      if record.history?.last != nil {
+        record.carriedAllocations = baseline
+        record.carriedRetained = retainedBaseline
+      }
     } else { record.absent = absent }
     if record.comparedAt == nil {
       for i in record.rows.indices { record.rows[i].growth = nil }

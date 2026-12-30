@@ -1,7 +1,12 @@
 import Foundation
 
+extension FleetToolQuery {
+  var supportsRetainedStorage:Bool { name == .storage || name == .footprint || name == .folders }
+}
+
 extension FleetProjection {
   private var expandedStorage:Bool { inspectionFormat == .expanded }
+  private var retainedStorage:Bool { includeRetainedStorage && expandedStorage && query.supportsRetainedStorage }
   // Keep the report usable by the shared Storage views, but drop local
   // enrollment IDs, locations, schedule controls, credentials, paths and
   // untrusted free-form text. Only static labels and fixed enums travel.
@@ -272,6 +277,11 @@ extension FleetProjection {
       item["label"] = name
       item["category"] = category
       item["state"] = state(entry)
+      if retainedStorage, let scope = StorageRetained.Scope.known(name),
+         let detail = entry["retained"] as? ObjectMap {
+        item["retained"] = retainedDetail(detail,scope:scope,parent:item,at:report["at"],
+          baseline:report["baselineAt"],partial:report["partial"] as? Bool != false || item["state"] as? String != "reported")
+      }
       return item
     }
     // Recompute from allowlisted tool rows. A reporter cannot inject a
@@ -279,6 +289,57 @@ extension FleetProjection {
     if raw["largestIncrease"] != nil { report["largestIncrease"] = StorageFootprint.largestIncrease(report) }
     if raw["homeUsedChangeBytes"] != nil { report["homeUsedChangeBytes"] = StorageFootprint.usedChange(report) }
     return report
+  }
+
+  // These rows subdivide a count already in a parent. Require a matching
+  // scan and fixed labels, and reject impossible sums before displaying them.
+  private func retainedDetail(_ raw:ObjectMap,scope:StorageRetained.Scope,parent:ObjectMap,
+                              at:Any?,baseline:Any?,partial:Bool) -> ObjectMap? {
+    var result = fields(raw,"at baselineAt partial")
+    guard raw["source"] as? String == "file-metadata", raw["scope"] as? String == scope.rawValue,
+          let end = result["at"] as? Int, (1...253_402_300_799).contains(end), end == at as? Int,
+          result["partial"] as? Bool == partial, let rows = raw["rows"] as? [ObjectMap],
+          !rows.isEmpty, rows.count <= StorageRetained.Group.allCases.count else { return nil }
+    if let start = result["baselineAt"] as? Int {
+      guard !partial, start > 0, start < end, start == baseline as? Int else { return nil }
+    } else if !(result["baselineAt"] is NSNull) { return nil }
+    var seen = Set<StorageRetained.Group>()
+    var groups = [ObjectMap]()
+    for row in rows {
+      guard let name = row["name"] as? String, name.utf8.count <= 64,
+            let group = StorageRetained.Group(rawValue:name), scope.permits(group),
+            seen.insert(group).inserted else { return nil }
+      var entry = fields(row,"files logicalBytes allocatedBytes logicalGrowthBytes growthBytes")
+      guard let files = entry["files"] as? Int, (0...100_000_000).contains(files),
+            let logical = entry["logicalBytes"] as? Int, logical >= 0,
+            entry["allocatedBytes"] is NSNull || (entry["allocatedBytes"] as? Int ?? -1) >= 0,
+            files > 0 || (logical == 0 && entry["allocatedBytes"] as? Int == 0) else { return nil }
+      for (key,bytes) in [("logicalGrowthBytes","logicalBytes"),("growthBytes","allocatedBytes")] {
+        if let value = entry[key] {
+          guard result["baselineAt"] is Int, let delta = value as? Int, let number = entry[bytes] as? Int,
+                delta <= number, !number.subtractingReportingOverflow(delta).overflow else { return nil }
+        }
+      }
+      guard (entry["logicalGrowthBytes"] is Int) == (result["baselineAt"] is Int) else { return nil }
+      entry["name"] = group.rawValue
+      groups.append(entry)
+    }
+    for key in ["files","logicalBytes","allocatedBytes"] {
+      let observed = scope == .project && key != "files" ? "observed" + key.prefix(1).uppercased() + key.dropFirst() : key
+      guard let parentBytes = parent[observed] as? Int else {
+        if key == "allocatedBytes" && parent[observed] is NSNull { continue }
+        return nil
+      }
+      guard let amount = measuredSum(groups.map { $0[key] as? Int }), amount <= parentBytes,
+            scope == .project || key == "files" || amount == parentBytes else { return nil }
+    }
+    result["source"] = "file-metadata"
+    result["scope"] = scope.rawValue
+    result["rows"] = groups
+    if raw["writers"] != nil {
+      result["writers"] = StorageRetained.writers(from:result["baselineAt"] as? Int,at:end,now:inspectionAt ?? end)
+    }
+    return result
   }
 
   /// Forward product-defined build buckets and measurements only. File IDs,
@@ -351,6 +412,10 @@ extension FleetProjection {
       if expandedStorage {
         row.merge(fields(item,"hardLinks sharedWithEarlier skippedLinks skippedMounts skippedPlaceholders skippedSpecial denied readErrors depthLimit workingDirectorySupported workingDirectoryEnabled largestComplete lastAutomatic")) { _,v in v }
         if let data = item["analysis"] as? ObjectMap { row["analysis"] = buildAnalysis(data) }
+        if retainedStorage, let detail = item["retained"] as? ObjectMap {
+          row["retained"] = retainedDetail(detail,scope:.project,parent:row,at:row["lastScan"],
+            baseline:row["baselineAt"],partial:row["partial"] as? Bool != false)
+        }
       }
       row["state"] = state(item)
       row["id"] = try secret(item["id"],section:"storage-folder")

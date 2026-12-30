@@ -9,6 +9,7 @@ var appFiles = [
   "FinanceView.swift", "FleetControlView.swift", "IncidentsView.swift", "LabView.swift", "OperationsView.swift",
   "StorageView.swift", "StorageAuditView.swift", "StorageWriterView.swift", "FleetToolsView.swift", "FleetSavedView.swift",
   "MachineDashboardView.swift", "MachineActivityView.swift", "MachineUsageView.swift", "MachineSystemView.swift",
+  "WatchdogView.swift", "WatchdogNotifications.swift", "AccessibilityView.swift", "DeveloperChecksView.swift",
 ]
 var products: [Product] = [
   .library(name: "AgentMeterEngine", type: .dynamic, targets: ["AgentMeterEngine"]),
@@ -29,6 +30,8 @@ var targets: [Target] = [
             .linkedLibrary("bcrypt", .when(platforms: [.windows])),
             .linkedLibrary("cfgmgr32", .when(platforms: [.windows])),
             .linkedLibrary("pdh", .when(platforms: [.windows])),
+            .linkedLibrary("powrprof", .when(platforms: [.windows])),
+            .linkedLibrary("version", .when(platforms: [.windows])),
             .linkedLibrary("dnsapi", .when(platforms: [.windows])),
             .linkedLibrary("ws2_32", .when(platforms: [.windows])),
           ]),

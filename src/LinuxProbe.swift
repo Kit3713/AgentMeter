@@ -9,6 +9,8 @@ final class LinuxProbe {
   private var priorTime: Double?, priorWall: Int?
   private var priorCPU: (busy: Double, total: Double)?
   private let storage = LinuxLiveStorage()
+  private var priorServices = AMLinuxServiceSet()
+  private let readServices = ProcessInfo.processInfo.environment["AGENTMETER_TEST_HOME"] == nil
   private let uid = geteuid()
   private let ticks = sysconf(Int32(_SC_CLK_TCK))
   private let page = sysconf(Int32(_SC_PAGESIZE))
@@ -16,13 +18,14 @@ final class LinuxProbe {
   private var buffer = [UInt8](repeating: 0, count: 4096)
 
   // procfs files commonly advertise a zero length. Only the first few fields are needed.
-  private func text(_ path: String, own: Bool = false) -> String? {
+  private func text(_ path: String, own: Bool = false, excluded:(() -> Void)? = nil) -> String? {
     let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
     guard fd >= 0 else { return nil }
     defer { _ = close(fd) }
     if own {
       var info = stat()
-      guard fstat(fd, &info) == 0, info.st_uid == uid else { return nil }
+      guard fstat(fd, &info) == 0 else { return nil }
+      guard info.st_uid == uid else { excluded?(); return nil }
     }
     let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
     return n > 0 ? String(decoding: buffer.prefix(n), as: UTF8.self) : nil
@@ -61,12 +64,41 @@ final class LinuxProbe {
     return Self.process(raw, pid: pid, ticks: ticks, page: page)
   }
 
-  private func counters() -> [Int: Counter] {
+  private func counters() -> (records:[Int:Counter],complete:Bool) {
     var result = [Int: Counter]()
-    for item in (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? [] {
+    guard let entries = try? FileManager.default.contentsOfDirectory(atPath:"/proc") else { return ([:],false) }
+    var complete = true
+    for item in entries {
       guard let pid = Int(item), pid > 0 else { continue }
-      guard let counter = current(pid) else { continue }
+      var excluded = false
+      guard let raw = text("/proc/\(pid)/stat",own:true,excluded:{ excluded = true }),
+            let counter = Self.process(raw,pid:pid,ticks:ticks,page:page) else {
+        // An unreadable file of unknown ownership could hide a client.
+        if !excluded { complete = false }
+        continue
+      }
       result[pid] = counter
+    }
+    return (result,complete && result[Int(getpid())] != nil)
+  }
+
+  private func services(seconds:Double) -> [RuntimeServiceReading]? {
+    guard readServices else { return nil }
+    var current = AMLinuxServiceSet()
+    let disks = storage.sampledDisks
+    am_linux_service_capture(&current,disks,Int32(disks.count))
+    var metrics = [AMLinuxServiceMetric](repeating:AMLinuxServiceMetric(),count:Int(AM_LINUX_SERVICE_COUNT))
+    let count = am_linux_service_metrics(&priorServices,&current,seconds,&metrics,Int32(AM_LINUX_SERVICE_COUNT))
+    priorServices = current
+    guard count >= 0 else { return nil }
+    var result = [RuntimeServiceReading]()
+    for row in metrics.prefix(Int(count)) {
+      guard let name = am_linux_service_name(row.index) else { return nil }
+      let service = RuntimeServiceReading(id:String(cString:name),cpu:row.cpu >= 0 ? row.cpu : nil,
+        memory:row.memory >= 0 ? Int(exactly:row.memory) : nil,read:row.read >= 0 ? Int(exactly:row.read) : nil,
+        written:row.written >= 0 ? Int(exactly:row.written) : nil)
+      guard service.valid else { return nil }
+      result.append(service)
     }
     return result
   }
@@ -110,17 +142,19 @@ final class LinuxProbe {
       return kb * 1024
     }
     let physical = bytes("MemTotal") ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
-    let records = counters()
+    let (records,complete) = counters()
     storage.startPoll()
     let disk = storage.disks(continuous:continuous)
     let load = Load(t: now, seconds: dt, cores: cores, physical: physical,
       systemCPU: systemCPU(), swap: diffCounter(bytes("SwapTotal"), bytes("SwapFree")),
       thermal: "Unknown", diskRead: disk.read, diskWrite: disk.write, direct: nil, children: nil, other: nil,
-      visible: records.count, sampled: 0, availableMemory: bytes("MemAvailable"))
+      visible: records.count, sampled: 0, availableMemory: bytes("MemAvailable"),
+      processScopeComplete:complete,serviceMetrics:services(seconds:dt))
     var impact = tracker.update(records, load: load, monitor: Int(getpid()), children: children, extra: extra,
                                 pairedIO:storage.tasks)
     impact.ioSource = ResourceSource.io
     impact.includeChildren = children
+    PowerEstimator.capture(&impact)
     impact.notes.append("Linux task writes can include dirty pages later discarded. Short-lived tasks may be missed. Summed RSS can include shared pages more than once.")
     if impact.rows.contains(where:{ $0.taskIOPartial == true }) {
       impact.notes.append(LinuxIOCapture.partialNote)

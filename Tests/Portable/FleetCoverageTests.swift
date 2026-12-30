@@ -25,13 +25,13 @@ final class FleetCoverageTests: XCTestCase {
 
   func testDirectControllerRequestsSkipLocalFeedAndArchiveDiscovery() throws {
     for folder in [true,false] {
-      for name in ["tools","inspect","wait","views","save-view","open-view","remove-view"] {
+      for name in ["tools","inspect","wait","timer-wait","views","save-view","open-view","remove-view"] {
         XCTAssertTrue(EngineBridge.fleetMetadataOnly(["manage","--json",name],payload:[:],folder:folder),name)
       }
       for name in ["serve","sync","preview","apply","recover","status","panel"] {
         XCTAssertFalse(EngineBridge.fleetMetadataOnly(["manage",name],payload:[:],folder:folder),name)
       }
-      for name in ["preview","apply","status","recover","inspect","wait"] {
+      for name in ["preview","apply","status","recover","inspect","wait","timer-wait"] {
         XCTAssertFalse(EngineBridge.fleetMetadataOnly(["manage",name,"@local"],payload:[:],folder:folder),name)
       }
       XCTAssertFalse(EngineBridge.fleetMetadataOnly(["quotas","--latest"],payload:[:],folder:folder))
@@ -73,16 +73,22 @@ final class FleetCoverageTests: XCTestCase {
       }
       // Controller operations never fan out via a second reporter. CLI
       // aliases, profile setup and terminal integration still need a route.
-      let controller = Set(["fleet","machines","report","manage"])
-      let aliases = ["--json":"summary","-q":"summary","index":"index status","wait":"quotas"]
+      let controller = Set(["fleet","machines","report","manage","days","mcp"])
+      let aliases = ["--json":"summary","-q":"summary","index":"index status","wait":"quotas",
+                     "timer":"timers","watchdog":"timers","power":"impact"]
       let boundaries = ["discover":"Discovery","phone":"Phone pairing and status line",
-                        "statusline":"Phone pairing and status line"]
+                        "statusline":"Phone pairing and status line","update":"Software installation"]
       let admin = Set(["Working directory consent","Finance files",
-                       "Live provider check","Edit account folders"])
+                       "Live provider check","Edit account folders","Version catalog refresh","Software installation",
+                       "Display accessibility"])
       XCTAssertTrue(admin.isSubset(of:limits),"Unexplained actions \(admin.subtracting(limits).sorted())")
       XCTAssertTrue(FleetControlCommand.help.contains("manage wait HOST"))
       XCTAssertFalse(limits.contains("Quota wait"))
       XCTAssertFalse(limits.contains("Hardware cost inputs"))
+      for name in controller {
+        XCTAssertNil(tools[name])
+        XCTAssertThrowsError(try FleetToolQuery(FleetControlCommand.Options(["inspect","studio",name]),now:now),name)
+      }
       for desktop in [false,true] {
         let schema = Report.commandSchema(compact:false,desktop:desktop)
         let exposed = try XCTUnwrap(schema["commands"] as? [String])
@@ -106,6 +112,35 @@ final class FleetCoverageTests: XCTestCase {
                    "lab devices","lab compare","finance settings","finance validate","finance backups",
                    "analytics costs","query costs","incidents costs"] {
         XCTAssertNotNil(tools[name],"Missing managed capability \(name)")
+      }
+    }
+  }
+
+  func testAccessibilityFollowsTheViewerWithoutExportingPreferences() throws {
+    try FleetFixtures.isolated {
+      let catalog = try FleetControlCommand.run(["tools"],now:now)
+      let rows = try XCTUnwrap(catalog["unsupported"] as? [ObjectMap])
+      let boundary = try XCTUnwrap(rows.first { $0["name"] as? String == "Display accessibility" })
+      XCTAssertEqual(boundary["area"] as? String,"Settings")
+      let reason = try XCTUnwrap(boundary["reason"] as? String)
+      XCTAssertTrue(reason.contains("local and selected-machine views"))
+      XCTAssertTrue(reason.contains("never sent"))
+      let query = FleetToolQuery(name:.settings)
+      let settings:ObjectMap = ["textScale":130,"increaseContrast":true,"reduceMotion":true,
+                                "showChartValues":true,"quietLiveUpdates":true]
+      var privateFields = settings
+      privateFields["accessibility"] = settings
+      for (key,value) in settings { privateFields["accessibility/"+key] = value }
+      var raw = privateFields
+      raw["pollSeconds"] = 60
+      let sent = try FleetProjection(query:query,key:testKey).project(raw)
+      XCTAssertEqual(sent["pollSeconds"] as? Int,60)
+      XCTAssertNoThrow(try FleetToolReports.checked(query,sent,at:now))
+      for field in privateFields.keys {
+        XCTAssertNil(sent[field],field)
+        var altered = sent
+        altered[field] = privateFields[field]
+        XCTAssertThrowsError(try FleetToolReports.checked(query,altered,at:now),field)
       }
     }
   }
@@ -205,6 +240,16 @@ final class FleetCoverageTests: XCTestCase {
       XCTAssertEqual(try values("quotas"),["all","5h","7d"])
       XCTAssertEqual(try values("impact live"),["process","provider","tree"])
       XCTAssertEqual(try values("disk live"),try values("impact live"))
+      let timers = try XCTUnwrap(index["timers"])
+      XCTAssertEqual(timers["permission"] as? String,"timers")
+      XCTAssertEqual((timers["switchPermissions"] as? [String:[String]])?["--details"],["timers","insights"])
+      XCTAssertEqual((timers["filters"] as? [String:[String]])?["--timer"],[])
+      XCTAssertEqual((timers["bounds"] as? [String:[Int]])?["--offset"],[0,255])
+      let doctor = try XCTUnwrap(index["doctor"])
+      XCTAssertEqual(doctor["permission"] as? String,"insights")
+      XCTAssertEqual(doctor["area"] as? String,"Diagnostics")
+      XCTAssertEqual(doctor["switches"] as? [String],[])
+      XCTAssertTrue((doctor["filters"] as? [String:[String]])?.isEmpty == true)
       let backup = try XCTUnwrap(index["finance backups"])
       XCTAssertEqual(backup["permission"] as? String,"costs")
       XCTAssertEqual(backup["limited"] as? Bool,true)
@@ -251,7 +296,8 @@ final class FleetCoverageTests: XCTestCase {
       XCTAssertEqual(names,Set(FleetChange.Operation.allCases.map(\.rawValue)))
       XCTAssertTrue(names.isDisjoint(with:Set(reports.keys)))
       let grants:[FleetCapability:FleetCapability] = [
-        .storageControl:.storage, .costControl:.costs, .indexControl:.insights, .incidentControl:.insights
+        .storageControl:.storage, .costControl:.costs, .indexControl:.insights, .incidentControl:.insights,
+        .timerControl:.timers
       ]
       let administrative:[FleetCapability:Set<FleetCapability>] = [
         .storagePurge:[.storage,.storageControl], .archiveControl:[.insights,.indexControl],
@@ -267,6 +313,9 @@ final class FleetCoverageTests: XCTestCase {
         let costs = operation.scope == .incidentControl ? ["costs","costs-control"] : []
         XCTAssertEqual(row["requiresAll"] as? [String],required.sorted(),name)
         XCTAssertEqual(row["requiresForCosts"] as? [String],costs,name)
+        if operation.scope == .timerControl {
+          XCTAssertEqual(row["requiresForConditions"] as? [String],["insights"],name)
+        }
         XCTAssertEqual(row["requiresPreview"] as? Bool,true,name)
         XCTAssertEqual(row["eligibleRole"] as? Bool,false,name)
         XCTAssertFalse((row["description"] as? String ?? "").isEmpty,name)

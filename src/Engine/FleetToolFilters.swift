@@ -19,6 +19,7 @@ extension FleetToolQuery.Name {
     case .agents: return ["--account":[],"--session":[],"--model":[]]
     case .prices: return ["--model":[]]
     case .quotas: return ["--account":[]]
+    case .timers: return ["--timer":[]]
     case .accounts: return ["--account":[],"--provider":["codex","claude"]]
     case .helpers: return ["--account":[],"--session":[]]
     case .tree: return ["--root":[],"--account":[],"--state":["busy","recent","waiting","finished","unknown"]]
@@ -49,7 +50,8 @@ extension FleetToolQuery.Name {
     case .models,.incidents,.incidentCosts,.agents,.history,.tree,.lab,.compare,.prices,.alerts,.impact,.disk: return ["--details"]
     case .finance: return ["--details","--plan-windows"]
     case .accounts: return ["--models"]
-    case .quotas: return ["--latest"]
+    case .timers: return ["--details"]
+    case .quotas: return ["--latest","--explain"]
     case .savings: return ["--calendar"]
     case .diagnose,.impactLive,.diskLive: return ["--sample"]
     default: return []
@@ -62,6 +64,7 @@ extension FleetToolQuery.Name {
       return ["--offset":[0,1_000_000],"--compare-since":[1,4_102_444_800],"--compare-until":[2,4_102_444_801]]
     case .tree: return ["--offset":[0,50_000]]
     case .prices,.financeBackups: return ["--offset":[0,1_000_000]]
+    case .timers: return ["--offset":[0,255]]
     case .impact,.disk,.incidents,.incidentCosts: return ["--at":[1,4_102_444_800]]
     default: return [:]
     }
@@ -84,10 +87,15 @@ extension FleetToolQuery {
   var nativeSample:Bool { selections?["--sample"] != nil }
   var planWindows:Bool { name == .finance && selections?["--plan-windows"] != nil }
   static let planPermissions:[FleetCapability] = [.costs,.insights]
-  var requiredScopes:[FleetCapability] { planWindows ? Self.planPermissions : [permission] }
+  var timerDetails:Bool { name == .timers && details }
+  static let timerPermissions:[FleetCapability] = [.timers,.insights]
+  var requiredScopes:[FleetCapability] {
+    if timerDetails { return Self.timerPermissions }
+    return planWindows ? Self.planPermissions : [permission]
+  }
   // Single-scope requests retain their original envelope. Both sides must
   // agree on the exact additional authorization for a combined report.
-  var combinedScopes:[String]? { planWindows ? Self.planPermissions.map(\.rawValue) : nil }
+  var combinedScopes:[String]? { planWindows || timerDetails ? requiredScopes.map(\.rawValue) : nil }
   func permitted(by grant:FleetGrant?,now:Int) -> Bool {
     requiredScopes.allSatisfy { grant?.permits($0,now:now) == true }
   }
@@ -130,6 +138,7 @@ extension FleetToolQuery {
     }
     if selections["--bucket"] == "hour" && (interval(at:now)?.count ?? Int.max) > 31*86400 { return false }
     if name == .accounts && selections["--account"] != nil && selections["--provider"] != nil { return false }
+    if name == .timers && selections["--timer"] != nil && selections["--offset"] != nil { return false }
     if comparePeriod && details { return false }
     if pair || selections["--right"] != nil {
       guard let left = selections["--left"], let right = selections["--right"], left != right,

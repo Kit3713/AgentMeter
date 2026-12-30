@@ -12,11 +12,14 @@ struct FleetDashboard {
   let policy:FleetPolicy?
 
   var local:ObjectMap {
-    ["host":"@local","label":"This computer","local":true,"selectionKey":"@local",
+    var result:ObjectMap = ["host":"@local","label":"This computer","local":true,"selectionKey":"@local",
+     "waiting":FleetWaiting.local(now:now),
      "machineID":policy?.publicID as Any? ?? NSNull(),"platform":FleetInspection.platformName,
      "version":AM_VERSION,"state":"local","connection":"local","fresh":true,"partial":false,
      "timestamp":NSNull(),"ageSeconds":NSNull(),"mode":"local","enrolled":false,"controlRoute":false,
      "overview":"Open local measurements","detail":"This computer’s own dashboard.","pages":ObjectMap()]
+    result["timers"] = TimerStore.peek(now:now)?.json
+    return result
   }
 
   // Every non-Fleet dashboard section has one default typed query. Additional
@@ -124,7 +127,7 @@ struct FleetDashboard {
       (1...4_102_444_800).contains($0) ? $0 : nil
     }
     let skew = (stamp ?? now) > now + 10
-    let fresh = report?.fresh(now) == true && host.cached && !skew
+    let fresh = report?.fresh(now) == true && host.cached && host.state != "stale" && !skew
     let partial = host.partial || report?.partial == true
     let state = skew ? "clock-skew" : stamp == nil ? "missing" : !fresh ? "stale" : partial ? "partial" : "fresh"
     let age = stamp.flatMap { skew ? nil : max(0,now-$0) }
@@ -142,9 +145,11 @@ struct FleetDashboard {
       ?? host.machineID.map { "machine:" + $0 } ?? "legacy:\(name.lowercased()):\(route):\(platform ?? "unknown")"
     let preview = FleetDashboardPreview(host:host,report:skew ? nil : report,now:now,fresh:fresh)
     let metrics = preview.metrics
+    let waiting = FleetWaiting.remote(report,now:now,fresh:fresh,partial:partial)
     let controllable = active && binding?.report?.partial == false
     var row:ObjectMap = [
       "host":name,"label":name,"local":false,"machineID":host.machineID as Any? ?? NSNull(),
+      "waiting":waiting,
       "selectionKey":selectionKey,"platform":platform as Any? ?? NSNull(),"version":version as Any? ?? NSNull(),
       "connection":route,"state":state,"timestamp":stamp as Any? ?? NSNull(),"ageSeconds":age as Any? ?? NSNull(),
       "fresh":fresh,"partial":partial,"enrolled":binding != nil,"controlRoute":controllable,
@@ -153,9 +158,14 @@ struct FleetDashboard {
       "role":binding?.device.role.rawValue ?? "observer","mode":mode,"detail":detail.joined(separator:" · "),
       "overview":preview.overview(metrics)
     ]
+    if fresh, let timers = report?.timers, timers.asOf <= now+10, now-timers.asOf <= 150,
+       timers.nextDeadline.map({ $0 > now }) != false {
+      row["timers"] = timers.json
+    }
     // The switcher may show 64 computers at once. Build chart points, check
     // per-tool receipts and prepare page data only for the selected machine.
     guard selected else { return row }
+    row["quotaRevision"] = FleetQuotaFreshness.revision(binding?.report ?? report,at:now)
     let access = binding.flatMap { try? FleetToolCache.access($0,now:now) }
     let sharedReport = preview.sharedReport(metrics)
     var pages = ObjectMap()
@@ -169,6 +179,10 @@ struct FleetDashboard {
         !query.liveOnly && query.valid(at:now)
       let titles = name.titles
       var page = preview.page(name,shared:sharedReport,subtitle:detail.joined(separator:" · "))
+      if name == .agents {
+        page["waiting"] = waiting
+        page["waitingScope"] = FleetWaiting.scope
+      }
       page["tool"] = name.rawValue
       page["arguments"] = query.arguments
       page["permission"] = permission.rawValue
@@ -179,10 +193,7 @@ struct FleetDashboard {
         ($0.titles.area == titles.area && $0.titles.page == titles.page) ||
           (name == .history && ($0 == .query || $0 == .queryCosts))
       }.map { ["tool":$0.rawValue,"title":$0.titles.title,"permission":$0.permission.rawValue] }
-      if titles.area == "Usage" { page["usage"] = MachineUsagePanel.shared(page:titles.page,report:sharedReport) }
-      if [.agents,.tree,.impactLive,.diskLive].contains(name) {
-        page["activity"] = FleetActivityPresentation.shared(name,report:sharedReport)
-      }
+      if titles.area == "Usage" { page["usage"] = MachineUsagePanel.shared(page:titles.page,report:sharedReport,at:now) }
       page["system"] = FleetSystemPresentation.shared(name,report:sharedReport)
       pages[titles.area + "/" + titles.page] = page
     }

@@ -1,0 +1,154 @@
+import Foundation
+
+/// Projection of the same power samples used by Performance. This query
+/// never starts a second sampler unless the local user requests --sample.
+enum PowerCommand {
+  static let help = """
+    agentmeter power [--sample] [--json]
+    agentmeter power --since 1h|24h|7d|month|all [--until YYYY-MM-DD] [--details] [--json]
+    agentmeter power --at UNIX [--json]
+    agentmeter power [--fleet | --machine HOST] [--json]
+    Show watts for this machine and the portion estimated for local runtimes, other AI clients and children.
+    Historical watt-hours include covered intervals only. Battery discharge is a system reading.
+    Generic models have low confidence. Power on a provider's servers is outside this estimate.
+    Fleet reads cached snapshots and excludes stale readings from live totals. Use manage inspect
+    with impact or impact live for scoped historical or current readings on an enrolled reporter.
+    """
+  static func sample(_ p:PowerSample,host:String,at t:Int,duration:Double,now:Int,source:String,
+                     fresh:Bool,hour:PowerEnergy? = nil,history:[[Int]] = []) -> ObjectMap {
+    var row:ObjectMap = ["host":host,"source":source,"asOf":t,"ageSeconds":max(0,now-t),
+                         "sampleSeconds":duration,"fresh":fresh,"scope":"on-device","estimatedAI":true,
+                         "power":p.json,"partial":p.partial,"systemW":p.systemW]
+    row["aiW"] = p.aiW
+    row["otherW"] = p.otherW
+    row["localTotalW"] = p.localTotalW
+    row["childrenW"] = p.childrenW
+    row["powerEnergy"] = hour?.json
+    row["display"] = PowerPresentation.current(p,at:t,seconds:duration,history:history,hour:hour)
+    return row
+  }
+
+  static func live(_ capture:ResourceCapture,now:Int) throws -> ObjectMap {
+    guard let load = capture.impact?.load, let power = load.power, power.valid else {
+      throw EngineFailure("No power reading. Allow the collector to finish a paired sample or run agentmeter power --sample.",2)
+    }
+    var row = sample(power,host:"This computer",at:load.t,duration:load.seconds,now:now,source:capture.source,
+                     fresh:ExecutionSnapshot.state(load.t,now:now) == "fresh")
+    row["schema"] = 1
+    return row
+  }
+
+  static func current(_ report:MachineReport,now:Int,route:String,paused:Bool) -> ObjectMap {
+    guard report.valid, let power = report.power else {
+      return ["host":report.id,"fresh":false,"asOf":report.timestamp,"ageSeconds":max(0,now-report.timestamp),
+              "connection":route,"source":"unavailable",
+              "reason":"Power needs a recent reading from AgentMeter 0.9.0 or newer."]
+    }
+    var row = sample(power,host:report.id,at:report.timestamp,duration:report.sampleSeconds,now:now,
+                     source:report.collectorState ?? "report",fresh:!paused && report.fresh(now),
+                     hour:report.powerEnergy,history:report.powerHistory ?? [])
+    row["connection"] = route
+    row["partial"] = report.partial || power.partial
+    if paused { row["reason"] = "Collection paused." }
+    return row
+  }
+
+  static func combined(_ rows:[ObjectMap],now:Int) -> ObjectMap {
+    let current = rows.filter { $0["fresh"] as? Bool == true }
+    var result:ObjectMap = ["schema":1,"asOf":now,"scope":"fleet","hosts":rows,
+      "reporting":current.count,"partial":current.count < rows.count || current.contains { $0["partial"] as? Bool == true }]
+    for key in ["systemW","aiW","localTotalW","childrenW","otherW"] {
+      let measured = current.compactMap { $0[key] as? Double }
+      result[key+"Hosts"] = measured.count
+      if !measured.isEmpty { result[key] = measured.reduce(0,+) }
+    }
+    return result
+  }
+
+  static func run(_ args:[String],now:Int) throws -> ObjectMap {
+    let flags = Array(args.dropFirst()).filter { $0 != "--json" }
+    if flags == ["--fleet"] || flags.first == "--machine" {
+      let inventory = MachineReport.combined(MachineReport.folder,now:now)
+      let own = HubRole.load()?.name.lowercased()
+      let peer = inventory.items.filter { $0.id.lowercased() != own && $0.valid }
+      let paused = FleetHub.Pauses()
+      func reading(_ host:MachineReport) -> ObjectMap {
+        let route = FleetDashboard.route(inventory.connections[host.id.lowercased()])
+        return current(host,now:now,route:route,paused:paused.contains(host.id,via:route))
+      }
+      if flags.first == "--machine" {
+        guard flags.count == 2 else { throw EngineFailure(help) }
+        let name = flags[1].lowercased()
+        let exact = peer.contains { $0.machineID == name }
+        let hits = peer.filter { exact ? $0.machineID == name : $0.id.lowercased() == name }
+        guard hits.count == 1, let host = hits.first else { throw EngineFailure("No unique permitted Fleet report for this machine.",2) }
+        var row = reading(host)
+        row["schema"] = 1
+        return row
+      }
+      let options = try ResourceOptions(["power"],now:now)
+      let host = try? live(ResourceCapture.local(now:now,options:options),now:now)
+      let local:ObjectMap = host ?? ["host":"This computer","fresh":false,"source":"unavailable"]
+      var result = combined([local] + peer.map(reading),now:now)
+      if inventory.unavailable { result["partial"] = true }
+      return result
+    }
+    let options = try ResourceOptions(args,now:now)
+    guard options.historical else {
+      return try live(ResourceCapture.local(now:now,options:options),now:now)
+    }
+    let data = try ProcessReport.history(options,now:now)
+    if let time = data["sampleEnd"] as? Int, let seconds = data["seconds"] as? Double,
+       let measurement = PowerSample.checked(data["power"]) {
+      var row = sample(measurement,host:"This computer",at:time,duration:seconds,now:now,source:"archive",fresh:false)
+      row["schema"] = 1
+      return row
+    }
+    guard let from = data["from"] as? Int, let until = data["until"] as? Int,
+          let total = PowerEnergy.checked(data["powerEnergy"],from:from,until:until) else {
+      throw EngineFailure("No power samples cover that period. Earlier archives contain no estimated energy.",2)
+    }
+    let series:[ObjectMap] = (data["series"] as? [ObjectMap] ?? []).compactMap { item in
+      guard item["systemW"] != nil else { return nil }
+      return item.filter { ["sampleEnd","systemW","aiW"].contains($0.key) }
+    }
+    var row:ObjectMap = ["schema":1,"host":"This computer","from":from,"until":until,"scope":"on-device",
+      "source":"archive","powerEnergy":total.json,"estimatedAI":true,"partial":total.partial,
+      "display":PowerPresentation.history(total,series:series)]
+    row["systemWh"] = total.systemWh
+    row["aiWh"] = total.aiWh
+    row["childrenWh"] = total.childrenWh
+    row["localWh"] = total.localWh
+    row["otherWh"] = total.otherWh
+    if options.details { row["series"] = series }
+    return row
+  }
+
+  static func text(_ result:ObjectMap) -> String {
+    if let hosts = result["hosts"] as? [ObjectMap] {
+      var lines = ["Fleet · \(result["reporting"] as? Int ?? 0)/\(hosts.count) current · " +
+        PowerPresentation.watts(result["systemW"] as? Double) + " system · " +
+        PowerPresentation.watts(result["aiW"] as? Double) + " estimated AI"]
+      for host in hosts {
+        let name = host["host"] as? String ?? "Host"
+        let status = host["source"] as? String == "unavailable" ? "unavailable" :
+          (host["fresh"] as? Bool == true ? "current" : "historical")
+        let age = (host["ageSeconds"] as? Int).map { " · " + duration($0) + " old" } ?? ""
+        lines.append("\(name) · \(status)\(age) · \(PowerPresentation.watts(host["systemW"] as? Double)) system · \(PowerPresentation.watts(host["aiW"] as? Double)) estimated AI")
+      }
+      return lines.joined(separator:"\n")
+    }
+    let host = result["host"] as? String ?? "This computer"
+    guard let panel = result["display"] as? ObjectMap else { return host + " · No power reading available." }
+    var parts = [host]
+    if result["fresh"] as? Bool == false { parts.append("Historical") }
+    if let age = result["ageSeconds"] as? Int { parts.append(duration(age) + " old") }
+    parts += ["watts","energy","source"].compactMap { panel[$0] as? String }
+    var lines = [parts.joined(separator:" · ")]
+    lines += ["scope","coverage"].compactMap { panel[$0] as? String }
+    for row in panel["rows"] as? [ObjectMap] ?? [] {
+      lines.append(["title","value","note"].compactMap { row[$0] as? String }.joined(separator:" · "))
+    }
+    return (lines + (panel["notes"] as? [String] ?? [])).joined(separator:"\n")
+  }
+}

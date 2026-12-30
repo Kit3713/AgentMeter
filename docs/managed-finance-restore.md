@@ -32,7 +32,10 @@ agentmeter manage apply studio REQUEST_ID --apply --json
 agentmeter manage status studio REQUEST_ID --json
 ```
 
-The preview identifies the document, timestamp and visible changes. Account
+The preview identifies the document, timestamp and visible changes. Finance
+previews include configured energy, electricity and operating budgets plus
+the paired idle and full CPU wattage when available. Restoring them changes
+subsequent estimates. Existing power samples retain their original evidence. Account
 identifiers, individual billing rows, project names, file paths and complete
 documents stay on the reporting machine. Identical counts can hide private
 changes. If those details matter, review the original file locally before

@@ -103,13 +103,15 @@ enum UsageIndex {
   }
 
   static func update(now:Int, budgetMS:Int = 1000, url:URL = Archive.file, localOnly:Bool = false,
-                     samples:[Load] = [], roots:[Int:[URL]]? = nil, cache:Cache? = nil) throws -> IndexResult {
+                     samples:[Load] = [], quotaEvidence:[Sample] = [],
+                     roots:[Int:[URL]]? = nil, cache:Cache? = nil) throws -> IndexResult {
     guard (0...600_000).contains(budgetMS) else { throw EngineFailure("Invalid index time budget.") }
     try IndexDatabase.ensureDirectory(url.deletingLastPathComponent())
     do {
       return try IndexLease.withWriter(url) {
         let db = try Archive(write:true,url:url,resolveSessions:false)
-        return try update(db,now:now,budgetMS:budgetMS,localOnly:localOnly,samples:samples,roots:roots,cache:cache)
+        return try update(db,now:now,budgetMS:budgetMS,localOnly:localOnly,samples:samples,
+                          quotaEvidence:quotaEvidence,roots:roots,cache:cache)
       }
     } catch IndexDatabase.Failure.busy {
       let reader = try Archive(url:url,resolveSessions:false)
@@ -117,11 +119,12 @@ enum UsageIndex {
     }
   }
   static func update(_ db:Archive, now:Int, budgetMS:Int = 1000, localOnly:Bool = false,
-                     samples:[Load] = [], roots:[Int:[URL]]? = nil, cache:Cache? = nil) throws -> IndexResult {
+                     samples:[Load] = [], quotaEvidence:[Sample] = [],
+                     roots:[Int:[URL]]? = nil, cache:Cache? = nil) throws -> IndexResult {
     cache?.lock.lock()
     defer { cache?.lock.unlock() }
     let scan = try IndexScan(db,now:now,budgetMS:budgetMS,localOnly:localOnly,roots:roots,cache:cache)
-    let result = try scan.run(samples:samples)
+    let result = try scan.run(samples:samples,quotaEvidence:localOnly ? [] : quotaEvidence)
     cache?.version = result.generation
     return result
   }
@@ -159,7 +162,7 @@ private final class IndexScan {
     files.history.tick(now)
   }
 
-  private func flush(samples:[Load] = [], final:Bool = false) throws {
+  private func flush(samples:[Load] = [], quotaEvidence:[Sample] = [], final:Bool = false) throws {
     var state = result
     if !final { state.exhausted = true }
     // Retain only SQLite pages across parser batches, never transcript bytes
@@ -170,12 +173,14 @@ private final class IndexScan {
       previousCacheSize = try db.scalar("PRAGMA cache_size")
       if previousCacheSize != nil { try db.run("PRAGMA cache_size=-24576") }
     }
-    result.events += try files.commit(samples:samples,coverage:state,resetHistory:true,joiningImport:true)
+    result.events += try files.commit(samples:samples,quotaEvidence:quotaEvidence,
+                                      coverage:state,resetHistory:true,joiningImport:true)
     chunks += 1
     let uptime = self.uptime()
     guard final || result.bytes - committedBytes >= 16 * 1024 * 1024 || chunks >= 16 ||
       uptime - batchStart >= 1.5 else { return }
     try db.run("COMMIT")
+    db.finishQuotaChanges(committed:true)
     if !final {
       batchStart = uptime
       committedBytes = result.bytes
@@ -189,12 +194,13 @@ private final class IndexScan {
       unreadable:file.unreadable,oversized:file.oversized,offline:result.offline,started:sweepStarted)
   }
 
-  func run(samples:[Load]) throws -> IndexResult {
+  func run(samples:[Load],quotaEvidence:[Sample]) throws -> IndexResult {
     // One cursor snapshot per batch avoids acquiring and releasing SQLite's
     // read lock for every metadata comparison on a large unchanged tree.
     try db.run("BEGIN")
     defer {
       if sqlite3_get_autocommit(db.db) == 0 { try? db.run("ROLLBACK") }
+      db.finishQuotaChanges(committed:false)
       if let previousCacheSize { try? db.run("PRAGMA cache_size=\(previousCacheSize)") }
     }
     try cache?.start(url:db.url,generation:db.generation(),scope:signature)
@@ -234,7 +240,7 @@ private final class IndexScan {
         result.exhausted = true
       } else { result.resume = nil }
     }
-    try flush(samples:samples,final:true)
+    try flush(samples:samples,quotaEvidence:quotaEvidence,final:true)
     result.generation = try db.generation()
     return result
   }

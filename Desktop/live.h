@@ -47,7 +47,7 @@ inline bool serve(QLocalServer &server, const Snapshot &data, const QString &nam
                     socket->write(TestProfile::interactive() ? R"({"shown":true,"testProfile":true})" : R"({"shown":true})");
                 } else if (!TestProfile::interactive() && (group=="fleet" || group=="fleetModels" || group=="fleetSnapshot" || group=="fleetSnapshotModels") && Fleet::valid(request["filter"].toString()) &&
                     data.sampleSeconds>0 && data.sampleSeconds<=95 && data.now>0) {
-                    const auto report=Fleet::report(data,request["filter"].toString(),data.sampleSeconds,group.endsWith("Models"),group.startsWith("fleetSnapshot"));
+                    const auto report=Fleet::report(data,request["filter"].toString(),data.sampleSeconds,group.endsWith("Models"),group.startsWith("fleetSnapshot"),true);
                     socket->write(QJsonDocument(report).toJson(QJsonDocument::Compact));
                 } else if ((validGroup(group) || group=="attention") && span >= 0 && span <= 1500 && data.now) {
                     auto rows = data.json(group,request["filter"].toString(),span);

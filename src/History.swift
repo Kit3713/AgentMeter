@@ -23,6 +23,7 @@ struct Activity {
   }
 }
 struct ViewData {
+  var timers:TimerSummary? = nil
   var localRates=[String:Report.Values]()
   var activity = [String: Activity]()
   var names = [String: String]()
@@ -156,6 +157,9 @@ final class History {
   var buckets = [Int: [Int: Counts]]()
   var lastSeen = [String: Agent](), sessions = [String: Counts](), models = [String: Counts]()
   var seen = [String: Int](), quotas = [String: [Sample]](), issues = Set<String>()
+  private var earlierQuotas = [String:[Sample]]()
+  private var paceCache = [String:(sample:Sample, pace:QuotaPace)]()
+  private var traceCache = [String:QuotaPace.Trace]()
   var costs = Array(repeating:APICost(),count:providers.count)
   private var cacheKnown = Array(repeating:0,count:providers.count)
   var today = midnight(epoch())
@@ -249,25 +253,87 @@ final class History {
       lastSeen[s] = a
     }
   }
+  /// Previous readings are evidence for an estimate only. Loading history
+  /// must never renew a quota or produce a live percentage by itself.
+  func quotaEvidence(_ samples:[Sample]) {
+    earlierQuotas = Dictionary(grouping:samples.filter(QuotaPolicy.valid)) { "\($0.provider)-\($0.minutes)" }
+    paceCache.removeAll(keepingCapacity:true)
+    traceCache.removeAll(keepingCapacity:true)
+  }
+
+  private func evidence(_ key:String) -> [Sample] {
+    guard let prior = earlierQuotas[key] else { return quotas[key] ?? [] }
+    return prior + (quotas[key] ?? [])
+  }
+
+  func pace(_ sample:Sample, at time:Int) -> QuotaPace? {
+    guard sample.valid(time) else { return nil }
+    let key = "\(sample.provider)-\(sample.minutes)"
+    if let saved = paceCache[key], QuotaPace.sameReading(saved.sample,sample) {
+      return saved.pace.validUntil > time ? saved.pace : nil
+    }
+    let result = QuotaPace.measured(evidence(key),through:sample,at:time)
+    paceCache[key] = result.map { (sample,$0) }
+    return result
+  }
+
+  private func trace(_ key:String,through sample:Sample) -> QuotaPace.Trace? {
+    if let saved = traceCache[key] { return saved }
+    let result = QuotaPace.Trace(evidence(key),through:sample,pace:paceCache[key]?.pace)
+    traceCache[key] = result
+    return result
+  }
+
+  // A calendar or index rebuild discards activity buckets, including the
+  // in-memory history. Keep recent provider checks as prior evidence only.
+  func carryQuotaEvidence(_ previous:[Sample]) -> [Sample] {
+    var rows = previous.filter { quotas["\($0.provider)-\($0.minutes)"] == nil }
+    for (key,series) in quotas {
+      guard let sample = series.last, let saved = trace(key,through:sample) else { continue }
+      rows += saved.restore(sample)
+    }
+    return rows
+  }
+
+  /// Included only when the existing periodic snapshot is saved locally.
+  func cachedMeter(_ meter:Meter) -> Meter {
+    var result = meter
+    var traces = [String:QuotaPace.Trace]()
+    for sample in meter.limits where sample.reset > now && sample.time >= now-QuotaPace.lookback {
+      let key = "\(sample.provider)-\(sample.minutes)"
+      traces[key] = trace(key,through:sample)
+    }
+    result.quotaTrace = traces.isEmpty ? nil : traces
+    return result
+  }
+
   func observe(_ sample: Sample) {
     var l=sample
-    guard keys.indices.contains(l.provider) else { return }
+    guard QuotaPolicy.valid(l), l.time >= quotaStart, l.time <= now+5 else { return }
     l.profileKey=keys[l.provider]
-    guard l.reset > l.time, l.time >= quotaStart, l.time <= now + 90, (0...100).contains(l.used),
-      [300, 10080].contains(l.minutes)
-    else { return }
     let k = "\(l.provider)-\(l.minutes)"
     if let last = quotas[k]?.last {
       if l.time < last.time { return }
-      if l.reset == last.reset && l.used == last.used && l.time == last.time { return }
-      if l.reset == last.reset && l.used == last.used && l.time - last.time < 45,
+      if QuotaPace.sameReading(last,l) && (l.beginsPaceInterval != true || last.beginsPaceInterval == true) { return }
+      if QuotaPace.newInterval(l,after:last) { l.beginsPaceInterval = true }
+      if l.time == last.time {
+        if last.beginsPaceInterval == true { l.beginsPaceInterval = true }
+        quotas[k]?.removeLast()
+      } else if l.beginsPaceInterval != true && last.beginsPaceInterval != true &&
+         l.reset == last.reset && l.used == last.used && l.origin == last.origin &&
+         l.weeklyOnlyPlan == last.weeklyOnlyPlan && l.time - last.time < 45,
          let n = quotas[k]?.count, n >= 2, let prior = quotas[k]?[n-2],
-         prior.used == last.used && prior.reset == last.reset && l.time - prior.time < 90 {
+         prior.used == last.used && prior.reset == last.reset && prior.origin == l.origin &&
+         prior.weeklyOnlyPlan == l.weeklyOnlyPlan && l.time - prior.time < 90 {
         quotas[k]?[n-1] = l
+        paceCache[k] = nil
+        traceCache[k] = nil
         needsSave = true
         return
       }
     }
+    paceCache[k] = nil
+    traceCache[k] = nil
     quotas[k, default: []].append(l)
     if (quotas[k]?.count ?? 0) > 2500 { quotas[k]?.removeFirst(500) }
     needsSave = true
@@ -344,14 +410,13 @@ final class History {
     agents.sort { $0.last == $1.last ? $0.id < $1.id : $0.last > $1.last }
     var limits = [Sample]()
     var risks = [String: Int]()
+    var paces = [String:QuotaPace]()
     for k in quotas.keys.sorted() {
       guard let samples = quotas[k], let l = samples.last else { continue }
       limits.append(l)
-      guard l.valid(now),
-        let old = samples.first(where: { $0.time >= l.time - 10800 && $0.reset == l.reset }),
-        l.time - old.time >= 900, l.used - old.used >= 1
-      else { continue }
-      risks[k] = l.time + Int((100 - l.used) * Double(l.time - old.time) / (l.used - old.used))
+      guard let reading = self.pace(l,at:now) else { continue }
+      paces[k] = reading
+      if let duration = reading.remainingSeconds { risks[k] = reading.asOf + duration }
     }
     let days = Dictionary(uniqueKeysWithValues: daily.map { (dayKey($0.id), $0.value) })
     var meter = Meter(
@@ -361,6 +426,7 @@ final class History {
       problems: issues.sorted(),quietReview:agents.filter { $0.review?.flagged == true &&
         $0.visible("attention",now:now) && !$0.visible("recent",now:now) },costs:costs,fiveHourTokens:fiveHours)
     meter.profileKeys=keys
+    meter.quotaPace = paces
     meter.cacheKnownToday = cacheKnown
     meter.usageIncrease = EngineDiagnostics.usageIncrease(activity, agents: lastSeen)
     if reuseTimeline, let time = cachedTimeline, time.minuteStart == end - 899 * 60 {

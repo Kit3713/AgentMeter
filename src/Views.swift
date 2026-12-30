@@ -23,21 +23,23 @@ struct MetricStrip<Content: View>: View {
 struct Stat: View {
   @Environment(\.inMetricStrip) private var inStrip
   let title: String, value: String, detail: String, color: Color
-  init(_ title: String, _ value: String, _ detail: String, _ color: Color = accent) {
+  private let compactHeight:Bool
+  init(_ title: String, _ value: String, _ detail: String, _ color: Color = accent,compactHeight:Bool = false) {
+    self.compactHeight = compactHeight
     self.title = title
     self.value = value
     self.detail = detail
     self.color = color
   }
   var body: some View {
-    VStack(alignment:.leading,spacing:4) {
+    VStack(alignment:.leading,spacing:compactHeight ? 1:4) {
       Text(title).font(.system(size:12,weight:.medium)).foregroundStyle(soft)
-      Text(value).font(.system(size:22,weight:.semibold)).monospacedDigit()
+      Text(value).font(.system(size:compactHeight ? 18:22,weight:.semibold)).monospacedDigit()
         .tracking(-0.3).foregroundStyle(inStrip ? primaryText : color)
       Text(detail).font(.system(size:11)).foregroundStyle(soft)
     }.lineLimit(1).minimumScaleFactor(0.75)
       .frame(maxWidth:.infinity,alignment:.leading)
-      .padding(.horizontal,14).frame(height:80)
+      .padding(.horizontal,14).frame(height:compactHeight ? 60:80)
       .background(panelSurface,in:RoundedRectangle(cornerRadius:inStrip ? 0:10))
       .overlay(RoundedRectangle(cornerRadius:10).stroke(inStrip ? Color.clear:panelEdge))
       .accessibilityElement(children:.combine)
@@ -158,15 +160,20 @@ private struct PlotSurface: View, Equatable {
 
 struct Plot: View {
   let name: String, color: Color, style: String
+  private let compactHeight:Bool
   private let series: PlotSeries
   private let partial: Set<Int>
   private let select: ((Int) -> Void)?
   private let selected: Int?
   @State private var cursorX: Double?
+  @Environment(\.agentMeterChartValues) private var showValues
+  @Environment(\.agentMeterQuietUpdates) private var quiet
+  @Environment(\.agentMeterReducedMotion) private var reduced
   init(
     _ name: String, _ color: Color, _ points: [(Int, Double)], _ style: String, bars: Bool = false,
-    selected: Int? = nil, partial: Set<Int> = [], select: ((Int) -> Void)? = nil
+    selected: Int? = nil, partial: Set<Int> = [], compactHeight:Bool = false, select: ((Int) -> Void)? = nil
   ) {
+    self.compactHeight = compactHeight
     self.name = name
     self.color = color
     self.style = style
@@ -179,6 +186,10 @@ struct Plot: View {
     if n < 0 { return "Unknown" }
     if style == "usd" { return APICost.usd(n / 1e6) }
     if style == "gpu" { return gpuText(n) + " ms/s" }
+    if style == "W" || style == "Wh" {
+      let value = n > 0 && n < 0.01 ? "<0.01" : n.formatted(.number.precision(.fractionLength(0...2)))
+      return value + " " + style
+    }
     if style == "%" { return pct(n) }
     if style == "B" || style == "B/s" { return bytes(Int(n)) + (style == "B/s" ? "/s" : "") }
     return Int(n).formatted()
@@ -218,10 +229,12 @@ struct Plot: View {
   }
   var body: some View {
     let points = series.points
-    let index = cursorX.flatMap { series.nearest($0) }
+    let pinned = selected.flatMap { stamp in points.firstIndex { $0.0 == stamp } }
+    let index = cursorX.flatMap { series.nearest($0) } ?? (showValues || quiet || reduced ? pinned : nil)
     let reading = index.map { stampLabel(points[$0].0) + "  ·  " + pointLabel(points[$0]) }
-    let summary = (name.hasSuffix("· mean") ? "Peak mean  " : "Peak  ") + peakLabel
-    VStack(alignment: .leading, spacing: 7) {
+    let latest = showValues ? points.last.map { "Latest " + pointLabel($0) + " · " } ?? "" : ""
+    let summary = latest + (name.hasSuffix("· mean") ? "Peak mean  " : "Peak  ") + peakLabel
+    VStack(alignment: .leading, spacing: compactHeight ? 3:7) {
       HStack {
         Circle().fill(color).frame(width:7,height:7).accessibilityHidden(true)
         Text(name).font(.system(size:13,weight:.semibold))
@@ -231,13 +244,13 @@ struct Plot: View {
         } else if !points.isEmpty {
           Text(summary).foregroundStyle(soft)
         }
-      }.font(.caption).lineLimit(1).minimumScaleFactor(0.72)
+      }.font(.caption).lineLimit(showValues ? 2:1).minimumScaleFactor(showValues ? 0.90:0.72)
       HStack(spacing: 6) {
         if series.peak > 0 || style == "%" {
           VStack(alignment: .trailing, spacing: 0) {
             Text(tick(series.high))
             Spacer()
-            if series.high >= 2 { Text(tick(series.high/2)) }
+            if !compactHeight && series.high >= 2 { Text(tick(series.high/2)) }
             Spacer()
             Text(tick(0))
           }.font(.caption2.monospacedDigit()).foregroundStyle(soft)
@@ -259,13 +272,14 @@ struct Plot: View {
             }.contentShape(Rectangle()).onTapGesture { point in
               if let select, let i = series.nearest(point.x / max(1,proxy.size.width)) { select(points[i].0) }
             }.onContinuousHover { phase in
+              guard !quiet, !reduced else { return }
               switch phase {
               case .active(let p): cursorX = p.x / max(1, proxy.size.width)
               case .ended: cursorX = nil
               }
             }
         }
-      }.frame(minHeight: 55)
+      }.frame(minHeight:compactHeight ? 27:55)
       HStack {
         if let a = points.first, let b = points.last {
           Text(axisLabel(a.0))
@@ -483,19 +497,44 @@ struct SystemView: View {
     samples.compactMap { l in perSecond(l[keyPath: key], l.seconds).map { (l.t, Double($0)) } }
   }
   var body: some View {
-    let more = !disk && store.span == "Live" && gpuExpanded
-    if store.selectedLoad != nil || more {
-      ScrollView {
-        VStack(alignment:.leading,spacing:12) { sections(expanded:true) }
-      }
-    } else {
-      sections(expanded:false)
+    ScrollView {
+      VStack(alignment:.leading,spacing:12) { sections }
     }
   }
-  @ViewBuilder private func sections(expanded:Bool) -> some View {
+  private func liveSummary(_ load:Load) -> ObjectMap? {
+    let captured = store.selectedLoad == nil ? d.impact : store.selectedImpact
+    let history = Array(d.trend.suffix(3600))
+    if let captured, captured.load.t == load.t {
+      return FleetActivityPresentation.local(captured,platform:"macOS",disk:disk,at:epoch(),history:history)
+    }
+    return FleetActivityPresentation.local(load,platform:"macOS",disk:disk,at:epoch(),history:history)
+  }
+  // Keep the local sample resolution and the existing sample inspector.
+  // The process filters below never change the whole-machine history.
+  private func hostCharts(_ samples:[Load],selection:Int?,pick:@escaping (Int)->Void) -> some View {
+    let cpu = samples.compactMap { l in l.systemCPU.map { (l.t,$0) } }
+    let memory = samples.compactMap { l in l.availableMemory.map { (l.t,Double($0)) } }
+    let reads = series(samples,\.diskRead)
+    let writes = series(samples,\.diskWrite)
+    return LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
+      if !cpu.isEmpty { Plot("System CPU",accent,cpu,"%",selected:selection,select:pick).frame(height:136) }
+      if !memory.isEmpty {
+        Plot("Available memory (est.)",palette[3],memory,"B",selected:selection,select:pick).frame(height:136)
+      }
+      if !reads.isEmpty {
+        Plot("Host disk reads",palette[0],reads,"B/s",selected:selection,select:pick).frame(height:136)
+      }
+      if !writes.isEmpty {
+        Plot("Host disk writes",palette[1],writes,"B/s",selected:selection,select:pick).frame(height:136)
+      }
+    }
+  }
+  @ViewBuilder private var sections:some View {
     let live = store.span == "Live"
     let samples = live ? store.liveTrend(d) : store.period.loads
     let l = store.selectedLoad ?? d.impact?.load
+    let summary = live ? l.flatMap(liveSummary) : nil
+    let noAI = (summary?["sample"] as? ObjectMap)?["noAIDetected"] as? Bool == true
     let selection = store.selectedLoad?.t
     let pick: (Int) -> Void = { t in
       store.selectResource(t == selection ? nil : samples.first { $0.t == t })
@@ -509,19 +548,29 @@ struct SystemView: View {
     if live && l == nil {
       Text("Resource monitoring is off. Enable it in Settings.").foregroundStyle(soft)
     } else {
+      if let summary { MachineResourceSummary(panel:summary) }
+      if !live, !disk, let window = store.period.window,
+         let power = PowerPresentation.history(samples,from:window.lowerBound,until:window.upperBound) {
+        MachinePowerSummary(power:power,historical:true)
+      }
+      if !samples.isEmpty { hostCharts(samples,selection:selection,pick:pick) }
       if disk {
-        MetricStrip {
-          Stat("AI clients", bytes(clients), "Direct writes")
-          Stat("Child tools", bytes(tools), "Linked by parent PID", palette[3])
-          Stat("Other sampled", bytes(other), "Other user processes", palette[1])
-          Stat(
-            "Device disk0", bytes(measuredSum(samples.map { $0.diskWrite })),
-            "Separate disk counter", palette[0])
+        if summary == nil {
+          MetricStrip {
+            Stat("AI clients", bytes(clients), "Direct writes")
+            Stat("Child tools", bytes(tools), "Linked by parent PID", palette[3])
+            Stat("Other sampled", bytes(other), "Other user processes", palette[1])
+            Stat(
+              "Device disk0", bytes(measuredSum(samples.map { $0.diskWrite })),
+              "Separate disk counter", palette[0])
+          }
         }
-        HStack {
-          Plot("AI reads", palette[0], series(samples, \.read), "B/s",selected:selection,select:pick)
-          Plot("AI writes", accent, series(samples, \.written), "B/s",selected:selection,select:pick)
-        }.frame(height:141)
+        if samples.contains(where:{ $0.read != nil || $0.written != nil }) {
+          HStack {
+            Plot("AI reads", palette[0], series(samples, \.read), "B/s",selected:selection,select:pick)
+            Plot("AI writes", accent, series(samples, \.written), "B/s",selected:selection,select:pick)
+          }.frame(height:141)
+        }
         VStack(alignment: .leading, spacing: 7) {
           let all = Double(max(1, (writes ?? 0) + (other ?? 0)))
           HStack {
@@ -538,12 +587,17 @@ struct SystemView: View {
               Rectangle().fill(palette[1]).frame(width: geo.size.width * Double(other ?? 0) / all)
             }.clipShape(Capsule())
           }.frame(height: 7)
+          if live {
+            Text("Direct " + bytes(clients) + " · Child tools " + bytes(tools) + " · Other processes " + bytes(other)
+                 + " · Device disk0 " + bytes(measuredSum(samples.map { $0.diskWrite })))
+              .font(.caption.monospacedDigit()).foregroundStyle(soft)
+          }
           Text(
             "Process writes cover all volumes. System writes, caching and short jobs affect the separate disk total. Drive health is in Overview."
           ).font(.caption).foregroundStyle(soft)
         }.font(.callout)
       } else {
-        MetricStrip {
+        if summary == nil { MetricStrip {
           Stat(
             live ? "AI CPU · Mac" : "Peak AI CPU",
             pct(live ? l?.machineShare : samples.compactMap { $0.peakCPUPercent ?? $0.machineShare }.max()),
@@ -559,20 +613,20 @@ struct SystemView: View {
             live ? "AI writes / sec" : "AI writes",
             bytes(live ? l.flatMap { perSecond($0.written,$0.seconds) } : writes),
             live ? "Thermal · " + (l?.thermal ?? "—") : "Observed intervals", palette[1])
+        } }
+        if samples.contains(where:{ $0.machineShare != nil || $0.memory != nil }) {
+          HStack {
+            if store.settings.bool(forKey:"cpuChart") {
+              Plot(live ? "AI CPU · capacity" : "AI CPU · mean", accent,
+                samples.compactMap { l in l.machineShare.map { (l.t, $0) } }, "%",selected:selection,select:pick)
+            }
+            Plot(
+              "AI memory", palette[3], samples.compactMap { l in l.memory.map { (l.t, Double($0)) } },
+              "B",selected:selection,select:pick)
+          }.frame(height:141)
         }
-        HStack {
-          if store.settings.bool(forKey:"cpuChart") {
-            Plot(live ? "AI CPU · capacity" : "AI CPU · mean", accent,
-              samples.compactMap { l in l.machineShare.map { (l.t, $0) } }, "%",selected:selection,select:pick)
-          } else {
-            Plot("System CPU", accent, samples.compactMap { l in l.systemCPU.map { (l.t, $0) } }, "%",selected:selection,select:pick)
-          }
-          Plot(
-            "AI memory", palette[3], samples.compactMap { l in l.memory.map { (l.t, Double($0)) } },
-            "B",selected:selection,select:pick)
-        }.frame(height:141)
         if live, let l {
-          CPUContext(load: l)
+          if !noAI { CPUContext(load: l) }
           GPUContext(store:store,load:l,samples:samples,expanded:$gpuExpanded)
         }
       }
@@ -582,8 +636,8 @@ struct SystemView: View {
         Label("Click a point to inspect CPU, memory, I/O and model activity together.",systemImage:"cursorarrow.click")
           .font(.caption).foregroundStyle(soft)
       }
-      if live, let impact = selection == nil ? d.impact : store.selectedImpact {
-        ProcessTable(store: store, impact: impact).frame(minHeight:expanded ? 360:0)
+      if live, let impact = selection == nil ? d.impact : store.selectedImpact, !impact.rows.isEmpty {
+        ProcessTable(store: store, impact: impact).frame(minHeight:360)
       } else if !live {
         HStack {
           Plot(
@@ -1167,6 +1221,7 @@ private struct TokenMix: View {
 struct HistoryView: View {
   @ObservedObject var store: Store
   var pinned = false
+  var compactHeight = false
   private var families: [String] {
     Array(Set(sources.indices.filter { sources[$0].enabled }.map { Report.family($0) })).sorted()
   }
@@ -1248,13 +1303,13 @@ struct HistoryView: View {
     }
     let peak = Double(max(1, values.values.map(score).max() ?? 0))
     MetricStrip {
-      Stat("Total tokens", compact(total.total), p.overall.requests.formatted() + " records")
-      Stat("Excluding reads", compact(total.uncached), "Input + output", palette[0])
+      Stat("Total tokens", compact(total.total), p.overall.requests == 1 ? "1 record" : p.overall.requests.formatted() + " records",compactHeight:compactHeight)
+      Stat("Excluding reads", compact(total.uncached), "Input + output", palette[0],compactHeight:compactHeight)
       Stat(
         "Cache reads", CacheReading(p.overall).compactLabel,
         p.overall.cacheLabel + " of input",
-        palette[3]).help(CacheReading(p.overall).coverageLabel)
-      Stat("Output", compact(total.output), String(p.sessions.count) + " sessions", palette[1])
+        palette[3],compactHeight:compactHeight).help(CacheReading(p.overall).coverageLabel)
+      Stat("Output", compact(total.output), p.sessions.count == 1 ? "1 session" : p.sessions.count.formatted() + " sessions", palette[1],compactHeight:compactHeight)
     }
     HStack {
       if !pinned {
@@ -1296,11 +1351,11 @@ struct HistoryView: View {
       store.value + " · " + (series.dailyChart ? "daily" : duration(series.step)) + " · click to inspect", accent,
       plot(series), store.value == "API cost" ? "usd" : store.value.hasSuffix("%") ? "%" : "n", bars:true, selected:store.timeFilter.map { range in
         series.dailyChart ? midnight(range.lowerBound) : range.lowerBound - range.lowerBound % series.step
-      }, partial:partialSlots(series)
+      }, partial:partialSlots(series),compactHeight:compactHeight
     ) { t in
       let end = series.dailyChart ? midnight(t,1) : t + series.step
       store.inspect(store.timeFilter?.lowerBound == max(t,series.window?.lowerBound ?? t) ? nil : t..<end)
-    }.frame(height: 134)
+    }.frame(height:compactHeight ? 94:134)
     if let range = store.timeFilter {
       HStack {
         Text("Inspecting " + dateAt(range.lowerBound).formatted(date:.abbreviated,time:.shortened) + " – " + dateAt(range.upperBound).formatted(date:.abbreviated,time:.shortened))
@@ -1398,6 +1453,54 @@ extension Counts {
     return result
   }
 }
+private struct ResetOutlook:View {
+  let meter:Meter
+  let now:Int
+
+  private func window(_ sample:Sample) -> some View {
+    let index = sample.provider
+    let row = ProviderAllowance(meter,provider:index,minutes:sample.minutes,at:now)
+    return VStack(alignment:.leading,spacing:4) {
+      HStack(alignment:.firstTextBaseline,spacing:10) {
+        Text(verbatim:providers[index] + " · " + row.label).foregroundStyle(palette[index])
+        Text(verbatim:row.balance)
+        if let remaining = row.remaining {
+          ProgressView(value:remaining,total:100).tint(palette[index]).frame(maxWidth:115)
+        }
+        Spacer(minLength:0)
+        if let pace = row.pace {
+          Text(verbatim:pace.pattern?.title ?? pace.title).fontWeight(.semibold)
+            .foregroundStyle(pace.pattern?.tint ?? pace.tint)
+        }
+        if let reset = row.reset { Text(verbatim:reset).foregroundStyle(soft) }
+      }
+      if let pace = row.pace,let usual = pace.pattern {
+        Text(verbatim:usual.context + " · " + pace.recentTitle).font(.caption).foregroundStyle(soft)
+      }
+      HStack(alignment:.firstTextBaseline) {
+        Text(verbatim:[row.source,row.pace?.detail ?? (row.remaining == nil ? row.hint : "Pace unavailable")]
+          .filter { !$0.isEmpty }.joined(separator:" · "))
+        Spacer(minLength:0)
+        if row.reset != nil {
+          Text(dateAt(sample.reset).formatted(date:.abbreviated,time:.shortened))
+        }
+      }.font(.caption).foregroundStyle(soft)
+    }.fixedSize(horizontal:false,vertical:true).accessibilityElement(children:.combine).help(row.hint)
+  }
+
+  var body:some View {
+    VStack(alignment:.leading,spacing:11) {
+      Text("Current pace and reset times").font(.headline)
+      ForEach(meter.limits.indices,id:\.self) { i in
+        window(meter.limits[i])
+      }
+      if meter.limits.isEmpty {
+        Text("No provider has reported a quota yet.").foregroundStyle(soft)
+      }
+    }.monospacedDigit().frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
+  }
+}
+
 struct QuotasView: View {
 
   @ObservedObject var store: Store
@@ -1413,10 +1516,16 @@ struct QuotasView: View {
           Stat("API estimate today",m.apiCost.label,m.apiCost.coverage,palette[3])
             .help("Equivalent at published token rates in USD. * Partial coverage. Subscription fees excluded.")
         }
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 210))], spacing: 10) {
-          ForEach(m.visible, id: \.self) { i in
-            Button { store.openSource(i) } label: { RingCard(i:i,m:m).contentShape(Rectangle()) }
-              .buttonStyle(.plain).help(m.providerPreview(i))
+        TimelineView(.periodic(from:.now,by:1)) { clock in
+          let now = stamp(clock.date)
+          VStack(alignment:.leading,spacing:14) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 210))], spacing: 10) {
+              ForEach(m.visible, id: \.self) { i in
+                Button { store.openSource(i) } label: { RingCard(i:i,m:m,now:now).contentShape(Rectangle()) }
+                  .buttonStyle(.plain).help(m.providerPreview(i))
+              }
+            }
+            ResetOutlook(meter:m,now:now)
           }
         }
         UsageComparison(store:store,meter:m)
@@ -1483,44 +1592,6 @@ struct QuotasView: View {
           Text("Select a provider to explore its models, sessions, daily trends and live agents.")
             .font(.caption).foregroundStyle(soft)
         }.modifier(Panel())
-        Text("Reset outlook").font(.headline)
-        VStack(alignment: .leading, spacing: 13) {
-          ForEach(m.limits.indices, id: \.self) { i in
-            let l = m.limits[i]
-            HStack {
-              VStack(alignment:.leading) {
-                Text(providers[l.provider]).foregroundStyle(palette[l.provider])
-                Text(l.origin + " · " + duration(m.updated-l.time) + " ago").font(.caption2).foregroundStyle(soft)
-              }.frame(width:170,alignment:.leading)
-              Text(l.minutes == 300 ? "5 h" : "7 d").foregroundStyle(soft)
-              if l.valid(m.updated) {
-                ProgressView(value: l.leftPct, total: 100).tint(palette[l.provider])
-                  .frame(maxWidth: 145)
-                Text(l.summary).lineLimit(1).minimumScaleFactor(0.8)
-                Spacer()
-                if let t = m.risk(l.provider, l.minutes) {
-                  Text(
-                    t < l.reset ? "May run out in " + duration(t - m.updated) : "On pace to reset"
-                  ).foregroundStyle(t < l.reset ? Color.orange : accent)
-                } else {
-                  Text("Learning pace").foregroundStyle(soft)
-                }
-                VStack(alignment:.trailing) {
-                  Text("Resets in " + duration(l.reset - m.updated))
-                  Text(dateAt(l.reset).formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(soft)
-                }.frame(width:156,alignment:.trailing)
-              } else {
-                Text(l.state(m.updated).capitalized + " · waiting for a new reading").foregroundStyle(soft)
-              }
-            }.monospacedDigit()
-          }
-          if m.limits.isEmpty {
-            Text("No provider has reported a quota yet.").foregroundStyle(soft)
-          }
-        }.modifier(Panel())
-        Text(
-          "Estimates require a 1% change over at least 15 minutes within the same reset window. A gray ring means the provider has no fresh reading."
-        ).foregroundStyle(soft)
       }
     }
   }
@@ -1792,6 +1863,7 @@ struct SettingsView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 17) {
+        ViewerAccessibilitySettings().modifier(Panel())
         PricingSettings(editor:store.prices)
         Text("Dashboard").font(.headline)
         VStack(alignment:.leading,spacing:12) {
@@ -1810,7 +1882,7 @@ struct SettingsView: View {
             }.pickerStyle(.segmented).labelsHidden().frame(width:264)
           }
           Toggle("Show equivalent CPU cores beside whole-Mac percentages",isOn:flag("showCores"))
-          Toggle("Chart AI CPU only (off shows system CPU in Performance)",isOn:flag("cpuChart"))
+          Toggle("Include an AI CPU chart alongside system CPU in Performance",isOn:flag("cpuChart"))
           Toggle("Show a small panel on the desktop",isOn:flag("desktopPanel"))
           Text("Limits, active agents with their titles, local usage cost and machines. Drag to move, double-click to open AgentMeter, right-click for options.")
             .font(.caption).foregroundStyle(soft)

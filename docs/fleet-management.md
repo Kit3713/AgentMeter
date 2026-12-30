@@ -76,8 +76,8 @@ agentmeter manage preview studio interval 120
 
 | Role ceiling | Possible permissions |
 |---|---|
-| `observer` | `history`, `usage` and `details` for synchronization. `insights`, `storage` and `costs` for individual inspections |
-| `operator` | Observer permissions plus `configuration` for polling, `maintenance` for suspension, `runtime` for model residency and separate `storage-control`, `costs-control`, `index-control` and `incident-control` grants |
+| `observer` | `history`, `usage` and `details` for synchronization. `insights`, `storage`, `timers` and `costs` for individual inspections |
+| `operator` | Observer permissions plus `configuration` for polling, `maintenance` for suspension, `runtime` for model residency and separate `storage-control`, `costs-control`, `index-control`, `timer-control` and `incident-control` grants |
 | `administrator` | Operator permissions plus `update` for approved CLI slots, `storage-purge` for imported drive records, `archive-control` for retention and archive recovery, and `finance-restore` for cost or price backups |
 
 The local enrollment limits the controller. The target grant further narrows permissions and expires after 1–720 hours, default 24. Use `manage label studio --group lab --tags gpu,east --apply` to organize machines. A dash clears a group or tags. Groups can filter the view. They cannot broadcast a command. Each preview addresses exactly one installation.
@@ -87,6 +87,8 @@ The remote control request uses a fixed SSH command prefix and a bounded encoded
 ### Read a tool or approve an action
 
 On the reporter, grant just the scopes required for the task. A new grant replaces the previous one. For example, `--allow storage` lets an observer inspect existing storage reports. An operator with `--allow storage,storage-control` can also request a check or schedule. The `actions` array in `manage tools HOST --json` lists each operation’s `requiresAll` permissions and any `requiresForCosts` additions. An eligible enrollment can still lack the target’s grant.
+
+[Watchdog changes](watchdog-timers.md) require both `timers` and `timer-control`. Detailed readings and measured rules also require `insights`. A shared count of expired timers grants no control. A [developer check](developer-system.md) can report a version with `insights`. It cannot install a package on the reporter.
 
 Start with a short period and check the machine, coverage and observation time. Replace `studio` with your alias. For an unattended script, pin the reviewed installation with `--expected-id MACHINE` on inspection and preview.
 

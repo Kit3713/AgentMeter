@@ -17,6 +17,8 @@ enum StorageFolders {
     Manual scans accept a 1–30000 ms budget (default 5000).
     Repeat a manual scan to continue an unfinished build inventory. File
     creation times and current allocations are clues about retained files.
+    Git object packs and other object files are subtotals of the selected
+    folder. Shared storage and project growth cannot establish authorship.
     Working directory matching is off by default. On Mac and Linux it can
     associate a tool with a selected folder. File destinations remain unknown.
     Names stay hidden without --labels. Remove forgets saved measurements only.
@@ -101,6 +103,7 @@ enum StorageFolders {
     var groups:[Portion]
     var largest:[Portion]
     var largestComplete:Bool
+    var retained:StorageRetained?
 
     init(_ m:StorageFolderMeasurement, prior:Reference?) {
       files = m.files
@@ -137,6 +140,8 @@ enum StorageFolders {
         return Portion(child.name,size:child.size,against:old?.size)
       }
       largestComplete = m.largestComplete
+      retained = m.retained?.valid == true ? m.retained : nil
+      retained?.compare(prior?.retained)
     }
   }
 
@@ -153,6 +158,7 @@ enum StorageFolders {
     let children:[Child]
     var artifacts:[String:Int]?
     var artifactsAt:Int?
+    var retained:StorageRetained?
   }
 
   private struct Schedule:Codable {
@@ -205,7 +211,7 @@ enum StorageFolders {
         reference = Reference(id:id,at:now,logical:logical,allocated:m.allocatedBytes,groups:m.categories,
           children:m.largest.map { Reference.Child(id:$0.identity,size:$0.size) },
           artifacts:m.analysis?.baseline ?? previous?.artifacts,
-          artifactsAt:m.analysis?.baseline != nil ? now : previous?.artifactsAt)
+          artifactsAt:m.analysis?.baseline != nil ? now : previous?.artifactsAt,retained:m.retained?.baseline())
       }
     }
 
@@ -260,6 +266,9 @@ enum StorageFolders {
       result["depthLimit"] = value(latest?.depthLimit)
       result["largestComplete"] = latest?.largestComplete == true && point?.partial == false
       result["categories"] = latest?.groups.map { $0.row(named:true,partial:point?.partial == true) } ?? []
+      if let point, let latest {
+        result["retained"] = latest.retained?.render(at:point.at,baselineAt:point.baselineAt,partial:point.partial,now:now)
+      }
       result["largest"] = latest?.largest.map { $0.row(named:labels,partial:point?.partial == true) } ?? []
       // Distinct commands can finish in the same second. Compare sequence
       // positions so replacing a folder never manufactures a zero delta.
@@ -308,7 +317,7 @@ enum StorageFolders {
         let window = StorageBuildEvidence.Window.choose(now:now,previous:same ? original.reference?.at : nil,peak:peak)
         request = .init(folder:original.id,now:now,window:window,earlier:original.analysis,pages:original.progress ?? [])
       }
-      let measured = try walker.measure(original.path,excluding:excluded,diagnostic:request)
+      let measured = try walker.measure(original.path,excluding:excluded,diagnostic:request,retained:.project)
       folders[index].append(measured,now:now,automatic:automatic)
     }
 
@@ -323,6 +332,9 @@ enum StorageFolders {
               f.workConsent?.valid != false,
               f.schedule?.valid != false,
               f.analysis?.valid != false,
+              f.details?.retained?.valid != false, f.reference?.retained?.valid != false,
+              f.details?.retained.map({ $0.scope == .project }) != false,
+              f.reference?.retained.map({ $0.scope == .project && $0.identity == f.reference?.id }) != false,
               StorageFolderProgress.validPages(f.progress ?? []),
               (f.analysis?.resumable == true) == !(f.progress ?? []).isEmpty,
               f.progress.map({ $0.count == f.analysis?.passes }) ?? true,

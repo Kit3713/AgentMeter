@@ -84,7 +84,10 @@ private:
     QLabel *age = new QLabel;
     QPushButton *exportFile = new QPushButton(tr("CSV…"));
     QScrollArea *body = new QScrollArea;
+    QPointer<Dashboard::MachineActivityPanel> activityPanel;
+    QPointer<QWidget> runtimePower;
     QPointer<StoragePanel> storagePage;
+    QPointer<Dashboard::Watchdogs::Panel> timerPage;
     QPointer<QMessageBox> review;
     QPointer<QDialog> filterSheet;
     QTimer clock;
@@ -99,6 +102,8 @@ private:
     qint64 lastLive = 0;
     bool sharedVisible = false;
     bool sharedOnly = false;
+    bool waitingRequested = false;
+    bool timersRequested = false;
     bool expanded() const { return !visit || optionsButton->isChecked(); }
     bool readableRoute() const {
         if (!visit) return true;
@@ -133,7 +138,8 @@ private:
         for (auto it=pages.constBegin();it!=pages.constEnd();++it) {
             const auto row=it.value().toObject();
             const auto access=row.value("access");
-            if (row.value("permission")==scope && (access=="blocked" || access=="denied" || access=="expired"))
+            if ((row.value("permission")==scope || (timerDetails() && row.value("permission")=="insights")) &&
+                (access=="blocked" || access=="denied" || access=="expired"))
                 return true;
         }
         return false;
@@ -167,7 +173,7 @@ private:
         if (base.isEmpty() || args.mid(0,base.size())!=base) return result;
         for (qsizetype i=base.size();i<args.size();++i) {
             const auto key=args.at(i);
-            if ((key=="--details" || key=="--latest" || (name=="storage writers" && key=="--whole-samples")) &&
+            if (((key=="--details" && name!="timers") || key=="--latest" || (name=="storage writers" && key=="--whole-samples")) &&
                 item.value("switches").toArray().contains(key))
                 result.filters[key]=QString();
             else if (i+1<args.size() && key=="--since" && item.value("range").toBool() &&
@@ -188,6 +194,12 @@ private:
             selected.name=="lab devices" || selected.name=="index verify" || identity.isEmpty() ||
             dashboard.value("machineID")!=identity) return false;
         const auto item=choice();
+        // Timers are a secondary report with an independent grant. A
+        // dashboard visit alone never authorizes a timer read.
+        if (selected.name=="timers")
+            return !timerDetails() && matchesPage(item) && item.value("permission")=="timers" &&
+                   item.value("access")=="authorized" && !item.contains("unsupportedReason") &&
+                   item.value("expiresAt").toInteger()>QDateTime::currentSecsSinceEpoch();
         const auto pages=dashboard.value("pages").toObject();
         bool validScope=false;
         for (auto it=pages.constBegin();it!=pages.constEnd();++it) {
@@ -295,6 +307,10 @@ private:
         return false;
     }
     bool planWindows() const { return selected.name=="finance" && liveOnly(); }
+    bool timerDetails() const {
+        return selected.name=="timers" && (saved.active() ? saved.timerFilters.contains("--details") :
+                                           selected.filters.contains("--details"));
+    }
     bool canManage() const {
         const auto role = machines->currentData(Qt::UserRole+2).toString();
         return direct && (!visit || (readableRoute() && dashboard.value("controlRoute").toBool())) &&
@@ -302,6 +318,8 @@ private:
     }
     bool canManage(const QString &operation) const {
         const auto role = machines->currentData(Qt::UserRole+2).toString();
+        if (FleetToolAction::energyOperation(operation)) return canManage() && FleetToolAction::energyEligible(operation,actions);
+        if (FleetToolAction::timerOperation(operation)) return canManage() && FleetToolAction::timerEligible(operation,actions);
         return canManage() && (!FleetToolAction::adminOperation(operation) ||
                FleetToolAction::adminEligible(operation,role,actions));
     }
@@ -329,7 +347,7 @@ private:
             button->setEnabled(permitted && current);
         }
     }
-    void populateActions(QMenu *menu) {
+    void populateActions(QMenu *menu,bool energyOnly=false) {
         menu->clear();
         if (!canManage()) menu->addAction(tr("Requires an operator role and fresh connection."))->setEnabled(false);
         QMap<QString,QMenu *> groups;
@@ -337,10 +355,11 @@ private:
         for (const auto &v : std::as_const(actions)) {
             const auto entry = v.toObject();
             const auto name = entry.value("name").toString(), scope = entry.value("required").toString();
+            if (energyOnly && !FleetToolAction::energyOperation(name)) continue;
             if (!labels.contains(name) || !entry.value("requiresPreview").toBool() || scope.isEmpty() ||
                 (name=="activate" && machines->currentData(Qt::UserRole+3)!="Linux")) continue;
-            if (!groups.contains(scope)) groups[scope] = menu->addMenu(scope);
-            auto *item = groups.value(scope)->addAction(labels.value(name)+"…");
+            if (!energyOnly && !groups.contains(scope)) groups[scope] = menu->addMenu(scope);
+            auto *item = (energyOnly ? menu : groups.value(scope))->addAction(labels.value(name)+"…");
             item->setObjectName("fleetShortcut-"+name);
             item->setEnabled(canManage(name) && entry.value("eligibleRole").toBool());
             item->setToolTip(FleetToolAction::adminOperation(name) ? FleetToolAction::adminHelp(name) :
@@ -352,6 +371,23 @@ private:
                 leave(true);
             });
         }
+    }
+    void energyMenu(QWidget *screen) {
+        if (saved.active() || (selected.name!="finance" && selected.name!="finance settings") ||
+            screen->objectName()!="machineUsage" || !canManage()) return;
+        auto *box=qobject_cast<QVBoxLayout *>(screen->layout());
+        if (!box) return;
+        auto *edit=new QPushButton(tr("Energy budgets and calibration…"),screen);
+        edit->setObjectName("fleetEnergyBudgets");
+        edit->setToolTip(tr("Review a change for %1. Requires costs and costs-control access.").arg(host));
+        auto *menu=new QMenu(edit);
+        connect(menu,&QMenu::aboutToShow,this,[this,menu]{ populateActions(menu,true); });
+        edit->setMenu(menu);
+        box->insertWidget(1,edit,0,Qt::AlignLeft);
+        edit->setVisible(std::any_of(actions.constBegin(),actions.constEnd(),[this](const auto &entry){
+            const auto op=entry.toObject().value("name").toString();
+            return FleetToolAction::energyOperation(op) && canManage(op);
+        }));
     }
 
     QString pairHint() const {
@@ -370,12 +406,14 @@ private:
             filterSheet.clear();
             if (code!=QDialog::Accepted || ticket!=revision || !isVisible()) return;
             const auto model = selected.modelComparison();
+            const bool explain = selected.name=="quotas" && !selected.filters.contains("--explain") &&
+                                 dialog->selection().contains("--explain");
             selected.filters = dialog->selection();
             selected.since = dialog->from();
             selected.until = dialog->to();
             if (model!=selected.modelComparison()) { selected.before.clear(); selected.after.clear(); }
             previous.clear();
-            read();
+            read({},false,{},explain);
         });
         dialog->open();
     }
@@ -496,6 +534,7 @@ private:
         ++revision;
         sharedVisible=false;
         storagePage.clear();
+        timerPage.clear();
         if (review) review->reject();
         if (filterSheet) filterSheet->reject();
         report = {};
@@ -521,7 +560,8 @@ private:
         cache->setEnabled(allowed && !liveOnly());
         exportFile->setVisible(!report.isEmpty() && current.value("csv").toBool() && !liveOnly());
         exportFile->setEnabled(allowed);
-        contact->setEnabled(allowed && direct && readableRoute() && current.value("access")!="blocked");
+        contact->setEnabled(allowed && direct && readableRoute() && current.value("access")!="blocked" &&
+                            !current.contains("unsupportedReason"));
         refresh->setEnabled(!running);
         views->setEnabled(editable && !running && !identity.isEmpty());
         reviewAction->setVisible(!sharedOnly && !actions.isEmpty() && !identity.isEmpty());
@@ -551,6 +591,7 @@ private:
             auto scope = current.value("permission").toString();
             if (!scope.isEmpty()) scope[0]=scope.at(0).toUpper();
             if (planWindows()) scope = tr("Costs + insights");
+            if (timerDetails()) scope = tr("Timers + insights");
             const auto state = planWindows() ? tr("checked on read") : current.value("access").toString();
             lines << tr("%1 access · %2").arg(scope,report.isEmpty() ? state:tr("authorized"));
             const auto description = current.value("description").toString();
@@ -578,6 +619,7 @@ private:
             displaySource();
         }
         updateStorageAccess();
+        updateTimerAccess();
     }
 
     using Reply = std::function<void(const QJsonObject &)>;
@@ -700,6 +742,25 @@ private:
                 const auto preferred=machinePage().value("tool").toString();
                 const auto item=find(preferred);
                 selected=initialChoice(item.contains("arguments") ? preferred : exact);
+                if (timersRequested) {
+                    const auto timers=find("timers");
+                    if (timers.value("permission")=="timers" && timers.contains("arguments"))
+                        selected=Selection::initial("timers");
+                    else {
+                        sharedOnly=true;
+                        selected=Selection::initial("@shared");
+                    }
+                } else if (waitingRequested) {
+                    if (selected.name=="agents" && item.value("groups").toArray().contains("waiting") &&
+                        item.value("switches").toArray().contains("--details") &&
+                        !item.value("unavailableSwitches").toObject().contains("--details")) {
+                        selected.group="waiting";
+                        selected.filters["--details"]=QString();
+                    } else {
+                        sharedOnly=true;
+                        selected=Selection::initial("@shared");
+                    }
+                }
             } else if (!visit && find(selected.name).isEmpty()) {
                 if (first.isEmpty()) first = !find("storage").isEmpty() ? QStringLiteral("storage") : key(choices.first().toObject());
                 selected = Selection::initial(exact.isEmpty() ? first:exact);
@@ -779,7 +840,36 @@ private:
         enable();
     }
 
-    void read(const QStringList &approved = {}, bool cacheOnly = false, const QString &fallback = {}) {
+    QString quotaFocus() const {
+        if (!body->widget()) return {};
+        const auto *table=body->widget()->findChild<QTableWidget *>("machineUsageTable");
+        const auto *cell=table ? table->item(table->currentRow(),2) : nullptr;
+        return cell ? cell->data(Qt::UserRole).toString() : QString();
+    }
+    void restoreQuotaFocus(const QString &key) {
+        if (key.isEmpty() || !body->widget()) return;
+        auto *table=body->widget()->findChild<QTableWidget *>("machineUsageTable");
+        if (!table) return;
+        for (int i=0;i<table->rowCount();++i)
+            if (const auto *item=table->item(i,2); item && item->data(Qt::UserRole)==key) {
+                table->setCurrentCell(i,0);
+                return;
+            }
+    }
+    bool renewAllowances(const QString &next,const QString &previousRevision={}) {
+        if (next.isEmpty() || sharedVisible || (selected.name!="quotas" && selected.name!="accounts" && !planWindows()))
+            return false;
+        const auto prior=report.value("fleet").toObject().value("quotaRevision").toString(previousRevision);
+        if (prior.isEmpty() || prior==next) return false;
+        // Keep the selected account but never repeat an explanation or a
+        // dual-scope finance request automatically. read() retires the old
+        // widgets and pending replies before consulting the current route.
+        if (!saved.active()) selected.filters.remove("--explain");
+        read({},next=="offline",{},false,quotaFocus(),next);
+        return true;
+    }
+    void read(const QStringList &approved = {}, bool cacheOnly = false, const QString &fallback = {},
+              bool explainRequested = false,QString focus={},QString quotaRevision={}) {
         reset();
         controls();
         if (visit && selected.name=="@shared") { status({}); return; }
@@ -796,6 +886,10 @@ private:
             return;
         }
         if (identity.isEmpty() || args.isEmpty()) { if (visit) status({}); return; }
+        if (selected.name=="timers" && choice().value("access")=="blocked" && choice().contains("unsupportedReason")) {
+            status(choice().value("unsupportedReason").toString());
+            return;
+        }
         if (liveOnly() && approved.isEmpty()) {
             status(planWindows() ? tr("Plan windows require costs and insights access. Review a live read to see them.") :
                    tr("This selection requires a new system sample. Review a live read to request it."));
@@ -805,13 +899,15 @@ private:
             if (visit) status(tr("The active report or its route has changed. Refresh before reviewing a live read."));
             return;
         }
-        const bool automatic=!cacheOnly && approved.isEmpty() && autoRead();
+        // An investigation needs a deliberate selection, even during a live visit.
+        const bool automatic=!cacheOnly && approved.isEmpty() && !timerDetails() && autoRead() &&
+            (explainRequested || !selected.filters.contains("--explain"));
         const QString source = approved.isEmpty() && !automatic ? "cached":"live";
         auto request = QStringList{"manage"} + args;
         request << "--expected-id" << identity << "--source" << source << "--json";
         const auto prompt = source=="cached" ? tr("Reading local cache…") : tr("Reading %1 over restricted SSH…").arg(host);
         if (source=="live") lastLive=QDateTime::currentSecsSinceEpoch();
-        ask(request,prompt,[this,source,fallback](const auto &value) {
+        ask(request,prompt,[this,source,fallback,focus,quotaRevision](const auto &value) {
             const auto info = value.value("fleet").toObject();
             const auto now = QDateTime::currentSecsSinceEpoch();
             const auto stamp = info.value("sampledAt").toInteger();
@@ -824,10 +920,45 @@ private:
                 status(tr("Report expired or did not match this machine and tool. Check access and try again."));
                 return;
             }
+            if (!quotaRevision.isEmpty() && info.value("quotaRevision")!=quotaRevision) {
+                status(tr("This report predates the current allowance. Refresh for a matching reading."));
+                return;
+            }
             const bool whole = saved.active() ? saved.wholeSamples : selected.filters.contains("--whole-samples");
             if (selected.name=="storage writers" && !DiskWidgets::WriterRoute::matchesSampling(value,whole)) {
                 status(tr("The writer report used a different sampling mode. Refresh with a compatible reporter."));
                 return;
+            }
+            if (selected.name=="quotas") {
+                auto expected=saved.explanationFilters;
+                if (!saved.active() && selected.filters.contains("--explain"))
+                    for (auto it=selected.filters.cbegin();it!=selected.filters.cend();++it) expected[it.key()]=it.value();
+                const auto actual=value.value("selections").toObject();
+                if ((!expected.isEmpty() || actual.contains("--explain")) &&
+                    (actual!=expected || info.value("permission")!="insights")) {
+                    status(tr("This explanation did not match the selected allowance and access scope."));
+                    return;
+                }
+            }
+            if (selected.name=="timers") {
+                auto expected=saved.timerFilters;
+                if (!saved.active()) for (auto it=selected.filters.cbegin();it!=selected.filters.cend();++it)
+                    expected[it.key()]=it.value();
+                const bool conditions=timerDetails();
+                const auto scopes=info.value("permissions").toArray();
+                bool valid=info.value("permission")=="timers" && value.value("rows").isArray() &&
+                    value.value("selections").toObject()==expected && value.value("includesConditions")==conditions &&
+                    (!conditions || (scopes.size()==2 && scopes.contains("timers") && scopes.contains("insights")));
+                for (const QJsonValue row : value.value("rows").toArray()) {
+                    if (!validID(row["id"].toString(),32) || row.toObject().contains("name") ||
+                        (expected.contains("--timer") && row["id"]!=expected.value("--timer")) ||
+                        (!conditions && (row["mode"]=="condition" || row["watch"].isObject() || row["observation"].isObject())))
+                        valid=false;
+                }
+                if (!valid) {
+                    status(tr("The timer report did not match the requested access or timer."));
+                    return;
+                }
             }
             report = value;
             if (!selected.filter.isEmpty() || !saved.filter.isEmpty()) {
@@ -837,9 +968,11 @@ private:
             nextCheck = now + 15;
             enable();
             render();
+            restoreQuotaFocus(focus);
             tick();
-            if (!fallback.isEmpty()) status(fallback);
-        },[this,automatic,fallback](const QString &error) {
+            if (info.value("quotaSuperseded").toBool()) status(tr("A newer allowance was reported. Refresh for a current estimate."));
+            else if (!fallback.isEmpty()) status(fallback);
+        },[this,automatic,fallback,focus,quotaRevision](const QString &error) {
             if (automatic) {
                 visit->stop();
                 // A failed request may be a withdrawn grant. Do not retry a
@@ -852,7 +985,7 @@ private:
                         choices.replace(i,item);
                     }
                 }
-                read({},true,tr("Live read unavailable. %1").arg(error));
+                read({},true,tr("Live read unavailable. %1").arg(error),false,focus,quotaRevision);
                 return;
             }
             status(fallback.isEmpty() ? error : fallback);
@@ -868,6 +1001,7 @@ private:
         QStringList lines{tr("Machine · %1").arg(host),tr("Installation · %1").arg(identity),
                           item.value("description").toString()};
         if (planWindows()) lines << tr("Includes 5-hour and 7-day windows from the reporter’s recorded readings.");
+        else if (timerDetails()) lines << tr("Includes watched conditions and observations. Timer labels stay on the reporter.");
         else if (liveOnly()) lines << tr("Takes a new one-time system sample. This report is available only by live read.");
         if (saved.active()) {
             lines << tr("Saved view · %1").arg(saved.name);
@@ -883,8 +1017,10 @@ private:
             lines << it.key().mid(2) + (it.value().isEmpty() ? QString() : " · " + it.value());
         if (!saved.active() && item.value("limited").toBool()) lines << tr("Limit · %1").arg(selected.limit);
         if (!selected.filter.isEmpty()) lines << tr("Includes the selected private group ID.");
-        const auto permission = planWindows() ? tr("costs and insights") : item.value("permission").toString();
+        const auto permission = planWindows() ? tr("costs and insights") : timerDetails() ? tr("timers and insights") :
+                                item.value("permission").toString();
         const auto purpose = planWindows() ? tr("costs and masked subscription quotas") :
+            selected.name=="timers" ? tr("recorded timers and expiration status") :
             permission=="storage" ? tr("drive readings, folder sizes and masked write activity") :
             permission=="costs" ? tr("cost estimates, bills, prices and budgets") : tr("activity, usage, quotas and diagnostics");
         lines << tr("The owner must explicitly grant this controller %1 access on %2 for %3. History sharing alone does not grant it. "
@@ -975,7 +1111,8 @@ private:
         const auto cutoff = meta.value("freshUntil").toInteger(sampled+151);
         const auto seconds = qMax<qint64>(0,now-observed);
         const auto stale = meta.value("stale").toBool() || now>=cutoff || observed>now+5 || now-sampled>150;
-        const auto text = seconds<60 ? tr("%1 s ago").arg(seconds) : tr("%1 min ago").arg(seconds/60);
+        const auto text = seconds>=60 ? tr("%1 min ago").arg(seconds/60) :
+                          Dashboard::accessibility.quietLiveUpdates ? tr("Less than a minute ago") : tr("%1 s ago").arg(seconds);
         QStringList parts{meta.value("source")=="live" ? tr("Live read"):tr("Cache"),host,
                           stale ? tr("Stale · %1").arg(text) : text};
         const auto partial = report.value("display").toObject().value("partial").toBool();
@@ -1001,15 +1138,18 @@ private:
         ask({"manage","tools",host,"--json"},{},[this,expires](const auto &latest) {
             checking = false;
             QJsonObject access;
+            bool detailsGrant=!timerDetails();
             for (const auto &raw : latest.value("tools").toArray()) {
                 const auto entry = raw.toObject();
-                if (entry.value("name")==selected.name) { access = entry; break; }
+                if (entry.value("name")==selected.name) access=entry;
+                if (entry.value("permission")=="insights" && entry.value("access")=="authorized" &&
+                    entry.value("expiresAt").toInteger()>=expires) detailsGrant=true;
             }
             const bool cachedGrant = access.value("access")=="authorized" && access.value("expiresAt").toInteger()>=expires;
             const bool ephemeral = liveOnly() && access.value("access")=="unknown" &&
                                    report.value("fleet").toObject().value("source")=="live";
             if (latest.value("host")!=host || !latest.value("enrolled").toBool() ||
-                latest.value("machineID")!=identity || (!cachedGrant && !ephemeral)) {
+                latest.value("machineID")!=identity || !detailsGrant || (!cachedGrant && !ephemeral)) {
                 if (visit) visit->stop();
                 reset();
                 direct = false;
@@ -1024,6 +1164,7 @@ private:
             reason = direct ? QString() : latest.value("reason").toString(tr("Cached reads only."));
             choices = available(latest);
             enable();
+            if (renewAllowances(latest.value("quotaRevision").toString())) return;
             if (visit && visit->active() && !review && !filterSheet && !running && lastLive>0 &&
                 choice().value("access")=="authorized" &&
                 (selected.name=="impact live" || selected.name=="disk live") &&
@@ -1122,11 +1263,45 @@ private:
         return page;
     }
 
+    Dashboard::Usage::Explain explainQuota() {
+        const auto item=choice();
+        if (selected.name!="quotas" || saved.active() || selected.filters.contains("--explain") ||
+            !item.value("switches").toArray().contains("--explain") ||
+            item.value("unavailableSwitches").toObject().contains("--explain") ||
+            item.value("permission")!="insights" || item.value("access")=="blocked") return {};
+        return [this,ticket=revision](const QString &account,int minutes) {
+            const auto now=QDateTime::currentSecsSinceEpoch();
+            const auto meta=report.value("fleet").toObject();
+            if (ticket!=revision || !isVisible() || running || saved.active() || !validID(account,32) ||
+                selected.name!="quotas" || meta.value("host")!=host || meta.value("machineID")!=identity ||
+                meta.value("permission")!="insights" || meta.value("expiresAt").toInteger()<=now ||
+                meta.value("freshUntil").toInteger()<=now || meta.value("stale").toBool()) return;
+            bool match=false;
+            const auto parts=report.value("display")["usage"]["sections"].toArray();
+            for (const QJsonValue part : parts) for (const QJsonValue row : part["paceRows"].toArray())
+                if (row["account"]==account && row["minutes"].toInt()==minutes) {
+                    const auto end=QuotaPace::validUntil(row.toObject());
+                    if (!end || end>now) match=true;
+                }
+            if (!match) return;
+            auto scoped=selected;
+            scoped.group=minutes==300 ? "5h":"7d";
+            scoped.filters["--account"]=account;
+            scoped.filters["--explain"]=QString();
+            if (arguments(scoped).isEmpty()) return;
+            previous.append(selected);
+            if (previous.size()>12) previous.removeFirst();
+            selected=scoped;
+            read({},false,{},true);
+        };
+    }
     QWidget *machineView(bool shared) {
         const auto pageData=machinePage();
         auto payload=shared ? QJsonObject{{"display",pageData},{"sharedReport",true}} : report;
         payload["hostReport"]=dashboard.value("sharedReport");
         payload["machinePage"]=pageData;
+        payload["summaryHost"]=dashboard.value("host");
+        payload["summaryMachineID"]=dashboard.value("machineID");
         const auto choose=[this,ticket=revision,shared](const QString &name,const QString &by) {
             if (shared || revision!=ticket || !isVisible() || saved.active() || running) return;
             const auto item=find(name);
@@ -1175,10 +1350,36 @@ private:
                 selected=scoped;
                 read();
             };
-            return Dashboard::machineActivity(body,area,page,payload,choose,focus,at);
+            activityPanel=Dashboard::machineActivity(body,area,page,payload,choose,focus,at);
+            return activityPanel;
         }
-        if (area=="Usage") return Dashboard::machineUsage(body,area,page,payload,choose);
-        return Dashboard::machineExtras(body,area,page,payload,choose);
+        if (area=="Usage") return Dashboard::machineUsage(body,area,page,payload,choose,explainQuota());
+        if (!shared && selected.name=="accounts" &&
+            Dashboard::Usage::paceSection(payload.value("display")["usage"]["sections"].toArray())>=0)
+            return Dashboard::machineUsage(body,"Usage","Quotas",payload,{});
+        auto *extra=Dashboard::machineExtras(body,area,page,payload,choose);
+        if (extra && area=="Local AI" && page=="Overview" && openPerformance) {
+            auto *layout=static_cast<QVBoxLayout *>(extra->layout());
+            auto *box=new QWidget(extra);
+            runtimePower=box;
+            auto *stack=new QVBoxLayout(box);
+            stack->setContentsMargins(0,0,0,0);
+            layout->insertWidget(0,box);
+            updateRuntimePower();
+        }
+        return extra;
+    }
+    void updateRuntimePower() {
+        if (!runtimePower || !openPerformance) return;
+        const auto panel=dashboard.value("pages")["Performance/Performance"]["activity"].toObject();
+        auto *layout=runtimePower->layout();
+        while (auto *item=layout->takeAt(0)) {
+            if (auto *widget=item->widget()) { widget->hide(); widget->deleteLater(); }
+            delete item;
+        }
+        const bool available=!panel.value("power").toObject().isEmpty();
+        if (available) layout->addWidget(new Dashboard::MachinePowerPanel(runtimePower,panel,openPerformance));
+        runtimePower->setVisible(available);
     }
     void showShared() {
         if (!visit || !isVisible() || !report.isEmpty()) return;
@@ -1249,6 +1450,53 @@ private:
                 read();
             });
     }
+    void updateTimerAccess() {
+        if (!timerPage) return;
+        timerPage->setOnline(direct && readableRoute());
+        QSet<QString> enabled;
+        if (!saved.active() && report.value("fleet").toObject().value("machineID")==identity)
+            for (const auto *op : {"timer-set","timer-check-in","timer-cancel","timer-acknowledge"})
+                if (canManage(op)) enabled.insert(op);
+        timerPage->setAllowed(enabled);
+    }
+    QWidget *timers() {
+        auto *container=new QWidget;
+        auto *layout=new QVBoxLayout(container);
+        layout->setContentsMargins(0,0,0,0);
+        timerPage=new Dashboard::Watchdogs::Panel(container,true);
+        timerPage->display(report);
+        timerPage->action=[this,ticket=revision](const QString &op,const QJsonObject &row) {
+            if (ticket!=revision || saved.active() || !isVisible() || !canManage(op)) return;
+            const auto action=FleetToolAction::timer(op,row,report);
+            if (action.host!=host || action.machineID!=identity || action.operation!=op) return;
+            handoff=action;
+            leave(true);
+        };
+        layout->addWidget(timerPage,1);
+        updateTimerAccess();
+        if (!saved.active() && !timerDetails() && choice().value("switches").toArray().contains("--details") &&
+            !choice().contains("unsupportedReason") &&
+            !choice().value("unavailableSwitches").toObject().contains("--details")) {
+            auto *include=new QPushButton(tr("Include condition timers…"));
+            include->setObjectName("includeConditionTimers");
+            include->setToolTip(tr("Requires timers and insights access on the selected machine."));
+            layout->addWidget(include,0,Qt::AlignLeft);
+            connect(include,&QPushButton::clicked,this,[this,ticket=revision] {
+                if (ticket!=revision || !isVisible() || running || review || filterSheet) return;
+                auto next=selected;
+                next.filters["--details"]=QString();
+                if (arguments(next).isEmpty()) return;
+                previous.append(selected);
+                selected=next;
+                if (direct && readableRoute() && (!visit || !visit->cachedOnly)) {
+                    reset();
+                    controls();
+                    liveReview();
+                } else read({},true);
+            });
+        }
+        return container;
+    }
     void render() {
         const auto ticket = revision;
         const auto follow = [this,ticket](const QStringList &next) {
@@ -1256,7 +1504,8 @@ private:
         };
         const auto type = choice().value("displayType").toString();
         QWidget *screen;
-        if (type=="storage") {
+        if (selected.name=="timers") screen=timers();
+        else if (type=="storage") {
             storagePage = new StoragePanel(this,report,follow,[this,ticket](const QString &id) {
                 if (ticket!=revision || !isVisible() || !canReviewFolderScan()) return;
                 const auto action = FleetToolAction::from({{"actionKind","folder"},{"actionID",id}},report,true);
@@ -1271,8 +1520,15 @@ private:
         else if (type=="writers") screen = new StorageWriterDialog(this,report,follow);
         else {
             screen=visit ? machineView(false) : nullptr;
+            if (!visit && (selected.name=="quotas" || selected.name=="accounts" || planWindows()) &&
+                (Dashboard::Usage::paceSection(report.value("display")["usage"]["sections"].toArray())>=0 ||
+                 (selected.name=="quotas" && report.value("days").isObject()))) {
+                const auto page=selected.name=="accounts" ? QStringLiteral("Quotas") : choice().value("page").toString();
+                screen=Dashboard::machineUsage(body,"Usage",page,report,{},explainQuota());
+            }
             if (!screen) screen=table(report.value("display").toObject());
             else {
+                energyMenu(screen);
                 // Keep the original typed action previews accessible even
                 // when a specialized report supplies its own visual table.
                 QJsonArray applicable;
@@ -1352,7 +1608,11 @@ protected:
         QWidget::hideEvent(event);
     }
 public:
-    void pinDashboard(const QJsonObject &row, Dashboard::MachineVisit *session, std::function<void()> reloadList) {
+    std::function<void()> openPerformance;
+    void pinDashboard(const QJsonObject &row, Dashboard::MachineVisit *session, std::function<void()> reloadList,
+                      bool waiting=false,bool timers=false) {
+        waitingRequested=waiting && area=="Activity" && page=="Agents";
+        timersRequested=timers && area=="Activity" && page=="Agents";
         visit=session;
         dashboard=row;
         refreshDashboard=std::move(reloadList);
@@ -1375,6 +1635,8 @@ public:
         const bool changed=!Dashboard::sameRoute(dashboard,row);
         const auto previousPage=machinePage();
         const auto previousReport=dashboard.value("sharedReport");
+        const auto previousQuota=dashboard.value("quotaRevision").toString();
+        const auto previousPower=dashboard.value("pages")["Performance/Performance"]["activity"]["power"];
         dashboard=row;
         displaySource();
         if (changed) {
@@ -1389,8 +1651,16 @@ public:
             status(tr("Report access changed. Check Fleet permissions before reading again."));
             return;
         }
-        if (sharedVisible && !running && (previousPage!=machinePage() || previousReport!=dashboard.value("sharedReport")))
+        if (renewAllowances(row.value("quotaRevision").toString(),previousQuota)) return;
+        if (sharedVisible && !running && (previousPage!=machinePage() || previousReport!=dashboard.value("sharedReport"))) {
+            const auto focus=quotaFocus();
             showShared();
+            restoreQuotaFocus(focus);
+        } else if (!sharedVisible && activityPanel && body->isAncestorOf(activityPanel) && previousPage!=machinePage())
+            activityPanel->updateHistory(machinePage());
+        if (runtimePower && body->isAncestorOf(runtimePower) &&
+            previousPower!=dashboard.value("pages")["Performance/Performance"]["activity"]["power"])
+            updateRuntimePower();
     }
     QString selectedMachine() const { return host; }
     QJsonValue selectedInstallation() const {

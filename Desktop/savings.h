@@ -47,6 +47,7 @@ public:
                 const auto rate = rates.at(i);
                 label->setToolTip(QString("USD per million   ·   Input %1   ·   Cache %2   ·   Output %3")
                     .arg(rate["input"].toDouble()).arg(rate["cached"].toDouble()).arg(rate["output"].toDouble()));
+                label->setData(Qt::AccessibleDescriptionRole,label->toolTip());
             }
             for (int j = 0; j < periods.size(); ++j) {
                 const auto row = periods.at(j);
@@ -59,6 +60,7 @@ public:
                         cell->setToolTip(QString("USD   ·   Input %1   ·   Cache %2   ·   Output %3")
                             .arg(parts["input"].toDouble(),0,'f',6).arg(parts["cached"].toDouble(),0,'f',6)
                             .arg(parts["output"].toDouble(),0,'f',6));
+                        cell->setData(Qt::AccessibleDescriptionRole,cell->toolTip());
                     }
                     cell->setForeground(QColor("#62d7c3"));
                 } else {

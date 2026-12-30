@@ -39,10 +39,19 @@ inline bool setPaused(const QString &host,bool pause) {
 inline bool remove(const QString &host) {
     return command({"remove",host}).value("removed")==id(host);
 }
-inline QString pull(const QJsonValue &peer, bool automatic) {
+struct PollResult {
+    QString status;
+    bool cliMissing = false, deferred = false, revoked = false;
+    static PollResult from(const QJsonObject &result) {
+        if (result.contains("error")) return {result.value("error").toString("Fleet unavailable")};
+        return {result.value("status").toString("Fleet unavailable"),result.value("cliMissing").toBool(),
+                result.value("deferred").toBool(),result.value("revoked").toBool()};
+    }
+};
+inline PollResult pull(const QJsonValue &peer, bool automatic) {
     const auto result=Engine::query({"manage"},{{"fleetAction","poll"},{"id",peer["id"]},
                                                 {"automatic",automatic}});
-    return result.value("status").toString(result.value("error").toString("Fleet unavailable"));
+    return PollResult::from(result);
 }
 inline QJsonObject inventory(bool decorated=false) {
     return Engine::query({"manage"},{{"fleetAction","inventory"},{"decorated",decorated}});

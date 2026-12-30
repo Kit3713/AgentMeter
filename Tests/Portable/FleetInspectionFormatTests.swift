@@ -209,13 +209,15 @@ final class FleetInspectionFormatTests:XCTestCase {
         XCTAssertNoThrow(try FleetToolReports.checked(query,legacy,at:now))
         let current = try FleetTools.inspect(options,now:now+1) { channel,request in
           XCTAssertEqual(request.inspectionFormat,.expanded)
+          XCTAssertEqual(request.retainedStorage,true)
           return try send(channel,request)
         }
         XCTAssertEqual(current["ioSource"] as? String,ResourceSource.io)
-        // A 0.8.0 reporter ignores the unknown field when decoding a request.
+        // A 0.8.0 reporter ignores both unknown fields when decoding a request.
         let prior = try FleetTools.inspect(options,now:now+2) { channel,request in
           var decoded = request
           decoded.inspectionFormat = nil
+          decoded.retainedStorage = nil
           return try send(channel,decoded)
         }
         XCTAssertNil(prior["ioSource"])

@@ -319,6 +319,7 @@ extension Load {
       return dt > 0 ? known.reduce(0) { $0 + ($1[keyPath: key] ?? 0) * $1.seconds } / dt : nil
     }
     result.seconds = items.reduce(0) { $0 + $1.seconds }
+    result.power = PowerSample.rollup(items)
     result.cpu = mean(\.cpu)
     result.sampleSkew = items.contains { $0.sampleSkew == true } ? true : result.cpu.map { _ in false }
     result.systemGPUPercent = mean(\.systemGPUPercent)

@@ -33,13 +33,78 @@ struct MachineUsageView: View {
     let allowed = Set(model.choices.filter(\.available).map(\.id))
     let links = content["links"] as? [[String:String]] ?? []
     content["links"] = links.filter { allowed.contains($0["tool"] ?? "") }
+    if model.saved == nil, model.chosen?.id == "finance", !model.planWindows,
+       model.chosen?.switches.contains("--plan-windows") == true,
+       let subscriptions = report["subscriptions"] as? ObjectMap,
+       let plans = subscriptions["plans"] as? [ObjectMap], !plans.isEmpty {
+      let note = "For current estimates, select Plan Windows in Filters and review a live read. Costs and insights access are required."
+      content["notes"] = [note] + (content["notes"] as? [String] ?? [])
+    }
+    if model.chosen?.id == "quotas", let reason = model.chosen?.unavailable["--explain"] {
+      content["notes"] = [reason] + (content["notes"] as? [String] ?? [])
+    }
     display["usage"] = content
     return display
   }
 
+  @ViewBuilder private var financeControls:some View {
+    if model.saved == nil, let tool = model.chosen?.id, ["finance","finance settings"].contains(tool) {
+      let settings = tool == "finance" && model.choices.contains { $0.id == "finance settings" && $0.available }
+      let edits = FinanceAmount.allCases.filter { field in
+        guard let operation = FleetChange.Operation(rawValue:field.rawValue),
+              model.canManage(field.rawValue), tool != "finance settings" || report[field.key] != nil else { return false }
+        return FleetToolAction.offers(operation,in:["actions":model.actions])
+      }
+      let calibration = model.canManage("power-calibration") &&
+        (tool != "finance settings" || (report["idleWatts"] != nil && report["loadWatts"] != nil)) &&
+        FleetToolAction.offers(.powerCalibration,in:["actions":model.actions])
+      if settings || !edits.isEmpty || calibration {
+        HStack(spacing:10) {
+          if settings { Button("View budget settings") { choose("finance settings","") } }
+          if !edits.isEmpty || calibration {
+            Menu("Edit budgets and power…") {
+              ForEach(edits,id:\.self) { field in
+                let entry = field.current(report).map { field.label + " · " + $0 } ?? field.label
+                Button(entry) {
+                  guard let action = FleetToolAction(shortcut:field.rawValue,host:model.host,target:model.machineID)
+                    else { return }
+                  open(action)
+                }
+              }
+              if calibration {
+                let title = FinanceCalibration.current(report).map { "Power calibration · " + $0 } ?? "Power calibration"
+                Button(title) {
+                  guard let action = FleetToolAction(shortcut:"power-calibration",host:model.host,target:model.machineID)
+                    else { return }
+                  open(action)
+                }
+              }
+            }.fixedSize().help("Review one change for this computer. Requires costs and costs-control access.")
+          }
+          Spacer()
+        }.disabled(!model.busy.isEmpty)
+      }
+    }
+  }
+
   var body:some View {
+    VStack(alignment:.leading,spacing:10) {
+      financeControls
+      reportContent
+    }
+  }
+
+  @ViewBuilder private var reportContent:some View {
     if let display = presentation {
-      MachineUsageContent(display:display,choose:model.saved == nil ? choose : nil)
+      let meta = report["fleet"] as? ObjectMap ?? [:]
+      let reading = FleetObservationAge(meta)
+      let expires = meta["expiresAt"] as? Int ?? 0
+      let ticket = model.generation
+      let explain:((String,Int)->Void)? = model.canExplainQuota ? {
+        model.reviewQuotaChange($0,minutes:$1,generation:ticket)
+      } : nil
+      MachineUsageContent(display:display,choose:model.saved == nil ? choose : nil,
+                          allowsPace:{ $0 < expires && !reading.stale(at:$0) },explain:explain)
     } else {
       FleetToolTable(report:report,canManage:model.canManage,
                      canRestore:model.canManage("restore-finance"),open:open)
@@ -50,6 +115,8 @@ struct MachineUsageView: View {
 /// An optional chart uses the same row indexes as its accessible table.
 /// Missing cells stay empty and valid zero readings have a baseline mark.
 private struct MachineUsageChart:View {
+  @Environment(\.agentMeterQuietUpdates) private var quiet
+  @Environment(\.agentMeterReducedMotion) private var reduced
   let columns:[String]
   let cells:[[String]]
   let series:[String]
@@ -105,7 +172,7 @@ private struct MachineUsageChart:View {
       }
       .contentShape(Rectangle())
       .onContinuousHover { event in
-        guard case .active(let point) = event, space.size.width > 0 else { return }
+        guard !quiet, !reduced, case .active(let point) = event, space.size.width > 0 else { return }
         let i = Int(point.x / space.size.width * CGFloat(points.count))
         if cells.indices.contains(i), selected != i { selected = i }
       }
@@ -141,7 +208,7 @@ private struct MachineUsageChart:View {
       }
       .contentShape(Rectangle())
       .onContinuousHover { event in
-        guard case .active(let point) = event, frame.size.width > 40,
+        guard !quiet, !reduced, case .active(let point) = event, frame.size.width > 40,
               point.x >= 40, point.y >= 20 else { return }
         let col = Int((point.x-40)*24/(frame.size.width-40))
         let row = Int((point.y-20)*7/(frame.size.height-20))
@@ -178,8 +245,45 @@ private struct MachineUsageChart:View {
   }
 }
 
+/// Keep measured values at capture available independently of each estimate.
+/// Empty forecast slots preserve the table's alignment across accounts.
+struct MachinePaceRows {
+  let headings:[String]
+  let rows:[[String]]
+  let details:[String]
+  let readings:[QuotaPace?]
+
+  init(columns:[String],cells:[[String]],windows:[ObjectMap],current:Bool,at now:Int) {
+    var headings = columns
+    let column = min(2,columns.count)
+    headings.insert("At current pace",at:column)
+    self.headings = headings
+    var rows = cells, details = [String](), readings = [QuotaPace?]()
+    for i in rows.indices {
+      let window = windows.indices.contains(i) ? windows[i] : [:]
+      let row = current ? ReportedPlanPace(window,localPlan:false,at:now) : nil
+      readings.append(row?.pace.reading)
+      let unavailable = window["pace"] == nil && window["paceIssue"] == nil ? "—" : "Reading expired"
+      let title = row?.pace.title ?? unavailable
+      rows[i].insert(title,at:min(column,rows[i].count))
+      if let row {
+        details.append([row.label,row.pace.detail,row.source,row.reset ?? ""]
+          .filter { !$0.isEmpty }.joined(separator:" · "))
+      } else {
+        details.append(window.isEmpty ? "No current estimate for this reading." : "A newer reading is needed.")
+      }
+    }
+    self.rows = rows
+    self.details = details
+    self.readings = readings
+  }
+}
+
 private struct MachineUsageSection:View {
   let section:ObjectMap
+  let allowsPace:(Int)->Bool
+  let explain:((String,Int)->Void)?
+  let allowanceDays:ObjectMap?
   @State private var selected:Int?
   private var cells:[[String]] { section["rows"] as? [[String]] ?? [] }
   private var columns:[String] { section["columns"] as? [String] ?? [] }
@@ -187,11 +291,61 @@ private struct MachineUsageSection:View {
     let rows = section["bars"] as? [[Any]] ?? []
     return rows.map { row in row.map { ($0 as? NSNumber)?.doubleValue } }
   }
-  private func widths(_ rows:[[String]]) -> [CGFloat] {
+  private func widths(_ rows:[[String]],columns:[String]) -> [CGFloat] {
     columns.indices.map { index in
       let widest = rows.prefix(100).compactMap { $0.indices.contains(index) ? $0[index].count : nil }.max() ?? 0
       let characters = max(columns[index].count,widest)
       return min(index == 0 ? 300 : 260,max(index == 0 ? 130 : 80,CGFloat(characters)*7.8+16))
+    }
+  }
+  private func table(_ rows:[[String]],headings:[String],focus:Int? = nil) -> some View {
+    let widths = widths(rows,columns:headings)
+    return ScrollView(.horizontal) {
+      VStack(alignment:.leading,spacing:0) {
+        line(headings,widths:widths,heading:true).background(panelEdge)
+        ScrollView(.vertical) {
+          LazyVStack(alignment:.leading,spacing:0) {
+            ForEach(rows.indices,id:\.self) { i in
+              let active = (focus ?? selected) == i
+              Button { selected = i } label: {
+                line(rows[i],widths:widths,heading:false)
+                  .background(active ? accent.opacity(0.12) : .clear)
+                  .contentShape(Rectangle())
+              }.buttonStyle(.plain)
+                .accessibilityLabel(ViewerAccessibility.row("",columns:headings,values:rows[i]))
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .accessibilityHint("Select this row for details")
+              Divider()
+            }
+          }
+        }.frame(height:min(CGFloat(rows.count)*34+5,300))
+      }.fixedSize(horizontal:true,vertical:false)
+    }
+  }
+  @ViewBuilder private func allowance(_ window:ObjectMap,profile:String,reading:QuotaPace?,at now:Int) -> some View {
+    let summary = PlanPaceText.guidance(window["planGuidance"] as? ObjectMap,at:now)
+    HStack(alignment:.firstTextBaseline) {
+      if let summary {
+        Text(verbatim:"Plan estimate · " + summary.title).fontWeight(.semibold).foregroundStyle(summary.tint)
+      }
+      if let explain, let minutes = window["minutes"] as? Int, QuotaPolicy.windows.contains(minutes),
+         let account = window["account"] as? String, FleetID.valid(account) {
+        Spacer(minLength:0)
+        Button("History & changes…") { explain(account,minutes) }
+          .accessibilityLabel("History and changes for " + profile + (minutes == 300 ? ", five hours" : ", seven days"))
+          .help("Review a read of recorded usage for this account on the selected computer.")
+      }
+    }
+    if let summary {
+      Text(verbatim:summary.detail).font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+    }
+    if let pace = PlanPaceText.current(reading,at:now) {
+      if let usual = pace.pattern {
+        Text(verbatim:usual.title + " · " + usual.context).font(.callout.weight(.medium))
+          .foregroundStyle(usual.tint).fixedSize(horizontal:false,vertical:true)
+      } else if pace.learningPattern {
+        Text("Usual pattern needs more history").font(.caption).foregroundStyle(soft)
+      }
     }
   }
   private func line(_ fields:[String],widths:[CGFloat],heading:Bool) -> some View {
@@ -207,7 +361,6 @@ private struct MachineUsageSection:View {
   }
   var body:some View {
     let rows = cells
-    let widths = widths(rows)
     let values = points
     let series = section["series"] as? [String] ?? []
     VStack(alignment:.leading,spacing:10) {
@@ -218,23 +371,33 @@ private struct MachineUsageSection:View {
       }
       if rows.isEmpty {
         Text("No readings for this selection.").foregroundStyle(soft)
+      } else if let windows = section["paceRows"] as? [ObjectMap], windows.count == rows.count {
+        TimelineView(.periodic(from:.now,by:1)) { clock in
+          let now = stamp(clock.date)
+          let data = MachinePaceRows(columns:columns,cells:rows,windows:windows,current:allowsPace(now),at:now)
+          let focus = selected.flatMap { rows.indices.contains($0) ? $0 : nil } ?? 0
+          let window = windows[focus]
+          VStack(alignment:.leading,spacing:8) {
+            if allowsPace(now) { allowance(window,profile:rows[focus].first ?? "selected account",reading:data.readings[focus],at:now) }
+            table(data.rows,headings:data.headings,focus:focus)
+            Text(verbatim:data.details[focus]).font(.callout.monospacedDigit()).foregroundStyle(soft)
+              .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+            if let reading = data.readings[focus],
+               let value = QuotaChangeText(window["explanationDisplay"] as? ObjectMap,for:reading,at:now,days:allowanceDays) {
+              Divider()
+              QuotaChangeEvidence(value:value)
+            } else if let minutes = window["minutes"] as? Int,
+                      let days = PlanDayTable(allowanceDays,minutes:minutes,reading:nil,at:now) {
+              Divider()
+              QuotaChangeEvidence(history:days)
+            }
+          }
+        }
       } else {
-        ScrollView(.horizontal) {
-          VStack(alignment:.leading,spacing:0) {
-            line(columns,widths:widths,heading:true).background(panelEdge)
-            ScrollView(.vertical) {
-              LazyVStack(alignment:.leading,spacing:0) {
-                ForEach(rows.indices,id:\.self) { i in
-                  line(rows[i],widths:widths,heading:false)
-                    .background(selected == i ? accent.opacity(0.12) : .clear)
-                    .contentShape(Rectangle())
-                    .onTapGesture { selected = i }
-                    .accessibilityElement(children:.combine)
-                  Divider()
-                }
-              }
-            }.frame(height:min(CGFloat(rows.count)*34+5,300))
-          }.fixedSize(horizontal:true,vertical:false)
+        table(rows,headings:columns)
+        if let minutes = allowanceDays?["minutes"] as? Int,
+           let days = PlanDayTable(allowanceDays,minutes:minutes,reading:nil,at:epoch()) {
+          QuotaChangeEvidence(history:days)
         }
       }
     }
@@ -245,11 +408,16 @@ struct MachineUsageContent:View {
   let display:ObjectMap
   let choose:((String,String)->Void)?
   var extra:AnyView? = nil
-  @State private var active = 0
+  var allowsPace:(Int)->Bool = { _ in false }
+  var explain:((String,Int)->Void)? = nil
+  @State private var active:Int?
 
   private var content:ObjectMap { display["usage"] as? ObjectMap ?? [:] }
   private var sections:[ObjectMap] { content["sections"] as? [ObjectMap] ?? [] }
-  private var selected:Int { sections.indices.contains(active) ? active : 0 }
+  private var selected:Int {
+    if let active, sections.indices.contains(active) { return active }
+    return sections.firstIndex { ($0["paceRows"] as? [ObjectMap])?.isEmpty == false } ?? 0
+  }
   private var notes:[String] {
     let scope = (display["notes"] as? [String] ?? []).filter { !$0.hasPrefix("--") && !$0.hasPrefix("agentmeter ") }
     return scope + (content["notes"] as? [String] ?? [])
@@ -303,7 +471,8 @@ struct MachineUsageContent:View {
         if !sections.isEmpty {
           VStack(alignment:.leading,spacing:10) {
             sectionPicker
-            MachineUsageSection(section:sections[selected]).id(selected)
+            MachineUsageSection(section:sections[selected],allowsPace:allowsPace,
+              explain:explain,allowanceDays:content["days"] as? ObjectMap).id(selected)
           }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
             .background(panelSurface,in:RoundedRectangle(cornerRadius:10))
         }

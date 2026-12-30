@@ -109,7 +109,13 @@ struct FleetControlView: View {
     }
     return rows.first { $0["id"] as? String == selection } ?? [:]
   }
-  private var forms: [ObjectMap] { selected["actions"] as? [ObjectMap] ?? [] }
+  private var forms:[ObjectMap] {
+    // Existing timer mutations must originate on the inspected timer row.
+    (selected["actions"] as? [ObjectMap] ?? []).filter { form in
+      guard let args = form["arguments"] as? [String],args.first == "preview",args.count >= 3 else { return true }
+      return !FleetToolAction.selectedTimerOperations.contains(args[2])
+    }
+  }
   private var form: ObjectMap { forms.indices.contains(action) ? forms[action] : [:] }
 
   private func review() {
@@ -234,6 +240,23 @@ private struct FleetReviewSheet: View {
   let review: FleetReview
   @Environment(\.dismiss) private var dismiss
   @State private var input: [String]
+  @State private var removeAmount = false
+  @State private var calibration = FinanceCalibration()
+  @State private var watchdog = WatchdogDraft()
+  private var settingTimer:Bool {
+    review.arguments.count == 3 && review.arguments.first == "preview" &&
+      review.arguments.last == "timer-set" && review.form["metrics"] is [ObjectMap]
+  }
+  private var calibrating:Bool {
+    review.arguments.count == 3 && review.arguments.first == "preview" &&
+      review.arguments.last == "power-calibration" && review.fields.count == 2 &&
+      review.fields[1]["optional"] as? Bool == true
+  }
+  private var amount:FinanceAmount? {
+    guard review.arguments.count == 3, review.arguments.first == "preview", review.fields.count == 1,
+          review.fields[0]["locked"] as? Bool != true else { return nil }
+    return FinanceAmount(rawValue:review.arguments[2])
+  }
   @State private var prepared: [String]?
   @State private var expires: Int?
   @State private var description: String
@@ -274,8 +297,16 @@ private struct FleetReviewSheet: View {
       }
       args += ["--expected-id",target]
     }
-    for (i,field) in review.fields.enumerated() {
-      let value = input[i].trimmingCharacters(in:.whitespacesAndNewlines)
+    let timer = settingTimer ? watchdog.review(local:false):nil
+    if settingTimer {
+      guard let timer else { return }
+      args += timer.values
+    }
+    let values = calibrating ? calibration.fleetArguments : input
+    for (i,field) in review.fields.enumerated() where !settingTimer {
+      let entered = values.indices.contains(i) ? values[i] : ""
+      let value = amount == nil ? entered.trimmingCharacters(in:.whitespacesAndNewlines)
+        : removeAmount ? "off" : FinanceAmount.decimal(input[i])
       if value.isEmpty && field["optional"] as? Bool == true { continue }
       guard !value.isEmpty, !value.hasPrefix("--"), !value.utf8.contains(0) else {
         model.message = "Check the value for " + (field["label"] as? String ?? "this field")
@@ -296,9 +327,19 @@ private struct FleetReviewSheet: View {
           model.message = "The selected installation changed. Choose a machine and review the action again."
           return
         }
-        guard FleetToolAction.matchesPreview(response,form:review.form,input:input) else {
+        guard FleetToolAction.matchesPreview(response,form:review.form,input:values) else {
           model.message = "The preview did not match the selected machine and operation. Refresh the report and review again."
           return
+        }
+        if let timer {
+          guard let proposed = timer.proposal, let raw = response["timer"] as? ObjectMap,
+                let data = try? JSONSerialization.data(withJSONObject:raw),
+                let checked = try? JSONDecoder().decode(FleetTimerEvidence.self,from:data),
+                response["operation"] as? String == timer.operation,
+                response["required"] as? String == "timer-control",checked.valid(for:proposed) else {
+            model.message = "The timer preview changed. Review the rule again."
+            return
+          }
         }
         guard args.count > 1, let request = response["request"] as? String, !request.isEmpty,
               response["phase"] as? String == "prepared",
@@ -359,7 +400,12 @@ private struct FleetReviewSheet: View {
       } else {
         Text(description).lineLimit(nil).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
       }
-      if prepared == nil {
+      if prepared == nil && settingTimer {
+        WatchdogFields(draft:$watchdog,local:false,metrics:review.form["metrics"] as? [ObjectMap])
+          .disabled(model.busy)
+      } else if prepared == nil && calibrating {
+        FinanceCalibrationFields(draft:$calibration).disabled(model.busy)
+      } else if prepared == nil {
         Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:10) {
           ForEach(review.fields.indices,id:\.self) { index in
             let field = review.fields[index]
@@ -367,8 +413,15 @@ private struct FleetReviewSheet: View {
             let choices = field["choices"] as? [String] ?? []
             let labels = field["labels"] as? [String:String] ?? [:]
             GridRow {
-              Text(label)
+              Text(amount?.label ?? label)
               if field["locked"] as? Bool == true { Text(input[index]).monospaced().textSelection(.enabled) }
+              else if let amount {
+                HStack {
+                  TextField(amount.label,text:$input[index],prompt:Text("Amount"))
+                    .textFieldStyle(.roundedBorder).disabled(removeAmount)
+                  Toggle("Remove",isOn:$removeAmount).accessibilityLabel("Remove " + amount.label)
+                }
+              }
               else if choices.isEmpty { TextField(label,text:$input[index]).textFieldStyle(.roundedBorder) }
               else {
                 Picker(label,selection:$input[index]) {
@@ -390,6 +443,8 @@ private struct FleetReviewSheet: View {
         Button(submitTitle) {
           submit()
         }.buttonStyle(.borderedProminent).tint(caution == nil ? accent:Color.red)
+          .disabled(prepared == nil && calibrating && calibration.fleetArguments.isEmpty)
+          .disabled(prepared == nil && settingTimer && watchdog.review(local:false) == nil)
       }.disabled(model.busy)
     }
     .padding(24)

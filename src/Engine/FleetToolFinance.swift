@@ -22,14 +22,91 @@ extension FleetProjection {
       guard raw["hardware"] as? Bool == false else { throw FleetTools.corrupt }
       result["hardwareEstimate"] = NSNull()
     }
-    if let budget = raw["apiBudget"] as? ObjectMap {
+    let keys = energyBudget ? ["apiBudget","localBudget","electricityBudget"] : ["apiBudget"]
+    for key in keys {
+      if raw[key] is NSNull { result[key] = NSNull(); continue }
+      guard let budget = raw[key] as? ObjectMap else { continue }
       let item = fields(budget,"limitCents warnPct")
       guard let cents = item["limitCents"] as? Int, (1...100_000_000_000).contains(cents),
             let pct = item["warnPct"] as? NSNumber, pct.doubleValue > 0, pct.doubleValue <= 100 else {
         throw FleetTools.corrupt
       }
-      result["apiBudget"] = item
-    } else if raw["apiBudget"] is NSNull { result["apiBudget"] = NSNull() }
+      result[key] = item
+    }
+    if energyBudget {
+      if raw["idleWatts"] is NSNull, raw["loadWatts"] is NSNull {
+        result["idleWatts"] = NSNull()
+        result["loadWatts"] = NSNull()
+      } else if raw["idleWatts"] != nil || raw["loadWatts"] != nil {
+        guard let idle = QuotaPolicy.number(raw["idleWatts"]), let load = QuotaPolicy.number(raw["loadWatts"]),
+              FinanceSettings.Local.validCalibration(idle.doubleValue,load.doubleValue) else { throw FleetTools.corrupt }
+        result["idleWatts"] = idle
+        result["loadWatts"] = load
+      }
+      if raw["monthlyKWhBudget"] is NSNull { result["monthlyKWhBudget"] = NSNull() }
+      else if let value = raw["monthlyKWhBudget"] {
+        guard let n = QuotaPolicy.number(value), FinanceSettings.Local.validLimit(n.doubleValue) else {
+          throw FleetTools.corrupt
+        }
+        result["monthlyKWhBudget"] = n
+      }
+    }
+    return result
+  }
+
+  // The host calendar defines the elapsed month and the prior complete days.
+  // Only typed numeric evidence and known states may cross the cost grant.
+  private func energyPlan(_ input:ObjectMap,finance:ObjectMap,source:String?) throws -> ObjectMap {
+    var result = fields(input,"periodEnd elapsedPct usedKWh minimumKWh limitKWh rateDays rateSeconds rateKWhPerDay projectedKWh observedAt rateFrom rateUntil warnPct usedPct minimumPct sampledKWh sampledPct allowanceToDateKWh remainingKWh dailyAllowanceKWh exhaustsAt")
+    let coverage = ["configured-month":"entered","recorded-requests":"recorded","partial-requests":"partial",
+                    "modeled-runtime":"estimated","partial-runtime":"partial","unknown":"unknown"]
+    guard let source, input["source"] as? String == source,
+          input["coverage"] as? String == coverage[source],
+          let state = allowed(input["state"],["off","unknown","reached","projected","near","partial","below"]),
+          let rate = allowed(input["rateState"],["closed-month","meter-only","modeled","partial","unknown","insufficient-history","estimate","idle"]),
+          let from = QuotaPolicy.number(finance["from"]) as? Int,
+          let until = QuotaPolicy.number(finance["until"]) as? Int,
+          let end = result["periodEnd"] as? Int, from >= 0, from < until, until <= end,
+          end-from <= 32*86400, let days = result["rateDays"] as? Int, (0...14).contains(days),
+          let seconds = result["rateSeconds"] as? Int, (0...15*86400).contains(seconds),
+          let elapsed = (result["elapsedPct"] as? NSNumber)?.doubleValue, (0...100).contains(elapsed),
+          result.values.allSatisfy({ (($0 as? NSNumber)?.doubleValue ?? 0) >= 0 }) else { throw FleetTools.corrupt }
+    let used = (result["usedKWh"] as? NSNumber)?.doubleValue
+    let local = finance["local"] as? ObjectMap
+    let complete = ["configured-month","recorded-requests","modeled-runtime"].contains(source)
+    guard (used != nil) == complete, used == QuotaPolicy.number(local?["kWh"])?.doubleValue,
+          (source == "partial-requests") == (result["minimumKWh"] is NSNumber),
+          (source == "recorded-requests" || source == "partial-requests") == (result["observedAt"] != nil),
+          (rate == "closed-month") == (until == end) else { throw FleetTools.corrupt }
+    if let limit = result["limitKWh"] as? NSNumber {
+      guard FinanceSettings.Local.validLimit(limit.doubleValue), state != "off",
+            (result["remainingKWh"] is NSNumber) == complete, (result["usedPct"] is NSNumber) == complete,
+            (result["dailyAllowanceKWh"] is NSNumber) == (complete && until < end),
+            (result["sampledKWh"] is NSNumber) == (source == "partial-runtime"),
+            (result["sampledPct"] is NSNumber) == (source == "partial-runtime") else { throw FleetTools.corrupt }
+    } else if state != "off" || result["remainingKWh"] != nil || result["sampledKWh"] != nil {
+      throw FleetTools.corrupt
+    }
+    if days > 0 {
+      guard source == "recorded-requests", let first = result["rateFrom"] as? Int,
+            let last = result["rateUntil"] as? Int, from <= first, first < last,
+            last <= until, last-first == seconds else { throw FleetTools.corrupt }
+    } else if seconds != 0 || result["rateFrom"] != nil || result["rateUntil"] != nil { throw FleetTools.corrupt }
+    let estimated = rate == "estimate" || rate == "idle"
+    guard !estimated || (days >= 3 && until < end && source == "recorded-requests"),
+          (state == "projected") == (result["exhaustsAt"] != nil),
+          estimated == (result["rateKWhPerDay"] is NSNumber),
+          estimated == (result["projectedKWh"] is NSNumber) else { throw FleetTools.corrupt }
+    if let at = result["observedAt"] {
+      guard let t = at as? Int, (from..<until).contains(t) else { throw FleetTools.corrupt }
+    }
+    if let at = result["exhaustsAt"] {
+      guard state == "projected", estimated, let t = at as? Int, t > until, t <= end else { throw FleetTools.corrupt }
+    }
+    result["coverage"] = coverage[source]
+    result["source"] = source
+    result["state"] = state
+    result["rateState"] = rate
     return result
   }
 
@@ -45,7 +122,33 @@ extension FleetProjection {
     }
     if let local = raw["local"] as? ObjectMap {
       var energy = fields(local,"records tokens energyRecords energyObservations recordedWh kWh usdPerKWh electricityUSD amortizationUSD operatingUSD minimumOperatingUSD incompleteHistory")
-      energy["energySource"] = allowed(local["energySource"],["configured-month","recorded-requests","partial-requests","unknown"])
+      var sources:Set<String> = ["configured-month","recorded-requests","partial-requests","unknown"]
+      if energyBudget { sources.formUnion(["modeled-runtime","partial-runtime"]) }
+      energy["energySource"] = allowed(local["energySource"],sources)
+      if energyBudget, let plan = local["energyBudget"] as? ObjectMap {
+        energy["energyBudget"] = try energyPlan(plan,finance:raw,source:energy["energySource"] as? String)
+        if local["modeledWh"] != nil {
+          let sample = fields(local,"modeledWh modeledSeconds modeledAt modeledCoveragePct modeledElectricityUSD")
+          guard let source = local["modeledSource"] as? String, PowerSample.Source(rawValue:source) != nil,
+                let partial = local["modeledPartial"] as? NSNumber, isBoolean(partial),
+                let from = raw["from"] as? Int, let until = raw["until"] as? Int,
+                let at = sample["modeledAt"] as? Int, (from..<until).contains(at),
+                let wh = (sample["modeledWh"] as? NSNumber)?.doubleValue, wh >= 0,
+                let seconds = (sample["modeledSeconds"] as? NSNumber)?.doubleValue,
+                seconds > 0, seconds <= Double(until-from)+0.001,
+                wh <= PowerSample.maximum*seconds/3600+0.000001,
+                let pct = (sample["modeledCoveragePct"] as? NSNumber)?.doubleValue,
+                abs(pct-min(100,100*seconds/Double(until-from))) < 0.000001,
+                partial.boolValue || Double(until-from)-seconds <= 0.001 else { throw FleetTools.corrupt }
+          energy.merge(sample) { _,new in new }
+          energy["modeledSource"] = source
+          energy["modeledPartial"] = partial
+        }
+        if let origin = energy["energySource"] as? String, ["modeled-runtime","partial-runtime"].contains(origin) {
+          guard energy["modeledPartial"] as? Bool == (origin == "partial-runtime"),
+                (energy["kWh"] is NSNumber) == (origin == "modeled-runtime") else { throw FleetTools.corrupt }
+        }
+      }
       if query.details, let options = local["alternatives"] as? [ObjectMap] {
         energy["alternatives"] = try options.prefix(query.limit).map { source -> ObjectMap in
           var item = fields(source,Self.costs+" differenceUSD")
@@ -74,7 +177,8 @@ extension FleetProjection {
                   let at = QuotaPolicy.number(raw["asOf"]) as? Int,
                   let until = QuotaPolicy.number(raw["until"]) as? Int,
                   (1...4_102_444_800).contains(at), until > 0, until <= at+1 else { throw FleetTools.corrupt }
-            item["windows"] = try FleetPlanWindows.project(source["windows"],at:at,historical:until <= at)
+            item["windows"] = try FleetPlanWindows.project(source["windows"],at:at,historical:until <= at,
+              includePace:quotaPace,accounts:item["accounts"] as? Int)
           }
           return item
         }
@@ -82,11 +186,23 @@ extension FleetProjection {
       }
       result["subscriptions"] = fees
     }
-    if let budgets = raw["budgets"] as? [ObjectMap] {
+    if let all = raw["budgets"] as? [ObjectMap] {
+      let budgets = energyBudget ? all : all.filter { $0["basis"] as? String != "electricity" }
       let projected = try budgets.prefix(query.limit).map { source -> ObjectMap in
         var item = fields(source,"limitUSD warnPct usedUSD usedPct unpricedRecords projectedUSD minimumUSD minimumPct")
         item["state"] = allowed(source["state"],["unknown","reached","projected","near","partial","below"])
-        item["basis"] = allowed(source["basis"],["api","subscriptions","billing","local"])
+        item["basis"] = allowed(source["basis"],["api","subscriptions","billing","local","electricity"])
+        if energyBudget, let basis = item["basis"] as? String, ["electricity","local"].contains(basis) {
+          let more = fields(source,"remainingUSD allowanceToDateUSD dailyAllowanceUSD exhaustsAt")
+          guard more.values.allSatisfy({ (($0 as? NSNumber)?.doubleValue ?? 0) >= 0 }) else { throw FleetTools.corrupt }
+          if let value = more["exhaustsAt"] {
+            guard let when = value as? Int, let start = raw["until"] as? Int,
+                  let plan = (result["local"] as? ObjectMap)?["energyBudget"] as? ObjectMap,
+                  let end = plan["periodEnd"] as? Int, when > start, when <= end,
+                  item["state"] as? String == "projected" else { throw FleetTools.corrupt }
+          }
+          item.merge(more) { _,new in new }
+        }
         item["project"] = try secret(source["project"],section:"project")
         return item
       }
@@ -102,7 +218,8 @@ extension FleetProjection {
 enum FleetPlanWindows {
   private static let lifetimes = Set((0...3).map { Int(am_quota_lifetime(Int32($0))) })
 
-  static func project(_ input:Any?,at now:Int,historical:Bool) throws -> [ObjectMap] {
+  static func project(_ input:Any?,at now:Int,historical:Bool,includePace:Bool = false,
+                      accounts:Int? = nil) throws -> [ObjectMap] {
     guard let windows = input as? [ObjectMap], windows.count == QuotaPolicy.windows.count else {
       throw FleetTools.corrupt
     }
@@ -146,6 +263,18 @@ enum FleetPlanWindows {
         }
       default: throw FleetTools.corrupt
       }
+      // Older controllers validate the exact set of fields they know.
+      // Only a negotiated live read holding both grants can add an estimate.
+      if includePace {
+        if let issue = window["paceIssue"] as? String {
+          guard window["pace"] == nil,
+                (issue == "multiple-accounts" && state == "fresh" && (accounts ?? 0) > 1) ||
+                (issue == "conflict" && state == "conflict") else { throw FleetTools.corrupt }
+          item["paceIssue"] = issue
+        } else {
+          item["pace"] = try FleetQuotaPace.project(window["pace"],window:item,at:now)
+        }
+      }
       return item
     }
     // No five-hour cap is meaningful only with matching fresh weekly evidence.
@@ -160,7 +289,28 @@ enum FleetPlanWindows {
   static func earliestDeadline(_ report:ObjectMap) -> Int? {
     let subscriptions = report["subscriptions"] as? ObjectMap
     let plans = subscriptions?["plans"] as? [ObjectMap] ?? []
-    return plans.flatMap { $0["windows"] as? [ObjectMap] ?? [] }.compactMap { $0["validUntil"] as? Int }.min()
+    let windows = plans.flatMap { $0["windows"] as? [ObjectMap] ?? [] }
+    return windows.flatMap { row in
+      [row["validUntil"] as? Int,(row["pace"] as? ObjectMap)?["validUntil"] as? Int].compactMap { $0 }
+    }.min()
+  }
+
+  static func present(_ report:inout ObjectMap,at now:Int,stale:Bool,freshUntil:Int) {
+    guard var fees = report["subscriptions"] as? ObjectMap,
+          var plans = fees["plans"] as? [ObjectMap] else { return }
+    for index in plans.indices {
+      plans[index]["planGuidance"] = nil
+      FleetQuotaPace.present(&plans[index],at:now,stale:stale,freshUntil:freshUntil)
+      guard !stale, now < freshUntil, var windows = plans[index]["windows"] as? [ObjectMap] else { continue }
+      for i in windows.indices where windows[i]["paceIssue"] != nil {
+        windows[i]["paceValidUntil"] = min(freshUntil,windows[i]["validUntil"] as? Int ?? freshUntil)
+        windows[i]["paceDisplay"] = FinancePlanPace.display(windows[i],at:now)
+      }
+      plans[index]["windows"] = windows
+      plans[index]["planGuidance"] = FinancePlanPace.guidance(windows,at:now)
+    }
+    fees["plans"] = plans
+    report["subscriptions"] = fees
   }
 }
 

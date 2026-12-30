@@ -1,4 +1,5 @@
 import SwiftUI
+import AgentMeterCore
 
 /// An injected transport for the real dashboard and its offscreen previews.
 /// These identities, rates and storage measurements are entirely synthetic.
@@ -8,6 +9,13 @@ final class MachineDashboardPanels {
   let replacement = String(repeating:"b",count:32)
   let linux = String(repeating:"c",count:32)
   var access = "authorized"
+  var supportsExplanation = true
+  var wrongExplanation = false
+  var wrongTimerScopes = false
+  var includeTimers = false
+  var supportsTimers = true
+  var quotaRefilled = false
+  var quotaRevision:String { quotaRefilled ? "34b5" : "6e27" }
   var replaced = false
   var offline = false
   var noCache = false
@@ -16,6 +24,9 @@ final class MachineDashboardPanels {
   var failLive = false
   var denyLive = false
   var omitStorageRange = false
+  var emptyProcessScan:Bool?
+  var includeService = false
+  var includePower = false
   private let lock = NSLock()
   private var log = [[String]]()
   var requests:[[String]] {
@@ -34,7 +45,7 @@ final class MachineDashboardPanels {
     let recent = !stale && managed
     let source = platform == "Windows" ? "process transfers" : "process storage"
     let host = FleetTimeline.Host(id:alias,machineID:identity,platform:platform,timestamp:at,state:state,
-                                  version:identity == nil ? "0.4.0":"0.8.1",route:route,cached:true)
+                                  version:identity == nil ? "0.4.0":String(AM_VERSION),route:route,cached:true)
     let preview = FleetDashboardPreview(host:host,report:nil,now:now,fresh:!stale)
     var metrics:ObjectMap = ["fresh":!stale,"timestamp":at,"ageSeconds":now-at,"platform":platform,
         "busy":3,"jobs":5,"workers":2,"linked":7,"writeBasis":source,"aiCPUPercent":11.3,
@@ -48,9 +59,9 @@ final class MachineDashboardPanels {
       metrics["readBytesPerSecond"] = 4_500_000
       metrics["runtimeMemoryBytes"] = 2_080_000_000
       metrics["aiMemoryBytes"] = 6_520_000_000
-      metrics["aiCPUPercent"] = 28.6
+      metrics["aiCPUPercent"] = 18.6
       metrics["history"] = [[at-180,182,4_070_000_000,3_200_000,83],[at-120,241,5_180_000_000,5_000_000,112],
-                             [at-60,326,6_720_000_000,6_100_000,175],[at,286,6_520_000_000,5_800_000,142]]
+                             [at-60,326,6_720_000_000,6_100_000,175],[at,186,6_520_000_000,5_800_000,142]]
     } else if identity == nil {
       metrics["totalTokens"] = 240_000
       metrics["aiMemoryBytes"] = 1_200_000_000
@@ -62,6 +73,32 @@ final class MachineDashboardPanels {
       metrics["history"] = [[at-120,18,900_000_000,840_000,0],[at-60,51,1_240_000_000,970_000,0],
                              [at,34,1_200_000_000,610_000,0]]
     }
+    metrics["physicalBytes"] = 16_000_000_000
+    metrics["availableBytes"] = 6_720_000_000
+    metrics["diskReadBytesPerSecond"] = 24_000_000
+    metrics["freshUntil"] = at+151
+    metrics["systemHistory"] = Self.systemHistory(at)
+    if includePower {
+      let loads = Self.powerLoads(at)
+      var hour = PowerEnergy(from:at+1-3600,until:at+1)
+      for load in loads { hour.add(load) }
+      metrics["power"] = loads.last?.power?.json
+      metrics["powerEnergy"] = hour.json
+      metrics["powerHistory"] = loads.compactMap { MachineReport.powerPoint($0.power,at:$0.t) }
+    }
+    if let complete = emptyProcessScan {
+      for key in ["aiCPUPercent","aiMemoryBytes","readBytesPerSecond","writeBytesPerSecond","runtimeMemoryBytes",
+                  "directWriteBytesPerSecond","childWriteBytesPerSecond","history"] { metrics[key] = nil }
+      for key in ["busy","jobs","workers","linked","measured"] { metrics[key] = 0 }
+      metrics["noAIDetected"] = complete
+      if includeService {
+        metrics["services"] = [["id":"ollama.service","cpuPercent":4.1,"memoryBytes":2_800_000_000,
+                                 "readBps":21_000,"writeBps":16_000] as ObjectMap]
+      }
+    }
+    let waiting:ObjectMap = stale ? ["state":"stale","count":NSNull()] :
+      ["state":"current","count":2,"observed":at,"validUntil":at+91,"oldestWaitSince":at-90,
+       "summary":"Claude · 2 waiting · oldest 1m 42s"]
     var pages = ObjectMap()
     for name in FleetDashboard.primary {
       var page = preview.page(name,shared:metrics,subtitle:platform + " · " + alias)
@@ -71,6 +108,7 @@ final class MachineDashboardPanels {
       page["arguments"] = query.arguments
       page["automatic"] = recent && ["authorized","unknown"].contains(access)
       page["access"] = managed ? access : "blocked"
+      if name == .agents { page["waiting"] = waiting }
       if name.titles.area == "Usage" { page["usage"] = MachineUsagePanel.shared(page:name.titles.page,report:metrics) }
       if [.agents,.tree,.impactLive,.diskLive].contains(name) {
         page["activity"] = FleetActivityPresentation.shared(name,report:metrics)
@@ -78,11 +116,13 @@ final class MachineDashboardPanels {
       page["system"] = FleetSystemPresentation.shared(name,report:metrics)
       pages[name.titles.area + "/" + name.titles.page] = page
     }
-    return ["host":alias,"label":alias,"platform":platform,"state":state,"timestamp":at,"connection":route,
+    var result:ObjectMap = ["host":alias,"label":alias,"platform":platform,"state":state,"timestamp":at,"connection":route,
             "detail":platform + " · " + FleetDashboard.source(route),"overview":preview.overview(metrics),
             "version":host.version ?? "","local":false,"machineID":identity as Any? ?? NSNull(),"selectionKey":key,
             "mode":managed ? "managed" : "report","enrolled":managed,"role":"operator","controlRoute":recent,
-            "readRoute":recent,"sharedReport":metrics,"pages":pages]
+            "readRoute":recent,"sharedReport":metrics,"pages":pages,"waiting":waiting,"quotaRevision":quotaRevision]
+    if includeTimers,identity != nil { result["timers"] = TimerSummary(Self.timerRows(at:at),now:at).json }
+    return result
   }
 
   func roster() -> ObjectMap {
@@ -97,6 +137,10 @@ final class MachineDashboardPanels {
     lock.lock()
     log.append(args)
     lock.unlock()
+    if args.first == "doctor" {
+      precondition(args == ["doctor","--json"] || args == ["doctor","--json","--machine",id])
+      return checks(remote:args.count == 4)
+    }
     if args.starts(with:["manage","list","--dashboard"]) {
       let selected = args.count == 6 && args[3] == "--selected" ? args[4] : nil
       precondition(args == ["manage","list","--dashboard"] + (selected.map { ["--selected",$0] } ?? []) + ["--json"])
@@ -112,6 +156,14 @@ final class MachineDashboardPanels {
       let tools = FleetToolQuery.Name.allCases.map { name -> ObjectMap in
         var tool = name.catalog
         tool["access"] = access
+        if !supportsExplanation && name == .quotas {
+          tool["unavailableSwitches"] = ["--explain":FleetTools.explanationRequirement]
+        }
+        if !supportsTimers && name == .timers {
+          tool["access"] = "blocked"
+          tool["unsupportedReason"] = FleetTools.timerRequirement
+          tool["description"] = FleetTools.timerRequirement
+        }
         if omitStorageRange && name == .storage { tool["range"] = false }
         if access == "authorized" { tool["expiresAt"] = now+600 }
         return tool
@@ -121,7 +173,8 @@ final class MachineDashboardPanels {
          "requiresPreview":true,"requiresAll":operation.requiresAll]
       }
       return ["host":"msi","machineID":replaced ? replacement:id,"tools":tools,"actions":actions,
-              "controlRoute":!offline,"enrolled":true,"reason":offline ? "Cached reports only." : ""]
+              "controlRoute":!offline,"enrolled":true,"reason":offline ? "Cached reports only." : "",
+              "quotaRevision":quotaRevision]
     }
     precondition(args[1] == "inspect")
     let options = try FleetControlCommand.Options(Array(args.dropFirst()))
@@ -132,24 +185,71 @@ final class MachineDashboardPanels {
     if denyLive && source == "live" { throw FleetOperator.denied }
     if failLive && source == "live" { throw EngineFailure("No connection.") }
     let sampled = source == "live" ? now : now-180
-    let meta:ObjectMap = ["host":"msi","machineID":wrongResult ? replacement:id,"platform":"Windows",
-        "version":"0.8.1","sampledAt":sampled,"freshUntil":sampled+151,"expiresAt":now+600,
-        "source":source,"permission":query.permission.rawValue,"stale":source == "cached"]
+    var meta:ObjectMap = ["host":"msi","machineID":wrongResult ? replacement:id,"platform":"Windows",
+        "version":supportsExplanation ? String(AM_VERSION):"0.8.1","sampledAt":sampled,"freshUntil":sampled+151,"expiresAt":now+600,
+        "source":source,"permission":query.permission.rawValue,"stale":source == "cached","quotaRevision":quotaRevision]
     var report:ObjectMap = [:]
-    if query.name == .storage { report = storage }
+    if query.name == .timers {
+      let selected = query.selections?["--timer"]
+      let rows = Self.timerRows(at:sampled).filter {
+        (query.timerDetails || $0.watch == nil) && (selected == nil || selected == $0.id)
+      }
+      let offset = query.selections?["--offset"].flatMap(Int.init) ?? 0
+      let payload:ObjectMap = ["asOf":sampled,"summary":TimerSummary(rows,now:sampled).json,"matches":rows.count,
+          "rows":rows.dropFirst(offset).prefix(query.limit).map { $0.json(at:sampled) }]
+      report = try FleetToolTimers.project(payload,query:query,at:sampled)
+      FleetToolTimers.present(&report,query:query,at:now,stale:source == "cached")
+      meta["freshUntil"] = FleetToolTimers.cutoff(report,until:sampled+91)
+      meta["permissions"] = wrongTimerScopes ? ["timers"] : query.combinedScopes
+    }
+    else if query.name == .storage { report = storage }
     else if query.name == .writers { report = storage["writerDetails"] as? ObjectMap ?? [:] }
     else if [.diskLive,.impactLive].contains(query.name) {
+      report["asOf"] = sampled
+      if includePower { report["power"] = Self.powerLoads(sampled).last?.power?.json }
       report["sampleSeconds"] = 5
       report["cores"] = 8
       report["impact"] = ["cpuPct":11.3,"memoryBytes":3_400_000_000,"directWriteBps":800_000,
                           "childWriteBps":5_000_000,"writeBps":5_800_000,"diskWriteBps":9_000_000,
-                          "readBps":3_200_000,"cpuSamples":2,"writeSamples":2,"linkedProcesses":2]
+                          "readBps":3_200_000,"cpuSamples":2,"writeSamples":2,"linkedProcesses":2,
+                          "systemCPUPercent":27.1,"availableBytes":6_720_000_000,"physicalBytes":16_000_000_000,
+                          "diskReadBps":24_000_000]
       report["rows"] = [["name":"codex","provider":"Codex","child":false,"writeBps":800_000,"cpuPct":3.1,
                          "memoryBytes":1_300_000_000,"readBps":1_000_000,"read":5_000_000,"written":4_000_000],
                         ["name":"rustc","provider":"Codex","child":true,"writeBps":5_000_000,"cpuPct":8.2,
                          "memoryBytes":2_100_000_000,"readBps":2_200_000,"read":11_000_000,"written":25_000_000]]
+      if let complete = emptyProcessScan {
+        report["impact"] = ["systemCPUPercent":27.1,"availableBytes":6_720_000_000,
+                            "physicalBytes":16_000_000_000,"diskReadBps":24_000_000,"diskWriteBps":9_000_000,
+                            "linkedProcesses":0,"cpuSamples":0,"noAIDetected":complete] as ObjectMap
+        report["rows"] = [ObjectMap]()
+      }
     }
     if query.name.titles.area == "Usage" { report = Self.usage(query.name,now:sampled) }
+    if query.name == .quotas {
+      report["selections"] = wrongExplanation ? [:] : query.selections
+      if quotaRefilled, var windows = report["windows"] as? [ObjectMap] {
+        let refill = Sample(provider:0,minutes:300,used:0,reset:sampled+5700,time:sampled-25,profileKey:keys[0])
+        windows[0]["usedPct"] = refill.used
+        windows[0]["remainingPct"] = refill.leftPct
+        windows[0]["pace"] = QuotaPace.estimate([refill],through:refill,at:sampled)?.json
+        report["windows"] = windows
+      }
+      if let account = query.selections?["--account"], let windows = report["windows"] as? [ObjectMap] {
+        report["windows"] = windows.filter { $0["account"] as? String == account }
+      }
+      if query.explainQuota, let account = query.selections?["--account"],
+         let windows = report["windows"] as? [ObjectMap] {
+        let span = query.by == "5h" ? 300:10080
+        var focused = windows.filter { $0["account"] as? String == account && $0["minutes"] as? Int == span }
+        for i in focused.indices { focused[i]["account"] = focused[i]["provider"] as? String == "Codex" ? "CX":"CC" }
+        QuotaExplanation.attach(&focused,at:sampled,readings:QuotaReadings([0,1],now:sampled,latest:false,explaining:true))
+        for i in focused.indices { focused[i]["account"] = account }
+        report["windows"] = focused
+      }
+      FleetQuotaPace.present(&report,at:now,stale:source == "cached",freshUntil:sampled+151)
+      FleetQuotaPace.plans(&report,at:now)
+    }
     report["tool"] = query.name.rawValue
     report["fleet"] = meta
     var display = FleetToolDisplay(query:query,result:report)
@@ -164,6 +264,25 @@ final class MachineDashboardPanels {
                     cpu:62.4,memory:2_400_000_000,written:4_850_000,direct:3_000_000,children:1_850_000,
                     other:nil,visible:12,sampled:10)
     local.impact = Impact(load:load,rows:[],notes:[])
+    if includePower {
+      local.trend = Self.powerLoads(now)
+      local.impact = Impact(load:local.trend.last!,rows:[],notes:[])
+    }
+    if let complete = emptyProcessScan {
+      local.trend = Self.systemHistory(now).map { point -> Load in
+        var sample = Load(t:point[0],seconds:5,cores:8,physical:16_000_000_000,
+                          systemCPU:Double(point[1])/10.0,swap:0,thermal:"Nominal",
+                          direct:nil,children:nil,other:nil,visible:21,sampled:15)
+        sample.diskRead = point[3]*5
+        sample.diskWrite = point[4]*5
+        sample.measuredCPU = 0
+        sample.linked = 0
+        sample.availableMemory = point[2]
+        sample.processScopeComplete = complete
+        return sample
+      }
+      local.impact = Impact(load:local.trend.last!,rows:[],notes:[])
+    }
     store.data = local
     store.dashboardVisible = true
     store.machineQuery = query
@@ -171,6 +290,36 @@ final class MachineDashboardPanels {
     if let machine { store.chooseMachine(store.machines.rows.first { $0.host == machine }!.id) }
     store.navigate(page)
     return store
+  }
+
+  static func systemHistory(_ at:Int) -> [[Int]] {
+    var result = [[Int]]()
+    for index in 0..<22 {
+      let cpu = [128,192,358,420,288,166,185,243,336,240,249,271][index%12]
+      let available = 6_720_000_000 + (index%7)*42_000_000
+      let reads = 24_000_000 + (index%3)*17_000_000
+      result.append([at-(21-index)*60,cpu,available,reads,9_000_000+(index%5)*4_000_000])
+    }
+    result[21] = [at,271,6_720_000_000,24_000_000,9_000_000]
+    return result
+  }
+
+  static func powerLoads(_ at:Int) -> [Load] {
+    (0..<16).reversed().map { i -> Load in
+      var load = Load(t:at-i*60,seconds:60,cores:8,physical:16_000_000_000,
+        systemCPU:27.1,swap:0,thermal:"Nominal",cpu:90.4,memory:3_400_000_000,
+        direct:48_000_000,children:300_000_000,other:nil,visible:21,sampled:15)
+      load.linked = 2
+      load.measuredCPU = 2
+      load.availableMemory = 6_720_000_000
+      load.read = 192_000_000
+      load.written = 348_000_000
+      load.diskRead = 1_440_000_000
+      load.diskWrite = 540_000_000
+      load.power = PowerSample(systemW:Double(41+(i*11)%13),source:.modeled,localW:8,clientW:2,
+                               localChildW:1,clientChildW:2)
+      return load
+    }
   }
 
   func windowsExample(_ original:ObjectMap) -> ObjectMap {
@@ -221,7 +370,67 @@ extension MachineDashboardPanels {
       return model
     }
     let demo = MachineDashboardPanels()
+    verifyAllowances(at:demo.now)
+    verifyFinanceAmounts(at:demo.now)
+    try verifyDayHistory(demo)
+    try verifyWatchdogs()
+    verifyDeveloperChecks()
+    let account = String(repeating:"1",count:32)
+    let quotaDemo = MachineDashboardPanels()
+    let quotaStore = quotaDemo.dashboard(.quotas)
+    let quotaModel = open(quotaStore.machines.active!,store:quotaStore,fixture:quotaDemo)
+    let ticket = quotaModel.generation
+    precondition(quotaModel.canExplainQuota && !quotaDemo.requests.contains { $0.contains("--explain") })
+    quotaModel.reviewQuotaChange(demo.id,minutes:300,generation:ticket)
+    precondition(quotaModel.review == nil)
+    quotaModel.reviewQuotaChange(account,minutes:300,generation:ticket)
+    precondition(quotaModel.review?.arguments.contains("--explain") == true)
+    quotaModel.review = nil
+    precondition(quotaModel.snapshot != nil && quotaModel.path.isEmpty && quotaDemo.live == 1)
+    quotaModel.reviewQuotaChange(account,minutes:300,generation:ticket)
+    quotaModel.confirm(quotaModel.review!)
+    settle(quotaModel)
+    precondition(quotaDemo.live == 2 && quotaModel.path.count == 1 && !quotaModel.automaticRead(at:quotaDemo.now))
+    let explained = quotaModel.snapshot?["windows"] as? [ObjectMap] ?? []
+    precondition(explained.count == 1 && explained[0]["account"] as? String == account)
+    precondition(explained[0]["explanationDisplay"] is ObjectMap && explained[0]["planGuidance"] is ObjectMap)
+    quotaModel.goBack()
+    settle(quotaModel)
+    quotaModel.reviewQuotaChange(account,minutes:10080,generation:ticket)
+    precondition(quotaModel.review == nil)
+    quotaModel.reviewQuotaChange(account,minutes:10080,generation:quotaModel.generation)
+    precondition(quotaModel.review?.arguments.contains("7d") == true)
+    quotaDemo.wrongExplanation = true
+    quotaModel.confirm(quotaModel.review!)
+    settle(quotaModel)
+    precondition(quotaModel.snapshot == nil && quotaModel.message.contains("explanation"))
+    quotaDemo.wrongExplanation = false
+    quotaDemo.supportsExplanation = false
+    let legacy = open(quotaStore.machines.active!,store:quotaStore,fixture:quotaDemo)
+    precondition(!legacy.canExplainQuota && legacy.snapshot != nil)
+    let renewal = MachineDashboardPanels()
+    let renewalStore = renewal.dashboard(.quotas)
+    let renewalModel = open(renewalStore.machines.active!,store:renewalStore,fixture:renewal)
+    renewalModel.reviewQuotaChange(account,minutes:300,generation:renewalModel.generation)
+    renewalModel.confirm(renewalModel.review!)
+    settle(renewalModel)
+    let originalRequests = renewal.requests.count
+    renewalModel.quotaChanged(renewal.quotaRevision)
+    precondition(renewal.requests.count == originalRequests)
+    renewal.quotaRefilled = true
+    renewalStore.machines.replace(renewal.roster(),now:renewal.now)
+    let updatedHost = renewalStore.machines.active!
+    renewalModel.quotaChanged(updatedHost.quotaRevision,observedAt:updatedHost.timestamp)
+    precondition(renewalModel.snapshot == nil && renewalModel.selection.filters["--explain"] == nil)
+    settle(renewalModel)
+    let renewed = (renewalModel.snapshot?["windows"] as? [ObjectMap])!.first!
+    precondition(renewed["remainingPct"] as? Double == 100 && renewed["explanationDisplay"] == nil)
+    precondition(PlanPaceText.reported(renewed,at:renewal.now)?.state == "insufficient")
+    precondition(renewal.requests.dropFirst(originalRequests).allSatisfy { !$0.contains("--explain") })
+    print("PASS • managed early refill replaces the forecast without replaying the explanation")
+    print("PASS • explicit account explanation, cancellation, changed report, wrong response and older reporter")
     let store = demo.dashboard(.storage)
+    verifyReporterSetup(store.data!.impact!,at:demo.now)
     let msi = store.machines.rows[0], builder = store.machines.rows[1], archive = store.machines.rows[2]
     precondition(store.machines.title == "msi" && !store.showingLocalPage && msi.managed)
     precondition(builder.host == "builder" && !builder.managed && builder.platform == "Linux")
@@ -270,6 +479,92 @@ extension MachineDashboardPanels {
       model.stop()
     }
     precondition(demo.live == FleetDashboard.primary.count && demo.live == 14)
+    let powerLoads = Self.powerLoads(demo.now)
+    let energy = PowerPresentation.history(powerLoads,from:demo.now+1-3600,until:demo.now+1)!
+    precondition((energy["energy"] as? String)?.hasSuffix(" Wh") == true)
+    precondition((energy["chart"] as? ObjectMap)?["style"] as? String == "W")
+    precondition((energy["rows"] as? [ObjectMap])?.contains { $0["title"] as? String == "Other system" } == true)
+    precondition(PowerPresentation.history([],from:demo.now-3600,until:demo.now) == nil)
+    let instantaneous = PowerPresentation.local(powerLoads.last!,now:demo.now)!
+    precondition(instantaneous["watts"] as? String == "41 W" && instantaneous["local"] as? String == "9 W")
+    precondition(Plot("Power",accent,[],"W").label(41) == "41 W")
+    let powered = MachineDashboardPanels()
+    powered.includePower = true
+    let powerStore = powered.dashboard(.performance)
+    let installed = powerStore.machines.active!
+    let localPanel = FleetActivityPresentation.local(powerStore.data!.impact!,platform:"macOS",disk:false,
+                                                     at:powered.now,history:powerStore.data!.trend)!
+    let powerModel = open(installed,store:powerStore,fixture:powered)
+    let managedPanel = (powerModel.snapshot?["display"] as? ObjectMap)?["activity"] as? ObjectMap
+    let sharedPanel = powerStore.machines.rows[1].display(.performance)?["activity"] as? ObjectMap
+    for panel in [localPanel,managedPanel,sharedPanel] {
+      let reading = panel?["power"] as? ObjectMap
+      precondition(reading?["watts"] as? String == "41 W")
+      precondition((reading?["rows"] as? [ObjectMap])?.contains { $0["value"] as? String == "28 W" } == true)
+    }
+    for panel in [localPanel,sharedPanel] {
+      let reading = panel?["power"] as? ObjectMap
+      precondition(reading?["energy"] as? String == energy["energy"] as? String)
+      precondition(((reading?["chart"] as? ObjectMap)?["points"] as? [ObjectMap])?.count == 16)
+    }
+    var selectedPower = installed.decorate(powerModel.snapshot!,page:.performance)
+    let supplement = MachineResourcePlots.source(managedPanel!,report:selectedPower,now:powered.now)
+    precondition((supplement["sharedEnergy"] as? String)?.contains("Shared energy") == true)
+    precondition(MachineResourcePlots.source(managedPanel!,report:selectedPower,now:powered.now+91).isEmpty)
+    selectedPower["summaryMachineID"] = powered.replacement
+    precondition(MachineResourcePlots.source(managedPanel!,report:selectedPower,now:powered.now).isEmpty)
+    powerModel.stop()
+    let waits = MachineDashboardPanels()
+    let waiting = waits.dashboard(.machines,machine:nil)
+    let observer = waiting.machines.rows[1]
+    waiting.showWaiting(on:observer.id,now:waits.now+100)
+    precondition(waiting.page == .machines)
+    waiting.showWaiting(on:observer.id,now:waits.now)
+    precondition(waiting.page == .agents && waiting.machines.active?.id == observer.id && waits.requests.isEmpty)
+    precondition(DashboardWait(observer.display(.agents)?["waiting"])?.count == 2)
+    waiting.navigate(.machines)
+    let remote = waiting.machines.rows[0]
+    waiting.showWaiting(on:remote.id,now:waits.now)
+    let decisions = open(remote,store:waiting,fixture:waits)
+    let args = ["manage","inspect","msi","agents","--by","waiting","--details","--expected-id",waits.id]
+    precondition(waits.requests.last == args + ["--source","live","--json"])
+    precondition(decisions.selection.group == "waiting" && waiting.page == .agents)
+    decisions.stop()
+    waiting.navigate(.performance)
+    precondition(waiting.machines.waitingTarget == nil)
+    waiting.navigate(.machines)
+    waiting.machines.localWaiting = remote.waiting
+    waiting.showWaiting(on:nil,now:waits.now)
+    precondition(waiting.showingLocalPage && waiting.page == .agents && waiting.agentView == "waiting")
+    for complete in [true,false] {
+      let hostOnly = MachineDashboardPanels()
+      hostOnly.emptyProcessScan = complete
+      for section in [DashboardPage.performance,.liveIO] {
+        let screen = hostOnly.dashboard(section)
+        let host = screen.machines.active!
+        let model = open(host,store:screen,fixture:hostOnly)
+        let report = host.decorate(model.snapshot!,page:section)
+        let scoped = (report["display"] as! ObjectMap)["activity"] as! ObjectMap
+        let shared = screen.machines.rows[1].display(section)!["activity"] as! ObjectMap
+        let local = FleetActivityPresentation.local(screen.data!.impact!,platform:"macOS",disk:section == .liveIO,
+                                                   at:hostOnly.now,history:screen.data!.trend)!
+        for panel in [local,shared,scoped] {
+          let cards = panel["metrics"] as! [ObjectMap]
+          precondition(cards.filter { $0["scope"] as? String == "host" }.count == 4)
+          let ai = cards.filter { $0["scope"] as? String == "ai" }
+          precondition(ai.count == 4 && ai.allSatisfy { ($0["value"] as? String == "—") != complete })
+          precondition((panel["attribution"] as? String)?.hasPrefix("No AI detected") == complete)
+        }
+        let history = MachineResourcePlots.source(scoped,report:report,now:hostOnly.now)
+        let hostPlots = (history["charts"] as! [ObjectMap]).filter { $0["scope"] as? String == "host" }
+        precondition(hostPlots.count == 4 && hostPlots.allSatisfy { ($0["points"] as? [ObjectMap])?.count == 22 })
+        precondition(MachineResourcePlots.source(scoped,report:report,now:hostOnly.now+151).isEmpty)
+        var old = scoped
+        old["historical"] = true
+        precondition(MachineResourcePlots.source(old,report:report,now:hostOnly.now).isEmpty)
+        model.stop()
+      }
+    }
     store.navigate(.liveIO)
     store.navigate(.machines)
     store.chooseMachine(builder.id)
@@ -447,6 +742,547 @@ extension MachineDashboardPanels {
 }
 
 extension MachineDashboardPanels {
+  func checks(remote:Bool) -> ObjectMap {
+    var next = ReleaseVersion.components(String(AM_VERSION)) ?? [0,9,0]
+    next[next.count-1] += 1
+    let version = next.map(String.init).joined(separator:".")
+    let asset = AppUpdate.asset(version:version,cli:false)!
+    let release = ReleaseCatalog(asOf:now,versions:["agentmeter":version],assets:[asset:String(repeating:"7",count:64)])
+    let system = remote ?
+      DeveloperSystem(platform:"Windows",architecture:"x86_64",release:"10.0",build:"26100",
+        drivers:[.init(kind:"nvidia",version:"32.0.15.7283")],cuda:"12.4") :
+      DeveloperSystem(platform:"macOS",architecture:"arm64",release:"26.1",build:"25B78",metalPlugin:true)
+    let payload:ObjectMap = ["platform":system.platform,"version":"0.9.0","asOf":now-12,"system":system.json,
+      "tools":["claude":"2.1.12","codex":"0.89.0","ollama":"0.12.1"],
+      "counters":["observed":now-18,"diskCapacity":1_000_000_000_000,"diskAvailable":87_000_000_000,
+                  "physicalBytes":32_000_000_000,"availableBytes":19_600_000_000]]
+    let versions = ["agentmeter":version,"claude":"2.1.12","codex":"0.90.0","ollama":"0.12.1"]
+    var result:ObjectMap = ["display":DeveloperDiagnostics.render(payload,now:now,catalog:versions),"asOf":now-12,
+                            "source":remote ? "cached":"local"]
+    if remote {
+      result["host"] = "msi"
+      result["machineID"] = id
+      result["expiresAt"] = now+600
+    } else { result["update"] = try? UpdateCommand.review(release,asCLI:false) }
+    return result
+  }
+
+  static func verifyDeveloperChecks() {
+    let demo = MachineDashboardPanels()
+    let screen = demo.dashboard(.diagnostics,machine:nil)
+    let local = DeveloperCheckTarget(screen)!
+    precondition(local.arguments(refresh:false) == ["doctor","--json"])
+    let raw = demo.checks(remote:false)
+    let panel = DeveloperCheckReport(raw,target:local,at:demo.now)!
+    precondition(panel.sections.contains("AI tools") && panel.rows.contains { $0.state == "update" })
+    precondition(panel.rows.contains { $0.section == "Drivers" && $0.title == "Metal" })
+    let offer = panel.update!
+    precondition(offer.arguments(on:local) == ["update","--version",offer.version,"--sha256",offer.digest,"--apply","--json"])
+    var invalid = raw["update"] as! ObjectMap
+    invalid["sha256"] = "invalid"
+    precondition(DeveloperUpdate(invalid,target:local) == nil)
+    screen.chooseMachine(screen.machines.rows[0].id)
+    let target = DeveloperCheckTarget(screen)!
+    precondition(target != local && offer.arguments(on:target) == nil)
+    precondition(target.arguments(refresh:true) == ["doctor","--json","--refresh","--machine",demo.id])
+    precondition(DeveloperCheckReport(raw,target:target,at:demo.now) == nil)
+    var receipt = demo.checks(remote:true)
+    receipt["update"] = raw["update"]
+    let verified = DeveloperCheckReport(receipt,target:target,at:demo.now)!
+    precondition(verified.update == nil && verified.expiresAt == demo.now+600)
+    precondition(verified.rows.contains { $0.section == "Drivers" && $0.value == "32.0.15.7283" })
+    precondition(!verified.rows.contains { $0.title == "Metal" })
+    precondition(DeveloperCheckReport(receipt,target:target,at:demo.now+600) == nil)
+    let renamed = receipt.merging(["host":"alternate"]) { _,value in value }
+    precondition(DeveloperCheckReport(renamed,target:target,at:demo.now) != nil)
+    precondition(DeveloperCheckReport(receipt.filter { $0.key != "expiresAt" },target:target,at:demo.now) == nil)
+    var grant:ObjectMap = ["host":"msi","machineID":demo.id,"enrolled":true,
+      "tools":[["permission":"insights","access":"authorized","expiresAt":demo.now+600] as ObjectMap]]
+    precondition(target.authorized(grant,through:demo.now+600))
+    grant["tools"] = []
+    precondition(!target.authorized(grant,through:demo.now+600))
+    receipt["machineID"] = demo.replacement
+    precondition(DeveloperCheckReport(receipt,target:target,at:demo.now) == nil)
+    screen.chooseMachine(screen.machines.rows[2].id)
+    let legacy = DeveloperCheckTarget(screen)!
+    precondition(legacy.arguments(refresh:false) == ["doctor","--json","--machine","archive"])
+    var shared = receipt.filter { !["expiresAt","machineID"].contains($0.key) }
+    shared["source"] = "shared"
+    precondition(DeveloperCheckReport(shared,target:legacy,at:demo.now) == nil)
+    screen.navigate(.agents)
+    precondition(DeveloperCheckTarget(screen) == nil && demo.requests.isEmpty)
+    print("PASS • Developer checks bind the host, reject expired or revoked access and keep updates local")
+  }
+
+  static func timerRows(at now:Int) -> [WatchdogTimer] {
+    let countdown = WatchdogTimer(id:String(repeating:"2",count:32),name:"Review batch",mode:"countdown",
+      createdAt:now-120,checkedAt:now-120,durationSeconds:900,deadline:now+780,generation:1,state:"active")
+    let expired = WatchdogTimer(id:String(repeating:"3",count:32),mode:"heartbeat",createdAt:now-720,
+      checkedAt:now-720,durationSeconds:600,deadline:now-120,generation:1,state:"expired")
+    let quota = TimerWatch(metric:"quota-5h",above:80,provider:"CX",atLeast:true)
+    let rule = WatchdogTimer(id:String(repeating:"4",count:32),mode:"condition",watch:quota,
+      createdAt:now-90,checkedAt:now-90,durationSeconds:0,deadline:nil,generation:1,state:"active",
+      observation:TimerObservation(state:"clear",through:now-5,value:72,source:"quota",reset:now+5400))
+    return WatchdogTimer.ordered([countdown,expired,rule])
+  }
+
+  @MainActor func timerModel(_ screen:Store) -> FleetToolModel {
+    let host = screen.machines.rows[0]
+    screen.showTimers(on:host.id)
+    let launch = FleetToolLaunch(host:host.host,page:screen.page,machine:host)
+    let model = FleetToolModel(launch,dashboard:screen,query:query)
+    model.start()
+    Self.settleTimer(model)
+    return model
+  }
+
+  @MainActor static func settleTimer(_ model:FleetToolModel) {
+    let end = Date().addingTimeInterval(5)
+    while !model.busy.isEmpty && Date() < end { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
+    precondition(model.busy.isEmpty)
+  }
+
+  @MainActor static func verifyWatchdogs() throws {
+    let demo = MachineDashboardPanels()
+    demo.includeTimers = true
+    let now = demo.now
+    let timers = timerRows(at:now)
+    let named = TimerCommand.list(timers,now:now,includeName:true)
+    let list = WatchdogList(named,local:true)!
+    precondition(list.rows == timers && WatchdogList(named,local:false) == nil)
+    precondition(list.summary.expired == 1 && list.summary.active == 2 && list.summary.nextDeadline == now+780)
+    precondition(list.summary.status(at:now,quiet:true).contains("Next at"))
+    precondition(list.summary.status(at:now+800,historical:true).contains("Next at capture"))
+    var draft = WatchdogDraft()
+    draft.name = "Local only"
+    for choice in TimerWatch.choices {
+      draft.preset(choice.id)
+      let local = draft.review(local:true)!, managed = draft.review(local:false)!
+      precondition(local.values.suffix(2) == ["--name",draft.name] && !managed.values.contains("--name"))
+      precondition(managed.proposal?.timerWatch?.metric == choice.id && managed.proposal?.valid == true)
+      precondition(managed.values.contains(draft.interval) == choice.requiresDuration)
+    }
+    draft.preset("tokens-minute")
+    draft.sustained = true
+    draft.provider = "LOCAL"
+    draft.inclusive = false
+    precondition(draft.review(local:false)?.values == ["15m","--watch","tokens-minute","--above","10000","--provider","LOCAL"])
+    draft.above = "1.2"
+    precondition(draft.review(local:true) == nil && draft.issue(local:true).contains("whole number"))
+    draft.mode = "countdown"
+    draft.interval = "31d"
+    precondition(draft.review(local:true) == nil)
+    let root = home.appendingPathComponent("timer-fixture")
+    let context = EngineContext(home:root,support:root.appendingPathComponent("storage"),sources:Source.defaults)
+    try EngineContext.$active.withValue(context) {
+      try ensureSupport()
+      draft.interval = "2s"
+      try LocalWatchdogs.apply(draft.review(local:true)!,at:now)
+      let active = try TimerStore.rows(now:now).first!
+      precondition(active.name == draft.name && active.deadline == now+2)
+      let restart = WatchdogReview("check-in",timer:active,at:now+1)!
+      try LocalWatchdogs.apply(restart,at:now+1)
+      precondition((try? LocalWatchdogs.apply(restart,at:now+1)) == nil)
+      let renewed = try TimerStore.rows(now:now+2).first!
+      precondition(renewed.generation == 2 && renewed.deadline == now+3)
+      precondition(WatchdogReview("cancel",timer:renewed,at:now+3) == nil)
+      let overdue = try TimerStore.rows(now:now+3).first!
+      precondition(overdue.availableActions == ["acknowledge"])
+      try LocalWatchdogs.apply(WatchdogReview("acknowledge",timer:overdue,at:now+3)!,at:now+3)
+      let final = try TimerStore.rows(now:now+3).first!
+      precondition(final.state == "acknowledged" && final.availableActions.isEmpty)
+    }
+    let screen = demo.dashboard(.machines,machine:nil)
+    precondition(screen.timerAlerts(at:now,fleet:true) == 2 && screen.timerAlerts(at:now+480,fleet:true) == 0)
+    let model = demo.timerModel(screen)
+    precondition(model.selection.tool == "timers" && !model.automaticRead(at:now) && demo.live == 0)
+    let cached = model.snapshot!
+    let old = WatchdogList(cached,local:false)!.rows.first!
+    precondition(FleetToolAction(timer:WatchdogReview("acknowledge",timer:old,at:now)!,report:cached) == nil)
+    model.preview()
+    precondition(model.review?.consent(liveOnly:false).contains("insights") == false)
+    model.confirm(model.review!)
+    settleTimer(model)
+    let result = model.snapshot!
+    let scoped = WatchdogList(result,local:false)!
+    precondition(demo.live == 1 && scoped.rows.count == 2 && scoped.rows.allSatisfy { $0.name == nil && $0.watch == nil })
+    let current = scoped.rows.last!
+    let stop = WatchdogReview("cancel",timer:current,at:now)!
+    let action = FleetToolAction(timer:stop,report:result,now:now)!
+    precondition(FleetToolAction(shortcut:"timer-cancel",host:"msi",target:demo.id) == nil)
+    let form:ObjectMap = ["arguments":["preview","msi","timer-cancel"],"fields":[["label":"Timer ID"]]]
+    var controls:ObjectMap = ["id":"msi","machineID":demo.id,"actions":[form],"role":"viewer"]
+    precondition(action.prefill(controls,now:now) == nil)
+    controls["role"] = "operator"
+    let locked = action.prefill(controls,now:now)!
+    precondition((locked["fields"] as? [ObjectMap])?.first?["locked"] as? Bool == true)
+    precondition(action.prefill(controls,now:now+152) == nil)
+    let evidence = FleetTimerEvidence(id:current.id,mode:current.mode,durationSeconds:current.durationSeconds,
+      watch:nil,beforeState:"active",beforeGeneration:current.generation,beforeCheckedAt:current.checkedAt,
+      beforeDeadline:current.deadline,beforeReset:nil,afterState:"canceled")
+    var response:ObjectMap = ["host":"msi","target":demo.id,"operation":"timer-cancel","required":"timer-control",
+      "timer":evidence.json,"value":current.id]
+    precondition(FleetToolAction.matchesPreview(response,form:locked,input:[current.id]))
+    response["timer"] = evidence.json.merging(["beforeGeneration":2]) { _,next in next }
+    precondition(!FleetToolAction.matchesPreview(response,form:locked,input:[current.id]))
+    var details = model.selection
+    details.filters["--details"] = ""
+    model.select(details)
+    settleTimer(model)
+    precondition(model.timerDetails && demo.live == 1)
+    model.preview()
+    precondition(model.review?.consent(liveOnly:false).contains("timers and insights") == true)
+    model.confirm(model.review!)
+    settleTimer(model)
+    let verified = model.snapshot!
+    let rule = WatchdogList(verified,local:false)!.rows.first { $0.mode == "condition" }!
+    let check = WatchdogReview("check-in",timer:rule,at:now)!
+    precondition(FleetToolAction(timer:check,report:verified,now:now) != nil)
+    demo.wrongTimerScopes = true
+    model.cached()
+    settleTimer(model)
+    precondition(model.snapshot == nil && model.message.contains("scope"))
+    let shared = screen.machines.rows[1].id
+    screen.chooseMachine(shared)
+    screen.showTimers(on:shared)
+    precondition(screen.machines.active?.id == shared && screen.machines.timerTarget == nil)
+    model.stop()
+    let older = MachineDashboardPanels()
+    older.supportsTimers = false
+    let oldScreen = older.dashboard(.machines,machine:nil)
+    let olderModel = older.timerModel(oldScreen)
+    olderModel.preview()
+    precondition(!olderModel.canContact && olderModel.review == nil && older.live == 0)
+    precondition(olderModel.chosen?.unsupportedReason == FleetTools.timerRequirement)
+    olderModel.stop()
+    print("PASS • Mac watch presets, local check-in and expiry, scoped timer reads, stale cache and verified action review")
+  }
+
+  /// Build the public day-to-date reports a controller would have received.
+  /// The dashboard reads the real receipts and local archive in the fixture.
+  func seedDayReports() throws {
+    try fm.createDirectory(at:MachineReport.direct,withIntermediateDirectories:true)
+    for (name,platform,identity,scale) in [("msi","Windows",id,317),("builder","Linux",linux,149)] {
+      var prior:MachineReport?
+      for day in (0...13).reversed() {
+        let start = midnight(now,-day)
+        let at = day == 0 ? now:start+16*3600
+        let load = Load(t:at,seconds:5,cores:8,physical:16_000_000_000,systemCPU:27.1,swap:0,
+                        thermal:"Nominal",direct:nil,children:nil,other:nil,visible:12,sampled:10)
+        var next = MachineReport(name:name,platform:platform,sample:Impact(load:load,rows:[],notes:[]))
+        let count = scale * (100 + (day * scale) % 47)
+        next.machineID = identity
+        next.usageDayStart = start
+        next.tools = [FleetTool(id:"Codex",input:count,cached:count*2,output:count,records:20,cacheKnown:20)]
+        precondition(next.valid)
+        if let prior { ActivityReceipts.record(prior,replacingWith:next) }
+        prior = next
+      }
+      let file = MachineReport.direct.appendingPathComponent(name + MachineReport.suffix)
+      try JSONEncoder().encode(prior!).write(to:file,options:.withoutOverwriting)
+    }
+  }
+
+  static func verifyDayHistory(_ demo:MachineDashboardPanels) throws {
+    let screen = demo.dashboard(.agents,machine:nil)
+    precondition(DashboardReportScope(screen)?.arguments(28) == ["days","--days","28"])
+    let selected = screen.machines.rows[0].id
+    screen.chooseMachine(selected)
+    let target = DashboardReportScope(screen)
+    precondition(target?.arguments(7) == ["days","--days","7","--machine",demo.id])
+    screen.navigate(.machines)
+    precondition(target != DashboardReportScope(screen))
+    precondition(DashboardReportScope(screen)?.arguments(84) == ["days","--days","84","--fleet"])
+    screen.navigate(.agents)
+    let archive = screen.machines.rows[2].id
+    screen.chooseMachine(archive)
+    precondition(DashboardReportScope(screen)?.arguments(28).last == archive.host)
+    screen.machines.rows.removeAll { $0.id == archive }
+    precondition(DashboardReportScope(screen) == nil)
+    let root = home.appendingPathComponent("calendar-fixture")
+    let context = EngineContext(home:root,support:root.appendingPathComponent("storage"),sources:Source.defaults)
+    try EngineContext.$active.withValue(context) {
+      try ensureSupport()
+      try demo.seedDayReports()
+      try StorageDevices.$offline.withValue(true) {
+        let check = demo.dashboard(.diagnostics,machine:nil)
+        func read(_ screen:Store) throws -> DeveloperCheckReport {
+          let target = DeveloperCheckTarget(screen)!
+          let raw = try EngineRouter.query(target.arguments(refresh:false),now:demo.now)
+          return DeveloperCheckReport(raw,target:target,at:demo.now)!
+        }
+        let local = try read(check)
+        precondition(local.rows.contains { $0.section == "AgentMeter" } && local.update == nil)
+        check.chooseMachine(check.machines.rows[0].id)
+        let shared = try read(check)
+        precondition(shared.update == nil && shared.expiresAt == nil && shared.requirement != nil)
+        precondition(!shared.rows.contains { $0.section == "AI tools" })
+      }
+      let db = try Archive(write:true)
+      let sample = Fact(time:demo.now,source:0,model:"demo",session:"CX-day",counts:Counts(fresh:110,output:39))
+      try db.save([("daily",sample)],changes:[:],samples:[])
+      func view(_ store:Store,_ days:Int) throws -> DayHistoryPanel {
+        let scope = DashboardReportScope(store)!
+        return DayHistoryPanel(try ActivityDays.run(scope.arguments(days),now:demo.now))!
+      }
+      let next = demo.dashboard(.agents,machine:nil)
+      let local = try view(next,7)
+      precondition(local.dates.count == 7 && local.dates[0].cells.first == 149.formatted())
+      next.chooseMachine(next.machines.rows[0].id)
+      let original = DashboardReportScope(next)!
+      let msi = try view(next,28)
+      precondition(msi.dates[0].cells.first == 126_800.formatted() && msi.dates[1].bars[0] > 0)
+      next.chooseMachine(next.machines.rows[1].id)
+      precondition(!original.matches(next))
+      let builder = try view(next,7)
+      precondition(builder.dates[0].cells.first == 59_600.formatted())
+      let selected = DashboardReportScope(next)!
+      next.navigate(.machines)
+      precondition(!selected.matches(next))
+      let fleet = try view(next,84)
+      precondition(fleet.columns.first == "Fleet" && fleet.weekdays.count == 7 && fleet.dates.count == 84)
+      precondition(fleet.dates[0].cells.first == 186_549.formatted())
+      precondition(fleet.dates.last?.bars.last == -1 && fleet.dates.last?.cells.last == "—")
+    }
+    print("PASS • real Activity and Fleet day history, two synthetic machines, switching, invalidation and missing dates")
+  }
+
+  static var budgetInputs:ObjectMap {
+    ["apiBudget":NSNull(), "monthlyKWhBudget":120.5,"usdPerKWh":0.15,"idleWatts":41,"loadWatts":192,
+     "electricityBudget":["limitCents":2500,"warnPct":80],"localBudget":["limitCents":4200,"warnPct":80]]
+  }
+
+  static func verifyFinanceAmounts(at now:Int) {
+    let values = budgetInputs
+    precondition(FinanceAmount.energy.current(values) == 120.5.formatted())
+    precondition(FinanceAmount.rate.current(["usdPerKWh":0]) == 0.formatted())
+    precondition(FinanceAmount.electricity.current(values)?.hasPrefix("25") == true)
+    precondition(FinanceAmount.operating.current(values)?.hasPrefix("42") == true)
+    precondition(FinanceAmount.api.current(values) == "Off" && FinanceAmount.energy.current([:]) == nil)
+    var draft = FinanceAmountDraft()
+    precondition(draft.options.isEmpty)
+    draft.entries = [.api:" ",.energy:"120.5",.electricity:"25.00",.operating:"42",.rate:"0.15"]
+    precondition(draft.options == ["--kwh-budget","120.5","--electricity-budget","25.00",
+                                  "--local-budget","42","--kwh-usd","0.15"])
+    let target = String(repeating:"7",count:32)
+    for field in FinanceAmount.allCases {
+      let operation = FleetChange.Operation(rawValue:field.rawValue)!
+      precondition(operation.scope == .costControl && FleetChange(operation:operation,value:"off").valid)
+      let intent = FleetToolAction(shortcut:field.rawValue,host:"studio",target:target,now:now)!
+      let form:ObjectMap = ["arguments":["preview","studio",field.rawValue],"fields":[["label":field.label]]]
+      let row:ObjectMap = ["id":"studio","machineID":target,"actions":[form]]
+      precondition(intent.prefill(row,now:now)?["expectedTarget"] as? String == target)
+      precondition(intent.prefill(row,now:now+121) == nil)
+      draft.clear.insert(field)
+    }
+    precondition(draft.options == FinanceAmount.allCases.flatMap { [$0.option,"off"] })
+    var calibration = FinanceCalibration()
+    precondition(!calibration.changed && calibration.localArguments.isEmpty)
+    calibration.idle = "40"
+    precondition(!calibration.valid && calibration.fleetArguments.isEmpty)
+    calibration.load = "38"
+    precondition(!calibration.valid)
+    calibration.load = "125.5"
+    precondition(calibration.localArguments == ["--idle-watts","40","--load-watts","125.5"])
+    precondition(calibration.fleetArguments == ["40","125.5"])
+    calibration.remove = true
+    precondition(calibration.localArguments == ["--idle-watts","off","--load-watts","off"])
+    precondition(calibration.fleetArguments == ["off"])
+    print("PASS • Mac local and managed budget and rate editing, unchanged inputs, removals and expiring review")
+  }
+
+  /// Pure form transitions only. No installation, SSH or watcher execution.
+  static func verifyReporterSetup(_ sample:Impact,at now:Int) {
+    let peer = FleetPeer(host:"studio-linux",windows:false,models:false)
+    var report = MachineReport(name:peer.id,platform:"Linux",sample:sample)
+    report.agentMeterVersion = "0.8.1"
+    var inventory = MachineReport.Inventory(items:[report],connections:[peer.id:"ssh"])
+    let current = ReporterSetupTarget(peer:peer,inventory:inventory)
+    precondition(current.current(at:now) && current.os == "linux")
+    precondition(current.status(at:now).contains("0.8.1") && current.status(at:now).contains("unconfirmed"))
+    precondition(!current.current(at:now+151) && current.status(at:now+151).contains("Last report"))
+    let reuse = SetupForm(target:current)
+    precondition(reuse.plan.host.isEmpty && !reuse.plan.start && !reuse.plan.history && !reuse.plan.install)
+    reuse.plan.host = peer.host
+    reuse.plan.install = true
+    precondition(!reuse.canReview(at:now))
+    reuse.identify([peer],inventory:inventory,failures:[:])
+    precondition(!reuse.plan.install && reuse.canReview(at:now))
+    let generic = SetupForm()
+    generic.plan.host = peer.host
+    generic.identify([peer],inventory:inventory,failures:[:])
+    precondition(generic.alreadyInstalled(at:now))
+    generic.plan.host = "different"
+    generic.identify([peer],inventory:inventory,failures:[:])
+    precondition(generic.target.observed == nil)
+    inventory.connections[peer.id] = "folder"
+    precondition(ReporterSetupTarget(peer:peer,inventory:inventory).observed == nil)
+    inventory.connections[peer.id] = "hub:lab"
+    precondition(ReporterSetupTarget(peer:peer,inventory:inventory).observed == nil)
+    inventory.connections[peer.id] = "ssh"
+    let missing = ReporterSetupTarget(peer:peer,inventory:inventory,failure:.missing)
+    precondition(!missing.current(at:now) && missing.status(at:now).contains("No AgentMeter CLI"))
+    let revoked = SetupForm(target:ReporterSetupTarget(peer:peer,inventory:inventory,failure:.revoked))
+    revoked.plan.host = peer.host
+    precondition(!revoked.canReview(at:now))
+    let install = SetupForm(target:missing)
+    install.plan.host = "installer"
+    install.plan.install = true
+    install.start(true)
+    precondition(install.plan.command != nil && !install.plan.preview.contains("watch --history"))
+    install.plan.history = true
+    install.reviewed()
+    precondition(install.reviewedPlan?.preview.contains("fleet watch --history") == true)
+    precondition(install.reviewedPlan?.preview.contains("CLI only") == true)
+    precondition(!install.working && !install.completed && install.plan.target.models == false)
+    let viewing = FleetForm(after:install.plan)
+    precondition(viewing.name.isEmpty && !viewing.models && viewing.os == "linux")
+    install.edit()
+    install.start(false)
+    precondition(install.reviewedPlan == nil && !install.plan.history)
+    report.collectorState = "on-demand"
+    inventory.items = [report]
+    precondition(ReporterSetupTarget(peer:peer,inventory:inventory).status(at:now).contains("On-demand"))
+    report.collectorState = "history"
+    report.lastHistoryAt = now-20
+    inventory.items = [report]
+    precondition(ReporterSetupTarget(peer:peer,inventory:inventory).status(at:now).contains("Last history"))
+    print("PASS • Mac reporter setup, separate viewing alias, direct-only evidence and opt-in history preview")
+  }
+
+  /// Drive the provider, quota and machine screens from the same sample
+  /// history. The only source of times and rates is the production estimator.
+  static func allowanceMeter(at now:Int) -> Meter {
+    var meter = History().snapshot().meter
+    meter.updated = now
+    meter.limits = []
+    meter.quotaPace = [:]
+    func add(_ provider:Int,_ minutes:Int,_ used:[Double],every:Int,resetIn:Int) {
+      let rows = used.enumerated().map { index,value in
+        Sample(provider:provider,minutes:minutes,used:value,reset:now+resetIn,
+               time:now-25-every*(used.count-1-index),profileKey:keys[provider])
+      }
+      let sample = rows.last!
+      meter.limits.append(sample)
+      meter.quotaPace?["\(provider)-\(minutes)"] = QuotaPace.estimate(rows,through:sample,at:now)
+    }
+    add(0,300,[70.25,74,80.25],every:900,resetIn:5700)
+    add(0,10080,[57,57.9,58.8],every:10_800,resetIn:215_000)
+    add(1,300,[73,73,73],every:900,resetIn:1860)
+    add(1,10080,[14],every:0,resetIn:310_000)
+    if let pace = meter.quotaPace?["0-300"] {
+      let prior = QuotaPattern(from:pace.asOf-28*86400,asOf:pace.asOf,days:28,
+        matchingDays:4,observedSeconds:56*3600,usedPoints:640,remainingAtResetPct:0,remainingSeconds:2700,matchedSeconds:2700)
+      meter.quotaPace?["0-300"] = pace.withPattern(prior)
+    }
+    return meter
+  }
+
+  static func verifyAllowances(at now:Int) {
+    var meter = allowanceMeter(at:now)
+    let short = ProviderAllowance(meter,provider:0,minutes:300,at:now)
+    let weekly = ProviderAllowance(meter,provider:0,minutes:10080,at:now)
+    precondition(short.remaining == 19.75 && short.pace?.state == "projected" && short.reset != nil)
+    precondition(short.pace?.pattern?.evidence.contains("28 observed days") == true)
+    precondition(short.pace?.pattern?.title != short.pace?.title && weekly.pace?.learningPattern == true)
+    let priorDays = QuotaDays.history(for:0,minutes:300,at:now)
+    let dayTable = PlanDayTable(priorDays,minutes:300,reading:nil,at:now)
+    precondition(dayTable?.weekdays.count == 7 && dayTable?.dates.isEmpty == false)
+    precondition(PlanDayTable(priorDays,minutes:10080,reading:nil,at:now) == nil)
+    let planSummary = meter.planGuidance(0,at:now)
+    precondition(planSummary?["minutes"] as? Int == 300)
+    precondition(PlanPaceText.guidance(planSummary,at:now)?.title.contains("5h") == true)
+    precondition(PlanPaceText.guidance(planSummary,at:now+2000) == nil)
+    let reading = short.pace!.reading!
+    let details = QuotaExplanation.display(for:0,pace:reading,at:now)
+    precondition(QuotaChangeText(details,for:reading,at:now) != nil)
+    precondition(QuotaChangeText(details,for:reading,at:reading.validUntil) == nil)
+    let prior = QuotaObservationKey.observations(meter)
+    var replaced = meter
+    replaced.limits[0].used = 0
+    precondition(prior != QuotaObservationKey.observations(replaced))
+    let early = ProviderAllowance(replaced,provider:0,minutes:300,at:now)
+    precondition(early.remaining == 100 && early.pace == nil)
+    replaced = meter
+    replaced.limits[0].reset += 600
+    precondition(prior != QuotaObservationKey.observations(replaced))
+    precondition(ProviderAllowance(replaced,provider:0,minutes:300,at:now).pace == nil)
+    var clock = FinancePlanClock()
+    let cachedPlans:ObjectMap = ["sections":[["rows":[["windows":[["validUntil":now+90,"reset":now+200]]]]]]]
+    clock.received(cachedPlans,ticket:clock.revision,at:now)
+    precondition(clock.deadline == now+90)
+    let obsolete = clock.revision
+    clock.invalidate()
+    clock.received(cachedPlans,ticket:obsolete,at:now)
+    precondition(clock.pending && clock.deadline == nil)
+    clock.received(cachedPlans,ticket:clock.revision,at:now)
+    precondition(!clock.pending)
+    precondition(weekly.pace?.state == "reset-first" && weekly.source.contains("Codex"))
+    precondition(ProviderAllowance(meter,provider:1,minutes:300,at:now).pace?.state == "idle")
+    precondition(ProviderAllowance(meter,provider:1,minutes:10080,at:now).pace?.state == "insufficient")
+    let old = ProviderAllowance(meter,provider:0,minutes:300,at:now+2000)
+    precondition(old.pace == nil && old.remaining == nil && old.reset == nil)
+    let report = usage(.quotas,now:now)
+    let quota = FleetDashboard.query(.quotas)
+    func rows(_ document:ObjectMap?) -> [ObjectMap] {
+      let sections = document?["sections"] as? [ObjectMap] ?? []
+      return sections.compactMap { $0["paceRows"] as? [ObjectMap] }.first ?? []
+    }
+    let windows = rows(MachineUsagePanel.managed(query:quota,report:report,stale:false,at:now))
+    precondition(windows.count == 4 && windows[3].isEmpty)
+    let managed = ReportedPlanPace(windows[0],localPlan:false,at:now)
+    precondition(managed?.pace.title == short.pace?.title && managed?.pace.detail == short.pace?.detail)
+    precondition(managed?.source == short.source && managed?.reset == short.reset)
+    precondition(ReportedPlanPace(windows[0],localPlan:false,at:now+151) == nil)
+    precondition(rows(MachineUsagePanel.managed(query:quota,report:report,stale:true,at:now)).isEmpty)
+    let columns = ["Account","Remaining","Used"]
+    let cells = [["A","19.75%","80.25%"],["B","—","—"]]
+    let evidence = [windows[0],windows[3]]
+    let table = MachinePaceRows(columns:columns,cells:cells,windows:evidence,current:true,at:now)
+    precondition(table.rows[0][2] == short.pace?.title && table.rows[1][2] == "—")
+    precondition(table.details[0].contains(short.source) && table.details[0].contains(short.pace!.detail))
+    let offline = MachinePaceRows(columns:columns,cells:cells,windows:evidence,current:false,at:now)
+    precondition(offline.rows[0][1] == "19.75%" && offline.rows[0][2] == "Reading expired")
+    let entry:ObjectMap = ["tool":"Codex","values":windows[0],"pace":windows[0]["pace"]!]
+    let shared:ObjectMap = ["timestamp":now,"fresh":true,"freshUntil":now+45,
+                            "readings":["quotas":[entry]]]
+    let sharedRows = rows(MachineUsagePanel.shared(page:"Quotas",report:shared,at:now))
+    precondition(sharedRows.first?["source"] as? String == "Shared report")
+    precondition(PlanPaceText.reported(sharedRows[0],at:now)?.title == short.pace?.title)
+    precondition(PlanPaceText.reported(sharedRows[0],at:now+45) == nil)
+    var window = windows[0]
+    window["paceDisplay"] = ["title":"Unverified text"]
+    precondition(PlanPaceText.reported(window,at:now)?.title == short.pace?.title)
+    window["usedPct"] = 0
+    precondition(PlanPaceText.reported(window,at:now) == nil)
+    window["pace"] = nil
+    precondition(PlanPaceText.reported(window,at:now) == nil)
+    let plan = FinancePlanPace.row(windows[0].merging(["state":"fresh"]) { _,b in b },label:"Demo",at:now)
+    let local = ReportedPlanPace(plan,localPlan:true,at:now)
+    precondition(local?.label == "5h" && local?.pace.title == short.pace?.title)
+    let grouped:ObjectMap = ["minutes":300,"state":"fresh","paceIssue":"multiple-accounts"]
+    precondition(ReportedPlanPace(grouped,localPlan:true,at:now)?.pace.state == "unavailable")
+    meter.quotaPace = nil
+    let legacy = ProviderAllowance(meter,provider:0,minutes:300,at:now)
+    precondition(legacy.pace == nil && legacy.remaining == short.remaining && legacy.reset == short.reset)
+    meter.limits.removeFirst()
+    meter.limits[0].weeklyOnlyPlan = "Pro"
+    let uncapped = ProviderAllowance(meter,provider:0,minutes:300,at:now)
+    precondition(uncapped.balance == "Unlimited" && uncapped.pace == nil && uncapped.reset == nil)
+    let extra = Source(label:"Studio",key:"P9",kind:0,path:"~/studio",enabled:true)
+    let context = EngineContext(home:home,support:support,sources:Source.defaults+[extra])
+    EngineContext.$active.withValue(context) {
+      var named = allowanceMeter(at:now)
+      let sample = Sample(provider:5,minutes:300,used:100,reset:now+900,time:now-10,profileKey:extra.key)
+      named.limits.append(sample)
+      named.quotaPace?["5-300"] = QuotaPace.estimate([sample],through:sample,at:now)
+      let profile = ProviderAllowance(named,provider:5,minutes:300,at:now)
+      precondition(profile.remaining == 0 && profile.pace?.state == "exhausted")
+      precondition(ProviderAllowance(named,provider:0,minutes:300,at:now).pace?.state == "projected")
+    }
+    print("PASS • Mac provider, quota, plan and managed estimates, missing readings and independent expiry")
+  }
+
   /// Synthetic observations shaped like reporter projections, including
   /// measured zero, missing quotas and local requests without an API price.
   static func usage(_ name:FleetToolQuery.Name,now:Int) -> ObjectMap {
@@ -467,15 +1303,18 @@ extension MachineDashboardPanels {
       return ["from":start,"until":now,"overall":overall,"rows":providers,
               "comparison":["from":start-7*86_400,"until":start]]
     case .quotas:
-      let windows:[ObjectMap] = [
-        ["provider":"Codex","account":first,"minutes":300,"remainingPct":68.5,"usedPct":31.5,
-         "state":"fresh","observed":now-25,"reset":now+5700,"last300CompleteMinutesTokens":126_300],
-        ["provider":"Codex","account":first,"minutes":10_080,"remainingPct":41.2,"usedPct":58.8,
-         "state":"fresh","observed":now-25,"reset":now+215_000],
-        ["provider":"Claude","account":second,"minutes":300,"remainingPct":27,"usedPct":73,
-         "state":"fresh","observed":now-45,"reset":now+1860,"last300CompleteMinutesTokens":82_100],
-        ["provider":"Claude","account":second,"minutes":10_080,"state":"not reported"]
-      ]
+      let meter = allowanceMeter(at:now)
+      var windows:[ObjectMap] = meter.limits.prefix(3).map { sample in
+        let codex = sample.provider == 0
+        var row:ObjectMap = ["provider":codex ? "Codex":"Claude","account":codex ? first:second,
+          "minutes":sample.minutes,"remainingPct":sample.leftPct,"usedPct":sample.used,
+          "state":"fresh","observed":sample.time,"reset":sample.reset,"source":sample.origin,
+          "paceValidUntil":now+151]
+        if sample.minutes == 300 { row["last300CompleteMinutesTokens"] = codex ? 126_300:82_100 }
+        row["pace"] = meter.pace(sample.provider,sample.minutes,at:now)?.json
+        return row
+      }
+      windows.append(["provider":"Claude","account":second,"minutes":10_080,"state":"not reported"])
       return ["asOf":now,"windows":windows]
     case .history:
       let today = midnight(now)

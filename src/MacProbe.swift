@@ -33,13 +33,18 @@ final class MacProbe {
           item.parent == prior.parent, item.name == prior.name else { return false }
     return true
   }
-  private func counters() -> [Int: Counter] {
+  static func inventoryComplete(bytes:Int, capacity:Int, accepted:Int, monitorBorn:UInt64?) -> Bool {
+    let stride = MemoryLayout<Int32>.stride
+    return bytes > 0 && bytes % stride == 0 && bytes / stride < capacity &&
+      accepted == bytes / stride && (monitorBorn ?? 0) > 0
+  }
+  private func counters() -> (records:[Int:Counter],complete:Bool) {
     let previous = priorAuditTick
     let tick = diskOnly ? mach_absolute_time() : 0
     priorAuditTick = tick
     finalReadings.removeAll(keepingCapacity:true)
     let uid = getuid()
-    guard uid == geteuid() else { return [:] }
+    guard uid == geteuid() else { return ([:],false) }
     let size = Int32(MemoryLayout<proc_bsdinfo>.size)
     // Filter in the kernel before reading any identities. A truncated
     // inventory could hide a monitor ancestor, so discard that poll.
@@ -47,8 +52,9 @@ final class MacProbe {
     let estimate = Int(proc_listpids(UInt32(PROC_UID_ONLY), uid, nil, 0)) / stride
     let cap = min(diskOnly ? 8192 : 65536, max(2048, estimate + 512))
     var ids = [Int32](repeating: 0, count: cap)
-    let n = Int(proc_listpids(UInt32(PROC_UID_ONLY), uid, &ids, Int32(cap * stride))) / stride
-    guard n > 0, n < cap else { return [:] }
+    let bytes = Int(proc_listpids(UInt32(PROC_UID_ONLY), uid, &ids, Int32(cap * stride)))
+    let n = bytes / stride
+    guard n > 0, n < cap, bytes % stride == 0 else { return ([:],false) }
     var records = [Int: Counter]()
     func basename(_ info: proc_bsdinfo) -> String {
       var name = withUnsafeBytes(of: info.pbi_name) {
@@ -69,7 +75,7 @@ final class MacProbe {
       return value
     }
     for pid in ids.prefix(n) where pid > 0 {
-      guard let info = identity(pid) else { continue }
+      guard let info = identity(pid), info.pbi_start_tvsec > 0 else { continue }
       let name = basename(info)
       guard !name.isEmpty, name.rangeOfCharacter(from: .controlCharacters) == nil else { continue }
       var r = rusage_info_v2()
@@ -100,7 +106,28 @@ final class MacProbe {
       }
       records[id] = item
     }
-    return records
+    let complete = Self.inventoryComplete(bytes:bytes,capacity:cap,accepted:records.count,
+                                          monitorBorn:records[Int(getpid())]?.born)
+    return (records,complete)
+  }
+  /// A host-wide estimate. Inactive pages can require work before reuse.
+  private func availableMemory() -> Int? {
+    let host = mach_host_self()
+    defer { mach_port_deallocate(mach_task_self_,host) }
+    var pageSize:vm_size_t = 0
+    guard host_page_size(host,&pageSize) == KERN_SUCCESS else { return nil }
+    var memory = vm_statistics64_data_t()
+    let words = MemoryLayout.size(ofValue:memory) / MemoryLayout<integer_t>.size
+    var count = mach_msg_type_number_t(words)
+    let result = withUnsafeMutablePointer(to:&memory) { pointer in
+      pointer.withMemoryRebound(to:integer_t.self,capacity:words) {
+        host_statistics64(host,HOST_VM_INFO64,$0,&count)
+      }
+    }
+    guard result == KERN_SUCCESS, Int(count) == words else { return nil }
+    let value = am_mac_available_memory(UInt64(memory.free_count),UInt64(memory.inactive_count),
+                                        UInt64(pageSize),Int64(physical))
+    return value >= 0 ? Int(exactly:value) : nil
   }
   private func cpu() -> Double? {
     var info = host_cpu_load_info()
@@ -112,7 +139,10 @@ final class MacProbe {
         host_statistics(host, HOST_CPU_LOAD_INFO, $0, &count)
       }
     }
-    guard result == KERN_SUCCESS else { return nil }
+    guard result == KERN_SUCCESS, count == mach_msg_type_number_t(MemoryLayout.size(ofValue:info)/4) else {
+      priorCPU = nil
+      return nil
+    }
     let v = info.cpu_ticks
     let busy = UInt64(v.0) + UInt64(v.1) + UInt64(v.3)
     let total = busy + UInt64(v.2)
@@ -144,16 +174,19 @@ final class MacProbe {
     }
     let io = Drive.counters()
     if io?.identity != priorIO?.identity { priorIO = nil }
-    let records = counters()
+    let (records,complete) = counters()
     let l = Load(
       t: now, seconds: dt, cores: cores, physical: physical, systemCPU: diskOnly ? nil : cpu(),
       swap: hasSwap ? Int(swap.xsu_used) : nil, thermal: heat,
       diskRead: diffCounter(io?.read, priorIO?.read), diskWrite: diffCounter(io?.write, priorIO?.write),
-      direct: nil, children: nil, other: nil, visible: records.count, sampled: 0)
+      direct: nil, children: nil, other: nil, visible: records.count, sampled: 0,
+      availableMemory:diskOnly ? nil : availableMemory(),processScopeComplete:diskOnly ? nil : complete)
     priorIO = io
     var result = tracker.update(
       records, load: l, monitor: Int(getpid()), children: children, extra: extra)
     gpu?.sample(&result,records)
+    result.includeChildren = children
+    if !diskOnly { PowerEstimator.capture(&result) }
     return result
   }
 }

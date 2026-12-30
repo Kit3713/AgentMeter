@@ -15,6 +15,7 @@ final class Store: ObservableObject {
   let inventory = MachineState()
   @Published var machines = DashboardMachines()
   @Published var dashboardVisible = false
+  @Published var accessibilityPresented = false
   var machineQuery: FleetToolModel.Query?
   let machineQueue = DispatchQueue(label:"AgentMeter.DashboardMachines",qos:.utility)
   var lastMachinePage = DashboardPage.agents
@@ -114,13 +115,35 @@ final class Store: ObservableObject {
   }
   // Hold the display only. The collector, CLI and sidebar keep updating.
   @Published var frozen: ViewData?
+  var refreshVisibleReading:(() -> Void)?
+
+  private func recordProcess(_ impact:Impact) {
+    guard retainsProcesses, pinnedSource == nil, processHistory.last?.load.t != impact.load.t else { return }
+    processHistory.append(impact)
+    if processHistory.count > 60 { processHistory.removeFirst() }
+  }
+
+  // Retain every sample for inspection, even when the user prefers fewer
+  // redraws. Profile changes, monitoring changes and alerts take precedence.
+  func displayReading(_ next:ViewData) {
+    if let old = data,
+       !ViewerAccessibility.redraw(quiet:settings.bool(forKey:ViewerAccessibility.quiet),
+                                   previous:old.meter.updated,next:next.meter.updated),
+       old.meter.profileKeys == next.meter.profileKeys,
+       old.timers?.expired == next.timers?.expired, old.timers?.active == next.timers?.active,
+       old.timers?.nextDeadline == next.timers?.nextDeadline, old.timers?.earliestExpired == next.timers?.earliestExpired,
+       (old.impact == nil) == (next.impact == nil),
+       (old.indexing > 0) == (next.indexing > 0) {
+      if let impact = next.impact { recordProcess(impact) }
+      return
+    }
+    data = next
+  }
+
   @Published var data: ViewData? {
     didSet {
       if let impact = data?.impact {
-        if retainsProcesses && pinnedSource == nil && processHistory.last?.load.t != impact.load.t {
-          processHistory.append(impact)
-          if processHistory.count > 60 { processHistory.removeFirst() }
-        }
+        recordProcess(impact)
       } else {
         processHistory.removeAll()
         if selectedLoad != nil { selectResource(nil) }
@@ -307,6 +330,7 @@ final class Store: ObservableObject {
     else { machines.consent = nil }
     fleetTools = nil
     if page != target { reportFind = nil; inlineReport = nil }
+    if target != .agents { machines.waitingTarget = nil; machines.timerTarget = nil }
     if findRequested { findRequested = false }
     if tab != n && loading { ticket += 1; loading = false }
     inspector = nil
@@ -333,8 +357,10 @@ struct Panel: ViewModifier {
 }
 struct RingCard: View {
   let i: Int, m: Meter
+  let now:Int
   var body: some View {
-    let n = left(m, i)
+    let tight = m.tightest(i,at:now)
+    let n = tight?.remaining
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 10) {
         ZStack {
@@ -360,30 +386,34 @@ struct RingCard: View {
         Text("API est. " + price.label + " · " + price.coverage)
           .font(.caption2.monospacedDigit()).foregroundStyle(soft).lineLimit(1).minimumScaleFactor(0.7)
       }
-      if let tight = m.tightest(i) {
-        Text("Ring · " + tight.window + " left").font(.caption.bold()).foregroundStyle(palette[i])
+      if let tight {
+        Text("Ring · " + tight.window + " allowance left").font(.caption.bold()).foregroundStyle(palette[i])
       } else {
         Text(!available.contains(i) && m.week[i].total == 0 ? "Check source folder" :
              m.week[i].total == 0 ? "Waiting for usage" : "No current quota")
           .font(.caption).foregroundStyle(.secondary)
       }
-      ForEach([300, 10080], id: \.self) { w in
-        let l = m.limit(i, w)
-        HStack {
-          Text(w == 300 ? "5h" : "7d").foregroundStyle(.secondary)
-          if w == 300, let plan = m.noFiveHourCap(i,at:m.updated) {
-            Spacer()
-            Text(plan + " · Unlimited").fontWeight(.medium).foregroundStyle(palette[i])
-              .help("No five-hour cap. The weekly limit still applies.")
-          } else if let l = l, l.valid(m.updated) {
-            Text(l.summary).minimumScaleFactor(0.7).lineLimit(1)
-            Spacer()
-            Text(duration(l.reset - m.updated)).foregroundStyle(.secondary)
-          } else {
-            Spacer()
-            Text(l?.state(m.updated).capitalized ?? "Not reported").foregroundStyle(.secondary)
+      ForEach(QuotaPolicy.windows,id:\.self) { minutes in
+        let row = ProviderAllowance(m,provider:i,minutes:minutes,at:now)
+        VStack(alignment:.leading,spacing:2) {
+          HStack(spacing:5) {
+            Text(row.label).foregroundStyle(soft)
+            Text(verbatim:row.balance)
+            Spacer(minLength:0)
+            if let reset = row.reset {
+              Text(verbatim:reset).foregroundStyle(soft)
+            } else if let plan = row.uncappedPlan {
+              Text(verbatim:plan).foregroundStyle(palette[i])
+            }
+          }.lineLimit(1).minimumScaleFactor(0.74)
+          if let pace = row.pace {
+            if let usual = pace.pattern {
+              Text(verbatim:usual.title).foregroundStyle(usual.tint).fixedSize(horizontal:false,vertical:true)
+            }
+            Text(verbatim:pace.pattern == nil ? "At current pace · " + pace.title : pace.recentTitle).foregroundStyle(pace.tint)
+              .fontWeight(.medium).fixedSize(horizontal:false,vertical:true)
           }
-        }.font(.caption.monospacedDigit())
+        }.font(.caption.monospacedDigit()).help(row.hint)
       }
       if let counts = m.fiveHourTokens, counts.indices.contains(i) {
         Divider()
@@ -826,6 +856,7 @@ var accent: Color {
 
 private struct ReadingStatus: View {
   @ObservedObject var store: Store
+  @Environment(\.agentMeterQuietUpdates) private var quiet
   func status(_ now: Int, _ data: ViewData) -> (String, Color) {
     if store.frozen != nil { return ("Frozen", palette[3]) }
     let age = now - data.meter.updated
@@ -835,10 +866,14 @@ private struct ReadingStatus: View {
     if store.isResourcePage && store.span == "Live" && data.impact?.load.seconds == 0 {
       return ("Sampling", soft)
     }
-    return ("Live", accent)
+    return (quiet ? "Quiet" : "Live", accent)
   }
   var body: some View {
     if let d = store.frozen ?? store.data {
+      if quiet, store.frozen == nil, let refresh = store.refreshVisibleReading {
+        Button("Refresh display",systemImage:"arrow.clockwise",action:refresh)
+          .labelStyle(.iconOnly).help("Show the latest local reading without starting a new collection.")
+      }
       if store.isResourcePage && store.span == "Live" && d.impact != nil {
         Button {
           if store.frozen != nil { store.selectResource(nil) }
@@ -884,11 +919,16 @@ private struct Sidebar: View {
   private func nav(_ area: DashboardArea) -> some View {
     let selected = store.inspector == nil && store.page.area == area
     let shortcut = DashboardArea.primary.firstIndex(of:area).map { "   ⌘\($0 + 1)" } ?? "   ⌘,"
-    let warning = store.machines.local && area == .diagnostics &&
-      store.data?.resourceFindings.contains { $0.severity == "warning" } == true
+    let alerts = area == .activity ? store.timerAlerts(at:epoch(),fleet:false) : 0
+    let warning = alerts > 0 || (store.machines.local && area == .diagnostics &&
+      store.data?.resourceFindings.contains { $0.severity == "warning" } == true)
+    let detail = alerts == 1 ? ", 1 expired timer" : alerts > 1 ? ", \(alerts) expired timers" : warning ? ", warning":""
     return Button { store.navigate(area.pages[0]) } label: {
       HStack(spacing:11) {
         Image(systemName:area.symbol).font(.system(size:15,weight:.medium)).frame(width:20)
+          .overlay(alignment:.topTrailing) {
+            if compactMode && warning { Circle().fill(.orange).frame(width:6,height:6).offset(x:3,y:-2) }
+          }
           .accessibilityHidden(true)
         if !compactMode {
           Text(area.title).font(.system(size:13,weight:selected ? .semibold:.medium))
@@ -904,9 +944,9 @@ private struct Sidebar: View {
       }
       .contentShape(Rectangle())
     }.buttonStyle(.plain)
-      .accessibilityLabel(area.title + (warning ? ", warning" : ""))
+      .accessibilityLabel(area.title + detail)
       .accessibilityAddTraits(selected ? .isSelected:[])
-      .help(area.title + shortcut)
+      .help(area.title + detail + shortcut)
   }
 
   @ViewBuilder private func providerDetail(_ i:Int, _ meter:Meter) -> some View {
@@ -920,7 +960,7 @@ private struct Sidebar: View {
       VStack(alignment:.trailing,spacing:3) {
         Text("\(left.remaining)%").font(.system(size:12,weight:.medium).monospacedDigit())
           .foregroundStyle(left.remaining <= 10 ? Color.orange : primaryText)
-        Text(left.window + " left").font(.system(size:10)).foregroundStyle(soft)
+        Text(left.window + " window").font(.system(size:10)).foregroundStyle(soft)
       }
     }
   }
@@ -1036,7 +1076,7 @@ struct DashboardSectionHeading:View {
     let area = store.page.area
     return HStack(spacing:14) {
       Text(area.title).font(.system(size:23,weight:.semibold)).tracking(-0.45)
-        .lineLimit(1).accessibilityAddTraits(.isHeader)
+        .lineLimit(1).fixedSize(horizontal:true,vertical:false).accessibilityAddTraits(.isHeader)
       if area.pages.count > 1 {
         Picker(area.title + " section",selection:Binding(get:{ store.page },set:store.navigate)) {
           ForEach(area.pages) { page in Text(page.title).tag(page) }
@@ -1053,6 +1093,15 @@ struct Dashboard: View {
     HStack(spacing:14) {
       DashboardSectionHeading(store:store)
       Spacer(minLength:4)
+      if store.page == .settings && (!store.showingLocalPage || store.data == nil) {
+        Button("Accessibility…",systemImage:"accessibility") { store.accessibilityPresented = true }
+          .help("Adjust this display for all computers you view.")
+      }
+      if store.page.area == .activity || store.page.area == .fleet {
+        DayHistoryButton(store:store)
+        WatchdogButton(store:store)
+      }
+      if store.page.area == .diagnostics { DeveloperChecksButton(store:store) }
       if store.showingLocalPage && (store.page == .history || store.isResourcePage) {
         if store.loading { ProgressView().controlSize(.small) }
         PeriodPicker(store:store)
@@ -1062,9 +1111,9 @@ struct Dashboard: View {
     }.frame(minHeight:35)
   }
 
-  @ViewBuilder private var content: some View {
+  @ViewBuilder private func content(compact:Bool) -> some View {
     if store.showingLocalPage, let page = store.inspector, let i = page.pinnedSource, let d = store.data {
-      ProviderView(page:page,i:i,d:d) { store.inspector = nil }.id(i)
+      ProviderView(page:page,i:i,d:d,compactHeight:compact) { store.inspector = nil }.id(i)
     } else {
       if !store.managedStorageHeader { header }
       if store.showingLocalPage && (store.page == .history || store.isResourcePage) { PeriodDates(store:store) }
@@ -1096,7 +1145,7 @@ struct Dashboard: View {
           Sidebar(store:store,compactMode:rail,canExpand:canExpand)
           Rectangle().fill(panelEdge).frame(width:1)
           VStack(alignment:.leading,spacing:frame.size.height < 710 ? 10:14) {
-            content
+            content(compact:frame.size.height < 710)
           }.padding(.horizontal,rail ? 16:22).padding(.vertical,16)
             .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         }
@@ -1104,6 +1153,8 @@ struct Dashboard: View {
     }.frame(minWidth:890,minHeight:610).background(ink)
       .modifier(DashboardMachineRefresh(store:store))
       .preferredColorScheme(.dark).tint(accent)
+      .modifier(ViewerAccessibilityModifier())
+      .sheet(isPresented:$store.accessibilityPresented) { ViewerAccessibilitySheet() }
       .onChange(of: store.data?.meter.updated) { _, now in
         guard store.showingLocalPage else { return }
         let store = store.inspector ?? store.comparison ?? store

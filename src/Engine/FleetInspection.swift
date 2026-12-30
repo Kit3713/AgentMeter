@@ -9,6 +9,10 @@ struct FleetInspection:Codable {
   let data:Data
   var unavailable:Issue?
   var permissions:[String]?
+  var quotaPace:Bool?
+  var resourceScope:Bool?
+  var retainedStorage:Bool?
+  var energyBudget:Bool?
 
   /// The controller owns all explanatory text. Raw reporter exceptions can
   /// disclose a source name, a folder, a model or an internal service URL.
@@ -80,6 +84,12 @@ struct FleetInspection:Codable {
   func valid(at now:Int) -> Bool {
     [actor,target,grant].allSatisfy(FleetID.valid) && actor != target && query.valid(at:sampledAt)
       && permissions == query.combinedScopes
+      && (quotaPace == nil || (quotaPace == true && query.supportsQuotaPace))
+      && (!query.explainQuota || (quotaPace == true && FleetTools.supports090(version)))
+      && (![.timers,.doctor].contains(query.name) || FleetTools.supports090(version))
+      && (resourceScope == nil || (resourceScope == true && query.supportsResourceScope))
+      && (retainedStorage == nil || (retainedStorage == true && query.supportsRetainedStorage))
+      && (energyBudget == nil || (energyBudget == true && query.supportsEnergyBudget))
       && (1...4_102_444_800).contains(sampledAt) && sampledAt <= now+10 && expiresAt > max(now,sampledAt)
       && expiresAt-sampledAt <= (query.liveOnly ? 150 : FleetToolCache.maximumAge)
       && ["macOS","Windows","Linux"].contains(platform)
@@ -87,6 +97,10 @@ struct FleetInspection:Codable {
   }
   func matches(_ request:FleetRequest,at:Int,now:Int) -> Bool {
     query == request.tool && actor == request.actor && target == request.target &&
+      (quotaPace == nil || quotaPace == request.quotaPace) &&
+      (resourceScope == nil || resourceScope == request.resourceScope) &&
+      (retainedStorage == nil || retainedStorage == request.retainedStorage) &&
+      (energyBudget == nil || energyBudget == request.energyBudget) &&
       at == sampledAt && valid(at:now)
   }
 
@@ -98,7 +112,10 @@ struct FleetInspection:Codable {
     var data = Data(), issue:Issue?
     var expiry = min(grant.expires,now + (query.liveOnly ? 150 : FleetToolCache.maximumAge))
     do {
-      let payload = try FleetToolReports.export(query,now:now,key:key,inspectionFormat:request.inspectionFormat)
+      let payload = try FleetToolReports.export(query,now:now,key:key,inspectionFormat:request.inspectionFormat,
+                                                quotaPace:request.quotaPace == true,resourceScope:request.resourceScope == true,
+                                                retainedStorage:request.retainedStorage == true,
+                                                energyBudget:request.energyBudget == true)
       if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(payload) {
         expiry = min(expiry,cutoff)
       }
@@ -110,42 +127,93 @@ struct FleetInspection:Codable {
     }
     return Self(actor:request.actor,target:request.target,query:query,grant:grant.revision,
                 sampledAt:now,expiresAt:expiry,platform:platformName,version:AM_VERSION,
-                data:data,unavailable:issue,permissions:query.combinedScopes)
+                data:data,unavailable:issue,permissions:query.combinedScopes,quotaPace:request.quotaPace,
+                resourceScope:request.resourceScope,retainedStorage:request.retainedStorage,
+                energyBudget:request.energyBudget)
   }
 
   func result(binding:FleetTools.Binding,source:String,now:Int) throws -> ObjectMap {
     guard valid(at:now), unavailable == nil, actor == binding.actor, target == binding.target,
           !query.liveOnly || source == "live", query.allowed(for:binding.device.role),
           let object = try JSONSerialization.jsonObject(with:data) as? ObjectMap else { throw FleetTools.corrupt }
-    var result = try FleetToolReports.checked(query,object,at:sampledAt)
+    var result = try FleetToolReports.checked(query,object,at:sampledAt,quotaPace:quotaPace == true,
+                                               resourceScope:resourceScope == true,retainedStorage:retainedStorage == true,
+                                               energyBudget:energyBudget == true)
     if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(result), expiresAt > cutoff {
       throw FleetTools.corrupt
+    }
+    if query.name == .doctor {
+      guard let info = result["doctor"] as? ObjectMap, info["platform"] as? String == platform,
+            info["version"] as? String == version else { throw FleetTools.corrupt }
     }
     let age = max(0,now-sampledAt)
     // Delivery and observation use different clocks. A fresh direct link
     // cannot make a process or session sample outlive its local cutoff.
     let observed:Int?
     switch query.name {
-    case .summary,.agents,.brief,.alerts,.claude,.resets,.tokens,.history,.impactLive,.diskLive,.diagnose:
+    case .summary,.agents,.brief,.alerts,.claude,.resets,.tokens,.history,.impactLive,.diskLive,.diagnose,.timers,.doctor:
       observed = result["asOf"] as? Int
     case .tree:
       observed = (result["coverage"] as? ObjectMap)?["sampleAt"] as? Int
+    case .quotas,.accounts:
+      // The envelope can be newer than every per-account observation.
+      let windows = query.name == .accounts ? (result["accounts"] as? [ObjectMap] ?? []).flatMap {
+        $0["windows"] as? [ObjectMap] ?? []
+      } : (result["windows"] as? [ObjectMap] ?? [])
+      observed = windows.compactMap {
+        QuotaPolicy.number($0["observed"]) as? Int
+      }.filter { (1...4_102_444_800).contains($0) && $0 <= sampledAt+5 }.max()
     default: observed = nil
     }
     if let observed, !(1...4_102_444_800).contains(observed) { throw FleetTools.corrupt }
-    let freshUntil = min(sampledAt+151,observed.map { $0+91 } ?? expiresAt,expiresAt)
+    let observationLimit = [.quotas,.accounts].contains(query.name) ? nil : observed.map { $0+91 }
+    // Installation metadata is collected at inspection. An older saved
+    // resource sample has its own timestamp and may expire sooner.
+    let counters = (result["doctor"] as? ObjectMap)?["counters"] as? ObjectMap
+    let resourceAt = counters?["observed"] as? Int
+    let deadline = min(sampledAt+151,observationLimit ?? expiresAt,resourceAt.map { $0+91 } ?? expiresAt,expiresAt)
+    let freshUntil = query.name == .timers ? FleetToolTimers.cutoff(result,until:deadline) : deadline
     let stale = now >= freshUntil || (source == "cached" && !binding.live(now)) ||
       result["stale"] as? Bool == true || (observed ?? now) > now+5
     var metadata:ObjectMap = ["machineID":target,"host":binding.alias,"source":source,"version":version,
                              "platform":platform,"sampledAt":sampledAt,"ageSeconds":age,"stale":stale,
                              "freshUntil":freshUntil,"expiresAt":expiresAt,"permission":query.permission.rawValue]
     metadata["permissions"] = permissions
+    if let resourceAt {
+      metadata["resourceObservedAt"] = resourceAt
+      metadata["resourceAgeSeconds"] = max(0,now-resourceAt)
+    }
     if let observed {
       metadata["observedAt"] = observed
       metadata["observationAgeSeconds"] = max(0,now-observed)
     }
+    if query.supportsQuotaPace {
+      metadata["quotaRevision"] = FleetQuotaFreshness.revision(binding.report,at:now)
+    }
+    var changed = Set<String>()
+    if !stale, source == "cached", quotaPace == true, [.quotas,.accounts].contains(query.name) {
+      changed = FleetQuotaFreshness.superseded(result,at:now,receipt:self,binding:binding)
+      if !changed.isEmpty { metadata["quotaSuperseded"] = true }
+    }
+    if query.name == .quotas, quotaPace == true {
+      FleetQuotaPace.present(&result,at:now,stale:stale,freshUntil:freshUntil,changed:changed)
+      if query.by == "all" { FleetQuotaPace.plans(&result,at:now) }
+      if query.explainQuota {
+        FleetQuotaPace.presentDays(&result,query:query,at:now,stale:stale,freshUntil:freshUntil)
+      }
+    } else if query.name == .accounts, quotaPace == true, var accounts = result["accounts"] as? [ObjectMap] {
+      for i in accounts.indices {
+        FleetQuotaPace.present(&accounts[i],at:now,stale:stale,freshUntil:freshUntil,changed:changed)
+        FleetQuotaPace.plans(&accounts[i],at:now)
+      }
+      result["accounts"] = accounts
+    } else if query.planWindows, quotaPace == true {
+      FleetPlanWindows.present(&result,at:now,stale:stale,freshUntil:freshUntil)
+    }
+    if query.name == .timers { FleetToolTimers.present(&result,query:query,at:now,stale:stale) }
     var display = FleetToolDisplay(query:query,result:result)
-    result["display"] = display.render(stale:stale,platform:platform)
+    let explain = !stale && quotaPace == true && query.name == .quotas && FleetTools.supports090(version)
+    result["display"] = display.render(stale:stale,platform:platform,at:now,freshUntil:freshUntil,explain:explain)
     result["fleet"] = metadata
     result["tool"] = query.name.rawValue
     return result

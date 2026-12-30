@@ -1,6 +1,8 @@
 #pragma once
+#include "energybudget.h"
 
 #include "engine.h"
+#include "planpace.h"
 #include "testprofile.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
@@ -12,10 +14,16 @@
 // well as the numbers. No provider or billing rules are repeated in Widgets.
 class FinancePanel final : public QWidget {
     Q_DISABLE_COPY_MOVE(FinancePanel)
+public:
+    using Query = std::function<QJsonObject(const QStringList &)>;
+private:
+    Query query;
+    bool nativeQuery=false;
     QDateEdit *period = new QDateEdit;
     QComboBox *group = new QComboBox;
     QPushButton *reload = new QPushButton;
     QPushButton *settings = new QPushButton("Finance");
+    QPushButton *energy = new QPushButton(tr("Energy budgets and calibration…"));
     QLabel *outcome = new QLabel;
     QLabel *message = new QLabel;
     QLabel *coverage = new QLabel;
@@ -24,22 +32,27 @@ class FinancePanel final : public QWidget {
     QLabel *detail = new QLabel;
     QTabBar *sections = new QTabBar;
     QTableWidget *rows = new QTableWidget;
+    Dashboard::PlanPace *pace = new Dashboard::PlanPace(rows);
     QGridLayout *cards = new QGridLayout;
     QScrollArea *scroll = new QScrollArea;
     QWidget *page = new QWidget;
     QList<QLabel *> tiles;
     QJsonArray pages;
+    QString displayedMonth;
     QTimer debounce;
+    QTimer planRefresh;
     int columns = 0;
-    enum class Work { Idle, Report, Preview, Write };
+    enum class Work { Idle, Report, Plans, Preview, Write };
     Work active = Work::Idle;
     bool pendingReport = false;
+    bool plansDirty = false;
 
     void syncControls() {
         const bool ready = active == Work::Idle && !pendingReport;
         const bool selecting = active == Work::Idle || active == Work::Report;
         reload->setEnabled(ready);
         settings->setEnabled(ready && !TestProfile::interactive());
+        energy->setEnabled(ready && !TestProfile::interactive());
         period->setEnabled(selecting);
         group->setEnabled(selecting && sections->currentIndex() == 0);
     }
@@ -73,10 +86,27 @@ class FinancePanel final : public QWidget {
     }
     void showSection() {
         const int index = sections->currentIndex();
+        energy->setVisible(index==1 || index==3);
         if (index < 0 || index >= pages.size()) return;
         syncControls();
+        if (index==2 && plansDirty) {
+            pace->clearRows();
+            rows->setRowCount(0);
+            rows->hide();
+            detail->hide();
+            note(intro,tr("Refreshing plan allowances…"));
+            planRefresh.start();
+            return;
+        }
         const QJsonObject page = pages.at(index).toObject();
         const auto values = page.value("rows").toArray();
+        const bool plans = index==2 && displayedMonth==period->date().toString("yyyy-MM") &&
+            std::any_of(values.begin(),values.end(),[](const auto &v) {
+            for (const auto &window : v.toObject().value("windows").toArray())
+                if (window.toObject().contains("paceDisplay")) return true;
+            return false;
+        });
+        pace->clearRows();
         note(intro, page.value("note").toString());
         rows->setUpdatesEnabled(false);
         rows->setRowCount(0);
@@ -84,7 +114,9 @@ class FinancePanel final : public QWidget {
         const QStringList names{group->currentText(), "Budget", "Plan", "Scenario"};
         const QStringList labels{"API equivalent", "Used / limit", "Monthly fee", "Value"};
         rows->setHorizontalHeaderLabels({names.value(index), labels.value(index), index == 0 ? "Share" : "Used"});
-        rows->setColumnHidden(2, index >= 2);
+        rows->setColumnHidden(2, index >= 2 && !plans);
+        rows->verticalHeader()->setSectionResizeMode(plans ? QHeaderView::ResizeToContents : QHeaderView::Fixed);
+        if (!plans) rows->setColumnWidth(2,94);
         int r = 0;
         for (const auto &entry : values) {
             const auto data = entry.toObject();
@@ -117,12 +149,19 @@ class FinancePanel final : public QWidget {
             }
             ++r;
         }
+        if (plans) {
+            pace->display(values,2,true);
+            rows->resizeColumnToContents(2);
+            rows->setColumnWidth(2,qMin(rows->columnWidth(2),qMax(155,rows->viewport()->width()/2)));
+        }
         rows->setUpdatesEnabled(true);
         rows->setVisible(!values.isEmpty());
         if (!values.isEmpty()) { rows->setCurrentCell(0, 0); selection(); }
         else note(detail, index == 0 ? "No records for this month. Choose another period or check the connected sources." : "");
     }
     void render(const QJsonObject &panel) {
+        plansDirty=false;
+        planRefresh.stop();
         const auto summary = panel.value("cards").toArray();
         for (int i = 0; i < tiles.size(); ++i) {
             auto *tile = tiles.at(i);
@@ -138,6 +177,7 @@ class FinancePanel final : public QWidget {
         }
         note(coverage, panel.value("coverage").toString());
         note(notice, panel.value("notice").toString());
+        displayedMonth=panel.value("month").toString();
         pages = panel.value("sections").toArray();
         const QSignalBlocker quiet(sections);
         const int selected = (std::max)(0, sections->currentIndex());
@@ -146,6 +186,8 @@ class FinancePanel final : public QWidget {
         sections->setCurrentIndex((std::min)(selected, sections->count() - 1));
         sections->setVisible(!pages.isEmpty());
         if (pages.isEmpty()) {
+            energy->hide();
+            pace->clearRows();
             rows->hide();
             intro->hide();
             detail->hide();
@@ -166,7 +208,7 @@ class FinancePanel final : public QWidget {
     }
 
     using Reply = std::function<void(const QJsonObject &)>;
-    void request(Work work, QStringList arguments, Reply finished = {}) {
+    void request(Work work, QStringList arguments, Reply finished = {}, const QJsonObject &payload = {}) {
         if (active != Work::Idle || (!isVisible() && work != Work::Write)) return;
         debounce.stop();
         arguments.prepend("finance");
@@ -174,6 +216,7 @@ class FinancePanel final : public QWidget {
         syncControls();
         if (work == Work::Write) note(outcome, {});
         note(message, work == Work::Report ? "Reading this month’s usage…" :
+                      work == Work::Plans ? "Reading current plan allowances…" :
                       work == Work::Write ? "Saving local settings…" : "Checking local settings…");
         auto *watcher = new QFutureWatcher<QJsonObject>(this);
         const auto receive = [this, watcher, work, finished = std::move(finished)] {
@@ -193,6 +236,7 @@ class FinancePanel final : public QWidget {
             }
             syncControls();
             if (response.contains("error")) {
+                if (work == Work::Plans) { refresh(); return; }
                 if (work == Work::Report) render({});
                 note(message, response.value("error").toString());
                 return;
@@ -201,8 +245,9 @@ class FinancePanel final : public QWidget {
             if (finished) finished(response);
         };
         connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, receive);
-        const auto query = [arguments] { return Engine::query(arguments); };
-        watcher->setFuture(QtConcurrent::run(query));
+        watcher->setFuture(QtConcurrent::run([arguments,run=query,payload,native=nativeQuery] {
+            return native && !payload.isEmpty() ? Engine::query(arguments,payload) : run(arguments);
+        }));
     }
     void refresh() {
         debounce.stop();
@@ -214,6 +259,20 @@ class FinancePanel final : public QWidget {
         request(Work::Report, {"--panel", "--month", period->date().toString("yyyy-MM"),
                 "--by", group->currentData().toString(), "--limit", "100"},
                 [this](const QJsonObject &panel) { render(panel); });
+    }
+    void refreshAllowances() {
+        if (!plansDirty || !isVisible() || sections->currentIndex()!=2) return;
+        if (active!=Work::Idle || QApplication::activeModalWidget()) { planRefresh.start(); return; }
+        if (displayedMonth!=period->date().toString("yyyy-MM") || pages.isEmpty()) { refresh(); return; }
+        // Reuse the visible monthly accounting and update just its plan windows.
+        const QJsonObject panel{{"month",displayedMonth},{"sections",pages}};
+        request(Work::Plans,{"--refresh-plans"},[this](const QJsonObject &result) {
+            const auto next=result.value("sections").toArray();
+            if (next.size()!=pages.size()) { refresh(); return; }
+            plansDirty=false;
+            pages=next;
+            showSection();
+        },{{"panel",panel}});
     }
     void review(const QStringList &args) {
         const auto ask = [this, args](const QJsonObject &result) {
@@ -251,6 +310,18 @@ class FinancePanel final : public QWidget {
             if (!selected.isEmpty()) review({"restore", selected});
         };
         request(Work::Preview, {"backups"}, list);
+    }
+    void energyBudgets() {
+        if (TestProfile::interactive()) return;
+        request(Work::Preview,{"settings"},[this](const QJsonObject &values) {
+            for (const auto *key : {"monthlyKWhBudget","electricityBudget","localBudget","usdPerKWh"}) {
+                if (values.contains(key)) continue;
+                note(message,tr("Current energy settings are unavailable. Refresh and try again."));
+                return;
+            }
+            EnergyBudgetEditor editor(this,values);
+            if (editor.exec()==QDialog::Accepted) review(editor.changes());
+        });
     }
     void adjust() {
         QDialog dialog(this);
@@ -335,6 +406,7 @@ class FinancePanel final : public QWidget {
     void hideEvent(QHideEvent *event) override {
         pendingReport = true;
         debounce.stop();
+        planRefresh.stop();
         QWidget::hideEvent(event);
     }
     void resizeEvent(QResizeEvent *event) override {
@@ -343,7 +415,15 @@ class FinancePanel final : public QWidget {
         fitHeight();
     }
 public:
-    FinancePanel() {
+    void allowancesChanged() {
+        if (!isVisible() || period->date().toString("yyyy-MM")!=QDate::currentDate().toString("yyyy-MM")) return;
+        plansDirty=true;
+        if (active==Work::Report || active==Work::Plans) pendingReport=true;
+        if (sections->currentIndex()==2) showSection();
+    }
+    explicit FinancePanel(Query read = {}) : query(std::move(read)) {
+        nativeQuery=!query;
+        if (!query) query=[](const QStringList &args) { return Engine::query(args); };
         auto *main = new QVBoxLayout(this);
         main->setContentsMargins(0, 0, 0, 0);
         main->setSpacing(10);
@@ -368,6 +448,7 @@ public:
         } else {
             auto *menu = new QMenu(settings);
             menu->addAction("Set budget and local costs…", this, &FinancePanel::adjust);
+            menu->addAction(tr("Energy budgets and calibration…"),this,&FinancePanel::energyBudgets);
             menu->addSeparator();
             menu->addAction("Import finance settings…", this, [this] { choose(false); });
             menu->addAction("Import dated prices…", this, [this] { choose(true); });
@@ -417,6 +498,10 @@ public:
         sections->setAccessibleName("Finance detail");
         sections->setObjectName("financeSections");
         layout->addWidget(sections);
+        energy->setObjectName("financeEnergyBudgets");
+        energy->hide();
+        connect(energy,&QPushButton::clicked,this,&FinancePanel::energyBudgets);
+        layout->addWidget(energy,0,Qt::AlignLeft);
         layout->addWidget(intro);
         rows->setColumnCount(3);
         rows->verticalHeader()->hide();
@@ -431,6 +516,7 @@ public:
         rows->setMinimumHeight(138);
         rows->setObjectName("financeRows");
         layout->addWidget(rows, 1);
+        layout->addWidget(pace);
         detail->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         detail->setObjectName("tile");
         layout->addWidget(detail);
@@ -446,8 +532,17 @@ public:
             debounce.start();
         };
         connect(group, &QComboBox::currentIndexChanged, this, changed);
-        connect(period, &QDateEdit::dateChanged, this, changed);
+        connect(period,&QDateEdit::dateChanged,this,[this,changed] {
+            if (sections->currentIndex()==2) {
+                pace->clearRows();
+                rows->setColumnHidden(2,true);
+            }
+            changed();
+        });
         connect(&debounce, &QTimer::timeout, this, [this] { refresh(); });
+        planRefresh.setSingleShot(true);
+        planRefresh.setInterval(250);
+        connect(&planRefresh,&QTimer::timeout,this,&FinancePanel::refreshAllowances);
         connect(reload, &QPushButton::clicked, this, [this] { refresh(); });
         connect(sections, &QTabBar::currentChanged, this, &FinancePanel::showSection);
         connect(rows, &QTableWidget::currentCellChanged, this, &FinancePanel::selection);

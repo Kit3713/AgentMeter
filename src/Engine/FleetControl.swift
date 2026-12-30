@@ -27,9 +27,19 @@ enum FleetControlCommand {
     Inspect defaults to cached. A live read contacts a single fresh direct enrollment.
     Use manage tools for supported parameters. Examples include storage writers,
     storage health, impact, agents, quotas, analytics, lab, finance and index status.
+    agentmeter manage inspect HOST quotas --account ID --by all --latest --explain --source live --json
+    Explain change compares the account's quota readings with local activity totals and
+    anonymous rankings. It requires insights and a reporter running 0.9.0 or later.
+    agentmeter manage inspect HOST timers [--timer ID | --offset N] [--details] [--source cached|live] [--json]
+    Read countdowns and heartbeats with timers access. Use --details to include
+    watch rules with both timers and insights access. Timer names stay on the reporter.
+    agentmeter manage inspect HOST doctor [--source cached|live] [--json]
+    Inspect installed versions and system capabilities with insights access.
+    Only the controller can request a version catalog refresh.
     Finance --plan-windows requires --source live and both costs and insights.
     It adds masked subscription windows from saved readings. No report is cached.
     \(FleetQuotaWait.help)
+    \(FleetTimerWait.help)
     agentmeter manage save-view NAME HOST TOOL [inspect filters] [--expected-id MACHINE]
       [--enrollment-revision PIN] [--apply]
     agentmeter manage views [--host HOST] [--expected-id MACHINE]
@@ -57,7 +67,16 @@ enum FleetControlCommand {
     agentmeter manage preview HOST folder-schedule FOLDER_ID 6|24|off
     agentmeter manage preview HOST incident-ack ID [SECONDS] | incident-unack ID | incident-clear ID
     Use the selected machine's managed folder or incident ID. Add --expected-id MACHINE to pin the preview.
+    agentmeter manage preview HOST timer-set DURATION [--heartbeat]
+    agentmeter manage preview HOST timer-set [DURATION] --watch METRIC [--above N | --at-least N]
+      [--provider KEY] [--window 5h|7d] [--expected-id MACHINE]
+    agentmeter manage preview HOST timer-check-in ID | timer-cancel ID | timer-acknowledge ID
+    Timer durations use s, m, h or d, up to 30 days. Omit a duration to alert on the first
+    matching sample. Inactivity requires a duration. Use manage inspect HOST timers for IDs.
+    Timer names stay on the reporting machine. Adding a timer cannot launch a command.
     agentmeter manage preview HOST api-budget USD|off | power-rate USD|off
+    agentmeter manage preview HOST kwh-budget KWH|off | electricity-budget USD|off | local-budget USD|off
+    agentmeter manage preview HOST power-calibration IDLE_W LOAD_W | power-calibration off
     agentmeter manage preview HOST hardware-cost USD MONTHS YYYY-MM [PERCENT] | hardware-cost off
     agentmeter manage preview HOST update-index [MILLISECONDS] | backup-index | poll-incidents [SECONDS]
     agentmeter manage preview HOST index-retention DAYS|all | restore-index BACKUP_ID
@@ -77,6 +96,8 @@ enum FleetControlCommand {
     Observer permits history, usage, details and separate storage, insights and costs reads.
     A report grant cannot run scans, start an audit or change settings.
     Operator permits configuration, maintenance, runtime and separately granted actions.
+    Timer reads require timers. Timer changes require timers,timer-control.
+    Viewing or changing a condition also requires insights on the reporter.
     Storage changes require storage,storage-control. Finance changes require costs,costs-control.
     Archive and incident actions require insights and index-control or incident-control respectively.
     Cost findings also require costs,costs-control. Administrator adds update and storage-purge.
@@ -117,6 +138,12 @@ enum FleetControlCommand {
         if action == "list" && token == "--dashboard" {
           guard !dashboard else { throw EngineFailure(help) }
           dashboard = true
+        } else if action == "preview", token == "--heartbeat" {
+          guard values[token] == nil else { throw EngineFailure(help) }
+          values[token] = ""
+        } else if action == "timer-wait", token == "--any" || token == "--details" {
+          guard values[token] == nil else { throw EngineFailure(FleetTimerWait.help) }
+          values[token] = ""
         } else if token == "--csv" {
           guard !csv, !args.contains("--json"), action == "inspect" || action == "open-view" else {
             throw FleetToolCSV.unsupported
@@ -193,6 +220,9 @@ enum FleetControlCommand {
     case "wait":
       guard args.filter({ $0 == "--json" }).count <= 1 else { throw EngineFailure(FleetQuotaWait.help) }
       result = try FleetQuotaWait.run(options,now:now)
+    case "timer-wait":
+      guard args.filter({ $0 == "--json" }).count <= 1 else { throw EngineFailure(FleetTimerWait.help) }
+      result = try FleetTimerWait.run(options,now:now)
     case "save-view","views","open-view","remove-view":
       result = try FleetSavedTools.run(options,now:now)
     case "audit":
