@@ -194,6 +194,12 @@ def check(cli, reader):
         run("hub","off")
         run("export",ok=False)
         run("hub","address",ok=False)
+        # Windows uses the runner's Known Folder even with a temporary HOME.
+        # Remove only the reports created here so the subsequent account
+        # test sees its own two current hosts and one expired host.
+        for name in ("work","sleep"):
+            (direct/(name+".agentmeter.json")).unlink()
+        assert not list(direct.glob("*.agentmeter.json"))
         print("PASS",cli,"→",reader,"· phone feed, isolation, expiry, deduplication, one-hop links, rotation and disconnect")
 
 if __name__=="__main__":

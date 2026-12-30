@@ -253,7 +253,7 @@ inline QWidget *section(const QJsonObject &part,qint64 reportUntil=0,Explain exp
             key->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
             keys->addWidget(key);
         }
-        keys->addStretch();
+        if (series.size()>1) keys->addStretch();
         box->addLayout(keys);
         auto *detail=label({});
         graph=new Chart(part,detail);
@@ -308,7 +308,16 @@ inline QWidget *section(const QJsonObject &part,qint64 reportUntil=0,Explain exp
     if (graph) QObject::connect(table,&QTableWidget::currentCellChanged,graph,
                                 [graph](int row,int,int,int){graph->focusRow(row);});
     box->addWidget(table);
-    if (pace) box->addWidget(pace);
+    if (pace) {
+        // A requested explanation can be taller than the visible report.
+        // Lead with the answer and let the chart and table scroll below it.
+        const auto now=QDateTime::currentSecsSinceEpoch();
+        bool explaining=false;
+        for (const auto &row : readings)
+            if (!QuotaPace::explanation(row.toObject(),now).isEmpty()) { explaining=true; break; }
+        if (explaining) box->insertWidget(0,pace);
+        else box->addWidget(pace);
+    }
     if (pace && explain) {
         auto *button=new QPushButton(QObject::tr("History && changes…"));
         button->setObjectName("machineQuotaExplain");

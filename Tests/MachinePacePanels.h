@@ -81,7 +81,7 @@ template<class Wait> bool managedEnergy(Wait wait) {
     return !*invalid;
 }
 
-template<class Wait> bool requestChange(Wait wait,const QJsonObject &initial,const QJsonObject &response,
+template<class Wait,class Preview> bool requestChange(Wait wait,Preview preview,const QJsonObject &initial,const QJsonObject &response,
                                         const QString &account) {
     const QString identity(32,'b');
     auto count=std::make_shared<std::atomic<int>>(0);
@@ -148,6 +148,25 @@ template<class Wait> bool requestChange(Wait wait,const QJsonObject &initial,con
         const auto *evidence=panel.findChild<QLabel *>("planPaceEvidence");
         return evidence && evidence->isVisible() && evidence->text().contains("1200 tokens");
     }) || *count!=2 || *invalid) return false;
+    // Exercise the actual scrollable Fleet panel. An explanation can take
+    // several lines at desktop text sizes, even for a single allowance.
+    auto *body=panel.findChild<QScrollArea *>("fleetToolBody");
+    if (!body || !body->widget() || !preview(panel,"fleet-allowance-change")) return false;
+    for (const int width : {640,1050}) {
+        panel.resize(width,650);
+        QCoreApplication::processEvents();
+        auto *evidence=body->widget()->findChild<QLabel *>("planPaceEvidence");
+        auto *table=body->widget()->findChild<QTableWidget *>("machineUsageTable");
+        if (!evidence || !table || body->horizontalScrollBar()->maximum()>0) return false;
+        const auto top=evidence->mapTo(body->viewport(),QPoint(0,0)).y();
+        if (top<0 || top>=body->viewport()->height() ||
+            evidence->height()<evidence->heightForWidth(evidence->width()) ||
+            top>=table->mapTo(body->viewport(),QPoint(0,0)).y()) return false;
+        body->verticalScrollBar()->setValue(body->verticalScrollBar()->maximum());
+        if (table->mapTo(body->viewport(),QPoint(0,table->height())).y()>body->viewport()->height())
+            return false;
+        body->verticalScrollBar()->setValue(0);
+    }
     panel.updateDashboard(machine);
     if (*count!=2) return false;
     auto refreshed=machine;
@@ -246,12 +265,7 @@ template<class Wait,class Preview> bool run(Wait wait,Preview preview) {
     selected["explanationDisplay"]=QJsonObject{{"title","10 points used in 30m"},{"detail","Related activity"},
         {"rows",QJsonArray{"Two responses","Session 1 · 1200 tokens"}},{"asOf",now},{"validUntil",now+80}};
     scoped["paceRows"]=QJsonArray{selected,QJsonObject{},week};
-    std::unique_ptr<QWidget> result=usage(scoped,"Quotas",grant);
-    result->show();
-    if (!result->findChild<QLabel *>("planPaceEvidence")->text().contains("1200 tokens") ||
-        !preview(*result,"fleet-allowance-change")) return fail(__LINE__);
-    result->hide();
-    if (!requestChange(wait,initial,scoped,account)) return fail(__LINE__);
+    if (!requestChange(wait,preview,initial,scoped,account)) return fail(__LINE__);
     const QJsonObject historic{{"title","Historical dates · 5h allowance"},{"historical",true},{"minutes",300},
         {"asOf",now},{"dates",QJsonArray{QJsonObject{{"label","Monday"},{"value","Unobserved"}}}}};
     QJsonObject historical{{"tool","quotas"},{"fleet",QJsonObject{{"stale",true},{"expiresAt",now+300},

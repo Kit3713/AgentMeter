@@ -523,6 +523,16 @@ HostCounters hostCounters()
     const auto pages=sysconf(_SC_PHYS_PAGES), size=sysconf(_SC_PAGESIZE);
     if (pages>0 && size>0 && pages<=INT64_MAX/size) h.physical=pages*qint64(size);
     const auto host=mach_host_self();
+    // Match MacProbe's host-wide tick basis. Promote before adding the
+    // 32-bit counters and leave the sample unknown if Mach cannot read it.
+    host_cpu_load_info_data_t cpu{};
+    mach_msg_type_number_t cpuCount=HOST_CPU_LOAD_INFO_COUNT;
+    if (host_statistics(host,HOST_CPU_LOAD_INFO,reinterpret_cast<host_info_t>(&cpu),&cpuCount)==KERN_SUCCESS &&
+        cpuCount==HOST_CPU_LOAD_INFO_COUNT) {
+        const auto &ticks=cpu.cpu_ticks;
+        h.cpuBusy=double(ticks[CPU_STATE_USER])+ticks[CPU_STATE_SYSTEM]+ticks[CPU_STATE_NICE];
+        h.cpuTotal=h.cpuBusy+ticks[CPU_STATE_IDLE];
+    }
     vm_statistics64_data_t memory{};
     vm_size_t pageSize=0;
     mach_msg_type_number_t count=HOST_VM_INFO64_COUNT;

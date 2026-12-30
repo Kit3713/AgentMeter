@@ -92,6 +92,21 @@ with tempfile.TemporaryDirectory() as tmp:
     storage.mkdir(parents=True,exist_ok=True)
     sample=storage/"studio.agentmeter.json"
     sample.write_text(json.dumps(direct))
+    # A standalone reporter has no running dashboard to fill in host metrics.
+    # Follow the same observation through the machine picker and the power CLI.
+    for record in (headless, direct):
+        assert record["collectorState"] == "on-demand"
+        assert 0 <= record["systemCPUPercent"] <= 100
+        assert record["power"]["systemW"] > 0
+    dashboard=json.loads(subprocess.check_output(
+        [binary,"manage","list","--dashboard","--selected","studio","--json"],env=env))["dashboard"]
+    selected, = [row["sharedReport"] for row in dashboard if row.get("sharedReport")]
+    assert selected["timestamp"] == direct["timestamp"]
+    assert selected["systemCPUPercent"] == direct["systemCPUPercent"]
+    power=json.loads(subprocess.check_output([binary,"power","--machine","studio","--json"],env=env))
+    assert power["host"] == "studio" and power["fresh"] and power["asOf"] == direct["timestamp"]
+    assert power["systemW"] == selected["power"]["systemW"] == direct["power"]["systemW"]
+    print("PASS · On-demand CPU and power agree across reporter, selected dashboard and CLI")
     cached=fleet("--by","models","--filter","Qwen","--details")
     assert cached["fresh"]==1 and len(cached["rows"])==1 and cached["rows"][0]["total"]==59,cached
     assert fleet("--by","providers","--limit","1")["matches"]>=2
@@ -104,8 +119,18 @@ with tempfile.TemporaryDirectory() as tmp:
         direct["waiting"]["observed"]-=200
     if direct.get("usageDayStart",0)>direct["timestamp"]:
         direct.pop("usageDayStart")
+    # A run just after midnight may predate the start of today's totals.
+    if direct.get("tokensSince",0)>direct["timestamp"]:
+        direct.pop("tokens",None)
+        direct.pop("tokensSince")
+    direct.pop("powerEnergy",None)
     sample.write_text(json.dumps(direct))
     assert fleet("--by","models")["rows"]==[] and fleet()["stale"]==1
+    stale=json.loads(subprocess.check_output([binary,"power","--fleet","--json"],env=env))
+    old, = [row for row in stale["hosts"] if row["host"]=="studio"]
+    assert not old["fresh"] and old["asOf"]==direct["timestamp"]
+    assert stale["reporting"] == sum(row["fresh"] for row in stale["hosts"] if row["host"]!="studio")
+    assert stale.get("systemW",0) == sum(row["systemW"] for row in stale["hosts"] if row["fresh"])
     assert fleet("remove","studio")["removed"]=="studio" and not sample.exists()
     assert subprocess.run([binary,"fleet","add","-bad"],env=env,stdout=subprocess.DEVNULL).returncode
     print("PASS · Headless fleet registration, filtering, stale samples and removal")

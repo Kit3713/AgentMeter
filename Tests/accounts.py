@@ -98,7 +98,7 @@ def check(binary, home):
         if name=="expired":
             report["timestamp"]-=300
             for key in ("readings","waiting","timers","powerEnergy","powerHistory","systemHistory",
-                        "history","lastHistoryAt","usageDayStart"):
+                        "history","lastHistoryAt","usageDayStart","tokens","tokensSince"):
                 report.pop(key,None)
         if name=="first":
             for q in report["readings"]["quotas"]:

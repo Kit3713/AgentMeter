@@ -126,6 +126,14 @@ def check(binary, home):
     snapshot = result("report", "--name", "alpha", "--details", "--snapshot", "--models")
     assert any(item["model"] == model for item in snapshot["models"])
     assert snapshot["readings"]["usage"]
+    # A new SSH reporter has no dashboard or historical readings. Exercise
+    # the real host adapter as well as the synthetic provider records.
+    assert snapshot["collectorState"] == "on-demand"
+    assert 0 <= snapshot["systemCPUPercent"] <= 100
+    assert 0 <= snapshot["availableBytes"] <= snapshot["physicalBytes"] and snapshot["physicalBytes"] > 0
+    watts = snapshot["power"]
+    attributed = sum(watts.get(key, 0) for key in ("localW","clientW","localChildW","clientChildW"))
+    assert watts["systemW"] > 0 and 0 <= attributed <= watts["systemW"] + 1e-6
     if sys.platform != "win32":
         other = [row for row in snapshot["readings"]["usage"] if row["tool"] == "Other"]
         assert len(other) == 1 and other[0]["values"]["total"] == 33
