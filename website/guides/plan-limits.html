@@ -1,0 +1,44 @@
+<article class="wrap prose guide">
+  <p class="kicker">Usage guide</p>
+  <h1>Will my Codex or Claude Code quota last through this task?</h1>
+  <p>Open <strong>Usage → Quotas</strong> in <a href="/#download">AgentMeter</a> and select the account doing the work. Check which allowance could run out before its next reset. If that time falls inside your planned session, give the agent a smaller first task that it can finish and test.</p>
+
+  <h2 id="compare-windows">Which limit comes first?</h2>
+  <p>Check the computer, source and reading time. The five-hour and weekly limits can both apply to the same request. Adding their remaining percentages would overstate what you have left.</p>
+  <pre class="guide-query"><code>agentmeter quotas --account CX --latest</code></pre>
+  <p>Use <code>CX</code> for the default Codex account or <code>CC</code> for Claude Code. The CLI reads saved observations. On a headless machine, keep a <a href="{{docs}}/docs/quotas.md">source of quota readings</a> running. <code>--latest</code> includes newer local records without contacting the provider.</p>
+  <p>Suppose you’re planning a 90-minute refactor. In this example, the last 30 minutes of work produced two changes.</p>
+  <ul>
+    <li><strong>Five-hour limit.</strong> Usage rose from 55% to 65%. At 20 percentage points per hour, the remaining 35 points would last 1 hour 45 minutes. The window resets in one hour.</li>
+    <li><strong>Weekly limit.</strong> Usage rose from 92% to 95%. At six points per hour, the last five points would last <strong>50 minutes</strong>. The reset is ten hours away.</li>
+  </ul>
+  <p>The weekly limit puts the refactor at risk. To stretch those five points to reset, you’d need to average half a point per hour.</p>
+
+  <h2 id="recent-or-usual">What if today runs long?</h2>
+  <p><strong>Recent pace</strong> assumes you keep working at the measured rate. <strong>Usual pattern</strong> uses matching weekdays and hours from up to 84 completed days. Repeated flat readings can show a quiet night. A sleeping laptop leaves a gap because the account could still be active elsewhere.</p>
+  <p>If you’re working through your usual break, plan around the earlier estimate. <strong>Partial</strong> means a window or its pace is unknown. Codex and Claude readings expire at reset or after 30 minutes, whichever comes first. A changed reset time or early refill starts a new comparison when the next reading arrives.</p>
+
+  <section class="week-example" aria-label="Compare schedules with 12% of the weekly balance left">
+    <h3>What if you usually take Tuesdays off?</h3>
+    <p>It’s Tuesday morning with 12% left. Two hours of work used one percentage point. The weekly reset is three days away. Try changing the evidence from the last six weeks.</p>
+    <div class="schedules" role="group" aria-label="Six previous Tuesdays">
+      <button type="button" aria-pressed="true">Usually off</button>
+      <button type="button" aria-pressed="false">Usually active</button>
+      <button type="button" aria-pressed="false">No readings</button>
+    </div>
+    <div class="hours" aria-live="polite" aria-atomic="true">
+      <div><span>Recent pace</span><strong>24 h</strong></div>
+      <meter min="0" max="48" value="24" aria-label="Hours at recent pace">24 hours</meter>
+      <div><span>Usual pattern</span><strong id="week-eta">43.6 h</strong></div>
+      <meter id="week-meter" min="0" max="48" value="43.6" aria-label="Hours with usual pattern">43.6 hours</meter>
+      <p id="week-reason">Six quiet Tuesdays gave a longer estimate. In the test, work resumed Wednesday and the balance lasted 48 hours. If you keep working today, the 24-hour warning still matters.</p>
+    </div>
+    <p class="source-line">These are results from a <a href="{{docs}}/Tests/Portable/QuotaPatternTests.swift">synthetic schedule test</a>. See the <a href="{{repo}}/blob/main/docs/verification-0.9.0.md#when-work-hours-change">forecast errors when shifts changed</a>.</p>
+  </section>
+
+  <h2 id="explain-change">What used the allowance?</h2>
+  <pre class="guide-query"><code>agentmeter quotas --account CX --window 7d --explain --latest --json</code></pre>
+  <p>Compare the change with recorded responses, tokens and anonymous session rankings between the readings. Work on another computer can use the same allowance without appearing in these logs. Token totals alone cannot establish what the provider charged.</p>
+  <p>For example, a balance falls from 14% to 10% between 09:00 and 09:30. The index shows 80,000 tokens in one session and 20,000 in another. That makes the first session a useful place to investigate. It does not establish that the session cost 3.2 of those four points. If neither session had local records, the change would remain unexplained.</p>
+  <p>On an enrolled <a href="/guides/fleet/">Fleet machine</a>, a live quota inspection requires <code>insights</code> permission. The hourly schedule stays on that machine. See the <a href="{{docs}}/docs/plan-forecasts.md">forecast rules and remote commands</a> or <a href="/guides/watchdogs/">set an allowance alert</a>.</p>
+</article>

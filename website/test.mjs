@@ -3,10 +3,11 @@ import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 import {origin} from './server.mjs'
+import {pages} from './search.mjs'
+import {guides} from './guides.mjs'
 import {headers} from './headers.mjs'
 import {download, files, release, repo, docs, version} from './release.mjs'
 
-const classic=version.startsWith('0.7.')
 let server, url
 const get = (path, options) => fetch(url+path, options)
 before(async()=>{
@@ -18,7 +19,7 @@ after(()=>server.close())
 
 test('Pages and local hosting use the same content and headers',async()=>{
   const rules=readFileSync(new URL('dist/_headers',import.meta.url),'utf8')
-  for (const page of ['/','/privacy/','/support/','/404.html']) {
+  for (const page of pages.map(p=>p.route)) {
     const response=await get(page)
     assert.equal(response.status,200)
     const body=await response.text()
@@ -32,7 +33,7 @@ test('Pages and local hosting use the same content and headers',async()=>{
 })
 test('page links, fragments, icon symbols, fonts and images resolve', async()=>{
   const refs = new Set()
-  for (const page of ['/','/privacy/','/support/','/404.html','/style.css']) {
+  for (const page of [...pages.map(p=>p.route),'/style.css']) {
     const body=await (await get(page)).text()
     for (const [,link] of body.matchAll(/(?:href="|src="|url\()([^")]+)/g)) {
       if (!link.startsWith('https://')) refs.add(new URL(link,url+page).href)
@@ -60,7 +61,8 @@ test('downloads point to one explicit stable release',async()=>{
   assert.equal(release,repo+'/releases/tag/v'+version)
   assert.deepEqual(files,{
     mac:'macOS-arm64.pkg',zip:'macOS-arm64.zip',win:'Windows-x64-Setup.exe',
-    linux:'Linux-x86_64.AppImage',winCLI:'Windows-x64-CLI.zip',linuxCLI:'Linux-x86_64-CLI.tar.gz'
+    linux:'Linux-x86_64.AppImage',winCLI:'Windows-x64-CLI.zip',linuxCLI:'Linux-x86_64-CLI.tar.gz',
+    plugins:'Agent-Plugins.zip'
   })
   for(const [key,suffix] of Object.entries(files))
     assert.equal(download(key),repo+'/releases/download/v'+version+'/AgentMeter-'+version+'-'+suffix)
@@ -79,27 +81,21 @@ test('stable dashboard guides keep old bookmarks and link to versioned documenta
   assert.ok(home.includes('New in v'+version))
   assert.ok(home.includes('href="/support/#workspace"') && support.includes('id="workspace"'))
   assert.ok(home.includes('href="/support/#management"') && support.includes('id="management"'))
-  assert.ok(support.includes((classic?'Workspace':'Usage')+' → Analytics') && support.includes('Views → Show CLI query'))
+  assert.ok(support.includes('Usage → Analytics') && support.includes('Views → Show CLI query'))
   assert.ok(support.includes('private filter values'))
-  assert.ok(support.includes((classic?'Workspace':'Fleet')+' → Management') && support.includes('expiring permission'))
+  assert.ok(support.includes('Fleet → Management') && support.includes('expiring permission'))
   assert.ok(support.includes('Install stable v'+version) && support.includes(download('SHA256SUMS')))
   for(const file of ['ROADMAP.md','METRICS.md','FLEET.md','Desktop/README.md','docs/history.md',
     'docs/analytics.md','docs/execution.md','docs/diagnostics.md','docs/laboratory.md','docs/finance.md',
-    'docs/fleet-management.md',...(classic ? [] : ['docs/storage.md','docs/storage-folders.md',
+    'docs/fleet-management.md','docs/storage.md','docs/storage-folders.md',
     'docs/storage-health.md','docs/storage-audit.md','docs/fleet-tools-ui.md','docs/fleet-tools.md',
-    'docs/fleet-coverage.md','docs/quotas.md','docs/storage-linux.md'])]) {
+    'docs/fleet-coverage.md','docs/quotas.md','docs/storage-linux.md']) {
     assert.ok((home+support).includes('href="'+docs+'/'+file),file)
     assert.ok(readFileSync(new URL('../'+file,import.meta.url),'utf8').length>0)
   }
 })
 test('the storage guide and permissions match the published desktop generation',async()=>{
   const [home,support,privacy]=await Promise.all(['/','/support/','/privacy/'].map(async path=>(await get(path)).text()))
-  if (classic) {
-    assert.doesNotMatch(home+support+privacy,/storage\.png|\/docs\/storage|agentmeter storage|opaque IDs|#storage"/)
-    for(const image of ['storage','storage-chain','storage-fleet'])
-      assert.equal((await get('/'+image+'.png')).status,404)
-    return
-  }
   assert.doesNotMatch(home+support,/Workspace/)
   for(const term of ['Largest increase','agentmeter fleet watch --history','agentmeter claude --json',
                       'agentmeter quotas --account CC --latest --json','No 5h cap'])
@@ -144,17 +140,18 @@ test('terminal examples are read-only commands from the matching guide',async()=
   const examples=[...home.matchAll(/data-command="([^"]+)" data-summary="([^"]+)">([^<]+)<\/button>/g)]
   const sections=['Analytics','Execution tree','Incidents','Model lab','Costs','Management']
   const guides=['analytics','execution','diagnostics','laboratory','finance','fleet-management']
-  if (!classic) {
-    sections.push('Performance','Storage','Drive health')
-    guides.push('diagnostics','storage','storage-health')
-    assert.ok(support.includes('<code>agentmeter storage --since 7d --json</code>'))
-    assert.equal(examples[6][1],'agentmeter impact --since 1h --json')
-    assert.equal(examples[7][1],'agentmeter storage --since 7d --json')
-    assert.equal(examples[8][1],'agentmeter storage health --json')
-  }
+  sections.push('Performance','Storage','Drive health','Power','Day history','Watchdogs')
+  guides.push('diagnostics','storage','storage-health','power','day-history','watchdog-timers')
+  assert.ok(support.includes('<code>agentmeter storage --since 7d --json</code>'))
+  assert.equal(examples[6][1],'agentmeter impact --since 1h --json')
+  assert.equal(examples[7][1],'agentmeter storage --since 7d --json')
+  assert.equal(examples[8][1],'agentmeter storage health --json')
+  assert.equal(examples[9][1],'agentmeter power --since 24h --details --json')
+  assert.equal(examples[10][1],'agentmeter days --days 84 --fleet --json')
+  assert.equal(examples[11][1],'agentmeter timer list --fleet --json')
   assert.deepEqual(examples.map(match=>match[3]),sections)
   for(const [i,[,command,summary]] of examples.entries()) {
-    assert.match(command,/^agentmeter (analytics|tree|incidents|lab|finance|manage list|impact|storage) [A-Za-z0-9 -]*--json$/)
+    assert.match(command,/^agentmeter (analytics|tree|incidents|lab|finance|manage list|impact|storage|power|days|timer list) [A-Za-z0-9 -]*--json$/)
     assert.doesNotMatch(command,/--apply|--labels|--scan|--refresh|--sync/)
     assert.ok(summary.length>20)
     const guide=readFileSync(new URL('../docs/'+guides[i]+'.md',import.meta.url),'utf8')
@@ -215,4 +212,126 @@ test('mobile links separate signed downloads from public beta invitations', asyn
   assert.match(page,/AgentMeter open beta/)
   assert.throws(()=>betaLinks('https://appstoreconnect.apple.com/apps',''))
   assert.throws(()=>betaLinks('','https://play.google.com/console'))
+})
+
+test('people and crawlers get the same nine pages, text, share images and public paths',async()=>{
+  const publicRoot=process.env.SITE_URL || 'https://kit3713.github.io/AgentMeter/'
+  const xml=await get('/sitemap.xml')
+  assert.equal(xml.status,200)
+  assert.match(xml.headers.get('content-type'),/^application\/xml/)
+  const urls=[...(await xml.text()).matchAll(/<loc>([^<]+)<\/loc>/g)].map(m=>m[1])
+  const canonical=new Set(), titles=new Set(), descriptions=new Set()
+  for (const page of pages) {
+    const html=await (await get(page.route)).text()
+    assert.equal((html.match(/<h1[ >]/g)||[]).length,1,page.route)
+    assert.equal((html.match(/<main[ >]/g)||[]).length,1,page.route)
+    assert.doesNotMatch(html,/<(?:img|iframe|script)[^>]+src="https?:|<link[^>]+(?:stylesheet|preconnect)[^>]*href="https?:/)
+    assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,(html.match(/\bid="/g)||[]).length,'duplicate DOM id '+page.route)
+    if(page.missing){
+      assert.match(html,/content="noindex"/)
+      assert.doesNotMatch(html,/rel="canonical"|application\/ld\+json/)
+      continue
+    }
+    const full=publicRoot+page.route.slice(1)
+    assert.equal((html.match(/rel="canonical"/g)||[]).length,1)
+    assert.ok(html.includes('rel="canonical" href="'+full+'"'))
+    assert.ok(html.includes('property="og:url" content="'+full+'"'))
+    assert.ok(html.includes('property="og:image" content="'+publicRoot+'share.png"'))
+    assert.ok(html.includes('name="twitter:card" content="summary_large_image"'))
+    assert.doesNotMatch(html,/noindex|nofollow|feature\/swift-parity|release\/download\/v0\.8/i)
+    const graph=JSON.parse(html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph']
+    const item=graph.find(obj=>obj.url===full && obj['@id']===full+'#page')
+    assert.equal(item.name,html.match(/<title>([^<]+)<\/title>/)[1])
+    assert.equal(item.description,html.match(/<meta name="description" content="([^"]+)"/)[1])
+    assert.ok(item.description.length>=55 && item.description.length<=180)
+    assert.ok(html.includes('property="og:description" content="'+item.description+'"'))
+    if(page.file==='home'){
+      assert.equal(item.mainEntity.version,version)
+      assert.equal(item.mainEntity.codeRepository,repo)
+      assert.equal(item.mainEntity.subjectOf.url,release)
+      assert.equal(item.mainEntity.isAccessibleForFree,true)
+    } else {
+      const chain=graph.find(obj=>obj['@type']==='BreadcrumbList').itemListElement
+      assert.ok(chain.length>=2)
+      assert.equal(chain[0].item,publicRoot)
+      assert.equal(chain.at(-1).item,full)
+      assert.equal(chain.at(-1).position,chain.length)
+      assert.match(html,/aria-label="Breadcrumb"/)
+    }
+    if(page.guide) {
+      assert.equal(item['@type'],'TechArticle')
+      assert.match(html,/<article class="wrap prose guide">/)
+      assert.match(html,/<code>agentmeter /)
+      assert.ok(html.includes('href="/#download"'))
+      assert.match(html,/id="[^"]+">[^<]+\?*<\/h2>/)
+      assert.ok(item.image.startsWith(publicRoot))
+      const src='/'+item.image.slice(publicRoot.length)
+      assert.ok(html.includes('src="'+src+'"'))
+      assert.equal((await get(src)).status,200)
+    }
+    canonical.add(full)
+    titles.add(item.name)
+    descriptions.add(item.description)
+  }
+  assert.equal(guides.length,5)
+  assert.deepEqual(new Set(urls),canonical)
+  for(const n of [urls.length,canonical.size,descriptions.size,titles.size])assert.equal(n,9)
+  const robots=await (await get('/robots.txt')).text()
+  assert.equal(robots,'User-agent: *\nAllow: /\nSitemap: '+publicRoot+'sitemap.xml\n')
+  const image=Buffer.from(await (await get('/share.png')).arrayBuffer())
+  assert.deepEqual([image.readUInt32BE(16),image.readUInt32BE(20)],[1200,630])
+})
+
+test('the research, examples, CLI and plugins are connected to download and setup pages',async()=>{
+  const text=async path=>(await get(path)).text()
+  const home=await text('/')
+  const library=await text('/guides/')
+  const help=await text('/support/')
+  assert.ok(home.includes('href="/guides/"'))
+  assert.ok(home.includes('href="'+docs+'/docs/usage-research-0.9.md"'))
+  assert.ok(library.includes('href="'+docs+'/docs/usage-research-0.9.md"'))
+  assert.ok(home.includes('href="'+docs+'/docs/agent-plugins.md"'))
+  assert.ok(home.includes('href="'+docs+'/ACCESSIBILITY.md"'))
+  for(const guide of guides) {
+    const route='/guides/'+guide.slug+'/'
+    for(const content of [home,library,help])assert.ok(content.includes('href="'+route+'"'),route)
+    const article=await text(route)
+    assert.ok(article.includes('href="'+docs+'/docs/'))
+    assert.ok(article.includes('href="/guides/"'))
+    assert.match(article,/loading="lazy"/)
+  }
+  for(const page of pages){
+    const body=await text(page.route)
+    for (const [,href] of body.matchAll(/href="(https:\/\/github\.com\/Kit3713\/AgentMeter\/blob\/[^"]+)"/g)) {
+      const file=href.split('#')[0].split('/blob/')[1].split('/').slice(1).join('/')
+      assert.ok(href.startsWith(docs+'/') || href.startsWith(repo+'/blob/main/'),href)
+      assert.ok(file && !file.includes('..'))
+      assert.ok(readFileSync(new URL('../'+file,import.meta.url)).length>0,href)
+    }
+  }
+})
+
+test('the agent index links to actual guides and identifies the release plugin only',async()=>{
+  const root=process.env.SITE_URL || 'https://kit3713.github.io/AgentMeter/'
+  const index=await (await get('/llms.txt')).text()
+  const data=await get('/ai-catalog.json')
+  assert.equal(data.status,200)
+  assert.match(data.headers.get('content-type'),/^application\/ai-catalog\+json/)
+  const catalog=await data.json()
+  assert.match(index,/^# AgentMeter\n/)
+  assert.ok(index.includes(release))
+  for(const page of pages.filter(p=>!p.missing)){
+    const html=await (await get(page.route)).text()
+    assert.ok(html.includes('href="/llms.txt"'))
+    assert.ok(html.includes('rel="ai-catalog" href="/ai-catalog.json"'))
+    if(page.guide)assert.ok(index.includes(root+page.route.slice(1)))
+  }
+  assert.equal(catalog.specVersion,'1.0')
+  assert.equal(catalog.entries.length,1)
+  const entry=catalog.entries[0]
+  assert.equal(entry.type,'application/agent-plugins+zip')
+  assert.equal(entry.version,version)
+  assert.equal(entry.url,download('plugins'))
+  assert.equal(entry.data,undefined)
+  assert.doesNotMatch(JSON.stringify(catalog)+index,/localhost|127\.0\.0\.1|\/Users\/|ssh:\/\/|\/home\//)
 })

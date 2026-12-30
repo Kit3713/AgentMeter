@@ -1,31 +1,46 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{title}}</title>
 <meta name="description" content="{{description}}">
-<meta property="og:title" content="{{title}}">
-<meta property="og:description" content="{{description}}">
-<meta property="og:type" content="website">
-<meta name="theme-color" content="#080b10">
+<meta name="theme-color" content="#080d13">
+<meta name="color-scheme" content="dark">
+{{searchHead}}
 <link rel="icon" type="image/png" href="/icon.png">
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="preload" href="/fonts/inter-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link href="/style.css" rel="stylesheet">
 <script src="/site.js" defer></script>
 </head>
-<body>
+<body class="{{pageClass}}">
 <a class="skip" href="#main">Skip to content</a>
-<header><div class="wrap head">
-<a class="brand" href="/"><img src="/icon.png" width="46" height="46" alt="">AgentMeter</a>
-<button id="menu" aria-expanded="false" aria-controls="nav" aria-label="Toggle navigation">{{icon:menu}}</button>
-<nav id="nav"><a href="/#features">Features</a>{{#unified}}<a href="/#storage">Storage</a>{{/unified}}<a href="/#fleet">Fleet</a><a href="/#cli">CLI</a><a href="/#download">Downloads</a><a href="{{repo}}#readme">Docs {{icon:external}}</a></nav>
-<a class="button git" href="{{repo}}">{{icon:github}} GitHub</a>
-</div></header>
-<main id="main">{{body}}</main>
-<footer><div class="wrap">
-<div><a class="brand" href="/"><img src="/icon.png" width="40" height="40" alt="">AgentMeter</a><p>© 2026 AgentMeter contributors · <a href="{{repo}}/blob/main/LICENSE">MIT license</a></p></div>
-<div class="foot-links"><a href="/support/">Support</a><a href="/privacy/">Privacy</a><a href="{{repo}}/blob/main/SECURITY.md">Security</a><a href="{{repo}}/discussions">Discussions</a><a href="{{repo}}/blob/main/CONTRIBUTING.md">Contribute {{icon:external}}</a></div>
+<header class="mast">
+  <div class="wrap head">
+    <a class="brand" href="/"><img src="/icon.png" width="43" height="43" alt="">AgentMeter</a>
+    <button id="menu" aria-expanded="false" aria-controls="nav" aria-label="Toggle navigation" type="button">{{icon:menu}}</button>
+    <nav id="nav" aria-label="Main navigation">
+      <a href="/#features">Features</a><a href="/#storage">Storage</a><a href="/#fleet">Fleet</a><a href="/#cli">CLI</a><a href="/guides/">Guides</a><a href="/support/">Support</a>
+    </nav>
+    <div class="head-actions">
+      <a class="git" href="{{repo}}" aria-label="AgentMeter on GitHub">{{icon:github}} <span>GitHub</span></a>
+      <a class="button compact" href="/#download">{{icon:download}} Download</a>
+    </div>
+  </div>
+</header>
+<main id="main">{{breadcrumbs}}{{body}}{{after}}</main>
+<footer><div class="wrap foot">
+  <div class="foot-top">
+    <div class="foot-brand"><a class="brand" href="/"><img src="/icon.png" width="42" height="42" alt="">AgentMeter</a>
+      <p>Open-source monitoring for AI agents and local models.</p></div>
+    <div class="foot-links"><strong>Download</strong><a href="/#mac">macOS</a><a href="/#win">Windows</a><a href="/#linux">Linux</a><a href="/#mobile">Mobile beta</a></div>
+    <div class="foot-links"><strong>Learn</strong><a href="/guides/">Field guides</a><a href="/support/">Support</a><a href="{{docs}}/ACCESSIBILITY.md">Accessibility</a><a href="{{docs}}/METRICS.md">Measurements</a></div>
+    <div class="foot-links"><strong>Project</strong><a href="{{repo}}">{{icon:github}} GitHub</a><a href="{{repo}}/discussions">Discussions</a><a href="{{repo}}/blob/main/CONTRIBUTING.md">Contribute</a><a href="{{docs}}/ROADMAP.md">Roadmap</a></div>
+  </div>
+  <div class="foot-bottom"><span>© 2026 AgentMeter contributors · <a href="{{repo}}/blob/main/LICENSE">MIT license</a></span>
+    <div><a href="/privacy/">Privacy</a><a href="{{repo}}/blob/main/SECURITY.md">Security</a><a href="/sitemap.xml">Sitemap</a><a href="/llms.txt">Text index</a></div>
+  </div>
 </div></footer>
-</body></html>
+</body>
+</html>

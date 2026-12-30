@@ -1,22 +1,70 @@
 <section class="wrap prose">
-<div class="kicker">Privacy</div><h1>Where your data goes</h1>
-<p>{{#classic}}Effective December 26, 2026{{/classic}}{{#unified}}Updated December 29, 2026{{/unified}} · AgentMeter website, desktop apps, CLI and phone companions.</p>
-<h2>This website</h2>
-<p>The charts use invented data. The site has no access to your fleet. It serves its own scripts, fonts and images, sets no tracking cookies and includes no analytics or advertising SDKs. It does not ask for an account or a fleet address.</p>
-<p>The host and network providers, including <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare</a> when used, can process ordinary request details such as IP address, requested path and browser information to deliver and protect the site. Their logging and retention depend on the service and its settings. Downloads, discussions and issue reports go to <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub</a>.</p>
-<p id="testers">Google handles Android tester signup. Joining the tester group shares your Google account email with the group owner. Only the owner can view the member list. You can leave the group in Google Groups and opt out of the test in Google Play. See <a href="https://policies.google.com/privacy">Google’s privacy policy</a>.</p>
-<h2>Desktop and command line</h2>
-<p>AgentMeter reads supported local usage records and process measurements. These can include model names, session identifiers, activity times, token counts and resource usage. The app can keep local history and settings. Provider checks you enable can contact the provider through its signed-in CLI. No AgentMeter cloud account is required.</p>
-{{#unified}}<h2>Storage measurements</h2>
-<p>The local archive can keep program names, provider labels, process roles and byte counts to explain bursts of activity. Storage scans use file metadata. If you choose a project to track, AgentMeter keeps its path, settings and results locally. Folder labels and process names may identify private work. Check the <a href="/support/#storage">storage guide</a> before sharing a report.</p>
-<p>Drive health checks can save counters, timestamps and a private matching tag so the app can recognize the same drive. Keep original SMART reports private. They may contain serial numbers. Folder scans and health checks start in manual mode. A paused build scan stores numerical file identities and sizes on the reporting machine to prevent counting the same file twice. Stopping folder tracking leaves your project files in place.</p>
-<p>The separate <strong>Check disk writes</strong> action requires approval for each short sample of machine-wide activity. It processes counters or disk events in memory. AgentMeter saves no trace file. For an approved Fleet check, the audit receipt can include numeric results and masked tool chains.</p>{{/unified}}
-<h2>Fleet and mobile</h2>
-<p>When you configure sharing, reports go to the machines or feed you choose. They can contain host labels, usage totals, plan limits, resource measurements and optional model information. Some relay configurations can include session titles. Anyone with access to the feed can learn about your activity. Keep its address private.</p>
-{{#unified}}<p>Detailed Fleet history requires both machines to opt in. The reporting machine sends counts and opaque IDs for models, sessions and helpers to the authorized controller. These IDs let it link activity over time. During an outage, the controller can read previously synchronized details until its grant expires. A remote revocation takes effect there when the controller learns of it, or at expiry. Earlier exports remain outside these controls. See <a href="/support/#management">Fleet access</a>.</p>{{/unified}}
-{{#unified}}<p>Managed inspections use separate permissions for activity, storage and costs. A controller can cache reports and save selections. Reports may include masked program chains, drive labels, folder sizes, account limits or costs. The reporting machine keeps private paths, sign-in details and backup files. Approved changes leave audit records. Restore operations require an administrator grant and a verified recovery copy on that machine.</p>{{/unified}}
-<p>The phone apps read your chosen HTTPS feed. They store settings and cached readings locally so the app and widget can show recent information. They do not send analytics to AgentMeter. Your own server, relay or network provider may keep access logs.</p>
-<h2>Your controls</h2>
-<p>Disable provider checks or remove a connection in Settings to stop future checks. Disable sharing on the reporting host and rotate the feed URL if it has been shared by mistake. Remove local app data and any separately stored reports or backups you control when you no longer need them. Removing the app does not erase the provider’s original logs or copies held by other machines.</p>
-<p>For privacy questions, <a href="/support/">contact the maintainers</a>. Use <a href="{{repo}}/security/advisories/new">private reporting</a> for sensitive information. Do not post logs or feed addresses publicly.</p>
+<div class="kicker">Privacy · Updated December 30, 2026</div>
+<h1>Where your data goes</h1>
+<p>AgentMeter can monitor this computer without an AgentMeter account. The desktop app and command line keep a local history. What leaves the computer depends on the connections, checks, exports and agent tools you use.</p>
+<nav class="guide-links guide-nav" aria-label="Privacy topics">
+  <a href="#local">Local history</a>
+  <a href="#checks">Online checks</a>
+  <a href="#plugins">Agent plugins</a>
+  <a href="#fleet">Fleet</a>
+  <a href="#storage">Storage</a>
+  <a href="#mobile">Mobile</a>
+  <a href="#testers">Beta signup</a>
+  <a href="#website">Website</a>
+  <a href="#controls">Your controls</a>
+</nav>
+
+<h2 id="local">What AgentMeter records locally</h2>
+<p>AgentMeter reads supported local session files to extract usage records. Those files can contain private conversations. Treat the source folders and the AgentMeter profile as sensitive.</p>
+<ul>
+  <li><strong>Usage history</strong> can include account labels, source paths, timestamps, model names, token counts, shortened session identifiers and Claude Code session titles. The optional Claude integration can also keep a settings backup.</li>
+  <li><strong>Activity and power</strong> can include process names and IDs, links to child programs, service measurements, CPU, memory, disk activity and <a href="/guides/power/">power estimates</a>. Cost settings can include prices, electricity rates, bills and budgets you enter.</li>
+  <li><strong>Plan forecasts</strong> use saved balances, observation times and resets. The computer reporting the account compares up to 84 completed days to estimate usual hours and weekdays. The hourly pattern stays on that computer. A shared forecast can reveal when you might run out.</li>
+  <li><strong>Watchdogs</strong> store a timer ID, its state and applicable deadlines, thresholds and observations. Optional timer names stay local. An <a href="/guides/watchdogs/">active rule</a> can outlast a terminal session.</li>
+</ul>
+<p><a href="{{docs}}/ACCESSIBILITY.md">Display and accessibility preferences</a> stay on the device where you set them. They apply to local and selected-machine views. Changing them sends no preference data to the machine you are viewing.</p>
+
+<h2 id="checks">When a check goes online</h2>
+<p><strong>Provider limits.</strong> Account checks you enable can use the provider’s signed-in CLI, which may contact its service. The check requests usage information without sending a chat prompt. Reading saved <a href="/guides/plan-limits/">plan limits and forecasts</a> needs no new provider request.</p>
+<p><strong>Software versions.</strong> Developer checks read local metadata. An explicit catalog refresh, including <code>agentmeter doctor --refresh</code>, contacts GitHub, npm, PyPI and LM Studio from the viewing computer. Publishers can see the connection’s IP address and the requested resource. AgentMeter sends no list of installed versions or Fleet report with these requests.</p>
+<p><strong>AgentMeter updates.</strong> <code>agentmeter update</code> reads a recent saved check. <code>--refresh</code> checks GitHub for AgentMeter alone. An approved download checks the release again and retrieves the matching package. You complete installation separately. See <a href="{{docs}}/docs/verified-updates.md">update verification</a>.</p>
+
+<h2 id="plugins">What an AI client can receive</h2>
+<p>The optional <a href="{{docs}}/docs/agent-plugins.md">Claude Code and Codex plugins</a> run a local process over standard input and output. They open no network listener. The tools can read local data and permitted cached Fleet reports, and can create, check in, cancel or acknowledge local watchdogs.</p>
+<p>Your client can send tool results to the model you use. Results may include host aliases, identifiers, usage, plan estimates, software versions, measurements and timer IDs. The tools omit private session titles and timer names. Installing the plugin grants no additional remote access.</p>
+<p>Review your client’s tool permissions before use. Removing the plugin leaves existing rules and the archive in place. Check <code>agentmeter timer list</code> for active rules.</p>
+
+<h2 id="fleet">What another machine can see</h2>
+<p>With <a href="/guides/fleet/">Fleet sharing</a>, access depends on the connection and the <a href="/support/#management">reporter’s permissions</a>. Choose neutral host labels. People with access to a report or shared folder can learn about your activity.</p>
+<ul>
+  <li><strong>Shared reports</strong> can include host labels, observation times, resource measurements, energy estimates, usage totals, plan balances and forecasts. Timer summaries contain counts and times. Some direct or folder reports can include model names. Linked Fleet exports omit them.</li>
+  <li><strong>Managed inspections</strong> require a direct enrollment and a matching grant. Depending on permissions, a controller can inspect activity, masked program chains, folder sizes, drive readings, costs, software versions or timer IDs. Watch rules require both timers and insights access. A requested quota explanation can include daily totals and anonymous model and session rankings.</li>
+  <li><strong>Detailed history</strong> requires both parties to opt in. The controller can receive counts and opaque IDs for models, sessions and helpers. These IDs let it link activity over time. Fleet can keep up to 30 days of received history. A daily summary can come from the last observed counter before a date change.</li>
+</ul>
+<p>Managed reports leave private paths, credentials, prompts and backup files on the reporting computer. The controller can save selections and cache authorized answers. An approved change leaves an audit record. Archive and finance restores need administrator permissions and a verified recovery copy on the target.</p>
+<p>During an outage, authorized details may remain readable until expiry. A remote withdrawal blocks new requests on the reporter. An offline controller stops showing restricted details when it learns of the withdrawal or its permission expires. Earlier exports are separate copies. See <a href="{{docs}}/docs/fleet-management.md">access and revocation</a>.</p>
+
+<h2 id="storage">Storage measurements</h2>
+<p><a href="/support/#storage">Folder scans</a> use metadata and file sizes. AgentMeter keeps selected project paths and results locally. A paused scan can save numerical file identities and sizes to avoid double counting. Stopping tracking leaves project files in place.</p>
+<p>Drive checks can save counters, timestamps and a private tag to match later readings to the same drive. Original SMART files may contain serial numbers. Keep them private. Folder scans and health checks start in manual mode.</p>
+<p><strong>Check disk writes</strong> requires separate approval for each brief machine-wide sample. AgentMeter processes counters or disk events in memory and saves no trace file. A Fleet audit receipt can include numerical results and masked tool chains. Review the <a href="/guides/agent-storage/">storage guide</a> before sharing a report.</p>
+
+<h2 id="mobile">Phone apps and widgets</h2>
+<p>The apps read your chosen private HTTPS feed. They store settings and cached readings locally for the app and widget. The apps send no analytics to AgentMeter. Your own server, relay or network provider may keep access logs.</p>
+<p>Anyone able to reach the feed with its full address can learn about your activity. Some relay configurations include session titles. Restrict access to trusted clients on a private network and keep the entire URL out of logs, screenshots and agent conversations. See <a href="/support/#phone">mobile setup</a>.</p>
+
+<h3 id="testers">Who can see my Android tester email?</h3>
+<p>Google handles Android tester signup. Joining the tester group shares your Google account email with the group owner. Only the owner can view the member list. You can leave the group in Google Groups and opt out of the test in Google Play. See <a href="https://policies.google.com/privacy">Google’s privacy policy</a>.</p>
+
+<h2 id="website">This website</h2>
+<p>The website uses invented example data and has no access to your fleet. It serves its own scripts, fonts and images, sets no tracking cookies and includes no analytics or advertising SDKs. You can use it without providing an account or a fleet address.</p>
+<p>Hosting and network providers, including <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare</a> when used, can process IP addresses, requested paths and browser information to deliver and protect the site. Their logging and retention depend on the service and its settings. <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub</a> handles release downloads, discussions and issue reports.</p>
+
+<h2 id="controls">Your controls</h2>
+<ul>
+  <li>Disable provider checks or sources in Settings to stop future collection from them. Review <a href="{{docs}}/docs/history.md">history retention</a> to manage existing records.</li>
+  <li>Revoke access on the controller as well as the reporter for immediate withdrawal on both. Disable any separate exports, folder sharing or phone feed. Rotate an exposed feed address.</li>
+  <li>Remove local app data, shared reports, exports and backups you control when you no longer need them. Uninstalling AgentMeter leaves provider logs and copies held by other machines intact.</li>
+</ul>
+<p>For privacy questions, <a href="/support/#feedback">contact the maintainers</a>. Use <a href="{{repo}}/security/advisories/new">private reporting</a> for sensitive issues. Never post logs, credentials or feed addresses publicly.</p>
 </section>

@@ -1,0 +1,30 @@
+<article class="wrap prose guide">
+  <p class="kicker">Automation guide</p>
+  <h1>How can I get an alert when Claude Code reaches 80% of my weekly limit?</h1>
+  <p>Set an <a href="/#download">AgentMeter</a> watchdog on the computer that receives Claude’s quota readings. Run the command in a terminal or ask your agent to run it as a background task and report the result. You can keep working while it waits.</p>
+  <pre class="guide-query"><code>agentmeter timer set --watch quota-used --provider claude --window 7d --at-least 80 --wait --timeout 270 --json</code></pre>
+
+  <h2 id="read-the-alert">What triggers the alert?</h2>
+  <p>The first qualifying reading at or after setup fires the rule. Suppose the default Claude account reports 79% used. Three minutes later it reports 80%. Because <code>--at-least</code> includes equality, the command prints one JSON line with <code>outcome</code> set to <code>alert</code> and exits with code 0. With <code>--above 80</code>, it would keep waiting.</p>
+  <p>Read <code>observation.value</code> for the measured percentage and <code>observation.through</code> for the reading time in Unix seconds. Keep the <code>id</code> so you can distinguish this alert from other active watches.</p>
+
+  <h2 id="resume-a-wait">What happens after 270 seconds?</h2>
+  <p>The timeout limits how long the command waits. If it returns <code>timeout</code> with exit code 4, the rule stays armed. If the terminal closed before you got the ID, list the timers. Replace <code>ID</code> with the full 32-character timer ID to reconnect.</p>
+  <pre class="guide-query"><code>agentmeter timer list --json
+agentmeter timer wait ID --timeout 270 --json</code></pre>
+  <p>Reading an alert leaves it available to other listeners. After handling it, close that timer with <code>agentmeter timer acknowledge ID</code>. Create a new rule for the next alert.</p>
+
+  <h2 id="watch-the-rate">Want an earlier warning?</h2>
+  <p>Watch the <a href="/guides/plan-limits/">rate of allowance use</a>. This separate rule requires ten minutes of readings above 12 percentage points per hour in the five-hour window.</p>
+  <pre class="guide-query"><code>agentmeter timer set 10m --watch quota-burn --provider claude --window 5h --above 12 --json</code></pre>
+  <p>Keep the desktop or headless collector running with fresh provider readings. A wait checks saved observations. Repeated checks cannot extend a streak, and missing readings or a reset can break it. If the rule shows <code>unavailable</code>, check the <a href="{{docs}}/docs/quotas.md">Claude quota feed</a>.</p>
+
+  <h2 id="waiting">Is the agent waiting for a person?</h2>
+  <p>A quiet process might still be building. To watch specifically for a verified Claude request for input or permission, create a separate rule on the reporting computer.</p>
+  <pre class="guide-query"><code>agentmeter timer set --watch waiting --at-least 1 --wait --timeout 270 --json</code></pre>
+  <p>Check the waiting count and its age in Activity or Fleet. Return to the original session to respond. A resumed job clears the current wait. A stale report cannot establish whether an agent is still blocked.</p>
+
+  <h2 id="agent-and-fleet">Who can receive the result?</h2>
+  <p>The <a href="{{file:plugins}}">Claude Code and Codex plugins</a> can set local rules. Ask the agent to <a href="{{docs}}/docs/agent-plugins.md">wait on the returned ID</a> in an active session. A timer cannot reopen a closed chat.</p>
+  <p>On an enrolled <a href="/guides/fleet/">Fleet machine</a>, inspecting conditions requires <code>timers</code> and <code>insights</code>. Changes also require <code>timer-control</code> and a reviewed preview. See the <a href="{{docs}}/docs/watchdog-timers.md">watchdog commands and exit codes</a>.</p>
+</article>

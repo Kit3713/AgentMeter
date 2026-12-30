@@ -10,6 +10,7 @@ const root = fileURLToPath(new URL('./dist/', import.meta.url))
 const types = {
   '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf-8',
   '.js':'text/javascript; charset=utf-8', '.svg':'image/svg+xml',
+  '.xml':'application/xml; charset=utf-8', '.webp':'image/webp',
   '.txt':'text/plain; charset=utf-8', '.png':'image/png', '.woff2':'font/woff2'
 }
 
@@ -23,7 +24,7 @@ function loadFiles(dir = '') {
       for (const [k,v] of loadFiles(name+'/')) routes.set(k,v)
       continue
     }
-    const type = types[extname(name)]
+    const type = name==='ai-catalog.json' ? 'application/ai-catalog+json; charset=utf-8' : types[extname(name)]
     if (!entry.isFile() || !type) continue
     const data = readFileSync(root+name)
     const gzip = /^(text|image\/svg)/.test(type) ? gzipSync(data) : null

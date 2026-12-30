@@ -1,0 +1,23 @@
+<article class="wrap prose guide">
+  <p class="kicker">Fleet guide</p>
+  <h1>How do I monitor AI on a headless Linux server?</h1>
+  <p>Run one AgentMeter CLI collector on the server. Connect from your Mac, Windows or Linux desktop and choose the server in the computer menu. The server takes the readings and keeps its own archive. The desktop can show a report even when the server has no screen.</p>
+
+  <h2 id="reporter">Start with the reporting user</h2>
+  <p>Suppose a Linux machine called <code>studio</code> runs a model service and a build. Connect as the user whose project logs you need. In <strong>Fleet → Machines</strong>, open Connections and review Remote setup. You can also extract the <a href="{{file:linuxCLI}}">Linux CLI package</a> and put its launcher directory on your PATH. Keep the packaged files together.</p>
+  <p>Check whether that user already runs a collector. If one is running, keep it. Otherwise, run this on the server to collect local history without opening the dashboard.</p>
+  <pre class="guide-query"><code>agentmeter fleet watch --history</code></pre>
+  <p>Keep it running for at least two complete samples. For a persistent user service, follow the <a href="{{docs}}/FLEET.md">Fleet setup guide</a>. A one-time report cannot reconstruct yesterday’s CPU or disk history.</p>
+
+  <h2 id="switch">Switch between a server and the whole fleet</h2>
+  <p>On the viewing computer, use <strong>Set up viewing</strong> with the existing SSH alias. For an installed reporter you can add that link in the terminal. Replace <code>studio</code> with your own alias. The first command saves the connection and excludes model names.</p>
+  <pre class="guide-query"><code>agentmeter fleet add studio --no-models
+agentmeter fleet refresh studio
+agentmeter power --machine studio --json
+agentmeter days --days 84 --fleet --json</code></pre>
+  <p>Choose <strong>studio</strong> to inspect CPU, available memory, host disk traffic and power on that server. Choose <strong>All computers</strong> to compare days. If one computer stops reporting, its saved days can remain visible while its old watts drop out of the live total.</p>
+
+  <h2 id="missing">Why can a busy server show zero agents?</h2>
+  <p>A service can run under a different user. Look for <strong>Runtime services</strong> in Performance. A recognized service may report CPU and memory while per-service writes remain unknown. Check the report age, operating system and reporting user before changing access.</p>
+  <p>A shared report gives you read-only observations. <a href="{{docs}}/docs/fleet-dashboard.md">Detailed pages</a> need the relevant enrollment and permissions. Remote changes have a separate approval step. See how to read <a href="/guides/power/">energy estimates</a> and <a href="/guides/agent-storage/">child-process writes</a>.</p>
+</article>

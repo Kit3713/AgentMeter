@@ -1,0 +1,26 @@
+<article class="wrap prose guide">
+  <p class="kicker">Storage guide</p>
+  <h1>Why did my coding agent write 80 GB when my project grew by only 2 GB?</h1>
+  <p>A compiler can rewrite the same files on every attempt, then delete most of them. <a href="/#download">AgentMeter</a> tracks the bytes charged to the agent and the tools it launches. Folder scans measure how much space the files still occupy. Check both before deciding what to clean up.</p>
+
+  <h2 id="trace-the-build">Trace the spike to a build</h2>
+  <ol>
+    <li>Choose the computer that ran the job. Open <strong>Storage → Overview</strong>, select the last 24 hours and pick the bar for the busiest hour.</li>
+    <li>Under <strong>Top writers</strong> or <strong>Top transfers</strong>, choose <strong>Explore</strong>. Group by chain to follow the agent through a shell to a compiler or linker.</li>
+    <li>Select a chain and choose <strong>Show runs</strong>. Check the observation times and coverage. A short job can start and finish between samples.</li>
+  </ol>
+  <pre class="guide-query"><code>agentmeter storage --since 24h --bucket hour --json
+agentmeter storage writers --since 24h --by chain --labels --json</code></pre>
+  <p>Both commands cover the preceding 24 hours. In the second report, <code>summary.breakdownPct</code> tells you what percentage of AI process bytes have a recorded chain. Omit <code>--labels</code> to hide executable names.</p>
+
+  <h2 id="read-the-numbers">Work through an example</h2>
+  <p>Suppose a Linux build records 4 GB from the agent and 76 GB from its children. The children account for 95% of those 80 GB. Two complete scans show the project growing from 18 GB to 20 GB. That leaves 2 GB of net growth. The writer ranking can help you investigate repeated builds, but it cannot tell you which files make up those 2 GB.</p>
+
+  <h2 id="find-retained-files">Find what stayed on disk</h2>
+  <p>Under <strong>Build folders</strong>, add and scan the project before your next build. Scan again afterward. If the project barely changed but free space kept falling, use <strong>AI tool folders → Measure AI data</strong> to check worktrees, editor databases and model stores outside the checkout. The two inventories can overlap. Review <a href="{{docs}}/docs/storage-folders.md">folder coverage</a> before deleting anything.</p>
+
+  <h2 id="check-the-drive">Check the drive separately</h2>
+  <p>Windows process transfers can include network traffic. Linux can charge a write before data reaches disk. On macOS, process counters can span volumes while the host counter covers <code>disk0</code>.</p>
+  <p>During a repeat build, use <strong>Check disk writes</strong> for a short observation where permissions allow. Compare two <a href="{{docs}}/docs/storage-health.md">Drive health</a> readings from the same SSD to see changes in device-wide host writes. Its endurance estimate covers every workload. No counter identifies an agent’s share of flash wear.</p>
+  <p>For a remote build, select its <a href="/guides/fleet/">Fleet machine</a>. Writer details require Storage access. The owner registers folders on that machine, and remote scans require separate approval. See the <a href="{{docs}}/docs/storage.md">storage counter guide</a> for platform details.</p>
+</article>

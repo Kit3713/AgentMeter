@@ -2,9 +2,9 @@
 import {chromium} from 'playwright-core'
 import assert from 'node:assert/strict'
 import {mkdirSync} from 'node:fs'
-import {version} from './release.mjs'
+import {download} from './release.mjs'
+import {pages} from './search.mjs'
 
-const classic=version.startsWith('0.7.')
 const port=Number(process.env.SITE_TEST_PORT || 8787)
 assert.ok(Number.isInteger(port) && port>0 && port<=65535)
 const url='http://127.0.0.1:'+port
@@ -37,14 +37,42 @@ try {
       await page.click('nav a[href="/#cli"]')
       assert.equal(await page.isVisible('nav'),false)
     }
+    const activeComputer=page.locator('.sample-hosts button')
+    const totals=page.locator('.stats b').first()
+    const sampleValues=['24.8M','22.8M','9.1M']
+    for(const host of [1,2,0]){
+      await activeComputer.nth(host).press('Enter')
+      assert.equal(await totals.textContent(),sampleValues[host])
+      assert.equal(await page.locator('.sample-hosts [aria-pressed=true]').count(),1)
+      const sum=await page.locator('.agent span:nth-child(2)').evaluateAll(cells=>cells.reduce((n,cell)=>n+parseFloat(cell.textContent),0))
+      assert.equal(sum.toFixed(1)+'M',sampleValues[host])
+    }
     await page.click('.stats button:nth-child(2)')
     await page.click('.range button:last-child')
     await page.click('.agent:nth-child(2)')
     assert.equal(await page.textContent('#chart-title'),'Codex · CPU usage')
     await page.press('#plot','ArrowLeft')
     assert.match(await page.textContent('output'),/Codex.*%/)
+    await page.press('#plot','Escape')
+    assert.equal(await page.locator('#plot output').isVisible(),false)
+    const choices=page.locator('.durations button')
+    for(const [i,expected] of ['20 minutes','5 minutes','40 minutes short'].entries()){
+      await choices.nth(i).press('Space')
+      assert.ok((await page.textContent('#plan-result')).includes(expected))
+      assert.equal(await choices.nth(i).getAttribute('aria-pressed'),'true')
+    }
+    await page.locator('.scenario summary').press('Enter')
+    assert.ok(await page.locator('.scenario details p').isVisible())
+    const hosts=page.locator('.node-list button')
+    for(const [i,word] of ['Studio Mac','Build PC','Model server'].entries()){
+      await hosts.nth(i).press('Enter')
+      assert.ok((await page.locator('.host-data p').textContent()).startsWith(word))
+      assert.equal(await page.locator('.host-data strong').first().textContent(),['19%','68%','42%'][i])
+      assert.equal(await page.locator('.node-list [aria-pressed=true]').count(),1)
+    }
+    assert.equal(await page.locator('#plugins .button').getAttribute('href'),download('plugins'))
     const buttons=page.locator('.cmds button')
-    const expected=classic?6:9
+    const expected=12
     assert.equal(await buttons.count(),expected)
     for(let i=0;i<expected;i++){
       const button=buttons.nth(i)
@@ -56,45 +84,43 @@ try {
       assert.equal(await page.textContent('#example'),await button.getAttribute('data-summary'))
       assert.ok(await page.locator('.screen').evaluate(el=>el.scrollWidth<=el.clientWidth),'terminal overflow at '+width)
     }
-    if(!classic){
-      if(width<=820) await page.click('#menu')
-      await page.click('nav a[href="/#storage"]')
-      await page.waitForURL(url+'/#storage')
-      const storage=page.locator('#storage')
-      const gallery=storage.locator('.storage-views')
-      const height=await gallery.evaluate(el=>el.clientHeight)
-      const show=async (id,image)=>{
-        const chosen=gallery.getByRole('radio',{checked:true})
-        assert.equal(await chosen.getAttribute('aria-controls'),id+'-example')
-        assert.equal(await gallery.locator('figure:visible').count(),1)
-        const shot=gallery.locator('#'+id+'-example')
-        assert.ok(await shot.isVisible())
-        assert.equal(await shot.locator('a').getAttribute('href'),'/'+image+'.png')
-        const img=shot.locator('img')
-        await img.evaluate(el=>el.decode())
-        assert.ok(await img.evaluate(el=>el.naturalWidth===Number(el.getAttribute('width')) &&
-          el.naturalHeight===Number(el.getAttribute('height'))))
-        assert.ok(await gallery.evaluate((el,h)=>el.clientHeight===h && el.scrollWidth<=el.clientWidth,height))
-        if ([1440,390].includes(width)) await storage.screenshot({path:'previews/'+image+'-'+width+'.png'})
-      }
-      await gallery.locator('label[for=overview-shot]').click()
-      await show('overview','storage')
-      await gallery.getByRole('radio',{name:'Overview'}).press('ArrowRight')
-      await show('build','storage-chain')
-      await gallery.locator('label[for=fleet-shot]').click()
-      await show('fleet','storage-fleet')
-      await gallery.getByRole('radio',{name:'Fleet'}).press('ArrowRight')
-      await show('overview','storage')
-      await page.click('#storage a[href="/support/#storage"]')
-      await page.waitForURL(url+'/support/#storage')
-      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'storage guide overflow at '+width)
-      for(const detail of await page.locator('#storage details').all()){
-        await detail.locator('summary').press('Enter')
-        assert.ok(await detail.locator('p').first().isVisible())
-      }
-      await page.click('#workspace a[href="/#cli"]')
-      await page.waitForURL(url+'/#cli')
+    if(width<=820) await page.click('#menu')
+    await page.click('nav a[href="/#storage"]')
+    await page.waitForURL(url+'/#storage')
+    const storage=page.locator('#storage')
+    const gallery=storage.locator('.storage-views')
+    const height=await gallery.evaluate(el=>el.clientHeight)
+    const show=async (id,image)=>{
+      const chosen=gallery.getByRole('radio',{checked:true})
+      assert.equal(await chosen.getAttribute('aria-controls'),id+'-example')
+      assert.equal(await gallery.locator('figure:visible').count(),1)
+      const shot=gallery.locator('#'+id+'-example')
+      assert.ok(await shot.isVisible())
+      assert.equal(await shot.locator('a').getAttribute('href'),'/'+image+'.png')
+      const img=shot.locator('img')
+      await img.evaluate(el=>el.decode())
+      assert.ok(await img.evaluate(el=>el.naturalWidth===Number(el.getAttribute('width')) &&
+        el.naturalHeight===Number(el.getAttribute('height'))))
+      assert.ok(await gallery.evaluate((el,h)=>el.clientHeight===h && el.scrollWidth<=el.clientWidth,height))
+      if ([1440,390].includes(width)) await storage.screenshot({path:'previews/'+image+'-'+width+'.png'})
     }
+    await gallery.locator('label[for=overview-shot]').click()
+    await show('overview','storage')
+    await gallery.getByRole('radio',{name:'Overview'}).press('ArrowRight')
+    await show('build','storage-chain')
+    await gallery.locator('label[for=fleet-shot]').click()
+    await show('fleet','storage-fleet')
+    await gallery.getByRole('radio',{name:'Fleet'}).press('ArrowRight')
+    await show('overview','storage')
+    await page.click('#storage a[href="/support/#storage"]')
+    await page.waitForURL(url+'/support/#storage')
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'storage guide overflow at '+width)
+    for(const detail of await page.locator('#storage details').all()){
+      await detail.locator('summary').press('Enter')
+      assert.ok(await detail.locator('p').first().isVisible())
+    }
+    await page.click('#workspace a[href="/#cli"]')
+    await page.waitForURL(url+'/#cli')
     await page.click('#preview a[href="/support/#workspace"]')
     await page.waitForURL(url+'/support/#workspace')
     await page.evaluate(()=>document.fonts.ready)
@@ -103,13 +129,11 @@ try {
     assert.ok(await page.locator('.guide-query').evaluateAll(items=>items.every(el=>el.scrollWidth<=el.clientWidth)),'command overflow at '+width)
     await page.click('.guide-links a[href="#management"]')
     await page.waitForURL(url+'/support/#management')
-    if(!classic) {
-      await page.locator('#subscription-check summary').press('Enter')
-      const example=page.locator('#subscription-check .guide-query')
-      assert.ok(await example.isVisible())
-      assert.ok(await example.evaluate(el=>el.scrollWidth<=el.clientWidth),'quota example at '+width)
-      assert.ok((await example.innerText()).includes('quotas --account CC --latest'))
-    }
+    await page.locator('#subscription-check summary').press('Enter')
+    const example=page.locator('#subscription-check .guide-query')
+    assert.ok(await example.isVisible())
+    assert.ok(await example.evaluate(el=>el.scrollWidth<=el.clientWidth),'quota example at '+width)
+    assert.ok((await example.innerText()).includes('quotas --account CC --latest'))
     await page.click('#workspace a[href="/#download"]')
     await page.waitForURL(url+'/#download')
     await page.click('.more a[href="/support/"]')
@@ -117,6 +141,28 @@ try {
     await page.click('footer a[href="/privacy/"]')
     await page.waitForURL(url+'/privacy/')
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await page.click('footer a[href="/guides/"]')
+    assert.equal(await page.locator('.library .guide-list a').count(),5)
+    await page.locator('.library a[href="/guides/plan-limits/"]').click()
+    await page.waitForURL(url+'/guides/plan-limits/')
+    const schedules=page.locator('.schedules button')
+    for(const [i,expected] of [[1,'24 h'],[2,'Unavailable'],[0,'43.6 h']]){
+      await schedules.nth(i).press('Enter')
+      assert.equal(await page.textContent('#week-eta'),expected)
+      assert.equal(await page.locator('#week-meter').isVisible(),i!==2)
+    }
+    if([390,1440].includes(width)){
+      await page.screenshot({path:'previews/plan-'+width+'.png',fullPage:true})
+      for(const p of pages.filter(p=>p.guide)){
+        await page.goto(url+p.route)
+        await page.evaluate(()=>document.fonts.ready)
+        await page.locator('.guide-shot img').evaluate(async el=>{el.loading='eager';await el.decode()})
+        assert.ok(await page.locator('.guide-shot img').evaluate(el=>el.naturalWidth===Number(el.getAttribute('width')) &&
+          el.naturalHeight===Number(el.getAttribute('height'))),p.route)
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),p.route)
+        assert.ok(await page.locator('.guide-query').evaluateAll(items=>items.every(el=>el.scrollWidth<=el.clientWidth)),p.route)
+      }
+    }
     console.log('Passed browser checks at '+width+'px')
   }
   assert.deepEqual(errors,[])

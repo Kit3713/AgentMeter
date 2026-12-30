@@ -11,6 +11,9 @@
 !Phone/docs/iphone-models.png
 !website/*.mjs
 !website/*.html
+!website/guides/*.html
+!website/static/examples/*.webp
+!website/static/share.png
 !website/icons.svg
 !website/static/*.css
 !website/static/*.svg

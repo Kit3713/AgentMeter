@@ -1,5 +1,7 @@
 # AgentMeter roadmap · One engine for every desktop and server
 
+[Version 0.9.0](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.0) adds personal plan forecasts, quota explanations, daily comparisons, watchdogs, power estimates, developer checks and agent plugins. The [community review](docs/usage-research-0.9.md) explains the use cases. The [release report](docs/verification-0.9.0.md) covers forecast errors, live Fleet checks, accessibility and platform limits. Surprise provider resets remain a research question.
+
 The nine milestones below define the original scope through 0.7.0. The first unified release introduced the shared engine. The 0.8.0 work closes gaps in Fleet drill-down, dashboard comparisons and hardware validation. The [verification guide](docs/verification-0.8.md) maps each exit criterion to its evidence and limitations. [Fleet coverage](docs/fleet-coverage.md) is a continuing requirement for every local feature.
 
 The additional 0.8.0 work groups the dashboard into [seven sections](README.md#dashboard-and-command-line), separates [writes, retained space and endurance](docs/storage.md), follows launch chains through compilers, and restores [Claude quota readings](docs/quotas.md) across calendar years.

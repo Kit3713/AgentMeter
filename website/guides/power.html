@@ -1,0 +1,33 @@
+<article class="wrap prose guide">
+  <p class="kicker">Energy guide</p>
+  <h1>Which local AI model uses less electricity for the same task?</h1>
+  <p>Compare the estimated watt-hours for each completed run in <a href="/#download">AgentMeter</a>. Watts tell you how quickly a model uses energy. A model that draws more power can still use less electricity if it finishes sooner.</p>
+
+  <h2 id="compare-runs">Run the same job twice</h2>
+  <ol>
+    <li>Choose the computer running the model and open <strong>Performance</strong>. Check the source and age of its power reading. Watch the idle reading first to spot unrelated work.</li>
+    <li>Give each model the same task and output limit. Keep the power mode and background workload steady. Decide whether loading the model counts and use the same rule for both runs.</li>
+    <li>Record each start and finish time. Compare intervals with similar coverage. Gaps can hide work, especially if the machine went to sleep or the collector stopped.</li>
+  </ol>
+  <pre class="guide-query"><code>agentmeter power --json
+agentmeter power --since 1h --details --json</code></pre>
+  <p>The second command covers the whole preceding hour. For a single run, substitute its start and end times for the example below. The <code>Z</code> means UTC.</p>
+  <pre class="guide-query"><code>agentmeter power --since 2026-12-30T09:00:00Z --until 2026-12-30T09:10:00Z --json</code></pre>
+
+  <h2 id="compare-energy">Compare the energy per task</h2>
+  <p>Imagine two fully observed runs with one local model active at a time. Model A averages 60 W of estimated local AI power for 10 minutes. Model B averages 40 W for 24 minutes.</p>
+  <ul>
+    <li><strong>Model A</strong> uses 60 × 10 ÷ 60 = <strong>10 Wh</strong>.</li>
+    <li><strong>Model B</strong> uses 40 × 24 ÷ 60 = <strong>16 Wh</strong>.</li>
+  </ul>
+  <p>Model A saves an estimated 6 Wh on this task. Check <code>localWh</code> for local runtimes and linked children. Use <code>systemWh</code> for the whole computer. The system total already includes the local share. Other local AI jobs running at the same time can distort a model comparison.</p>
+
+  <h2 id="check-the-source">Check how AgentMeter estimated power</h2>
+  <p>On macOS, Windows and Linux, a valid battery discharge reading can supply system watts. On external power, AgentMeter uses a model, with device readings or calibration where available. GPU and CPU package counters can overlap. The AI share remains an estimate, and a dash means attribution is unavailable. Cloud providers’ servers fall outside these readings.</p>
+  <p>In the history report, compare <code>powerEnergy.localSeconds</code> with the run duration. If only 300 seconds of a 600-second run have attribution, repeat the test before ranking the models.</p>
+
+  <h2 id="check-a-server">Check a model server</h2>
+  <p>Choose its <a href="/guides/fleet/">Fleet report</a> or read the latest saved observation. Replace <code>studio</code> with the server’s name.</p>
+  <pre class="guide-query"><code>agentmeter power --machine studio --json</code></pre>
+  <p>Check the timestamp. Stale readings stay out of live totals. Managed history requires Insights access. See <a href="{{docs}}/docs/power.md">how power is estimated</a> or set an <a href="{{docs}}/docs/finance.md#budget-local-ai-energy">energy budget</a> under <strong>Usage → Costs</strong>.</p>
+</article>
