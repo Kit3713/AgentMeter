@@ -5,6 +5,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QSettings>
+#include <QtCore/QThread>
 
 #ifdef Q_OS_WIN
 #  include <qt_windows.h>
@@ -55,12 +56,17 @@ bool privateDirectory(const QString &path)
     LocalFree(descriptor);
     return ok;
 }
-bool ordinary(const QFileInfo &file)
+bool ordinary(const QFileInfo &file, bool *changed = nullptr)
 {
     const auto name = QDir::toNativeSeparators(file.filePath()).toStdWString();
     const auto attributes = GetFileAttributesW(name.c_str());
-    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT)
-        && !file.isShortcut() && (file.isFile() || file.isDir());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const auto error = GetLastError();
+        if (changed) *changed = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND
+            || error == ERROR_DELETE_PENDING;
+        return false;
+    }
+    return !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) && !file.isShortcut() && (file.isFile() || file.isDir());
 }
 #else
 bool privateDirectory(const QString &path)
@@ -69,26 +75,20 @@ bool privateDirectory(const QString &path)
     return ::lstat(QFile::encodeName(path).constData(), &info) == 0 && S_ISDIR(info.st_mode)
         && info.st_uid == ::geteuid() && (info.st_mode & 0077) == 0;
 }
-bool ordinary(const QFileInfo &file)
+bool ordinary(const QFileInfo &file, bool *changed = nullptr)
 {
     struct stat info{};
-    return ::lstat(QFile::encodeName(file.filePath()).constData(), &info) == 0
-        && (S_ISDIR(info.st_mode) || (S_ISREG(info.st_mode) && info.st_nlink == 1));
+    const auto path = QFile::encodeName(file.filePath());
+    if (::lstat(path.constData(), &info) != 0) {
+        if (changed) *changed = errno == ENOENT;
+        return false;
+    }
+    // On macOS an atomic replacement can report the old, already unlinked
+    // inode. A second lookup could see the new file and hide the change.
+    if (changed) *changed = S_ISREG(info.st_mode) && info.st_nlink == 0;
+    return S_ISDIR(info.st_mode) || (S_ISREG(info.st_mode) && info.st_nlink == 1);
 }
 #endif
-
-bool vanished(const QString &path)
-{
-#ifdef Q_OS_WIN
-    const auto name = QDir::toNativeSeparators(path).toStdWString();
-    if (GetFileAttributesW(name.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
-    const auto error = GetLastError();
-    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
-#else
-    struct stat info{};
-    return ::lstat(QFile::encodeName(path).constData(), &info) < 0 && errno == ENOENT;
-#endif
-}
 
 bool disposable(const QString &path, bool interactive, bool &changed)
 {
@@ -115,10 +115,7 @@ bool disposable(const QString &path, bool interactive, bool &changed)
         const QDirListing entries(pending.takeLast(), QDirListing::IteratorFlag::IncludeHidden);
         for (const auto &entry : entries) {
             const auto current = entry.fileInfo();
-            if (!ordinary(current)) {
-                changed = vanished(current.filePath());
-                return false;
-            }
+            if (!ordinary(current, &changed)) return false;
             if (current.isDir()) pending.append(current.filePath());
         }
     }
@@ -149,6 +146,7 @@ bool TestProfile::initialize(bool interactive)
         bool changed = false;
         if (disposable(path, interactive, changed)) break;
         if (!changed || attempt >= 3) return false;
+        QThread::msleep(1u << attempt);
     }
     root = QFileInfo(raw).canonicalFilePath();
     if (root.isEmpty()) return false;

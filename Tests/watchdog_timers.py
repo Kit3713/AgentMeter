@@ -106,6 +106,25 @@ def check(program):
             assert alert["alert"] is True and alert["observation"]["value"] == 80
             assert alert["id"] == watch["id"] and alert["generation"] == 1
             assert timer("list")["expired"] == 2
+
+            # Independent processes validate the profile while another
+            # writer is replacing its file. A partial scan must never
+            # dispatch a second command or lose a completed operation.
+            saved = {row["id"] for row in timer("list")["rows"]}
+            batch = list(pool.map(lambda _: timer("set", "20m"), range(18)))
+            keys = {row["id"] for row in batch}
+            assert len(keys) == len(batch) and keys.isdisjoint(saved)
+            reads, changes = [], []
+            for index, row in enumerate(batch):
+                changes.append(pool.submit(timer, "cancel", row["id"]))
+                if index % 3 == 0:
+                    reads.append(pool.submit(timer, "list"))
+            assert {job.result()["id"] for job in changes} == keys
+            for job in reads:
+                assert {row["id"] for row in job.result()["rows"]} == saved | keys
+            final = timer("list")
+            assert final["active"] == 5 and final["expired"] == 2
+            assert {row["id"] for row in final["rows"] if row["state"] == "canceled"} >= keys
         print("PASS", program.name, "watchdog JSON lines, concurrent writers and waits, check-in, restart and quota alert")
 
 
