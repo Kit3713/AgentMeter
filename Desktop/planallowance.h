@@ -181,7 +181,10 @@ public:
         auto guidance = QuotaPace::guidance(shortWindow,now);
         if (guidance.isEmpty()) guidance=QuotaPace::guidance(longWindow,now);
         const auto title = guidance.value("title").toString();
-        caption->setText(title.isEmpty() ? tr("Plan allowance") : tr("Plan outlook · %1").arg(title));
+        auto heading=title.isEmpty() ? tr("Plan allowance") : tr("Plan outlook · %1").arg(title);
+        const auto warning=guidance.value("recentWarning").toString();
+        if (!warning.isEmpty()) heading+="\n"+warning;
+        caption->setText(heading);
         caption->setAccessibleDescription(guidance.value("detail").toString());
         caption->setToolTip(Qt::convertFromPlainText(caption->accessibleDescription()));
         explain->setAccessibleName(tr("Day history and allowance changes for %1").arg(account));

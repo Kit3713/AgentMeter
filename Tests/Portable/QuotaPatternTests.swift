@@ -198,10 +198,39 @@ final class QuotaPatternTests:XCTestCase {
       XCTAssertEqual(combined["basis"] as? String,"recent")
       XCTAssertEqual(combined["coverage"] as? String,"full")
       XCTAssertEqual(personal.remainingSeconds,4500)
+      // If the worker keeps going through its usual quiet time, the
+      // five-hour cap could intervene before the weekly estimate.
+      XCTAssertNil(recentOnly["recentWarning"])
+      let risk = try XCTUnwrap(combined["recentLimit"] as? ObjectMap)
+      XCTAssertEqual(risk["minutes"] as? Int,300)
+      XCTAssertEqual(risk["remainingSeconds"] as? Int,4500)
+      XCTAssertEqual(combined["recentWarning"] as? String,"At recent pace, 5h could run out in 1h 15m")
+      XCTAssertEqual(QuotaGuidance.current(combined,at:now+60)?["recentWarning"] as? String,
+                     "At recent pace, 5h could run out in 1h 14m")
+      // With a different observation time, compare wall-clock deadlines.
+      // The weekly reading is two minutes older and projects 4,560 seconds
+      // from capture, so it would actually run out first.
+      let older = sample(now-120,50,now+72000)
+      let prior = sample(older.time-1824,30,older.reset)
+      let early = try XCTUnwrap(QuotaPace.estimate([prior],through:older,at:now))
+      XCTAssertEqual(early.remainingSeconds,4560)
+      let mixed = try XCTUnwrap(QuotaGuidance.plan([row(personal),row(early)],at:now))
+      XCTAssertNil(mixed["recentWarning"])
+      let alone = try XCTUnwrap(QuotaGuidance.plan([row(personal)],at:now))
+      XCTAssertEqual(alone["state"] as? String,"reset-first")
+      XCTAssertNotNil(alone["recentWarning"])
+      XCTAssertNil(QuotaGuidance.current(alone,at:try XCTUnwrap(alone["validUntil"] as? Int)))
+      for field in ["asOf","remainingSeconds","reset","minutes"] {
+        var broken = risk, invalid = combined
+        broken[field] = Int.max
+        invalid["recentLimit"] = broken
+        XCTAssertNil(QuotaGuidance.current(invalid,at:now))
+      }
       let another = sample(now+1,3,short.reset,minutes:300)
       let afterRefill = try XCTUnwrap(QuotaPace.estimate(history+[first,short],through:another,at:now+1))
       XCTAssertNil(afterRefill.pattern)
       XCTAssertEqual(afterRefill.state,"insufficient")
+      XCTAssertNil(QuotaGuidance.plan([row(afterRefill),row(weekly)],at:now+1)?["recentWarning"])
     }
   }
 
@@ -243,6 +272,8 @@ final class QuotaPatternTests:XCTestCase {
       XCTAssertEqual(guide["basis"] as? String,"pattern")
       XCTAssertEqual(guide["remainingSeconds"] as? Int,300)
       XCTAssertEqual(guide["coverage"] as? String,"partial")
+      XCTAssertNil(guide["recentWarning"])
+      XCTAssertNil(guide["recentLimit"])
       let encoded = try JSONEncoder().encode(enriched)
       XCTAssertEqual(try JSONDecoder().decode(QuotaPace.self,from:encoded),enriched)
       for (key,value) in ["from":Int.min,"asOf":now-1,"days":85,"matchingDays":2,"observedSeconds":Int.max,

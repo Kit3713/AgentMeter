@@ -400,6 +400,43 @@ final class FleetQuotaPaceTests:XCTestCase {
     }
   }
 
+  func testEarlierLimitAtCurrentRateIsDerivedOnTheControllerAndExpires() throws {
+    try FleetFixtures.isolated {
+      let model = QuotaPattern(from:now-28*86400,asOf:now,days:28,matchingDays:4,
+                               observedSeconds:28*12*3600,usedPoints:200,
+                               remainingAtResetPct:0,remainingSeconds:7200,matchedSeconds:7200)
+      let pace = try XCTUnwrap(try estimate().withPattern(model))
+      let local = try XCTUnwrap(QuotaGuidance.plan([window(pace)],at:now+60))
+      XCTAssertEqual(local["remainingSeconds"] as? Int,7200)
+      let warning = try XCTUnwrap(local["recentWarning"] as? String)
+      XCTAssertEqual(warning,"At recent pace, 5h could run out in 1h 14m")
+      let query = FleetToolQuery(name:.quotas)
+      var managed = try projected(query,["asOf":now,"windows":[window(pace)]])
+      XCTAssertNil(try first(managed)["planGuidance"])
+      FleetQuotaPace.present(&managed,at:now+60,stale:false,freshUntil:now+151)
+      FleetQuotaPace.plans(&managed,at:now+60)
+      let guidance = try XCTUnwrap(try first(managed)["planGuidance"] as? Row)
+      XCTAssertEqual(guidance["recentWarning"] as? String,warning)
+      XCTAssertNil(QuotaGuidance.current(guidance,at:now+151))
+      var reading = FleetReading(tool:"Codex",values:["sourceIndex":0,"observed":Double(now),
+        "minutes":300,"usedPct":50,"remainingPct":50,"reset":Double(now+9000)],account:"PABCDEF")
+      reading.pace = pace
+      var snapshot = FleetFixtures.report("builder",now,id:nil)
+      snapshot.readings = ["quotas":[reading]]
+      XCTAssertTrue(snapshot.valid)
+      let host = FleetTimeline.Host(id:snapshot.id,machineID:nil,platform:snapshot.platform,
+                                    timestamp:now,state:"fresh",route:"folder",cached:true)
+      let view = FleetDashboardPreview(host:host,report:snapshot,now:now+60,fresh:true)
+      let report = view.sharedReport(view.metrics)
+      let shared = try XCTUnwrap((report["readings"] as? [String:[Row]])?["quotas"]?.first)
+      XCTAssertEqual((shared["planGuidance"] as? Row)?["recentWarning"] as? String,warning)
+      let panel = try XCTUnwrap(MachineUsagePanel.shared(page:"Quotas",report:report,at:now+60))
+      let row = try XCTUnwrap(((panel["sections"] as? [Row])?.first?["paceRows"] as? [Row])?.first)
+      XCTAssertEqual((row["planGuidance"] as? Row)?["recentWarning"] as? String,warning)
+      XCTAssertNil(row["account"])
+    }
+  }
+
   func testLearnedPaceSharesSummaryOnlyAndExpiresWithTheSelectedMachine() throws {
     try FleetFixtures.isolated {
       let pace = try estimate()

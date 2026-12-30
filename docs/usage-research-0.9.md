@@ -24,6 +24,8 @@ People use status commands, menu-bar percentages and live burn monitors. A devel
 
 **Acceptance check.** A weekly window at zero must remain obvious beside a usable-looking five-hour balance. Five-hour and weekly rates must use independent observations from one account and reset cycle. No estimate may survive a reset, a stale reading or a conflicting account. A weekly-only account cannot acquire a five-hour cap.
 
+The [irregular schedule trial](../Tests/Portable/ForecastScheduleTests.swift) exposed a second risk. A familiar day off may turn into a long shift. When recent pace points to an earlier limit, the plan now shows which window could intervene and when. [How to compare the estimates](plan-forecasts.md)
+
 ## 2. A quota jump without an explanation
 
 One Codex user tried to reconcile credit loss across clients. Another could see a percentage but wanted the token total for the task. A Cursor discussion asks what model, context and tools changed during a spike. A developer behind CodeBurn wanted a finer breakdown than the daily model view. [Credit attribution discussion](https://community.openai.com/t/unexpected-codex-usage-attribution-500-credits-consumed-in-less-than-1-hour/1379100) · [OpenAI token question](https://community.openai.com/t/how-to-see-the-number-of-tokens-used-in-the-codex-app/1381131) · [Cursor spike report](https://forum.cursor.com/t/cursor-usage-spikes-are-becoming-impossible-to-explain/161244) · [CodeBurn discussion](https://news.ycombinator.com/item?id=47759035)

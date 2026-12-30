@@ -104,6 +104,23 @@ enum QuotaGuidance {
                             "asOf":first.asOf,"reset":first.reset,"validUntil":active.map(\.validUntil).min() ?? first.validUntil,
                             "sustainablePointsPerHour":(100-first.used)*3600/Double(first.reset-first.asOf)]
     if let expiry = first.expiry { result["remainingSeconds"] = expiry-first.asOf }
+    // A familiar quiet period may not happen during a deadline push. Compare
+    // absolute times because the two windows can be sampled independently.
+    // Keep the usual outlook, but surface the first earlier limit if work
+    // continues at the observed rate, even when it is the other window.
+    if first.state == "projected" || first.state == "reset-first" {
+      let sooner = active.compactMap { item -> (deadline:Int, pace:QuotaPace)? in
+        guard let pace = item.pace, pace.pattern != nil, pace.state == "projected",
+              let seconds = pace.remainingSeconds else { return nil }
+        let deadline = pace.asOf + seconds
+        guard deadline < (first.expiry ?? Int.max) else { return nil }
+        return (deadline,pace)
+      }.min { $0.deadline < $1.deadline }
+      if let sooner {
+        result["recentLimit"] = ["minutes":sooner.pace.minutes,"asOf":sooner.pace.asOf,
+                                 "reset":sooner.pace.reset,"remainingSeconds":sooner.deadline-sooner.pace.asOf]
+      }
+    }
     if weeklyOnly { result["weeklyOnly"] = true }
     if !hasAll { result["missingWindow"] = true }
     if let other = active.first(where:{ $0.minutes != first.minutes }) {
@@ -148,6 +165,25 @@ enum QuotaGuidance {
     if guidance["otherPaceUnknown"] as? Bool == true { notes.append("\(other) pace unknown") }
     if guidance["otherResetsFirst"] as? Bool == true { notes.append("\(other) resets sooner") }
     var output = guidance
+    output["recentWarning"] = nil
+    if let limit = guidance["recentLimit"] as? ObjectMap {
+      guard state == "projected" || state == "reset-first",
+            let window = integer(limit,"minutes"), QuotaPolicy.windows.contains(window),
+            let start = integer(limit,"asOf"), start > 0, start <= now+5, end <= start+1800,
+            let refill = integer(limit,"reset"), refill <= 253_402_300_799, refill > start,
+            let seconds = integer(limit,"remainingSeconds"), seconds > 0, seconds < refill-start,
+            end <= start+seconds else { return nil }
+      if window == minutes && (start != asOf || refill != reset) { return nil }
+      let usual = state == "projected" ? integer(guidance,"remainingSeconds") : nil
+      if let usual, start+seconds >= asOf+usual { return nil }
+      let left = duration(seconds-max(0,now-start))
+      if window != minutes || usual.map({ duration($0-max(0,now-asOf)) }) != left {
+        let short = window == 300 ? "5h" : "7d"
+        let note = "At recent pace, \(short) could run out in \(left)"
+        notes.insert(note,at:0)
+        output["recentWarning"] = note
+      }
+    }
     output["title"] = title
     output["detail"] = notes.joined(separator:" · ")
     return output

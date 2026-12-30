@@ -53,10 +53,12 @@ struct PlanPaceText {
   let state:String
   var reading:QuotaPace? = nil
   var pattern:PlanPatternText? = nil
+  var earlierLimit = false
   var recentTitle:String { pattern == nil ? title : "Recent pace · " + title }
   var learningPattern:Bool { pattern == nil && (reading?.pointsPerHour ?? 0) > 0 }
 
   var tint:Color {
+    if earlierLimit { return .orange }
     switch state {
     case "projected","exhausted": return .orange
     case "reset-first": return accent
@@ -74,7 +76,7 @@ struct PlanPaceText {
     guard let raw, let row = QuotaGuidance.current(raw,at:now),
           let title = row["title"] as? String, let detail = row["detail"] as? String,
           let state = row["state"] as? String else { return nil }
-    return Self(title:title,detail:detail,state:state)
+    return Self(title:title,detail:detail,state:state,earlierLimit:row["recentWarning"] != nil)
   }
 
   // Projected reports are independent of the controller's active accounts.
@@ -464,7 +466,7 @@ struct ProviderView: View {
               Text(verbatim:"Plan estimate · " + summary.title).font(.callout.weight(.semibold))
                 .foregroundStyle(summary.tint)
               Text(verbatim:summary.detail).font(.caption).foregroundStyle(soft)
-                .lineLimit(2).multilineTextAlignment(.trailing)
+                .lineLimit(summary.earlierLimit ? 4 : 2).multilineTextAlignment(.trailing)
             }.monospacedDigit().help(summary.detail).accessibilityElement(children:.combine)
           } else {
             Text("Plan allowance at current pace").foregroundStyle(soft).font(.callout)

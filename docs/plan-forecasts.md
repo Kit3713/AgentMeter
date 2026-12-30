@@ -13,6 +13,8 @@ AgentMeter compares end times without adding balances. **Partial** means a windo
 | **Lasts to reset** | The provider’s scheduled reset should arrive before or at depletion. |
 | **Points/h to reach reset** | With 40% left and four hours until reset, spending 10 percentage points per hour would last four hours. At 20, expect two hours. |
 
+**Working longer than usual?** The outlook also flags an earlier limit if your recent pace could exhaust a window sooner. For example, your usual lunch break might let the five-hour balance reach reset. If you keep working, that balance could run out in 1h 15m even though your usual pattern points to the weekly limit in 2h 30m. Both projections use the actual time of each reading. This comparison appears on the plan and does not send a notification.
+
 Recent pace requires a one-point change over at least 15 minutes. A weekly change of 0.25 points over three hours also qualifies. Flat or insufficient readings give no countdown.
 
 | Window | Maximum lookback | Maximum gap between readings |
@@ -31,6 +33,8 @@ A gap longer than three consecutive hours, or a predicted run-out during an unob
 In a [synthetic test](../Tests/Portable/QuotaPatternTests.swift), six weeks showed Tuesdays off. With 12 points left at half a point per hour, recent pace predicted 24 hours. The personal forecast predicted 43.6 hours. The unseen test days took 48 hours. Removing Tuesday observations left only recent pace.
 
 The [overnight test](../Tests/Portable/ForecastCoverageTests.swift) varies the start time, balance and day length across 672 synthetic cases. In the 182 cases with measured quiet nights from 10 p.m. to 8 a.m., the average error fell from about 11 hours at recent pace to 12 minutes with a personal forecast. Removing nighttime observations made 146 of those cases fall back to recent pace, which assumed work continued overnight. These regular schedules test a particular failure mode. They cannot tell you how accurate the forecast will be for a real account.
+
+The [irregular schedule test](../Tests/Portable/ForecastScheduleTests.swift) uses eight weeks of synthetic history and an unseen week. When variable work hours continued, the personal estimate averaged 9.9 hours of absolute error compared with 27.0 hours for recent pace. When the new week suddenly had much longer shifts, recent pace did better at 9.6 hours compared with 21.4 hours for the personal estimate. These comparisons include only cases with both estimates and cap the outcome at reset. Use the earlier time when deciding whether a long unattended build is worth starting.
 
 ## Explain a change
 
@@ -51,6 +55,8 @@ With one account, `--explain` includes daily changes and weekday averages. Check
 A changed deadline or early refill restarts the forecast at the next provider reading. AgentMeter cannot predict surprise resets. Readings expire at reset or after 30 minutes for Codex and Claude, 10 for Antigravity, whichever comes first. A new balance requires fresh evidence.
 
 The CLI reads saved data without contacting providers. `--latest` includes newer indexed readings and receipts. In JSON, `pace.remainingSeconds` and optional `pace.pattern.remainingSeconds` count from `pace.asOf` in Unix seconds. Stop using estimates at `validUntil`.
+
+An earlier recent limit appears in `plans[].recentLimit`. Add its own `remainingSeconds` to its own `asOf` to get the projected time. Its `minutes` identifies the window. The plan's `recentWarning` summarizes the comparison when the displayed times or windows differ.
 
 For a [managed reporter](fleet-management.md) on 0.9.0 or later with the `insights` grant, replace `studio` with its name and `ACCOUNT_ID` with the ID from the first command.
 

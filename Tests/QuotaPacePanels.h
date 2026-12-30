@@ -66,7 +66,9 @@ inline bool run() {
     constexpr qint64 now = 1798416000;
     auto five = window(now,false);
     const auto week = window(now,true);
-    five["planGuidance"] = QJsonObject{{"title","About 2h 45m left · 5h limit"},{"detail","5h resets in 3h"},
+    five["planGuidance"] = QJsonObject{{"title","About 2h 45m left · 5h limit"},
+                                      {"detail","At recent pace, 5h could run out in 2h 10m · 5h resets in 3h"},
+                                      {"recentWarning","At recent pace, 5h could run out in 2h 10m"},
                                       {"basis","pattern"},{"asOf",now},{"validUntil",now+60}};
     auto paceText=five.value("paceDisplay").toObject();
     paceText["budget"]="8.67 points/h to reach reset";
@@ -120,7 +122,8 @@ inline bool run() {
             !strip->accessibleName().contains("Editorial") || text("planFivePace")!="Usual pattern · About 2h 45m left" ||
             !text("planFiveEvidence").contains("Recent pace · About 2h 10m left") ||
             !text("planFiveEvidence").contains("4 matching weekdays") ||
-            !text("planGuidance").contains("5h limit") || !text("planFiveEvidence").contains("8.67 points/h to reach reset") ||
+            !text("planGuidance").contains("5h limit") || !text("planGuidance").contains("could run out in 2h 10m") ||
+            !text("planFiveEvidence").contains("8.67 points/h to reach reset") ||
             text("planWeekPace")!="Lasts to reset" || !text("planFiveEvidence").contains("12 points/h") ||
             !text("planWeekReset").startsWith("Resets ") || !text("planFiveSource").contains("Claude status line") ||
             !text("planFiveAllowance").contains(PlanAllowance::percentage(26))) return fail(__LINE__);
@@ -145,7 +148,8 @@ inline bool run() {
         !text("planFiveEvidence").contains("needs more history")) return fail(__LINE__);
     strip->set("Claude Code / Editorial",five,week,now+120);
     if (text("planFivePace")!="Pace unavailable" || text("planFiveEvidence").contains("12 points/h") ||
-        text("planWeekPace")!="Lasts to reset" || text("planGuidance").contains("5h limit")) return fail(__LINE__);
+        text("planWeekPace")!="Lasts to reset" || text("planGuidance").contains("5h limit") ||
+        text("planGuidance").contains("could run out")) return fail(__LINE__);
     strip->set("Codex",{{"plan","Pro Max"},{"uncapped",true}},week,now);
     if (text("planFivePace")!="No five-hour cap" || !text("planFiveReset").isEmpty() ||
         text("planWeekPace")!="Lasts to reset" ||

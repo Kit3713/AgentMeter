@@ -10,6 +10,7 @@
 #  include <qt_windows.h>
 #  include <aclapi.h>
 #else
+#  include <cerrno>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -76,7 +77,20 @@ bool ordinary(const QFileInfo &file)
 }
 #endif
 
-bool disposable(const QString &path, bool interactive)
+bool vanished(const QString &path)
+{
+#ifdef Q_OS_WIN
+    const auto name = QDir::toNativeSeparators(path).toStdWString();
+    if (GetFileAttributesW(name.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+    const auto error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+#else
+    struct stat info{};
+    return ::lstat(QFile::encodeName(path).constData(), &info) < 0 && errno == ENOENT;
+#endif
+}
+
+bool disposable(const QString &path, bool interactive, bool &changed)
 {
     if (path.isEmpty() || !QDir::isAbsolutePath(path) || path.startsWith(':') || path.startsWith("//")) return false;
 #ifdef Q_OS_WIN
@@ -101,7 +115,10 @@ bool disposable(const QString &path, bool interactive)
         const QDirListing entries(pending.takeLast(), QDirListing::IteratorFlag::IncludeHidden);
         for (const auto &entry : entries) {
             const auto current = entry.fileInfo();
-            if (!ordinary(current)) return false;
+            if (!ordinary(current)) {
+                changed = vanished(current.filePath());
+                return false;
+            }
             if (current.isDir()) pending.append(current.filePath());
         }
     }
@@ -123,7 +140,16 @@ bool TestProfile::initialize(bool interactive)
 #endif
     }
     const auto raw = QDir::fromNativeSeparators(qEnvironmentVariable("AGENTMETER_TEST_HOME"));
-    if (raw.split('/').contains("..") || !disposable(QDir::cleanPath(raw), interactive)) return false;
+    if (raw.split('/').contains("..")) return false;
+    // A concurrent timer can publish its staged file between directory
+    // enumeration and inspection. Restart the entire validation on a vanished
+    // entry. Never skip an entry, relax a check, or repeat a dispatched command.
+    const auto path = QDir::cleanPath(raw);
+    for (int attempt = 0; ; ++attempt) {
+        bool changed = false;
+        if (disposable(path, interactive, changed)) break;
+        if (!changed || attempt >= 3) return false;
+    }
     root = QFileInfo(raw).canonicalFilePath();
     if (root.isEmpty()) return false;
     dashboard = interactive;

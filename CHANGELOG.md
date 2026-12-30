@@ -2,7 +2,7 @@
 
 ## 0.9.0 · Plan ahead and follow the work · December 30, 2026 UTC
 
-- See which five-hour or weekly allowance is likely to run out first. [Plan forecasts](docs/plan-forecasts.md) compare recent use with your observed weekdays and hours. A provider refill or changed reset starts a new estimate. Check the sessions and models active during a change, including gaps in local evidence.
+- See which five-hour or weekly allowance is likely to run out first. [Plan forecasts](docs/plan-forecasts.md) compare recent use with your observed weekdays and hours. The plan flags an earlier limit if you keep working at your current pace. A provider refill or changed reset starts a new estimate. Check the sessions and models active during a change, including gaps in local evidence.
 - Compare [dates and weekdays](docs/day-history.md) on a plan, on a selected computer and across Fleet. A measured quiet hour and a missing reading have different meanings.
 - Locate verified Claude waits. Run concurrent [watchdogs](docs/watchdog-timers.md) for deadlines, check-ins, inactivity, thresholds or sustained rates. Use desktop notifications or wait for one JSON result in the CLI. The optional [Claude Code and Codex plugins](docs/agent-plugins.md) include eight tools.
 - Compare system [power and energy](docs/power.md) with estimates for local runtimes, other AI clients and their children. See the source and observed duration. Set [energy and electricity budgets](docs/finance.md) for local AI.

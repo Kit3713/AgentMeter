@@ -240,7 +240,8 @@ template<class Wait,class Preview> bool run(Wait wait,Preview preview) {
         {"detail","If your usual activity continues"},{"evidence","28 observed days · 4 matching weekdays"},
         {"asOf",now},{"validUntil",now+120}};
     selected["paceDisplay"]=recent;
-    selected["planGuidance"]=QJsonObject{{"title","About 2h left · 5h limit"},{"detail","7d balance unknown"},
+    selected["planGuidance"]=QJsonObject{{"title","About 2h 40m left · 5h limit"},
+        {"detail","At recent pace, 5h could run out in 2h 0m · 7d balance unknown"},
         {"asOf",now},{"validUntil",now+100}};
     scoped["paceRows"]=QJsonArray{selected,QJsonObject{},week};
     auto grant=current;
@@ -251,7 +252,8 @@ template<class Wait,class Preview> bool run(Wait wait,Preview preview) {
     choice->show();
     auto *button=choice->findChild<QPushButton *>("machineQuotaExplain");
     auto *why=choice->findChild<QLabel *>("planPaceEvidence");
-    if (!why || !why->text().contains("7d balance unknown") || !why->text().contains("28 observed days") ||
+    if (!why || !why->text().contains("7d balance unknown") || !why->text().contains("could run out in 2h") ||
+        !why->text().contains("28 observed days") ||
         !why->text().contains("Recent pace") || !button || !button->isVisible() ||
         !focused.isEmpty()) return fail(__LINE__);
     button->click();
