@@ -6,6 +6,21 @@
 // Synthetic additions are kept separate from the older shared fixture.
 // No filesystem walks, device probes or agent connections are permitted.
 namespace StorageEvidencePanels {
+// Windows may route Qt warnings to the debugger. Preserve the first
+// assertion in the isolated runner's bounded, synthetic-only receipt.
+inline bool assertionFailure(int line, bool managed, const QByteArray &detail = {}) {
+    auto note = QByteArray(managed ? "stage=managed-storage line=" : "stage=storage line=") + QByteArray::number(line);
+    if (!detail.isEmpty()) note += " " + detail;
+    note.truncate(250);
+    std::fprintf(stderr,"Storage assertion failed %s\n",note.constData());
+    const auto home = qEnvironmentVariable("AGENTMETER_TEST_HOME");
+    if (!home.isEmpty() && QFileInfo::exists(home+"/.agentmeter-test")) {
+        QFile receipt(home+"/panel-layout-failure");
+        if (receipt.open(QIODevice::WriteOnly | QIODevice::NewOnly)) receipt.write(note);
+    }
+    return false;
+}
+
 inline QJsonObject report(QJsonObject sample, bool managed, bool resume) {
     const auto from = sample.value("from");
     auto summary = sample.value("summary").toObject();
@@ -118,7 +133,7 @@ inline bool inspectRise(QWidget *panel) {
 // The machine picker opts into the local layout with scoped callbacks.
 // A host switch destroys this instance and its open dialogs.
 inline bool dashboardNavigation(const QJsonObject &snapshot) {
-    const auto fail = [](int line) { qWarning() << "Managed Storage assertion at line" << line; return false; };
+    const auto fail = [](int line) { return assertionFailure(line,true); };
     using Pair = QPair<QString,QString>;
     QList<Pair> periods, reviews;
     QList<QStringList> drill;
@@ -258,12 +273,12 @@ inline bool dashboardNavigation(const QJsonObject &snapshot) {
         } else dialog->close();
         QCoreApplication::processEvents();
     }
-    return drill.size()==3;
+    return drill.size()==3 || fail(__LINE__);
 }
 
 template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
     using namespace DiskWidgets;
-    const auto fail = [](int line) { qWarning() << "Storage evidence assertion at line" << line; return false; };
+    const auto fail = [](int line) { return assertionFailure(line,false); };
     const auto initial = report(sample,false,true);
     const auto completed = report(sample,false,false);
     const auto id = initial.value("folders").toObject().value("folders").toArray().first().toObject().value("id").toString();
@@ -361,22 +376,14 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
                 button->parentWidget()->rect().contains(button->geometry()) &&
                 (button->text()==button->accessibleName() ||
                  (wide && button->toolTip().contains(button->accessibleName())))) continue;
-            // The Windows test runner also reads this bounded receipt when
-            // the offscreen plugin sends Qt diagnostics to the debugger.
-            const auto note = QStringLiteral("stage=storage wide=%1 requested=%2 viewport=%3 panel=%4 "
+            const auto note = QStringLiteral("wide=%1 requested=%2 viewport=%3 panel=%4 "
                 "scrollX=%5 expectedScrollX=0 button=%6 visible=%7 parent=%8 x=%9 actual=%10 required=%11 text=%12 full=%13")
                 .arg(int(wide)).arg(width).arg(scroll.viewport()->width()).arg(local->width()).arg(overflow)
                 .arg(button->objectName()).arg(int(button->isVisible())).arg(button->parentWidget()->width())
                 .arg(button->x()).arg(button->width()).arg(required).arg(textWidth)
                 .arg(button->fontMetrics().horizontalAdvance(button->accessibleName())).toLatin1().left(250);
-            std::fprintf(stderr,"Storage layout failure %s\n",note.constData());
-            const auto home = qEnvironmentVariable("AGENTMETER_TEST_HOME");
-            if (!home.isEmpty() && QFileInfo::exists(home+"/.agentmeter-test")) {
-                QFile receipt(home+"/panel-layout-failure");
-                if (receipt.open(QIODevice::WriteOnly | QIODevice::NewOnly)) receipt.write(note);
-            }
             if (!prefix.isEmpty()) local->grab().save(prefix+"-storage-layout-rejected.png");
-            return false;
+            return assertionFailure(__LINE__,false,note);
         }
         return true;
     };
@@ -391,24 +398,69 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
     for (auto *button : {scan,add,budget,refresh}) button->setStyleSheet("font-size:22px;letter-spacing:3px;");
     for (int width : {360,440,754,1050}) if (!fits(width,true)) return fail(__LINE__);
 
-    // A 360px window has about 319px available inside the card. Reproduce
-    // full labels wider than that even on systems with narrow default fonts.
+    // Use the actual row widths. A native window can be capped by the screen
+    // and letter spacing can be rounded differently at fractional DPI.
+    const auto available = [](QPushButton *button) {
+        return button->parentWidget()->layout()->contentsRect().width();
+    };
+    const auto fullWidth = [](QPushButton *button) {
+        QStyleOptionButton option;
+        option.initFrom(button);
+        option.text = button->accessibleName();
+        const auto text = option.fontMetrics.size(Qt::TextShowMnemonic,option.text);
+        const auto padded = button->style()->sizeFromContents(QStyle::CT_PushButton,&option,text,button);
+        return qMax(text.width(),padded.width());
+    };
+    int restoreWidth = 1050;
+    int wideCard = available(scan), wideToolbar = available(budget);
     if (!fits(360,true)) return fail(__LINE__);
+    const int narrowCard = available(scan), narrowToolbar = available(budget);
+    // At the two-column breakpoint each card can be nearly as narrow as
+    // the 360px case. Keep that layout check, then use one wider column
+    // to verify that all full labels return with the synthetic font.
+    if (wideCard-narrowCard<80 || wideToolbar-narrowToolbar<80) {
+        restoreWidth = 640;
+        if (!fits(restoreWidth,true)) return fail(__LINE__);
+        wideCard = available(scan);
+        wideToolbar = available(budget);
+        if (!fits(360,true)) return fail(__LINE__);
+    }
     for (auto *button : {scan,add,budget}) {
-        button->setStyleSheet("font-size:16px;letter-spacing:0px;");
-        const auto name = button->accessibleName();
-        if (name.isEmpty()) return fail(__LINE__);
-        const auto spacing = qRound((350.0-button->fontMetrics().horizontalAdvance(name))/name.size());
-        button->setStyleSheet(QStringLiteral("font-size:16px;letter-spacing:%1px;").arg(spacing));
+        const int narrow = button==budget ? narrowToolbar : narrowCard;
+        const int wide = button==budget ? wideToolbar : wideCard;
+        if (button->accessibleName().isEmpty() || narrow<=0 || wide<=narrow) return fail(__LINE__);
+        const int inset = qMin(12,(wide-narrow)/4);
+        const int target = qBound(narrow+inset,370,wide-inset);
+        int best = -1, distance = wide;
+        const auto measure = [&](int spacing) {
+            button->setStyleSheet(QStringLiteral("font-size:16px;letter-spacing:%1px;").arg(spacing));
+            button->ensurePolished();
+            return fullWidth(button);
+        };
+        for (int low=0, high=64; low<=high;) {
+            const int spacing = (low+high)/2;
+            const int width = measure(spacing);
+            if (width>narrow && width<wide && qAbs(width-target)<distance) {
+                best = spacing;
+                distance = qAbs(width-target);
+            }
+            if (width<target) low = spacing+1;
+            else high = spacing-1;
+        }
+        const int measured = best<0 ? 0 : measure(best);
+        if (measured<=narrow || measured>=wide)
+            return assertionFailure(__LINE__,false,QStringLiteral("button=%1 narrow=%2 full=%3 wide=%4")
+                .arg(button->objectName()).arg(narrow).arg(measured).arg(wide).toLatin1());
     }
     const auto shortened = [&] {
         return scan->text()=="Continue" && scan->accessibleName()=="Continue scan" && scan->toolTip().contains(scanHelp) &&
-            scan->fontMetrics().horizontalAdvance(scan->accessibleName())>319 &&
+            fullWidth(scan)>available(scan) && fullWidth(add)>available(add) && fullWidth(budget)>available(budget) &&
             add->text()=="Add…" && add->accessibleName()=="Add folder…" &&
             budget->text()=="Alert" && budget->accessibleName()==fullAlert;
     };
-    if (!fits(360,true) || !shortened() || !fits(360,true) || !shortened()) return fail(__LINE__);
-    if (!fits(1050,true) || scan->text()!="Continue scan" || add->text()!="Add folder…" ||
+    if (!fits(360,true) || !shortened()) return fail(__LINE__);
+    if (!fits(360,true) || !shortened()) return fail(__LINE__);
+    if (!fits(restoreWidth,true) || scan->text()!="Continue scan" || add->text()!="Add folder…" ||
         budget->text()!=fullAlert || scan->toolTip()!=scanHelp) return fail(__LINE__);
     if (!fits(360,true) || !shortened()) return fail(__LINE__);
     for (auto *button : {scan,add,refresh}) button->setStyleSheet({});
