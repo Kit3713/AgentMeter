@@ -3983,12 +3983,19 @@ int selfTest()
     if (!ReporterSetupPanels::run(s.engineContext)) return 61;
     QJsonArray points;
     auto host=Fleet::report(s,"test-node",1.0);
-    for (int i=61;i>=0;--i) {
-        host["timestamp"]=s.now-i*60;
-        Fleet::includeHistory(host,points);
+    // The last hour can cross local midnight. Earlier resource samples
+    // cannot carry a later day's allowance or token totals.
+    auto earlier=host;
+    for (const auto *key : {"usageDayStart","tokensSince","tokens","tools","models","localUsage"})
+        earlier.remove(key);
+    for (int i=61;i>0;--i) {
+        earlier["timestamp"]=s.now-i*60;
+        Fleet::includeHistory(earlier,points);
     }
     Fleet::includeHistory(host,points);
-    if (points.size()!=60) return 51;
+    Fleet::includeHistory(host,points);
+    if (points.size()!=60 || points.first().toArray().at(0).toInteger()!=s.now-59*60 ||
+        points.last().toArray().at(0).toInteger()!=s.now) return 66;
     if (!Fleet::write(dir.path(),host) ||
         Fleet::read(dir.path())["machines"].toArray().at(0)["history"].toArray().size()!=60 || Fleet::valid("../bad")) return 22;
     if (!DayHistoryPanels::bridge(s.engineContext,dir.path())) return 63;
