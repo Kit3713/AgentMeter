@@ -41,19 +41,46 @@ struct PowerSample: Codable, Equatable {
   var otherW: Double? { aiW.map { max(0,systemW-$0) } }
   static let maximum = 250_000.0
   var valid: Bool {
-    guard systemW > 0, (0...1).contains(coverage), coverage > 0,
-          (0...1).contains(attributed), (attributed > 0) == (localW != nil),
-          (localW == nil) == (clientW == nil), (localChildW == nil) == (clientChildW == nil),
-          localChildW == nil || localW != nil, (aiW ?? 0) <= systemW + 0.000001,
-          (deviceW == nil) == (deviceType == nil),
-          deviceType.map({ ["AMD","NVIDIA"].contains($0) }) ?? true,
-          (serviceW ?? 0) <= systemW + 0.000001,
-          !serviceOnly || (serviceW != nil && localW == serviceW && clientW == 0 && (childrenW ?? 0) == 0),
-          mixedService == nil || (mixedService == true && !serviceOnly && localW != nil),
-          !gpuLinked || gpuActive && localW != nil,
-          coverage == 1 && attributed == 1 || partial else { return false }
-    return [systemW, localW, clientW, localChildW, clientChildW, packageW, deviceW, serviceW]
-      .compactMap { $0 }.allSatisfy { (0...Self.maximum).contains($0) }
+    guard systemW > 0, systemW <= Self.maximum, coverage > 0, coverage <= 1 else { return false }
+    for case let watts? in [localW, clientW, localChildW, clientChildW, packageW, deviceW, serviceW] {
+      guard (0...Self.maximum).contains(watts) else { return false }
+    }
+    return validAttribution() && validDevice() && validService()
+  }
+
+  // Keep the independent checks separate. Swift 6.4.4 on Windows crashes
+  // in SimplifyCFG on the combined optional-value comparisons at -O.
+  @inline(never) private func validAttribution() -> Bool {
+    let share = attributed
+    guard (0...1).contains(share) else { return false }
+    if !partial && (coverage != 1 || share != 1) { return false }
+    if share == 0 {
+      return localW == nil && clientW == nil && localChildW == nil && clientChildW == nil
+    }
+    guard let localW, let clientW else { return false }
+    let total = localW + clientW
+    switch (localChildW,clientChildW) {
+    case (nil,nil): return total <= systemW + 0.000001
+    case let (local?,client?): return total + (local + client) <= systemW + 0.000001
+    default: return false
+    }
+  }
+
+  @inline(never) private func validDevice() -> Bool {
+    if gpuLinked && (!gpuActive || localW == nil) { return false }
+    guard let deviceType else { return deviceW == nil }
+    guard deviceW != nil else { return false }
+    return deviceType == "AMD" || deviceType == "NVIDIA"
+  }
+
+  @inline(never) private func validService() -> Bool {
+    if let serviceW, serviceW > systemW + 0.000001 { return false }
+    if let mixedService {
+      return mixedService && !serviceOnly && localW != nil
+    }
+    guard serviceOnly else { return true }
+    guard let serviceW, let localW, let clientW else { return false }
+    return localW == serviceW && clientW == 0 && (childrenW ?? 0) == 0
   }
 
   var json: ObjectMap { PowerWire.object(self) }

@@ -29,6 +29,44 @@ final class PowerEstimatorTests: XCTestCase {
            row(103, "Ollama", 100, owner: 101), row(104, "Codex", 50, owner: 102)])
   }
 
+  func testPowerValidationKeepsMissingSeparateFromZeroAcrossSources() throws {
+    var reading = PowerSample(systemW:25,source:.device)
+    XCTAssertFalse(reading.valid)
+    reading.partial = true
+    XCTAssertTrue(reading.valid)
+    reading.gpuLinked = true
+    XCTAssertFalse(reading.valid)
+    reading.gpuActive = true
+    XCTAssertFalse(reading.valid)
+    reading.localW = 0
+    XCTAssertFalse(reading.valid)
+    reading.clientW = 0
+    XCTAssertTrue(reading.valid)
+    reading.deviceW = 20
+    XCTAssertFalse(reading.valid)
+    reading.deviceType = "AMD"
+    XCTAssertTrue(reading.valid)
+    reading.deviceType = "Unknown"
+    XCTAssertFalse(reading.valid)
+    reading.deviceType = "NVIDIA"
+    reading.serviceOnly = true
+    XCTAssertFalse(reading.valid)
+    reading.serviceW = 0
+    XCTAssertTrue(reading.valid)
+    reading.mixedService = true
+    XCTAssertFalse(reading.valid)
+    reading.serviceOnly = false
+    XCTAssertTrue(reading.valid)
+    reading.localChildW = 25
+    XCTAssertFalse(reading.valid)
+    reading.clientChildW = 0.01
+    XCTAssertFalse(reading.valid)
+    reading.clientChildW = 0
+    XCTAssertTrue(reading.valid)
+    reading.packageW = .nan
+    XCTAssertFalse(reading.valid)
+  }
+
   func testModeledCPUSeparatesRuntimesClientsAndTheirChildren() throws {
     let sample = try XCTUnwrap(PowerEstimator.estimate(busy))
     XCTAssertEqual(sample.source, .modeled)

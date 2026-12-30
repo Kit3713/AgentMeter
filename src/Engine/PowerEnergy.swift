@@ -95,16 +95,20 @@ struct PowerEnergy: Codable, Equatable {
           value.partial == (value.limited || value.elapsed - value.localSeconds > 0.001),
           let system = value.systemWh, system > 0,
           system <= PowerSample.maximum*value.seconds/3600 + 0.000001,
-          (value.aiWh ?? 0) <= system+0.000001,
-          (value.localSeconds > 0) == (value.lastLocalAt != nil),
-          value.lastLocalAt.map({ (first...last).contains($0) }) ?? true,
-          (value.localSeconds > 0) == (value.localDirectWh != nil),
-          (value.localDirectWh == nil) == (value.clientWh == nil),
-          (value.localChildWh == nil) == (value.clientChildWh == nil),
-          value.localChildWh == nil || value.localDirectWh != nil,
-          !value.gpuLinked && !value.serviceIncluded || value.localSeconds > 0,
-          [value.localDirectWh, value.clientWh, value.localChildWh, value.clientChildWh]
-            .compactMap({ $0 }).allSatisfy({ $0 >= 0 && $0.isFinite }) else { return nil }
+          (value.aiWh ?? 0) <= system+0.000001, value.validAttribution(first...last) else { return nil }
     return value
+  }
+
+  @inline(never) private func validAttribution(_ interval:ClosedRange<Int>) -> Bool {
+    if localSeconds == 0 {
+      guard !gpuLinked, !serviceIncluded, lastLocalAt == nil else { return false }
+      return localDirectWh == nil && clientWh == nil && localChildWh == nil && clientChildWh == nil
+    }
+    guard let lastLocalAt, interval.contains(lastLocalAt), localDirectWh != nil, clientWh != nil,
+          (localChildWh == nil) == (clientChildWh == nil) else { return false }
+    for case let energy? in [localDirectWh,clientWh,localChildWh,clientChildWh] {
+      guard energy >= 0, energy.isFinite else { return false }
+    }
+    return true
   }
 }

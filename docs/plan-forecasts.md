@@ -30,6 +30,8 @@ A gap longer than three consecutive hours, or a predicted run-out during an unob
 
 In a [synthetic test](../Tests/Portable/QuotaPatternTests.swift), six weeks showed Tuesdays off. With 12 points left at half a point per hour, recent pace predicted 24 hours. The personal forecast predicted 43.6 hours. The unseen test days took 48 hours. Removing Tuesday observations left only recent pace.
 
+The [overnight test](../Tests/Portable/ForecastCoverageTests.swift) varies the start time, balance and day length across 672 synthetic cases. In the 182 cases with measured quiet nights from 10 p.m. to 8 a.m., the average error fell from about 11 hours at recent pace to 12 minutes with a personal forecast. Removing nighttime observations made 146 of those cases fall back to recent pace, which assumed work continued overnight. These regular schedules test a particular failure mode. They cannot tell you how accurate the forecast will be for a real account.
+
 ## Explain a change
 
 Open **History & changes → Explain change** or run the following commands. Replace `CX` with your [account key](quotas.md).

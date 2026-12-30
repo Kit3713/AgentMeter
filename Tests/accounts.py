@@ -1,4 +1,5 @@
 """Per-profile fixtures. All configuration, transcripts, and reports are disposable."""
+import copy
 import datetime
 import json
 import os
@@ -87,21 +88,32 @@ def check(binary, home):
     if sys.platform=="win32":
         storage = Path(os.environ["LOCALAPPDATA"])/"AgentMeter/AgentMeterDesktop/DirectFleet"
     storage.mkdir(parents=True, exist_ok=True)
+    template = report
     for name in ("first","second","expired"):
+        # Each host owns its original time-bound receipts. A different
+        # balance cannot carry over the previous machine's calculated pace.
+        report=copy.deepcopy(template)
         run("fleet","add",name,"--json")
         report["id"]=name
         if name=="expired":
             report["timestamp"]-=300
+            for key in ("readings","waiting","timers","powerEnergy","powerHistory","systemHistory",
+                        "history","lastHistoryAt","usageDayStart"):
+                report.pop(key,None)
         if name=="first":
             for q in report["readings"]["quotas"]:
                 if q["account"]==link and q["values"]["minutes"]==300:
+                    q.pop("pace",None)
                     q["values"].update(usedPct=81,remainingPct=19,observed=now-20)
         elif name=="second":
             for q in report["readings"]["quotas"]:
                 if q["account"]==link and q["values"]["minutes"]==300:
-                    q["values"].update(usedPct=4,remainingPct=96,observed=now)
+                    assert q["values"]["usedPct"]==4 and q["values"]["observed"]>=now
+                    if "pace" in q:
+                        assert q["pace"]["asOf"]==q["values"]["observed"]
         (storage/(name+".agentmeter.json")).write_text(json.dumps(report))
     result=run("fleet","--by","accounts","--json")
+    assert result["fresh"]==2 and result["stale"]==1 and not result["missing"],result
     shared=[r for r in result["rows"] if r["linked"]]
     assert len(result["rows"])==7 and len(shared)==1 and shared[0]["total"]==86,result
     assert shared[0]["windows"][0]["usedPct"]==4,shared

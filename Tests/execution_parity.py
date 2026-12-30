@@ -251,7 +251,9 @@ def check_display(panel):
     assert power.startswith("Power ") and hardware.startswith("Hardware ") and "local record" in records
     displayed_amount(power, 2)
     displayed_amount(hardware, 25)
-    energy, alternative = local["rows"]
+    energy, recent, alternative = local["rows"]
+    check(recent, title="Recent energy use", value="—", note="Month complete")
+    assert "Only recorded request energy" in recent["detail"]
     check(energy, title="Energy")
     assert energy["value"].endswith(" kWh") and "Monthly meter input" in energy["note"]
     assert "Electricity" in energy["detail"] and "per kWh" in energy["detail"]

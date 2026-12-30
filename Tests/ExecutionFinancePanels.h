@@ -122,8 +122,9 @@ bool check(Wait wait) {
         const auto wanted=section.value("rows").toArray();
         VERIFY_MIXED(!wanted.isEmpty() && rows->rowCount()==wanted.size());
         if (index==3) {
-            VERIFY_MIXED(wanted.size()==2 && wanted.at(0).toObject().value("title")=="Energy");
-            VERIFY_MIXED(wanted.at(1).toObject().value("title")=="example-main");
+            VERIFY_MIXED(wanted.size()==3 && wanted.at(0).toObject().value("title")=="Energy");
+            VERIFY_MIXED(wanted.at(1).toObject().value("title")=="Recent energy use");
+            VERIFY_MIXED(wanted.at(2).toObject().value("title")=="example-main");
         }
         for (int i=0;i<wanted.size();++i) {
             const auto row=wanted.at(i).toObject();

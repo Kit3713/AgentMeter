@@ -43,7 +43,7 @@ extension PanelPreviews {
     guard date.count == 2, (1...12).contains(date[1]),
           reference.cards.count == 4, reference.sections.count == 4,
           reference.cards[3].title == "Local costs", reference.sections[3].title == "Local AI",
-          reference.sections[3].rows.map(\.title) == ["Energy","example-main"] else { throw Failure.records }
+          reference.sections[3].rows.map(\.title) == ["Energy","Recent energy use","example-main"] else { throw Failure.records }
     let month = date[0]*12 + date[1]-1
     var panel = ObjectMap()
     // Present Local AI in the real dashboard. Its period is already closed,

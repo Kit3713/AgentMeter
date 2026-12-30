@@ -122,7 +122,14 @@ enum ProfileSettings {
   }
 
   static func desktopRows(_ directory:URL) throws -> ObjectMap {
-    let rows = try desktop(directory).filter { $0.kind <= 3 }.map { profile -> ObjectMap in
+    // A marked fixture supplies its catalog through EngineContext.fixture().
+    // Use that same list for the Qt callback and the Swift quota reader.
+    let profiles:[Source]
+    if ProcessInfo.processInfo.environment["AGENTMETER_TEST_HOME"] != nil {
+      guard let context = EngineContext.active, context.quotaStorage == directory else { throw invalid }
+      profiles = context.sources
+    } else { profiles = try desktop(directory) }
+    let rows = profiles.filter { $0.kind <= 3 }.map { profile -> ObjectMap in
       ["key":profile.key, "label":profile.label, "kind":profile.kind, "folder":profile.url.path,
        "link":profile.fleetID ?? ""]
     }
