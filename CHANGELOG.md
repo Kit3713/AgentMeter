@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 · Power readings during busy builds · December 30, 2026
 
 - Pair the clocks at the time of resource sampling so a slow activity refresh cannot spoil a valid interval. After a saved gap, publish the next usable power reading without waiting for the usual cache interval.
 - Show a missing reading in the dashboard and preserve its age, source and explanation when available in Fleet and the CLI. An unpaired sample contributes neither watts nor energy.
