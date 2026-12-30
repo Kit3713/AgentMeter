@@ -5,7 +5,9 @@ permissions:
 jobs:
   test:
     runs-on: macos-latest
-    timeout-minutes: 28
+    # This job compiles the app, standalone dashboard harness and SwiftPM
+    # package independently. The three builds can take over 24 minutes.
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@v4
         with:

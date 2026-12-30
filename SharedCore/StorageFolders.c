@@ -38,6 +38,7 @@
 #endif
 
 #define AM_FOLDER_LEVELS 64
+#define AM_EVIDENCE_LEVELS 256
 #define AM_FOLDER_MOUNTS 2048
 #define AM_FOLDER_PATH 16384
 
@@ -389,17 +390,176 @@ static int child_mount(const Walk *w) {
     return 0;
 }
 
-static void enumerate(Walk *w, int fd, int depth, size_t length) {
-    DIR *dir = fdopendir(fd);
-    if (!dir) { failure(w, depth == 0); close(fd); return; }
-    while (running(w)) {
-        errno = 0;
-        struct dirent *row = readdir(dir);
-        if (!row) {
-            if (errno) failure(w, 0);
-            break;
+#if defined(__APPLE__) && defined(ATTR_CMNEXT_PRIVATESIZE) && defined(ATTR_CMNEXT_CLONEID) && \
+    defined(ATTR_CMNEXT_CLONE_REFCNT)
+#define AM_APFS_BULK 1
+#define AM_BULK_COMMON (ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | ATTR_CMN_DEVID | \
+                        ATTR_CMN_OBJTYPE | ATTR_CMN_OBJTAG | ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | \
+                        ATTR_CMN_CHGTIME | ATTR_CMN_FLAGS | ATTR_CMN_FILEID)
+#define AM_BULK_FILE (ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH)
+#define AM_BULK_EXT (ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_CLONE_REFCNT)
+
+// The kernel packs attributes on four-byte boundaries. Directory and error
+// rows can be shorter than file rows. Read only the prefix to locate a name.
+typedef struct __attribute__((packed, aligned(4))) {
+    uint32_t length;
+    attribute_set_t returned;
+    uint32_t error;
+    attrreference_t name;
+    dev_t device;
+    fsobj_type_t type;
+    fsobj_tag_t tag;
+    struct timespec birth, modified, changed;
+    uint32_t flags;
+    uint64_t inode;
+    uint32_t links;
+    off_t allocated, logical, privateBytes;
+    uint64_t cloneID;
+    uint32_t references;
+} APFSRow;
+
+typedef struct {
+    int fd, remaining;
+    size_t offset;
+    unsigned char bytes[8192]; // At most one page per active directory, up to 257.
+} APFSPage;
+
+static int fill_page(APFSPage *page) {
+    struct attrlist attrs = { .bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = AM_BULK_COMMON,
+                              .fileattr = AM_BULK_FILE, .forkattr = AM_BULK_EXT };
+    page->offset = 0;
+    page->remaining = getattrlistbulk(page->fd, &attrs, page->bytes, sizeof(page->bytes),
+                                      FSOPT_ATTR_CMN_EXTENDED | FSOPT_PACK_INVAL_ATTRS);
+    return page->remaining;
+}
+
+// getattrlistbulk reports the link itself. All fields of a fast-path file,
+// including the device, inode and allocation, come from one kernel record.
+// Any omitted field takes the original no-follow, per-entry lookup path.
+static const char *page_next(APFSPage *page, APFSRow *row, int *fast) {
+    if (!page->remaining) {
+        // A later page error ends this directory as partial, without replaying its prefix.
+        if (!page->offset || fill_page(page) <= 0) return NULL;
+    }
+    const size_t prefix = offsetof(APFSRow, device);
+    size_t available = sizeof(page->bytes) - page->offset;
+    if (available < prefix) goto bad;
+    const unsigned char *start = page->bytes + page->offset;
+    memcpy(row, start, prefix);
+    if (row->length < prefix || row->length > available || row->length % 4 ||
+        !(row->returned.commonattr & ATTR_CMN_NAME) ||
+        row->name.attr_dataoffset < (int32_t)sizeof(attrreference_t)) goto bad;
+    size_t begin = offsetof(APFSRow, name) + (size_t)row->name.attr_dataoffset;
+    size_t n = row->name.attr_length;
+    if (begin > row->length || n < 2 || n > row->length - begin) goto bad;
+    const char *name = (const char *)start + begin;
+    if (name[n-1] || memchr(name, 0, n-1) || memchr(name, '/', n-1)) goto bad;
+    page->offset += row->length;
+    --page->remaining;
+    if (begin == sizeof(*row) && !row->error &&
+        (row->returned.commonattr & AM_BULK_COMMON) == AM_BULK_COMMON &&
+        (row->returned.fileattr & AM_BULK_FILE) == AM_BULK_FILE &&
+        (row->returned.forkattr & AM_BULK_EXT) == AM_BULK_EXT) {
+        memcpy((unsigned char *)row + prefix, start + prefix, sizeof(*row) - prefix);
+        *fast = row->type == VREG && row->tag == VT_APFS && row->inode && row->logical >= 0 &&
+                row->allocated >= 0 && row->allocated % 512 == 0 && row->privateBytes >= 0 &&
+                row->changed.tv_sec >= 0 && row->changed.tv_nsec >= 0 && row->changed.tv_nsec < 1000000000;
+    }
+    return name;
+bad:
+    errno = EIO;
+    return NULL;
+}
+#endif
+
+typedef struct {
+    DIR *dir;
+    size_t length;
+#ifdef AM_APFS_BULK
+    APFSPage *page;
+#endif
+} Level;
+
+static int start_level(Level *level, int fd, size_t length, int bulk) {
+    *level = (Level){ .length = length };
+#ifdef AM_APFS_BULK
+    // Bulk attributes require search permission. A list-only directory still
+    // needs the ordinary walk so each inaccessible child counts as denied.
+    if (bulk && !faccessat(fd, ".", X_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) &&
+        (level->page = malloc(sizeof(*level->page)))) {
+        level->page->fd = fd;
+        if (fill_page(level->page) >= 0) return 1;
+        free(level->page);
+        level->page = NULL;
+        // Never mix readdir with getattrlistbulk on one open descriptor.
+        // Reopen the same directory only before the first page is delivered.
+        struct stat st;
+        int copy = fstat(fd, &st) ? -1 : open_directory(fd, ".", &st, 1);
+        if (copy < 0) return 0;
+        level->dir = fdopendir(copy);
+        if (!level->dir) {
+            int error = errno;
+            close(copy);
+            errno = error;
+            return 0;
         }
-        const char *name = row->d_name;
+        close(fd);
+        return 1;
+    }
+#else
+    (void)bulk;
+#endif
+    level->dir = fdopendir(fd);
+    return level->dir != NULL;
+}
+
+static void end_level(Level *level) {
+#ifdef AM_APFS_BULK
+    if (level->page) { close(level->page->fd); free(level->page); return; }
+#endif
+    closedir(level->dir);
+}
+
+// Keep traversal state off the GUI worker's call stack, including when a
+// generated project contains hundreds of nested fixture directories.
+static void enumerate(Walk *w, int root, size_t base) {
+#ifdef AM_APFS_BULK
+    if (w->evidence && !running(w)) { close(root); return; }
+#endif
+    Level *levels = (Level *)calloc(w->levels + 1, sizeof(Level));
+    if (!levels) { w->result->status = AM_FOLDER_WALK_UNSUPPORTED; close(root); return; }
+    int depth = 0, bulk = 0;
+#ifdef AM_APFS_BULK
+    // Keep the original pre-stat mount checks for trees containing mounts.
+    struct statfs fs;
+    bulk = w->evidence && !w->count && !fstatfs(root, &fs) && !strcmp(fs.f_fstypename, "apfs");
+#endif
+    if (!start_level(&levels[0], root, base, bulk)) { failure(w, 1); close(root); free(levels); return; }
+    while (depth >= 0 && running(w)) {
+        Level *level = &levels[depth];
+        size_t length = level->length;
+        int fd, fast = 0;
+        const char *name;
+#ifdef AM_APFS_BULK
+        APFSRow row;
+        if (level->page) {
+            fd = level->page->fd;
+            errno = 0;
+            name = page_next(level->page, &row, &fast);
+        } else
+#endif
+        {
+            fd = dirfd(level->dir);
+            errno = fd < 0 ? EBADF : 0;
+            struct dirent *entry = fd < 0 ? NULL : readdir(level->dir);
+            name = entry ? entry->d_name : NULL;
+        }
+        if (!name) {
+            if (errno) failure(w, 0);
+            end_level(level);
+            --depth;
+            continue;
+        }
         if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
         if (!consume(w)) break;
         size_t size = strlen(name);
@@ -409,30 +569,52 @@ static void enumerate(Walk *w, int fd, int depth, size_t length) {
         if (child_mount(w)) { ++w->result->mounts; continue; }
         struct stat st;
         int64_t birth;
-        if (read_stat(w, fd, name, &st, &birth)) { failure(w, 0); continue; }
+#ifdef AM_APFS_BULK
+        if (fast) {
+            // Match Darwin stat's 16-bit link count and 512-byte block units.
+            st = (struct stat){ .st_dev = row.device, .st_ino = row.inode, .st_mode = S_IFREG,
+                .st_nlink = row.links > UINT16_MAX ? UINT16_MAX : (nlink_t)row.links,
+                .st_flags = row.flags, .st_size = row.logical, .st_blocks = row.allocated / 512,
+                .st_mtimespec = row.modified, .st_ctimespec = row.changed };
+            birth = row.birth.tv_sec > 0 ? row.birth.tv_sec : -1;
+        }
+#endif
+        if (!fast && read_stat(w, fd, name, &st, &birth)) { failure(w, 0); continue; }
         if (S_ISLNK(st.st_mode)) { ++w->result->symlinks; continue; }
         if (st.st_dev != w->device) { ++w->result->mounts; continue; }
         if (placeholder(&st, name)) { ++w->result->placeholders; continue; }
         if (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) { ++w->result->special; continue; }
         AMStorageEntry entry = observation(w, &st, birth, depth + 1, name);
         if (!entry.directory) {
+#ifdef AM_APFS_BULK
+            if (fast) {
+                entry.privateBytes = row.privateBytes;
+                entry.cloneID = row.cloneID;
+                entry.cloneReferences = row.references;
+            }
+#endif
 #if defined(__APPLE__) && defined(ATTR_CMNEXT_PRIVATESIZE) && defined(ATTR_CMNEXT_CLONEID)
-            if (w->evidence && running(w)) apfs_evidence(fd, name, &entry);
+            if (w->evidence && !fast && running(w)) apfs_evidence(fd, name, &entry);
 #endif
             emit_entry(w, &entry);
             continue;
         }
         if ((uint32_t)depth >= w->levels) { ++w->result->depthLimit; continue; }
         if (!emit_entry(w, &entry)) continue;
+        if (bulk && !running(w)) break;
         int next = open_directory(fd, name, &st, 1);
         if (next < 0) {
             if (errno == EXDEV) ++w->result->mounts;
             else failure(w, 0);
             continue;
         }
-        enumerate(w, next, depth + 1, length + 1 + size);
+        if (!start_level(&levels[depth+1], next, length + 1 + size, bulk)) {
+            failure(w, 0); close(next); continue;
+        }
+        ++depth;
     }
-    closedir(dir);
+    while (depth >= 0) end_level(&levels[depth--]);
+    free(levels);
 }
 
 static void walk_platform(Walk *w, const char *path) {
@@ -469,7 +651,7 @@ static void walk_platform(Walk *w, const char *path) {
             if (!emit_entry(w, &entry)) break;
             if (!end) {
                 w->device = st.st_dev;
-                enumerate(w, parent, 0, length);
+                enumerate(w, parent, length);
                 parent = -1;
                 break;
             }
@@ -644,19 +826,31 @@ static int directory_handle(const WCHAR *path, HANDLE *out, AMStorageEntry *entr
     return AM_FOLDER_WALK_OK;
 }
 
-static void enumerate(Walk *w, HANDLE dir, int depth, size_t length) {
-    unsigned char *buffer = (unsigned char *)malloc(AM_FOLDER_PAGE);
-    if (!buffer) w->result->status = AM_FOLDER_WALK_UNSUPPORTED;
-    while (running(w)) {
-        if (!GetFileInformationByHandleEx(dir, FileIdExtdDirectoryInfo, buffer, AM_FOLDER_PAGE)) {
+static void enumerate(Walk *w, HANDLE root, size_t base) {
+    typedef struct { HANDLE dir; size_t length, offset; unsigned char *buffer; } Level;
+    Level *levels = (Level *)calloc(w->levels + 1, sizeof(Level));
+    if (!levels) { w->result->status = AM_FOLDER_WALK_UNSUPPORTED; return; }
+    int depth = 0;
+    levels[0].dir = root;
+    levels[0].length = base;
+    while (depth >= 0 && running(w)) {
+        Level *level = &levels[depth];
+        if (!level->buffer) level->buffer = (unsigned char *)malloc(AM_FOLDER_PAGE);
+        unsigned char *buffer = level->buffer;
+        if (!buffer) { w->result->status = AM_FOLDER_WALK_UNSUPPORTED; break; }
+        size_t length = level->length, offset = level->offset;
+        if (!offset && !GetFileInformationByHandleEx(level->dir, FileIdExtdDirectoryInfo, buffer, AM_FOLDER_PAGE)) {
             DWORD error = GetLastError();
             if (error != ERROR_NO_MORE_FILES && error != ERROR_FILE_NOT_FOUND) {
                 if (!depth && !w->result->examined) w->result->status = failure_status(error);
                 else unavailable(w, failure_status(error));
             }
-            break;
+            free(buffer);
+            level->buffer = NULL;
+            if (depth > 0) CloseHandle(level->dir);
+            --depth;
+            continue;
         }
-        size_t offset = 0;
         for (;;) {
             const size_t header = offsetof(FILE_ID_EXTD_DIR_INFO, FileName);
             if (offset > AM_FOLDER_PAGE - header) { w->result->status = AM_FOLDER_WALK_UNSUPPORTED; break; }
@@ -668,6 +862,9 @@ static void enumerate(Walk *w, HANDLE dir, int depth, size_t length) {
                 break;
             }
             size_t n = bytes / sizeof(WCHAR);
+            // The parent keeps its verified, non-delete-shared handle. An
+            // offset of zero means this page has been consumed completely.
+            level->offset = following ? offset + following : 0;
             const WCHAR *name = row->FileName;
             if (!((n == 1 && name[0] == L'.') || (n == 2 && name[0] == L'.' && name[1] == L'.'))) {
                 if (!consume(w)) break;
@@ -705,7 +902,13 @@ static void enumerate(Walk *w, HANDLE dir, int depth, size_t length) {
                                 entry.directory = 1;
                                 entry.directoryName = label;
                                 if (w->evidence) directory_dates(next, &entry);
-                                if (emit_entry(w, &entry)) enumerate(w, next, depth+1, length+n+1);
+                                if (emit_entry(w, &entry)) {
+                                    ++depth;
+                                    levels[depth].dir = next;
+                                    levels[depth].offset = 0;
+                                    levels[depth].length = length+n+1;
+                                    break;
+                                }
                             }
                             CloseHandle(next);
                         }
@@ -716,7 +919,12 @@ static void enumerate(Walk *w, HANDLE dir, int depth, size_t length) {
             offset += following;
         }
     }
-    free(buffer);
+    while (depth >= 0) {
+        free(levels[depth].buffer);
+        if (depth > 0) CloseHandle(levels[depth].dir);
+        --depth;
+    }
+    free(levels);
 }
 
 static void walk_platform(Walk *w, const char *path) {
@@ -773,7 +981,7 @@ static void walk_platform(Walk *w, const char *path) {
         if (!emit_entry(w, &entry)) break;
         if (!end) {
             w->volume = entry.volume;
-            enumerate(w, parents[count-1], 0, length);
+            enumerate(w, parents[count-1], length);
             break;
         }
         *end = L'\\';
@@ -790,7 +998,8 @@ static void walk(const char *path, uint32_t milliseconds, uint32_t entryLimit,
     if (!result) return;
     memset(result, 0, sizeof(*result));
     if (!path || !visit || !milliseconds || milliseconds > 30000 || !entryLimit ||
-        entryLimit > (evidence ? 2000000U : 250000U) || !depthLimit || depthLimit > AM_FOLDER_LEVELS) {
+        entryLimit > (evidence ? 2000000U : 250000U) || !depthLimit ||
+        depthLimit > (evidence ? AM_EVIDENCE_LEVELS : AM_FOLDER_LEVELS)) {
         result->status = AM_FOLDER_WALK_LIMIT;
         return;
     }

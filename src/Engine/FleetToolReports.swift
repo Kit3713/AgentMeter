@@ -4,7 +4,8 @@ import Foundation
 /// point. In particular, an SSH peer cannot supply command names or options
 /// to the engine router, start a collector, or invoke a provider CLI.
 enum FleetToolReports {
-  static func export(_ query:FleetToolQuery,now:Int,key:[UInt8]) throws -> ObjectMap {
+  static func export(_ query:FleetToolQuery,now:Int,key:[UInt8],
+                     inspectionFormat:FleetRequest.InspectionFormat? = .expanded) throws -> ObjectMap {
     guard query.valid(at:now), key.count == 32 else { throw FleetTools.invalid }
     let selection = FleetToolFilters(query,key:key)
     let limit = ["--limit",String(query.limit)]
@@ -142,7 +143,7 @@ enum FleetToolReports {
       let action = query.name == .indexVerify ? "verify" : query.name == .indexPreview ? "preview" : "status"
       raw = try IndexCommand.run([action,"--json"],now:now)
     }
-    return try FleetProjection(query:query,key:key).project(raw)
+    return try FleetProjection(query:query,key:key,inspectionFormat:inspectionFormat).project(raw)
   }
 
   static func checked(_ query:FleetToolQuery,_ object:ObjectMap,at:Int) throws -> ObjectMap {
@@ -197,6 +198,9 @@ struct FleetProjection {
   // Non-nil only during export. The controller rechecks opaque keys without
   // access to the reporter's private identity key.
   let key:[UInt8]?
+  // Only the exporting reporter needs to restrict fields for older
+  // controllers. Receipt and cache validation remain exact projections.
+  var inspectionFormat:FleetRequest.InspectionFormat? = .expanded
   static let providers = Set(["Codex","Claude","Claude Code","Antigravity","Grok","Cursor","OpenCode",
     "Windsurf","Gemini","ChatGPT","Local AI","Other","Ollama","LM Studio","llama.cpp","vLLM","MLX",
     "LocalAI","KoboldCpp","GPT4All"])

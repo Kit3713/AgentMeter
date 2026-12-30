@@ -23,6 +23,7 @@
 #include <sys/attr.h>
 #include <sys/clonefile.h>
 #include <sys/mount.h>
+#include <sys/xattr.h>
 #elif defined(__linux__)
 #include <sys/syscall.h>
 #endif
@@ -32,6 +33,7 @@
     __LINE__, #x); exit(1); } } while (0)
 
 #define SPARSE_SIZE (8 * 1024 * 1024)
+#define PAGE_FILES 112
 #ifdef _WIN32
 static WCHAR scratch[MAX_PATH], previous[MAX_PATH];
 static char path[4 * MAX_PATH];
@@ -56,6 +58,13 @@ static void cleanup(void) {
 #ifdef __APPLE__
     unlink(".missing.icloud");
     unlink("clone");
+    for (int i = 0; i < PAGE_FILES; i++) {
+        char file[48];
+        snprintf(file, sizeof(file), "pages/entry-%03d", i);
+        unlink(file);
+    }
+    rmdir("pages/nested");
+    rmdir("pages");
 #endif
     rmdir("bucket");
     if (!chdir("/")) rmdir(path);
@@ -205,6 +214,95 @@ static void check_times(const AMStorageEntry *entry, const char *name) {
 #endif
 }
 
+#ifdef __APPLE__
+// Enough records to cross multiple bulk buffers. The cursor used to resume
+// an interrupted scan depends on the exact prefix seen by the visitor.
+typedef struct {
+    uint64_t order[PAGE_FILES + 1];
+    unsigned count;
+    int replay;
+} PageVisit;
+
+static int32_t visit_page(void *ctx, const AMStorageEntry *entry) {
+    if (entry->depth <= 0) return 1;
+    PageVisit *seen = ctx;
+    CHECK(entry->depth == 1 && seen->count < PAGE_FILES + 1);
+    if (seen->replay) CHECK(entry->low == seen->order[seen->count]);
+    else {
+        for (unsigned i = 0; i < seen->count; ++i) CHECK(entry->low != seen->order[i]);
+        seen->order[seen->count] = entry->low;
+    }
+    ++seen->count;
+    if (entry->directory) {
+        CHECK(entry->directoryName && !strcmp(entry->directoryName, "nested"));
+        return 1;
+    }
+    CHECK(!entry->directoryName && entry->logical >= 4000 && entry->logical < 4000 + PAGE_FILES);
+    char file[48];
+    snprintf(file, sizeof(file), "pages/entry-%03d", (int)entry->logical - 4000);
+    struct stat st;
+    CHECK(!lstat(file, &st) && entry->low == st.st_ino && entry->volume == (uint64_t)st.st_dev);
+    CHECK(!entry->high && entry->links == st.st_nlink && entry->logical == st.st_size);
+    CHECK(entry->allocated == st.st_blocks * 512);
+    check_times(entry, file);
+#ifdef ATTR_CMNEXT_CLONE_REFCNT
+    // Cross-check the extended fields against a separate single-object query.
+    struct attrlist attrs = { .bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_RETURNED_ATTRS,
+        .forkattr = ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_CLONE_REFCNT };
+    struct __attribute__((packed, aligned(4))) {
+        uint32_t length;
+        attribute_set_t returned;
+        off_t privateBytes;
+        uint64_t cloneID;
+        uint32_t references;
+    } single = {0};
+    CHECK(!getattrlistat(AT_FDCWD, file, &attrs, &single, sizeof(single),
+                         FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED | FSOPT_PACK_INVAL_ATTRS));
+    CHECK(single.length == sizeof(single));
+    attrgroup_t supplied = single.returned.forkattr;
+    CHECK(entry->privateBytes == ((supplied & ATTR_CMNEXT_PRIVATESIZE) ? single.privateBytes : -1));
+    CHECK(entry->cloneID == ((supplied & ATTR_CMNEXT_CLONEID) ? single.cloneID : 0));
+    CHECK(entry->cloneReferences == ((supplied & ATTR_CMNEXT_CLONE_REFCNT) ? single.references : 0));
+#endif
+    return 1;
+}
+
+static void check_pages(void) {
+    CHECK(!mkdir("pages", 0700) && !mkdir("pages/nested", 0700));
+    for (int i = 0; i < PAGE_FILES; ++i) {
+        char file[48];
+        snprintf(file, sizeof(file), "pages/entry-%03d", i);
+        int fd = open(file, O_CREAT | O_WRONLY | O_EXCL, 0600);
+        CHECK(fd >= 0 && !ftruncate(fd, 4000 + i));
+        if (i == 1) {
+            // Logical length excludes this fork. Total allocation includes it.
+            const char forkData[4352] = {1, 2, 3};
+            CHECK(!fsetxattr(fd, "com.apple.ResourceFork", forkData, sizeof(forkData), 0, 0));
+        }
+        CHECK(!close(fd));
+    }
+    char root[sizeof(path) + 8];
+    snprintf(root, sizeof(root), "%s/pages", path);
+    AMStorageScan result;
+    PageVisit seen = {0};
+    am_storage_walk_evidence(root, 5000, 2000000, 256, &seen, visit_page, &result);
+    CHECK(!result.status && !result.errors && seen.count == PAGE_FILES + 1 && result.examined == seen.count);
+    seen.replay = 1;
+    seen.count = 0;
+    am_storage_walk_evidence(root, 5000, 73, 256, &seen, visit_page, &result);
+    CHECK(result.status == AM_FOLDER_WALK_LIMIT && seen.count == 73 && result.examined == seen.count);
+
+    // A profile may list the directory yet lack search permission for each child.
+    CHECK(!chmod("pages", 0400));
+    int blocked = faccessat(AT_FDCWD, "pages", X_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW);
+    seen.count = 0;
+    if (blocked) am_storage_walk_evidence(root, 5000, 2000000, 256, &seen, visit_page, &result);
+    CHECK(!chmod("pages", 0700));
+    if (blocked) CHECK(!result.status && !seen.count && result.examined == PAGE_FILES + 1 &&
+                       result.denied == result.examined);
+}
+#endif
+
 int main(void) {
     make_fixture();
     Seen ordinary = {0};
@@ -220,7 +318,8 @@ int main(void) {
     CHECK(scan(&rich, 5000, 100, 0).status == AM_FOLDER_WALK_LIMIT);
     CHECK(scan(&rich, 30001, 1, 1).status == AM_FOLDER_WALK_LIMIT);
     CHECK(scan(&rich, 30000, 2000001, 1).status == AM_FOLDER_WALK_LIMIT);
-    CHECK(scan(&rich, 30000, 2000000, 65).status == AM_FOLDER_WALK_LIMIT);
+    CHECK(scan(&ordinary, 30000, 250000, 65).status == AM_FOLDER_WALK_LIMIT);
+    CHECK(scan(&rich, 30000, 2000000, 257).status == AM_FOLDER_WALK_LIMIT);
     AMStorageScan result = scan(&rich, 30000, 2000000, 64);
     CHECK(result.status == AM_FOLDER_WALK_OK && !result.errors && !result.denied);
     CHECK(rich.roots == 1 && rich.linked == 2 && rich.items == 1 && rich.sparse == 1);
@@ -269,6 +368,7 @@ int main(void) {
         CHECK(split.item[0].cloneID != split.item[1].cloneID);
         CHECK(split.item[0].privateBytes > 0 && split.item[1].privateBytes > 0);
         check_times(&split.root, ".");
+        check_pages();
     }
 #endif
     puts("Storage folder evidence checks passed");

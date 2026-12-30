@@ -153,6 +153,68 @@ final class StorageBuildEvidenceTests:XCTestCase {
     XCTAssertEqual(drift.record(branch),.invalid)
   }
 
+  func testUnstartedFolderDoesNotClaimZeroBytesOrCompleteEvidence() throws {
+    try FleetFixtures.isolated {
+      let scan = StorageFolderWalk(budgetMS:0)
+      let measured = try scan.measure(home.path,diagnostic:.init(
+        folder:String(repeating:"c",count:32),now:now,
+        window:.init(from:now-120,until:now,basis:.previous),earlier:nil,pages:[]))
+      XCTAssertEqual(measured.state,"budget")
+      XCTAssertNil(measured.analysis)
+      XCTAssertNil(measured.observedAllocatedBytes)
+      XCTAssertNil(measured.allocatedBytes)
+    }
+  }
+
+  func testDeepTreesAndSiblingsUseTheSameManualBudget() throws {
+    try FleetFixtures.isolated {
+      let folder = home.appendingPathComponent("deep")
+      #if os(Windows)
+      let depth = 69
+      #else
+      let depth = 128
+      #endif
+      var dir = folder
+      for _ in 0..<depth { dir = dir.appendingPathComponent("d") }
+      try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+      try Data(repeating:7,count:4096).write(to:dir.appendingPathComponent("tail"))
+      try Data(repeating:8,count:42).write(to:folder.appendingPathComponent("peer"))
+      let short = try StorageFolderWalk().measure(folder.path)
+      XCTAssertEqual(short.depthLimit,1)
+      XCTAssertTrue(short.partial)
+      let registration = try StorageFolders.action(["add","--alias","Depth","--path",folder.path,"--apply"],now:now)
+      let id = try XCTUnwrap(registration["id"] as? String)
+      let scan = try StorageFolders.action(["scan","--id",id],now:now+1)
+      let row = try XCTUnwrap((scan["folders"] as? [ObjectMap])?.first)
+      XCTAssertEqual(row["directories"] as? Int,depth)
+      XCTAssertEqual(row["files"] as? Int,2)
+      XCTAssertEqual(row["logicalBytes"] as? Int,4138)
+      XCTAssertEqual(row["depthLimit"] as? Int,0)
+    }
+  }
+
+  func testOrdinarySchedulePreservesTheDatedManualAnalysisAndItsBaseline() throws {
+    try FleetFixtures.isolated {
+      let folder = home.appendingPathComponent("build")
+      try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+      try Data(repeating:6,count:4096).write(to:folder.appendingPathComponent("before"))
+      _ = try StorageFolders.action(["add","--path",folder.path,"--alias","Tests","--every-hours","6","--apply"],now:now)
+      let start = try StorageFolders.action(["scan","--alias","Tests"],now:now)
+      let first = try XCTUnwrap((start["folders"] as? [ObjectMap])?.first)
+      XCTAssertNotNil(first["analysis"])
+      XCTAssertTrue(try StorageFolders.runDue(now:now+21600))
+      let rows = try StorageFolders.report(now:now+21601,since:now-1,until:now+21602,labels:false)
+      let scheduled = try XCTUnwrap((rows["folders"] as? [ObjectMap])?.first)
+      XCTAssertEqual((scheduled["analysis"] as? ObjectMap)?["sampledAt"] as? Int,now)
+      let late = try StorageFolders.report(now:now+21601,since:now+2,until:now+21602,labels:false)
+      XCTAssertNil((late["folders"] as? [ObjectMap])?.first?["analysis"])
+      let second = try StorageFolders.action(["scan","--alias","Tests"],now:now+21602)
+      let result = try XCTUnwrap((second["folders"] as? [ObjectMap])?.first)
+      XCTAssertEqual(result["baselineAt"] as? Int,now+21600)
+      XCTAssertEqual((result["analysis"] as? ObjectMap)?["baselineAt"] as? Int,now)
+    }
+  }
+
   func testBoundedPassesRetainHardLinkIdentityAndPrivateNamesStayLocal() throws {
     try FleetFixtures.isolated {
       let folder = home.appendingPathComponent("sensitive-build")

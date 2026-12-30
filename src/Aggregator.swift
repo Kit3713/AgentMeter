@@ -347,7 +347,7 @@ struct RemoteSetup {
       if share { lines.append("Enable SSH export of local and direct reports.") }
     }
     if start { lines.append("Start fleet watch as a user service or login task.") }
-    lines.append("Verify the remote CLI. No SSH keys are copied.")
+    lines.append("Verify the remote CLI. No SSH keys are copied. Choose a reporting login separately after setup.")
     return lines.joined(separator:"\n")
   }
   func apply() -> String? {
@@ -383,6 +383,8 @@ struct RemoteSetup {
     }
     guard plan.command != nil else { throw EngineFailure(help) }
     if apply,let error=plan.apply() { throw EngineFailure(error+" Check the target before retrying. Earlier steps may have completed.",2) }
-    return ["target":plan.host,"plan":plan.preview,"applied":apply]
+    let viewing:ObjectMap = ["os":plan.os,"registeredBySetup":false,"includeModels":false,
+      "nextStep":"Use fleet add with a trusted reporting alias. Detailed tools require a separate enrollment."]
+    return ["target":plan.host,"plan":plan.preview,"applied":apply,"viewing":viewing]
   }
 }

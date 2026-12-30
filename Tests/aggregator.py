@@ -48,6 +48,8 @@ def check(cli, reader):
             args=("setup","server","--os",target,"--install","--hub","central","--link","family","--share","--phone","--start")
             preview=run(*args)
             assert preview["applied"] is False and preview==run(*args,exe=reader)
+            assert preview["viewing"]["registeredBySetup"] is False and preview["viewing"]["os"] == target
+            assert preview["viewing"]["includeModels"] is False and "server" not in preview["viewing"].values()
             assert not (root/"aggregator.json").exists()
         for args in [("--add","../bad"),("--hub","secret"),("--phone",),("--add","x","--link","y"),("--add","self name")]:
             run("setup","server","--os","linux",*args,ok=False)

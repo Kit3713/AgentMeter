@@ -54,7 +54,8 @@ void am_storage_walk(const char *absolutePath, uint32_t milliseconds, uint32_t e
                      AMStorageScan *result);
 
 // Explicit diagnostics only. Same traversal, callback and status contract.
-// Limits per call: 30,000 ms, 2,000,000 entries (ordinary: 250,000), 64 levels.
+// Limits per call: 30,000 ms, 2,000,000 entries and 256 levels.
+// Ordinary inventories retain the smaller 250,000 entry and 64 level caps.
 // On Windows a temporary read-attributes-only file handle may be used.
 void am_storage_walk_evidence(const char *absolutePath, uint32_t milliseconds, uint32_t entryLimit,
                               uint32_t depthLimit, void *context, AMStorageVisitor visit,

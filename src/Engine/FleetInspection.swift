@@ -91,14 +91,14 @@ struct FleetInspection:Codable {
   }
 
   static func export(_ query:FleetToolQuery,request:FleetRequest,grant:FleetGrant,now:Int) throws -> Self {
-    guard query.valid(at:request.at), query.valid(at:now), request.kind == .inspect,
+    guard request.valid, query.valid(at:now), request.kind == .inspect,
           request.tool == query, query.permitted(by:grant,now:now) else { throw FleetOperator.denied }
     let owner = try FleetPrivacy(actor:request.actor,target:request.target)
     let key = try owner.reportKey(grant:grant.revision)
     var data = Data(), issue:Issue?
     var expiry = min(grant.expires,now + (query.liveOnly ? 150 : FleetToolCache.maximumAge))
     do {
-      let payload = try FleetToolReports.export(query,now:now,key:key)
+      let payload = try FleetToolReports.export(query,now:now,key:key,inspectionFormat:request.inspectionFormat)
       if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(payload) {
         expiry = min(expiry,cutoff)
       }

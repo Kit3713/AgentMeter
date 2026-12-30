@@ -42,7 +42,7 @@ trap 'exit 130' INT TERM HUP
 
 # Build a tools-only image. This context contains no checkout or package.
 cp Tests/fleet_ssh.Dockerfile "$scratch/context/Dockerfile"
-cp Tests/fleet_ssh.py "$scratch/context/"
+cp Tests/fleet_ssh.py Tests/fleet_transport_benchmark.py "$scratch/context/"
 docker build --iidfile "$scratch/image" --tag "$tag" "$scratch/context"
 
 # Test keys and profiles live exclusively on the container's temporary filesystems.

@@ -1,6 +1,7 @@
 #pragma once
 #include "../Desktop/fleettools.h"
 #include <atomic>
+#include <cstdio>
 
 // Synthetic additions are kept separate from the older shared fixture.
 // No filesystem walks, device probes or agent connections are permitted.
@@ -244,14 +245,49 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
         !folder.contains("Net change · —") || !folder.contains("previous complete") ||
         !details(local,"storageDataDetails").contains(signedBytes(18000000000LL))) return fail(__LINE__);
     const auto prefix = qEnvironmentVariable("AGENTMETER_TEST_VIEW");
-    for (int width : {360,440,1050}) {
+    auto *add = local->findChild<QPushButton *>("storageAddFolder");
+    auto *budget = local->findChild<QPushButton *>("storageBudget");
+    auto *refresh = local->findChild<QPushButton *>("storageRefresh");
+    if (!add || !budget || !refresh) return fail(__LINE__);
+    const auto fits = [&](int width, bool wide) {
         scroll.resize(width,620);
         QCoreApplication::processEvents();
-        if (scroll.horizontalScrollBar()->maximum() || scan->width()<scan->fontMetrics().horizontalAdvance(scan->text()))
-            return fail(__LINE__);
+        const auto overflow = scroll.horizontalScrollBar()->maximum();
+        for (auto *button : {scan,add,budget,refresh}) {
+            const int textWidth = button->fontMetrics().horizontalAdvance(button->text());
+            const int required = qMax(textWidth,button->sizeHint().width());
+            if (!overflow && button->isVisible() && button->width()>=required &&
+                button->parentWidget()->rect().contains(button->geometry())) continue;
+            // The Windows test runner also reads this bounded receipt when
+            // the offscreen plugin sends Qt diagnostics to the debugger.
+            const auto note = QStringLiteral("stage=storage wide=%1 requested=%2 viewport=%3 panel=%4 "
+                "scrollX=%5 expectedScrollX=0 button=%6 visible=%7 parent=%8 x=%9 actual=%10 required=%11 text=%12")
+                .arg(int(wide)).arg(width).arg(scroll.viewport()->width()).arg(local->width()).arg(overflow)
+                .arg(button->objectName()).arg(int(button->isVisible())).arg(button->parentWidget()->width())
+                .arg(button->x()).arg(button->width()).arg(required).arg(textWidth).toLatin1().left(250);
+            std::fprintf(stderr,"Storage layout failure %s\n",note.constData());
+            const auto home = qEnvironmentVariable("AGENTMETER_TEST_HOME");
+            if (!home.isEmpty() && QFileInfo::exists(home+"/.agentmeter-test")) {
+                QFile receipt(home+"/panel-layout-failure");
+                if (receipt.open(QIODevice::WriteOnly | QIODevice::NewOnly)) receipt.write(note);
+            }
+            if (!prefix.isEmpty()) local->grab().save(prefix+"-storage-layout-rejected.png");
+            return false;
+        }
+        return true;
+    };
+    for (int width : {360,440,1050}) {
+        if (!fits(width,false)) return fail(__LINE__);
         if (width>=440 && !prefix.isEmpty() && !local->grab().save(prefix+"-storage-evidence-"+QString::number(width)+".png"))
             return fail(__LINE__);
     }
+    // Force wide glyphs independently of the computer's installed fonts
+    // and DPI. Exercise both a narrow window and the two-column transition.
+    const auto alertStyle = budget->styleSheet();
+    for (auto *button : {scan,add,budget,refresh}) button->setStyleSheet("font-size:22px;letter-spacing:3px;");
+    for (int width : {360,440,754,1050}) if (!fits(width,true)) return fail(__LINE__);
+    for (auto *button : {scan,add,refresh}) button->setStyleSheet({});
+    budget->setStyleSheet(alertStyle);
     scan->click();
     if (!wait([&]{ return scan->isEnabled() && calls->reads==2; }) ||
         calls->scans!=1 || calls->unexpected || scan->text()!="Scan now" ||

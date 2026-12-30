@@ -490,6 +490,10 @@ import SwiftUI
     try offlineActivity(fixture)
     try collectorHandoff(fixture)
     precondition(FleetPeer.aliases("Host lab msi *.company\n# Host blocked\nHost -V") == ["lab","msi"])
+    for os in ["macos","linux","windows"] {
+      let draft = FleetForm(after:RemoteSetup(host:"installer",os:os,install:true,windows:os != "windows"))
+      precondition(draft.windows == (os == "windows") && !draft.models && draft.name.isEmpty && !draft.hub)
+    }
     for host in ["-v","name;exit","spaces here","@x","a/b","*.local","x\n",""] {
       precondition(FleetPeer(host:host,windows:true,models:false).arguments==nil)
     }

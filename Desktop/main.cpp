@@ -327,7 +327,14 @@ class Window : public QWidget {
             connect(task,&QFutureWatcher<QString>::finished,this,[this,task,p]{
                 auto error=task->result(); task->deleteLater(); describeHost();
                 if (error.isEmpty()) {
-                    QMessageBox::information(this,"Setup complete",p.host+" verified. "+(p.start?"Watcher configured. ":"Run the dashboard or fleet watch there. ")+"Use Add via SSH to view it here.");
+                    QMessageBox done(QMessageBox::Information, tr("Setup complete"),
+                        p.host + tr(" verified. ") + (p.start ? tr("Watcher configured.") :
+                        tr("Run the dashboard or fleet watch there for continuous data.")), QMessageBox::Close, this);
+                    done.setInformativeText(tr("Choose a separate reporting login for viewing when ready."));
+                    auto *viewing = done.addButton(tr("Set up viewing…"),QMessageBox::ActionRole);
+                    done.setDefaultButton(QMessageBox::Close);
+                    done.exec();
+                    if (done.clickedButton()==viewing) addComputerFor(p.host,p.os=="windows");
                     if (p.phone && QMessageBox::question(this,"Private phone address","Copy this machine’s private phone path to the clipboard? Append it to the private HTTPS address.")==QMessageBox::Yes) {
                         auto path=new QFutureWatcher<QString>(this);
                         connect(path,&QFutureWatcher<QString>::finished,this,[this,path]{
@@ -497,20 +504,23 @@ class Window : public QWidget {
         }
         describeHost();
     }
-    void addComputer() {
+    void addComputer() { addComputerFor({},false); }
+    void addComputerFor(const QString &verified, bool windows) {
         QDialog dlg(this);
         dlg.setWindowTitle("Add computer or server");
         QFormLayout form(&dlg);
         QLabel info("Use an existing trusted SSH alias or host, including over Tailscale. The remote account needs AgentMeter 0.4.7 or newer. Each minute, collect activity, quotas and impact without command lines or prompts.");
+        if (!verified.isEmpty()) info.setText(tr("Setup verified for %1. Choose a trusted SSH alias restricted to AgentMeter reports when available. Connecting adds shared readings. Detailed tabs need separate permission on the reporter.").arg(verified));
         info.setWordWrap(true); info.setMinimumWidth(340);
         form.addRow(&info);
         QLineEdit alias;
         form.addRow("SSH alias",&alias);
         QComboBox system;
         system.addItems({"Windows","Mac or Linux"});
+        if (!verified.isEmpty()) system.setCurrentIndex(windows ? 0 : 1);
         form.addRow("System",&system);
         QCheckBox models("Include model names");
-        models.setChecked(true); form.addRow(&models);
+        models.setChecked(verified.isEmpty()); form.addRow(&models);
         QCheckBox link("Read a linked aggregator instead of one machine");
         QLineEdit exclude; exclude.setPlaceholderText("This machine’s name there (optional)");
         exclude.setEnabled(false);

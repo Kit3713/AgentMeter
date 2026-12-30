@@ -152,6 +152,7 @@ enum StorageFolders {
     let groups:[String:StorageFolderSize]
     let children:[Child]
     var artifacts:[String:Int]?
+    var artifactsAt:Int?
   }
 
   private struct Schedule:Codable {
@@ -184,8 +185,10 @@ enum StorageFolders {
     mutating func append(_ m:StorageFolderMeasurement, now:Int, automatic:Bool = false) {
       let same = reference?.id == m.identity
       let previous = same && !m.partial ? reference : nil
-      analysis = m.analysis
-      analysis?.compare(previous?.artifacts,at:previous?.at)
+      if !automatic || !same || analysis?.resumable == true {
+        analysis = m.analysis
+        analysis?.compare(previous?.artifacts,at:previous?.artifactsAt ?? previous?.at)
+      }
       progress = m.progress
       var detail = Detail(m,prior:previous)
       if !same, reference != nil, !m.partial {
@@ -201,7 +204,8 @@ enum StorageFolders {
       if !m.partial, let id = m.identity, let logical = m.logicalBytes {
         reference = Reference(id:id,at:now,logical:logical,allocated:m.allocatedBytes,groups:m.categories,
           children:m.largest.map { Reference.Child(id:$0.identity,size:$0.size) },
-          artifacts:analysis?.baseline)
+          artifacts:m.analysis?.baseline ?? previous?.artifacts,
+          artifactsAt:m.analysis?.baseline != nil ? now : previous?.artifactsAt)
       }
     }
 
@@ -231,7 +235,7 @@ enum StorageFolders {
         "allocatedGrowthBytes":value(point?.diskGrowth),"allocatedFreedBytes":freed(point?.diskGrowth),
         "baselineAt":value(point?.baselineAt),"history":selected.map(\.row)]
       if labels { result["alias"] = alias }
-      if latest != nil, let analysis {
+      if latest != nil, let analysis, analysis.sampledAt >= since, analysis.sampledAt < until {
         result["analysis"] = analysis.render()
       }
       result["scheduled"] = schedule != nil
@@ -294,9 +298,14 @@ enum StorageFolders {
       }
       var request:StorageFolderWalk.Diagnostic?
       if !automatic {
-        let report = StorageFootprint.report(now:now,period:max(0,now-604_800)..<(now+1))
-        let peak = (report["balance"] as? ObjectMap)?["peak"] as? ObjectMap
-        let window = StorageBuildEvidence.Window.choose(now:now,previous:original.reference?.at,peak:peak)
+        let current = StorageWorkFolder.identity(original.path)
+        let same = current != nil && current == original.reference?.id
+        var peak:ObjectMap?
+        if let current, current.volume == StorageFootprint.volume(home) {
+          let report = StorageFootprint.report(now:now,period:max(0,now-604_800)..<(now+1))
+          peak = (report["balance"] as? ObjectMap)?["peak"] as? ObjectMap
+        }
+        let window = StorageBuildEvidence.Window.choose(now:now,previous:same ? original.reference?.at : nil,peak:peak)
         request = .init(folder:original.id,now:now,window:window,earlier:original.analysis,pages:original.progress ?? [])
       }
       let measured = try walker.measure(original.path,excluding:excluded,diagnostic:request)
@@ -318,6 +327,7 @@ enum StorageFolders {
               (f.analysis?.resumable == true) == !(f.progress ?? []).isEmpty,
               f.progress.map({ $0.count == f.analysis?.passes }) ?? true,
               f.reference?.artifacts?.allSatisfy({ StorageBuildEvidence.categories.contains($0.key) && $0.value >= 0 }) != false,
+              f.reference?.artifactsAt.map({ $0 > 0 && $0 <= (f.reference?.at ?? 0) }) ?? true,
               (try? StorageFolderPath.normalized(f.path)) == f.path,
               (try? StorageFolders.validate(f.path)) != nil,
               !folders[..<i].contains(where:{ StorageFolderPath.overlaps($0.path,f.path) }),
@@ -625,7 +635,7 @@ enum StorageFolders {
         guard selection.allSatisfy({ ($0.samples.last?.at ?? 0) <= now }) else {
           throw EngineFailure("The clock moved backwards. Check local time before taking a new measurement.",2)
         }
-        let scanner = StorageFolderWalk(budgetMS:options.budget,entryLimit:2_000_000)
+        let scanner = StorageFolderWalk(budgetMS:options.budget,entryLimit:2_000_000,depthLimit:256)
         for index in store.folders.indices where options.matches(store.folders[index]) {
           try store.scan(index,using:scanner,now:now,automatic:false)
         }

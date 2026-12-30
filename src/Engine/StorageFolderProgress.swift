@@ -53,7 +53,7 @@ struct StorageFolderCursor {
   private(set) var replayed = 0
   private(set) var deferred = 0
   var pending:Bool { !target.isEmpty }
-  var canSave:Bool { !pending && !frames.isEmpty && frames.count <= 65 && frames.allSatisfy(\.valid) }
+  var canSave:Bool { !pending && !frames.isEmpty && frames.count <= 257 && frames.allSatisfy(\.valid) }
 
   init(_ target:[Frame] = []) { self.target = target }
 
@@ -138,13 +138,19 @@ struct StorageFolderProgress:Codable {
   let elapsedMs:Int
   let skippedLinks:Int
   let special:Int
-  let incomplete:Bool
+  let denied:Int
+  let errors:Int
+  let depthLimit:Int
+  let placeholders:Int
+  let mounts:Int
+  let changedPrefix:Bool
 
   var valid:Bool {
     guard UUID(uuidString:folder) != nil, (1...Self.maxPasses).contains(sequence),
-          (1...65).contains(frames.count), frames.allSatisfy(\.valid),
+          (1...257).contains(frames.count), frames.allSatisfy(\.valid),
           children.count <= 8192, groups.count <= 20, currentChild >= -1, currentChild < children.count,
-          [directories,hardLinks,elapsedMs,skippedLinks,special].allSatisfy({ (0...500_000_000).contains($0) }),
+          [directories,hardLinks,elapsedMs,skippedLinks,special,denied,errors,depthLimit,placeholders,mounts]
+            .allSatisfy({ (0...500_000_000).contains($0) }),
           children.allSatisfy({ $0.identity.valid && $0.name == nil }) else { return false }
     return ([total]+children.map(\.size)+Array(groups.values)).allSatisfy {
       $0.logicalBytes >= 0 && ($0.allocatedBytes ?? 0) >= 0 && (0...100_000_000).contains($0.files)

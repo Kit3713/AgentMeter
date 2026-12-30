@@ -223,13 +223,13 @@ final class StorageFolderWalk {
   private var hasRoom = true
   private var resumed = false
   private var invalidProgress = false
-  private var earlierGap = false
+  private var changedPrefix = false
   private var resumedChild = 0
 
   init(budgetMS:Int = 5_000, entryLimit:Int = 250_000, depthLimit:Int = 64) {
     deadline = ProcessInfo.processInfo.systemUptime + Double(min(30_000,max(0,budgetMS))) / 1000
     remaining = min(2_000_000,max(0,entryLimit))
-    levels = min(64,max(0,depthLimit))
+    levels = min(256,max(0,depthLimit))
   }
 
   func measure(_ path:String, excluding roots:Set<StorageFolderIdentity> = [], diagnostic:Diagnostic? = nil,
@@ -259,7 +259,7 @@ final class StorageFolderWalk {
       priorTime = 0
       resumed = false
       invalidProgress = false
-      earlierGap = false
+      changedPrefix = false
       resumedChild = 0
       measurement.analysis = StorageBuildEvidence(window:diagnostic.window,now:diagnostic.now)
       if let earlier = diagnostic.earlier, earlier.resumable, !diagnostic.pages.isEmpty,
@@ -274,6 +274,10 @@ final class StorageFolderWalk {
       if let diagnostic, resumed {
         measurement.analysis = diagnostic.earlier
         measurement.progress = diagnostic.pages
+      } else {
+        // No entry was observed. An empty analysis would look like a
+        // completed scan with zero bytes and could replace a baseline.
+        measurement.analysis = nil
       }
       measurement.state = "budget"
       measurement.truncated = true
@@ -291,18 +295,18 @@ final class StorageFolderWalk {
       if diagnostic != nil {
         am_storage_walk_evidence(raw,UInt32(min(left,30_000)),UInt32(remaining),UInt32(levels),opaque,callback,&stats)
       } else {
-        am_storage_walk(raw,UInt32(min(left,30_000)),UInt32(min(250_000,remaining)),UInt32(levels),opaque,callback,&stats)
+        am_storage_walk(raw,UInt32(min(left,30_000)),UInt32(min(250_000,remaining)),UInt32(min(levels,64)),opaque,callback,&stats)
       }
     }
     remaining -= Int(stats.examined)
-    if earlierGap || cursor.deferred > 0 { stats.errors = max(stats.errors,1) }
+    changedPrefix = diagnostic != nil && (changedPrefix || cursor.deferred > 0)
     finish(stats)
     if let diagnostic {
       let interrupted = stats.status == AM_FOLDER_WALK_LIMIT || stats.status == AM_FOLDER_WALK_TIMEOUT
       if invalidProgress || (cursor.pending && !interrupted) {
         return Self.restart("A folder changed during this scan. Scan again to start a new measurement.")
       }
-      if resumed && interrupted && (cursor.pending || measurement.entries == 0) {
+      if resumed && interrupted && (cursor.pending || measurement.entries <= cursor.replayed + cursor.deferred) {
         // Insufficient time to replay even the saved prefix. Never replace
         // that progress with a shorter prefix or duplicate its amounts.
         measurement.progress = diagnostic.pages
@@ -438,13 +442,13 @@ final class StorageFolderWalk {
     measurement.entries = Int(result.examined)
     measurement.files = total.files
     measurement.durationMs = Int(clamping:result.microseconds / 1000)
-    measurement.placeholders = Int(result.placeholders)
+    measurement.placeholders += Int(result.placeholders)
     measurement.symlinks += Int(result.symlinks)
-    measurement.mounts = Int(result.mounts)
+    measurement.mounts += Int(result.mounts)
     measurement.special += Int(result.special)
-    measurement.denied = Int(result.denied)
-    measurement.errors = Int(result.errors)
-    measurement.depthLimit = Int(result.depthLimit)
+    measurement.denied += Int(result.denied)
+    measurement.errors += Int(result.errors)
+    measurement.depthLimit += Int(result.depthLimit)
     var issues = [String]()
     var state = "ready"
     switch result.status {
@@ -464,14 +468,15 @@ final class StorageFolderWalk {
       issues.append(stopped ?? "Measurement stopped.")
     default: state = "unavailable"; issues.append("Folder metadata is unavailable.")
     }
-    if result.denied > 0 { issues.append("Some entries were inaccessible.") }
-    if result.errors > 0 { issues.append("Some metadata changed or could not be read.") }
-    if result.depthLimit > 0 {
+    if measurement.denied > 0 { issues.append("Some entries were inaccessible.") }
+    if measurement.errors > 0 { issues.append("Some metadata changed or could not be read.") }
+    if changedPrefix { issues.append("New entries appeared in a previously measured directory.") }
+    if measurement.depthLimit > 0 {
       issues.append("Directory depth limit reached.")
       measurement.truncated = true
     }
-    if result.placeholders > 0 { issues.append("Cloud placeholders were skipped.") }
-    if result.mounts > 0 { issues.append("Nested volumes were skipped.") }
+    if measurement.placeholders > 0 { issues.append("Cloud placeholders were skipped.") }
+    if measurement.mounts > 0 { issues.append("Nested volumes were skipped.") }
     if state == "ready" && !issues.isEmpty { state = "partial" }
     measurement.state = state
     if state == "ready" || (state == "partial" && total.files > 0) {
@@ -540,7 +545,8 @@ private extension StorageFolderWalk {
     var saved:StorageFolderProgress?
     for (index,page) in request.pages.enumerated() {
       guard let header = StorageFolderProgress.read(page,folder:request.folder,sequence:index+1,restore:loadLinks),
-            saved == nil || saved?.frames.first?.directory == header.frames.first?.directory else { return false }
+            saved == nil || saved?.frames.first?.directory == header.frames.first?.directory,
+            (saved?.children.count ?? 0) <= header.children.count else { return false }
       saved = header
     }
     guard let header = saved, header.total.files == earlier.total.files,
@@ -561,7 +567,12 @@ private extension StorageFolderWalk {
     measurement.hardLinks = header.hardLinks
     measurement.symlinks = header.skippedLinks
     measurement.special = header.special
-    earlierGap = header.incomplete
+    measurement.errors = header.errors
+    measurement.denied = header.denied
+    measurement.depthLimit = header.depthLimit
+    measurement.placeholders = header.placeholders
+    measurement.mounts = header.mounts
+    changedPrefix = header.changedPrefix
     measurement.analysis = earlier
     measurement.analysis?.resumable = false
     measurement.analysis?.passes += 1
@@ -578,8 +589,8 @@ private extension StorageFolderWalk {
       children:children,largestComplete:measurement.largestComplete,currentChild:currentChild,
       total:total,directories:measurement.directories,hardLinks:measurement.hardLinks,
       elapsedMs:measurement.durationMs,skippedLinks:measurement.symlinks,special:measurement.special,
-      incomplete:measurement.errors > 0 || measurement.mounts > 0 || measurement.placeholders > 0 ||
-         measurement.depthLimit > 0 || measurement.denied > 0)
+      denied:measurement.denied,errors:measurement.errors,depthLimit:measurement.depthLimit,
+      placeholders:measurement.placeholders,mounts:measurement.mounts,changedPrefix:changedPrefix)
     return try header.save(links:linkEdits)
   }
 }

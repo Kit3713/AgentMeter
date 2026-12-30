@@ -327,7 +327,7 @@ struct MachineList: View {
           Spacer()
           if state.refreshing { ProgressView().controlSize(.small) }
           Button("Remote setup…") { direct.settingUp=true }
-            .sheet(isPresented:$direct.settingUp) { RemoteSetupView() }
+            .sheet(isPresented:$direct.settingUp) { RemoteSetupView(fleet:direct) }
           Button("Refresh") { direct.refresh(); state.revision += 1 }.disabled(state.refreshing)
         }
         HStack(alignment:.top,spacing:12) {

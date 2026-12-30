@@ -44,9 +44,11 @@ enum StorageBalance {
     var last:StorageFootprint.Point?
     return points.map { point in
       var record = point.json
-      if let before = last, let a = before.volume, let b = point.volume,
-         let first = before.capacity, let second = point.capacity {
-        record["sameScope"] = a == b && first == second
+      if let before = last {
+        let sameVolume = before.volume.flatMap { a in point.volume.map { $0 == a } }
+        let sameCapacity = before.capacity.flatMap { a in point.capacity.map { $0 == a } }
+        if sameVolume == false || sameCapacity == false { record["sameScope"] = false }
+        else if sameVolume == true && sameCapacity == true { record["sameScope"] = true }
       }
       last = point
       return record

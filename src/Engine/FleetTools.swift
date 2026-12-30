@@ -380,7 +380,8 @@ enum FleetTools {
                                   transport:FleetExchange.Transport) throws -> ObjectMap {
     let destination = try FleetExchange.Destination(binding.alias,now:now,mutation:false)
     guard destination.device == binding.device, destination.actor == binding.actor else { throw FleetOperator.changed }
-    let packet = FleetRequest(kind:.inspect,id:FleetID.make(),actor:binding.actor,target:binding.target,at:now,tool:query)
+    let packet = FleetRequest(kind:.inspect,id:FleetID.make(),actor:binding.actor,target:binding.target,at:now,
+                              tool:query,inspectionFormat:.expanded)
     let journal = try FleetJournal()
     let start = ProcessInfo.processInfo.systemUptime
     try journal.audit(query.permission.rawValue,"requested",actor:binding.actor,target:binding.target,

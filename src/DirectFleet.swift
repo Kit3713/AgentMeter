@@ -91,17 +91,36 @@ final class FleetForm: ObservableObject {
   @Published var models=true
   @Published var hub=false
   @Published var exclude=""
+
+  init(after setup:RemoteSetup? = nil) {
+    guard let setup else { return }
+    // Carry over the target OS only. A setup login can have much broader
+    // access than an alias used for background reporting.
+    windows = setup.os == "windows"
+    models = false
+  }
 }
 
 struct ConnectMachine: View {
   @ObservedObject var fleet:DirectFleet
   @Environment(\.dismiss) var dismiss
-  @StateObject private var draft=FleetForm()
+  @StateObject private var draft:FleetForm
+  private let verifiedHost:String?
+  init(fleet:DirectFleet,after setup:RemoteSetup? = nil) {
+    self.fleet = fleet
+    verifiedHost = setup?.host
+    _draft = StateObject(wrappedValue:FleetForm(after:setup))
+  }
   private var peer:FleetPeer { FleetPeer(host:draft.name.trimmingCharacters(in:.whitespaces),windows:draft.windows,models:!draft.hub && draft.models,hub:draft.hub ? true:nil,exclude:draft.hub && !draft.exclude.isEmpty ? draft.exclude:nil) }
   var body: some View {
     VStack(alignment:.leading,spacing:16) {
       Label("Add computer or server",systemImage:"desktopcomputer").font(.title2.bold())
-      Text("Use an existing SSH connection, including over Tailscale. The other computer needs AgentMeter and a trusted login without a password prompt.").foregroundStyle(soft)
+      if let verifiedHost {
+        Text("Setup verified for \(verifiedHost). Choose the trusted SSH alias for viewing. Prefer an account or key restricted to AgentMeter reports.").foregroundStyle(soft)
+        Text("Connecting adds shared readings. Detailed tabs need separate permission on the reporter.").font(.callout).foregroundStyle(soft)
+      } else {
+        Text("Use an existing SSH connection, including over Tailscale. The other computer needs AgentMeter and a trusted login without a password prompt.").foregroundStyle(soft)
+      }
       HStack {
         TextField("Computer name or SSH alias",text:$draft.name).textFieldStyle(.roundedBorder)
         if !draft.aliases.isEmpty {
@@ -126,7 +145,7 @@ struct ConnectMachine: View {
         Spacer()
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
         Button("Connect") { fleet.add(peer); dismiss() }.keyboardShortcut(.defaultAction)
-          .disabled(!peer.valid || fleet.peers.contains(where:{$0.id==peer.id}))
+          .disabled(!peer.valid || fleet.peers.count >= 16 || fleet.peers.contains(where:{$0.id==peer.id}))
       }
     }.padding(24).frame(width:490).onAppear { draft.aliases=FleetPeer.saved }
   }
@@ -286,7 +305,7 @@ final class SetupForm: ObservableObject {
         self.working=false
         self.completed=message==nil
         self.result=message.map { $0+" Check earlier steps before retrying." } ??
-          (task.host+" verified. "+(task.start ? "Watcher configured. " : "Run the dashboard or fleet watch there. ")+"Use Add computer or server to view it here.")
+          (task.host+" verified. "+(task.start ? "Watcher configured. " : "Run the dashboard or fleet watch there for continuous data. ")+"Choose a reporting connection for this computer when ready.")
       }
     }
   }
@@ -294,8 +313,15 @@ final class SetupForm: ObservableObject {
 
 struct RemoteSetupView: View {
   @Environment(\.dismiss) var dismiss
+  @ObservedObject var fleet:DirectFleet
+  @State private var connecting = false
   @StateObject private var form=SetupForm()
   var body:some View {
+    if connecting && form.completed {
+      ConnectMachine(fleet:fleet,after:form.plan)
+    } else { setup }
+  }
+  private var setup:some View {
     VStack(alignment:.leading,spacing:14) {
       Label("Set up a machine over SSH",systemImage:"desktopcomputer").font(.title2.bold())
       if form.review {
@@ -305,7 +331,12 @@ struct RemoteSetupView: View {
           if form.working { ProgressView().controlSize(.small); Text("Applying setup…") }
           Spacer()
           if form.completed && form.plan.phone { Button("Copy phone path") { form.copyPath() } }
-          if form.completed { Button("Done") { dismiss() } }
+          if form.completed {
+            Button("Done") { dismiss() }
+            if fleet.peers.count < 16 {
+              Button("Set up viewing…") { connecting = true }.buttonStyle(.borderedProminent)
+            }
+          }
           else {
             Button("Back") { form.review=false; form.result="" }
             Button("Apply to "+form.plan.host) { form.apply() }.buttonStyle(.borderedProminent)

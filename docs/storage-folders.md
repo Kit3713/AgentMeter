@@ -88,7 +88,7 @@ The adapters use [Apple file attributes](https://github.com/apple-oss-distributi
 
 ## Coverage and privacy
 
-A manual scan shares its work budget across all selected folders. The default is 5,000 ms. Choose 1 through 30,000 ms. Each pass checks up to two million entries and 64 levels. A slow filesystem call can extend the elapsed time. A permission gap, skipped placeholder, unreadable entry, nested volume or limit prevents a complete measurement. Partial scans preserve the last valid baseline. Readings older than a day are marked stale.
+A manual scan shares its work budget across all selected folders. The default is 5,000 ms. Choose 1 through 30,000 ms. Each pass checks up to two million entries and 256 levels. Routine background scans keep the smaller 64-level limit. A slow filesystem call can extend the elapsed time. A permission gap, skipped placeholder, unreadable entry, nested volume or limit prevents a complete measurement. Partial scans preserve the last valid baseline. Readings older than a day are marked stale.
 
 When the status is **Continue scan**, repeat the same manual scan. AgentMeter verifies the selected directory and the already visited portion of each active directory. It skips completed subtrees. An incompatible change invalidates progress. New entries skipped before a saved boundary leave the result partial. The walk spans time and cannot freeze a live filesystem. A managed continuation requires another reviewed `folder-scan` or `folders-scan` on the reporter. Ordinary reports and page changes never launch a scan.
 

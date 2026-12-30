@@ -138,6 +138,7 @@ def configure(client):
         "mirror": "report --name mirror --details --snapshot",
         "control": f"manage serve {client.id} --json",
         "other": f"manage serve {'0'*32} --json",
+        "fixture-payload": None,
     }
     aliases, authorized, fingerprints = [], [], {}
     for alias, operation in bindings.items():
@@ -147,9 +148,11 @@ def configure(client):
         check(fingerprint.returncode == 0, "Missing fixture public key")
         fingerprints[alias] = fingerprint.stdout.decode().split()[1]
         aliases.append(f"Host {alias}\n  IdentityFile {key}\n")
-        authorized.append(f'from="127.0.0.1",restrict,command="{CLI} {operation}" {public}\n')
+        command = (f"{CLI} {operation}" if operation else
+                   "/usr/bin/python3 -I -S -u /opt/fleet_transport_benchmark.py --ssh-payload")
+        authorized.append(f'from="127.0.0.1",restrict,command="{command}" {public}\n')
     create(Path("/run/fixture-authorized"), "".join(authorized), mode=0o644)
-    create(directory / "config", "".join(aliases) + f"""Host station mirror control other
+    create(directory / "config", "".join(aliases) + f"""Host station mirror control other fixture-payload
   HostName 127.0.0.1
   AddressFamily inet
   User reporter
@@ -326,6 +329,23 @@ def inspect_reports(client, reporter, minute, accepted):
     count = accepted("control")
     ctl("inspect", "station", *writers, "--source", "live", "--expected-id", client.id, denied=unavailable)
     check(accepted("control") == count, "Mismatched owner reached a reporter")
+    # Choosing a machine uses the local roster. Its detailed page must come
+    # from the matched reporter, including the exact archived time bounds.
+    row = next(item for item in ctl("list", "--dashboard", "--selected", "station")["dashboard"]
+               if item["host"] == "station")
+    check(row["machineID"] == reporter.id and row["mode"] == "managed" and len(row["pages"]) == 14
+          and row["pages"]["Storage/Overview"]["tool"] == "storage" and accepted("control") == count,
+          "Dashboard selected the wrong installation or read a report before selection")
+    period = ("--since", str(minute-180), "--until", str(minute-120))
+    local = reporter.call("storage", *period)
+    page = read(("storage", *period))
+    fields = ("hostWriteBytes", "aiWriteBytes", "directWriteBytes", "childWriteBytes",
+              "coveragePct", "observerCoveragePct", "missingProcessSamples", "lostChildEndpoints")
+    check(page["summary"]["childWriteBytes"] == 900 and
+          all(page["summary"].get(k) == local["summary"].get(k) for k in fields),
+          "Selected Storage did not preserve reporter counters and coverage")
+    cached_page = read(("storage", *period), source="cached")
+    check(page["summary"] == cached_page["summary"], "Cached overview diverged from the reporter")
     first = read(writers)
     summary = first["summary"]
     check(first["tool"] == "storage writers" and first["by"] == "chain" and
@@ -544,6 +564,10 @@ def main():
     fingerprints = configure(client)
     with listener():
         result = exercise(client, target, minute, fingerprints)
+        client.env["AGENTMETER_CI_TRANSPORT"] = "1"
+        comparison = client.run(sys.executable, "-I", "-S", "/opt/fleet_transport_benchmark.py", "--compare")
+        check(comparison.returncode == 0, "Isolated synthetic connection comparison failed")
+        result["fixedPayload"] = json.loads(comparison.stdout)
     print(json.dumps(dict(result, passed=True, transport="loopback OpenSSH forced commands")))
 
 

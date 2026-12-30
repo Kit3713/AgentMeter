@@ -4,6 +4,9 @@ import Foundation
 /// target. A normal shell receiving "manage exchange" has no such command.
 struct FleetRequest: Codable, Equatable {
   enum Kind: String, Codable { case preview, apply, status, sync, inspect }
+  // An absent format requests the original 0.8.0 report shape. A 0.8.0
+  // reporter ignores this optional field and returns that shape as usual.
+  enum InspectionFormat:Int,Codable { case expanded = 2 }
 
   var schema = 1
   let kind: Kind, id: String, actor: String, target: String, at: Int
@@ -16,16 +19,21 @@ struct FleetRequest: Codable, Equatable {
   // return their aggregate-only page when the extension is requested.
   var details: Bool?
   var tool: FleetToolQuery?
+  var inspectionFormat:InspectionFormat?
   var wantsDetails: Bool { details == true }
 
   var valid: Bool {
     guard schema == 1, (1...4_102_444_800).contains(at),
           [id, actor, target].allSatisfy(FleetID.valid) else { return false }
     if kind == .inspect {
+      guard let tool, tool.valid(at:at) else { return false }
+      if (tool.name == .impact || tool.name == .disk) && tool.details && inspectionFormat == nil {
+        return false
+      }
       return actor != target && change == nil && recover == nil && since == nil && until == nil
-        && !usage && details == nil && tool?.valid(at:at) == true
+        && !usage && details == nil
     }
-    guard tool == nil else { return false }
+    guard tool == nil, inspectionFormat == nil else { return false }
     if kind == .sync {
       guard let since, let until, since >= 0, until > since,
             until <= at, until - since <= 86_400, since % 60 == 0, until % 60 == 0 else { return false }

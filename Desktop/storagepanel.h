@@ -351,7 +351,6 @@ public:
         reload->setToolTip(tr("Refresh this period on the selected machine using Fleet access."));
         applyDates->show();
         dates->setVisible(preset<0);
-        arrangeTools(width());
         connect(period,&QComboBox::currentIndexChanged,this,[this] {
             const auto choice = period->currentData().toString();
             dates->setVisible(choice=="custom");
@@ -364,15 +363,15 @@ public:
         bindAction(measure,"footprint-scan");
         bindAction(examine,"health-refresh");
         bindAction(findChild<QPushButton *>("storageDiskAudit"),"disk-audit");
-        auto *add = findChild<QPushButton *>("storageAddFolder");
-        add->show();
-        add->setEnabled(true);
-        add->setToolTip(tr("See how to register a folder on the selected machine."));
-        connect(add,&QPushButton::clicked,this,[this] {
+        addFolder->show();
+        addFolder->setEnabled(true);
+        addFolder->setToolTip(tr("See how to register a folder on the selected machine."));
+        connect(addFolder,&QPushButton::clicked,this,[this] {
             details(tr("Add a build folder"),{tr("Register the folder on the selected machine. Open Storage there and choose Add folder, or use its local CLI on a headless machine."),
                 tr("Refresh this report to see the registered folder. Fleet uses a masked ID and keeps its path on that machine.")});
         });
         investigate->setVisible(report.value("footprint").toObject().value("balance").toObject().value("state")=="reported");
+        arrangeTools(width());
     }
     void setManagedActions(const QSet<QString> &allowed) {
         if (!onActionReview || allowed==managedActions) return;
@@ -443,9 +442,9 @@ public:
         });
         tools->addWidget(ranges);
         tools->addStretch();
-        auto *actions = line(tools);
-        alert = button(actions, tr("Weekly alert"), "storageBudget");
-        reload = button(actions, tr("Refresh"), "storageRefresh");
+        toolActions = line(tools);
+        alert = button(toolActions, tr("Weekly alert"), "storageBudget");
+        reload = button(toolActions, tr("Refresh"), "storageRefresh");
         reload->setToolTip(tr("Read saved history without scanning folders or checking devices."));
         dates = new QWidget(this);
         auto calendar = new QHBoxLayout(dates);
@@ -603,10 +602,11 @@ public:
         deviceDelta->hide();
         auto folders = surface();
         folderHeader = line(folders);
-        caption(folderHeader,tr("Build folders"),"title",1)->setWordWrap(true);
-        auto *folderActions = line(folderHeader);
+        folderTitle = caption(folderHeader,tr("Build folders"),"title",1);
+        folderTitle->setWordWrap(true);
+        folderActions = line(folderHeader);
         rescan = button(folderActions,tr("Scan now"),"storageScan");
-        auto add = button(folderActions,tr("Add folder…"),"storageAddFolder");
+        addFolder = button(folderActions,tr("Add folder…"),"storageAddFolder");
         auto detail = line(folders);
         folder = new QComboBox(this);
         folder->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -648,8 +648,8 @@ public:
             load({"health","--refresh"},tr("Reading device health…"));
         });
         connect(healthInfo,&QPushButton::clicked,this,[this]{ deviceInfo(); });
-        connect(investigate,&QPushButton::clicked,this,[this,add] {
-            QWidget *target = folder->count() ? static_cast<QWidget *>(folder) : add;
+        connect(investigate,&QPushButton::clicked,this,[this] {
+            QWidget *target = folder->count() ? static_cast<QWidget *>(folder) : addFolder;
             if (!target->isVisible()) return;
             target->setFocus(Qt::OtherFocusReason);
             for (auto *widget = parentWidget(); widget; widget = widget->parentWidget()) {
@@ -659,7 +659,7 @@ public:
                 }
             }
         });
-        connect(add,&QPushButton::clicked,this,[this]{ chooseFolder(); });
+        connect(addFolder,&QPushButton::clicked,this,[this]{ chooseFolder(); });
         connect(rescan,&QPushButton::clicked,this,[this]{
             const auto id = folder->currentData().toString();
             if (!id.isEmpty()) load({"folders","scan","--id",id,"--labels"},
@@ -704,7 +704,7 @@ private:
     QJsonObject report, writerReport;
     QList<QPair<int,QJsonObject>> intervals;
     QGridLayout *grid = nullptr;
-    QHBoxLayout *tools = nullptr, *folderHeader = nullptr;
+    QHBoxLayout *tools = nullptr, *toolActions = nullptr, *folderHeader = nullptr, *folderActions = nullptr;
     QList<QFrame *> cards;
     QVBoxLayout *ranked = nullptr;
     DiskWidgets::History *chart = nullptr;
@@ -718,24 +718,47 @@ private:
     QLabel *balanceGap = nullptr, *balancePeak = nullptr, *balanceNote = nullptr, *processCoverage = nullptr;
     QLabel *deviceTrend = nullptr, *retained = nullptr, *retainedPeriod = nullptr;
     QLabel *enduranceHistory = nullptr, *wear = nullptr;
-    QLabel *retainedRows = nullptr, *retainedCoverage = nullptr, *scanAccess = nullptr;
+    QLabel *retainedRows = nullptr, *retainedCoverage = nullptr, *scanAccess = nullptr, *folderTitle = nullptr;
     QLabel *activity = nullptr, *ai = nullptr, *direct = nullptr, *child = nullptr, *monitor = nullptr, *childNotice = nullptr;
     QLabel *match = nullptr, *writerTitle = nullptr, *peak = nullptr, *healthState = nullptr, *sizeOnDisk = nullptr;
     QProgressBar *footprintBar = nullptr;
     QPushButton *alert = nullptr, *reload = nullptr, *measure = nullptr, *footprintDetails = nullptr;
     QPushButton *more = nullptr, *examine = nullptr, *rescan = nullptr, *folderDetails = nullptr;
-    QPushButton *allDates = nullptr, *investigate = nullptr, *applyDates = nullptr;
+    QPushButton *allDates = nullptr, *investigate = nullptr, *applyDates = nullptr, *addFolder = nullptr;
     bool compact = false, running = false, allWriters = false;
     QStringList displayed;
 
     void arrangeTools(int available) {
+        // Font height alone cannot predict the width of the labels or
+        // native button padding. Measure each pair before choosing rows.
+        const auto pairWidth = [](QHBoxLayout *row, QPushButton *first, QPushButton *second) {
+            if (first->isHidden()) return second->isHidden() ? 0 : second->sizeHint().width();
+            if (second->isHidden()) return first->sizeHint().width();
+            return first->sizeHint().width() + row->spacing() + second->sizeHint().width();
+        };
+        const auto wrap = [](QHBoxLayout *row, bool stacked) {
+            row->setDirection(stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        };
         const bool controls = !readOnly || onRange;
-        const bool wrap = controls && available < Dashboard::typeSize(340);
-        for (auto *row : {tools,folderHeader})
-            row->setDirection(wrap ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
-        const bool segmented = available >= Dashboard::typeSize(680);
+        const int actionWidth = pairWidth(toolActions,alert,reload);
+        const int remaining = available - actionWidth - 2*tools->spacing();
+        const bool segmented = available >= Dashboard::typeSize(680) && remaining >= ranges->sizeHint().width();
+        wrap(toolActions,actionWidth>available);
+        wrap(tools,controls && !segmented && remaining<period->sizeHint().width());
         ranges->setVisible(controls && segmented);
         period->setVisible(controls && !segmented);
+
+        // In a two-column view the folder card only gets half the width.
+        // Allow the title and, for especially wide glyphs, each button to
+        // take a separate line without shrinking the click targets.
+        const auto *card = folderTitle->parentWidget();
+        const auto margins = card->contentsMargins() + card->layout()->contentsMargins();
+        const int column = compact ? available : (available-grid->horizontalSpacing())/2;
+        const int inner = column - margins.left() - margins.right();
+        const int buttons = pairWidth(folderActions,rescan,addFolder);
+        const int title = folderTitle->fontMetrics().horizontalAdvance(folderTitle->text());
+        wrap(folderActions,buttons>inner);
+        wrap(folderHeader,buttons>0 && buttons+folderHeader->spacing()+title>inner);
     }
     void requestRange(QString start, QString end) {
         const auto send = onRange;
@@ -1445,6 +1468,7 @@ private:
         rescan->setVisible(present && (!readOnly || (onScanReview && maskedFolder(folder->currentData().toString()))));
         rescan->setText(readOnly ? (resume ? tr("Continue scan…") : tr("Scan…")) :
                                     (resume ? tr("Continue scan") : tr("Scan now")));
+        arrangeTools(width());
         if (!readOnly) rescan->setToolTip(resume ? tr("Continue the saved scan for this folder.") :
             tr("Read file metadata in the selected folder. The files stay unchanged."));
         retainedSummary(current);
