@@ -120,6 +120,14 @@ test('the storage guide and permissions match the published desktop generation',
   }
   assert.ok(home.includes('Windows process transfers can include network traffic'))
   assert.ok(home.includes('completed disk requests'))
+  assert.ok(home.includes('Keep your place.') && home.includes('Switch computers and keep Storage open.'))
+  assert.ok(support.includes('Explore writers') && support.includes('Continue scan'))
+  assert.ok(support.includes('Set up viewing') && support.includes('lifetime estimate'))
+  assert.ok(support.includes('Connections → Remote setup') && support.includes('Connections and details → More → Remote setup'))
+  for (const guide of ['fleet-dashboard','fleet-transport-research']) {
+    assert.ok(support.includes('href="'+docs+'/docs/'+guide+'.md"'))
+    assert.ok(readFileSync(new URL('../docs/'+guide+'.md',import.meta.url),'utf8').length>500)
+  }
   assert.ok(support.includes('Storage → Overview') && support.includes('Live I/O'))
   assert.ok(support.includes('Show runs') && support.includes('agentmeter storage writers --since 7d --by chain --labels --json'))
   assert.ok(support.includes('Measure AI data') && support.includes('Check now'))

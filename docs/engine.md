@@ -17,7 +17,7 @@ The [dashboard guide](../README.md#dashboard-and-command-line) maps seven sectio
 
 ### Current source and release evidence
 
-See the [0.8.0 verification guide](verification-0.8.md) for the nine roadmap milestones, reproducible comparisons and platform limits.
+See the [0.8.1 release checks](verification-0.8.1.md) for machine switching, storage and mixed-version inspection. See the [0.8.0 verification guide](verification-0.8.md) for the nine roadmap milestones, reproducible comparisons and platform limits.
 
 Every local tool also needs a [managed route](fleet-coverage.md). The controller sends a typed selection to the enrolled reporter. That reporter runs the shared computation, checks the grant and returns a bounded result with labels masked. Changes go through a separate [review and approval](fleet-management.md) process. The [desktop machine selector](fleet-tools-ui.md) keeps local monitoring active while reading another machine.
 

@@ -153,7 +153,7 @@ The weekly alert compares a user-selected decimal TB threshold with covered byte
 
 ## Inspect a managed machine
 
-In **Fleet → Management**, select a directly enrolled machine and open **Tools**. Choose **Storage** or **Write attribution**. Inspect the machine identity and age first. Live inspection requires a reporter with AgentMeter 0.8.0 or later. A cached report is read-only. Changing the period or writer grouping can require a new snapshot. **Review live read** lets you confirm a request to the selected reporter. A live read of a saved scan does not run a new scan.
+While viewing Storage, choose a machine from **This computer**. You can also open **Tools** under **Fleet → Management** and choose **Storage** or **Write attribution**. Inspect the machine identity and age first. Live inspection requires a reporter with AgentMeter 0.8.0 or later. The largest unexplained increase, retained build categories and complete-sample writer filter require 0.8.1 on both ends. A cached report is read-only. Changing the period or writer grouping can require a new snapshot. **Review live read** lets you confirm a request to the selected reporter. A live read of a saved scan does not run a new scan.
 
 Open **Details** on the remote overview to see saved schedules where reported. **Next check due** is the earliest eligible time for the collector. **Last scheduled attempt** can be a failed check. Compare it with the actual measurement time and status. Older snapshots can omit the schedule entirely.
 

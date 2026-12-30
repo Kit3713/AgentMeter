@@ -61,6 +61,55 @@ To collect pre-bridge evidence on macOS or Linux, add `--legacy` when generating
 
 CI stores index and storage reports for each desktop OS with the workflow artifacts. These runs check accounting invariants. Differences across separate hosted machines do not establish a performance change.
 
+## 0.8.1 storage and Fleet
+
+The [release checks](../docs/verification-0.8.1.md) included the week of synthetic builds described above. Each of the three systems used for 0.8.0 launched a fresh process for each view, three times. Each row gives the median of those three runs. These were separate trials alongside other work. Use them to estimate scale. The trials cannot establish a speed difference between operating systems.
+
+The Apple silicon Mac used the signed native helper. The Windows laptop ran the verified application payload in a temporary directory and the headless Linux server ran the standalone CLI. Windows counts all process write transfers, including output to the JSON pipe. The other systems report storage I/O charged to the process. None of these counters measure wear.
+
+| System | View | Elapsed ms | CPU ms | Peak MiB | Writes B |
+|---|---|---:|---:|---:|---:|
+| Mac | Compact | 169.2 | 162.3 | 16.98 | 36,864 |
+| Mac | Overview | 309.8 | 300.6 | 17.50 | 36,864 |
+| Mac | Chains | 254.7 | 247.9 | 17.19 | 36,864 |
+| Mac | Runs | 248.1 | 241.8 | 17.44 | 36,864 |
+| Windows | Compact | 889.7 | 859.4 | 24.88 | 1,680 |
+| Windows | Overview | 1588.6 | 1546.9 | 25.33 | 10,762 |
+| Windows | Chains | 1341.4 | 1296.9 | 25.19 | 4,984 |
+| Windows | Runs | 1406.9 | 1390.6 | 25.30 | 60,129 |
+| Linux | Compact | 354.6 | 350.3 | 39.10 | 32,768 |
+| Linux | Overview | 573.1 | 567.7 | 41.90 | 32,768 |
+| Linux | Chains | 486.6 | 479.4 | 41.56 | 32,768 |
+| Linux | Runs | 649.9 | 641.0 | 41.63 | 32,768 |
+
+### Matching a rise in occupied space to writer activity
+
+The [paired comparison](storage_peak_benchmark.py) opens the same synthetic week in 0.8.0 and 0.8.1. It alternates which version runs first. Each version reads an overview six times. Two folder readings at the edges of the week differ by 1.1 GB while volume usage grows by 6 GB. The 0.8.1 overview identifies the 4.9 GB difference. After each pair, the test also opens the matching whole-sample writer report with 0.8.1.
+
+Run with the paths to trusted 0.8.0 and 0.8.1 CLIs, in that order. The helper verifies that both clients recognize the new isolated test profile before writing a small synthetic database. The report omits paths and host names.
+
+`python3 -B Tests/storage_peak_benchmark.py PATH_TO_0_8_0_CLI PATH_TO_0_8_1_CLI`
+
+| System | Query | Median elapsed ms | Median CPU ms | Median peak MiB | Median writes B |
+|---|---|---:|---:|---:|---:|
+| Mac | 0.8.0 overview | 328.6 | 304.2 | 17.44 | 36,864 |
+| Mac | 0.8.1 overview | 341.7 | 313.1 | 17.62 | 36,864 |
+| Mac | 0.8.1 writer chains | 272.4 | 250.6 | 17.25 | 36,864 |
+| Windows | 0.8.0 overview | 1567.0 | 1515.6 | 25.33 | 10,435 |
+| Windows | 0.8.1 overview | 1584.7 | 1531.3 | 25.44 | 12,320 |
+| Windows | 0.8.1 writer chains | 1337.2 | 1304.7 | 25.22 | 5,004 |
+| Linux | 0.8.0 overview | 703.1 | 696.8 | 41.68 | 32,768 |
+| Linux | 0.8.1 overview | 767.6 | 755.8 | 42.15 | 32,768 |
+| Linux | 0.8.1 writer chains | 609.5 | 602.1 | 41.52 | 32,768 |
+
+The writer report reproduced the host, direct and child measurements and coverage for all 168 compiler launches on each system. Database digests stayed unchanged. Each Mac and Linux version incurred the same median number of storage bytes within that system. Windows includes the reply in its transfer count, so additional output can increase the counter. No result here establishes physical writes to flash.
+
+The paired trials ran under varying background load. In an earlier six-pair trial on the same Mac, the medians were 352.1 ms on 0.8.0 and 349.8 ms on 0.8.1, with 36,864 bytes attributed to each. Use comparisons within the same trial. These short samples cannot establish a reliable speed difference.
+
+### Machine selection and transport
+
+The [64-machine fixture](fleet_dashboard.py) expands one selected reporter at a time. The [connection study](../docs/fleet-transport-research.md) measures that local operation separately from a remote refresh and compares restricted SSH with a running service using mutual TLS. The [packaged SSH test](fleet_ssh.py) verifies access checks and the returned data. The [fixed-response comparison](fleet_transport_benchmark.py) isolates connection cost using disposable identities. It omits the work of computing a real report.
+
 ## 0.8.0 on three physical machines
 
 These trials used the same Apple M5 Max, Windows 11 laptop and Ryzen 7 Linux server as the [earlier trials](#physical-systems-during-070-development). They ran at reduced priority alongside other work. The Mac used the signed native helper. Windows used the desktop package's console executable and Linux used its standalone CLI. The 0.8.0 clients came from `88f7e4c` and `41a17ae` with identical CLI and shared-engine sources. Separate Windows builds had distinct executable digests.

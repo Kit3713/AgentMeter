@@ -8,7 +8,7 @@ Choose one always-on machine as your aggregator. A Mac, Windows desktop or Linux
 
 ## Set up from any desktop
 
-In **Fleet → Machines**, open **Connections…** on Mac or **Connections and details** in Qt. If the reporter already has AgentMeter, go straight to **Add computer or server…** on Mac or **Add via SSH…** in Qt. Otherwise, **Remote setup…** can verify the installation and take you to **Set up viewing…** in one visit. Only the OS carries over. Choose a trusted reporting alias on the controller. Model names start turned off in this handoff. Closing the form leaves existing access unchanged.
+In **Fleet → Machines**, open **Connections…** on Mac or **Connections and details** in Qt. If the reporter already has AgentMeter, go straight to **Add computer or server…** on Mac or **Add via SSH…** in Qt. Otherwise, **Remote setup…** can verify the installation and take you to **Set up viewing…** in one visit. Only the OS carries over. Choose a trusted reporting alias that reaches the profile running the collector. An alias for a different user can lead to an empty history on the same computer. Model names start turned off in this handoff. Closing the form leaves existing access unchanged.
 
 Use a restricted reporting key for routine viewing where possible. A login that can install software may also have broad shell permissions. The setup flow never grants access to extra reports or changes the server's SSH key policy. For full dashboard details, the selected installation must have a separate [scoped enrollment](docs/fleet-management.md#connect-an-authorized-controller). See [connection measurements and tradeoffs](docs/fleet-transport-research.md).
 
@@ -17,9 +17,9 @@ Use a restricted reporting key for routine viewing where possible. A login that 
 3. For an optional aggregator, give it a unique name. Choose phone summary, SSH export or both. Saving phone settings generates a new private address. Use a neutral alias because names appear in reports.
 4. Enter a peer alias **as configured on the target**. The target must already be able to run SSH without a password prompt and trust the peer's host key. Choose reporter for a single host or linked aggregator for a whole fleet. Enable Windows for a Windows peer. Repeat for additional peers, leaving installation, role and login task unchecked to keep the existing settings.
 5. Run the dashboard there or select **Start watcher at user login** once for a background collector. The first watcher owns automatic polling. A second dashboard reads the shared cache. Do not run two watchers under different users.
-6. On your laptop, open **Fleet → Machines**. Choose **Add computer or server…** on Mac or **Add via SSH…** in Qt. Select the aggregator option and give this computer's name on the aggregator under Exclude. Once verified, disconnect any redundant direct polls from the laptop. The aggregator will still collect them. The desktop shows local data separately from remote totals.
+6. On your laptop, open the connections window under **Fleet → Machines**. Choose **Add computer or server…** on Mac or **Add via SSH…** in Qt. Select the aggregator option and give this computer's name on the aggregator under Exclude. Once verified, disconnect any redundant direct polls from the laptop. The aggregator will still collect them. The desktop shows local data separately from remote totals.
 
-For local sharing, use **Fleet → Machines → Fleet aggregator** on Mac or **Fleet → Machines → More… → Aggregator…** in Qt. Turning off the role stops the phone endpoint and SSH export. It leaves existing direct Fleet connections intact.
+For local sharing, open **Fleet → Machines**. Choose **Connections → Fleet aggregator** on Mac or **Connections and details → More… → Aggregator…** in Qt. Turning off the role stops the phone endpoint and SSH export. It leaves existing direct Fleet connections intact.
 
 ## Set up from any CLI
 

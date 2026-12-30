@@ -1,5 +1,5 @@
 // Only change this after the public release has the complete set of downloads.
-export const version = '0.8.0'
+export const version = '0.8.1'
 export const repo = 'https://github.com/Kit3713/AgentMeter'
 export const release = repo + '/releases/tag/v' + version
 export const docs = repo + '/blob/v' + version

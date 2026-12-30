@@ -18,24 +18,24 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 **Private fleet aggregation** · [Set up a private aggregator, link another fleet or connect your phone](FLEET.md). Use a desktop or the headless CLI on macOS, Windows or Linux.
 
-**New in 0.8.0** · [Storage](docs/storage.md) follows AI tools into their compilers and other children. Compare writes with the space still occupied by [tool data and projects](docs/storage-folders.md), then check [drive health](docs/storage-health.md).
+**Storage** · [Follow writes](docs/storage.md) from AI tools into compilers and other children. Compare them with the space still occupied by [tool data and projects](docs/storage-folders.md), then check [drive health](docs/storage-health.md).
 
 [Seven desktop sections](#dashboard-and-command-line) group related views. Choose an enrolled machine to use [managed tools](docs/fleet-coverage.md) through the same [Swift engine](docs/engine.md). [Fleet management](docs/fleet-management.md) is opt-in. See the [roadmap checks and limitations](docs/verification-0.8.md).
 
-**In development for 0.8.1** · Use [This computer](docs/fleet-dashboard.md) to keep your page while switching machines. The selected reporter supplies the measurements. A shared report provides an overview and a scoped enrollment adds detail. [Compare SSD readings](docs/storage-health.md) and [investigate a rise in occupied space](docs/storage-folders.md#investigate-a-rise-in-occupied-space). Read the [Fleet connection evaluation](docs/fleet-transport-research.md) for the installation and viewing tradeoffs.
+**New in 0.8.1** · Use [This computer](docs/fleet-dashboard.md) to keep your page while switching machines. The selected reporter supplies the measurements. A shared report provides an overview and a scoped enrollment adds detail. [Compare SSD readings](docs/storage-health.md) and [investigate a rise in occupied space](docs/storage-folders.md#investigate-a-rise-in-occupied-space). Read the [Fleet connection evaluation](docs/fleet-transport-research.md) for the installation and viewing tradeoffs. See the [0.8.1 release checks](docs/verification-0.8.1.md) for the tested platforms and remaining limits.
 
 ## Windows, Linux and macOS downloads
 
 See the [platform checklist](Desktop/parity.md) and [Qt desktop guide](Desktop/README.md) for system requirements and available measurements. The Windows and Linux downloads include the Swift and Qt runtimes. No developer tools are required.
 
-| Platform | v0.8.0 download | Launch |
+| Platform | v0.8.1 download | Launch |
 |---|---|---|
-| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-Windows-x64-Setup.exe) | Quit the previous dashboard, install for your account and open AgentMeter from Start. The EXE is unsigned. |
-| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-Linux-x86_64.AppImage) | Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
-| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
-| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/AgentMeter-0.8.0-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
+| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.1/AgentMeter-0.8.1-Windows-x64-Setup.exe) | Quit the previous dashboard, install for your account and open AgentMeter from Start. The EXE is unsigned. |
+| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.1/AgentMeter-0.8.1-Linux-x86_64.AppImage) | Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
+| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.1/AgentMeter-0.8.1-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.1/AgentMeter-0.8.1-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
+| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.1/AgentMeter-0.8.1-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.1/AgentMeter-0.8.1-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
 
-Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.0/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
+Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.8.1/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
 
 ![Windows Agents dashboard showing provider limits, activity charts and sessions](Desktop/screenshots/windows-agents.png)
 
@@ -46,6 +46,8 @@ Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/rele
 Open **Usage → Quotas → Connect usage… → Connect Claude quotas**, then use your signed-in Claude Code terminal normally. AgentMeter preserves existing status lines and shows whether Claude has sent fresh limits. A token count from Claude Desktop alone does not confirm a subscription report. [Setup details](Desktop/README.md)
 
 ## Trace a build
+
+To investigate a change in space, use **Storage → AI tool folders → Details → Explore writers**. This selects complete samples between the two inventory scans.
 
 In **Storage → Overview**, select a spike, open **Explore** and group by **Process chain**. Choose **Show runs** to distinguish a single large build from repeated builds. Use **Build folders** to measure space before and after a build. Files that get overwritten can cause heavy writes with little change in disk usage.
 
@@ -95,7 +97,7 @@ The examples below use the native macOS app. For Qt, see [Windows and Linux CLI 
 | Which tool is slowing down my Mac? | Performance → Tools → Freeze | `agentmeter brief` |
 | Which jobs are running beneath an AI client? | Performance → Tree → select a row | `agentmeter impact --tree --limit 30 --json` |
 | What was happening at a CPU peak? | Performance → click a sample | `agentmeter impact --since 1h --json` then `agentmeter impact --at UNIX --json` |
-| Which host has the highest AI write rate? | Fleet → Machines → Highest AI write rate | `agentmeter machines --compact` |
+| Which host has the highest AI write rate? | Fleet → Machines → Connections → Highest AI write rate | `agentmeter machines --compact` |
 | Which session used the most new tokens? | Activity → Agents → 15m uncached | `agentmeter query --since 15m --by session --metric uncached --limit 3` |
 | What is a local model server using? | Local AI → Overview | `agentmeter impact --scope local --by provider` |
 | What would local tokens cost at API rates? | Local AI → Overview | `agentmeter savings` |
@@ -253,6 +255,7 @@ Use `agentmeter query --provider local --by model --since today` to inspect repo
 Select **This computer** in the sidebar and choose a directly enrolled machine. Keep the same question in view as you switch hosts. The source and age above the report tell you which machine answered and when. For the CLI, replace `studio` with the enrolled name.
 
 ```sh
+agentmeter manage list --dashboard --selected studio --json
 agentmeter manage tools studio --json
 agentmeter manage inspect studio storage writers --since 7d --by chain --source live --json
 agentmeter manage inspect studio storage writers --since 7d --by chain --csv
@@ -262,9 +265,9 @@ The last command exports the same selection from the controller’s cache. A liv
 
 ### Direct connections in the Mac dashboard
 
-1. Open **Fleet → Machines → Add computer or server**. Choose a saved SSH computer or enter its short hostname, IPv4 address or SSH alias.
-2. Pick Windows or Mac/Linux. Model names are included by default for these direct connections. Clear the checkbox to hide them. Select **Connect**.
-3. Look for an update time next to the host. Expand **Tools** for provider activity. Run `agentmeter machines --json` locally to query the same saved samples. **Disconnect** stops collection and removes that local report.
+1. Open **Fleet → Machines → Connections → Add computer or server**. Choose a saved SSH computer or enter its short hostname, IPv4 address or SSH alias.
+2. Pick Windows or Mac/Linux. Check the model-sharing option and select **Connect**. When you continue from **Remote setup → Set up viewing**, the reporting alias is blank and model sharing starts off.
+3. Choose the computer in the sidebar to open its dashboard. Return to **Connections** for the expanded report and connection controls. Run `agentmeter machines --json` locally to query the same saved samples. **Disconnect** stops collection and removes that local report.
 
 Each host needs a trusted, noninteractive SSH login from this Mac. Tailscale can provide the route. AgentMeter leaves SSH configuration, keys and firewall rules unchanged. Windows uses the per-user AgentMeter Qt installation under LocalAppData. Mac and Linux servers need the native `agentmeter` CLI on PATH or in `~/.local/bin`. A server can run headless. An inference endpoint alone cannot expose the machine's process and resource counters.
 
@@ -272,16 +275,16 @@ The dashboard polls once a minute while running, including when its window is hi
 
 ### One local query for the fleet
 
-On macOS, Windows and Linux the dashboard and CLI share the same connections for the current user. In **Fleet → Machines**, choose **Fleet aggregator** on Mac or **More… → Aggregator…** in Qt to share your local and direct readings. For a server, see [install and configure over SSH](FLEET.md). The first automatic watcher for a profile polls the registered hosts. Another open dashboard can read the cache.
+On macOS, Windows and Linux the dashboard and CLI share the same connections for the current user. In **Fleet → Machines**, choose **Connections → Fleet aggregator** on Mac or **Connections and details → More… → Aggregator…** in Qt to share your local and direct readings. For a server, see [install and configure over SSH](FLEET.md). The first automatic watcher for a profile polls the registered hosts. Another open dashboard can read the cache. Replace `studio-pc` and `lab` below with your reporting aliases.
 
 ```sh
-agentmeter fleet add msi --windows
+agentmeter fleet add studio-pc --windows
 agentmeter fleet add lab --no-models
 agentmeter fleet list --json
-agentmeter fleet refresh msi      # optional immediate pull
+agentmeter fleet refresh studio-pc   # optional immediate pull
 agentmeter fleet --json
 agentmeter fleet --by agents --limit 3 --json
-agentmeter fleet --by models --host msi --filter Claude --details --json
+agentmeter fleet --by models --host studio-pc --filter Claude --details --json
 agentmeter fleet --by quotas --json
 agentmeter fleet --by processes --limit 5 --json
 agentmeter fleet --by history --host lab --limit 60 --json
@@ -292,11 +295,11 @@ The dashboard connects at startup and polls every minute, including when the win
 
 **Headless reporters.** Windows and Linux can use the Qt CLI-only archive. Keep the extracted directory together. Put the directory containing `agentmeter` or `agentmeter.exe` on the SSH user's PATH. On Linux you can also symlink the launcher into `~/.local/bin`. Build from source with `cmake -S Desktop -B build-cli -DAGENTMETER_CLI_ONLY=ON` and `cmake --build build-cli --config Release`. The reporter runs on demand without a desktop or listening port. To check it directly, use `agentmeter report --name lab --details --snapshot --models`. Older Windows v0.4.5 and v0.4.6 installations return aggregate reports only. Update both ends for detail.
 
-Direct snapshots include available tool usage, costs, models, recent sessions, quota windows, process counters and hardware impact. Expand a section and then a row in Fleet to inspect its measurements. Each group has a limit of 96 rows and SSH reports are limited to 512 KiB. Missing provider data, limited log access and unreported GPU or timing data can leave gaps. Session and process rows describe a single sample. Their order can change. Full remote logs and historical queries stay on the source host.
+Direct snapshots include available tool usage, costs, models, recent sessions, quota windows, process counters and hardware impact. Use **This computer** to view one reporter. The connections window also offers expandable machine summaries. Each group has a limit of 96 rows and SSH reports are limited to 512 KiB. Missing provider data, limited log access and unreported GPU or timing data can leave gaps. Session and process rows describe a single sample. Their order can change. Full remote logs and historical queries stay on the source host.
 
 ### Shared folders on all platforms
 
-Open **Fleet → Machines** and choose a private reports folder. AgentMeter picks up new host files automatically. Fleet shows this computer, trusted SSH connections and shared reports together. The optional speed monitor remains available on the Mac desktop panel. Set up a dedicated synced directory or mount a private share on each machine. For Tailscale, use an existing file share mounted via the server’s tailnet address. Give each host a different label. Tailscale alone does not transfer these files.
+Open the connections window under **Fleet → Machines** and choose a private reports folder. AgentMeter picks up new host files automatically. Fleet shows this computer, trusted SSH connections and shared reports together. The optional speed monitor remains available on the Mac desktop panel. Set up a dedicated synced directory or mount a private share on each machine. For Tailscale, use an existing file share mounted via the server’s tailnet address. Give each host a different label. Tailscale alone does not transfer these files.
 
 On a Mac or Linux runner, replace the folder with its local mount point.
 
@@ -330,7 +333,7 @@ A second Mac or Linux machine can run just the headless reporter. Build with `sw
 
 Keep the reporter running in a terminal or a user-managed service. Ctrl-C stops it. Without `--every` it measures once. Without `--folder` it prints a one-second JSON sample to standard output. No service is installed automatically.
 
-In **Fleet → Machines**, select the local copy of that folder. The same reports are available with `agentmeter machines --json` or `agentmeter machines --folder DIR --name lab-server`. Each host replaces one small file named after its unique label. Use separate labels for each publisher. Basic reports contain aggregate counters and runtime families. They omit prompts, command arguments, process IDs, project names and model identifiers. Folder reporting does not start a listener. The separate phone option uses a loopback-only endpoint.
+In the connections window under **Fleet → Machines**, select the local copy of that folder. The same reports are available with `agentmeter machines --json` or `agentmeter machines --folder DIR --name lab-server`. Each host replaces one small file named after its unique label. Use separate labels for each publisher. Basic reports contain aggregate counters and runtime families. They omit prompts, command arguments, process IDs, project names and model identifiers. Folder reporting does not start a listener. The separate phone option uses a loopback-only endpoint.
 
 The dashboard reads up to 64 reports, each at most 16 KiB. Keep clocks synchronized. A report older than 150 seconds or more than 10 seconds in the future is marked stale. Reports are snapshots, separate from local history and token accounting. CPU uses each host’s logical processors. Linux reports summed RSS, which can include shared pages multiple times. [Linux I/O](docs/storage-linux.md) uses paired thread counters. Earlier reporters may count completed children again. Host CPU does not account for container quotas.
 

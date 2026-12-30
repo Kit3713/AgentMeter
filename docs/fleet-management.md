@@ -6,6 +6,8 @@ Open **Fleet → Management**. **Machines** shows the local installation and cac
 
 To use another machine’s tools, select the enrolled machine in the sidebar or choose **Tools** in Management. See [desktop navigation](fleet-tools-ui.md), [CLI reports and filters](fleet-tools.md) and [saved views and coverage](fleet-coverage.md). On a headless server, run [`agentmeter fleet watch --history`](#recover-missing-history) for continuous usage and resource history. Live agent counts, verified waits and terminal jobs need a current dashboard snapshot.
 
+Remote action previews and manual synchronization from the desktop are pinned to the selected installation. If the reporter disappears or another installation replaces it, review the new identity and select the correct machine before proceeding. CLI scripts can supply `--expected-id MACHINE` on both `manage preview` and `manage sync`.
+
 ## Inspect the cache
 
 ~~~sh
