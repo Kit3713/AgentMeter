@@ -194,6 +194,12 @@ endif()
 
 # Exercise the actual panel widgets against a temporary Swift history.
 qt_add_executable(panel_tests ../Tests/PanelTests.cpp)
+if(MSVC)
+    # The dashboard and its widget tests instantiate the complete set of
+    # views. Their optimized C++ objects can exceed the COFF section limit.
+    target_compile_options(AgentMeterDesktop PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/bigobj>")
+    target_compile_options(panel_tests PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/bigobj>")
+endif()
 qt_add_resources(panel_tests "storage_qa"
     PREFIX "/qa" BASE "${CMAKE_CURRENT_SOURCE_DIR}/../Tests"
     FILES "${CMAKE_CURRENT_SOURCE_DIR}/../Tests/storage-panel.fixture")
