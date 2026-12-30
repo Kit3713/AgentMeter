@@ -165,13 +165,31 @@ class IndexDatabase {
 /// read-modify-write of a separate preferences file. An abandoned transaction
 /// is released by the OS on process exit. Never delete a live lock file.
 enum IndexLease {
-  static func withLock<T>(_ url: URL, _ body: () throws -> T) throws -> T {
+  static func withLock<T>(_ url: URL, waitMilliseconds:Int = 0, _ body: () throws -> T) throws -> T {
     let lock = try IndexDatabase(url:url.appendingPathExtension("lock"), write:true, create:true)
     sqlite3_busy_timeout(lock.db, 0)
     // This empty sidecar stores no records. SQLite's file lock is sufficient,
     // and a transient journal avoids a disk write on every idle poll. The
     // actual history database always retains its normal WAL durability.
-    try lock.run("PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE")
+    // Most callers need an immediate answer. Independent timer processes may
+    // arrive in a burst. Keep one connection and stagger the retries so they
+    // do not all compete for exactly the same release of the writer lease.
+    let stop = waitMilliseconds > 0 ? ProcessInfo.processInfo.systemUptime + Double(waitMilliseconds)/1000 : nil
+    var delay = 0.004
+    while true {
+      do {
+        try lock.run("PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE")
+        break
+      } catch IndexDatabase.Failure.busy {
+        guard let stop, sqlite3_get_autocommit(lock.db) != 0 else { throw IndexDatabase.Failure.busy }
+        let remaining = stop - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { throw IndexDatabase.Failure.busy }
+        Thread.sleep(forTimeInterval:min(remaining,Double.random(in:(delay/2)...delay)))
+        delay = min(0.04,delay*2)
+      }
+    }
+    // Once acquired, always run the operation exactly once, even on a busy
+    // error from a different database accessed inside the operation.
     defer { try? lock.run("ROLLBACK") }
     return try body()
   }

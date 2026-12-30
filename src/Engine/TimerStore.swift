@@ -21,7 +21,9 @@ enum TimerStore {
   /// actions and Fleet captures must keep their original checked time.
   static func local<T>(now:Int,clock:()->Int,_ operation:(Int)throws->T) throws -> (value:T,at:Int) {
     var stamp = now
-    for _ in 0..<2 {
+    // A burst may span more than one tick. Advance only on evidence that a
+    // newer writer committed, and only within the original three-second cap.
+    for _ in 0...3 {
       do { return (try operation(stamp),stamp) }
       catch is EarlierClock {
         let current = clock()
@@ -139,30 +141,28 @@ enum TimerStore {
       }
       try IndexDatabase.ensureDirectory(directory)
       try safe(url.appendingPathExtension("lock"))
-      // Competing commands may briefly overlap a collector. Retry only
-      // acquisition failures. A body that started must never run twice.
-      for wait in [0,5,10,20,40,80,120,160,250] {
-        if wait > 0 { Thread.sleep(forTimeInterval:Double(wait)/1000) }
-        var entered = false
-        do {
-          return try IndexLease.withLock(url) {
-            entered = true
-            let original = try load(url,now:now)
-            var next = original
-            next.observe(now,conditions:conditions,only:id)
-            let value = try body(&next)
-            if write && next.needsSave(after:original,now:now) {
-              next.savedAt = now
-              guard next.valid else { throw unavailable }
-              let data = try JSONEncoder().encode(next)
-              guard data.count <= maxBytes else { throw unavailable }
-              try StateFile.replace(data,to:url)
-            }
-            return value
+      // Give competing saves a bounded turn. Keep read-only Fleet previews
+      // short and never retry a command that has already entered its body.
+      var entered = false
+      do {
+        return try IndexLease.withLock(url,waitMilliseconds:write ? 2500 : 600) {
+          entered = true
+          let original = try load(url,now:now)
+          var next = original
+          next.observe(now,conditions:conditions,only:id)
+          let value = try body(&next)
+          if write && next.needsSave(after:original,now:now) {
+            next.savedAt = now
+            guard next.valid else { throw unavailable }
+            let data = try JSONEncoder().encode(next)
+            guard data.count <= maxBytes else { throw unavailable }
+            try StateFile.replace(data,to:url)
           }
-        } catch IndexDatabase.Failure.busy where !entered { continue }
+          return value
+        }
+      } catch IndexDatabase.Failure.busy where !entered {
+        throw EngineFailure("Timer store is busy. Try again shortly.",2)
       }
-      throw EngineFailure("Timer store is busy. Try again shortly.",2)
     } catch let failure as EngineFailure { throw failure }
     catch let early as EarlierClock { throw early }
     catch { throw unavailable }

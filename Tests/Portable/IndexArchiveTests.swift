@@ -279,10 +279,21 @@ extension IndexArchiveTests {
         XCTAssertThrowsError(try IndexLease.withLock(url) { XCTFail("Second owner acquired the same lease") }) {
           guard case IndexDatabase.Failure.busy = $0 else { return XCTFail("Expected busy") }
         }
+        XCTAssertThrowsError(try IndexLease.withLock(url,waitMilliseconds:30) {
+          XCTFail("A bounded wait cannot displace another owner")
+        }) {
+          guard case IndexDatabase.Failure.busy = $0 else { return XCTFail("Expected busy") }
+        }
         var mode = ""
         try db.rows("PRAGMA journal_mode") { mode = db.string($0,0) }
         XCTAssertEqual(mode.lowercased(),"wal")
       }
+      var attempts = 0
+      XCTAssertThrowsError(try IndexLease.withLock(url,waitMilliseconds:100) { () -> Void in
+        attempts += 1
+        throw IndexDatabase.Failure.busy
+      })
+      XCTAssertEqual(attempts,1,"Never retry an operation that already acquired the lock")
       XCTAssertNoThrow(try IndexLease.withLock(url) {})
     }
   }

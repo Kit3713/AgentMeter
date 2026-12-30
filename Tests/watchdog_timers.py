@@ -4,10 +4,12 @@ No shell command, provider process, login, networking or production profile.
 Run python3 Tests/watchdog_timers.py CLI [CLI ...] with native and Qt binaries.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -125,6 +127,20 @@ def check(program):
             final = timer("list")
             assert final["active"] == 5 and final["expired"] == 2
             assert {row["id"] for row in final["rows"] if row["state"] == "canceled"} >= keys
+
+            # Model a slow save on a busy disk. The waiting process must
+            # acquire the same lease after release and create exactly one ID.
+            lock, = folder.glob("**/watchdogs/timers.json.lock")
+            assert lock.resolve(strict=True).is_relative_to(folder) and not lock.is_symlink()
+            with closing(sqlite3.connect(lock.as_uri() + "?mode=rw", uri=True)) as db:
+                db.execute("PRAGMA journal_mode=MEMORY")
+                db.execute("BEGIN EXCLUSIVE")
+                pending = pool.submit(timer, "set", "20m")
+                time.sleep(1)
+                db.rollback()
+            created = pending.result(timeout=15)
+            assert created["id"] not in saved | keys
+            assert {row["id"] for row in timer("list")["rows"]} == saved | keys | {created["id"]}
         print("PASS", program.name, "watchdog JSON lines, concurrent writers and waits, check-in, restart and quota alert")
 
 

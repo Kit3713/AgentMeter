@@ -141,6 +141,14 @@ final class WatchdogTimerTests:XCTestCase {
       XCTAssertThrowsError(try TimerCommand.run(["cancel",timer],now:now,clock:.init(wall:{ self.now })))
       XCTAssertThrowsError(try TimerCommand.run(["set","10m"],now:now,clock:.init(wall:{ self.now+120 })))
       XCTAssertEqual(try Data(contentsOf:TimerStore.file),immutable)
+      // A second writer can finish between two attempts by the same
+      // caller. The clock may catch up without repeating a mutation.
+      _ = try command(["set","5m"],3)
+      var tick = now
+      let queued = TimerCommand.Clock(wall:{ tick += 1; return tick })
+      let one = try TimerCommand.run(["set","10m"],now:now,clock:queued)
+      XCTAssertEqual(one["createdAt"] as? Int,now+3)
+      XCTAssertEqual(try command(["list"],3)["active"] as? Int,4)
     }
   }
 
