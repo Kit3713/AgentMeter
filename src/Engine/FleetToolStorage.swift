@@ -209,6 +209,38 @@ extension FleetProjection {
     return result
   }
 
+  // Rebuild the interval from the reporter's numeric snapshots. A writer
+  // button must never accept an unrelated time range from a cached payload.
+  private func riseActivity(_ raw:ObjectMap,peak:ObjectMap,now:Int) -> ObjectMap? {
+    let sample = storageSample(raw)
+    var result = fields(sample,StorageRiseActivity.counters)
+    guard let range = StorageRiseActivity.range(peak,now:now),
+          let first = result["firstSample"] as? Int, let last = result["lastSample"] as? Int,
+          range.contains(first), range.contains(last), first <= last,
+          raw["wholeSamples"] as? Bool == true,
+          result["from"] as? Int == range.lowerBound,
+          result["until"] as? Int == range.upperBound,
+          let count = result["samples"] as? Int, (1...range.count).contains(count),
+          let host = result["measuredSeconds"] as? Int, (0...range.count).contains(host),
+          let app = result["observerSeconds"] as? Int, (0...range.count).contains(app),
+          host > 0 || app > 0, let partial = result["partial"] as? Bool,
+          partial || (host == range.count && app == range.count),
+          let basis = allowed(raw["ioKind"],["storage","transfer"]),
+          raw["scope"] as? String == "whole-machine" else { return nil }
+    for field in ["hostWriteBytes","aiWriteBytes","directWriteBytes","childWriteBytes","missingProcessSamples","legacySamples"] {
+      if let value = result[field], !(value is NSNull) {
+        guard let n = value as? Int, n >= 0 else { return nil }
+      }
+    }
+    result["coveragePct"] = 100 * Double(host) / Double(range.count)
+    result["observerCoveragePct"] = 100 * Double(app) / Double(range.count)
+    result["wholeSamples"] = true
+    result["comparison"] = sample["comparison"]
+    result["scope"] = "whole-machine"
+    result["ioKind"] = basis
+    return result
+  }
+
   private func allocation(_ raw:ObjectMap,period:Range<Int>? = nil) -> ObjectMap {
     let columns = "at usedBytes allocatedBytes logicalBytes sharePct growthBytes baselineAt durationMs partial stale"
     var report = fields(raw,columns + (expandedStorage ? " asOf" : ""))
@@ -220,7 +252,16 @@ extension FleetProjection {
     let samples = history.suffix(balance ? 367 : 64).map { fields($0,measurements) }
     report["history"] = samples
     if balance, let now = report["asOf"] as? Int {
-      report["balance"] = StorageBalance.report(samples,period:period,now:now,partial:report["partial"] as? Bool != false)
+      var rebuilt = StorageBalance.report(samples,period:period,now:now,partial:report["partial"] as? Bool != false)
+      if var peak = rebuilt["peak"] as? ObjectMap,
+         let original = (raw["balance"] as? ObjectMap)?["peak"] as? ObjectMap,
+         original["from"] as? Int == peak["from"] as? Int,
+         original["until"] as? Int == peak["until"] as? Int,
+         let observed = original["observed"] as? ObjectMap {
+        peak["observed"] = riseActivity(observed,peak:peak,now:now)
+        rebuilt["peak"] = peak
+      }
+      report["balance"] = rebuilt
     }
     // These are product-defined labels, never aliases configured by a user.
     let roots = Dictionary(uniqueKeysWithValues:StorageFootprint.roots.map { ($0.label,$0.category) })
@@ -523,6 +564,10 @@ extension FleetProjection {
       }
     } else {
       guard let groups = input["rows"] as? [ObjectMap], groups.count <= query.limit else { throw FleetTools.corrupt }
+      if query.wholeSamples {
+        guard expandedStorage, input["wholeSamples"] as? Bool == true else { throw FleetTools.corrupt }
+        result["wholeSamples"] = true
+      }
       result["kind"] = "storage-writers"
       result["by"] = query.by
       result["filterBy"] = query.filterBy

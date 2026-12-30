@@ -7,8 +7,10 @@ enum StorageWriterReport {
     agentmeter storage writers [--since 24h|7d|30d|90d|DATE|UNIX] [--until DATE|UNIX]
       [--by chain|run|category|tool|provider|folder|session|job] [--limit 1..100]
       [--filter-by GROUP --filter KEY] [--bucket hour|day] [--timezone ZONE]
-      [--labels] [--compact] [--json | --csv]
+      [--whole-samples] [--labels] [--compact] [--json | --csv]
     Rank writes (Windows process transfers) by observed launch chain or build run.
+    --whole-samples excludes readings starting before the opening boundary.
+    The denominator for coverage remains the entire selected interval.
     Use a row's key with --filter-by and --filter to follow that group in a second query.
     Example: storage writers --by run --filter-by chain --filter KEY --since 24h
     Names stay masked by default. CSV omits names and paths. Old totals, short-lived
@@ -21,17 +23,22 @@ enum StorageWriterReport {
     let filter:String?
     let range:StorageRange
     let csv:Bool
+    let wholeSamples:Bool
     init(_ args:[String],now:Int) throws {
       var other = [String](), settings = [String:String]()
       var it = args.makeIterator()
       while let arg = it.next() {
-        if ["--by","--filter-by","--filter"].contains(arg) {
+        if arg == "--whole-samples" {
+          guard settings[arg] == nil else { throw EngineFailure(help) }
+          settings[arg] = ""
+        } else if ["--by","--filter-by","--filter"].contains(arg) {
           guard settings[arg] == nil, let value = it.next(), !value.hasPrefix("-") else { throw EngineFailure(help) }
           settings[arg] = value
         } else { other.append(arg) }
       }
       guard let g = StorageGroup(rawValue:settings["--by"] ?? "chain") else { throw EngineFailure(help) }
       group = g
+      wholeSamples = settings["--whole-samples"] != nil
       filter = settings["--filter"]
       filterBy = settings["--filter-by"].flatMap(StorageGroup.init(rawValue:))
       guard (filter == nil) == (settings["--filter-by"] == nil) else { throw EngineFailure(help) }
@@ -136,6 +143,7 @@ enum StorageWriterReport {
     }
 
     mutating func record(_ load:Load) throws {
+      if query.wholeSamples && !totals.containsWholeSample(load) { return }
       guard try totals.append(load) else { return }
       while current < series.count && load.t >= series[current].interval.upperBound { current += 1 }
       if current < series.count { series[current].host = try StorageTotals.sum(series[current].host,load.diskWrite) }
@@ -253,6 +261,7 @@ enum StorageWriterReport {
         "notes":notes,"findings":findings
       ]
       if totals.linuxInclusive { ArchiveProcessIO.markInclusive(&result) }
+      if query.wholeSamples { result["wholeSamples"] = true }
       if !query.range.compact { result["series"] = series.map(\.json) }
       if let group = query.filterBy { result["filterBy"] = group.rawValue }
       return result

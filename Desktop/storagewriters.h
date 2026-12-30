@@ -11,6 +11,7 @@ namespace DiskWidgets {
 struct WriterRoute {
     qint64 from = 0, until = 0;
     QString by = "chain", filterBy, filter, title;
+    bool wholeSamples = false;
 
     static bool group(const QString &name) {
         static const QStringList choices{"chain","run","category","tool","provider","folder","session","job"};
@@ -22,10 +23,19 @@ struct WriterRoute {
         return true;
     }
     bool valid() const { return from >= 0 && until > from && group(by); }
+    static bool matchesSampling(const QJsonObject &data, bool whole) {
+        const auto flag = data.value("wholeSamples");
+        return flag.isUndefined() ? !whole : flag.isBool() && flag.toBool()==whole;
+    }
+    bool matches(const QJsonObject &data) const {
+        return valid() && data.value("from").toInteger(-1)==from && data.value("until").toInteger(-1)==until &&
+            data.value("by")==by && matchesSampling(data,wholeSamples);
+    }
     static WriterRoute period(const QJsonObject &data) {
         WriterRoute value;
         value.from = data.value("from").toInteger(-1);
         value.until = data.value("until").toInteger(-1);
+        value.wholeSamples = data.value("wholeSamples").toBool();
         return value;
     }
     static WriterRoute snapshot(const QJsonObject &data) {
@@ -48,6 +58,7 @@ struct WriterRoute {
     }
     QStringList arguments(bool labels) const {
         QStringList args{"storage","writers","--since",QString::number(from),"--until",QString::number(until),"--by",by};
+        if (wholeSamples) args << "--whole-samples";
         if (labels) args << "--labels";
         args << "--limit" << "100" << "--json";
         if (!filter.isEmpty()) args << "--filter-by" << filterBy << "--filter" << filter;
@@ -84,7 +95,7 @@ public:
     StorageWriterDialog(QWidget *parent, Route selected, Query read, const QJsonObject &seed = {})
         : QDialog(parent), query(std::move(read)), route(std::move(selected)) {
         setup();
-        if (route.filter.isEmpty() && !seed.isEmpty()) cache.append({route.arguments(true),seed});
+        if (route.filter.isEmpty() && route.matches(seed)) cache.append({route.arguments(true),seed});
         request(route,0,false);
     }
     StorageWriterDialog(QWidget *parent, const QJsonObject &snapshot, Inspect inspect)
@@ -344,7 +355,8 @@ private:
         const QSignalBlocker guard(groups);
         groups->setCurrentIndex(groups->findData(route.by));
         groups->setToolTip(groups->currentText());
-        period->setText(displayDates.period(route.from, route.until-1));
+        period->setText(displayDates.period(route.from, route.until-1) +
+            (route.wholeSamples ? tr(" · Complete samples only") : QString()));
         filter->setText(route.filter.isEmpty() ? QString() : route.title.isEmpty() ? tr("Selected group") : route.title);
         filter->setToolTip(Qt::convertFromPlainText(filter->text()));
         reset->setVisible(!route.filter.isEmpty());
@@ -398,8 +410,7 @@ private:
     }
     bool display(const QJsonObject &value, int index) {
         using namespace DiskWidgets;
-        if (!route.valid() || value.value("from").toInteger() != route.from || value.value("until").toInteger() != route.until ||
-            value.value("by") != route.by || !value.value("rows").isArray() || value.value("rows").toArray().size() > 100 ||
+        if (!route.matches(value) || !value.value("rows").isArray() || value.value("rows").toArray().size() > 100 ||
             !value.value("summary").isObject() || value.contains("error")) {
             document = {};
             summary->hide();

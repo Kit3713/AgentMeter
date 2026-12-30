@@ -59,6 +59,7 @@ struct FleetToolAction {
     QString host, machineID, record, operation, title;
     qint64 expires = 0;
     bool cost = false;
+    bool resume = false;
     static const QMap<QString,QString> &shortcuts() {
         static const QMap<QString,QString> labels{
             {"disk-audit","Check disk activity"},{"health-refresh","Check drive health"},
@@ -142,14 +143,15 @@ struct FleetToolAction {
                 if (folder.value("id")!=value.record) continue;
                 const auto analysis = folder.value("analysis").toObject();
                 value.operation = "folder-scan";
-                value.title = analysis.value("state")=="in-progress" && analysis.value("resumable").toBool() ?
-                    "Continue scan…" : "Scan…";
+                value.resume = analysis.value("state")=="in-progress" && analysis.value("resumable").toBool();
+                value.title = value.resume ? "Continue scan…" : "Scan…";
                 break;
             }
             if (value.operation.isEmpty()) return {};
         } else if (report.value("tool")=="storage folders" && item.value("actionKind")=="folder") {
             value.operation = scan ? "folder-scan" : "folder-schedule";
-            value.title = scan ? (item.value("resumable").toBool() ? "Continue scan…" : "Scan…") : "Schedule…";
+            value.resume = scan && item.value("resumable").toBool();
+            value.title = scan ? (value.resume ? "Continue scan…" : "Scan…") : "Schedule…";
         } else if (!scan && (report.value("tool")=="incidents" || report.value("tool")=="incidents costs") &&
                    item.value("actionKind")=="incident") {
             value.cost = report.value("tool")=="incidents costs";
@@ -183,6 +185,11 @@ struct FleetToolAction {
                 field["value"] = record;
                 field["locked"] = true;
                 fields[0] = field;
+                if (resume && operation=="folder-scan" && fields.size()==2) {
+                    auto budget = fields.at(1).toObject();
+                    if (budget.value("value")=="5000") budget["value"] = "30000";
+                    fields[1] = budget;
+                }
                 form["fields"] = fields;
             }
             form["expectedTarget"] = machineID;
@@ -196,10 +203,12 @@ struct FleetToolAction {
     }
     static bool matchesPreview(const QJsonObject &response,const QStringList &args) {
         const auto operation = args.value(2);
-        if (args.value(0)!="preview" || !adminOperation(operation) || !args.contains("--expected-id")) return true;
-        if (args.size()!=6 || args.at(4)!="--expected-id" || !id(response.value("request").toString()) ||
-            response.value("target")!=args.at(5) || response.value("host")!=args.at(1) ||
-            response.value("required")!=adminScope(operation) || response.value("operation")!=operation ||
+        if (args.value(0)!="preview" || !args.contains("--expected-id")) return true;
+        if (args.size()<5 || args.at(args.size()-2)!="--expected-id" || !id(args.last()) ||
+            !id(response.value("request").toString()) || response.value("target")!=args.last() ||
+            response.value("host")!=args.at(1) || response.value("operation")!=operation) return false;
+        if (!adminOperation(operation)) return true;
+        if (args.size()!=6 || response.value("required")!=adminScope(operation) ||
             response.value("value")!=args.at(3)) return false;
         if (operation=="restore-finance")
             return !response.contains("archive") &&
@@ -231,6 +240,9 @@ private:
     QPushButton *review = new QPushButton("Review…");
     QJsonArray sections;
     QString preferredMachine;
+    // Undefined means there was no selection. Null pins a legacy reporter
+    // without an ID, so a new installation at its alias requires a new choice.
+    QJsonValue preferredInstallation = QJsonValue::Undefined;
     FleetToolAction pendingAction;
     QJsonArray forms;
     bool busy = false;
@@ -327,7 +339,9 @@ private:
         for (int i = 0; i < rows.size(); ++i) {
             const auto row = rows.at(i).toObject();
             const auto cells = row.value("cells").toArray();
-            if (row.value("id").toString() == id) chosen = i;
+            if (row.value("id").toString()==id &&
+                (!requested || preferredInstallation.isUndefined() || row.value("machineID")==preferredInstallation))
+                chosen = i;
             for (int j = 0; j < titles.size(); ++j) {
                 const auto value = cells.at(j).toString();
                 auto *item = new QTableWidgetItem(value);
@@ -351,10 +365,9 @@ private:
         }
         if (!rows.isEmpty() && chosen>=0) table->setCurrentCell(chosen,0);
         else table->setCurrentCell(-1,-1);
-        if (section==0 && !busy) preferredMachine.clear();
         updateSelection();
         if (requested && chosen<0 && !busy) {
-            message->setText("The selected machine is unavailable in Management. Check its Fleet connection.");
+            message->setText("The selected machine is unavailable or its installation changed. Choose a machine to continue.");
             message->show();
         }
         if (section==0 && !busy && !pendingAction.operation.isEmpty()) {
@@ -378,6 +391,10 @@ private:
         const auto rows = sections.at(section).toObject().value("rows").toArray();
         const int index = table->currentRow();
         const auto row = index >= 0 && index < rows.size() ? rows.at(index).toObject() : QJsonObject{};
+        if (section==0 && !row.isEmpty()) {
+            preferredMachine=row.value("id").toString();
+            preferredInstallation=row.value("machineID");
+        }
         inspect->setVisible(onInspect && !TestProfile::interactive() && section==0);
         inspect->setEnabled(!busy && !row.isEmpty());
         const auto fallback = sections.at(section).toObject().value("empty").toString("No entries here yet.");
@@ -527,12 +544,15 @@ private:
         if (verb!="history" && !collect(form,args)) return;
         if (ticket != revision) return;
         if (form.contains("expectedTarget")) {
-            if (verb!="preview" || form.value("selectedUntil").toInteger()<=QDateTime::currentSecsSinceEpoch()) {
-                message->setText("This selection expired. Open a new report before reviewing.");
+            const auto target=form.value("expectedTarget").toString();
+            if (verb!="preview" || !FleetToolAction::id(target) || preferredInstallation!=target ||
+                preferredMachine!=args.value(1) || tabs->currentIndex()!=0 ||
+                (form.contains("selectedUntil") && form.value("selectedUntil").toInteger()<=QDateTime::currentSecsSinceEpoch())) {
+                message->setText("This selection expired or the machine changed. Choose the machine again before reviewing.");
                 message->show();
                 return;
             }
-            args << "--expected-id" << form.value("expectedTarget").toString();
+            args << "--expected-id" << target;
         }
         if (verb=="sync") { ask(args); return; }
         ask(args,[this,args,action,verb,ticket](const QJsonObject &result) {
@@ -581,9 +601,12 @@ private:
         QWidget::hideEvent(event);
     }
 public:
-    void selectMachine(const QString &machine,FleetToolAction action = {}) {
+    void selectMachine(const QString &machine,FleetToolAction action = {},
+                       const QJsonValue &installation = QJsonValue::Undefined) {
         if (machine.isEmpty()) return;
         preferredMachine = machine;
+        preferredInstallation = installation.isUndefined() && !action.machineID.isEmpty()
+            ? QJsonValue(action.machineID) : installation;
         pendingAction = std::move(action);
         if (tabs->count()) {
             const QSignalBlocker quiet(tabs);

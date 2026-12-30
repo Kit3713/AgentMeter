@@ -7,6 +7,7 @@ struct FleetSavedRoute: Identifiable, Equatable {
   let id: String, revision: String, host: String, target: String, tool: String, detail: String
   let filterBy: String?, filter: String?
   let liveOnly:Bool
+  let wholeSamples:Bool
 
   static func valid(_ name:String) -> Bool {
     name.utf8.count <= 48 && name.range(of:#"\A[a-z][a-z0-9_-]{0,47}\z"#,options:.regularExpression) != nil
@@ -45,6 +46,7 @@ struct FleetSavedRoute: Identifiable, Equatable {
     self.target = target
     self.tool = tool
     liveOnly = row["liveOnly"] as? Bool == true || args.contains("--sample") || args.contains("--plan-windows")
+    wholeSamples = tool == "storage writers" && args.contains("--whole-samples")
     detail = Self.describe(args)
     let query = row["query"] as? ObjectMap
     filterBy = query?["filterBy"] as? String

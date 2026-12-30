@@ -38,7 +38,18 @@ enum StorageEvidencePanels {
       ["at":end, "usedBytes":1_577_200_000_000, "allocatedBytes":393_600_000_000, "sameScope":true]
     ]
     footprint["history"] = history
-    footprint["balance"] = StorageBalance.report(history,period:nil,now:until,partial:false)
+    var balance = StorageBalance.report(history,period:nil,now:until,partial:false)
+    if var rise = balance["peak"] as? ObjectMap {
+      let activity: ObjectMap = ["from":start+1, "until":peak+1, "wholeSamples":true, "samples":720,
+                                 "hostWriteBytes":185_000_000_000, "aiWriteBytes":92_000_000_000,
+                                 "directWriteBytes":54_000_000_000, "childWriteBytes":38_000_000_000,
+                                 "measuredSeconds":43_200, "observerSeconds":21_600, "coveragePct":50,
+                                 "observerCoveragePct":25, "partial":true, "missingProcessSamples":3,
+                                 "ioKind":base["ioKind"] as? String ?? "storage"]
+      rise["observed"] = activity
+      balance["peak"] = rise
+    }
+    footprint["balance"] = balance
     footprint["at"] = end
     footprint["baselineAt"] = peak
     footprint["growthBytes"] = -1_000_000_000
@@ -82,14 +93,98 @@ enum StorageEvidencePanels {
       else { fatalError("Incomplete evidence panel") }
       precondition(StorageDriveDisplay(item:drive).dailyAverage != nil)
       precondition(StorageBalanceDisplay(item:balance).peak?["gapBytes"] as? Int == 100_000_000_000)
+      guard let activity = StorageBalanceDisplay(item:balance).peakActivity,
+            let route = activity.route else { fatalError("Missing writer interval") }
+      precondition(route.from == 1_798_243_081 && route.until == 1_798_329_481)
+      precondition(route.wholeSamples)
+      if managed {
+        let selection = FleetToolSelection.drill(route.remoteArguments,snapshot:report)
+        precondition(selection?.tool == "storage writers" && selection?.group == "chain")
+        precondition(selection?.since == String(route.from) && selection?.until == String(route.until))
+        precondition(selection?.filters["--whole-samples"] == "")
+        precondition(!route.remoteArguments.contains("--labels"))
+      } else {
+        precondition(route.arguments.contains("--labels") && route.arguments.contains("--whole-samples"))
+      }
       precondition(balance["gapBytes"] as? Int == -10_000_000_000)
       precondition((folder["alias"] == nil) == managed && build.resumable && build.rows.count == 2)
       precondition(build.topCategory?.contains("Swift intermediates") == true)
     }
     drive()
     space()
+    peakWriters()
     review()
     print("PASS • lifetime endurance, rounded writes, retained space and scoped Fleet scan review")
+  }
+
+  @MainActor static func peakWriters() {
+    var sample: ObjectMap = ["from":101, "until":401, "wholeSamples":true, "firstSample":161, "samples":5, "ioKind":"transfer",
+                             "hostWriteBytes":0, "coveragePct":100, "observerCoveragePct":72,
+                             "aiWriteBytes":60_000, "directWriteBytes":60_000, "childWriteBytes":NSNull(),
+                             "partial":true, "missingProcessSamples":2, "directOnly":true, "legacySamples":1]
+    func balance(_ observation:ObjectMap) -> StorageBalanceDisplay {
+      let peak: ObjectMap = ["from":100,"until":400,"gapBytes":500,"observed":observation]
+      return StorageBalanceDisplay(item:["state":"reported","from":100,"until":400,"gapBytes":500,"peak":peak])
+    }
+    let net = balance(sample)
+    precondition(net.peak == nil)
+    guard let activity = net.peakActivity, let route = activity.route else { fatalError("Missing same-period rise") }
+    precondition(activity.source.contains("5 samples"))
+    let rows = Dictionary(uniqueKeysWithValues:activity.rows)
+    precondition(rows["Host writes"] == DiskFormat.bytes(0) + " · " + DiskFormat.percent(100) + " coverage")
+    precondition(rows["AI transfers"]?.contains(DiskFormat.percent(72)) == true)
+    precondition(rows["Child processes"] == "—")
+    for note in ["network","Partial coverage","2 missing","totals only","Child tracking"] {
+      precondition(activity.limitations?.contains(note) == true)
+    }
+    let regular = ["storage","writers","--since","101","--until","401","--by","chain",
+                   "--labels","--limit","100","--json"]
+    precondition(route.arguments == regular + ["--whole-samples"])
+    let plain = StorageWriterRoute(["from":101,"until":401])!
+    precondition(!plain.wholeSamples && plain.arguments == regular && plain.id != route.id)
+    let parsed = try? StorageWriterReport.Selection(Array(route.arguments.dropFirst(2)),now:400)
+    precondition(parsed?.wholeSamples == true && parsed?.range.period == 101..<401)
+    let previous = try? StorageWriterReport.Selection(Array(plain.arguments.dropFirst(2)),now:400)
+    precondition(previous?.wholeSamples == false)
+    let key = "0123456789abcdef"
+    let run = route.focusing(["key":key])!
+    precondition(run.wholeSamples && run.by == .run && run.remoteArguments.contains("--whole-samples"))
+    precondition(run.remoteArguments.suffix(4).elementsEqual(["--filter-by","chain","--filter",key]))
+    precondition(FleetToolSelection.drill(route.remoteArguments,snapshot:["from":100,"until":400]) == nil)
+    let report: ObjectMap = ["from":101,"until":401,"by":"chain","rows":[ObjectMap](),"summary":sample]
+    var complete = report
+    complete["wholeSamples"] = true
+    precondition(StorageWriterRoute(snapshot:complete).wholeSamples)
+    precondition(StorageWriterDocument(complete,route:route) != nil && StorageWriterDocument(complete,route:plain) == nil)
+    precondition(StorageWriterDocument(report,route:plain) != nil && StorageWriterDocument(report,route:route) == nil)
+    for bad: Any in [1,"true",NSNull()] {
+      var malformed = report
+      malformed["wholeSamples"] = bad
+      precondition(StorageWriterDocument(malformed,route:route) == nil && StorageWriterRoute(malformed) == nil)
+    }
+    let wrongCache = StorageWriterModel(route:route,cached:report) { _ in fatalError("Unexpected read") }
+    let matching = StorageWriterModel(route:route,cached:complete) { _ in fatalError("Unexpected read") }
+    precondition(wrongCache.report == nil && matching.report != nil)
+    var remote = [[String]]()
+    let managed = StorageWriterModel(snapshot:complete) { remote.append($0) }
+    managed.group(.job)
+    managed.load(run)
+    precondition(remote.count == 2 && remote.allSatisfy { args in
+      args.filter { $0 == "--whole-samples" }.count == 1 && !args.contains("--labels")
+    })
+    sample["ioKind"] = "storage"
+    sample["comparison"] = "inclusive-children"
+    let linux = balance(sample).peakActivity
+    precondition(linux?.limitations?.contains("count child writes twice") == true)
+    precondition(linux?.rows.contains(where:{ $0.0 == "AI process writes" }) == true)
+    sample["until"] = NSNull()
+    precondition(balance(sample).peakActivity?.route == nil)
+    sample["until"] = 101
+    precondition(balance(sample).peakActivity?.route == nil)
+    precondition(balance(["from":101,"until":401,"samples":0,"hostWriteBytes":0]).peakActivity == nil)
+    precondition(balance(["hostWriteBytes":NSNull()]).peakActivity == nil)
+    precondition(balance(["hostWriteBytes":0]).peakActivity != nil)
+    precondition(StorageBalanceDisplay(item:["state":"reported","peak":["gapBytes":500]]).peakActivity == nil)
   }
 
   static func drive() {
@@ -199,7 +294,8 @@ enum StorageEvidencePanels {
                               "--source","cached","--json"])
         let meta: ObjectMap = ["host":"demo", "machineID":machine, "platform":"Linux", "permission":"storage",
                                "source":"cached", "sampledAt":now, "expiresAt":now+600, "freshUntil":now+90, "stale":stale]
-        return ["tool":"storage", "fleet":meta, "folders":["folders":[["id":folder]]]]
+        let progress: ObjectMap = ["state":"in-progress","resumable":true]
+        return ["tool":"storage", "fleet":meta, "folders":["folders":[["id":folder,"analysis":progress] as ObjectMap]]]
       }
     }
     func settle(_ ready: () -> Bool) {
@@ -208,6 +304,14 @@ enum StorageEvidencePanels {
       precondition(ready())
     }
     let demo = Reporter()
+    let pin = FleetPanelChoice(host:"demo",machineID:demo.machine)
+    let selected:ObjectMap = ["id":"demo","machineID":demo.machine]
+    let replacement:ObjectMap = ["id":"demo","machineID":String(repeating:"d",count:32)]
+    let local:ObjectMap = ["id":"@local"]
+    precondition(pin.match(in:[local,selected])?["id"] as? String == "demo")
+    precondition(pin.match(in:[local]) == nil && pin.match(in:[local,replacement]) == nil)
+    precondition(pin.match(in:[selected,replacement]) == nil)
+    precondition(FleetPanelChoice(host:"demo",machineID:nil).match(in:[local,selected]) == nil)
     let model = FleetToolModel(.init(host:"demo",page:.storage),query:demo.query)
     func read() {
       model.start()
@@ -221,6 +325,11 @@ enum StorageEvidencePanels {
     var host: ObjectMap = ["id":"demo", "machineID":demo.machine, "actions":[form]]
     let fields = review.prefill(host)?["fields"] as? [ObjectMap]
     precondition(fields?.first?["locked"] as? Bool == true && fields?.first?["value"] as? String == demo.folder)
+    let extended:ObjectMap = ["arguments":["preview","demo","folder-scan"],
+                              "fields":[["label":"ID"],["label":"Time budget","value":"5000"]]]
+    let continued = review.prefill(["id":"demo","machineID":demo.machine,"actions":[extended]])
+    let budget = (continued?["fields"] as? [ObjectMap])?.last
+    precondition(budget?["value"] as? String == "30000" && budget?["locked"] as? Bool != true)
     guard let schedule = model.folderScheduleReview(demo.folder,generation:ticket) else { fatalError("Missing schedule review") }
     let cadence: ObjectMap = ["arguments":["preview","demo","folder-schedule"],
                              "fields":[["label":"Folder ID"] as ObjectMap,["label":"Interval","choices":["off","6","24"]]]]

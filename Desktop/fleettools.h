@@ -98,6 +98,7 @@ private:
     QCheckBox *cacheMode = new QCheckBox(tr("Use cached reports only"));
     qint64 lastLive = 0;
     bool sharedVisible = false;
+    bool sharedOnly = false;
     bool expanded() const { return !visit || optionsButton->isChecked(); }
     bool readableRoute() const {
         if (!visit) return true;
@@ -122,6 +123,20 @@ private:
 
     QJsonObject machinePage() const {
         return dashboard.value("pages").toObject().value(area+"/"+page).toObject();
+    }
+    bool scopeUnavailable() const {
+        const auto scope=choice().value("permission");
+        if (!visit || !scope.isString()) return false;
+        // A secondary report can use a different scope from this page's
+        // primary report. Check the selected report's scope across the catalog.
+        const auto pages=dashboard.value("pages").toObject();
+        for (auto it=pages.constBegin();it!=pages.constEnd();++it) {
+            const auto row=it.value().toObject();
+            const auto access=row.value("access");
+            if (row.value("permission")==scope && (access=="blocked" || access=="denied" || access=="expired"))
+                return true;
+        }
+        return false;
     }
     bool matchesPage(const QJsonObject &item) const {
         if (!visit) return true;
@@ -152,7 +167,8 @@ private:
         if (base.isEmpty() || args.mid(0,base.size())!=base) return result;
         for (qsizetype i=base.size();i<args.size();++i) {
             const auto key=args.at(i);
-            if ((key=="--details" || key=="--latest") && item.value("switches").toArray().contains(key))
+            if ((key=="--details" || key=="--latest" || (name=="storage writers" && key=="--whole-samples")) &&
+                item.value("switches").toArray().contains(key))
                 result.filters[key]=QString();
             else if (i+1<args.size() && key=="--since" && item.value("range").toBool() &&
                      QStringList{"1h","6h","24h","7d","30d","90d"}.contains(args.at(i+1)))
@@ -168,6 +184,7 @@ private:
 
     bool autoRead() const {
         if (!visit || visit->cachedOnly || !direct || !readableRoute() || saved.active() || liveOnly() ||
+            selected.name=="@shared" || scopeUnavailable() ||
             selected.name=="lab devices" || selected.name=="index verify" || identity.isEmpty() ||
             dashboard.value("machineID")!=identity) return false;
         const auto item=choice();
@@ -188,7 +205,7 @@ private:
     void visitControls() {
         if (!visit) return;
         const auto access=choice().value("access").toString();
-        visitButton->setVisible(direct && !identity.isEmpty() && readableRoute() &&
+        visitButton->setVisible(direct && !identity.isEmpty() && readableRoute() && !scopeUnavailable() &&
                                 (visit->active() || (!liveOnly() && !saved.active() &&
                                  (access=="authorized" || access=="unknown") && (expanded() || (report.isEmpty() && !running)))));
         visitButton->setEnabled(!running && !review);
@@ -345,7 +362,7 @@ private:
         if (!filters->isEnabled() || !isVisible() || saved.active() || filterSheet) return;
         const auto rows = report.value("display").toObject().value("rows").toArray();
         auto *dialog = new FleetFiltersDialog(this,host,choice(),rows,selected.filters,selected.group,
-                                               selected.metric,selected.since,selected.until);
+                                               selected.metric,selected.since,selected.until,visit && !visit->cachedOnly);
         filterSheet = dialog;
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         connect(dialog,&QDialog::finished,this,[this,dialog,ticket=revision](int code) {
@@ -440,6 +457,10 @@ private:
         for (int i = writers ? 2:1; i < args.size(); ++i) {
             const auto flag = args.at(i);
             if (flag == "--json") continue;
+            if (writers && flag=="--whole-samples" && !fields.contains(flag)) {
+                fields.insert(flag,QString());
+                continue;
+            }
             if (!valid.contains(flag) || fields.contains(flag) || ++i >= args.size()) return;
             const auto value = args.at(i);
             if (value.isEmpty() || value.startsWith('-') || value.size()>128 || value.contains(QChar::Null)) return;
@@ -460,6 +481,7 @@ private:
         next.group = fields.value("--by");
         next.filterBy = fields.value("--filter-by");
         next.filter = fields.value("--filter");
+        if (fields.contains("--whole-samples")) next.filters.insert("--whole-samples",QString());
         for (const auto &key : {"--bucket","--timezone"})
             if (selected.filters.contains(key)) next.filters[key] = selected.filters.value(key);
         const auto nextArgs = arguments(next);
@@ -502,7 +524,7 @@ private:
         contact->setEnabled(allowed && direct && readableRoute() && current.value("access")!="blocked");
         refresh->setEnabled(!running);
         views->setEnabled(editable && !running && !identity.isEmpty());
-        reviewAction->setVisible(!actions.isEmpty() && !identity.isEmpty());
+        reviewAction->setVisible(!sharedOnly && !actions.isEmpty() && !identity.isEmpty());
         filters->setVisible(editable && (current.value("range").toBool() || !FleetFiltersDialog::fields(current).isEmpty()));
         filters->setEnabled(!running && !identity.isEmpty());
         filterLabel();
@@ -547,7 +569,7 @@ private:
             reportSelector->setVisible(expanded() || needsChoice || !previous.isEmpty() || saved.active());
             reportFilters->setVisible(expanded() || needsChoice);
             optionsButton->setVisible(!identity.isEmpty());
-            views->setVisible(expanded() && !identity.isEmpty());
+            views->setVisible(expanded() && !identity.isEmpty() && !sharedOnly);
             accessButton->setVisible(expanded() && !identity.isEmpty());
             exportFile->setVisible(expanded() && !report.isEmpty() && current.value("csv").toBool() && !liveOnly());
             refresh->setVisible(expanded() || selected.name!="storage" || report.isEmpty());
@@ -585,12 +607,22 @@ private:
 
     void reload() {
         const auto wanted = host.isEmpty() ? initialHost : host;
+        // Only a dashboard pinned to this installation can keep its filters.
+        // A temporary route change must never turn a drill into a default query.
+        const bool retain=visit && dashboard.value("mode")=="managed" && dashboard.value("enrolled").toBool() &&
+            host==dashboard.value("host").toString() && !selected.name.isEmpty() &&
+            validID(machines->currentData(Qt::UserRole+1).toString(),32) &&
+            machines->currentData(Qt::UserRole+1).toString()==dashboard.value("machineID").toString();
+        const auto expected=retain ? operation() : QStringList{};
         reset();
         direct = false;
         identity.clear();
         choices = {};
         actions = {};
-        previous.clear();
+        if (!retain) {
+            previous.clear();
+            if (visit) saved={};
+        }
         reason.clear();
         const QSignalBlocker quiet(machines);
         machines->clear();
@@ -609,7 +641,7 @@ private:
             machines->setItemData(1,dashboard.value("role").toString(),Qt::UserRole+2);
             machines->setItemData(1,dashboard.value("platform").toString(),Qt::UserRole+3);
             machines->setCurrentIndex(1);
-            selectMachine();
+            selectMachine(retain,expected);
             return;
         }
         ask({"manage","list","--json"},tr("Reading cached inventory…"),[this,wanted](const auto &result) {
@@ -634,7 +666,7 @@ private:
         });
     }
 
-    void selectMachine() {
+    void selectMachine(bool retain=false, const QStringList &expected={}) {
         const auto name = machines->currentData().toString();
         const auto id = machines->currentData(Qt::UserRole+1).toString();
         if (!validName(name)) { reload(); return; }
@@ -647,8 +679,8 @@ private:
         choices = {};
         actions = {};
         reason.clear();
-        previous.clear();
-        ask({"manage","tools",name,"--json"},tr("Checking local permissions…"),[this,id](const auto &catalog) {
+        if (!retain) previous.clear();
+        ask({"manage","tools",name,"--json"},tr("Checking local permissions…"),[this,id,retain,expected](const auto &catalog) {
             choices = available(catalog);
             QString first, exact;
             for (const auto &raw : std::as_const(choices)) {
@@ -662,14 +694,16 @@ private:
                 }
             }
             if (choices.isEmpty()) { status(tr("No report catalog is available.")); return; }
-            if (visit) {
+            if (visit && sharedOnly) {
+                selected=Selection::initial("@shared");
+            } else if (visit && !retain) {
                 const auto preferred=machinePage().value("tool").toString();
                 const auto item=find(preferred);
                 selected=initialChoice(item.contains("arguments") ? preferred : exact);
-            } else if (find(selected.name).isEmpty()) {
+            } else if (!visit && find(selected.name).isEmpty()) {
                 if (first.isEmpty()) first = !find("storage").isEmpty() ? QStringLiteral("storage") : key(choices.first().toObject());
                 selected = Selection::initial(exact.isEmpty() ? first:exact);
-            } else selected = Selection::initial(selected.name); // Never carry private group IDs to another machine.
+            } else if (!visit) selected = Selection::initial(selected.name); // Never carry private group IDs to another machine.
             if (catalog.value("host")==host && catalog.value("enrolled").toBool() &&
                 validID(id,32) && catalog.value("machineID")==id) {
                 identity = id;
@@ -678,8 +712,20 @@ private:
             } else if (visit) {
                 visit->stop();
                 choices={};
+                previous.clear();
+                saved={};
+                selected=Selection::initial("@shared");
                 controls();
                 status(tr("Access changed. Refresh the machine list to check this installation."));
+                return;
+            }
+            if (retain && selected.name!="@shared" &&
+                (choice().isEmpty() || (!expected.isEmpty() && operation()!=expected))) {
+                previous.clear();
+                saved={};
+                selected=Selection::initial("@shared");
+                controls();
+                status(tr("The selected report or its filters are unavailable. Choose another report."));
                 return;
             }
             if (!direct) reason = catalog.value("reason").toString(tr("Check enrollment and the machine identity in Fleet management."));
@@ -778,6 +824,11 @@ private:
                 status(tr("Report expired or did not match this machine and tool. Check access and try again."));
                 return;
             }
+            const bool whole = saved.active() ? saved.wholeSamples : selected.filters.contains("--whole-samples");
+            if (selected.name=="storage writers" && !DiskWidgets::WriterRoute::matchesSampling(value,whole)) {
+                status(tr("The writer report used a different sampling mode. Refresh with a compatible reporter."));
+                return;
+            }
             report = value;
             if (!selected.filter.isEmpty() || !saved.filter.isEmpty()) {
                 report["filter"] = saved.active() ? saved.filter : selected.filter;
@@ -791,6 +842,16 @@ private:
         },[this,automatic,fallback](const QString &error) {
             if (automatic) {
                 visit->stop();
+                // A failed request may be a withdrawn grant. Do not retry a
+                // live request using the receipt that preceded the failure.
+                const auto scope=choice().value("permission");
+                for (qsizetype i=0;i<choices.size();++i) {
+                    auto item=choices.at(i).toObject();
+                    if (item.value("permission")==scope && item.value("access")=="authorized") {
+                        item["access"]="unknown";
+                        choices.replace(i,item);
+                    }
+                }
                 read({},true,tr("Live read unavailable. %1").arg(error));
                 return;
             }
@@ -1310,21 +1371,32 @@ public:
         setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Expanding);
     }
     void updateDashboard(const QJsonObject &row) {
-        if (!visit || !Dashboard::sameRoute(dashboard,row)) return;
+        if (!visit || !Dashboard::sameMachine(dashboard,row)) return;
+        const bool changed=!Dashboard::sameRoute(dashboard,row);
+        const auto previousPage=machinePage();
+        const auto previousReport=dashboard.value("sharedReport");
         dashboard=row;
         displaySource();
-        const auto access=machinePage().value("access").toString();
-        if (!report.isEmpty() && machinePage().value("permission")==choice().value("permission") &&
-            (access=="blocked" || access=="denied" || access=="expired")) {
+        if (changed) {
+            visit->stop();
+            reload();
+            return;
+        }
+        if (scopeUnavailable() && (!report.isEmpty() || running || review || filterSheet)) {
             visit->stop();
             reset();
             enable();
             status(tr("Report access changed. Check Fleet permissions before reading again."));
             return;
         }
-        if (sharedVisible && !running) showShared();
+        if (sharedVisible && !running && (previousPage!=machinePage() || previousReport!=dashboard.value("sharedReport")))
+            showShared();
     }
     QString selectedMachine() const { return host; }
+    QJsonValue selectedInstallation() const {
+        const auto id=machines->currentData(Qt::UserRole+1).toString();
+        return id.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(id);
+    }
     FleetToolAction selectedAction() const { return handoff; }
     FleetToolsPanel(QWidget *parent, QString machine, QString initialArea, QString initialPage,
                     Return close, Query request = {}, ChooseFile exportDestination = {})
@@ -1525,6 +1597,8 @@ public:
             if (index<0) return;
             previous.clear();
             selected = initialChoice(tools->currentData().toString());
+            sharedOnly=visit && selected.name=="@shared";
+            if (sharedOnly) visit->stop();
             read();
         });
         connect(sections,&QComboBox::currentTextChanged,this,[this](const QString &name) {

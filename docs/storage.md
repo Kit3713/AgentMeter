@@ -97,6 +97,8 @@ agentmeter storage audit --seconds 10 --start --json
 
 For a cleanup followed by a build spike, check [Where space changed and retained build files](storage-folders.md#investigate-a-rise-in-occupied-space). The `footprint.balance` object includes the signed difference for the selected complete inventories and, where present, a `peak` covering the largest unexplained rise. The same evidence is available on an authorized Fleet reporter.
 
+**Explore writers** in the inventory details keeps both endpoints and omits any sample crossing the opening boundary. The CLI equivalent uses the returned `observed.from` and `observed.until` values with `storage writers --since START --until END --whole-samples --by chain`. Normal chart ranges continue grouping by sample end. A large process byte count and a similar change in occupied space can be coincidental. Use a project inventory as additional evidence.
+
 ```sh
 agentmeter storage footprint scan --json
 agentmeter storage footprint --json

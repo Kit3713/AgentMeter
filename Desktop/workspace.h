@@ -196,9 +196,9 @@ class Panels final : public QWidget {
 
 public:
     FleetControlPanel::Inspect inspect;
-    void selectMachine(const QString &machine, FleetToolAction action) {
+    void selectMachine(const QString &machine, FleetToolAction action, const QJsonValue &installation) {
         if (auto *panel = static_cast<FleetControlPanel *>(views.value(Page::Management)))
-            panel->selectMachine(machine,std::move(action));
+            panel->selectMachine(machine,std::move(action),installation);
     }
     explicit Panels(QWidget *parent = nullptr) : QWidget(parent)
     {

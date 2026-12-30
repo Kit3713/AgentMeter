@@ -121,6 +121,9 @@ def report_options(row):
     if row["name"] in {"impact", "disk"}:
         assert "--details" in row["switches"] and row["permission"] == "insights"
         assert set(row["unavailableSwitches"]) <= {"--details"}
+    elif row["name"] == "storage writers":
+        assert "--whole-samples" in row["switches"] and row["permission"] == "storage"
+        assert set(row["unavailableSwitches"]) <= {"--whole-samples"}
     else:
         assert set(row["unavailableSwitches"]) <= live
     assert all(v.strip() for v in row["unavailableSwitches"].values())

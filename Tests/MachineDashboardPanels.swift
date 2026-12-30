@@ -14,6 +14,8 @@ final class MachineDashboardPanels {
   var wrongResult = false
   var drop = false
   var failLive = false
+  var denyLive = false
+  var omitStorageRange = false
   private let lock = NSLock()
   private var log = [[String]]()
   var requests:[[String]] {
@@ -110,6 +112,7 @@ final class MachineDashboardPanels {
       let tools = FleetToolQuery.Name.allCases.map { name -> ObjectMap in
         var tool = name.catalog
         tool["access"] = access
+        if omitStorageRange && name == .storage { tool["range"] = false }
         if access == "authorized" { tool["expiresAt"] = now+600 }
         return tool
       }
@@ -126,6 +129,7 @@ final class MachineDashboardPanels {
     let source = options.values["--source"] ?? ""
     precondition(["live","cached"].contains(source) && options.values["--expected-id"] == id)
     if access != "authorized" && source == "cached" || noCache && source == "cached" { throw FleetTools.cacheMiss }
+    if denyLive && source == "live" { throw FleetOperator.denied }
     if failLive && source == "live" { throw EngineFailure("No connection.") }
     let sampled = source == "live" ? now : now-180
     let meta:ObjectMap = ["host":"msi","machineID":wrongResult ? replacement:id,"platform":"Windows",
@@ -226,6 +230,22 @@ extension MachineDashboardPanels {
     store.inspector = Store()
     store.chooseMachine(builder.id)
     precondition(store.page == .storage && store.frozen == nil && store.inspector == nil)
+    store.navigate(.performance)
+    let search = MachineReportFind()
+    search.attach(store)
+    precondition(store.canFindSession)
+    store.requestSessionSearch()
+    precondition(search.requested && !store.findRequested && store.page == .performance)
+    store.chooseMachine(msi.id)
+    precondition(!store.canFindSession)
+    let otherSearch = MachineReportFind()
+    otherSearch.attach(store)
+    search.detach(store)
+    store.requestSessionSearch()
+    precondition(otherSearch.requested && store.page == .performance)
+    store.navigate(.storage)
+    precondition(!store.canFindSession)
+    store.chooseMachine(builder.id)
     let shared = builder.display(.storage)?["rows"] as? [ObjectMap] ?? []
     precondition(shared.contains { $0["title"] as? String == "Child tools" && $0["value"] as? String == "5.0 MB/s" })
     precondition(demo.requests.isEmpty)
@@ -320,6 +340,70 @@ extension MachineDashboardPanels {
       let noRead = open(denied.machines.active!,store:denied,fixture:observed)
       precondition(observed.live == 4 && noRead.snapshot == nil && !noRead.automaticRead(at:observed.now))
     }
+    // A verified refusal must survive a delayed catalog update and a filter
+    // change, regardless of whether the previous selection had cached bytes.
+    for (access,noCache) in [("authorized",false),("authorized",true),("unknown",true)] {
+      let peer = MachineDashboardPanels()
+      peer.access = access
+      peer.noCache = noCache
+      peer.denyLive = true
+      let screen = peer.dashboard(.storage)
+      let host = screen.machines.active!
+      screen.machines.authorize(.init(target:host.id,requested:peer.now),now:peer.now)
+      let rejected = open(host,store:screen,fixture:peer)
+      precondition(peer.live == 1 && screen.machines.consent == nil && rejected.snapshot == nil)
+      precondition(rejected.message == FleetOperator.denied.message && !rejected.automaticRead(at:peer.now))
+      precondition(peer.requests.last == ["manage","tools","msi","--json"])
+      rejected.range("30d")
+      settle(rejected)
+      precondition(peer.live == 1 && rejected.snapshot == nil)
+    }
+    let routes = MachineDashboardPanels()
+    let screen = routes.dashboard(.storage)
+    let report = open(screen.machines.active!,store:screen,fixture:routes)
+    let first = report.selection
+    var selected = first
+    selected.since = "30d"
+    report.select(selected,drill:true)
+    settle(report)
+    precondition(screen.previousReport === report && report.canExport)
+    let savedRequest = routes.requests.suffix(2).first!
+    routes.offline = true
+    screen.machines.replace(routes.roster(),now:routes.now)
+    report.refreshRoute()
+    settle(report)
+    precondition(report.selection == selected && report.path == [first] && !report.canContact)
+    precondition(report.evidence?["source"] as? String == "cached" && routes.live == 2)
+    precondition(routes.requests.suffix(2).elementsEqual([["manage","tools","msi","--json"],savedRequest]))
+    routes.omitStorageRange = true
+    report.refreshRoute()
+    settle(report)
+    precondition(report.snapshot == nil && routes.requests.last == ["manage","tools","msi","--json"])
+    routes.omitStorageRange = false
+    routes.offline = false
+    screen.machines.replace(routes.roster(),now:routes.now)
+    report.refreshRoute()
+    settle(report)
+    precondition(report.selection == selected && routes.live == 3)
+    screen.goBack()
+    settle(report)
+    precondition(report.selection == first && screen.previousReport == nil && routes.live == 4)
+    // Switching to Shared while a cache read is queued cancels its live
+    // continuation. The next catalog read is a barrier on the same queue.
+    report.range("30d")
+    report.sharedOnly = true
+    precondition(!report.canExport && report.snapshot == nil && !report.automaticRead(at:routes.now))
+    report.refreshRoute()
+    settle(report)
+    precondition(report.sharedOnly && !report.canExport && routes.live == 4)
+    report.sharedOnly = false
+    report.select(selected,drill:true)
+    settle(report)
+    routes.replaced = true
+    screen.machines.replace(routes.roster(),now:routes.now)
+    report.refreshRoute()
+    precondition(screen.previousReport == nil && report.selection.tool.isEmpty && report.path.isEmpty)
+    precondition(report.snapshot == nil && report.machineID.isEmpty && routes.live == 5)
     let periodic = MachineDashboardPanels()
     let shown = periodic.dashboard(.liveIO)
     let current = shown.machines.active!

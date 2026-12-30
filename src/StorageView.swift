@@ -307,7 +307,22 @@ struct StorageDriveDisplay {
     }
   }
   var observationRows: [(String, String)] {
+    StorageActivityDisplay(context: observed).rows
+  }
+  var observationNote: String {
     let context = observed
+    guard !context.isEmpty else { return "" }
+    let partial = DiskFormat.processCoverage(context).map { $0 + ". " } ?? ""
+    let transfer = context["ioKind"] as? String == "transfer" ? "Transfers can include network activity. " : ""
+    return partial + transfer + "Whole-machine counters can span several drives. Wear cannot be assigned to AI."
+  }
+}
+
+/// A device reading and a pair of scans can each carry an independent
+/// whole-machine observation. Never substitute the selected period's totals.
+struct StorageActivityDisplay {
+  let context: [String: Any]
+  var rows: [(String, String)] {
     guard !context.isEmpty else { return [] }
     func measure(_ amount: String, _ coverage: String) -> String {
       DiskFormat.bytes(context[amount]) + " · " + DiskFormat.percent(context[coverage]) + " coverage"
@@ -319,12 +334,35 @@ struct StorageDriveDisplay {
             ("Direct apps", DiskFormat.bytes(context["directWriteBytes"])),
             ("Child processes", DiskFormat.bytes(context["childWriteBytes"]))]
   }
-  var observationNote: String {
-    let context = observed
-    guard !context.isEmpty else { return "" }
-    let partial = DiskFormat.processCoverage(context).map { $0 + ". " } ?? ""
-    let transfer = context["ioKind"] as? String == "transfer" ? "Transfers can include network activity. " : ""
-    return partial + transfer + "Whole-machine counters can span several drives. Wear cannot be assigned to AI."
+  var source: String {
+    var parts = ["Whole-machine archive"]
+    if let samples = context["samples"] as? Int {
+      parts.append(samples.formatted() + (samples == 1 ? " sample" : " samples"))
+    }
+    if let seconds = DiskFormat.value(context["measuredSeconds"]), seconds > 0 {
+      parts.append(DiskFormat.duration(seconds) + " host")
+    }
+    if let seconds = DiskFormat.value(context["observerSeconds"]), seconds > 0 {
+      parts.append(DiskFormat.duration(seconds) + " apps")
+    }
+    return parts.joined(separator: " · ")
+  }
+  var limitations: String? {
+    var notes = [String]()
+    if let coverage = DiskFormat.processCoverage(context) { notes.append(coverage + ".") }
+    if context["ioKind"] as? String == "transfer" { notes.append("Transfers can include network activity.") }
+    if context["comparison"] as? String == "inclusive-children" {
+      notes.append("Older Linux counters can count child writes twice.")
+    }
+    if context["directOnly"] as? Bool == true { notes.append("Child tracking was off for some samples.") }
+    if (context["legacySamples"] as? Int ?? 0) > 0 { notes.append("Some samples have totals only.") }
+    return notes.isEmpty ? nil : notes.joined(separator: " ")
+  }
+  var route: StorageWriterRoute? {
+    // The reporter supplies the exact half-open writer query. Scan times
+    // use different boundaries, so do not build a route from the peak itself.
+    guard DiskFormat.value(context["from"]) != nil, DiskFormat.value(context["until"]) != nil else { return nil }
+    return StorageWriterRoute(context)
   }
 }
 
@@ -345,6 +383,17 @@ struct StorageBalanceDisplay {
           let rise = DiskFormat.value(peak["gapBytes"]), rise > 0,
           let net = DiskFormat.value(item["gapBytes"]), rise > net else { return nil }
     return peak
+  }
+  var peakActivity: StorageActivityDisplay? {
+    // A rise equal to the net change is redundant on the compact card,
+    // but the observation for that interval is still useful in Details.
+    guard reported, let peak = item["peak"] as? StorageRow,
+          let observed = peak["observed"] as? StorageRow,
+          observed["samples"] as? Int != 0,
+          ["hostWriteBytes","aiWriteBytes","directWriteBytes","childWriteBytes"].contains(where: {
+            (DiskFormat.value(observed[$0]) ?? -1) >= 0
+          }) else { return nil }
+    return StorageActivityDisplay(context: observed)
   }
 }
 
@@ -379,7 +428,7 @@ struct StorageBuildDisplay {
   }
   var basis: String {
     switch item["basis"] as? String {
-    case "footprint": return "Largest recent rise outside known AI folders"
+    case "footprint": return "Largest recent unexplained increase"
     case "previous-scan": return "Since the previous scan"
     case "last-day": return "24 hours before the scan"
     default: return "File creation period"
@@ -1074,8 +1123,8 @@ struct StorageView: View {
           balanceFigure("Difference", rows[2].1, accent: true)
             .help("Change in home volume usage minus the change in known AI folder allocation.")
           if let peak = balance.peak {
-            balanceFigure("Peak rise", DiskFormat.signedBytes(peak["gapBytes"]), accent: true)
-              .help("Largest rise in the difference · " + displayDates.period(peak["from"], peak["until"]))
+            balanceFigure("Peak gap", DiskFormat.signedBytes(peak["gapBytes"]), accent: true)
+              .help("Largest unexplained increase · " + displayDates.period(peak["from"], peak["until"]))
           }
         }
       } else {
@@ -1086,12 +1135,12 @@ struct StorageView: View {
       note((balance.stale ? "Stale · " : "") + count + dates, warning: balance.stale)
       if reviewBuilds == nil {
         if let peak = balance.peak {
-          reading("Largest rise in difference", DiskFormat.signedBytes(peak["gapBytes"]), color: DiskFormat.capacity)
+          reading("Largest unexplained increase", DiskFormat.signedBytes(peak["gapBytes"]), color: DiskFormat.capacity)
           note(displayDates.period(peak["from"], peak["until"]))
           reading("Home used during rise", DiskFormat.signedBytes(peak["homeUsedChangeBytes"]))
           reading("AI folders during rise", DiskFormat.signedBytes(peak["toolChangeBytes"]))
         }
-        note("The difference subtracts known AI folder changes from home usage changes. Shared blocks and other apps can affect it. It cannot identify which app used the space.")
+        note("The difference is the change in home volume usage minus the change in known AI folders. The largest unexplained increase is the biggest positive difference while home usage grew. Shared blocks and other apps can affect it.")
       }
       if !balance.verified || (balance.peak != nil && balance.peak?["scopeVerified"] as? Bool != true) {
         note("Older scans could not confirm the same home volume.", warning: true)
@@ -1179,6 +1228,29 @@ struct StorageView: View {
     let rows = displayDates.scheduleRows(rule)
     return ForEach(rows.indices, id: \.self) { index in reading(rows[index].0, rows[index].1) }
   }
+  @ViewBuilder private func peakActivity(_ activity: StorageActivityDisplay) -> some View {
+    Divider()
+    HStack {
+      Text("Activity during the peak gap").font(.headline)
+      Spacer()
+      if let route = activity.route,
+         !readOnly || FleetToolSelection.drill(route.remoteArguments, snapshot: overview.data) != nil {
+        Button("Explore writers") {
+          footprintOpen = false
+          openWriters(route)
+        }.buttonStyle(.link)
+          .help("Inspect process chains over this exact interval on the selected computer.")
+      }
+    }
+    if let interval = activity.route {
+      note(displayDates.period(interval.from, interval.until))
+    }
+    note(activity.source)
+    let rows = activity.rows
+    ForEach(rows.indices, id: \.self) { i in reading(rows[i].0, rows[i].1) }
+    if let limits = activity.limitations { note(limits, warning: true) }
+    note("These counters can span multiple drives. They cannot establish how much space the files retained or which process caused the increase.")
+  }
   private var footprintDetails: some View {
     let snapshot = overview.footprint
     let rows = snapshot["rows"] as? [StorageRow] ?? []
@@ -1196,7 +1268,9 @@ struct StorageView: View {
         }
         Divider()
         if let item = snapshot["balance"] as? StorageRow {
-          spaceBalance(StorageBalanceDisplay(item: item))
+          let balance = StorageBalanceDisplay(item: item)
+          spaceBalance(balance)
+          if let activity = balance.peakActivity { peakActivity(activity) }
           Divider()
           Text("Latest scan").font(.headline)
         }
@@ -1548,7 +1622,8 @@ struct StorageView: View {
         .help("Review a scan of this registered folder in Fleet Management.")
     } else if !readOnly {
       Button(resume ? "Continue scan" : "Scan now") {
-        refresh(["folders", "scan", "--id", selection, "--labels"],
+        let extra = resume ? ["--budget-ms","30000"] : []
+        refresh(["folders", "scan", "--id", selection, "--labels"] + extra,
                 operation: resume ? "Continuing the folder scan…" : "Measuring folder sizes…")
       }
     }
@@ -1557,7 +1632,7 @@ struct StorageView: View {
     if let status = evidence.status {
       note(status + " · " + evidence.progress, warning: true)
       if evidence.resumable {
-        note("Each scan checks a limited batch. Continue to include more files.")
+        note("Continue for up to 30 seconds at a time. Progress is saved between passes.")
       }
     }
     reading("Space on new files", evidence.created, color: DiskFormat.capacity)

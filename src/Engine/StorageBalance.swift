@@ -41,16 +41,27 @@ enum StorageBalance {
   }
 
   static func history(_ points:[StorageFootprint.Point]) -> [ObjectMap] {
-    var last:StorageFootprint.Point?
+    // A missing field cannot erase an earlier known identity or prove
+    // continuity. A confirmed change starts a new baseline for both fields.
+    var knownVolume:UInt64?, knownCapacity:Int?
+    var previousComplete = false
     return points.map { point in
       var record = point.json
-      if let before = last {
-        let sameVolume = before.volume.flatMap { a in point.volume.map { $0 == a } }
-        let sameCapacity = before.capacity.flatMap { a in point.capacity.map { $0 == a } }
-        if sameVolume == false || sameCapacity == false { record["sameScope"] = false }
-        else if sameVolume == true && sameCapacity == true { record["sameScope"] = true }
+      let volume = point.volume.flatMap { $0 > 0 ? $0 : nil }
+      let capacity = point.capacity.flatMap { $0 > 0 ? $0 : nil }
+      let complete = volume != nil && capacity != nil
+      let changedVolume = knownVolume.flatMap { prior in volume.map { $0 != prior } }
+      let changedCapacity = knownCapacity.flatMap { prior in capacity.map { $0 != prior } }
+      if changedVolume == true || changedCapacity == true {
+        record["sameScope"] = false
+        knownVolume = volume
+        knownCapacity = capacity
+      } else {
+        if previousComplete && complete { record["sameScope"] = true }
+        knownVolume = volume ?? knownVolume
+        knownCapacity = capacity ?? knownCapacity
       }
-      last = point
+      previousComplete = complete
       return record
     }
   }
@@ -92,6 +103,61 @@ enum StorageBalance {
     result["samples"] = samples[start...stop].filter { $0.used != nil }.count
     result["stale"] = partial || stop != samples.count-1 || now-span.until >= 86_400
     if let peak { result["peak"] = peak.json }
+    return result
+  }
+}
+
+/// Relate one rise in occupied space to the archive on the same machine.
+/// This is a time correlation only. No bytes are assigned to a drive,
+/// subtracted from the rise or treated as files retained by a process.
+struct StorageRiseActivity {
+  static let counters = """
+    from until firstSample lastSample samples hostWriteBytes aiWriteBytes directWriteBytes childWriteBytes
+    measuredSeconds observerSeconds coveragePct observerCoveragePct partial missingProcessSamples legacySamples
+    directOnly lostProcessEndpoints lostChildEndpoints endpointCoveragePartial
+    """.replacingOccurrences(of:"\n",with:" ")
+
+  // A point-in-time comparison covers (start, end]. The archive groups
+  // samples by integer end timestamp and takes [from, until) instead.
+  static func range(_ peak:ObjectMap,now:Int) -> Range<Int>? {
+    guard let a = peak["from"] as? Int, let b = peak["until"] as? Int,
+          (peak["gapBytes"] as? Int ?? 0) > 0,
+          a > 0, b > a, b <= now, b < Int.max, b-a <= 90*86_400 else { return nil }
+    return (a+1)..<(b+1)
+  }
+
+  private var totals:StorageTotals
+  private var invalid = false
+  var range:Range<Int> { totals.range }
+
+  init?(_ footprint:ObjectMap,now:Int) {
+    guard let balance = footprint["balance"] as? ObjectMap, balance["state"] as? String == "reported",
+          let peak = balance["peak"] as? ObjectMap, let range = Self.range(peak,now:now) else { return nil }
+    totals = StorageTotals(range)
+  }
+
+  mutating func observe(_ row:Load) {
+    guard !invalid, totals.containsWholeSample(row) else { return }
+    do { _ = try totals.append(row) }
+    catch { invalid = true }
+  }
+
+  func render(_ footprint:ObjectMap) -> ObjectMap {
+    guard !invalid, totals.first != nil, totals.host.count > 0 || totals.app.count > 0,
+          var balance = footprint["balance"] as? ObjectMap, var peak = balance["peak"] as? ObjectMap,
+          Self.range(peak,now:range.upperBound-1) == range else { return footprint }
+    let fields = Set(Self.counters.split(separator:" ").map(String.init))
+    var observed = totals.json.filter { fields.contains($0.key) }
+    // The writer query uses the full scan span, including any gap. Its
+    // explicit mode also omits the same straddling sample without prorating.
+    observed["wholeSamples"] = true
+    observed["comparison"] = totals.comparison
+    observed["ioKind"] = StorageEvidence.kind
+    observed["scope"] = "whole-machine"
+    peak["observed"] = observed
+    balance["peak"] = peak
+    var result = footprint
+    result["balance"] = balance
     return result
   }
 }

@@ -82,6 +82,131 @@ final class StorageQueryTests:XCTestCase {
     }
   }
 
+  func testLargestRiseLinksOnlyCompleteSamplesToTheSameWritersLocallyAndInFleet() throws {
+    try isolated { db in
+      let start = now-600, end = now-120
+      var record = StorageFootprint.Record(at:now-30)
+      record.allocated = 471
+      record.used = 5_000
+      record.history = [
+        .init(at:start-120,allocated:410,used:8_500),
+        .init(at:start,allocated:420,used:4_000),
+        .init(at:end,allocated:470,used:9_000)]
+      try StorageFile.write(record,to:StorageFootprint.file)
+      // The opening reading predates the increase, the next straddles
+      // it, the one at the end belongs, and a later burst does not.
+      try db.save([],changes:[:],samples:[
+        load(start,bytes:130,host:160),load(start+20,bytes:120,host:170),
+        load(start+100,bytes:40,host:70),load(end,bytes:50,host:90),
+        load(end+80,bytes:9000,host:10_000)])
+      func peak(_ raw:ObjectMap) throws -> ObjectMap {
+        let balance = try XCTUnwrap(raw["balance"] as? ObjectMap)
+        XCTAssertEqual(balance["gapBytes"] as? Int,-3561)
+        let rise = try XCTUnwrap(balance["peak"] as? ObjectMap)
+        XCTAssertEqual(rise["gapBytes"] as? Int,4950)
+        XCTAssertEqual(rise["from"] as? Int,start)
+        XCTAssertEqual(rise["until"] as? Int,end)
+        return rise
+      }
+      let overview = try StorageCommand.run(["--since","7d","--json"],now:now)
+      let standalone = try StorageCommand.run(["footprint","--json"],now:now)
+      let expected = try XCTUnwrap(peak(standalone)["observed"] as? ObjectMap)
+      XCTAssertEqual(expected["hostWriteBytes"] as? Int,160)
+      XCTAssertEqual(expected["aiWriteBytes"] as? Int,90)
+      XCTAssertEqual(expected["childWriteBytes"] as? Int,90)
+      XCTAssertEqual(expected["directWriteBytes"] as? Int,0)
+      XCTAssertEqual(expected["observerSeconds"] as? Int,60)
+      XCTAssertEqual(expected["observerCoveragePct"] as? Double,12.5)
+      XCTAssertEqual(expected["from"] as? Int,start+1)
+      XCTAssertEqual(expected["wholeSamples"] as? Bool,true)
+      XCTAssertEqual(expected["until"] as? Int,end+1)
+      XCTAssertEqual(expected["scope"] as? String,"whole-machine")
+      XCTAssertEqual(expected["samples"] as? Int,2)
+      XCTAssertEqual(expected["partial"] as? Bool,true)
+      let display = try XCTUnwrap(StorageCommand.text(standalone))
+      XCTAssertTrue(display.contains("storage writers --since \(start+1) --until \(end+1) --whole-samples"))
+      let flags = ["writers","--since",String(start+1),"--until",String(end+1),"--by","chain"]
+      let replay = flags + ["--whole-samples"]
+      let writers = try StorageCommand.run(replay + ["--json"],now:now)
+      let broad = try StorageCommand.run(flags + ["--json"],now:now)
+      XCTAssertNil(broad["wholeSamples"])
+      XCTAssertEqual((broad["summary"] as? ObjectMap)?["aiWriteBytes"] as? Int,210)
+      XCTAssertThrowsError(try StorageCommand.run(replay + ["--whole-samples"],now:now))
+      XCTAssertThrowsError(try StorageCommand.run(["--whole-samples"],now:now))
+      let key = [UInt8](repeating:0x37,count:32)
+      let query = try FleetToolQuery(FleetControlCommand.Options(["inspect","studio","storage"]+replay),now:now)
+      let exported = try FleetToolReports.export(query,now:now,key:key)
+      let remote = try FleetToolReports.checked(query,exported,at:now)
+      for item in [writers,remote] {
+        let summary = try XCTUnwrap(item["summary"] as? ObjectMap)
+        XCTAssertEqual(item["wholeSamples"] as? Bool,true)
+        for key in ["samples","firstSample","lastSample","hostWriteBytes","aiWriteBytes","childWriteBytes",
+                    "measuredSeconds","observerSeconds","from","until"] {
+          XCTAssertEqual(summary[key] as? Int,expected[key] as? Int,key)
+        }
+        XCTAssertEqual(summary["observerCoveragePct"] as? Double,12.5)
+        XCTAssertEqual(summary["coveragePct"] as? Double,12.5)
+      }
+      var older = exported
+      older["wholeSamples"] = nil
+      XCTAssertThrowsError(try FleetToolReports.checked(query,older,at:now))
+      for embedded in [false,true] {
+        let raw = embedded ? overview : standalone
+        let args = ["inspect","studio","storage"] + (embedded ? ["--since","7d"] : ["footprint"])
+        let query = try FleetToolQuery(FleetControlCommand.Options(args),now:now)
+        let projected = try FleetProjection(query:query,key:key).project(raw)
+        let wire = try JSONSerialization.data(withJSONObject:projected)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with:wire) as? ObjectMap)
+        let checked = try FleetToolReports.checked(query,object,at:now)
+        for source in [raw,checked] {
+          let doc = try embedded ? XCTUnwrap(source["footprint"] as? ObjectMap) : source
+          let result = try XCTUnwrap(peak(doc)["observed"] as? ObjectMap)
+          XCTAssertEqual(try JSONSerialization.data(withJSONObject:result,options:.sortedKeys),
+                         try JSONSerialization.data(withJSONObject:expected,options:.sortedKeys))
+        }
+        let old = try FleetProjection(query:query,key:key,inspectionFormat:nil).project(raw)
+        XCTAssertFalse(String(decoding:try JSONSerialization.data(withJSONObject:old),as:UTF8.self).contains("\"balance\""))
+      }
+
+      var tampered = try FleetProjection(query:FleetToolQuery(name:.footprint),key:key).project(standalone)
+      var changed = expected
+      changed["from"] = start-3600
+      var span = try peak(tampered)
+      span["observed"] = changed
+      var balance = try XCTUnwrap(tampered["balance"] as? ObjectMap)
+      balance["peak"] = span
+      tampered["balance"] = balance
+      XCTAssertThrowsError(try FleetToolReports.checked(FleetToolQuery(name:.footprint),tampered,at:now))
+    }
+  }
+
+  func testEmptyOrOutOfRangeRiseCannotInventAnActivityReading() throws {
+    try isolated { db in
+      var record = StorageFootprint.Record(at:now)
+      record.used = 4000
+      record.allocated = 700
+      record.history = [.init(at:now-3600,allocated:400,used:1600)]
+      try StorageFile.write(record,to:StorageFootprint.file)
+      try db.save([],changes:[:],samples:[load(now-3600)])
+      let empty = try StorageCommand.run(["footprint","--json"],now:now)
+      let first = try XCTUnwrap((empty["balance"] as? ObjectMap)?["peak"] as? ObjectMap)
+      XCTAssertNil(first["observed"])
+      try db.save([],changes:[:],samples:[load(now,bytes:0,host:0)])
+      let measured = try StorageCommand.run(["footprint","--json"],now:now)
+      let latest = try XCTUnwrap((measured["balance"] as? ObjectMap)?["peak"] as? ObjectMap)
+      let sample = try XCTUnwrap(latest["observed"] as? ObjectMap)
+      XCTAssertEqual(sample["from"] as? Int,now-3599)
+      XCTAssertEqual(sample["until"] as? Int,now+1)
+      XCTAssertEqual(sample["aiWriteBytes"] as? Int,0)
+      XCTAssertEqual(sample["hostWriteBytes"] as? Int,0)
+      let narrow = try StorageCommand.run(["--since","15m","--json"],now:now)
+      XCTAssertNil(((narrow["footprint"] as? ObjectMap)?["balance"] as? ObjectMap)?["peak"])
+      let compact = try StorageCommand.run(["--compact","--json"],now:now)
+      XCTAssertNil(compact["footprint"])
+      XCTAssertNil(StorageRiseActivity.range(["from":now-91*86_400,"until":now,"gapBytes":1],now:now))
+    }
+  }
+
   func testRuntimeAndIDEAreNotEvidenceOfABuildLocallyOrOverFleet() throws {
     XCTAssertEqual(StorageTool.anchor(["codex","devenv.exe","dotnet","MSBuild.exe","csc"]),3)
     XCTAssertFalse(StorageWork.Identity.safe("file/\u{301}name"))

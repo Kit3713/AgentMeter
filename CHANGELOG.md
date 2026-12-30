@@ -1,12 +1,14 @@
 # Changelog
 
-## 0.8.1 · In development
+## 0.8.1 · Switch machines and investigate SSD activity · December 30, 2026 UTC
 
 - Switch machines from the sidebar while keeping the current dashboard page. [Fleet](docs/fleet-dashboard.md) groups the machines in one overview. A selected machine supplies its own history, live readings and permissioned details. Offline views identify the last observation.
 - Compare the drive's lifetime endurance estimate with its first comparable saved reading. See the range implied by counter rounding, observed daily writes once enough history exists, spare capacity and warning details. [Drive health](docs/storage-health.md) applies to the entire device.
 - See where space grew even when a cleanup hid a later spike. [Build folders](docs/storage-folders.md) can continue large inventories and distinguish compiler caches, dependencies and products retained from the period. APFS can report private allocation separately.
+- Open **AI tool folders → Details → Explore writers** to inspect the time between two scans. The new `storage writers --whole-samples` option leaves out readings crossing the opening scan. Coverage uses the full comparison window. Windows withholds home usage when capacity and free space refer to different scopes.
 - Inspect missed process endpoints, improved short-lived Mac audit coverage, Linux thread accounting and Windows disk-event attribution. The [platform notes](docs/storage.md#compare-disk-and-process-bytes) explain the limits of each measurement.
 - Reuse an eligible recent collector observation for direct one-shot Fleet reports. The original timestamp and coverage travel with it. Headless reporters without a matching pair can still take a new sample.
+- Continue from remote setup to a separate viewing connection. The handoff carries the platform and leaves the reporting login for the user to choose. Managed previews verify the selected installation. Version 0.8.0 controllers and reporters retain their existing report formats.
 
 ## 0.8.0 · Storage, build activity and managed tools · December 29, 2026 UTC
 

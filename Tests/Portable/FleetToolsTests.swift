@@ -14,8 +14,10 @@ final class FleetToolsTests:XCTestCase {
     }
   }
 
-  private func pair(_ body:(EngineContext,String,String,@escaping FleetExchange.Transport) throws -> Void) throws {
-    try FleetDetailFixture.paired(now:now) { remote,owner,target,send in
+  private func pair(includeLocal:Bool = false,
+                    _ body:(EngineContext,String,String,@escaping FleetExchange.Transport) throws -> Void) throws {
+    let local = Source(label:"private-local",key:"LOC",kind:6,path:"~/local",enabled:true)
+    try FleetDetailFixture.paired(now:now,profiles:Source.defaults + (includeLocal ? [local] : [])) { remote,owner,target,send in
       let peer = FleetPeer(host:"studio",windows:false,models:false)
       #if os(Windows)
       throw XCTSkip("The portable paired fixture supplies a Unix route. Windows uses the packaged CLI checks.")
@@ -39,12 +41,17 @@ final class FleetToolsTests:XCTestCase {
         saved.storage?.work = [StorageWork(id:id,first:now-61,last:now-60,write:145,read:0,count:1,peak:29,peakAt:now-60)]
         saved.storage?.linuxTaskIO = true
         try db.save([("private-entry",fact)],changes:[:],samples:[saved])
+        if includeLocal {
+          let localFact = Fact(time:now-30,source:sources.count-1,model:"private-local-model",
+            session:"private-local-session",counts:Counts(fresh:9,cached:2,output:5))
+          try db.save([("private-local-id",localFact)],changes:[:],samples:[])
+        }
         try db.saveCoverage(IndexResult(now:now-60),changed:true)
         let a = Agent(id:"CC-private-session",provider:1,model:"private-model",last:now-70,counts:fact.counts,running:true)
         var amounts = Array(repeating:Counts(),count:sources.count)
         amounts[1] = fact.counts
         let meter = Meter(updated:now,today:amounts,week:amounts,recent:[a],perMinute:1,projectedHour:60,
-                          limits:[],exhaust:[:],days:[:],models:[:],problems:["private-note"])
+                          limits:[],exhaust:[:],days:[:],models:[:],problems:["private-note"],profileKeys:keys)
         try JSONEncoder().encode(meter).write(to:cache)
         try JSONEncoder().encode(impact).write(to:Impact.file)
       }
@@ -153,6 +160,50 @@ final class FleetToolsTests:XCTestCase {
       let empty = try FleetTools.inspect(Opts(base+live+["--filter-by","chain","--filter",key]),now:now,transport:send)
       XCTAssertEqual((empty["rows"] as? [ObjectMap])?.count,0)
       XCTAssertFalse(String(decoding:try Data(contentsOf:FleetToolCache.file),as:UTF8.self).contains("private-"))
+    }
+  }
+
+  func testEverySelectedPageUsesItsGrantedReporterQueryAndExactOfflineCache() throws {
+    try pair(includeLocal:true) { remote,owner,target,send in
+      try grant(remote,owner,"insights,storage,costs")
+      let roster = try FleetControlCommand.run(["list","--dashboard","--selected","studio"],now:now)
+      let dashboard = try XCTUnwrap(roster["dashboard"] as? [ObjectMap])
+      let host = try XCTUnwrap(dashboard.first { $0["machineID"] as? String == target })
+      let pages = try XCTUnwrap(host["pages"] as? [String:ObjectMap])
+      XCTAssertEqual(pages.count,14)
+      func verify(_ page:String) throws {
+        let recipe = try XCTUnwrap(pages[page])
+        let flags = try XCTUnwrap(recipe["arguments"] as? [String])
+        let selection = ["inspect","studio"] + flags + ["--expected-id",target]
+        let current = try FleetTools.inspect(Opts(selection+live),now:now,transport:send)
+        try checked(current)
+        XCTAssertEqual(current["tool"] as? String,recipe["tool"] as? String,page)
+        let receipt = try XCTUnwrap(current["fleet"] as? ObjectMap)
+        XCTAssertEqual(receipt["machineID"] as? String,target,page)
+        XCTAssertEqual(receipt["permission"] as? String,recipe["permission"] as? String,page)
+        XCTAssertEqual(receipt["source"] as? String,"live",page)
+        let cached = try FleetTools.inspect(Opts(selection),now:now+180,transport:{ _,_ in
+          XCTFail("Offline navigation contacted the reporter on \(page)")
+          throw FleetOperator.unavailable
+        })
+        try checked(cached)
+        let meta = try XCTUnwrap(cached["fleet"] as? ObjectMap)
+        XCTAssertEqual(meta["machineID"] as? String,target,page)
+        XCTAssertEqual(meta["stale"] as? Bool,true,page)
+        XCTAssertEqual(meta["source"] as? String,"cached",page)
+        func data(_ report:ObjectMap) throws -> Data {
+          try JSONSerialization.data(withJSONObject:report.filter { !["fleet","display"].contains($0.key) },options:.sortedKeys)
+        }
+        XCTAssertEqual(try data(cached),try data(current),page)
+        if current["tool"] as? String == "savings" {
+          XCTAssertEqual((current["periods"] as? [ObjectMap])?.last?["total"] as? Int,16)
+        }
+      }
+      for page in pages.keys.sorted() {
+        do { try verify(page) }
+        catch { XCTFail("\(page) · \(error)") }
+      }
+      XCTAssertFalse(fm.fileExists(atPath:Archive.file.path))
     }
   }
 

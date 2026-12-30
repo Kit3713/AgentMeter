@@ -16,7 +16,7 @@ enum FleetControlCommand {
     agentmeter manage tools [HOST] [--json]     Local catalog and last known permissions
     agentmeter manage inspect HOST TOOL [--source cached|live] [--expected-id MACHINE]
       [--since 24h|7d|30d|90d|UNIX] [--until UNIX] [--by GROUP] [--limit 1..100]
-      [--filter-by GROUP --filter KEY] [--metric METRIC] [--month YYYY-MM] [--json | --csv]
+      [--filter-by GROUP --filter KEY] [--whole-samples] [--metric METRIC] [--month YYYY-MM] [--json | --csv]
       [--account ID] [--model ID] [--session ID] [--root ID] [--pid ID] [--details]
       [--left ID --right ID] [--vary runtime|model --before BUILD --after BUILD]
       [--bucket hour|day] [--timezone ZONE] [--offset N] [--at UNIX]
@@ -45,7 +45,7 @@ enum FleetControlCommand {
     agentmeter manage forget HOST [--apply]   Clear a block after removing its Fleet registration
     agentmeter manage grant self|CONTROLLER --role ROLE --allow OP[,OP] [--hours 1..720] [--apply]
     agentmeter manage deny self|CONTROLLER [--apply]
-    agentmeter manage sync HOST [--since TIME] [--until TIME] [--sync history|usage|details]
+    agentmeter manage sync HOST [--since TIME] [--until TIME] [--sync history|usage|details] [--expected-id MACHINE]
     agentmeter manage approve-update VERSION [--manifest DIGEST --apply]   Review a staged Linux CLI slot
     agentmeter manage withdraw-update VERSION [--apply]  Withdraw local package approval
     agentmeter manage preview HOST interval 60..900 | suspend | resume | activate VERSION

@@ -213,6 +213,7 @@ class Window : public QWidget {
     Dashboard::MachineVisit visit;
     Page lastMachinePage = Page::Agents;
     bool machineSettings = false;
+    bool lastMachineSettings = false;
     bool readingMachines = false, machinesAgain = false, machineMissing = false;
     quint64 machineRevision = 0;
     qint64 lastInventory = 0;
@@ -851,6 +852,7 @@ class Window : public QWidget {
 
     void chooseMachine(const QJsonObject &requested) {
         if (TestProfile::interactive()) return;
+        const bool settings=fleetSection() ? lastMachineSettings : machineSettings;
         const bool changed=!Dashboard::sameMachine(machine,requested);
         if (requested.value("local").toBool()) machine={};
         else {
@@ -868,8 +870,9 @@ class Window : public QWidget {
         visit.stop();
         if (changed) visit.cachedOnly=false;
         machineMissing=false;
-        navigate(fleetSection() ? lastMachinePage : currentPage,{},machineSettings && !machine.isEmpty());
+        navigate(fleetSection() ? lastMachinePage : currentPage,{},settings);
         machineChoice->setFocus(Qt::OtherFocusReason);
+        if (settings && localPage()) customize();
     }
 
     void receiveMachines(const QJsonObject &result) {
@@ -909,10 +912,9 @@ class Window : public QWidget {
                          {"detail","Machine unavailable or access changed. Choose a machine to continue."}};
                 if (remotePage() && firstLoss) navigate(currentPage,{},machineSettings);
             } else {
-                const bool changed=!Dashboard::sameRoute(machine,found);
+                if (!Dashboard::sameRoute(machine,found)) visit.stop();
                 machine=found;
-                if (changed) visit.stop();
-                if (remotePage() && (changed || (!machinePanel && !machine.value("pages").toObject().isEmpty())))
+                if (remotePage() && !machinePanel && !machine.value("pages").toObject().isEmpty())
                     navigate(currentPage,{},machineSettings);
                 else if (machinePanel) machinePanel->updateDashboard(machine);
             }
@@ -972,8 +974,9 @@ class Window : public QWidget {
                 if (!manage) { chooseMachine(Dashboard::localMachine()); return; }
                 const auto target=machinePanel->selectedMachine();
                 const auto action=machinePanel->selectedAction();
+                const auto id=machine.value("machineID");
                 navigate(Page::Management);
-                details->selectMachine(target,action);
+                details->selectMachine(target,action,id);
             },machineQuery);
         next->pinDashboard(machine,&visit,[this] { refreshMachines(); });
         machinePanel=next;
@@ -1001,9 +1004,10 @@ class Window : public QWidget {
         managedTools = new FleetToolsPanel(this,machine,QString::fromLatin1(section.name),title,[this](bool manage) {
             const auto selected = managedTools->selectedMachine();
             const auto action = managedTools->selectedAction();
+            const auto id = managedTools->selectedInstallation();
             closeTools();
             if (manage) navigate(Page::Management);
-            if (currentPage==Page::Management) details->selectMachine(selected,action);
+            if (currentPage==Page::Management) details->selectMachine(selected,action,id);
         });
         rail->hide();
         workspace->hide();
@@ -1024,7 +1028,10 @@ class Window : public QWidget {
             const bool keepRange = currentPage == Page::History && next == Page::History;
             currentPage = next;
             machineSettings=settings && remotePage();
-            if (!fleetSection()) lastMachinePage=next;
+            if (!fleetSection()) {
+                lastMachinePage=next;
+                lastMachineSettings=machineSettings;
+            }
             else visit.stop();
             source = next == Page::History && localPage() ? provider : QString();
             sources->setCurrentIndex(source.isEmpty() ? 0 : sources->findData(source));
@@ -2400,8 +2407,9 @@ public:
         connect(machineAccess,&QPushButton::clicked,this,[this] {
             if (!remotePage() || machineMissing) return;
             const auto host=machine.value("host").toString();
+            const auto id=machine.value("machineID");
             navigate(Page::Management);
-            details->selectMachine(host,{});
+            details->selectMachine(host,{},id);
         });
         nav->addWidget(machineInfo);
         machineInfo->hide();

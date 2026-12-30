@@ -260,6 +260,20 @@ struct FleetToolDisplay {
     let transfer = platform == "Windows"
     let processLabel = transfer ? "AI transfers" : "AI process writes"
     let data = records("rows")
+    if query.name == .storage || query.name == .footprint {
+      let footprint = query.name == .storage ? object("footprint") : result
+      if let balance = footprint["balance"] as? Row, let peak = balance["peak"] as? Row,
+         let at = peak["observed"] as? Row {
+        let kind = at["ioKind"] as? String == "transfer" ? "AI transfers" : "AI process writes"
+        show("Largest unexplained increase",size(peak["gapBytes"]),"\(time(peak["from"])) – \(time(peak["until"])) · Home change minus tool growth")
+        show("  Host writes",size(at["hostWriteBytes"]),"\(number(at["coveragePct"],"%")) coverage")
+        show("  " + kind,size(at["aiWriteBytes"]),"\(size(at["directWriteBytes"])) direct · \(size(at["childWriteBytes"])) child · \(number(at["observerCoveragePct"],"%")) coverage")
+        if at["partial"] as? Bool == true { notes.append("Whole-machine readings during the rise are incomplete.") }
+        if at["comparison"] as? String == "inclusive-children" { notes.append("Older Linux counters can count children twice.") }
+        if at["ioKind"] as? String == "transfer" { notes.append("Transfers can include network and other devices.") }
+        notes.append("Activity during a rise cannot identify the owner of the retained files.")
+      }
+    }
     switch query.name {
     case .summary:
       show("Estimated activity",number(result["estimatedAgents"]),"\(number(result["busy"])) busy · \(number(result["recentCount"])) recent")
@@ -765,7 +779,8 @@ struct FleetToolDisplay {
       show("Known AI allocation",size(result["allocatedBytes"]),"\(text(result["state"])) · Measured \(time(result["at"]))")
       if let gap = result["balance"] as? Row, gap["state"] as? String == "reported" {
         show("Unexplained change",size(gap["gapBytes"]),"\(time(gap["from"])) – \(time(gap["until"])) · Home used minus known tool growth")
-        if let peak = gap["peak"] as? Row, peak["gapBytes"] as? Int != gap["gapBytes"] as? Int {
+        if let peak = gap["peak"] as? Row, peak["observed"] == nil,
+           peak["gapBytes"] as? Int != gap["gapBytes"] as? Int {
           show("Largest rise",size(peak["gapBytes"]),"\(time(peak["from"])) – \(time(peak["until"]))")
         }
         if gap["scopeVerified"] as? Bool != true { notes.append("Earlier measurements lack comparable volume identities.") }

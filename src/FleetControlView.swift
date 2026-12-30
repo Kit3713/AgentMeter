@@ -70,22 +70,44 @@ private struct FleetMinuteChart: View {
   }
 }
 
+/// An explicitly selected machine stays selected across refreshes. If
+/// that installation disappears, no other row may supply its controls.
+struct FleetPanelChoice {
+  let host:String
+  let machineID:String?
+
+  func match(in rows:[ObjectMap]) -> ObjectMap? {
+    guard !host.isEmpty else { return nil }
+    let matches = rows.filter { $0["id"] as? String == host }
+    guard matches.count == 1, let row = matches.first,
+          row["machineID"] as? String == machineID else { return nil }
+    return row
+  }
+}
+
 /// Opening this page only reads cached data. Local enrollment and actions
 /// against a selected target each require a separate deliberate confirmation.
 struct FleetControlView: View {
   var initialHost = ""
+  var initialMachineID:String?
   var takeSelection: () -> FleetToolAction? = { nil }
   var onInspect: ((String) -> Void)?
   @StateObject private var model = FleetPanelModel()
   @State private var tab = 0
   @State private var selection = ""
+  @State private var machine:FleetPanelChoice?
   @State private var action = 0
   @State private var draft: FleetReview?
 
   private var section: ObjectMap { model.sections.indices.contains(tab) ? model.sections[tab] : [:] }
   private var rows: [ObjectMap] { section["rows"] as? [ObjectMap] ?? [] }
   private var selected: ObjectMap {
-    rows.first { $0["id"] as? String == selection } ?? rows.first ?? [:]
+    if tab == 0, let machine { return machine.match(in:rows) ?? [:] }
+    if selection.isEmpty {
+      if tab == 0 { return rows.first { $0["id"] as? String == "@local" } ?? [:] }
+      return rows.first ?? [:]
+    }
+    return rows.first { $0["id"] as? String == selection } ?? [:]
   }
   private var forms: [ObjectMap] { selected["actions"] as? [ObjectMap] ?? [] }
   private var form: ObjectMap { forms.indices.contains(action) ? forms[action] : [:] }
@@ -121,7 +143,7 @@ struct FleetControlView: View {
         if tab == 0, let onInspect {
           let host = selected["id"] as? String ?? ""
           Button("Tools…",systemImage:"desktopcomputer") { onInspect(host == "@local" ? "" : host) }
-            .disabled(model.busy)
+            .disabled(model.busy || host.isEmpty)
             .help("Inspect reports for this machine. Opening tools reads only the controller’s cache.")
         }
         Button("Refresh", systemImage:"arrow.clockwise") { model.message = ""; model.reload() }
@@ -143,7 +165,8 @@ struct FleetControlView: View {
             let id = row["id"] as? String ?? ""
             let active = id == selected["id"] as? String
             Button {
-              selection = id
+              if tab == 0 { machine = FleetPanelChoice(host:id,machineID:row["machineID"] as? String) }
+              else { selection = id }
               action = 0
               model.message = ""
             } label: {
@@ -157,7 +180,11 @@ struct FleetControlView: View {
       if let timeline = selected["timeline"] as? ObjectMap {
         FleetMinuteChart(series:timeline)
       }
-      Text(selected["detail"] as? String ?? section["empty"] as? String ?? "No entries here yet.")
+      if tab == 0, let machine, selected.isEmpty, !model.busy {
+        Text("\(machine.host) is missing or its installation changed. Choose a machine to review its actions.")
+          .foregroundStyle(.orange)
+      }
+      Text(selected["detail"] as? String ?? (machine != nil && tab == 0 ? "" : section["empty"] as? String ?? "No entries here yet."))
         .font(.callout.monospacedDigit()).textSelection(.enabled)
         .padding(12).frame(maxWidth:.infinity,alignment:.leading)
         .background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:9))
@@ -173,8 +200,12 @@ struct FleetControlView: View {
     }
     .padding(14)
     .onAppear {
-      if !initialHost.isEmpty { selection = initialHost }
       let request = takeSelection()
+      if let request {
+        machine = FleetPanelChoice(host:request.host,machineID:request.machineID)
+      } else if machine == nil && !initialHost.isEmpty {
+        machine = FleetPanelChoice(host:initialHost,machineID:initialMachineID)
+      }
       model.reload {
         guard let request else { return }
         guard let form = request.prefill(selected) else {
@@ -236,7 +267,8 @@ private struct FleetReviewSheet: View {
     var args = review.arguments
     guard let verb = args.first else { return }
     if let target = review.form["expectedTarget"] as? String {
-      guard verb=="preview", (review.form["selectedUntil"] as? Int ?? 0) > epoch() else {
+      guard verb=="preview", FleetID.valid(target),
+            review.form["selectedUntil"] == nil || (review.form["selectedUntil"] as? Int ?? 0) > epoch() else {
         model.message = "This selection expired. Open a new report before reviewing."
         return
       }
@@ -259,6 +291,11 @@ private struct FleetReviewSheet: View {
         return
       }
       if verb == "preview" || verb == "recover" {
+        if let pinned = review.form["expectedTarget"] as? String,
+           response["target"] as? String != pinned {
+          model.message = "The selected installation changed. Choose a machine and review the action again."
+          return
+        }
         guard FleetToolAction.matchesPreview(response,form:review.form,input:input) else {
           model.message = "The preview did not match the selected machine and operation. Refresh the report and review again."
           return

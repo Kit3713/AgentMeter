@@ -21,6 +21,7 @@ Add `--source live` to explicitly request a fresh report. For scripts, pass the 
 ```sh
 agentmeter manage inspect studio storage writers --since 7d --by chain --source live --json
 agentmeter manage inspect studio storage writers --since 7d --by chain --source cached --json
+agentmeter manage inspect studio storage writers --since START --until END --whole-samples --by chain --source cached --json
 ```
 
 Check the target in `fleet.host`, `fleet.machineID` and `fleet.platform`. The report's `source`, `sampledAt` and `ageSeconds` describe retrieval. When present, `fleet.observedAt` and `fleet.observationAgeSeconds` describe the underlying reading. Check `fleet.stale` and `fleet.freshUntil` separately from the read permission and its `fleet.expiresAt` deadline. A fresh connection can return older readings or incomplete coverage.

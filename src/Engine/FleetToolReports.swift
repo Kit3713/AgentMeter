@@ -27,7 +27,7 @@ enum FleetToolReports {
           let flags = seconds + limit + selection.flags(["--bucket","--timezone"])
           return try StorageCommand.run(flags + ["--json"],now:now)
         case .writers:
-          let flags = ["writers"] + seconds + limit + group + filter + selection.flags(["--bucket","--timezone"])
+          let flags = ["writers"] + seconds + limit + group + filter + selection.flags(["--bucket","--timezone","--whole-samples"])
           return try StorageCommand.run(flags + ["--json"],now:now)
         case .health: return try StorageCommand.run(["health","--json"],now:now)
         case .footprint: return try StorageCommand.run(["footprint","--json"],now:now)

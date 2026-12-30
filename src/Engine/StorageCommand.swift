@@ -8,7 +8,7 @@ enum StorageCommand {
       [--timezone ZONE] [--bucket hour|day] [--limit 1..100] [--labels] [--compact] [--json | --csv]
     agentmeter storage budget [--weekly-tb 1.5|off] [--apply] [--json]
     agentmeter storage writers [--since RANGE] [--until END] [--by chain|run|category|tool|provider|folder|session|job]
-      [--filter-by GROUP --filter KEY] [--labels] [--limit 1..100] [--json | --csv]
+      [--filter-by GROUP --filter KEY] [--whole-samples] [--labels] [--limit 1..100] [--json | --csv]
     agentmeter storage audit --seconds 1..30 --start [--labels] [--json]   Foreground OS disk check
     agentmeter storage footprint [scan] [--json]
     agentmeter storage health [--refresh | --import FILE [--import FILE ...] | --clear] [--json]
@@ -30,6 +30,8 @@ enum StorageCommand {
     footprint scan measures allocated space in known AI data folders by metadata.
     The balance compares home usage and tool allocation over the same complete
     scans. Build analysis ranks the files still present from the largest rise.
+    For writers, --whole-samples excludes any reading crossing the opening
+    boundary while retaining the entire selected span for coverage.
     Repeat a manual folder scan to continue a large inventory.
     Each schedule is manual by default. Regular health checks can wake a device.
     Folder changes never delete the files being measured. A shared project's
@@ -51,7 +53,7 @@ enum StorageCommand {
     case "health": return try StorageReport.withObservations(StorageDevices.action(tail,now:now),now:now)
     case "audit": return try StorageDiskAudit.action(tail,now:now)
     case "folders": return try StorageFolders.action(tail,now:now)
-    case "footprint": return try StorageFootprint.action(tail,now:now)
+    case "footprint": return try StorageReport.withRiseActivity(StorageFootprint.action(tail,now:now),now:now)
     default: break
     }
     let options = try StorageRange(args,now:now)
@@ -63,7 +65,6 @@ enum StorageCommand {
     }
     if args.contains("--csv") { return ["csv":StorageReport.csv(result)] }
     if !options.compact {
-      result["footprint"] = StorageFootprint.report(now:now,period:options.period)
       do {
         result["folders"] = try StorageFolders.report(now:now, since:options.period.lowerBound,
                                                       until:options.period.upperBound, labels:options.labels)
@@ -129,6 +130,17 @@ enum StorageCommand {
       if let peak = comparison["peak"] as? ObjectMap, let size = peak["gapBytes"] as? Int,
          let a = peak["from"] as? Int, let b = peak["until"] as? Int, a != from || b != until {
         result.append("Largest unexplained increase · \(unit(size)) · \(stamp(a)) – \(stamp(b))")
+      }
+      if let peak = comparison["peak"] as? ObjectMap, let samples = peak["observed"] as? ObjectMap,
+         let a = samples["from"] as? Int, let b = samples["until"] as? Int {
+        let kind = samples["ioKind"] as? String == "transfer" ? "AI transfers" : "AI process writes"
+        let coverage = (samples["observerCoveragePct"] as? Double).map { String(format:"%.1f%%",$0) } ?? "—"
+        result.append("During that rise · \(unit(samples["hostWriteBytes"])) host writes · \(unit(samples["aiWriteBytes"])) \(kind)")
+        result.append("Direct \(unit(samples["directWriteBytes"])) · Child \(unit(samples["childWriteBytes"])) · Process coverage \(coverage)")
+        if samples["ioKind"] as? String == "transfer" { result.append("Transfers can include network and device traffic.") }
+        if samples["comparison"] as? String == "inclusive-children" { result.append("Earlier Linux counters can include children twice.") }
+        result.append("Whole-machine activity and retained space are separate measurements.")
+        result.append("Inspect this interval · agentmeter storage writers --since \(a) --until \(b) --whole-samples --by chain")
       }
       if comparison["scopeVerified"] as? Bool != true { result.append("Earlier scans lack a volume identity.") }
       return result + ["This difference has no confirmed owner. Use storage folders scan to investigate build files."]

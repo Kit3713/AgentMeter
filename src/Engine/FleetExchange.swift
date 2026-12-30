@@ -27,7 +27,7 @@ struct FleetRequest: Codable, Equatable {
           [id, actor, target].allSatisfy(FleetID.valid) else { return false }
     if kind == .inspect {
       guard let tool, tool.valid(at:at) else { return false }
-      if (tool.name == .impact || tool.name == .disk) && tool.details && inspectionFormat == nil {
+      if inspectionFormat == nil && (((tool.name == .impact || tool.name == .disk) && tool.details) || tool.wholeSamples) {
         return false
       }
       return actor != target && change == nil && recover == nil && since == nil && until == nil

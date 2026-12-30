@@ -192,6 +192,36 @@ bool fleet()
     if (!targets || targets->currentRow()!=-1 || !approve || approve->isEnabled()) return false;
     panel.hide();
 
+    // A refresh can remove a selected installation or replace it at the
+    // same alias. Neither case should select this computer or enable Review.
+    const auto inventory=std::make_shared<std::atomic<int>>(0);
+    FleetControlPanel pinned(nullptr,[inventory](const QStringList &args) -> QJsonObject {
+        if (args!=QStringList{"manage","panel"}) return {{"error","Unexpected request"}};
+        const int step=++*inventory;
+        const QJsonArray actions{QJsonObject{{"title","History"},{"arguments",QJsonArray{"history","sample"}}}};
+        QJsonArray rows{QJsonObject{{"id","@local"},{"cells",QJsonArray{"This computer"}},{"actions",actions}}};
+        if (step!=2) rows.append(QJsonObject{{"id","sample"},{"machineID",QString(32,step==1?'a':'b')},
+            {"cells",QJsonArray{"sample"}},{"actions",actions}});
+        return {{"sections",QJsonArray{QJsonObject{{"title","Machines"},{"headers",QJsonArray{"Host"}},{"rows",rows}}}}};
+    });
+    pinned.selectMachine("sample",{},QString(32,'a'));
+    pinned.show();
+    auto *table=pinned.findChild<QTableWidget *>("fleetControlRows");
+    auto *refreshTargets=pinned.findChild<QPushButton *>("fleetRefresh");
+    auto *approveTarget=pinned.findChild<QPushButton *>("fleetReview");
+    if (!waitFor([&] {return pinned.readyForTest();}) || table->currentRow()!=1 || !approveTarget->isEnabled())
+        return false;
+    for (int step : {2,3}) {
+        refreshTargets->click();
+        if (!waitFor([&] {return refreshTargets->isEnabled() && *inventory==step;}) ||
+            table->currentRow()!=-1 || approveTarget->isEnabled()) return false;
+    }
+    table->setCurrentCell(1,0);
+    refreshTargets->click();
+    if (!waitFor([&] { return pinned.readyForTest(); }) || table->currentRow()!=1 || !approveTarget->isEnabled())
+        return false;
+    pinned.hide();
+
     // The injected backend is entirely local. Hold the final response until
     // the panel is hidden. It must never submit the same operation twice.
     struct Fixture {
@@ -204,22 +234,25 @@ bool fleet()
             const auto read = ++fixture->reads;
             if (read == 5) return {{"error","Fixture inventory unavailable."}};
             const auto title = QString::number(read);
-            const QJsonObject preview{{"title","Suspend"},{"arguments",QJsonArray{"preview","sample","suspend"}}};
+            const QJsonObject preview{{"title","Suspend"},{"arguments",QJsonArray{"preview","sample","suspend"}},
+                                      {"expectedTarget",QString(32,'a')}};
             const QJsonObject sync{{"title","Sync"},{"arguments",QJsonArray{"sync","sample"}}};
-            const QJsonObject row{{"id","sample"},{"cells",QJsonArray{title}},{"actions",QJsonArray{preview,sync}}};
+            const QJsonObject row{{"id","sample"},{"machineID",QString(32,'a')},
+                                  {"cells",QJsonArray{title}},{"actions",QJsonArray{preview,sync}}};
             const QJsonObject section{{"title","Machines"},{"headers",QJsonArray{"Refresh"}},{"rows",QJsonArray{row}}};
             return {{"sections",QJsonArray{section}}};
         }
-        if (args == QStringList{"manage","preview","sample","suspend"}) {
+        if (args == QStringList{"manage","preview","sample","suspend","--expected-id",QString(32,'a')}) {
             const auto preview = ++fixture->previews;
             const auto expires = QDateTime::currentSecsSinceEpoch() + (preview == 2 ? -1 : 120);
             return {{"description","Review fixture"},{"phase","prepared"},{"expires",expires},
-                    {"request","request-" + QString::number(preview)}};
+                    {"host","sample"},{"operation","suspend"},{"target",QString(32,'a')},
+                    {"request",QString::number(preview).repeated(32)}};
         }
-        if (args == QStringList{"manage","apply","sample","request-3","--apply"}) {
+        if (args == QStringList{"manage","apply","sample",QString(32,'3'),"--apply"}) {
             ++fixture->applies;
             if (fixture->complete.tryAcquire(1, 5000)) return {{"error","Outcome uncertain. Check audit."}};
-        } else if (args == QStringList{"manage","apply","sample","request-4","--apply"}) {
+        } else if (args == QStringList{"manage","apply","sample",QString(32,'4'),"--apply"}) {
             ++fixture->applies;
             if (fixture->complete.tryAcquire(1, 5000)) return {{"description","Verified suspend."}};
         } else if (args == QStringList{"manage","sync","sample"}) {
@@ -264,7 +297,7 @@ bool fleet()
     if (!waitFor([&] { return refresh->isEnabled(); })) return false;
     control.show();
     if (!waitFor(ready) || fixture->reads != 3 || !outcome->isVisible() ||
-        !outcome->text().contains("uncertain") || !outcome->text().contains("request-3")) return false;
+        !outcome->text().contains("uncertain") || !outcome->text().contains(QString(32,'3'))) return false;
     actions->setCurrentIndex(1);
     review->click();
     if (!waitFor([&] { return fixture->syncs == 1; })) return false;
@@ -281,7 +314,7 @@ bool fleet()
     // The subsequent inventory read fails. Keep the verified result and request ID.
     return waitFor(ready) && fixture->reads == 5 && fixture->applies == 2 && fixture->previews == 4 &&
         fixture->syncs == 1 && approvals == 2 && outcome->isVisible() &&
-        outcome->text().contains("Verified suspend") && outcome->text().contains("request-4");
+        outcome->text().contains("Verified suspend") && outcome->text().contains(QString(32,'4'));
 }
 
 bool discovery()

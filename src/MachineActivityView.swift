@@ -74,6 +74,21 @@ private struct MachineActivityLine: Identifiable {
   subscript(_ index:Int) -> String { cells.indices.contains(index) ? cells[index] : "—" }
 }
 
+/// Route Find to the visible field only, including on read-only reports.
+final class MachineReportFind: ObservableObject {
+  @Published var requested = false
+  private(set) var host:DashboardMachine.ID?
+  private(set) var page:DashboardPage?
+  func attach(_ dashboard:Store) {
+    host = dashboard.machines.active?.id
+    page = dashboard.page
+    dashboard.reportFind = self
+  }
+  func detach(_ dashboard:Store) {
+    if dashboard.reportFind === self { dashboard.reportFind = nil }
+  }
+}
+
 private struct MachineActivityContent:View {
   let report:ObjectMap
   let panel:ObjectMap
@@ -81,6 +96,9 @@ private struct MachineActivityContent:View {
   let inspect:((Int) -> Void)?
   @State private var direct = false
   @State private var search = ""
+  @EnvironmentObject private var dashboard:Store
+  @StateObject private var find = MachineReportFind()
+  @FocusState private var searching:Bool
   @State private var selected:Int?
   @State private var sample:Int?
   private var columns:[String] { panel["columns"] as? [String] ?? [] }
@@ -219,6 +237,12 @@ private struct MachineActivityContent:View {
           if !items.isEmpty {
             Text("\(rows.count) of \(items.count)").font(.caption).foregroundStyle(soft)
             TextField("Find in report",text:$search).textFieldStyle(.roundedBorder).frame(maxWidth:170)
+              .focused($searching)
+              .onAppear { find.attach(dashboard) }
+              .onDisappear { find.detach(dashboard) }
+              .onChange(of:find.requested) { _,requested in
+                if requested { searching = true; find.requested = false }
+              }
           }
         }
         if rows.isEmpty {

@@ -8,7 +8,7 @@
 // string from that record or substitute a different host on a failed lookup.
 struct FleetSavedRoute {
     QString name, revision, host, target, tool, detail, filterBy, filter;
-    bool liveOnly = false;
+    bool liveOnly = false, wholeSamples = false;
     static bool validName(const QString &value) {
         static const QRegularExpression pattern("\\A[a-z][a-z0-9_-]{0,47}\\z");
         return pattern.match(value).hasMatch();
@@ -51,7 +51,8 @@ struct FleetSavedRoute {
             tool.isEmpty() || words.join(' ')!=tool) return {};
         const auto q = row.value("query").toObject();
         return {name,revision,machine,identity,tool,describe(args),q.value("filterBy").toString(),q.value("filter").toString(),
-            row.value("liveOnly").toBool() || args.contains("--sample") || args.contains("--plan-windows")};
+            row.value("liveOnly").toBool() || args.contains("--sample") || args.contains("--plan-windows"),
+            tool=="storage writers" && args.contains("--whole-samples")};
     }
     bool active() const { return !name.isEmpty(); }
     bool matches(const QJsonObject &result) const {
@@ -279,6 +280,7 @@ public:
         const auto bounds = entry.value("bounds").toObject();
         for (const auto &field : choices) if (options.value(field).isArray()) list << field;
         for (const auto &field : flags) if (switches.contains(field)) list << field;
+        if (entry.value("name")=="storage writers" && switches.contains("--whole-samples")) list << "--whole-samples";
         for (const auto &field : {"--at","--offset","--compare-since","--compare-until"})
             if (bounds.value(field).toArray().size()==2) list << field;
         if (entry.value("timeZone").toBool()) list << "--timezone";
@@ -427,6 +429,7 @@ private:
         const auto choices = entry.value("filters").toObject().value(key).toArray();
         if (entry.value("switches").toArray().contains(key)) {
             if (key=="--plan-windows") label = tr("Plan windows (costs + insights)");
+            if (key=="--whole-samples") label = tr("Use only samples entirely inside the period");
             if (entry.value("liveOnlySwitches").toArray().contains(key)) label += tr(" · Live read only");
             auto *flag = new QCheckBox(label);
             flag->setObjectName("fleetFilter"+key);
@@ -493,14 +496,15 @@ public:
     QString to() const { return until; }
     FleetFiltersDialog(QWidget *parent,const QString &host,const QJsonObject &item,const QJsonArray &rows,
                        const Selections &current,const QString &by,const QString &measurement,
-                       const QString &since,const QString &end)
+                       const QString &since,const QString &end,bool dashboardReads=false)
         : QDialog(parent), entry(item),group(by),metric(measurement),period(since),until(end),values(current) {
         setObjectName("fleetFilters");
         setWindowTitle(item.value("title").toString()+" · "+host);
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(18,18,18,18);
-        QString intro = tr("Leave fields blank for defaults. Pick IDs from this report or use IDs shown on this machine. "
-                           "Changing filters checks only the local cache.");
+        QString intro = tr("Leave fields blank for defaults. Pick IDs from this report or use IDs shown on this machine.");
+        intro += dashboardReads ? tr(" Applying filters can request an authorized report from %1.").arg(host)
+                                : tr(" Changing filters checks only the local cache.");
         if (entry.value("filters").toObject().contains("--left"))
             intro += tr(" Compare different model group IDs from the same report with the default metric.");
         if (entry.value("range").toBool() || !entry.value("bounds").toObject().isEmpty())

@@ -13,6 +13,7 @@ extension DashboardTests {
       var hold = false
       var wrongMachine = false
       var wrongRevision = false
+      var omitWholeSamples = false
       var role = "operator"
       var archiveEligible = true
       var writes = 0
@@ -95,6 +96,9 @@ extension DashboardTests {
           info["stale"] = false
         }
         var report:ObjectMap = ["tool":query.name.rawValue,"fleet":info,"from":now-86400,"until":now,"display":["rows":[]]]
+        if query.name == .writers, query.selections?["--whole-samples"] != nil, !omitWholeSamples {
+          report["wholeSamples"] = true
+        }
         if opening { report["view"] = "my-storage"; report["revision"] = wrongRevision ? pin:serial }
         if csv { report["csv"] = wrongRevision ? "changed\n" : "machine,source\ndemo,cached\n" }
         return report
@@ -302,6 +306,8 @@ extension DashboardTests {
     let start = String(mock.now-3600), end = String(mock.now)
     let scope = ["storage","writers","--since",start,"--until",end,"--by","run","--limit","100","--json"]
     for bad in [scope + ["--labels"],scope + ["--source","live"],scope + ["--filter-by","run","--filter","bad"],
+                scope + ["--whole-samples","yes"],scope + ["--whole-samples","--whole-samples"],
+                ["storage","--since",start,"--until",end,"--whole-samples"],
                 scope.map { $0 == "100" ? "101" : $0 },
                 ["storage","footprint","scan"],["storage","--since","1","--until",end],
                 ["storage","health","--refresh"]] {
@@ -309,6 +315,29 @@ extension DashboardTests {
       precondition(model.generation == current && mock.approved==0)
     }
     let drill = scope + ["--filter-by","chain","--filter","0123456789abcdef"]
+    let whole = drill + ["--whole-samples"]
+    model.inspect(whole)
+    settle { model.busy.isEmpty }
+    precondition(model.selection.filters["--whole-samples"] == "" && model.snapshot?["wholeSamples"] as? Bool == true)
+    precondition(mock.queries.last?.filter { $0 == "--whole-samples" }.count == 1)
+    precondition(mock.queries.last?.contains("") == false)
+    let savedWriter: ObjectMap = ["state":"ready","host":"demo","machineID":mock.id,"revision":mock.serial,
+                                  "tool":"storage writers","name":"writer-range","arguments":whole]
+    precondition(FleetSavedRoute(savedWriter,host:"demo",target:mock.id)?.wholeSamples == true)
+    var legacy = FleetToolQuery.Name.writers.catalog
+    legacy["switches"] = [String]()
+    precondition(model.selection.arguments(for:FleetToolChoice(legacy)!) == nil)
+    model.preview()
+    precondition(model.review?.arguments.contains("--whole-samples") == true)
+    model.review = nil
+    mock.omitWholeSamples = true
+    model.cached()
+    settle { model.busy.isEmpty }
+    precondition(model.snapshot == nil && model.message.contains("sample selection"))
+    mock.omitWholeSamples = false
+    model.goBack()
+    settle { model.busy.isEmpty }
+    precondition(model.path.isEmpty && model.selection.filters["--whole-samples"] == nil)
     model.inspect(drill)
     settle { model.busy.isEmpty }
     precondition(model.selection.tool=="storage writers" && model.path.count==1)

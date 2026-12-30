@@ -271,6 +271,12 @@ with sqlite3.connect("file:.local/share/AgentMeter/activity.sqlite?mode=rw", uri
     db.execute("INSERT INTO machine(t,data) VALUES (?,?)", (int(sys.argv[1]), sys.argv[2]))
 """, str(sample["t"]), json.dumps(sample))
     check(insert.returncode == 0, "Could not prepare the isolated writer minute")
+    # The rising pair brackets the synthetic minute exactly. The later
+    # cleanup hides the rise in the overall change.
+    footprint = dict(schema=1, at=minute-61, rows=[], used=3000, allocated=50, partial=False,
+                     durationMs=1, history=[dict(at=minute-181, used=4000, allocated=10),
+                                             dict(at=minute-121, used=5000, allocated=35)])
+    create(reporter.home / ".local/share/AgentMeter/storage-footprint.json", json.dumps(footprint), reporter)
     return minute
 
 
@@ -346,6 +352,17 @@ def inspect_reports(client, reporter, minute, accepted):
           "Selected Storage did not preserve reporter counters and coverage")
     cached_page = read(("storage", *period), source="cached")
     check(page["summary"] == cached_page["summary"], "Cached overview diverged from the reporter")
+    gap = read(("storage", "--since", str(minute-181), "--until", str(minute-60)))["footprint"]["balance"]
+    activity = gap["peak"]["observed"]
+    check(gap["gapBytes"] < 0 and gap["peak"]["gapBytes"] == 975 and
+          activity["wholeSamples"] and activity["from"] == minute-180 and activity["until"] == minute-120,
+          "Cleanup changed the selected rise or writer interval")
+    replay = read((*writers, "--whole-samples"))
+    check(replay["wholeSamples"] and replay["rows"][0]["writeBytes"] == 900 and
+          all(activity.get(k) == replay["summary"].get(k) for k in fields) and
+          read((*writers, "--whole-samples"), source="cached")["rows"] == replay["rows"],
+          "Whole-sample writer replay did not match the reporter or cache")
+    read(writers, source="cached", error=missing)
     first = read(writers)
     summary = first["summary"]
     check(first["tool"] == "storage writers" and first["by"] == "chain" and

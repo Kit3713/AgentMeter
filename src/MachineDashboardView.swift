@@ -135,6 +135,8 @@ extension Store {
     fleetTools = nil
     managementSelection = nil
     managementTarget = id?.host ?? ""
+    reportFind = nil
+    inlineReport = nil
     findRequested = false
     selectResource(nil)
     frozen = nil
@@ -390,7 +392,8 @@ struct DashboardFleetView:View {
   }
   @ViewBuilder var body:some View {
     if store.page == .management {
-      FleetControlView(initialHost:store.managementTarget,takeSelection:{
+      FleetControlView(initialHost:store.managementTarget,initialMachineID:
+        store.machines.selected.flatMap { $0.host == store.managementTarget ? $0.installation : nil },takeSelection:{
         defer { store.managementSelection = nil }
         return store.managementSelection
       }) { host in
@@ -496,11 +499,10 @@ struct DashboardRemotePage:View {
     let identity:DashboardMachine.ID
     let page:DashboardPage
     let managed:Bool
-    let direct:Bool
   }
   @ViewBuilder var body:some View {
     if let host = store.machines.active {
-      let route = Route(identity:host.id,page:store.page,managed:host.managed,direct:host.route)
+      let route = Route(identity:host.id,page:store.page,managed:host.managed)
       Group {
         if host.pages.isEmpty && store.machines.loading {
           ProgressView("Opening " + host.host + "…").frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -518,7 +520,7 @@ struct DashboardRemotePage:View {
         } else {
           DashboardSharedPage(host:host,page:store.page)
         }
-      }.id(route)
+      }.id(route).environmentObject(store)
     } else {
       ContentUnavailableView {
         Label(store.machines.title + " is unavailable",systemImage:"desktopcomputer.trianglebadge.exclamationmark")

@@ -182,10 +182,7 @@ struct RootView: View {
     show()
   }
   @objc private func nextSection(_ item:NSMenuItem) { store.cycleSection(item.tag) }
-  @objc private func closeInspector() {
-    if store.fleetTools != nil { store.fleetTools = nil }
-    else { store.inspector = nil }
-  }
+  @objc private func closeInspector() { store.goBack() }
   @objc private func findSession() {
     guard !store.setup else { return }
     store.requestSessionSearch()
@@ -199,8 +196,14 @@ struct RootView: View {
     if item.action == #selector(nextSection(_:)) {
       return !store.setup && store.inspector == nil && store.page.area.pages.count > 1
     }
-    if item.action == #selector(findSession) { return !store.setup && store.machines.local }
-    if item.action == #selector(closeInspector) { return store.inspector != nil || store.fleetTools != nil }
+    if item.action == #selector(findSession) {
+      item.title = store.machines.local ? "Find Session…" : "Find in Report…"
+      return !store.setup && store.canFindSession
+    }
+    if item.action == #selector(closeInspector) {
+      item.title = store.previousReport == nil ? "Back to Dashboard" : "Previous Report"
+      return !store.setup && (store.inspector != nil || store.fleetTools != nil || store.previousReport != nil)
+    }
     return item.action != #selector(savePanel) || store.settings.bool(forKey: "desktopPanel")
   }
   @objc private func openSettings() {

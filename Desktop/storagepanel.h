@@ -326,7 +326,7 @@ public:
         if (!onScanReview) return;
         rescan->setEnabled(allowed);
         const auto requirement = tr("Scan review needs a fresh report, an operator role and storage control access.");
-        rescan->setToolTip(allowed ? tr("Review the scan before any request is sent.") : requirement);
+        buttonHelp(rescan,allowed ? tr("Review the scan before any request is sent.") : requirement);
         showText(scanAccess,allowed || rescan->isHidden() ? QString() : requirement);
     }
     // Only the selected-machine dashboard supplies these callbacks. A standalone
@@ -348,7 +348,7 @@ public:
         through->setDate(absolute ? displayDates.at(last-1).date() : today);
         for (auto *control : QList<QWidget *>{period,ranges,dates,applyDates,reload}) control->setEnabled(true);
         reload->show();
-        reload->setToolTip(tr("Refresh this period on the selected machine using Fleet access."));
+        buttonHelp(reload,tr("Refresh this period on the selected machine using Fleet access."));
         applyDates->show();
         dates->setVisible(preset<0);
         connect(period,&QComboBox::currentIndexChanged,this,[this] {
@@ -365,7 +365,7 @@ public:
         bindAction(findChild<QPushButton *>("storageDiskAudit"),"disk-audit");
         addFolder->show();
         addFolder->setEnabled(true);
-        addFolder->setToolTip(tr("See how to register a folder on the selected machine."));
+        buttonHelp(addFolder,tr("See how to register a folder on the selected machine."));
         connect(addFolder,&QPushButton::clicked,this,[this] {
             details(tr("Add a build folder"),{tr("Register the folder on the selected machine. Open Storage there and choose Add folder, or use its local CLI on a headless machine."),
                 tr("Refresh this report to see the registered folder. Fleet uses a masked ID and keeps its path on that machine.")});
@@ -445,7 +445,7 @@ public:
         toolActions = line(tools);
         alert = button(toolActions, tr("Weekly alert"), "storageBudget");
         reload = button(toolActions, tr("Refresh"), "storageRefresh");
-        reload->setToolTip(tr("Read saved history without scanning folders or checking devices."));
+        buttonHelp(reload,tr("Read saved history without scanning folders or checking devices."));
         dates = new QWidget(this);
         auto calendar = new QHBoxLayout(dates);
         calendar->setContentsMargins(0,0,0,0);
@@ -662,12 +662,19 @@ public:
         connect(addFolder,&QPushButton::clicked,this,[this]{ chooseFolder(); });
         connect(rescan,&QPushButton::clicked,this,[this]{
             const auto id = folder->currentData().toString();
-            if (!id.isEmpty()) load({"folders","scan","--id",id,"--labels"},
-                canContinue(currentFolder()) ? tr("Continuing folder scan…") : tr("Measuring folder sizes…"));
+            if (id.isEmpty()) return;
+            const bool resume = canContinue(currentFolder());
+            QStringList request{"folders","scan","--id",id,"--labels"};
+            if (resume) request << "--budget-ms" << "30000";
+            load(request,resume ? tr("Continuing folder scan…") : tr("Measuring folder sizes…"));
         });
         connect(folder,&QComboBox::currentIndexChanged,this,[this]{ folderSummary(); });
         connect(folderDetails,&QPushButton::clicked,this,[this]{ folderInfo(); });
         connect(note,&QPushButton::clicked,this,[this]{ measurementInfo(); });
+        for (auto *control : {rescan,addFolder,alert,reload}) {
+            control->setAccessibleName(control->text());
+            control->installEventFilter(this);
+        }
         arrange(true);
     }
 
@@ -676,6 +683,17 @@ public:
         return {320,qMax(height,layout()->minimumSize().height())};
     }
 protected:
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if ((event->type()==QEvent::FontChange || event->type()==QEvent::StyleChange) && !pendingTools) {
+            // Wait for the style to finish updating the button's size hint.
+            pendingTools = true;
+            QMetaObject::invokeMethod(this,[this] {
+                pendingTools = false;
+                arrangeTools(width());
+            },Qt::QueuedConnection);
+        }
+        return QWidget::eventFilter(object,event);
+    }
     void showEvent(QShowEvent *event) override { QWidget::showEvent(event); if (!readOnly) load(); }
     void hideEvent(QHideEvent *event) override {
         if (readOnly) for (auto *page : findChildren<QDialog *>(Qt::FindDirectChildrenOnly)) page->close();
@@ -725,9 +743,28 @@ private:
     QPushButton *alert = nullptr, *reload = nullptr, *measure = nullptr, *footprintDetails = nullptr;
     QPushButton *more = nullptr, *examine = nullptr, *rescan = nullptr, *folderDetails = nullptr;
     QPushButton *allDates = nullptr, *investigate = nullptr, *applyDates = nullptr, *addFolder = nullptr;
-    bool compact = false, running = false, allWriters = false;
+    bool compact = false, running = false, allWriters = false, pendingTools = false;
     QStringList displayed;
 
+    static void buttonHelp(QPushButton *control, const QString &help) {
+        const auto name = control->accessibleName();
+        const bool shortened = !name.isEmpty() && control->text()!=name;
+        control->setAccessibleDescription(help);
+        control->setToolTip(!shortened ? help : help.isEmpty() ? name : name+"\n"+help);
+    }
+    static void fitButton(QPushButton *control, const QString &shortLabel, int available) {
+        // Measure the full accessible label even while the short one is
+        // displayed. Testing the current sizeHint would toggle on relayout.
+        QStyleOptionButton option;
+        option.initFrom(control);
+        option.text = control->accessibleName();
+        const auto text = option.fontMetrics.size(Qt::TextShowMnemonic,option.text);
+        const auto full = control->style()->sizeFromContents(QStyle::CT_PushButton,&option,text,control);
+        const auto label = qMax(text.width(),full.width())>available ? shortLabel : option.text;
+        if (control->text()==label) return;
+        control->setText(label);
+        buttonHelp(control,control->accessibleDescription());
+    }
     void arrangeTools(int available) {
         // Font height alone cannot predict the width of the labels or
         // native button padding. Measure each pair before choosing rows.
@@ -740,6 +777,8 @@ private:
             row->setDirection(stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
         };
         const bool controls = !readOnly || onRange;
+        fitButton(alert,tr("Alert"),available);
+        fitButton(reload,tr("Reload"),available);
         const int actionWidth = pairWidth(toolActions,alert,reload);
         const int remaining = available - actionWidth - 2*tools->spacing();
         const bool segmented = available >= Dashboard::typeSize(680) && remaining >= ranges->sizeHint().width();
@@ -755,6 +794,8 @@ private:
         const auto margins = card->contentsMargins() + card->layout()->contentsMargins();
         const int column = compact ? available : (available-grid->horizontalSpacing())/2;
         const int inner = column - margins.left() - margins.right();
+        fitButton(rescan,canContinue(currentFolder()) ? (readOnly ? tr("Continue…") : tr("Continue")) : tr("Scan"),inner);
+        fitButton(addFolder,tr("Add…"),inner);
         const int buttons = pairWidth(folderActions,rescan,addFolder);
         const int title = folderTitle->fontMetrics().horizontalAdvance(folderTitle->text());
         wrap(folderActions,buttons>inner);
@@ -783,7 +824,7 @@ private:
     void updateAction(QPushButton *control, const QString &operation) {
         const auto allowed = managedActions.contains(operation);
         control->setEnabled(allowed);
-        control->setToolTip(allowed ? tr("Review this action for the selected machine before sending a request.") :
+        buttonHelp(control,allowed ? tr("Review this action for the selected machine before sending a request.") :
             tr("Requires a fresh connection, an operator role and storage control access."));
     }
     void bindAction(QPushButton *control, const QString &operation, const QString &id = {}) {
@@ -918,8 +959,7 @@ private:
             const auto value = watcher->result();
             watcher->deleteLater();
             setBusy(false);
-            if (value.contains("error") || !value.value("rows").isArray() || value.value("by") != target.by ||
-                value.value("from").toInteger() != target.from || value.value("until").toInteger() != target.until) {
+            if (value.contains("error") || !value.value("rows").isArray() || !target.matches(value)) {
                 chart->clearSelection();
                 status(value.value("error").toString(tr("No writer report available.")),true);
             } else {
@@ -1031,7 +1071,7 @@ private:
             const auto peak = balance.value("peak").toObject();
             if (peak.value("gapBytes").isDouble() &&
                 (peak.value("from") != balance.value("from") || peak.value("until") != balance.value("until"))) {
-                rise = tr("Largest gap between scans · %1\n%2").arg(signedBytes(peak.value("gapBytes")),
+                rise = tr("Largest unexplained rise · %1\n%2").arg(signedBytes(peak.value("gapBytes")),
                     displayDates.period(peak.value("from"),peak.value("until")));
             }
             note = tr("Other apps or shared blocks can affect this gap. It cannot identify AI activity.");
@@ -1124,9 +1164,9 @@ private:
         const bool warning = budget.value("warning").toBool();
         const bool storage = report.value("ioKind") == "storage";
         const bool aiAlert = storage && budget.value("aiPct").toDouble(-1) > budget.value("hostPct").toDouble(-1);
-        alert->setText(!warning ? tr("Weekly alert") : aiAlert ? tr("AI alert · %1").arg(percent(budget.value("aiPct")))
+        alert->setAccessibleName(!warning ? tr("Weekly alert") : aiAlert ? tr("AI alert · %1").arg(percent(budget.value("aiPct")))
                                                              : tr("Host alert · %1").arg(percent(budget.value("hostPct"))));
-        alert->setToolTip(tr("Weekly write alert · %1").arg(budget.value("weeklyBytes").isDouble()
+        buttonHelp(alert,tr("Weekly write alert · %1").arg(budget.value("weeklyBytes").isDouble()
                               ? bytes(budget.value("weeklyBytes")) : tr("Off")));
         alert->setStyleSheet(warning ? "color:#FFC473;" : "");
         host->setText(bytes(summary.value("hostWriteBytes")));
@@ -1292,12 +1332,16 @@ private:
             const auto focused = target.focusing(writerFinding(source),true);
             if (focused.valid()) target = focused;
         }
+        showWriters(target,writerReport);
+    }
+    void showWriters(const DiskWidgets::WriterRoute &target, const QJsonObject &seed = {}) {
+        if (running || !target.valid()) return;
         if (readOnly) {
             const auto send = onInspect;
             if (send) send(target.arguments(false));
             return;
         }
-        auto *dialog = new StorageWriterDialog(this,target,query,writerReport);
+        auto *dialog = new StorageWriterDialog(this,target,query,seed);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->open();
     }
@@ -1411,7 +1455,7 @@ private:
             }
             coverage << scanProgress(analysis)
                      << tr("Creation time coverage · %1").arg(percent(analysis.value("coveragePct")));
-            if (canContinue(entry)) coverage << tr("Each scan checks a limited batch and saves progress.");
+            if (canContinue(entry)) coverage << tr("Continue for up to 30 seconds at a time. Progress is saved between passes.");
             coverage << tr("Retained space alone cannot show net growth or who wrote the files.");
         }
         showText(retained,lead);
@@ -1466,10 +1510,10 @@ private:
         for (QWidget *w : QList<QWidget *>{folder,folderDetails}) w->setVisible(present);
         const bool resume = canContinue(current);
         rescan->setVisible(present && (!readOnly || (onScanReview && maskedFolder(folder->currentData().toString()))));
-        rescan->setText(readOnly ? (resume ? tr("Continue scan…") : tr("Scan…")) :
+        rescan->setAccessibleName(readOnly ? (resume ? tr("Continue scan…") : tr("Scan…")) :
                                     (resume ? tr("Continue scan") : tr("Scan now")));
         arrangeTools(width());
-        if (!readOnly) rescan->setToolTip(resume ? tr("Continue the saved scan for this folder.") :
+        if (!readOnly) buttonHelp(rescan,resume ? tr("Continue the saved scan for this folder.") :
             tr("Read file metadata in the selected folder. The files stay unchanged."));
         retainedSummary(current);
         if (!present) {
@@ -1596,10 +1640,51 @@ private:
             lines << displayDates.stamp(entry.value("at")) + " · " + amount;
         }
     }
+    DiskWidgets::WriterRoute peakActivity(QStringList &lines, const QJsonObject &observed) const {
+        using namespace DiskWidgets;
+        if (observed.value("samples")==0 ||
+            (!observed.value("hostWriteBytes").isDouble() && !observed.value("aiWriteBytes").isDouble()))
+            return {};
+        const auto kind = observed.value("ioKind").toString(report.value("ioKind").toString());
+        const bool transfers = kind=="transfer";
+        const auto coverageText = [&](const QString &pct,const QString &seconds) {
+            auto text = tr("%1 coverage").arg(percent(observed.value(pct)));
+            if (observed.value(seconds).isDouble()) text += " · " + duration(observed.value(seconds));
+            return text;
+        };
+        QStringList context{tr("Whole-machine archive during this rise")};
+        if (observed.value("samples").isDouble()) context << tr("Samples %1").arg(counter(observed,"samples"));
+        if (observed.value("partial").toBool()) context << tr("Partial coverage");
+        lines << QString() << context.join(" · ")
+              << tr("Host writes · %1 · %2").arg(bytes(observed.value("hostWriteBytes")),coverageText("coveragePct","measuredSeconds"))
+              << (transfers ? tr("AI transfers · %1 · %2") : kind=="storage" ? tr("AI process writes · %1 · %2") :
+                  tr("AI process activity · %1 · %2"))
+                    .arg(bytes(observed.value("aiWriteBytes")),coverageText("observerCoveragePct","observerSeconds"))
+              << tr("Direct %1 · Child %2").arg(bytes(observed.value("directWriteBytes")),bytes(observed.value("childWriteBytes")));
+        QStringList sources;
+        for (const auto *key : {"diskSource","ioSource"})
+            if (!report.value(key).toString().isEmpty()) sources << report.value(key).toString();
+        if (!sources.isEmpty()) lines << tr("Sources · %1").arg(sources.join(" · "));
+        if (observed.value("missingProcessSamples").toInteger()>0)
+            lines << tr("Missing process samples · %1").arg(counter(observed,"missingProcessSamples"));
+        if (observed.value("directOnly").toBool()) lines << tr("Some samples omit child processes.");
+        if (observed.value("legacySamples").toInteger()>0) lines << tr("Some older samples contain totals only.");
+        if (transfers) lines << tr("Windows transfers can include network traffic.");
+        else if (observed.value("comparison")=="inclusive-children")
+            lines << tr("Older Linux counters can count child writes twice.");
+        lines << tr("These counters cover the whole machine. They cannot show how much space was retained or who caused the increase.");
+        // The archive interval can differ from the scan timestamps. Use
+        // the reporter's exact bounds and never reuse a chart selection.
+        const auto target = WriterRoute::period(observed);
+        const auto window = WriterRoute::period(report);
+        if (!target.valid() || !window.valid() || target.from<window.from || target.until>window.until) return {};
+        return target;
+    }
     void dataInfo() {
         using namespace DiskWidgets;
         const auto data = report.value("footprint").toObject();
         QStringList lines;
+        WriterRoute peakRoute;
         const auto balance = data.value("balance").toObject();
         if (balance.value("state") == "reported") {
             lines << balanceTitle->text() << balanceDates->text()
@@ -1607,11 +1692,13 @@ private:
                   << balanceAmounts->text() << balanceGap->text() << balanceNote->text();
             const auto peak = balance.value("peak").toObject();
             if (!peak.isEmpty()) {
-                lines << QString() << tr("Largest gap between scans · %1").arg(signedBytes(peak.value("gapBytes")))
+                lines << QString() << tr("Largest unexplained rise · %1").arg(signedBytes(peak.value("gapBytes")))
                       << displayDates.period(peak.value("from"),peak.value("until"))
                       << tr("Home used %1 · AI tool folders %2").arg(
-                            signedBytes(peak.value("homeUsedChangeBytes")),signedBytes(peak.value("toolChangeBytes")));
+                            signedBytes(peak.value("homeUsedChangeBytes")),signedBytes(peak.value("toolChangeBytes")))
+                      << tr("Among intervals when home use grew, this had the largest increase after subtracting the change in tool folders.");
                 if (peak.value("scopeVerified") == false) lines << tr("Older scans lack a volume ID.");
+                peakRoute = peakActivity(lines,peak.value("observed").toObject());
             }
             lines << QString() << tr("Latest scan");
             const auto increase = data.value("largestIncrease").toObject();
@@ -1640,6 +1727,16 @@ private:
         }
         lines << QString() << data.value("note").toString(tr("Only known AI tool folders on the home volume are measured here. Build folders are tracked separately."));
         auto *footer = details(tr("AI tool folders on the home volume"),lines);
+        if (peakRoute.valid() && (!readOnly || onInspect)) {
+            auto *writers = footer->addButton(tr("Explore writers…"),QDialogButtonBox::ActionRole);
+            writers->setObjectName("storagePeakWriters");
+            writers->setAccessibleName(tr("Explore writers during the largest unexplained rise in used space"));
+            connect(writers,&QPushButton::clicked,this,[this,footer,peakRoute] {
+                if (!isVisible() || !footer->isVisible() || running) return;
+                footer->window()->close();
+                showWriters(peakRoute);
+            });
+        }
         if (readOnly) { managedSchedule(footer,"footprint-schedule"); return; }
         scheduleEditor(footer,data.value("schedule").toObject(),{"footprint","schedule"},"Footprint",
             tr("While AgentMeter runs, scheduled scans measure known AI folders without reading file contents."));

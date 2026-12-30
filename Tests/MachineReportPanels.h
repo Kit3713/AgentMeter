@@ -62,6 +62,9 @@ template<class Wait,class Preview> bool run(Wait wait, Preview preview) {
             QList<QStringList> expected{prefix+primary+suffix};
             const auto token=QString(32,'b');
             const bool drill=managed && key=="Performance/Performance";
+            const bool writers=managed && key=="Storage/Overview";
+            const auto start=now-7*86400;
+            const auto job=QString(16,'c');
             if (drill) {
                 expected.append(prefix+primary+QStringList{"--pid",token}+suffix);
                 expected.append(prefix+QStringList{"impact","--since","7d","--details"}+suffix);
@@ -70,7 +73,17 @@ template<class Wait,class Preview> bool run(Wait wait, Preview preview) {
                 cached[cached.size()-2]="cached";
                 expected.append(cached);
             }
-            const auto query=[managed,catalog,page,expected,reads,now,id,drill,token](const QStringList &args) -> QJsonObject {
+            if (writers) {
+                auto request=prefix+QStringList{"storage","writers","--since",QString::number(start),
+                    "--until",QString::number(now),"--by","chain","--limit","100","--filter-by","job","--filter",job};
+                expected.append(request+suffix);
+                request<<"--whole-samples";
+                expected.append(request+suffix);
+                auto cached=suffix;
+                cached[cached.size()-2]="cached";
+                expected.append(request+cached);
+            }
+            const auto query=[managed,catalog,page,expected,reads,now,id,drill,token,writers,start,job](const QStringList &args) -> QJsonObject {
                 if (managed && args==QStringList{"manage","tools","demo","--json"}) return catalog;
                 if (!managed || args!=expected.value(reads->load())) {
                     reads->store(-1);
@@ -89,9 +102,20 @@ template<class Wait,class Preview> bool run(Wait wait, Preview preview) {
                         {"columns",QJsonArray{"Tool","CPU"}},{"rows",QJsonArray{row}},{"charts",QJsonArray{chart}}};
                     series.append(QJsonObject{{"sampleEnd",now-60}});
                 }
-                return {{"tool",display.value("tool")},{"display",display},{"series",series},
+                QJsonObject report{{"tool",display.value("tool")},{"display",display},{"series",series},
                     {"fleet",QJsonObject{{"host","demo"},{"machineID",id},{"permission",page.value("permission")},
                          {"sampledAt",now},{"expiresAt",now+590},{"platform","Linux"},{"source",args.at(args.size()-2)}}}};
+                if (writers) {
+                    report["from"]=start;
+                    report["until"]=now;
+                    if (step==1) report["writerFinding"]=QJsonObject{{"title","Build"},{"by","job"},{"key",job}};
+                    else {
+                        report["tool"]="storage writers";
+                        report["wholeSamples"]=args.contains("--whole-samples");
+                        report["by"]="chain";
+                    }
+                }
+                return report;
             };
             Dashboard::MachineVisit visit;
             FleetToolsPanel panel(nullptr,"demo",key.section('/',0,0),key.section('/',1),[](bool) {},query);
@@ -112,6 +136,31 @@ template<class Wait,class Preview> bool run(Wait wait, Preview preview) {
                 body->widget()->objectName()!="machineUsage") return false;
             if (!managed && (key=="Performance/Performance" || key=="Diagnostics/Overview" || key=="Activity/Agents") &&
                 !preview(panel,"machine-"+key.section('/',0,0).toLower())) return false;
+            if (writers) {
+                const auto loaded=[&](int n) {
+                    return wait([&] {return reads->load()==n && body->isVisible() && body->widget() &&
+                        body->widget()->objectName()=="storageWriterDialog";});
+                };
+                auto *inspect=body->widget()->findChild<QPushButton *>("storageWriterFinding");
+                if (!inspect || !inspect->isVisible()) return false;
+                inspect->click();
+                if (!loaded(2)) return false;
+                panel.findChild<QPushButton *>("machineOptions")->click();
+                panel.findChild<QPushButton *>("fleetToolFilters")->click();
+                auto *flag=panel.findChild<QCheckBox *>("fleetFilter--whole-samples");
+                auto *apply=panel.findChild<QPushButton *>("fleetFiltersUse");
+                if (!flag || !flag->isEnabled() || flag->isChecked() || !apply) return false;
+                flag->click();
+                apply->click();
+                if (!loaded(3)) return false;
+                auto offline=target;
+                offline["state"]="stale";
+                offline["controlRoute"]=false;
+                offline["readRoute"]=false;
+                panel.updateDashboard(offline);
+                if (!loaded(4) || panel.findChild<QComboBox *>("fleetToolLimit")->currentData()!=100)
+                    return false;
+            }
             if (drill) {
                 const auto loaded=[&](int n) {
                     return wait([&] {return reads->load()==n && body->isVisible() && body->widget();});

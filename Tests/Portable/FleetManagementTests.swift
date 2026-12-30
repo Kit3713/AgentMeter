@@ -45,6 +45,32 @@ final class FleetManagementTests: XCTestCase {
     }
   }
 
+  func testManagementPinsAllPreviewsAndSynchronizationToTheSelectedInstallation() throws {
+    let now = epoch()
+    try paired(now) { _,actor,target,_ in
+      let panel = try FleetDisplay.panel(now:now)
+      let sections = try XCTUnwrap(panel["sections"] as? [Fields])
+      let machines = try XCTUnwrap(sections.first?["rows"] as? [Fields])
+      let row = try XCTUnwrap(machines.first { $0["id"] as? String == "studio" })
+      let forms = try XCTUnwrap(row["actions"] as? [Fields])
+      let previews = forms.filter { ($0["arguments"] as? [String])?.first == "preview" }
+      XCTAssertGreaterThan(previews.count,1)
+      XCTAssertTrue(previews.allSatisfy { $0["expectedTarget"] as? String == target })
+      let args = forms.compactMap { $0["arguments"] as? [String] }
+      XCTAssertTrue(args.contains(["sync","studio","--expected-id",target]))
+      XCTAssertTrue(args.contains(["history",target]))
+      let blocked:FleetExchange.Transport = { _,_ in
+        XCTFail("A changed installation must be rejected before making a connection")
+        throw FleetOperator.denied
+      }
+      XCTAssertThrowsError(try FleetSync.run(Options(["sync","studio","--expected-id",actor]),now:now,transport:blocked)) {
+        XCTAssertEqual(($0 as? EngineFailure)?.message,FleetOperator.changed.message)
+      }
+      XCTAssertThrowsError(try FleetExchange.execute(Options(["preview","studio","suspend","--expected-id",actor]),
+                                                       now:now,transport:blocked))
+    }
+  }
+
   func testDefaultReadOnlyExplicitGrantExpiryAndRecovery() throws {
     try FleetFixtures.isolated {
       let now = epoch()

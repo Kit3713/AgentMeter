@@ -368,11 +368,12 @@ enum FleetSync {
 
   static func run(_ options: FleetControlCommand.Options, now: Int, automatic: Bool = false,
                   revision: String? = nil, transport: FleetExchange.Transport = FleetExchange.send) throws -> [String:Any] {
-    try options.check(1, ["--since","--until","--sync"])
+    try options.check(1, ["--since","--until","--sync","--expected-id"])
     guard let mode = FleetDevice.Sync(rawValue: options.values["--sync"] ?? "history"), mode.automatic else {
       throw EngineFailure(FleetControlCommand.help)
     }
     let target = try FleetExchange.Destination(options.positional[0],now:now,mutation:false)
+    if let expected = options.values["--expected-id"], expected != target.target { throw FleetOperator.changed }
     guard let device = target.device, let report = target.report else { throw FleetOperator.unavailable }
     guard mode != .details || device.synchronization.permitsDetails else {
       throw EngineFailure("Enroll this machine with manual-details or details before requesting a breakdown.",2)

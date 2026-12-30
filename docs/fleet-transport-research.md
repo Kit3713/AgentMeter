@@ -1,6 +1,6 @@
 # How AgentMeter should connect machines
 
-Engineering review for 0.8.1, December 29, 2026. The measurements below cover the existing three-machine setup and local experiments. The other transport designs are engineering comparisons.
+Engineering review for 0.8.1, December 30, 2026 UTC. Measurements cover the existing three-machine setup, local experiments and an isolated comparison with a service using mutual TLS. VPN and relay scenarios are design comparisons.
 
 **Keep restricted OpenSSH for direct Fleet access.** Use the existing private network where possible. For machines behind different routers, run ordinary OpenSSH over a coordinated private VPN such as Tailscale. Keep one optional, always-on aggregator for shared summaries. Give each controller its own direct enrollment on every machine whose detailed views it needs.
 
@@ -29,12 +29,31 @@ For the sidebar, the controller builds a small roster and expands one selected m
 
 **Decision.** The existing dedicated SSH routes are adequate for periodic collection on this fleet. Prefer fast local display followed by a targeted refresh for the selected machine. The open-stream results make connection reuse valuable for rapid interactive reads. Reuse must retain a dedicated, restricted identity, recheck each request and stop promptly after an access change. The current administrative session must never be reused by the app. Consider a continuously listening mTLS service if the product needs independent app identities where SSH is unavailable, or if measured concurrency outgrows the restricted connections. Start with a controlled comparison on the real target networks.
 
-## What should happen when someone switches machines
+## Does an application service solve the delay?
+
+The [isolated Linux run](https://github.com/Kit3713/AgentMeter/actions/runs/52645521015/job/162917684390) exercised the packaged controller and reporter over 31 authenticated control sessions. The test compared the selected machine's Storage page with the reporter's own counters, checked masked compiler chains, read the cache without opening a new connection, restored a warning threshold and tested revocation.
+
+In the same network-isolated container, a [fixed reply comparison](../Tests/fleet_transport_benchmark.py) transferred a 65,536-byte response to a one-byte request. Each of eight rounds opened fresh connections, checked the response and measured four further reads on each connection. SSH started a forced Python command for each new connection. A running Python service authenticated the client and server using TLS 1.3 with test certificates and session resumption disabled.
+
+| First or repeated read | Median | Observed range | Reads |
+| --- | ---: | ---: | ---: |
+| New OpenSSH connection and process | 214.451 ms | 213.882–214.929 ms | 8 |
+| Reuse that SSH channel | 0.248 ms | 0.220–0.297 ms | 32 |
+| New mutual TLS connection to a running service | 1.603 ms | 1.569–2.887 ms | 8 |
+| Reuse that TLS connection | 0.093 ms | 0.074–0.129 ms | 32 |
+
+The service had a real advantage on the first request. Its already running process is part of that advantage. For five immediate reads the measured medians imply about 1,072 ms with five fresh SSH invocations, 215 ms with one SSH channel and 2 ms with the running TLS service. These are illustrative arithmetic estimates on loopback. They exclude AgentMeter queries, grant checks, serialization, TLS service startup, certificate management, HTTP framing and physical network latency. The fixture has no product listener or user enrollment.
+
+**For this fleet**, a 60-second polling cycle, a local cache, headless CLI access and occasional foreground inspections favor retaining native SSH. Installation and registration can be consecutive screens. The installed reporter owns the records and grants. On a busy dashboard, prefer reusing a recent valid observation before adding any network service. The shipping client still uses a separate SSH process per live request.
+
+**For frequent interactive access**, first compare bounded, read-only exchanges on one dedicated SSH channel with the same typed requests handled by a running mutual TLS service. A persistent read channel needs prompt idle expiry, fresh grant checks per request and a verified way to stop on revocation. Check the full time to a usable page, including report computation and the cost of keeping each endpoint running. Prefer an application identity on mutual TLS when SSH accounts are unavailable, or when that comparison shows a material benefit after cache and collection costs. Require a separate decision before adding a listener or relay.
+
+## What happens when someone switches machines
 
 Suppose someone is looking at **Storage → Write attribution** on a laptop and selects a Linux build server. The server's AgentMeter owns its collector, history and calculations. Its Swift engine should answer the same question for the same interval, grouping, units and filters. Both desktop clients and the CLI should display the server's result, including missing measurements, evidence and coverage. The laptop keeps collecting its own activity.
 
 1. Bind the view to the selected installation, controller and enrollment revision. Keep the current section and compatible filters. Clear identifiers from the previous reporter. Ignore late responses for an earlier selection.
-2. Show the exact authorized cached report immediately when available. Otherwise identify the missing report or permission. Follow the [current live-read review](fleet-tools-ui.md#read-a-report) for a new inspection. A future opt-in refresh while viewing should stop when the user switches machines, closes the view or loses permission.
+2. Show the matching authorized cached report when available. Otherwise identify the missing report or permission. Follow the [live-read review](fleet-tools-ui.md#read-a-report) for a new inspection. A visit can permit ordinary reads for 15 minutes. Switching machines, closing the view or losing access ends the applicable approval.
 3. For a live read, check the direct registration, recent machine report, installation ID and current reporter grant. Run the fixed report on that machine. Show reporter version, observation time, retrieval time, permission, source and staleness. Keep unavailable fields distinct from zero. Never substitute this computer's values.
 4. Keep a scan, audit or setting change behind a separate preview and recorded approval. A selected folder travels as a reporter-issued ID. Its path, provider credentials, raw prompts and process arguments stay local.
 

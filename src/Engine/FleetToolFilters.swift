@@ -42,6 +42,7 @@ extension FleetToolQuery.Name {
 
   var switches:[String] {
     switch self {
+    case .writers: return ["--whole-samples"]
     case .analytics,.analyticsCosts:
       return ["--details","--unassigned-agent","--unassigned-helper","--unassigned-project","--unassigned-task"]
     case .query,.queryCosts: return ["--details","--compare"]
@@ -78,6 +79,7 @@ extension FleetToolQuery {
   var modelComparison:Bool { selections?["--vary"] == "model" }
   var comparePeriod:Bool { selections?["--compare"] != nil }
   var details:Bool { selections?["--details"] != nil }
+  var wholeSamples:Bool { name == .writers && selections?["--whole-samples"] != nil }
   var liveOnly:Bool { name.liveOnlySwitches.contains { selections?[$0] != nil } }
   var nativeSample:Bool { selections?["--sample"] != nil }
   var planWindows:Bool { name == .finance && selections?["--plan-windows"] != nil }

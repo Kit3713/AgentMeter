@@ -55,7 +55,7 @@ bool Window::exerciseMachines(const Snapshot &snapshot) {
         {"title","Shared transfer reading"},{"tool","storage"},{"permission","storage"},
         {"arguments",QJsonArray{"storage","--since","7d"}},{"automatic",true}}}};
     struct Fixture {
-        std::atomic<int> queries{0},live{0},cached{0};
+        std::atomic<int> queries{0},live{0},cached{0},days{7};
         std::atomic<bool> unexpected{false},deny{false},hold{false},unknown{false},stale{false};
         QSemaphore waiting,release;
     };
@@ -71,7 +71,8 @@ bool Window::exerciseMachines(const Snapshot &snapshot) {
                     {"tools",QJsonArray{item}}};
         }
         const auto source=args.value(9);
-        if (args!=QStringList{"manage","inspect","test-desk","storage","--since","7d","--expected-id",id,
+        const int days=state->days;
+        if (args!=QStringList{"manage","inspect","test-desk","storage","--since",QString::number(days)+"d","--expected-id",id,
                              "--source",source,"--json"} || (source!="live" && source!="cached")) {
             state->unexpected=true;
             return {{"error","Unexpected request"}};
@@ -95,7 +96,7 @@ bool Window::exerciseMachines(const Snapshot &snapshot) {
         const QJsonObject drive{{"state","fresh"},{"health","passed"},{"percentUsed",4},{"sampledAt",now-60}};
         const QJsonObject folder{{"id",QString(32,'f')},{"alias","Folder 1"},{"allocatedBytes",12500000000LL},
             {"allocatedGrowthBytes",2300000000LL},{"lastScan",now-300},{"state","ready"}};
-        return {{"tool","storage"},{"from",now-7*86400},{"until",now},{"ioKind","transfer"},{"bucket","day"},
+        return {{"tool","storage"},{"from",now-days*86400},{"until",now},{"ioKind","transfer"},{"bucket","day"},
             {"series",series},{"writers",writers},{"folders",QJsonObject{{"folders",QJsonArray{folder}}}},
             {"devices",QJsonObject{{"volumes",QJsonArray{volume}},{"devices",QJsonArray{drive}}}},
             {"footprint",QJsonObject{{"at",now-240},{"allocatedBytes",30400000000LL},{"sharePct",5},
@@ -166,6 +167,18 @@ bool Window::exerciseMachines(const Snapshot &snapshot) {
     }
     openSettings();
     if (heading->text()!="Settings" || !shared() || !concealed()) return fail(__LINE__);
+    if (!choose("test-win") || !machineSettings || !shared() || !concealed()) return fail(__LINE__);
+    navigate(Page::Machines);
+    if (!choose("test-headless") || !machineSettings || heading->text()!="Settings" || !shared())
+        return fail(__LINE__);
+    bool sawSettings=false;
+    QTimer checkDialog;
+    QTimer::singleShot(0,&checkDialog,[&] {
+        auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        sawSettings=dialog && dialog->windowTitle()=="AgentMeter settings";
+        if (sawSettings) dialog->reject();
+    });
+    if (!choose("@local") || !sawSettings || !localPage() || machineSettings) return fail(__LINE__);
     navigate(Page::Storage);
     if (!choose("test-win") || !shared() || !concealed() || currentPage!=Page::Storage || state->queries ||
         !machinePanel->findChild<QLabel *>("machineSource")->text().contains("Historical")) return fail(__LINE__);
@@ -187,26 +200,65 @@ bool Window::exerciseMachines(const Snapshot &snapshot) {
     screenshot("compact");
     if (!collapsed || !concealed() || machineChoice->accessibleName()!="test-desk") return fail(__LINE__);
     resize(1120,870);
+    // Keep the exact period when the same installation becomes unreachable.
+    // A default 7d request would be a different snapshot.
+    state->days=30;
+    const auto *panel=machinePanel;
+    auto *range=visibleBody()->findChild<QComboBox *>("storagePeriod");
+    range->setCurrentIndex(range->findData("30d"));
+    if (!wait([&] { return storage() && state->live==2; })) return fail(__LINE__);
     state->stale=true;
     auto stale=enrolled;
     stale["readRoute"]=stale["controlRoute"]=false;
     stale["detail"]="Windows · Direct SSH · 1 h ago · Cached reads only";
     inventory(stale);
-    if (!wait(storage) || state->cached!=1 || state->live!=1 ||
+    if (!wait(storage) || panel!=machinePanel || state->cached!=1 || state->live!=2 ||
+        visibleBody()->findChild<QComboBox *>("storagePeriod")->currentData()!="30d" ||
         !machinePanel->findChild<QLabel *>("fleetToolAge")->text().contains("Stale")) return fail(__LINE__);
     state->stale=false;
     state->deny=true;
     inventory(enrolled);
-    if (!wait(shared) || state->live!=1 || state->cached!=2 || !concealed()) return fail(__LINE__);
+    if (!wait(shared) || state->live!=2 || state->cached!=2 || !concealed()) return fail(__LINE__);
     state->deny=false;
     state->unknown=true;
-    if (!choose("test-desk") || !wait(shared) || state->live!=1 || state->cached!=3) return fail(__LINE__);
+    state->days=7;
+    if (!choose("test-desk") || !wait(shared) || state->live!=2 || state->cached!=3) return fail(__LINE__);
     machinePanel->findChild<QPushButton *>("machineVisit")->click();
     auto *review=machinePanel->findChild<QMessageBox *>("machineVisitReview");
-    if (!review || state->live!=1) return fail(__LINE__);
+    if (!review || state->live!=2) return fail(__LINE__);
     review->button(QMessageBox::Yes)->click();
-    if (!wait(storage) || state->live!=2 || !visit.active()) return fail(__LINE__);
+    if (!wait(storage) || state->live!=3 || !visit.active()) return fail(__LINE__);
     state->unknown=false;
+    auto *selector=machinePanel->findChild<QComboBox *>("fleetToolSelector");
+    selector->setCurrentIndex(selector->findData("@shared"));
+    if (!shared() || visit.active()) return fail(__LINE__);
+    inventory(stale);
+    if (!wait(shared) || selector->currentData()!="@shared") return fail(__LINE__);
+    auto reportOnly=stale;
+    reportOnly["enrolled"]=false;
+    reportOnly["mode"]="report";
+    inventory(reportOnly);
+    if (!shared()) return fail(__LINE__);
+    inventory(enrolled);
+    if (!wait(shared) || selector->currentData()!="@shared" || state->cached!=3 || state->live!=3)
+        return fail(__LINE__);
+    state->hold=true;
+    selector->setCurrentIndex(selector->findData("storage"));
+    if (!wait([&] {return state->waiting.tryAcquire();})) return fail(__LINE__);
+    auto denied=enrolled;
+    auto deniedPages=enrolled.value("pages").toObject();
+    auto blocked=deniedPages.value("Storage/Overview").toObject();
+    blocked["access"]="denied";
+    blocked["automatic"]=false;
+    deniedPages["Storage/Overview"]=blocked;
+    denied["pages"]=deniedPages;
+    inventory(denied);
+    state->hold=false;
+    state->release.release();
+    if (!shared() || visit.active() || state->live!=4) return fail(__LINE__);
+    inventory(enrolled);
+    machinePanel->findChild<QPushButton *>("fleetToolReload")->click();
+    if (!wait(storage) || state->live!=5) return fail(__LINE__);
     auto replaced=enrolled;
     replaced["machineID"]=QString(32,'c');
     replaced["selectionKey"]="managed:"+QString(32,'c');

@@ -17,6 +17,31 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait)
     const QStringList tail{"--labels","--limit","100","--json"};
     const auto normal = root + QStringList{"chain"} + tail;
     if (normal != route.arguments(true) || fixture.value("rows").toArray().size() != 2) return false;
+    // The same timestamps can describe different populations of samples.
+    // A legacy reply or seed cannot satisfy a whole-sample request.
+    auto whole = fixture;
+    whole["wholeSamples"] = true;
+    const auto exact = WriterRoute::snapshot(whole);
+    if (!route.matches(fixture) || route.matches(whole) || exact.matches(fixture) || !exact.matches(whole) ||
+        exact.arguments(true)!=root+QStringList{"chain","--whole-samples"}+tail) return false;
+    const QString machine(32,'a');
+    const QJsonObject saved{{"name","rise"},{"host","desk"},{"tool","storage writers"},{"state","ready"},
+        {"revision",QString(32,'b')},{"machineID",machine},{"arguments",QJsonArray{"storage","writers","--whole-samples"}}};
+    if (!FleetSavedRoute::from(saved,"desk",machine).wholeSamples) return false;
+    const QJsonObject entry{{"name","storage writers"},{"switches",QJsonArray{"--whole-samples"}}};
+    if (!FleetFiltersDialog::fields(entry).contains("--whole-samples") ||
+        FleetFiltersDialog::issue(entry,{{"--whole-samples","true"}},{},{},"7d",{}).isEmpty()) return false;
+    auto rejected = std::make_shared<std::atomic<int>>(0);
+    StorageWriterDialog mismatch(nullptr,exact,[rejected,fixture](const QStringList &) {
+        ++*rejected;
+        return fixture;
+    },fixture);
+    mismatch.open();
+    const auto *status = mismatch.findChild<QLabel *>("writerStatus");
+    if (!status || !wait([&]{ return status->text().contains("did not match"); }) ||
+        *rejected!=1 || mismatch.findChild<QTreeWidget *>("writerRanking")->isVisible()) return false;
+    mismatch.close();
+    QCoreApplication::processEvents();
     const QList<QStringList> expected{
         normal,
         root + QStringList{"run"} + tail + QStringList{"--filter-by","chain","--filter","0026ff3035d8a2f3"},

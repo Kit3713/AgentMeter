@@ -28,6 +28,7 @@ When a process reading is available, `diagnose` includes the number of linked pr
 
 ```sh
 agentmeter manage inspect studio storage writers --since 7d --by chain --source live --json
+agentmeter manage inspect studio storage writers --since START --until END --whole-samples --by chain --source live --json
 agentmeter manage inspect studio storage writers --since START --until END --filter-by chain --filter CHAIN_KEY --by run --source live --json
 agentmeter manage inspect studio storage writers --since START --until END --filter-by run --filter RUN_KEY --by tool --source live --json
 agentmeter manage inspect studio disk live --scope children --sort write --source live --json

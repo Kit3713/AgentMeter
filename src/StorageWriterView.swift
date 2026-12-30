@@ -19,15 +19,25 @@ struct StorageWriterRoute: Identifiable, Equatable {
   }
   let from: Int
   let until: Int
+  let wholeSamples: Bool
   var by: Group = .chain
   var filter: Filter?
   var id: [String] { arguments }
 
+  // Older reports omitted this field. A JSON number or string is not a
+  // confirmation that the requested sample rule was applied.
+  static func sampleMode(_ report: [String: Any]) -> Bool? {
+    guard let raw = report["wholeSamples"] else { return false }
+    guard let value = raw as? NSNumber, isBoolean(value) else { return nil }
+    return value.boolValue
+  }
+
   init?(_ overview: [String: Any], finding: [String: Any]? = nil) {
     guard let start = overview["from"] as? Int, let end = overview["until"] as? Int,
-          start >= 0, end > start else { return nil }
+          start >= 0, end > start, let mode = Self.sampleMode(overview) else { return nil }
     from = start
     until = end
+    wholeSamples = mode
     if let finding {
       let scope = Group(rawValue: finding["by"] as? String ?? "")
       filter = Filter(finding, group: scope)
@@ -37,6 +47,7 @@ struct StorageWriterRoute: Identifiable, Equatable {
   init(snapshot: [String: Any]) {
     from = snapshot["from"] as? Int ?? 0
     until = snapshot["until"] as? Int ?? 0
+    wholeSamples = Self.sampleMode(snapshot) ?? false
     by = Group(rawValue: snapshot["by"] as? String ?? "") ?? .chain
     let token: [String: Any] = ["key": snapshot["filter"] as? String ?? "",
                                 "title": snapshot["filterTitle"] as? String ?? "Selected group"]
@@ -55,6 +66,7 @@ struct StorageWriterRoute: Identifiable, Equatable {
   var arguments: [String] {
     var args = ["storage", "writers", "--since", String(from), "--until", String(until),
                 "--by", by.rawValue, "--labels", "--limit", "100", "--json"]
+    if wholeSamples { args.append("--whole-samples") }
     if let filter { args += ["--filter-by", filter.group.rawValue, "--filter", filter.key] }
     return args
   }
@@ -90,6 +102,7 @@ struct StorageWriterDocument {
   init?(_ data: [String: Any], route: StorageWriterRoute) {
     guard route.from >= 0, route.until > route.from, data["by"] as? String == route.by.rawValue,
           data["from"] as? Int == route.from, data["until"] as? Int == route.until,
+          StorageWriterRoute.sampleMode(data) == route.wholeSamples,
           let groups = data["rows"] as? [[String: Any]], groups.count <= 100,
           let totals = data["summary"] as? [String: Any] else { return nil }
     rows = groups
@@ -208,7 +221,7 @@ struct StorageWriterDocument {
         let response = try EngineContext.$active.withValue(profile) { try read(args) }
         try Task.checkCancellation()
         guard let result = StorageWriterDocument(response, route: target) else {
-          throw EngineFailure("The writer report did not match the selected period.")
+          throw EngineFailure("The writer report did not match the period or sample selection.")
         }
         await self?.finish(token, result: result, index: index)
       } catch {
@@ -320,6 +333,10 @@ struct StorageWriterView: View {
     return ScrollView {
       VStack(alignment: .leading, spacing: 9) {
         Text("Whole period").font(.headline)
+        if model.route.wholeSamples {
+          Text("Only complete samples within the period count. Coverage includes the entire interval, including gaps.")
+            .font(.caption).foregroundStyle(DiskFormat.faint).fixedSize(horizontal: false, vertical: true)
+        }
         reading("Host writes", DiskFormat.bytes(summary["hostWriteBytes"]))
         reading("Host coverage", DiskFormat.percent(summary["coveragePct"]))
         reading(report.transfers ? "AI transfers" : "AI process writes", DiskFormat.bytes(summary["aiWriteBytes"]))

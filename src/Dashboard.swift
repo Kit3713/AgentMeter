@@ -21,6 +21,8 @@ final class Store: ObservableObject {
   lazy var prices = PriceEditor()
   @Published var inspector: Store?
   @Published var fleetTools: FleetToolLaunch?
+  weak var inlineReport:FleetToolModel?
+  weak var reportFind:MachineReportFind?
   var managementTarget = ""
   var managementSelection: FleetToolAction?
   @Published var comparison: Store?
@@ -272,8 +274,24 @@ final class Store: ObservableObject {
       }
     }
   }
+  var previousReport:FleetToolModel? {
+    guard let inlineReport, inlineReport.activeMachine != nil, !inlineReport.path.isEmpty else { return nil }
+    return inlineReport
+  }
+  func goBack() {
+    if fleetTools != nil { fleetTools = nil }
+    else if let previousReport { previousReport.goBack() }
+    else { inspector = nil }
+  }
+  var canFindSession:Bool {
+    guard fleetTools == nil else { return false }
+    if machines.local { return true }
+    guard dashboardVisible, let host = machines.active else { return false }
+    return reportFind?.host == host.id && reportFind?.page == page
+  }
   func requestSessionSearch() {
-    guard machines.local else { return }
+    guard canFindSession else { return }
+    guard machines.local else { reportFind?.requested = true; return }
     if let inspector, inspector.group == "Live agents" {
       inspector.findRequested = true
       return
@@ -288,6 +306,7 @@ final class Store: ObservableObject {
     if target.area != .fleet { lastMachinePage = target }
     else { machines.consent = nil }
     fleetTools = nil
+    if page != target { reportFind = nil; inlineReport = nil }
     if findRequested { findRequested = false }
     if tab != n && loading { ticket += 1; loading = false }
     inspector = nil

@@ -38,8 +38,13 @@ inline QJsonObject report(QJsonObject sample, bool managed, bool resume) {
     devices["alerts"] = QJsonObject{{"current",1},{"historical",0}};
     sample["devices"] = devices;
     auto footprint = sample.value("footprint").toObject();
+    const QJsonObject observed{{"from",1797811201},{"until",1798324201},{"wholeSamples",true},{"samples",3500},{"ioKind","storage"},
+        {"hostWriteBytes",703000000000LL},{"aiWriteBytes",264000000000LL},{"directWriteBytes",91000000000LL},
+        {"childWriteBytes",173000000000LL},{"coveragePct",84.5},{"observerCoveragePct",70.5},
+        {"measuredSeconds",433485},{"observerSeconds",361665},{"partial",true},{"missingProcessSamples",17},
+        {"legacySamples",8},{"directOnly",true},{"comparison","inclusive-children"}};
     const QJsonObject peak{{"from",from},{"until",1798324200},{"homeUsedChangeBytes",24000000000LL},
-        {"toolChangeBytes",6000000000LL},{"gapBytes",18000000000LL},{"scopeVerified",false}};
+        {"toolChangeBytes",6000000000LL},{"gapBytes",18000000000LL},{"scopeVerified",false},{"observed",observed}};
     footprint["balance"] = QJsonObject{{"state","reported"},{"from",from},{"until",footprint.value("at")},
         {"samples",4},{"homeUsedChangeBytes",2000000000LL},{"toolChangeBytes",4000000000LL},
         {"gapBytes",-2000000000LL},{"stale",true},{"scopeVerified",false},{"peak",peak}};
@@ -84,6 +89,30 @@ inline QString details(QWidget *panel,const char *name) {
     page->close();
     QCoreApplication::processEvents();
     return value;
+}
+
+inline QStringList peakWriterArgs(bool labels, bool whole = true) {
+    QStringList args{"storage","writers","--since","1797811201","--until","1798324201","--by","chain"};
+    if (whole) args << "--whole-samples";
+    if (labels) args << "--labels";
+    return args + QStringList{"--limit","100","--json"};
+}
+
+inline bool inspectRise(QWidget *panel) {
+    using namespace DiskWidgets;
+    panel->findChild<QPushButton *>("storageDataDetails")->click();
+    auto *dialog = QApplication::activeModalWidget();
+    auto *explore = dialog ? dialog->findChild<QPushButton *>("storagePeakWriters") : nullptr;
+    const auto *body = dialog ? dialog->findChild<QPlainTextEdit *>("storageDetailsText") : nullptr;
+    if (!explore || !explore->isVisible() || !body) return false;
+    const auto content = body->toPlainText();
+    for (const auto &expected : QStringList{signedBytes(18000000000LL),bytes(703000000000LL),bytes(264000000000LL),
+            bytes(91000000000LL),bytes(173000000000LL),percent(84.5),percent(70.5),"Partial coverage",
+            "Linux paired task storage counters","count child writes twice","Missing process samples","totals only",
+            "omit child processes","whole machine","retained"})
+        if (!content.contains(expected)) return false;
+    explore->click();
+    return QApplication::activeModalWidget()!=dialog;
 }
 
 // The machine picker opts into the local layout with scoped callbacks.
@@ -177,6 +206,8 @@ inline bool dashboardNavigation(const QJsonObject &snapshot) {
     button("storageExplore")->click();
     if (reviews.size()!=7 || drill.size()!=1 || drill.last().value(1)!="writers" || drill.last().contains("--labels"))
         return fail(__LINE__);
+    if (!inspectRise(panel) || drill.size()!=2 || drill.last()!=peakWriterArgs(false) || reviews.size()!=7)
+        return fail(__LINE__);
     auto *hour = new StoragePanel(nullptr,snapshot,StoragePanel::Inspect{});
     hour->setManagedControls("1735689600","1735693200",update,review);
     hour->setManagedBack([&back]{ ++back; });
@@ -187,7 +218,47 @@ inline bool dashboardNavigation(const QJsonObject &snapshot) {
     if (!all || !all->isVisible()) return fail(__LINE__);
     hour->findChild<QPushButton *>("storageRefresh")->click();
     all->click();
-    return periods.size()==7 && periods.last()==Pair{"1735689600","1735693200"} && back==1 && reviews.size()==7;
+    if (periods.size()!=7 || periods.last()!=Pair{"1735689600","1735693200"} || back!=1 || reviews.size()!=7)
+        return fail(__LINE__);
+
+    // The largest rise may span the entire comparison. Keep its detail
+    // even though the main card suppresses a duplicate interval.
+    for (const auto &mode : QStringList{"transfer","outside","missing"}) {
+        auto value = snapshot;
+        value["ioSource"] = "Windows process transfers (file, network and device)";
+        auto data = snapshot.value("footprint").toObject();
+        auto balance = data.value("balance").toObject().value("peak").toObject();
+        balance.remove("observed");
+        auto peak = balance;
+        if (mode!="missing") peak["observed"] = QJsonObject{{"from",mode=="outside" ? 1797811199 : 1797811201},
+            {"until",1798324201},{"samples",1},{"hostWriteBytes",QJsonValue::Null},{"aiWriteBytes",0},
+            {"ioKind","transfer"},{"partial",true}};
+        balance["state"] = "reported";
+        balance["peak"] = peak;
+        data["balance"] = balance;
+        value["footprint"] = data;
+        auto *archived = new StoragePanel(nullptr,value,[&drill](QStringList args){ drill << args; });
+        scroll.setWidget(archived);
+        archived->show();
+        QCoreApplication::processEvents();
+        if (!text(archived,"storageBalancePeak").isEmpty()) return fail(__LINE__);
+        archived->findChild<QPushButton *>("storageDataDetails")->click();
+        auto *dialog = QApplication::activeModalWidget();
+        const auto *body = dialog ? dialog->findChild<QPlainTextEdit *>("storageDetailsText") : nullptr;
+        if (!body || bool(dialog->findChild<QPushButton *>("storagePeakWriters"))!=(mode=="transfer"))
+            return fail(__LINE__);
+        const auto lines = body->toPlainText();
+        if (mode=="transfer" && (!lines.contains("Host writes · —") ||
+            !lines.contains("AI transfers · "+DiskWidgets::bytes(0)) || !lines.contains("network traffic") ||
+            lines.contains("AI process writes"))) return fail(__LINE__);
+        if (mode=="missing" && lines.contains("Whole-machine archive")) return fail(__LINE__);
+        if (mode=="transfer") {
+            dialog->findChild<QPushButton *>("storagePeakWriters")->click();
+            if (drill.size()!=3 || drill.last()!=peakWriterArgs(false,false)) return fail(__LINE__);
+        } else dialog->close();
+        QCoreApplication::processEvents();
+    }
+    return drill.size()==3;
 }
 
 template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
@@ -197,8 +268,9 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
     const auto completed = report(sample,false,false);
     const auto id = initial.value("folders").toObject().value("folders").toArray().first().toObject().value("id").toString();
     struct State {
-        std::atomic<int> scans{0}, reads{0}, live{0}, unexpected{0};
+        std::atomic<int> scans{0}, reads{0}, live{0}, writers{0}, remoteWriters{0}, unexpected{0};
         std::atomic<bool> stale{false}, viewer{false}, revoked{false};
+        std::atomic<bool> omitSampling{false};
     };
     auto calls = std::make_shared<State>();
     const auto query = [calls,initial,completed,id](const QStringList &args) -> QJsonObject {
@@ -206,7 +278,19 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
             ++calls->reads;
             return calls->scans ? completed : initial;
         }
-        if (args==QStringList{"storage","folders","scan","--id",id,"--labels","--json"}) ++calls->scans;
+        auto nested = peakWriterArgs(true);
+        nested[7] = "run";
+        nested << "--filter-by" << "chain" << "--filter" << "0d474ad3cc497bb0";
+        if (args==peakWriterArgs(true) || args==nested) {
+            ++calls->writers;
+            auto details = initial.value("writerDetails").toObject();
+            details["from"] = 1797811201;
+            details["until"] = 1798324201;
+            details["wholeSamples"] = true;
+            details["by"] = args.at(7);
+            return details;
+        }
+        if (args==QStringList{"storage","folders","scan","--id",id,"--labels","--budget-ms","30000","--json"}) ++calls->scans;
         else ++calls->unexpected;
         return {};
     };
@@ -243,28 +327,48 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
     if (!health.contains("18446744073709551617") || !health.contains("Power cycles · 0") ||
         !health.contains("zero change") || !folder.contains("APFS private allocation · —") ||
         !folder.contains("Net change · —") || !folder.contains("previous complete") ||
-        !details(local,"storageDataDetails").contains(signedBytes(18000000000LL))) return fail(__LINE__);
+        calls->writers || !inspectRise(local)) return fail(__LINE__);
+    const auto writersReady = [&] {
+        auto *dialog = QApplication::activeModalWidget();
+        auto *table = dialog ? dialog->findChild<QTreeWidget *>("writerRanking") : nullptr;
+        return table && table->isVisible() && table->topLevelItemCount()==2;
+    };
+    if (!wait(writersReady) || calls->writers!=1 || calls->scans || calls->unexpected) return fail(__LINE__);
+    auto *dialog = QApplication::activeModalWidget();
+    if (!text(dialog,"writerPeriod").contains("Complete samples only")) return fail(__LINE__);
+    dialog->findChild<QPushButton *>("writerDrill")->click();
+    if (!wait(writersReady) || calls->writers!=2 || calls->unexpected) return fail(__LINE__);
+    dialog->findChild<QPushButton *>("writerReset")->click();
+    if (!wait(writersReady) || calls->writers!=2 || calls->unexpected) return fail(__LINE__);
+    QApplication::activeModalWidget()->close();
+    QCoreApplication::processEvents();
     const auto prefix = qEnvironmentVariable("AGENTMETER_TEST_VIEW");
     auto *add = local->findChild<QPushButton *>("storageAddFolder");
     auto *budget = local->findChild<QPushButton *>("storageBudget");
     auto *refresh = local->findChild<QPushButton *>("storageRefresh");
     if (!add || !budget || !refresh) return fail(__LINE__);
+    const auto fullAlert = budget->text();
+    const auto scanHelp = scan->toolTip();
     const auto fits = [&](int width, bool wide) {
         scroll.resize(width,620);
         QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
         const auto overflow = scroll.horizontalScrollBar()->maximum();
         for (auto *button : {scan,add,budget,refresh}) {
             const int textWidth = button->fontMetrics().horizontalAdvance(button->text());
             const int required = qMax(textWidth,button->sizeHint().width());
             if (!overflow && button->isVisible() && button->width()>=required &&
-                button->parentWidget()->rect().contains(button->geometry())) continue;
+                button->parentWidget()->rect().contains(button->geometry()) &&
+                (button->text()==button->accessibleName() ||
+                 (wide && button->toolTip().contains(button->accessibleName())))) continue;
             // The Windows test runner also reads this bounded receipt when
             // the offscreen plugin sends Qt diagnostics to the debugger.
             const auto note = QStringLiteral("stage=storage wide=%1 requested=%2 viewport=%3 panel=%4 "
-                "scrollX=%5 expectedScrollX=0 button=%6 visible=%7 parent=%8 x=%9 actual=%10 required=%11 text=%12")
+                "scrollX=%5 expectedScrollX=0 button=%6 visible=%7 parent=%8 x=%9 actual=%10 required=%11 text=%12 full=%13")
                 .arg(int(wide)).arg(width).arg(scroll.viewport()->width()).arg(local->width()).arg(overflow)
                 .arg(button->objectName()).arg(int(button->isVisible())).arg(button->parentWidget()->width())
-                .arg(button->x()).arg(button->width()).arg(required).arg(textWidth).toLatin1().left(250);
+                .arg(button->x()).arg(button->width()).arg(required).arg(textWidth)
+                .arg(button->fontMetrics().horizontalAdvance(button->accessibleName())).toLatin1().left(250);
             std::fprintf(stderr,"Storage layout failure %s\n",note.constData());
             const auto home = qEnvironmentVariable("AGENTMETER_TEST_HOME");
             if (!home.isEmpty() && QFileInfo::exists(home+"/.agentmeter-test")) {
@@ -286,8 +390,31 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
     const auto alertStyle = budget->styleSheet();
     for (auto *button : {scan,add,budget,refresh}) button->setStyleSheet("font-size:22px;letter-spacing:3px;");
     for (int width : {360,440,754,1050}) if (!fits(width,true)) return fail(__LINE__);
+
+    // A 360px window has about 319px available inside the card. Reproduce
+    // full labels wider than that even on systems with narrow default fonts.
+    if (!fits(360,true)) return fail(__LINE__);
+    for (auto *button : {scan,add,budget}) {
+        button->setStyleSheet("font-size:16px;letter-spacing:0px;");
+        const auto name = button->accessibleName();
+        if (name.isEmpty()) return fail(__LINE__);
+        const auto spacing = qRound((350.0-button->fontMetrics().horizontalAdvance(name))/name.size());
+        button->setStyleSheet(QStringLiteral("font-size:16px;letter-spacing:%1px;").arg(spacing));
+    }
+    const auto shortened = [&] {
+        return scan->text()=="Continue" && scan->accessibleName()=="Continue scan" && scan->toolTip().contains(scanHelp) &&
+            scan->fontMetrics().horizontalAdvance(scan->accessibleName())>319 &&
+            add->text()=="Add…" && add->accessibleName()=="Add folder…" &&
+            budget->text()=="Alert" && budget->accessibleName()==fullAlert;
+    };
+    if (!fits(360,true) || !shortened() || !fits(360,true) || !shortened()) return fail(__LINE__);
+    if (!fits(1050,true) || scan->text()!="Continue scan" || add->text()!="Add folder…" ||
+        budget->text()!=fullAlert || scan->toolTip()!=scanHelp) return fail(__LINE__);
+    if (!fits(360,true) || !shortened()) return fail(__LINE__);
     for (auto *button : {scan,add,refresh}) button->setStyleSheet({});
     budget->setStyleSheet(alertStyle);
+    if (!fits(360,false) || scan->text()!="Continue scan" || add->text()!="Add folder…" ||
+        budget->text()!=fullAlert || scan->toolTip()!=scanHelp) return fail(__LINE__);
     scan->click();
     if (!wait([&]{ return scan->isEnabled() && calls->reads==2; }) ||
         calls->scans!=1 || calls->unexpected || scan->text()!="Scan now" ||
@@ -311,12 +438,19 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
             const QJsonObject tool{{"name","storage"},{"area","Storage"},{"page","Overview"},{"displayType","storage"},
                 {"permission","storage"},{"arguments",QJsonArray{"storage"}},{"range",true},{"access","authorized"},
                 {"expiresAt",managed.value("fleet").toObject().value("expiresAt")}};
+            auto writers = tool;
+            writers["name"] = "storage writers";
+            writers["arguments"] = QJsonArray{"storage","writers"};
+            writers["displayType"] = "writers";
+            writers["limited"] = true;
+            writers["groups"] = QJsonArray{"chain","run"};
+            writers["switches"] = QJsonArray{"--whole-samples"};
             const QJsonObject action{{"name","folder-scan"},{"eligibleRole",!calls->revoked},{"requiresPreview",true},
                 {"required","storage-control"},{"requiresAll",QJsonArray{"storage","storage-control"}}};
             auto health = action;
             health["name"] = "health-refresh";
             return {{"host",host},{"machineID",machine},{"enrolled",true},{"controlRoute",true},
-                {"tools",QJsonArray{tool}},{"actions",QJsonArray{action,health}}};
+                {"tools",QJsonArray{tool,writers}},{"actions",QJsonArray{action,health}}};
         }
         if (args==QStringList{"manage","inspect",host,"storage","--since","7d","--expected-id",machine,
                              "--source","cached","--json"}) {
@@ -326,6 +460,23 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
                 info["stale"] = true;
                 result["fleet"] = info;
             }
+            return result;
+        }
+        if (args.value(4)=="writers") {
+            const bool nested = calls->remoteWriters==1;
+            QStringList expected{"manage","inspect",host,"storage","writers","--since","1797811201",
+                "--until","1798324201","--by",nested ? "run" : "chain","--limit","100"};
+            if (nested) expected << "--filter-by" << "chain" << "--filter" << "0d474ad3cc497bb0";
+            expected << "--whole-samples" << "--expected-id" << machine << "--source" << "cached" << "--json";
+            if (args!=expected) { ++calls->unexpected; return {{"error","Unexpected writer selection"}}; }
+            ++calls->remoteWriters;
+            auto result = managed.value("writerDetails").toObject();
+            result["tool"] = "storage writers";
+            result["by"] = nested ? "run" : "chain";
+            result["from"] = 1797811201;
+            result["until"] = 1798324201;
+            result["fleet"] = managed.value("fleet");
+            if (!calls->omitSampling) result["wholeSamples"] = true;
             return result;
         }
         if (args.contains("live")) {
@@ -366,6 +517,11 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
     const auto action = fleet.selectedAction();
     if (!review || calls->unexpected || action.operation!="folder-scan" || action.record!=QString(32,'a') ||
         action.machineID!=machine || action.host!=host) return fail(__LINE__);
+    const QJsonObject form{{"arguments",QJsonArray{"preview",host,"folder-scan"}},
+        {"fields",QJsonArray{QJsonObject{},QJsonObject{{"value","5000"}}}}};
+    const auto suggested = action.prefill({{"id",host},{"machineID",machine},{"actions",QJsonArray{form}}}).value("fields").toArray();
+    if (suggested.size()!=2 || suggested.at(1).toObject().value("value")!="30000" ||
+        suggested.at(1).toObject().value("locked").toBool()) return fail(__LINE__);
     auto *reload = fleet.findChild<QPushButton *>("fleetToolReload");
     if (!reload) return fail(__LINE__);
     review = false;
@@ -392,6 +548,19 @@ template<class Wait> bool run(const QJsonObject &sample, Wait wait) {
     }
     managed["folders"] = QJsonObject{};
     if (!FleetToolAction::from(row,managed,true).operation.isEmpty()) return fail(__LINE__);
+    const auto writerLoaded = [&](int count) {
+        return wait([&] { return body->widget() && body->widget()->objectName()=="storageWriterDialog" &&
+            text(body->widget(),"writerPeriod").contains("Complete samples only") && calls->remoteWriters==count; });
+    };
+    if (!inspectRise(body->widget()) || !writerLoaded(1)) return fail(__LINE__);
+    body->widget()->findChild<QPushButton *>("writerDrill")->click();
+    if (!writerLoaded(2)) return fail(__LINE__);
+    body->widget()->findChild<QPushButton *>("writerReset")->click();
+    if (!writerLoaded(3) || calls->unexpected) return fail(__LINE__);
+    calls->omitSampling = true;
+    fleet.findChild<QPushButton *>("fleetToolCached")->click();
+    if (!wait([&]{ return text(&fleet,"fleetToolMessage").contains("sampling mode"); }) ||
+        calls->remoteWriters!=4 || body->widget() || calls->unexpected) return fail(__LINE__);
     fleet.hide();
     // Verify the actual machine-picker adapter dispatches only typed reads,
     // bound to the granted installation. Actions stop at the review form.

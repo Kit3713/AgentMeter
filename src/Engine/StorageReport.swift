@@ -109,6 +109,12 @@ struct StorageTotals {
   var lastEnd: Int?
   init(_ range:Range<Int>) { self.range = range }
 
+  // End timestamps are integral seconds. Keep the full coverage denominator
+  // even when an opening sample straddles the first inventory or drive check.
+  func containsWholeSample(_ load:Load) -> Bool {
+    range.contains(load.t) && load.seconds <= Double(load.t - range.lowerBound + 1)
+  }
+
   static func sum(_ a: Int?, _ b: Int?) throws -> Int? {
     guard let b, b >= 0 else { return a }
     let (result,overflow) = (a ?? 0).addingReportingOverflow(b)
@@ -298,7 +304,7 @@ private struct StorageIntervals {
   mutating func observe(_ l:Load) throws {
     for i in totals.indices where totals[i].range.contains(l.t) {
       // Never prorate or include bytes from a minute crossing the baseline.
-      if l.seconds <= Double(l.t - totals[i].range.lowerBound + 1) {
+      if totals[i].containsWholeSample(l) {
         _ = try totals[i].append(l)
       }
     }
@@ -363,6 +369,20 @@ enum StorageReport {
     }
   }
 
+  /// A standalone allocation request needs just one bounded totals query.
+  /// The dashboard adds the same observations during its existing pass.
+  static func withRiseActivity(_ footprint:ObjectMap,now:Int) -> ObjectMap {
+    guard var rise = StorageRiseActivity(footprint,now:now),
+          fm.fileExists(atPath:Archive.file.path) else { return footprint }
+    do {
+      let db = try Archive(resolveSessions:false)
+      try db.withSnapshot {
+        try db.visitLoads(rise.range.lowerBound,rise.range.upperBound,storage:.totals) { rise.observe($0) }
+      }
+      return rise.render(footprint)
+    } catch { return footprint }
+  }
+
   static func read(_ selection:StorageRange, budget:Int?, now:Int) throws -> ObjectMap {
     let range = selection.period
     var totals = StorageTotals(range)
@@ -372,6 +392,8 @@ enum StorageReport {
     var ranking = StorageEvidence.Ranking()
     let details = !selection.compact && !selection.csv
     let devices = details ? StorageDevices.report(now:now) : [:]
+    let footprint = details ? StorageFootprint.report(now:now,period:range) : [:]
+    var rise = StorageRiseActivity(footprint,now:now)
     var insights = StorageWorkFindings()
     var intervals = StorageIntervals(devices,now:now)
     var bucket = 0
@@ -387,6 +409,7 @@ enum StorageReport {
             try db.visitLoads(interval.lowerBound,interval.upperBound,
                               storage:details ? .all : .totals,detailIn:range) { load in
               try intervals.observe(load)
+              rise?.observe(load)
               if separateWeek && selection.week.contains(load.t) { _ = try week.append(load) }
               guard range.contains(load.t), try totals.append(load), !selection.compact else { return }
               while bucket < parts.count && load.t >= parts[bucket].upperBound { bucket += 1 }
@@ -470,6 +493,7 @@ enum StorageReport {
     if totals.linuxInclusive { ArchiveProcessIO.markInclusive(&result) }
     if !selection.compact {
       result["devices"] = intervals.render(devices)
+      result["footprint"] = rise?.render(footprint) ?? footprint
       if !totals.linuxInclusive {
         result["writerFinding"] = try insights.render(labels:selection.labels,total:totals.written).first
       }

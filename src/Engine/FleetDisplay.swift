@@ -273,10 +273,17 @@ enum FleetDisplay {
     guard let alias = host["host"] as? String else { return [] }
     let device = policy?.devices[alias.lowercased()]
     var forms = [Fields]()
-    if let device, host["controlRoute"] as? Bool == true {
-      forms += controls(alias,capabilities:device.role.maximum,linux:host["platform"] as? String == "Linux")
+    if let device, !device.revoked, host["controlRoute"] as? Bool == true,
+       host["machineID"] as? String == device.machineID, FleetID.valid(device.machineID) {
+      // The alias can point to a replacement after the panel is rendered.
+      // Every remote preview must reach the installation the user selected.
+      forms += controls(alias,capabilities:device.role.maximum,linux:host["platform"] as? String == "Linux").map { value in
+        var pinned = value
+        if (value["arguments"] as? [String])?.first == "preview" { pinned["expectedTarget"] = device.machineID }
+        return pinned
+      }
       let permitted = device.synchronization.permitsDetails
-      forms.append(form("Synchronize history",["sync",alias],
+      forms.append(form("Synchronize history",["sync",alias,"--expected-id",device.machineID],
                         "Contact \(alias) for recent minute samples. Usage adds provider and opaque account totals. " +
                           (permitted ? privacy : "Enable opaque IDs in enrollment to request more detail."),
                         [field("Data","--sync",default:"history",choices:permitted ? ["history","usage","details"] : ["history","usage"],
@@ -303,7 +310,7 @@ enum FleetDisplay {
                         "Block observation and control on this controller. Remove any grants on the managed host independently."))
     }
     if host["timestamp"] is Int {
-      forms.append(form("Show recent history",["history",alias],"Read retained samples for this host."))
+      forms.append(form("Show recent history",["history",host["machineID"] as? String ?? alias],"Read retained samples for this host."))
     }
     return forms
   }

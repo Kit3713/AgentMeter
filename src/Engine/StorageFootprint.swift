@@ -65,6 +65,19 @@ enum StorageFootprint {
     var volume:UInt64?
     var capacity:Int?
 
+    /// The Windows compatibility API can return a caller quota for total
+    /// bytes alongside volume-wide free bytes. Their difference has no
+    /// consistent scope. Preserve the independent tool inventory in that case.
+    mutating func captureCapacity(_ reading:AMStorageVolume) {
+      used = nil
+      capacity = nil
+      guard reading.callerBasis == 0,
+            let total = Int(exactly:reading.totalBytes), total > 0,
+            let free = Int(exactly:reading.freeBytes), (0...total).contains(free) else { return }
+      used = total - free
+      capacity = total
+    }
+
     var baseline:[String:Int]? {
       if partial { return history?.last == nil ? nil : carriedAllocations }
       var values = [String:Int]()
@@ -219,10 +232,8 @@ enum StorageFootprint {
     guard let volume = volume(home) else { throw EngineFailure("Home volume is unavailable for measurement.",2) }
     record.volume = volume
     var v = AMStorageVolume()
-    if !StorageDevices.isolated, am_storage_volume(home.path,&v) == AM_STORAGE_REPORTED,
-       v.freeBytes >= 0, v.totalBytes > 0, v.totalBytes >= v.freeBytes {
-      record.used = Int(v.totalBytes - v.freeBytes)
-      record.capacity = Int(v.totalBytes)
+    if !StorageDevices.isolated, am_storage_volume(home.path,&v) == AM_STORAGE_REPORTED {
+      record.captureCapacity(v)
     }
     for root in roots {
       let r = try walker.measure(root.url.path)

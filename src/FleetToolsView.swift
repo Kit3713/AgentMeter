@@ -21,11 +21,13 @@ struct FleetToolLaunch {
 
 /// Hand a selection to Management without forwarding a remote operation.
 /// The controller rechecks the receiver against its own current forms. This
-/// only pre-fills the first field. Review and Apply remain separate choices.
+/// locks the record and suggests a budget for resumable scans. Review and
+/// Apply remain separate choices.
 struct FleetToolAction {
   let host: String, machineID: String, record: String, operation: String, title: String
   let expires: Int
   var cost = false
+  private var resume = false
   static let adminOperations:Set<String> = ["index-retention","restore-index","restore-finance"]
   static let archiveScopes:Set<String> = ["insights","index-control","archive-control"]
   static let financeScopes:Set<String> = ["costs","costs-control","finance-restore"]
@@ -100,10 +102,13 @@ struct FleetToolAction {
       guard !age.stale(at:now) else { return nil }
       deadline = min(until,age.freshUntil,captured+151)
       operation = scan ? "folder-scan" : "folder-schedule"
-      title = scan ? "Scan…" : "Schedule…"
+      let folder = folders.first { $0["id"] as? String == key }
+      resume = scan && StorageBuildDisplay(folder:folder ?? [:])?.resumable == true
+      title = scan ? (resume ? "Continue scan…" : "Scan…") : "Schedule…"
     } else if report["tool"] as? String == "storage folders", item["actionKind"] as? String == "folder" {
       operation = scan ? "folder-scan" : "folder-schedule"
-      title = scan ? "Scan…" : "Schedule…"
+      resume = scan && item["resumable"] as? Bool == true
+      title = scan ? (resume ? "Continue scan…" : "Scan…") : "Schedule…"
     } else if !scan, let tool = report["tool"] as? String, ["incidents","incidents costs"].contains(tool),
               item["actionKind"] as? String == "incident" {
       cost = tool == "incidents costs"
@@ -132,6 +137,8 @@ struct FleetToolAction {
             (fields[0]["choices"] as? [String] ?? []).isEmpty, (fields[0]["flag"] as? String ?? "").isEmpty else { return nil }
       fields[0]["value"] = record
       fields[0]["locked"] = true
+      if resume, operation == "folder-scan", fields.count == 2,
+         fields[1]["value"] as? String == "5000" { fields[1]["value"] = "30000" }
       form["fields"] = fields
     }
     form["expectedTarget"] = machineID
@@ -221,7 +228,7 @@ struct FleetToolSelection: Equatable {
     "--provider","--hour","--weekday","--state","--scope","--sort","--runtime","--left","--right","--vary","--root",
     "--pid","--bucket","--severity","--rule"]
   static let flags:Set<String> = ["--details","--latest","--models","--calendar","--compare","--sample","--plan-windows",
-    "--unassigned-agent","--unassigned-helper","--unassigned-project","--unassigned-task"]
+    "--unassigned-agent","--unassigned-helper","--unassigned-project","--unassigned-task","--whole-samples"]
   static let numeric:Set<String> = ["--at","--offset","--compare-since","--compare-until"]
   var tool: String
   var since = "7d"
@@ -363,10 +370,16 @@ struct FleetToolSelection: Equatable {
     guard args.first == "storage", let start = snapshot["from"] as? Int, let end = snapshot["until"] as? Int
     else { return nil }
     let writer = args.dropFirst().first == "writers"
+    var wholeSamples = false
     var options = [String:String]()
     var it = args.dropFirst(writer ? 2:1).makeIterator()
     while let option = it.next() {
       if option == "--json" { continue }
+      if option == "--whole-samples" {
+        guard writer, !wholeSamples else { return nil }
+        wholeSamples = true
+        continue
+      }
       guard ["--since","--until","--by","--filter","--filter-by","--limit"].contains(option),
             options[option] == nil, let value = it.next(), !value.isEmpty, value.utf8.count <= 128,
             !value.hasPrefix("-"), !value.utf8.contains(0) else { return nil }
@@ -380,7 +393,8 @@ struct FleetToolSelection: Equatable {
           options["--limit"].map({ ["20","50","100"].contains($0) }) ?? true else { return nil }
     return .init(tool:writer ? "storage writers" : "storage", since:String(from), until:String(until),
                  group:options["--by"] ?? "", limit:options["--limit"].flatMap(Int.init) ?? 20,
-                 filter:options["--filter"], filterBy:options["--filter-by"])
+                 filter:options["--filter"], filterBy:options["--filter-by"],
+                 filters:wholeSamples ? ["--whole-samples":""] : [:])
   }
 }
 
@@ -496,6 +510,7 @@ final class FleetToolModel: ObservableObject {
     select(Self.initial(selection.tool))
   }
   var canContact: Bool {
+    guard preservedArguments == nil else { return false }
     if launch.machine != nil && (activeMachine?.route != true || activeMachine?.fresh(at:epoch()) != true) { return false }
     return route && canRead && chosen?.access != "blocked"
   }
@@ -510,7 +525,9 @@ final class FleetToolModel: ObservableObject {
   }
   var planWindows:Bool { selection.tool == "finance" && liveOnly }
   var canManage: Bool {
-    if launch.machine != nil && activeMachine?.controlRoute != true { return false }
+    if launch.machine != nil && (activeMachine?.controlRoute != true || activeMachine?.fresh(at:epoch()) != true) {
+      return false
+    }
     guard let item = hosts.first(where: { $0["host"] as? String == host }) else { return false }
     return route && !machineID.isEmpty && busy.isEmpty &&
       ["operator","administrator"].contains(item["role"] as? String ?? "")
@@ -575,7 +592,26 @@ final class FleetToolModel: ObservableObject {
     }
   }
 
+  private var refusedPermissions = Set<String>()
+  private var preservedArguments:[String]?
+  @Published var sharedOnly = false {
+    didSet {
+      if sharedOnly {
+        // Invalidate pending cache completions before they can start a live read.
+        clear()
+        path = []
+        showingResource = false
+        lastLiveAt = 0
+      }
+    }
+  }
+
   func start() {
+    refusedPermissions.removeAll()
+    if launch.machine != nil {
+      refreshRoute()
+      return
+    }
     clear()
     let wanted = host.isEmpty ? launch.host : host
     route = false
@@ -586,13 +622,6 @@ final class FleetToolModel: ObservableObject {
     hosts = []
     path = []
     accessNote = ""
-    if let item = launch.machine {
-      guard let id = item.id.installation, item.managed, item.host == launch.host,
-            dashboard?.machines.active?.id == item.id else { return }
-      hosts = [["host":item.host,"machineID":id,"platform":item.platform,"role":item.role,"state":item.state]]
-      selectHost(item.host)
-      return
-    }
     ask(["manage","list","--json"],status:"Reading cached inventory…") { [weak self] result in
       guard let self else { return }
       self.hosts = (result["rows"] as? [ObjectMap] ?? []).filter { MachineReport.validName($0["host"] as? String ?? "") }
@@ -606,7 +635,26 @@ final class FleetToolModel: ObservableObject {
     }
   }
 
-  func stop() { clear(); machineID = ""; route = false }
+  func stop() {
+    clear()
+    machineID = ""
+    route = false
+    preservedArguments = nil
+    if dashboard?.inlineReport === self { dashboard?.inlineReport = nil }
+    if launch.machine != nil { selection = .init(tool:""); path = [] }
+  }
+
+  /// Keep a range or drill only while both the installation and page match.
+  /// Connectivity changes require fresh local grant and catalog checks.
+  func refreshRoute(refusal:String? = nil) {
+    guard let dashboard, dashboard.dashboardVisible, dashboard.fleetTools == nil,
+          dashboard.page == launch.section, let item = dashboard.machines.active,
+          item.id == launch.machine?.id, item.managed, item.host == launch.host,
+          let id = item.id.installation else { stop(); return }
+    dashboard.inlineReport = self
+    hosts = [["host":item.host,"machineID":id,"platform":item.platform,"role":item.role,"state":item.state]]
+    loadCatalog(item.host,keepSelection:!selection.tool.isEmpty,refusal:refusal)
+  }
 
   private func preferredTool(previous:String) -> FleetToolChoice? {
     if launch.machine != nil {
@@ -624,11 +672,17 @@ final class FleetToolModel: ObservableObject {
   }
 
   func selectHost(_ name:String) {
+    loadCatalog(name,keepSelection:false)
+  }
+
+  private func loadCatalog(_ name:String,keepSelection:Bool,refusal:String? = nil) {
     if let item = launch.machine, item.host != name || item.id != dashboard?.machines.active?.id { return }
     guard let item = hosts.first(where: { $0["host"] as? String == name }) else { return }
     // Remember the kind of report. Opaque selections belong to the issuing
     // machine and grant, so they must never move to another installation.
     let previous = selection.tool
+    if !keepSelection { preservedArguments = nil }
+    else if preservedArguments == nil { preservedArguments = chosen.flatMap { selection.arguments(for:$0) } }
     clear()
     if saved?.host != name { saved = nil }
     host = name
@@ -637,7 +691,7 @@ final class FleetToolModel: ObservableObject {
     tools = []
     actions = []
     adminActions = []
-    path = []
+    if !keepSelection { path = [] }
     accessNote = ""
     ask(["manage","tools",name,"--json"],status:"Checking local permissions…") { [weak self] catalog in
       guard let self else { return }
@@ -645,7 +699,7 @@ final class FleetToolModel: ObservableObject {
         (catalog["unsupported"] as? [ObjectMap] ?? []).compactMap { FleetToolChoice($0,local:true) }
       guard let preferred = self.preferredTool(previous:previous)
       else { self.message = "No report catalog is available."; return }
-      self.selection = self.initialSelection(preferred.id)
+      if !keepSelection { self.selection = self.initialSelection(preferred.id) }
       guard catalog["host"] as? String == name, catalog["enrolled"] as? Bool == true,
             let identity = catalog["machineID"] as? String, FleetID.valid(identity),
             item["machineID"] as? String == identity else {
@@ -664,6 +718,16 @@ final class FleetToolModel: ObservableObject {
       }
       self.route = catalog["controlRoute"] as? Bool == true
       self.accessNote = self.route ? "" : (catalog["reason"] as? String ?? "No fresh direct connection. Cached reads only.")
+      if keepSelection {
+        guard preferred.id == previous, let args = self.selection.arguments(for:preferred),
+              self.preservedArguments == nil || self.preservedArguments == args else {
+          self.message = "This selection is unavailable on the reporter. Choose another report or adjust the filters."
+          return
+        }
+      }
+      self.preservedArguments = nil
+      if let refusal { self.message = refusal; return }
+      guard !self.sharedOnly else { return }
       if let view = self.saved, view.target != identity || view.tool != preferred.id {
         self.message = "The saved view belongs to a different installation or report. Exit the view to choose a report."
         return
@@ -698,17 +762,19 @@ final class FleetToolModel: ObservableObject {
           !choice.available || choice.pair || next.arguments(for:choice) != nil else { return }
     if drill { path = Array((path + [selection]).suffix(12)) }
     else { path = [] }
+    preservedArguments = nil
     selection = next
     read()
   }
   func goBack() {
     guard let old = path.popLast() else { return }
+    preservedArguments = nil
     selection = old
     read()
   }
   func inspect(_ args:[String]) {
     guard let snapshot, var next = FleetToolSelection.drill(args,snapshot:snapshot) else { return }
-    next.filters = selection.filters.filter { ["--bucket","--timezone"].contains($0.key) }
+    for key in ["--bucket","--timezone"] { next.filters[key] = selection.filters[key] }
     guard next != selection else { return }
     select(next,drill:true)
   }
@@ -785,7 +851,9 @@ final class FleetToolModel: ObservableObject {
   }
   func automaticRead(at now:Int) -> Bool {
     guard let dashboard, let current = activeMachine, current.route, current.fresh(at:now),
-          !dashboard.machines.paused, route, let choice = chosen, choice.available,
+          !sharedOnly, preservedArguments == nil, !dashboard.machines.paused,
+          route, let choice = chosen, choice.available,
+          !refusedPermissions.contains(choice.permission),
           matchesSection(choice), saved == nil, !liveOnly,
           !["lab devices","index verify"].contains(choice.id),
           let name = FleetToolQuery.Name(rawValue:choice.id), name.permission.rawValue == choice.permission,
@@ -816,7 +884,11 @@ final class FleetToolModel: ObservableObject {
   private func read(approved:[String]? = nil, automatic:Bool = true, retainingCache:Bool = false,
                     recovery:String? = nil) {
     if !retainingCache { clear() }
-    guard launch.machine == nil || activeMachine != nil else { return }
+    guard !sharedOnly, launch.machine == nil || activeMachine != nil else { return }
+    guard preservedArguments == nil else {
+      message = "The previous filters are unavailable. Choose a report or refresh access."
+      return
+    }
     if saved == nil && chosen?.pair == true && !selection.pairReady {
       message = selection.pairHint
       return
@@ -829,16 +901,26 @@ final class FleetToolModel: ObservableObject {
       return
     }
     guard !live || (canContact && args == approved) else { return }
+    if !live && launch.machine != nil {
+      let valid = choice.access == "authorized" && (choice.expires ?? 0) > epoch()
+      if refusedPermissions.contains(choice.permission) || (!valid && !(canContact && choice.access == "unknown")) {
+        message = "No current grant for the saved report. Refresh access to check permissions."
+        return
+      }
+    }
     let source = live ? "live" : "cached"
     if live { lastLiveAt = epoch() }
     let request = ["manage"] + args + ["--expected-id",machineID,"--source",source,"--json"]
     let refresh = !live && automatic && automaticRead(at:epoch())
     ask(request,status:live ? "Reading \(host)…" : "Reading local cache…",failed:{ [weak self] reason in
       guard let self else { return }
-      if refresh, self.automaticRead(at:epoch()) {
+      if live, reason == FleetOperator.denied.message, self.activeMachine != nil {
+        self.refusedPermissions.insert(choice.permission)
+        self.dashboard?.machines.consent = nil
+        self.refreshRoute(refusal:reason)
+      } else if refresh, self.automaticRead(at:epoch()) {
         self.read(approved:args,automatic:false)
       } else if retainingCache {
-        if reason == FleetOperator.denied.message { self.dashboard?.machines.consent = nil }
         // A refusal can invalidate the old receipt. Ask the engine to
         // revalidate it before showing any of its bytes again.
         self.read(automatic:false,recovery:reason)
@@ -859,6 +941,14 @@ final class FleetToolModel: ObservableObject {
         self.clear()
         self.message = "Report expired or did not match this machine and tool. Check access and try again."
         return
+      }
+      if choice.id == "storage writers" {
+        let expected = self.saved?.wholeSamples ?? (self.selection.filters["--whole-samples"] != nil)
+        guard StorageWriterRoute.sampleMode(value) == expected else {
+          self.clear()
+          self.message = "The writer report did not match the sample selection. Refresh the report."
+          return
+        }
       }
       var report = value
       if let key = self.saved?.filter ?? self.selection.filter, let group = self.saved?.filterBy ?? self.selection.filterBy {
@@ -1132,7 +1222,6 @@ struct FleetToolsView: View {
   @StateObject private var model: FleetToolModel
   @State private var showSaved = false
   @State private var showFilters = false
-  @State private var sharedOnly = false
   @State private var visit:DashboardMachines.Consent?
   let dashboard:Store?
   let machine:DashboardMachine?
@@ -1381,7 +1470,7 @@ struct FleetToolsView: View {
           guard let dashboard, request.target == model.activeMachine?.id else { return }
           dashboard.machines.authorize(request,now:epoch())
           if dashboard.machines.approved(request.target,now:epoch()) {
-            sharedOnly = false
+            model.sharedOnly = false
             model.refreshReport()
           }
         }.buttonStyle(.borderedProminent).disabled(request.target != model.activeMachine?.id)
@@ -1392,13 +1481,13 @@ struct FleetToolsView: View {
   private func inlineMenu(_ host:DashboardMachine, dashboard:Store) -> some View {
     Menu {
       if model.chosen?.available == true {
-        Button("Read saved report") { sharedOnly = false; model.cached() }
+        Button("Read saved report") { model.sharedOnly = false; model.cached() }
           .disabled(!model.canRead || model.liveOnly)
-        Button("Review one live read…") { sharedOnly = false; model.preview() }.disabled(!model.canContact)
+        Button("Review one live read…") { model.sharedOnly = false; model.preview() }.disabled(!model.canContact)
         if model.canExport { Button("Export this report as CSV…",action:saveCSV) }
-        if model.chosen?.id == "storage" { Button("Filters…") { showFilters = true } }
+        if !model.sharedOnly && model.chosen?.id == "storage" { Button("Filters…") { showFilters = true } }
       }
-      Button("Refresh access") { sharedOnly = false; model.start() }.disabled(!model.busy.isEmpty)
+      Button("Refresh access") { model.sharedOnly = false; model.start() }.disabled(!model.busy.isEmpty)
       if dashboard.machines.approved(host.id,now:epoch()) {
         Button("End live visit") { dashboard.machines.consent = nil }
       } else if host.route && model.canContact && !model.liveOnly &&
@@ -1422,9 +1511,9 @@ struct FleetToolsView: View {
 
   private func inlineHeader(_ host:DashboardMachine, dashboard:Store) -> some View {
     let storage = dashboard.managedStorageHeader
-    let selection = Binding<String>(get:{ sharedOnly ? "@shared" : model.selection.tool },set:{ value in
-      sharedOnly = value == "@shared"
-      if !sharedOnly { model.select(model.initialSelection(value)) }
+    let selection = Binding<String>(get:{ model.sharedOnly ? "@shared" : model.selection.tool },set:{ value in
+      model.sharedOnly = value == "@shared"
+      if !model.sharedOnly { model.select(model.initialSelection(value)) }
     })
     return HStack(spacing:10) {
       if storage {
@@ -1432,7 +1521,7 @@ struct FleetToolsView: View {
         Spacer(minLength:0)
         DashboardMachineHeading(store:dashboard)
       }
-      if !model.path.isEmpty && !sharedOnly {
+      if !model.path.isEmpty && !model.sharedOnly {
         Button { model.goBack() } label: { Image(systemName:"chevron.backward") }
           .accessibilityLabel("Previous report")
       }
@@ -1440,7 +1529,7 @@ struct FleetToolsView: View {
         inlineReports(selection).labelsHidden().frame(minWidth:134,idealWidth:172,maxWidth:196)
       }
       if !model.busy.isEmpty { ProgressView().controlSize(.small).help(model.busy) }
-      if !sharedOnly, let meta = model.evidence {
+      if !model.sharedOnly, let meta = model.evidence {
         let age = FleetObservationAge(meta)
         TimelineView(.periodic(from:.now,by:5)) { clock in
           let now = stamp(clock.date)
@@ -1458,7 +1547,7 @@ struct FleetToolsView: View {
         Menu("Reports") { inlineReports(selection).pickerStyle(.inline) }
           .fixedSize().help("Storage reports and writer details")
       }
-      if !sharedOnly, let choice = model.chosen {
+      if !model.sharedOnly, let choice = model.chosen {
         if !model.automaticRead(at:epoch()) && model.canContact {
           if choice.access == "unknown" && !model.liveOnly && host.route {
             Button("Live reports…") { visit = .init(target:host.id,requested:epoch()) }
@@ -1488,16 +1577,16 @@ struct FleetToolsView: View {
   @ViewBuilder private func embedded(_ host:DashboardMachine, dashboard:Store) -> some View {
     VStack(alignment:.leading,spacing:10) {
       inlineHeader(host,dashboard:dashboard)
-      if !sharedOnly, let choice = model.chosen, choice.id != "storage" {
+      if !model.sharedOnly, let choice = model.chosen, choice.id != "storage" {
         filters(choice)
       }
-      if !sharedOnly && model.busy.isEmpty && (!model.message.isEmpty || !model.accessNote.isEmpty) {
+      if !model.sharedOnly && model.busy.isEmpty && (!model.message.isEmpty || !model.accessNote.isEmpty) {
         let note = model.message == FleetTools.cacheMiss.message ?
           "No saved report matches this selection." : model.message
         Text([note,model.accessNote].filter { !$0.isEmpty }.joined(separator:" "))
           .font(.callout).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
       }
-      if !sharedOnly, let snapshot = model.snapshot, model.activeMachine?.id == host.id {
+      if !model.sharedOnly, let snapshot = model.snapshot, model.activeMachine?.id == host.id {
         detail(snapshot).id(model.generation)
           .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
       } else {
@@ -1539,11 +1628,16 @@ struct FleetToolsView: View {
       }.frame(width:space.size.width,height:space.size.height,alignment:.topLeading)
     }
       .onAppear { model.start() }
+      .onChange(of:machine?.route) { _,_ in
+        visit = nil
+        showFilters = false
+        model.refreshRoute()
+      }
       .onDisappear { model.stop() }
       .onReceive(Timer.publish(every:1,on:.main,in:.common).autoconnect()) { date in
         let now = stamp(date)
         if let request = visit, now >= request.requested + 120 { visit = nil }
-        model.showingResource = !sharedOnly && visit == nil && !showFilters && !showSaved
+        model.showingResource = !model.sharedOnly && visit == nil && !showFilters && !showSaved
         model.tick(now:now)
       }
       .sheet(item:$model.review,content:confirm)
