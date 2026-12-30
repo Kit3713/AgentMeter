@@ -82,14 +82,14 @@ struct FleetInspection:Codable {
   #endif
 
   func valid(at now:Int) -> Bool {
-    [actor,target,grant].allSatisfy(FleetID.valid) && actor != target && query.valid(at:sampledAt)
+    if let quotaPace { guard quotaPace, query.supportsQuotaPace else { return false } }
+    if let resourceScope { guard resourceScope, query.supportsResourceScope else { return false } }
+    if let retainedStorage { guard retainedStorage, query.supportsRetainedStorage else { return false } }
+    if let energyBudget { guard energyBudget, query.supportsEnergyBudget else { return false } }
+    return [actor,target,grant].allSatisfy(FleetID.valid) && actor != target && query.valid(at:sampledAt)
       && permissions == query.combinedScopes
-      && (quotaPace == nil || (quotaPace == true && query.supportsQuotaPace))
       && (!query.explainQuota || (quotaPace == true && FleetTools.supports090(version)))
       && (![.timers,.doctor].contains(query.name) || FleetTools.supports090(version))
-      && (resourceScope == nil || (resourceScope == true && query.supportsResourceScope))
-      && (retainedStorage == nil || (retainedStorage == true && query.supportsRetainedStorage))
-      && (energyBudget == nil || (energyBudget == true && query.supportsEnergyBudget))
       && (1...4_102_444_800).contains(sampledAt) && sampledAt <= now+10 && expiresAt > max(now,sampledAt)
       && expiresAt-sampledAt <= (query.liveOnly ? 150 : FleetToolCache.maximumAge)
       && ["macOS","Windows","Linux"].contains(platform)

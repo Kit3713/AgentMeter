@@ -127,15 +127,29 @@ class MachineActivityChart final : public QWidget {
         small.setPixelSize(typeSize(13));
         p.setFont(small);
         const auto fm=p.fontMetrics();
-        const int h=fm.height(), w=qMax(1,width()-24), top=2*h+11, bottom=height()-h-8;
+        const int h=fm.height(), w=qMax(1,width()-24), bottom=height()-h-8;
         p.setPen(hasFocus()? activeColor():plotGrid());
         p.drawRoundedRect(rect().adjusted(1,1,-1,-1),8,8);
         p.setPen(text);
         p.drawText(12,5+fm.ascent(),fm.elidedText(title,Qt::ElideRight,w));
         p.setPen(current<0? muted:color);
-        const auto detail=current>=0 ? reading(current) : accessibility.showChartValues ?
-            tr("Latest %1 · Peak %2").arg(points.constLast().label,points[peak].label) : tr("Peak %1").arg(points[peak].label);
-        p.drawText(12,7+h+fm.ascent(),fm.elidedText(detail,Qt::ElideMiddle,w));
+        QStringList details;
+        if (current>=0) {
+            details << time(current) << points[current].label;
+        } else {
+            if (accessibility.showChartValues) details << tr("Latest %1").arg(points.constLast().label);
+            details << tr("Peak %1").arg(points[peak].label);
+        }
+        // Preserve both readings at large text sizes. Eliding the middle
+        // of a combined label could omit the peak or part of a number.
+        const auto combined=details.join(" · ");
+        if (fm.horizontalAdvance(combined)<=w) details=QStringList{combined};
+        int labelY=7+h;
+        for (const auto &detail:details) {
+            p.drawText(12,labelY+fm.ascent(),fm.elidedText(detail,Qt::ElideRight,w));
+            labelY+=h;
+        }
+        const int top=labelY+4;
         if (bottom<=top) return;
         p.setPen(plotGrid());
         for (int i=0;i<=3;++i) {

@@ -79,38 +79,60 @@ struct DeveloperSystem:Codable,Equatable,Sendable {
   }
 
   var valid:Bool {
-    guard Self.architectures.contains(architecture), release.map(Self.version) != false,
+    guard Self.architectures.contains(architecture),
           drivers.count <= 8, Set(drivers).count == drivers.count,
-          drivers.allSatisfy({ $0.valid(on:platform) }),
-          fileLimit.map({ (0...1_000_000_000).contains($0) }) != false else { return false }
+          drivers.allSatisfy({ $0.valid(on:platform) }) else { return false }
+    if let release, !Self.version(release) { return false }
+    if let fileLimit, !(0...1_000_000_000).contains(fileLimit) { return false }
     if let cuda {
       guard drivers.contains(where:{ $0.kind == "nvidia" }),
             Self.matches(cuda,#"\A[1-9][0-9]?\.[0-9]{1,2}\z"#) else { return false }
     }
     if platform != "Linux" {
-      guard distribution == nil, rocm == nil, swapTotalBytes == nil,
-            swapFreeBytes == nil else { return false }
+      guard distribution == nil, rocm == nil, swapTotalBytes == nil, swapFreeBytes == nil else { return false }
     }
-    if platform != "Windows", displayRestart != nil { return false }
-    if rebootRequired == false || updates?.valid(on:platform,distribution:distribution) == false { return false }
-    if platform != "macOS", metalPlugin != nil { return false }
+    if let displayRestart {
+      guard platform == "Windows", displayRestart, !drivers.isEmpty else { return false }
+    }
+    if let metalPlugin {
+      guard platform == "macOS", metalPlugin else { return false }
+    }
+    if let rebootRequired {
+      guard platform != "macOS", rebootRequired else { return false }
+    }
+    if let updates, !updates.valid(on:platform,distribution:distribution) { return false }
     switch platform {
-    case "macOS":
-      return ["arm64","x86_64","unknown"].contains(architecture) &&
-        drivers.isEmpty && !driversPartial && metalPlugin != false && rebootRequired == nil &&
-        build.map { Self.matches($0,#"\A[0-9]{1,3}[A-Z][0-9]{1,6}[a-z]?\z"#) } != false
-    case "Windows":
-      return ["arm64","arm","x86","x86_64","unknown"].contains(architecture) &&
-        fileLimit == nil && displayRestart != false && (displayRestart == nil || !drivers.isEmpty) &&
-        build.map { Self.matches($0,#"\A[0-9]{1,8}\z"#) } != false
-    case "Linux":
-      guard !driversPartial, Set(drivers.map(\.kind)).count == drivers.count,
-            build.map(Self.version) != false, rocm.map(Self.version) != false,
-            distribution.map({ Self.distributions[$0] != nil }) != false, distribution != nil || release == nil else { return false }
-      if let total = swapTotalBytes, let free = swapFreeBytes {
-        return (0...1_000_000_000_000_000).contains(total) && (0...total).contains(free)
-      }
-      return swapTotalBytes == nil && swapFreeBytes == nil
+    case "macOS": return validMac()
+    case "Windows": return validWindows()
+    case "Linux": return validLinux()
+    default: return false
+    }
+  }
+
+  // Keep the platform clauses separate from optional flag checks. Combining
+  // them triggers a SimplifyCFG assertion in the Windows Swift 6.4.4 compiler.
+  @inline(never) private func validMac() -> Bool {
+    guard ["arm64","x86_64","unknown"].contains(architecture), drivers.isEmpty, !driversPartial else { return false }
+    guard let build else { return true }
+    return Self.matches(build,#"\A[0-9]{1,3}[A-Z][0-9]{1,6}[a-z]?\z"#)
+  }
+
+  @inline(never) private func validWindows() -> Bool {
+    guard ["arm64","arm","x86","x86_64","unknown"].contains(architecture), fileLimit == nil else { return false }
+    guard let build else { return true }
+    return Self.matches(build,#"\A[0-9]{1,8}\z"#)
+  }
+
+  @inline(never) private func validLinux() -> Bool {
+    guard !driversPartial, Set(drivers.map(\.kind)).count == drivers.count else { return false }
+    if let build, !Self.version(build) { return false }
+    if let rocm, !Self.version(rocm) { return false }
+    if let distribution {
+      guard Self.distributions[distribution] != nil else { return false }
+    } else if release != nil { return false }
+    switch (swapTotalBytes,swapFreeBytes) {
+    case (nil,nil): return true
+    case let (total?,free?): return (0...1_000_000_000_000_000).contains(total) && (0...total).contains(free)
     default: return false
     }
   }

@@ -7,6 +7,29 @@ import AgentMeterCore
 final class DeveloperSystemTests:XCTestCase {
   private typealias System = DeveloperSystem
 
+  func testOptionalSystemSignalsRequirePositivePlatformEvidence() {
+    for platform in ["macOS","Windows","Linux"] {
+      var sample = System(platform:platform)
+      XCTAssertTrue(sample.valid)
+      sample.rebootRequired = false
+      XCTAssertFalse(sample.valid)
+      sample.rebootRequired = true
+      XCTAssertEqual(sample.valid,platform != "macOS")
+      sample.rebootRequired = nil
+      sample.metalPlugin = false
+      XCTAssertFalse(sample.valid)
+      sample.metalPlugin = true
+      XCTAssertEqual(sample.valid,platform == "macOS")
+      sample.metalPlugin = nil
+      sample.displayRestart = true
+      XCTAssertFalse(sample.valid)
+      sample.drivers = [.init(kind:"nvidia")]
+      XCTAssertEqual(sample.valid,platform == "Windows")
+      sample.displayRestart = false
+      XCTAssertFalse(sample.valid)
+    }
+  }
+
   private func linux(_ files:[String:String]) -> System {
     System.linux(architecture:"aarch64",kernel:"6.8.0-47-private-name",read:{ path,limit in
       guard let text = files[path], text.utf8.count <= limit else { return nil }
