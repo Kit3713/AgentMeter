@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 
@@ -26,11 +27,12 @@ release = tool("release_manifest")
 qa = tool("check_windows_stage")
 notices = tool("swift_notices")
 upgrade = tool("package_upgrade", "Tests")
+plugins = tool("plugins", "Packaging")
 
 
 class PackagingTests(unittest.TestCase):
     def test_upgrade_requires_verified_packages_before_extracting_or_installing(self):
-        self.assertEqual(set(upgrade.ASSETS), {"0.6.1", "0.7.0"})
+        self.assertEqual(set(upgrade.ASSETS), {"0.6.1", "0.7.0", "0.8.1"})
         with tempfile.TemporaryDirectory() as directory, patch.object(upgrade.subprocess, "run") as run:
             root = Path(directory)
             for version, hosts in upgrade.ASSETS.items():
@@ -109,7 +111,25 @@ class PackagingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "file lists differ"):
                 qa.verify(stage, installed)
 
-    def test_all_seven_assets_and_remote_install_format(self):
+    def test_plugins_match_release_and_each_rebuild(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = plugins.package(root / "first")
+            again = plugins.package(root / "again")
+            self.assertEqual(first.name, f"AgentMeter-{versions.project_version()}-Agent-Plugins.zip")
+            self.assertIn(first.name, release.filenames(versions.project_version()))
+            self.assertEqual(first.read_bytes(), again.read_bytes())
+            with zipfile.ZipFile(first) as archive:
+                self.assertEqual(set(archive.namelist()), {
+                    "AgentMeter-Plugins/" + name.as_posix() for name in plugins.source
+                })
+                for name in (".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json",
+                             "plugins/agentmeter/.mcp.json", "plugins/agentmeter/README.md"):
+                    self.assertIn("AgentMeter-Plugins/" + name, archive.namelist())
+            with self.assertRaises(FileExistsError):
+                plugins.package(root / "first")
+
+    def test_all_eight_assets_and_remote_install_format(self):
         version = "0.7.0-alpha.1"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -122,7 +142,8 @@ class PackagingTests(unittest.TestCase):
                 release.run(root, version, True)
                 checks = root / "SHA256SUMS"
                 lines = checks.read_bytes().splitlines(keepends=True)
-                self.assertEqual(len(lines), 7)
+                self.assertEqual(len(lines), 8)
+                self.assertTrue(any(b"Agent-Plugins.zip" in line for line in lines))
                 for line in lines:
                     self.assertRegex(line, rb"^[0-9a-f]{64}  [A-Za-z0-9._-]+\n$")
                 self.assertTrue(any(b"Windows-x64-CLI.zip" in line for line in lines))

@@ -263,10 +263,10 @@ struct QuotaPattern:Codable,Sendable,Equatable {
     // An unsupported hour retains the measured recent rate in full.
     let decay = sample.minutes == 300 ? 1800.0 : 5400.0
     var left = 100-sample.used
-    var t = sample.time, matchedSeconds = 0, matches = Int.max
+    var t = sample.time, matchedSeconds = 0, matches = Int.max, gap = 0
     var eta:Int?
     while t < sample.reset && left > 0 {
-      let hour = Slot(t,calendar)
+      let start = t, hour = Slot(t,calendar)
       let cell = model.cells[hour.index]
       let limit = min(sample.reset,hour.end)
       while t < limit && left > 0 {
@@ -290,6 +290,11 @@ struct QuotaPattern:Codable,Sendable,Equatable {
         }
         if let cell { matches = min(matches,cell.dates) }
       }
+      // Many daytime observations cannot fill an unobserved night. Only
+      // name a personal depletion time inside a supported hour. The reset
+      // itself can end a forecast even if it falls in a short unknown gap.
+      gap = cell == nil ? gap + t - start : 0
+      guard gap <= 3*3600, cell != nil || eta == nil else { return nil }
     }
     guard matches >= repetitions, matches <= 12, matchedSeconds >= 900 else { return nil }
     let value = Self(from:model.from,asOf:sample.time,days:model.days,matchingDays:matches,

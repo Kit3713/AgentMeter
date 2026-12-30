@@ -26,6 +26,8 @@ AgentMeter uses up to 84 completed days on the reporting computer. It compares s
 
 The personal forecast requires seven observed days, three hours of coverage and one point of measured use. Each matching hour needs 15 observed minutes on at least three matching weekdays. Matches must cover at least two thirds of the forecast interval and at least 15 minutes overall. Recent pace carries more weight initially and fills unsupported hours. If those gaps alone would consume more than a third of the remaining allowance, only recent pace is shown. The matched percentage describes coverage. It does not predict the chance of running out.
 
+A gap longer than three consecutive hours, or a predicted run-out during an unobserved hour, also leaves only recent pace. A laptop asleep every night gives no evidence of what the same account might do elsewhere.
+
 In a [synthetic test](../Tests/Portable/QuotaPatternTests.swift), six weeks showed Tuesdays off. With 12 points left at half a point per hour, recent pace predicted 24 hours. The personal forecast predicted 43.6 hours. The unseen test days took 48 hours. Removing Tuesday observations left only recent pace.
 
 ## Explain a change

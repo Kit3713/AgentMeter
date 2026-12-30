@@ -1,4 +1,4 @@
-"""Upgrade standalone profiles from the published 0.6.1 and 0.7.0 clients.
+"""Upgrade standalone profiles from the published 0.6.1, 0.7.0 and 0.8.1 clients.
 
 The Windows installers may run only on a disposable GitHub-hosted runner.
 macOS uses the ZIP's embedded helper. Linux uses the extracted CLI launcher.

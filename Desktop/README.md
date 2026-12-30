@@ -142,9 +142,10 @@ The [version helper](../Packaging/Qt/release_version.py) reads `AgentMeterReleas
 
 The leading `v` belongs on a Git tag only. Building a package does not publish it or change the stable downloads.
 
-For a release, collect both Windows files, both Linux files, the matching `qtbase-6.8.3.tar.gz` and the two verified Mac arm64 downloads in a clean directory. Use the [manifest helper](../Packaging/Qt/release_manifest.py) to create the complete `SHA256SUMS` required by remote installation. It reads the project’s release label, checks the pinned Qt source archive and never replaces an existing manifest.
+For a release, collect both Windows files, both Linux files, the matching `qtbase-6.8.3.tar.gz` and the two verified Mac arm64 downloads in a clean directory. Build the plugin ZIP from the same commit. Use the [manifest helper](../Packaging/Qt/release_manifest.py) to create the complete `SHA256SUMS` required by remote installation. It reads the project’s release label, checks the pinned Qt source archive and never replaces an existing manifest.
 
 ~~~sh
+python3 Packaging/plugins.py path/to/release
 python3 Packaging/Qt/release_manifest.py path/to/release --write
 python3 Packaging/Qt/release_manifest.py path/to/release
 ~~~

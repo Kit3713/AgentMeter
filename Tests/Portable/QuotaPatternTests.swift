@@ -108,6 +108,16 @@ final class QuotaPatternTests:XCTestCase {
       let workingHours = regular.filter { (8...22).contains(utc.component(.hour,from:dateAt($0.time))) }
       XCTAssertEqual(pace.remainingSeconds,20*hour)
       XCTAssertNil(QuotaPattern.estimate(workingHours,through:latest,pace:pace,calendar:utc))
+      // Eleven supported hours do not justify predicting a depletion
+      // during the first hour after the laptop normally disappears.
+      let (afterDark,lateRate) = try recent(t+11*hour,used:94)
+      XCTAssertEqual(lateRate.remainingSeconds,12*hour)
+      XCTAssertNil(QuotaPattern.estimate(workingHours,through:afterDark,pace:lateRate,calendar:utc))
+      // Sixteen matching hours in a day could still hide a single eight-hour gap.
+      let longShift = regular.filter { (6...22).contains(utc.component(.hour,from:dateAt($0.time))) }
+      let (tomorrow,nextRate) = try recent(t+10*hour,used:88)
+      XCTAssertEqual(nextRate.remainingSeconds,24*hour)
+      XCTAssertNil(QuotaPattern.estimate(longShift,through:tomorrow,pace:nextRate,calendar:utc))
       let smallGap = regular.filter { utc.component(.hour,from:dateAt($0.time)) != 2 }
       let forecast = try XCTUnwrap(QuotaPattern.estimate(smallGap,through:latest,pace:pace,calendar:utc))
       XCTAssertEqual(forecast.matchedSeconds,18*hour)

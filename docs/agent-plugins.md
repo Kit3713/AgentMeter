@@ -5,13 +5,13 @@ The 0.9.0 plugin packages the same eight tools for both clients. It runs the loc
 ## Install
 
 1. Install [AgentMeter 0.9.0 or later](https://github.com/Kit3713/AgentMeter/releases/latest). Run `agentmeter --version --json` in the same environment as your agent. If the command is missing, add the installed CLI directory to the agent’s PATH and restart the client. On Windows and Linux, keep all files in the extracted CLI bundle together.
-2. Extract **AgentMeter-0.9.0-Agent-Plugins.zip** from the release. Keep the extracted **AgentMeter-Plugins** folder. Open a terminal there. You can also use the repository root at the corresponding tag. Each contains both marketplace catalogs.
+2. Extract **AgentMeter-0.9.0-Agent-Plugins.zip** from the release. Keep the extracted **AgentMeter-Plugins** folder. Open a terminal in the folder that contains it. For example, if you see **Downloads/AgentMeter-Plugins**, start in **Downloads**. If you use a source checkout, substitute its full path for `./AgentMeter-Plugins` below.
 3. Choose your client below. Review the install prompt. Restart the session or reload plugins if necessary.
 
 ### Claude Code
 
 ```sh
-claude plugin marketplace add .
+claude plugin marketplace add ./AgentMeter-Plugins
 claude plugin install agentmeter@agentmeter-plugins
 claude mcp list
 ```
@@ -21,7 +21,7 @@ Use `/agentmeter:agentmeter` or ask Claude to use AgentMeter. The server should 
 ### Codex
 
 ```sh
-codex plugin marketplace add .
+codex plugin marketplace add ./AgentMeter-Plugins
 codex plugin add agentmeter@agentmeter-plugins
 codex mcp list
 ```

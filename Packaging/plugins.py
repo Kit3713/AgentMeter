@@ -11,13 +11,14 @@ source = [
     Path(".agents/plugins/marketplace.json"), Path(".claude-plugin/marketplace.json"),
     plugin / ".codex-plugin/plugin.json", plugin / ".claude-plugin/plugin.json", plugin / ".mcp.json",
     plugin / "skills/agentmeter/SKILL.md", plugin / "skills/agentmeter/agents/openai.yaml",
-    plugin / "assets/AgentMeter.png", Path("LICENSE"),
+    plugin / "assets/AgentMeter.png", plugin / "README.md", Path("LICENSE"),
 ]
 
 
 def package(destination):
     manifests = [json.loads((root / file).read_text()) for file in source[:5]]
-    version = plistlib.loads((root / "Info.plist").read_bytes())["CFBundleShortVersionString"]
+    info = plistlib.loads((root / "Info.plist").read_bytes())
+    version = info.get("AgentMeterReleaseVersion", info["CFBundleShortVersionString"])
     if any(m["name"] != "agentmeter" or m["version"] != version for m in manifests[2:4]):
         raise ValueError("Inconsistent plugin versions")
     if (manifests[0]["plugins"][0]["source"]["path"] != "./plugins/agentmeter"

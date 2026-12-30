@@ -69,13 +69,14 @@ For a release, use the successful workflow run for the exact reviewed commit. Ch
 - From `AgentMeter-Linux-x64`, take the AppImage, standalone CLI tarball and matching Qt Base source archive.
 - From the verified Mac build, take the notarized arm64 installer and app ZIP. Leave the Mac-only checksum file in its original output directory.
 
-Create the complete manifest once, then verify it again against the staged files.
+Build the eighth asset from that commit. It contains the Claude Code and Codex plugins. Create the complete manifest once, then verify it again against the staged files.
 
 ```sh
+python3 Packaging/plugins.py path/to/release
 python3 Packaging/Qt/release_manifest.py path/to/release --write
 python3 Packaging/Qt/release_manifest.py path/to/release
 ```
 
-The [offline check](Packaging/Qt/release_manifest.py) verifies the seven exact filenames, hashes the downloads and checks the Qt archive against its pinned digest. It refuses to overwrite an existing manifest. Keep `SHA256SUMS` with all seven assets because remote installation uses the standalone archives. Follow the signing checks above and verify the public asset digests and links after publication. Document the tested environments, supported architectures and signing status in the release notes.
+The [offline check](Packaging/Qt/release_manifest.py) verifies all eight filenames, hashes the downloads and checks the Qt archive against its pinned digest. It refuses to overwrite an existing manifest. Keep `SHA256SUMS` with all eight assets because remote installation uses the standalone archives. Follow the signing checks above and verify the public asset digests and links after publication. Document the tested environments, supported architectures and signing status in the release notes.
 
 If an AppImage tool digest changes, review the upstream release before updating the pinned SHA-256 values in [linux.sh](Packaging/Qt/linux.sh).
