@@ -25,6 +25,14 @@ On Mac, use the **…** menu for refresh options, exports and access settings. *
 
 **Restricted** entries explain when a tool requires on-device consent, credentials, hardware or a local session. For example, the watched folder is chosen on the reporter. You can then inspect its measured allocation and, with a separate grant, schedule another scan.
 
+## Follow a task across computers
+
+1. Choose **Usage → Quotas** on the selected machine. [Check the limiting window](plan-forecasts.md) and open **History & changes** for a supported plan. A shared report can give a balance without detailed session evidence.
+2. In **Activity**, review verified Claude waits. Use [Timers](watchdog-timers.md) to review an active rule. An operator with the appropriate grant can preview a new rule or a change. A timer cannot answer a prompt.
+3. Compare whole-machine memory and disk activity with linked processes under **Performance**. [Power](power.md) identifies its source and separates watts from covered watt-hours. A readable runtime service may include processes outside the reporting user’s account.
+4. Open **Activity → Day history** to see this machine's calendar. Use **Fleet → Day history** to compare the same dates across computers.
+5. In **Diagnostics**, use [Developer checks](developer-system.md) for the selected computer's OS and tools. Installation steps that require an interactive desktop stay on that computer. [Accessibility settings](../ACCESSIBILITY.md) apply on the viewing device.
+
 ## Investigate a week of disk activity
 
 | Question | Where to look | What to check |

@@ -347,8 +347,8 @@ struct WatchdogRows:View {
         let unit = timer.watch?.choice?.unit ?? ""
         let value = observed.value.map { $0.formatted() + " " + unit }
         let through = observed.through.map { dateAt($0).formatted(date:.abbreviated,time:.shortened) }
-        let facts = [observed.state.capitalized,value,observed.source,through].compactMap { $0 }
-        Text(verbatim:facts.joined(separator:" · ")).font(.caption).foregroundStyle(soft)
+        let facts:[String?] = [observed.state.capitalized,value,observed.source,through]
+        Text(verbatim:facts.compactMap { $0 }.joined(separator:" · ")).font(.caption).foregroundStyle(soft)
       }
     }.padding(.vertical,5)
   }

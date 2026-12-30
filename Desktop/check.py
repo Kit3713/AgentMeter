@@ -95,7 +95,15 @@ with tempfile.TemporaryDirectory() as tmp:
     cached=fleet("--by","models","--filter","Qwen","--details")
     assert cached["fresh"]==1 and len(cached["rows"])==1 and cached["rows"][0]["total"]==59,cached
     assert fleet("--by","providers","--limit","1")["matches"]>=2
+    # Backdate the entire observation. An otherwise recent timer or wait
+    # attached to an old report is invalid and would test rejection, not age.
     direct["timestamp"]-=200
+    if "timers" in direct:
+        direct["timers"]["asOf"]-=200
+    if "waiting" in direct:
+        direct["waiting"]["observed"]-=200
+    if direct.get("usageDayStart",0)>direct["timestamp"]:
+        direct.pop("usageDayStart")
     sample.write_text(json.dumps(direct))
     assert fleet("--by","models")["rows"]==[] and fleet()["stale"]==1
     assert fleet("remove","studio")["removed"]=="studio" and not sample.exists()

@@ -22,6 +22,25 @@ update. The separate `doctor --refresh` option can contact public application
 release catalogs from the controller. Those catalogs do not establish which
 graphics driver is right for a particular device.
 
+## Check software versions
+
+```sh
+agentmeter doctor --refresh --json
+agentmeter doctor --machine studio --refresh --json
+agentmeter update --refresh
+```
+
+The first two commands query the same nine public sources from the viewing computer. The selected reporter supplies its own supported version and driver fields if authorized. The catalog request sends no installed-version list or machine report. Like any direct web request, it exposes the requesting connection’s address to the publisher.
+
+| Software | Public reference |
+| --- | --- |
+| AgentMeter, Ollama and llama.cpp | Latest public GitHub releases |
+| Claude Code, Codex CLI and Gemini CLI | Current npm package listings |
+| vLLM and MLX LM | Current PyPI release metadata |
+| LM Studio | Version in the official download page's changelog link |
+
+AgentMeter identifies supported installations through local metadata. A missing result can mean the tool is installed in a different location. A newer public version may belong to a different distribution channel. Check the source and installed version before deciding to update. Only AgentMeter has a [package review and download action](verified-updates.md). The final command above checks GitHub for AgentMeter alone.
+
 ## Read the results
 
 In JSON, `doctor.system` holds the operating system, architecture and

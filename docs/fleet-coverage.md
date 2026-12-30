@@ -32,15 +32,18 @@ The cache matches the exact selection and enrollment. A different period, groupi
 |---|---|---|
 | Which sessions and tools are busy? | `summary`, `brief`, `agents`, `tree`, `helpers` | `insights` |
 | What was used and what changed? | `history`, `tokens`, `analytics`, `query`, `models`, `tps` | `insights` |
+| Which [timers](watchdog-timers.md) need attention? | `timers` | `timers`, plus `insights` for measured conditions |
 | What are the remaining limits? | `quotas`, `claude`, `resets`, `accounts` | `insights` |
-| What is consuming machine resources? | `impact`, `impact live`, `disk`, `disk live` | `insights` |
+| What is consuming machine resources and [power](power.md)? | `impact`, `impact live`, `disk`, `disk live` | `insights` |
 | Which launches drove I/O, and what space remains allocated? | `storage`, `storage writers`, `storage health`, `storage footprint`, `storage folders`, `storage budget` | `storage` |
-| What happened on the host? | `diagnose`, `incidents`, `alerts`, `index status`, `index preview`, `index verify` | `insights` |
+| What happened on the host? | [`doctor`](developer-system.md), `diagnose`, `incidents`, `alerts`, `index status`, `index preview`, `index verify` | `insights` |
 | How did a local model perform? | `lab`, `lab compare`, `lab devices`, `local` | `insights` |
 | How is the monitor configured? | `settings`, `sources` | `insights` |
 | What did it cost? | `finance`, `finance settings`, `finance validate`, `finance backups`, `savings`, `prices`, `analytics costs`, `query costs`, `incidents costs` | `costs` |
 
 The word `live` in `impact live` or `disk live` selects the latest process snapshot. Only `--source live` changes the transport. Add `--sample` to `diagnose`, `impact live` or `disk live` on a supported native macOS or Linux reporter to request a fresh measurement. This requires explicit live access on every use and leaves no cached sample. Windows uses the collector's latest snapshot, where process transfers can include network traffic. See [Storage](storage.md) for the separate measurements of disk I/O, retained space and endurance. A live `lab devices` read checks available device sensors without starting an inference workload.
+
+The [day comparison](day-history.md) runs on the controller. Use `agentmeter days --machine studio --json` or `agentmeter days --fleet --json` for received data. Use `agentmeter power --machine studio --json` or `agentmeter power --fleet --json` to compare the latest measurements. Use the reporter’s `impact` report for an authorized period of energy history. Only a new provider observation can refresh a [plan outlook](plan-forecasts.md).
 
 ### Narrow a report
 
@@ -104,7 +107,8 @@ A read grant cannot change the monitoring schedule, start a disk audit, run a fo
 |---|---|
 | Write budget, health or footprint schedule, approved folder schedule, health refresh, AI inventory, registered folder scans and bounded disk audit | Operator with `storage` and `storage-control` |
 | Clear imported drive readings | Administrator with `storage`, `storage-control` and `storage-purge` |
-| API budget, electricity rate or hardware cost assumptions | Operator with `costs` and `costs-control` |
+| [Watchdog](watchdog-timers.md#check-another-machine) creation, check-in, cancellation or acknowledgment | Operator with `timers` and `timer-control`. Conditions also need `insights` |
+| API, energy and electricity budgets, power calibration or hardware cost assumptions | Operator with `costs` and `costs-control` |
 | Restore a selected finance or price history backup | Administrator with `costs`, `costs-control` and `finance-restore` |
 | Bounded index update or a backup on the reporter | Operator with `insights` and `index-control` |
 | Archive retention or restore of a selected backup | Administrator with `insights`, `index-control` and `archive-control` |
