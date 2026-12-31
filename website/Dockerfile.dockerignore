@@ -3,7 +3,8 @@
 !Logos/LICENSE
 !Logos/*.svg
 !Packaging/AgentMeter.png
-!Desktop/screenshots/windows-agents.png
+!docs/images/dashboard.png
+!docs/images/compiler-writes.png
 !Desktop/screenshots/windows-storage.png
 !Desktop/screenshots/windows-storage-chain.png
 !Desktop/screenshots/windows-storage-fleet.png

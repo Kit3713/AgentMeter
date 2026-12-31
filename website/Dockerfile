@@ -3,7 +3,8 @@ WORKDIR /src
 COPY LICENSE ./
 COPY Logos/ ./Logos/
 COPY Packaging/AgentMeter.png ./Packaging/
-COPY Desktop/screenshots/windows-*.png ./Desktop/screenshots/
+COPY docs/images/dashboard.png docs/images/compiler-writes.png ./docs/images/
+COPY Desktop/screenshots/windows-storage*.png ./Desktop/screenshots/
 COPY Phone/docs/iphone-fleet.png Phone/docs/iphone-models.png ./Phone/docs/
 COPY website/ ./website/
 RUN node website/build.mjs
