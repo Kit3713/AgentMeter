@@ -44,6 +44,7 @@ Samples use the reporting machine's latest minute and the four before it. The co
 
 | State | Evidence | Follow-up |
 |---|---|---|
+| paused | This controller's polling for the registered connection is paused. The saved report stays visible, with `paused` set and `fresh` false, but its measurements are left out of live findings and totals, and the coverage row carries no medians and may omit `refreshTarget`. | Resume the registered route, then refresh it for an immediate check. See the example below. |
 | missing, stale, clock-skew | No cached report for the registration, age over 150 seconds, or timestamp over 10 seconds ahead | Verify the route, clock and reporter. Exclude stale totals. |
 | partial | Missing token coverage, incomplete import or truncated details | Check the permissions and coverage on the affected machine. |
 | no-history, insufficient | No history or fewer than 4 recent and 10 earlier valid samples for comparison | Check collection intervals. Missing counters are common on older reporters. |
@@ -52,6 +53,15 @@ Samples use the reporting machine's latest minute and the four before it. The co
 | within-range | Enough measurements and no threshold reached | This says nothing about unmeasured application errors. |
 
 The state with the highest priority appears first. Use `--details` to include sample counts and recommended checks. Older reports with no history remain usable for their original measurements. Minute samples can miss short bursts.
+
+Paused is a property of the route, not of the host. In the synthetic example in the tests, the hub connection `family` is paused while it holds a saved report for `studio` with 80 tokens. That row still shows the 80 tokens, but `fresh` is false, so the live total counts only the other fresh host's 80 tokens, and the diagnostics query returns a single `paused` coverage row for `studio` — no medians, and no `refreshTarget`, because there is no active route to refresh. Resuming is done on the registered connection, not on the host behind it:
+
+```sh
+agentmeter fleet resume family
+agentmeter fleet refresh family
+```
+
+After that, `studio` is read again through `family`, its findings carry `refreshTarget: family` with `paused` false, and its tokens count in the live total again. Pausing `family` says nothing about another connection to the same host: if a second, active route delivers a fresh report for `studio`, that fresh reading is the one that counts.
 
 ### Local inference timing
 
