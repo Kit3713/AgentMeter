@@ -12,11 +12,22 @@ Choose one installation method. If you already run AgentMeter, review existing c
 # macOS 14+, Apple silicon
 brew install --cask kit3713/tap/agentmeter
 
-# Linux x86-64, Ubuntu 24.04 or compatible
+# Linux x86-64 desktop with X11 or XWayland, Ubuntu 24.04 or compatible
+brew install --formula kit3713/tap/agentmeter-desktop
+
+# Linux x86-64 server without desktop libraries
 brew install --formula kit3713/tap/agentmeter-cli
 ```
 
-Use [Scoop for the Windows x64 CLI](../bucket/README.md) or choose Windows Setup below for the desktop. The Scoop shim is `kit3713-agentmeter`.
+The Linux desktop formula unpacks the verified AppImage once and installs the app and CLI together. Run `agentmeter` to open the dashboard, or `agentmeter -q` for a terminal reading. The two Linux formulas both provide `agentmeter`. Keep only one installed.
+
+On Windows x64, choose Setup below or install the desktop app and CLI together from PowerShell with [Scoop](../bucket/README.md).
+
+```powershell
+scoop install https://raw.githubusercontent.com/Kit3713/AgentMeter/main/bucket/agentmeter.json
+```
+
+Open **AgentMeter** from **Scoop Apps** in Start. The command `agentmeter --version --json` verifies the CLI on PATH. The [optional Windows CLI-only package](../bucket/README.md#cli-only) uses the distinct command `kit3713-agentmeter`.
 
 ## Windows, Linux and macOS downloads
 

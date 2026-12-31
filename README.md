@@ -8,21 +8,44 @@
 
 [![The AgentMeter desktop showing a busy Codex session, Claude Code usage, plan limits, token traffic and CPU activity with demonstration data](docs/images/dashboard.png)](https://kit3713.github.io/AgentMeter/)
 
-**[Download for macOS, Windows or Linux](docs/installation.md)** · [Try the interactive demo](https://kit3713.github.io/AgentMeter/) · [How we measure](https://kit3713.github.io/AgentMeter/measurements/) · [Full audit](docs/measurement-audit.md)
+**[Download for macOS, Windows or Linux](docs/installation.md)** · [Wiki](https://github.com/Kit3713/AgentMeter/wiki) · [Try the interactive demo](https://kit3713.github.io/AgentMeter/) · [How we measure](https://kit3713.github.io/AgentMeter/measurements/) · [Full audit](docs/measurement-audit.md)
 
-**macOS 14+ on Apple silicon** · App and CLI
+## Install the app and CLI
+
+Choose the command for your computer or use the [direct downloads](#install-093). Already running AgentMeter? [Check for existing copies first](docs/installation.md#package-managers).
+
+**macOS 14+ on Apple silicon** · Homebrew
 
 ```sh
 brew install --cask kit3713/tap/agentmeter
 ```
 
-**Linux x86-64** · Headless CLI
+**Windows x64** · Scoop in PowerShell
+
+```powershell
+scoop install https://raw.githubusercontent.com/Kit3713/AgentMeter/main/bucket/agentmeter.json
+```
+
+**Linux x86-64 desktop** · Homebrew
+
+```sh
+brew install --formula kit3713/tap/agentmeter-desktop
+```
+
+<details>
+<summary>CLI only for a Linux server or Windows host</summary>
+
+**Linux x86-64 server** · Homebrew
 
 ```sh
 brew install --formula kit3713/tap/agentmeter-cli
 ```
 
-[Homebrew tap and requirements](https://github.com/Kit3713/homebrew-tap) · [Windows CLI via Scoop](bucket/README.md) · [Already installed?](docs/installation.md#package-managers)
+For [Windows CLI only](bucket/README.md#cli-only), use the standalone package. Choose one package per machine.
+
+</details>
+
+[Homebrew tap](https://github.com/Kit3713/homebrew-tap) · [Scoop packages](bucket/README.md) · [Setup and removal](docs/installation.md#package-managers)
 
 ## Before the next build
 

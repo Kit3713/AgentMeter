@@ -4,6 +4,7 @@
 <p>On a desktop, <a href="/#download">install AgentMeter</a> and choose the accounts and log folders you want to follow. On a server, <a href="#headless">start the collector</a> under the user who runs your tools. You can check both from the same dashboard.</p>
 <nav class="guide-links guide-nav" aria-label="Support topics">
   <a href="#install">Install</a>
+  <a href="{{repo}}/wiki">AgentMeter wiki {{icon:external}}</a>
   <a href="#workspace">Dashboard</a>
   <a href="#management">Fleet &amp; servers</a>
   <a href="#plans">Plan limits</a>
@@ -131,9 +132,10 @@ agentmeter manage inspect studio storage writers --by chain --since 7d --source 
 <p>Open <strong>Diagnostics → Overview → Privacy &amp; permissions</strong>. Compare <strong>Observed activity</strong> with saved rules and OS permissions. To check a connection, recheck during the task. To check recorded requests, verify usage history is present for the reporting account.</p>
 <p>If the <a href="/guides/ai-privacy/">AI privacy report</a> has only shared activity, check the selected computer’s version and the owner’s grant. A private check requires both <code>insights</code> and <code>ai-privacy</code>. Earlier permissions stay unchanged. An older reporter, a different service account or an unsupported app can limit coverage.</p>
 <h2 id="package-managers">Install through a package manager</h2>
-<p>The <a href="/#packages">Homebrew and Scoop commands</a> use the project’s own package definitions. The Mac cask installs an Apple silicon desktop app with a CLI. The Linux formula installs just the x86-64 CLI. The Windows Scoop command is <code>kit3713-agentmeter</code>.</p>
-<p>Check <code>type -a agentmeter</code> on macOS or Linux. If you already have a working release, keep that installation or review <a href="https://github.com/Kit3713/homebrew-tap">the migration instructions</a> first. Installing a second copy can leave two command paths pointing at different apps. Manage a Homebrew copy with <code>brew upgrade --cask kit3713/tap/agentmeter</code> on Mac or <code>brew upgrade --formula kit3713/tap/agentmeter-cli</code> on Linux.</p>
-<p>On Windows see <a href="{{repo}}/tree/main/bucket">Scoop setup and removal</a>. The WinGet catalog is maintained separately. Use the <a href="{{file:win}}">project’s own Setup file</a> for a desktop install.</p>
+<p>The <a href="/#packages">one-line commands</a> install the desktop app and CLI together. On macOS and Linux use Homebrew. On Windows x64 use Scoop or download <a href="{{file:win}}">Windows Setup</a>. The server packages remain available separately.</p>
+<p>Check <code>type -a agentmeter</code> on macOS and Linux or <code>Get-Command agentmeter -All</code> in PowerShell. If the command already resolves, check the path before adding another copy. Use the package manager that installed the app for upgrades.</p>
+<p>Homebrew users can follow the <a href="https://github.com/Kit3713/homebrew-tap#updates-and-removal">upgrade guide</a>. On Linux, choose one formula. Run <code>agentmeter</code> to open the desktop or <code>agentmeter -q</code> for a quick reading. For a server without desktop libraries, choose <code>agentmeter-cli</code>.</p>
+<p>On Windows, open <strong>Scoop Apps → AgentMeter</strong> from Start, or run <code>agentmeter --version --json</code> in PowerShell. See <a href="{{repo}}/tree/main/bucket">Scoop setup and removal</a> and the <a href="{{repo}}/wiki/Installation">installation guide</a>.</p>
 
 <h2 id="updates">Check versions and update AgentMeter</h2>
 <p>Choose <strong>This computer</strong> and open <strong>Diagnostics → Update Center</strong>. Select the row for the installed channel and version. <strong>Check all</strong> requests 22 public sources after review. <strong>Update…</strong> can start a verified updater. <strong>Get installer…</strong> opens the publisher’s site for a manual update. Check driver evidence and recent readings under <strong>System &amp; drivers</strong>. Missing metadata can mean a tool is installed in another location.</p>
@@ -150,7 +152,7 @@ agentmeter manage inspect studio storage writers --by chain --since 7d --source 
 <p>Use the <a href="/#packages">GitHub installation commands</a> for the skill and all eight local tools. To add only the MCP server, choose the command for your client below. Avoid duplicating an existing plugin connection.</p>
 <pre class="guide-query"><code>claude mcp add --transport stdio --scope user agentmeter -- agentmeter mcp</code></pre>
 <pre class="guide-query"><code>codex mcp add agentmeter -- agentmeter mcp</code></pre>
-<p>With the Scoop CLI, substitute <code>kit3713-agentmeter mcp</code> after the double dash. See <a href="{{repo}}/blob/main/docs/agent-plugins.md">the current installation and removal instructions</a>.</p>
+<p>With the optional CLI-only Scoop package, substitute <code>kit3713-agentmeter mcp</code> after the double dash. See <a href="{{repo}}/blob/main/docs/agent-plugins.md">the current installation and removal instructions</a>.</p>
 <p>Run <code>agentmeter --version --json</code> in the environment your agent uses. If it cannot find the command, add the CLI directory to its PATH and restart the client. Extract <code>AgentMeter-{{v}}-Agent-Plugins.zip</code> from the <a href="{{release}}">v{{v}} release</a>, keep the folder and follow the <a href="{{repo}}/blob/main/docs/agent-plugins.md">instructions for your client</a>.</p>
 <p>The optional plugin runs <code>agentmeter mcp</code> locally. It can read reports and create or change local watchdogs. Your client may send results to a model. Review <a href="/privacy/#plugins">what the plugin can share</a> before enabling it.</p>
 

@@ -10,6 +10,7 @@ work/
 *.db*
 *.sqlite*
 *.json
+!/bucket/agentmeter.json
 !/bucket/kit3713-agentmeter.json
 !/.agents/plugins/marketplace.json
 !/.claude-plugin/marketplace.json

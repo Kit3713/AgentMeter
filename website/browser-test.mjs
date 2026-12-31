@@ -247,6 +247,15 @@ try {
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'chart overflow at '+width)
     if([390,1440].includes(width)) await page.locator('.power-trace').screenshot({path:'previews/trace-'+width+'.png'})
     await page.goto(url+'/#packages')
+    for (const selector of ['#mac-homebrew','#linux-homebrew','#scoop-install']) {
+      assert.ok(await page.locator(selector).isVisible(),selector+' visible at '+width)
+      const button=page.locator('[data-copy-code="'+selector.slice(1)+'"]')
+      assert.equal((await page.textContent(selector)).trim().split('\n').length,1)
+      assert.ok(await button.isVisible())
+    }
+    assert.ok(!(await page.locator('#linux-cli').isVisible()))
+    await page.locator('#packages details:nth-child(2) summary').press('Enter')
+    assert.ok(await page.locator('#linux-cli').isVisible())
     await page.locator('#packages details:last-child summary').press('Enter')
     assert.ok(await page.locator('#codex-plugin').isVisible())
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'package overflow at '+width)

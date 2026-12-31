@@ -227,27 +227,29 @@
 <section class="tint" id="download">
   <div class="wrap block">
     <div class="kicker">Stable release · v{{v}}</div><h2>Get AgentMeter</h2>
-    <p>Free and open source. No AgentMeter account required.</p>
+    <p>Each desktop download includes the app and the CLI. Free and open source.</p>
     <div class="downloads">
       <article id="mac">{{icon:mac}}<h3>macOS</h3><p>Apple silicon · macOS 14+<br>Signed app and installer · Notarized</p><a class="button primary" href="{{file:mac}}">{{icon:download}} Installer (.pkg)</a><a href="{{file:zip}}">App ZIP</a></article>
-      <article id="win">{{icon:win}}<h3>Windows</h3><p>Windows 10 or 11 · x64<br>Unsigned installer and CLI</p><a class="button primary" href="{{file:win}}">{{icon:download}} Setup (.exe)</a><a href="{{file:winCLI}}">CLI only (.zip)</a></article>
-      <article id="linux">{{icon:linux}}<h3>Linux</h3><p>x86-64 · X11 or XWayland<br>Ubuntu 24.04 or compatible · Unsigned</p><a class="button primary" href="{{file:linux}}">{{icon:download}} AppImage</a><a href="{{file:linuxCLI}}">CLI only (.tar.gz)</a></article>
+      <article id="win">{{icon:win}}<h3>Windows</h3><p>Windows 10 or 11 · x64<br>Unsigned installer and CLI</p><a class="button primary" href="{{file:win}}">{{icon:download}} Windows Setup (.exe)</a><a href="{{file:winCLI}}">CLI only (.zip)</a></article>
+      <article id="linux">{{icon:linux}}<h3>Linux</h3><p>x86-64 · X11 or XWayland<br>Ubuntu 24.04 or compatible · Unsigned</p><a class="button primary" href="{{file:linux}}">{{icon:download}} Linux AppImage</a><a href="{{file:linuxCLI}}">CLI only (.tar.gz)</a></article>
     </div>
     <div class="packages" id="packages" aria-label="Package managers" role="group">
       <details open>
-        <summary>Install with Homebrew</summary>
-        <p>Choose the command for your platform. Homebrew adds <a href="https://github.com/Kit3713/homebrew-tap">the AgentMeter tap</a> when you install. If AgentMeter is already installed, <a href="/support/#package-managers">check for an existing copy</a> first.</p>
-        <p><strong>macOS · Apple silicon app and CLI</strong></p>
-        <div class="paste"><code id="mac-homebrew">brew install --cask kit3713/tap/agentmeter</code><button type="button" hidden data-copy-code="mac-homebrew" aria-label="Copy mac homebrew command" aria-live="polite">Copy</button></div>
-        <p><strong>Linux · x86-64 CLI</strong></p>
-        <div class="paste"><code id="linux-homebrew">brew install --formula kit3713/tap/agentmeter-cli</code><button type="button" hidden data-copy-code="linux-homebrew" aria-label="Copy linux homebrew command" aria-live="polite">Copy</button></div>
+        <summary>Install the app and CLI with one command</summary>
+        <p>Choose your platform. You’ll need Homebrew on Mac or Linux, or Scoop on Windows. Already installed? <a href="/support/#package-managers">Check for an existing copy</a> before switching.</p>
+        <p><strong>{{icon:mac}} macOS · Apple silicon</strong></p>
+        <div class="paste"><code id="mac-homebrew">brew install --cask kit3713/tap/agentmeter</code><button type="button" hidden data-copy-code="mac-homebrew" aria-label="Copy macOS Homebrew command" aria-live="polite">Copy</button></div>
+        <p><strong>{{icon:win}} Windows · x64 · PowerShell</strong></p>
+        <div class="paste"><code id="scoop-install">scoop install https://raw.githubusercontent.com/Kit3713/AgentMeter/main/bucket/agentmeter.json</code><button type="button" hidden data-copy-code="scoop-install" aria-label="Copy Windows Scoop command" aria-live="polite">Copy</button></div>
+        <p><strong>{{icon:linux}} Linux · x86-64 desktop</strong></p>
+        <div class="paste"><code id="linux-homebrew">brew install --formula kit3713/tap/agentmeter-desktop</code><button type="button" hidden data-copy-code="linux-homebrew" aria-label="Copy Linux desktop Homebrew command" aria-live="polite">Copy</button></div>
+        <p>Review the <a href="https://github.com/Kit3713/homebrew-tap">Homebrew tap</a> or <a href="{{repo}}/tree/main/bucket">Scoop packages</a>. See the <a href="{{repo}}/wiki/Installation">installation guide</a> for requirements and launch instructions.</p>
       </details>
       <details>
-        <summary>Install the Windows CLI with Scoop</summary>
-        <p>From PowerShell with Scoop installed, add <a href="{{repo}}/tree/main/bucket">the project’s bucket</a>, then install the CLI.</p>
-        <div class="paste"><code id="scoop-bucket">scoop bucket add kit3713-agentmeter https://github.com/Kit3713/AgentMeter.git</code><button type="button" hidden data-copy-code="scoop-bucket" aria-label="Copy scoop bucket command" aria-live="polite">Copy</button></div>
-        <div class="paste"><code id="scoop-install">scoop install kit3713-agentmeter/kit3713-agentmeter</code><button type="button" hidden data-copy-code="scoop-install" aria-label="Copy scoop install command" aria-live="polite">Copy</button></div>
-        <p>Check <code>kit3713-agentmeter --version --json</code>. The command has a prefix to avoid replacing another command with the same name. For the dashboard, use Windows Setup above.</p>
+        <summary>CLI only for servers</summary>
+        <p>For x86-64 Linux without desktop libraries, choose the smaller CLI package.</p>
+        <div class="paste"><code id="linux-cli">brew install --formula kit3713/tap/agentmeter-cli</code><button type="button" hidden data-copy-code="linux-cli" aria-label="Copy Linux CLI Homebrew command" aria-live="polite">Copy</button></div>
+        <p>On Windows use the <a href="{{repo}}/tree/main/bucket#cli-only">CLI-only Scoop package</a> or the ZIP above. <a href="{{repo}}/wiki/Headless-Linux">Set up a headless reporter</a>.</p>
       </details>
       <details>
         <summary>Connect Claude Code or Codex</summary>

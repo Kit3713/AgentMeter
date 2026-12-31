@@ -1,5 +1,6 @@
 // Optional maintainer check. Building or serving the site never needs GitHub access.
 import {execFileSync} from 'node:child_process'
+import {readFileSync} from 'node:fs'
 import {repo,version,files,download,androidTag,mobile} from './release.mjs'
 import assert from 'node:assert/strict'
 
@@ -13,6 +14,25 @@ for (const key of [...Object.keys(files),'SHA256SUMS']) {
   const asset=release.assets.find(asset=>asset.url===expected)
   assert.ok(asset && asset.size>0,'Missing or empty public asset '+expected)
   console.log('Verified '+asset.name)
+}
+for (const [id,key] of [['agentmeter','win'],['kit3713-agentmeter','winCLI']]) {
+  const file=new URL('../bucket/'+id+'.json',import.meta.url)
+  const manifest=JSON.parse(readFileSync(file,'utf8'))
+  const {url,hash}=manifest.architecture['64bit']
+  assert.equal(manifest.version,version,id+' version')
+  assert.equal(url,download(key),id+' package')
+  assert.match(hash,/^[a-f0-9]{64}$/)
+  const asset=release.assets.find(asset=>asset.url===url)
+  assert.equal(asset.digest,'sha256:'+hash,id+' digest')
+  if (key==='win') {
+    assert.equal(manifest.innosetup,true)
+    assert.equal(manifest.bin,'agentmeter.exe')
+    assert.deepEqual(manifest.shortcuts,[['AgentMeterDesktop.exe','AgentMeter']])
+  } else {
+    assert.equal(manifest.extract_dir,'AgentMeter-CLI')
+    assert.deepEqual(manifest.bin,[['agentmeter.exe','kit3713-agentmeter']])
+  }
+  console.log('Matched Scoop manifest '+id+' to '+asset.name)
 }
 const android=JSON.parse(execFileSync('gh',[
   'release','view',androidTag,'--repo',repo,'--json','isDraft,assets'

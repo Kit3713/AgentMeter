@@ -769,6 +769,7 @@ html:not(.enhanced) #trace-minute{display:none}
 .packages{max-width:810px;margin:22px auto 0;overflow-wrap:anywhere;text-align:left}
 .packages summary{padding-block:12px;font-weight:600;color:var(--text)}
 .packages details{border-block-start:1px solid var(--edge);padding:4px 0}
+.packages strong .ico{margin-right:5px;vertical-align:-3px;color:var(--muted)}
 .packages details p{color:#b8c9da;font-size:15px;text-align:left;margin:9px 0}
 .paste{display:flex;align-items:center;justify-content:space-between;gap:15px;min-width:0;margin:14px 0;padding:12px 16px}
 .paste code{overflow-wrap:anywhere;white-space:pre-wrap;min-width:0;font-size:14px}

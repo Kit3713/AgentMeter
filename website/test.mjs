@@ -389,11 +389,12 @@ test('measurement guide, release methods and package managers are discoverable',
     assert.ok(guide.includes(docs+'/docs/'+file+'.md'),file)
     assert.ok(readFileSync(new URL('../docs/'+file+'.md',import.meta.url),'utf8').length>20)
   }
-  for(const s of ['brew install --cask kit3713/tap/agentmeter','brew install --formula kit3713/tap/agentmeter-cli','scoop install kit3713-agentmeter/kit3713-agentmeter','codex plugin marketplace add Kit3713/AgentMeter --ref v'+version,'claude plugin marketplace add Kit3713/AgentMeter#v'+version])assert.ok(home.includes(s),s)
+  for(const s of ['brew install --cask kit3713/tap/agentmeter','brew install --formula kit3713/tap/agentmeter-desktop','brew install --formula kit3713/tap/agentmeter-cli','scoop install https://raw.githubusercontent.com/Kit3713/AgentMeter/main/bucket/agentmeter.json','codex plugin marketplace add Kit3713/AgentMeter --ref v'+version,'claude plugin marketplace add Kit3713/AgentMeter#v'+version])assert.ok(home.includes(s),s)
   for(const page of pages){
     const html=await (await get(page.route)).text()
     assert.ok(html.includes('href="/measurements/"'),page.route)
     assert.ok(html.includes('href="https://github.com/Kit3713/homebrew-tap"'),page.route)
+    assert.ok(html.includes('href="'+repo+'/wiki"'),page.route)
   }
   assert.equal((await get('/compiler-writes.png')).status,200)
   const index=await (await get('/llms.txt')).text()
