@@ -8,8 +8,12 @@
 // All checks, version lookups and update results here are synthetic.
 // No test opens an installer, probes the host or contacts a vendor.
 namespace DeveloperChecksPanels {
+inline bool failure(int line,const QString &stage,const QString &detail={}) {
+    return DiagnosticTest::failure("DeveloperChecksPanels.h",line,stage,detail);
+}
 inline bool bridge(QJsonObject context,const QString &folder) {
-    if (context.value("home")!=folder || folder.isEmpty() || folder==QDir::homePath()) return false;
+    if (context.value("home")!=folder || folder.isEmpty() || folder==QDir::homePath())
+        return failure(__LINE__,"isolated-profile");
     context["fleetFolder"]=folder;
     const auto lookup=[context](const QString &name) {
         return Engine::query({"doctor","--json","--machine",name},{},context);
@@ -18,18 +22,19 @@ inline bool bridge(QJsonObject context,const QString &folder) {
     const auto display=shared.value("display").toObject();
     if (shared.value("source")!="shared" || shared.value("host")!="test-node" || shared.contains("update") ||
         shared.contains("expiresAt") || display.value("notes").toArray().isEmpty() ||
-        display.value("rows").toArray().isEmpty()) return false;
+        display.value("rows").toArray().isEmpty()) return failure(__LINE__,"shared-overview");
     for (const QJsonValue raw : display.value("rows").toArray())
-        if (raw["section"]=="AI tools") return false;
+        if (raw["section"]=="AI tools") return failure(__LINE__,"shared-inventory");
     if (shared.value("privacy").isObject()) {
-        if (shared.value("privacy")["detailed"].toBool()) return false;
+        if (shared.value("privacy")["detailed"].toBool()) return failure(__LINE__,"shared-privacy-overview");
         const auto privacy=Engine::query({"doctor","--privacy","--json","--machine","test-node"},{},context);
         if (privacy.value("host")!="test-node" || privacy.value("source")!="shared" ||
             !privacy.value("privacy")["detailed"].toBool() || privacy.value("privacy")["support"].toString().isEmpty() ||
-            privacy.contains("update") || privacy.contains("expiresAt")) return false;
+            privacy.contains("update") || privacy.contains("expiresAt")) return failure(__LINE__,"shared-privacy-detail");
     }
     const auto absent=lookup("absent-host");
-    return absent.contains("error") && !absent.contains("display");
+    if (!absent.contains("error") || absent.contains("display")) return failure(__LINE__,"unavailable-host");
+    return true;
 }
 
 inline const QString downloadID="5D1677EE-A8F3-4287-B8EB-B676134CA609";
@@ -135,7 +140,6 @@ inline Dashboard::DeveloperChecksPanel::Query windowQuery(const QJsonObject &mac
 inline bool run() {
     if (!PrivacyReportPanels::run()) return false;
     using Panel=Dashboard::DeveloperChecksPanel;
-    const auto fail=[](int line){qWarning()<<"Developer checks assertion at line"<<line;return false;};
     const auto wait=[](auto ready) {
         const QDeadlineTimer deadline(5000);
         while (!ready() && !deadline.hasExpired()) {
@@ -147,7 +151,7 @@ inline bool run() {
     const auto prefix=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
     for (auto url : {"file:///tmp/fixture","https://example.invalid/","http://developers.openai.com/codex/cli/",
                      "https://fixture@developers.openai.com/codex/cli/"})
-        if (Dashboard::Diagnostics::Actions::guide({{"id","codex"},{"guideURL",url}})) return fail(__LINE__);
+        if (Dashboard::Diagnostics::Actions::guide({{"id","codex"},{"guideURL",url}})) return failure(__LINE__,"guide-url");
     const QString pin(64,'a'), id(32,'b');
     const auto owner=QThread::currentThread();
     for (const QString &test : QStringList{"local","managed","legacy","replaced","expired","stale"}) {
@@ -202,11 +206,23 @@ inline bool run() {
             }
             return response;
         });
-        QScrollArea scroll;
+        // Exercise the requested viewport, even on native displays whose
+        // logical work area is narrower than our expanded tool fixture.
+        QWidget surface;
+        surface.setAttribute(Qt::WA_DontShowOnScreen);
+        surface.resize(860,690);
+        QScrollArea scroll(&surface);
         scroll.setWidgetResizable(true);
         scroll.setFrameShape(QFrame::NoFrame);
         scroll.setWidget(panel);
         scroll.resize(860,690);
+        QString checkpoint="initial",detail;
+        const auto fail=[&](int line) {
+            const auto dimensions=QString("scroll=%1x%2 viewport=%3x%4 horizontal=%5 busy=%6 calls=%7")
+                .arg(scroll.width()).arg(scroll.height()).arg(scroll.viewport()->width()).arg(scroll.viewport()->height())
+                .arg(scroll.horizontalScrollBar()->maximum()).arg(panel->actions.busy).arg(log->count());
+            return failure(line,test+"-"+checkpoint,dimensions+" "+detail);
+        };
         Dashboard::Diagnostics::Readings sample;
         sample.at=QDateTime::currentSecsSinceEpoch();
         sample.measured=true;
@@ -220,27 +236,48 @@ inline bool run() {
         panel->actions.openGuide=[&](const auto &value){url=value.toString();return true;};
         const auto control=[&](const QString &key){return panel->findChild<QAbstractButton *>(key);};
         const auto click=[&](const QString &key) {
+            checkpoint="click-"+key;
             auto *item=control(key);
-            if (!item || !item->isEnabled() || !item->isVisible()) {qWarning()<<"Missing diagnostic action"<<key; return false;}
+            if (!item || !item->isEnabled() || !item->isVisible()) {
+                detail=QString("found=%1 enabled=%2 visible=%3").arg(bool(item))
+                       .arg(item && item->isEnabled()).arg(item && item->isVisible());
+                return false;
+            }
             item->click();
             return true;
         };
         const auto confirm=[&](bool accept,const QString &required) {
+            checkpoint+=accept ? "-approve":"-cancel";
             for (auto *box : panel->findChildren<QMessageBox *>("developerReview")) {
                 if (!box->isVisible()) continue;
-                if (!box->text().contains(required)) return false;
+                if (!box->text().contains(required)) {detail="review text missing";return false;}
                 box->button(accept ? QMessageBox::Yes : QMessageBox::Cancel)->click();
                 return true;
             }
+            detail="review unavailable";
             return false;
         };
-        const auto ready=[&]{return wait([&]{return !panel->actions.busy;}) && log->correct();};
+        const auto ready=[&]{
+            if (!wait([&]{return !panel->actions.busy;})) {detail="request timeout";return false;}
+            if (!log->correct()) {detail="unexpected fixture request";return false;}
+            return true;
+        };
         const auto capture=[&](const QString &key) {
+            checkpoint="preview-"+key;
             QCoreApplication::processEvents();
             QCoreApplication::processEvents();
-            if (key=="narrow" || key=="updates" || key=="system") {
+            const auto expectedSize=key=="narrow" ? QSize(405,360):QSize(860,690);
+            if (scroll.size()!=expectedSize) {
+                detail=QString("expected=%1x%2").arg(expectedSize.width()).arg(expectedSize.height());
+                return false;
+            }
+            if (key=="narrow" || key=="updates" || key=="system" || key=="tool") {
                 QString where;
                 const auto fits=[&] {
+                    if (scroll.horizontalScrollBar()->maximum()>0) {
+                        where="expectedHorizontal=0";
+                        return false;
+                    }
                     for (auto *line : panel->findChildren<QLabel *>("diagnosticTitle")) {
                         if (!line->isVisible()) continue;
                         const int expected=line->fontMetrics().height();
@@ -252,12 +289,14 @@ inline bool run() {
                     }
                     return true;
                 };
-                if (!wait(fits)) {qWarning()<<where; return false;}
+                if (!wait(fits)) {detail=where;return false;}
             }
             if (prefix.isEmpty()) return true;
-            return scroll.grab().save(prefix+"-diagnostics-"+test+"-"+key+".png");
+            if (scroll.grab().save(prefix+"-diagnostics-"+test+"-"+key+".png")) return true;
+            detail="preview write failed";
+            return false;
         };
-        scroll.show();
+        surface.show();
         if (!ready() || log->count()!=1 || log->last().contains("--privacy") || log->last().contains("--refresh"))
             return fail(__LINE__);
         if (test=="expired" || test=="replaced") {
@@ -265,6 +304,7 @@ inline bool run() {
             continue;
         }
         if (legacy || test=="stale") {
+            checkpoint="restricted-updates";
             panel->setView(1);
             if (control("checkReleases") || control("checkUpdate") || !control("diagnosticRecheck"))
                 return fail(__LINE__);
@@ -304,12 +344,14 @@ inline bool run() {
         if (!capture("narrow") || scroll.horizontalScrollBar()->maximum()>0) return fail(__LINE__);
         auto *last=control("checkNotes");
         if (!last || !click("checkNotes")) return fail(__LINE__);
+        checkpoint="show-last-disclosure";
         scroll.ensureWidgetVisible(last);
         if (!wait([&]{return scroll.viewport()->rect().contains(last->mapTo(scroll.viewport(),last->rect().center()));}))
             return fail(__LINE__);
         if (!local) {
             panel->setView(0);
             if (!click("openPrivacy") || !ready() || !panel->findChild<QWidget *>("privacyReport")) return fail(__LINE__);
+            checkpoint="revoked-privacy";
             panel->actions.revoke();
             if (control("system-capacity") || control("copyCheckSummary") || panel->actions.readable() ||
                 panel->findChild<QWidget *>("privacyReport")) return fail(__LINE__);

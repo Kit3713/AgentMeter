@@ -2,20 +2,42 @@
 
 #include "../Desktop/privacyreport.h"
 
+// Native Windows builds can send warnings to a debugger instead of the CI
+// log. The existing preview collector reads these small, synthetic receipts.
+namespace DiagnosticTest {
+inline bool failure(const QString &file,int line,const QString &stage,const QString &detail={})
+{
+    const auto *screen=QGuiApplication::primaryScreen();
+    const auto available=screen ? screen->availableGeometry().size() : QSize();
+    const auto text=QString("Diagnostics assertion failed in %1 line %2 stage=%3 scale=%4 available=%5x%6 %7")
+        .arg(file).arg(line).arg(stage).arg(screen ? screen->devicePixelRatio() : 0)
+        .arg(available.width()).arg(available.height()).arg(detail);
+    qWarning().noquote()<<text;
+    const auto prefix=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
+    if (!prefix.isEmpty()) {
+        QFile receipt(prefix+"-diagnostics-failure.txt");
+        if (receipt.open(QIODevice::WriteOnly | QIODevice::Text)) receipt.write(text.toUtf8()+"\n");
+    }
+    return false;
+}
+}
+
 // Synthetic snapshots only. No provider, shell or system settings launch.
 namespace PrivacyReportPanels {
 inline bool run()
 {
     using Dashboard::PrivacyReport;
     using Dashboard::PrivacySettings::target;
-    const auto fail=[](int line) { qWarning()<<"Privacy panel assertion at line"<<line; return false; };
+    const auto fail=[](int line,const QString &stage,const QString &detail={}) {
+        return DiagnosticTest::failure("PrivacyReportPanels.h",line,stage,detail);
+    };
     if (target("Windows","camera").uri!="ms-settings:privacy-webcam" ||
         target("Windows","files").uri!="ms-settings:privacy-broadfilesystemaccess" ||
         target("Linux","applications","ubuntu:GNOME").arguments!=QStringList{"applications"} ||
         target("Linux","privacy","KDE").program!="/usr/bin/systemsettings" ||
         target("Linux","privacy","unknown").available() ||
         target("Linux","https://example.invalid","GNOME").available() ||
-        target("Windows","ms-settings:windowsupdate").available()) return fail(__LINE__);
+        target("Windows","ms-settings:windowsupdate").available()) return fail(__LINE__,"settings-targets");
     const QJsonArray sections{
         QJsonObject{{"id","settings"},{"title","Saved settings"},{"note","This user’s defaults"},
             {"rows",QJsonArray{
@@ -47,74 +69,90 @@ inline bool run()
     const QJsonObject report{{"platform","Windows"},{"detailed",true},{"apps",tools},
         {"note","A recorded process cannot establish access to a particular file."}};
     const auto prefix=qEnvironmentVariable("AGENTMETER_TEST_VIEW");
-    PrivacyReport panel(nullptr,report,true);
-    panel.resize(qMax(945,Dashboard::typeSize(765)),640);
-    panel.show();
+    // A native Windows work area can be only 685 logical pixels wide at
+    // 150% scaling. Exercise both real widths independently of the monitor.
+    const auto wide=qMax(945,Dashboard::typeSize(765));
+    QWidget surface;
+    surface.setAttribute(Qt::WA_DontShowOnScreen);
+    surface.resize(wide,680);
+    PrivacyReport panel(&surface,report,true);
+    panel.resize(wide,640);
+    surface.show();
     QCoreApplication::processEvents();
     auto *items=panel.findChild<QListWidget *>("privacyApps");
     auto *picker=panel.findChild<QComboBox *>("privacyPicker");
+    const auto layoutFailure=[&](int line,const QString &stage,int expected) {
+        return fail(line,stage,QString("requiredWidth=%1 actual=%2x%3 list=%4 picker=%5 count=%6")
+            .arg(expected).arg(panel.width()).arg(panel.height()).arg(items && items->isVisible())
+            .arg(picker && picker->isVisible()).arg(items ? items->count() : -1));
+    };
     if (!items || !picker || !items->isVisible() || picker->isVisible() || items->count()!=4 ||
-        panel.selectedTool()!="codex" || items->accessibleName().isEmpty()) return fail(__LINE__);
+        panel.width()!=wide || panel.selectedTool()!="codex" || items->accessibleName().isEmpty())
+        return layoutFailure(__LINE__,"wide",wide);
     auto *section=panel.findChild<QAbstractButton *>("privacy-0-permissions");
     auto *review=panel.findChild<QPushButton *>("privacyReview");
-    if (!section || section->isChecked() || !review || !review->isVisible()) return fail(__LINE__);
+    if (!section || section->isChecked() || !review || !review->isVisible()) return fail(__LINE__,"review-button");
     review->click();
     QCoreApplication::processEvents();
     if (!section->isChecked() || panel.findChild<QPushButton *>("privacySettingAction") ||
-        !panel.focusWidget() || panel.focusWidget()->objectName()!="privacyValue") return fail(__LINE__);
-    if (!prefix.isEmpty()) panel.grab().save(prefix+"-privacy.png");
+        !panel.focusWidget() || panel.focusWidget()->objectName()!="privacyValue") return fail(__LINE__,"review-focus");
+    if (!prefix.isEmpty() && !panel.grab().save(prefix+"-privacy.png")) return fail(__LINE__,"preview-wide");
     items->setFocus(Qt::TabFocusReason);
     QKeyEvent down(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier);
     QCoreApplication::sendEvent(items,&down);
-    if (panel.selectedTool()!="claude" || picker->currentIndex()!=1) return fail(__LINE__);
+    if (panel.selectedTool()!="claude" || picker->currentIndex()!=1) return fail(__LINE__,"keyboard-choice");
     panel.resize(410,680);
     QCoreApplication::processEvents();
-    if (!picker->isVisible() || items->isVisible() || panel.width()>410) return fail(__LINE__);
+    if (!picker->isVisible() || items->isVisible() || panel.width()!=410) return layoutFailure(__LINE__,"compact",410);
     panel.setSelectedTool("codex");
     panel.setSelectedTool("absent");
     QCoreApplication::processEvents();
     auto *restored=panel.findChild<QAbstractButton *>("privacy-0-permissions");
-    if (panel.selectedTool()!="codex" || !restored || !restored->isChecked()) return fail(__LINE__);
+    if (panel.selectedTool()!="codex" || !restored || !restored->isChecked()) return fail(__LINE__,"restore-section");
     auto *activity=panel.findChild<QAbstractButton *>("privacy-0-activity");
-    if (!activity) return fail(__LINE__);
+    if (!activity) return fail(__LINE__,"activity-section");
     activity->click();
     QCoreApplication::processEvents();
     for (int pass=0;pass<4;++pass) QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
-    if (!prefix.isEmpty()) panel.grab().save(prefix+"-privacy-narrow.png");
+    if (!prefix.isEmpty() && !panel.grab().save(prefix+"-privacy-narrow.png")) return fail(__LINE__,"preview-compact");
     const auto *detail=panel.findChild<QWidget *>("privacyDetails");
     const auto *notice=panel.findChild<QLabel *>("privacyNotice");
-    if (!detail || !notice || detail->geometry().intersects(notice->geometry())) return fail(__LINE__);
+    if (!detail || !notice || detail->geometry().intersects(notice->geometry())) return fail(__LINE__,"detail-overlap");
     for (auto *label : panel.findChildren<QLabel *>()) {
-        if (label->text().contains("https://") || label->openExternalLinks()) return fail(__LINE__);
+        if (label->text().contains("https://") || label->openExternalLinks()) return fail(__LINE__,"remote-link");
         if (label->isVisible() && label->wordWrap() && !label->text().isEmpty() &&
-            label->height()<label->heightForWidth(label->width())) return fail(__LINE__);
+            label->height()<label->heightForWidth(label->width()))
+            return fail(__LINE__,"wrap",QString("label=%1 actual=%2x%3 requiredHeight=%4").arg(label->objectName())
+                .arg(label->width()).arg(label->height()).arg(label->heightForWidth(label->width())));
         if (!label->isVisible()) continue;
         const auto peers=label->parentWidget()->findChildren<QLabel *>(Qt::FindDirectChildrenOnly);
         for (auto *other : peers)
-            if (other!=label && other->isVisible() && label->geometry().intersects(other->geometry())) return fail(__LINE__);
+            if (other!=label && other->isVisible() && label->geometry().intersects(other->geometry()))
+                return fail(__LINE__,"overlap",label->objectName()+" "+other->objectName());
     }
     const auto narrowHeight=detail->minimumHeight();
-    panel.resize(qMax(945,Dashboard::typeSize(765)),680);
+    panel.resize(wide,680);
     QCoreApplication::processEvents();
     for (int pass=0;pass<4;++pass) QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
     if (detail->minimumHeight()>=narrowHeight || !items->isVisible() || picker->isVisible() ||
-        panel.selectedTool()!="codex") return fail(__LINE__);
+        panel.width()!=wide || panel.selectedTool()!="codex") return layoutFailure(__LINE__,"restore-wide",wide);
     auto historical=report;
     historical["historical"]=true;
     PrivacyReport archived(nullptr,historical,false);
-    if (archived.findChild<QPushButton *>("privacySettingAction")) return fail(__LINE__);
+    if (archived.findChild<QPushButton *>("privacySettingAction")) return fail(__LINE__,"archived-settings");
     const auto *oldReview=archived.findChild<QPushButton *>("privacyReview");
-    if (oldReview && !oldReview->isHidden()) return fail(__LINE__);
+    if (oldReview && !oldReview->isHidden()) return fail(__LINE__,"archived-review");
     PrivacyReport local(nullptr,report,false);
 #ifdef Q_OS_WIN
-    if (local.findChildren<QPushButton *>("privacySettingAction").size()!=1) return fail(__LINE__);
+    if (local.findChildren<QPushButton *>("privacySettingAction").size()!=1) return fail(__LINE__,"windows-settings");
 #else
-    if (local.findChild<QPushButton *>("privacySettingAction")) return fail(__LINE__);
+    if (local.findChild<QPushButton *>("privacySettingAction")) return fail(__LINE__,"other-platform");
 #endif
     auto unknown=report;
     unknown["detailed"]=false;
     PrivacyReport limited(nullptr,unknown,true);
-    return limited.selectedTool().isEmpty() && !limited.findChild<QLabel *>("privacyToolName") &&
-           limited.findChild<QLabel *>("privacyNotice");
+    if (!limited.selectedTool().isEmpty() || limited.findChild<QLabel *>("privacyToolName") ||
+        !limited.findChild<QLabel *>("privacyNotice")) return fail(__LINE__,"unavailable");
+    return true;
 }
 } // namespace PrivacyReportPanels
