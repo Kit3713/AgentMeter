@@ -1,9 +1,10 @@
 <section class="wrap prose">
-<div class="kicker">Privacy · Updated December 30, 2026</div>
+<div class="kicker">Privacy · Updated December 31, 2026</div>
 <h1>Where your data goes</h1>
 <p>AgentMeter can monitor this computer without an AgentMeter account. The desktop app and command line keep a local history. What leaves the computer depends on the connections, checks, exports and agent tools you use.</p>
 <nav class="guide-links guide-nav" aria-label="Privacy topics">
   <a href="#local">Local history</a>
+  <a href="#ai-review">AI app review</a>
   <a href="#checks">Online checks</a>
   <a href="#plugins">Agent plugins</a>
   <a href="#fleet">Fleet</a>
@@ -24,10 +25,15 @@
 </ul>
 <p><a href="{{docs}}/ACCESSIBILITY.md">Display and accessibility preferences</a> stay on the device where you set them. They apply to local and selected-machine views. Changing them sends no preference data to the machine you are viewing.</p>
 
+<h2 id="ai-review">What the AI app review checks</h2>
+<p>Opening <a href="/guides/ai-privacy/">Privacy &amp; permissions</a> in Diagnostics requests a separate review. The reporting computer interprets supported app preferences and package metadata locally. It can show counts from the last 24 hours of indexed responses and a one-time TCP check for up to 128 eligible AI processes. It does not contact the apps’ servers or collect packet contents.</p>
+<p>The review reports fixed setting choices, child tool categories, reporting coverage and connection categories. It omits prompts, commands, private tool names, account details, addresses and personal paths. The CLI’s JSON output is more detailed than the dashboard’s redacted summary. The agent plugins do not expose the private review.</p>
+<p>A detailed Fleet check requires both <code>insights</code> and <code>ai-privacy</code> permission. Existing grants do not gain that access automatically. A detailed receipt remains eligible for at most 15 minutes and never beyond grant expiry. Expiry stops access. Cached records can remain on disk until housekeeping runs.</p>
+
 <h2 id="checks">When a check goes online</h2>
 <p><strong>Provider limits.</strong> Account checks you enable can use the provider’s signed-in CLI, which may contact its service. The check requests usage information without sending a chat prompt. Reading saved <a href="/guides/plan-limits/">plan limits and forecasts</a> needs no new provider request.</p>
-<p><strong>Software versions.</strong> Developer checks read local metadata. An explicit catalog refresh, including <code>agentmeter doctor --refresh</code>, contacts GitHub, npm, PyPI and LM Studio from the viewing computer. Publishers can see the connection’s IP address and the requested resource. AgentMeter sends no list of installed versions or Fleet report with these requests.</p>
-<p><strong>AgentMeter updates.</strong> <code>agentmeter update</code> reads a recent saved check. <code>--refresh</code> checks GitHub for AgentMeter alone. An approved download checks the release again and retrieves the matching package. You complete installation separately. See <a href="{{docs}}/docs/verified-updates.md">update verification</a>.</p>
+<p><strong>Software versions.</strong> Update Center reads local metadata. An explicit catalog refresh, including <code>agentmeter doctor --refresh</code>, contacts GitHub, npm, PyPI and LM Studio from the viewing computer. Publishers can see the connection’s IP address and the requested resource. AgentMeter sends no list of installed versions or Fleet report with these requests.</p>
+<p><strong>AgentMeter updates.</strong> <code>agentmeter update</code> reads a recent saved check. <code>--refresh</code> checks GitHub for AgentMeter alone. An approved download checks the release again and retrieves the matching package. You complete installation separately. Local download history stores up to ten receipts per installation. An approved resume contacts GitHub to check the release again. See <a href="{{docs}}/docs/verified-updates.md">update verification</a>.</p>
 
 <h2 id="plugins">What an AI client can receive</h2>
 <p>The optional <a href="{{docs}}/docs/agent-plugins.md">Claude Code and Codex plugins</a> run a local process over standard input and output. They open no network listener. The tools can read local data and permitted cached Fleet reports, and can create, check in, cancel or acknowledge local watchdogs.</p>

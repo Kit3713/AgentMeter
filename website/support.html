@@ -92,7 +92,7 @@ agentmeter manage inspect studio storage writers --by chain --since 7d --source 
 <h3 id="power-gaps">Why is a computer missing from the power total?</h3>
 <p>Choose that computer and open <strong>Performance</strong>. Power needs two readings taken close together. After startup, sleep or a clock change, leave the collector running for another reading. A gap adds no watt-hours to the history. The computer could still have used energy during that time.</p>
 <p>On the computer that manages Fleet, run <code>agentmeter power --fleet --json</code>. Check <code>reporting</code>, then look for <code>fresh</code> and <code>ageSeconds</code> on each machine. If a reading is unavailable, check <code>reason</code>. If it stays stale, check the connection and the collector on that machine.</p>
-<p>Version 0.9.1 samples the clocks together and publishes the next valid pair sooner after a gap. Update the computer doing the measuring as well as the viewer. See the <a href="/guides/power/#fleet-totals">Fleet power example</a>.</p>
+<p>AgentMeter samples the clocks together and publishes the next valid pair sooner after a gap. On Mac, live readings publish before archive maintenance. Update the computer doing the measuring as well as the viewer. See the <a href="/guides/power/#fleet-totals">Fleet power example</a>.</p>
 
 <section id="storage" aria-labelledby="storage-guide">
 <h2 id="storage-guide">Investigate disk writes and growth</h2>
@@ -125,10 +125,15 @@ agentmeter manage inspect studio storage writers --by chain --since 7d --source 
 <p>See the <a href="/guides/agent-storage/">agent storage guide</a>, <a href="{{docs}}/docs/storage.md">write measurements</a>, <a href="{{docs}}/docs/storage-folders.md">project scans</a> and <a href="{{docs}}/docs/storage-health.md">drive health and SMART imports</a>.</p>
 </section>
 
+<h2 id="ai-checks">Review what an AI app did</h2>
+<p>Open <strong>Diagnostics → Overview → Privacy &amp; permissions</strong>. Compare <strong>Observed activity</strong> with saved rules and OS permissions. To check a connection, recheck during the task. To check recorded requests, verify usage history is present for the reporting account.</p>
+<p>If the <a href="/guides/ai-privacy/">AI privacy report</a> has only shared activity, check the selected computer’s version and the owner’s grant. A private check requires both <code>insights</code> and <code>ai-privacy</code>. Earlier permissions stay unchanged. An older reporter, a different service account or an unsupported app can limit coverage.</p>
 <h2 id="updates">Check versions and update AgentMeter</h2>
-<p>Choose <strong>This computer</strong> and open <strong>Diagnostics → Developer checks</strong>. Review installed tool versions, driver evidence and recent system readings. Missing metadata can mean a tool is installed in another location.</p>
+<p>Choose <strong>This computer</strong> and open <strong>Diagnostics → Update Center</strong>. Expand a tool for its publisher guide or retry its release check. Check driver evidence and recent readings under <strong>System &amp; drivers</strong>. Missing metadata can mean a tool is installed in another location.</p>
 <ul>
   <li><code>agentmeter doctor</code> reads local evidence. Add <code>--refresh</code> to check public release catalogs from this computer. A selected machine needs insights access for a detailed inventory.</li>
+  <li><code>agentmeter update --all</code> lists the saved checks. Use <code>agentmeter update --tool codex --refresh</code> to contact just one publisher. A tool can be set aside for 24 hours for this version and installation.</li>
+  <li><code>agentmeter update --history</code> lists saved local packages. Review a download before resuming or removing it.</li>
   <li><code>agentmeter update</code> reads a saved release check less than 24 hours old. Use <code>agentmeter update --refresh</code> to check GitHub for AgentMeter alone. Review the version, file and SHA-256 before downloading. You finish the installation on the computer that owns it.</li>
 </ul>
 <p>See <a href="{{docs}}/docs/developer-system.md">what each platform can check</a> and <a href="{{docs}}/docs/verified-updates.md">how to finish an update</a>.</p>

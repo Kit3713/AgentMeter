@@ -22,6 +22,8 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 
 [Seven desktop sections](#dashboard-and-command-line) group related views. Choose an enrolled machine to use [managed tools](docs/fleet-coverage.md) through the same [Swift engine](docs/engine.md). [Fleet management](docs/fleet-management.md) is opt-in. See the [roadmap checks and limitations](docs/verification-0.8.md).
 
+**[New in 0.9.2](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.2)** · [Update Center](docs/verified-updates.md) checks nine publishers. [Privacy & permissions](docs/ai-privacy.md) shows observed AI activity, saved preferences and OS declarations side by side. [Read the verification report](docs/verification-0.9.2.md).
+
 **Power in 0.9.1** · AgentMeter keeps valid measurements when a busy build delays the dashboard. Check [missing readings](docs/power.md#when-watts-are-missing) in Performance or run `agentmeter power --fleet --json` to see which computers contribute to each total.
 
 ## What to check before the next build
@@ -39,15 +41,15 @@ Read the [community research behind 0.9.0](docs/usage-research-0.9.md), the [0.9
 
 See the [platform checklist](Desktop/parity.md) and [Qt desktop guide](Desktop/README.md) for system requirements and available measurements. The Windows and Linux downloads include the Swift and Qt runtimes. No developer tools are required.
 
-| Platform | v0.9.1 download | Launch |
+| Platform | v0.9.2 download | Launch |
 |---|---|---|
-| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.1/AgentMeter-0.9.1-Windows-x64-Setup.exe) | Quit the previous dashboard, install for your account and open AgentMeter from Start. The EXE is unsigned. |
-| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.1/AgentMeter-0.9.1-Linux-x86_64.AppImage) | The AppImage is unsigned. Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
-| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.1/AgentMeter-0.9.1-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.1/AgentMeter-0.9.1-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
-| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.1/AgentMeter-0.9.1-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.1/AgentMeter-0.9.1-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
-| Claude Code and Codex | [Agent plugins ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.1/AgentMeter-0.9.1-Agent-Plugins.zip) | Install the CLI first. Follow the [plugin setup and removal guide](docs/agent-plugins.md). |
+| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-Windows-x64-Setup.exe) | Choose **Quit** from the AgentMeter tray icon, install for your account and open AgentMeter from Start. The EXE is unsigned. |
+| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-Linux-x86_64.AppImage) | The AppImage is unsigned. Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
+| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
+| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
+| Claude Code and Codex | [Agent plugins ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-Agent-Plugins.zip) | Install the CLI first. Follow the [plugin setup and removal guide](docs/agent-plugins.md). |
 
-Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.1/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
+Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
 
 ![Windows Agents dashboard showing provider limits, activity charts and sessions](Desktop/screenshots/windows-agents.png)
 

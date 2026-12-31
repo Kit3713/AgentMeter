@@ -4,7 +4,7 @@
     <div class="pitch">
       <a class="version" href="{{release}}"><span>v{{v}}</span> What’s new {{icon:arrow}}</a>
       <h1 id="headline">Task manager <br>for <em>AI agents</em></h1>
-      <p>See when Claude Code or Codex might hit a limit. Trace token spikes, disk writes and energy use across your computers.</p>
+      <p>See when Claude Code or Codex might hit a limit. Track AI tool calls, disk writes and energy use across your computers.</p>
       <div class="actions">
         <a class="button primary" href="#download">{{icon:download}} Download free</a>
         <a class="button" href="{{repo}}">{{icon:github}} View on GitHub</a>
@@ -49,6 +49,25 @@
   <div class="wrap"><span>Works with</span><div><img src="/claude.svg" width="24" height="24" alt="">Claude Code</div><div><img src="/codex.svg" width="24" height="24" alt="">Codex</div><div><img src="/antigravity.svg" width="24" height="24" alt="">Antigravity</div><div><img src="/gemini.svg" width="24" height="24" alt="">Gemini</div><div><img src="/grok.svg" width="24" height="24" alt="">Grok</div><div>{{icon:cpu}}Local AI</div></div>
 </section>
 <div id="features" class="wrap">
+  <section class="block split privacy-sample" id="privacy-review" aria-labelledby="privacy-title">
+    <div>
+      <div class="kicker">{{icon:lock}} Diagnostics · New in v{{v}}</div>
+      <h2 id="privacy-title">Did the agent go online?</h2>
+      <p>Look for reported web searches, connected helpers and remote model requests. Compare those observations with the app’s saved rules and the permissions managed by your computer.</p>
+      <div class="actions">
+        <a class="text-link" href="/guides/ai-privacy/">Read a privacy report {{icon:arrow}}</a>
+        <a class="sub-link" href="/support/#updates">Update Center</a>
+      </div>
+    </div>
+    <div class="scenario audit-demo">
+      <div class="scenario-label"><span>{{icon:pulse}} Observed activity</span><small>Example</small></div>
+      <p class="case-title">A local AI server had an open connection.</p>
+      <p>This alone can’t show what left the computer. Check these three signals.</p>
+      <details name="evidence"><summary>Connection beyond loopback</summary><p>A program had a connection. It could be another device on your own network. This reading cannot establish whether the app sent or received data.</p></details>
+      <details name="evidence" open><summary>2 requests marked remote</summary><p>Two usage records explicitly indicate remote execution. Review the model and server that handled the task. The other 19 records leave this question open.</p></details>
+      <details name="evidence"><summary>Cloud use disabled in saved settings</summary><p>A file describes the desired setting. Check which account is running the service and whether it restarted after the change.</p></details>
+    </div>
+  </section>
   <section id="preview" class="block split outcome" aria-labelledby="plan-title">
     <div>
       <div class="kicker">{{icon:gauge}} Plan forecasts</div>
@@ -86,9 +105,9 @@
       <a class="text-link" href="/guides/watchdogs/">Set your first alert {{icon:arrow}}</a>
     </article>
     <article class="resource energy">
-      <div class="kicker">{{icon:bolt}} Power · New in v{{v}}</div>
+      <div class="kicker">{{icon:bolt}} Power and energy</div>
       <h2>How much did that build use?</h2>
-      <p>See estimated energy for local models, AI clients and the tools they launch. Busy builds can delay the dashboard. AgentMeter now keeps valid readings through those delays and flags gaps.</p>
+      <p>See estimated energy for local models, AI clients and the tools they launch. Check how much time the samples cover before comparing the energy used by two builds.</p>
       <div class="energy-demo">
         <div><strong>3.47 Wh</strong><span>Estimated AI share<br>16 of 60 min observed</span></div>
         <div class="energy-strip" aria-hidden="true"></div>
@@ -191,14 +210,17 @@
       <button type="button" aria-pressed="false" data-command="agentmeter power --since 24h --details --json" data-summary="Compare energy for the host and the estimated AI share. Only observed intervals contribute.">Power</button>
       <button type="button" aria-pressed="false" data-command="agentmeter days --days 84 --fleet --json" data-summary="Compare 84 dates and weekday averages across the fleet. Remote daily snapshots may cover only part of the range.">Day history</button>
       <button type="button" aria-pressed="false" data-command="agentmeter timer list --fleet --json" data-summary="Read timer summaries across computers. Individual rules and changes have separate permissions.">Watchdogs</button>
+      <button type="button" aria-pressed="false" data-command="agentmeter doctor --privacy --json" data-summary="Review saved AI settings, a connection snapshot and reported requests. This is a deliberate local privacy check.">AI privacy</button>
+      <button type="button" aria-pressed="false" data-command="agentmeter doctor --json" data-summary="Check the current tool inventory, driver evidence and collector coverage without contacting a publisher.">System checks</button>
+      <button type="button" aria-pressed="false" data-command="agentmeter update --all --json" data-summary="Compare installed tools with saved public versions. Each publisher check has its own age.">Update Center</button>
     </div>
   </div>
 </section>
 <section class="wrap story" aria-labelledby="source-title">
   <div>
     <div class="kicker">{{icon:book}} Community research</div>
-    <h2 id="source-title">Five questions from developers.</h2>
-    <p>How do you spot a limit, explain a spike, find a waiting agent, trace disk growth or see what a server is doing? Each question has a worked example.</p>
+    <h2 id="source-title">Six questions from developers.</h2>
+    <p>Follow a worked example for plan limits, overdue work, disk growth, electricity use, shared servers or AI privacy.</p>
   </div>
   <div class="actions"><a class="button" href="/guides/">Explore the guides {{icon:arrow}}</a><a class="text-link" href="{{docs}}/docs/usage-research-0.9.md">Forum sources {{icon:external}}</a></div>
 </section>

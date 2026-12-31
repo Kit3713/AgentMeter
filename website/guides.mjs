@@ -40,6 +40,16 @@ export const guides = [
     caption:'Sample reading. Only 16 minutes of the hour have evidence. The missing 44 minutes are excluded.'
   },
   {
+    slug:'ai-privacy', short:'AI app privacy', icon:'lock',
+    title:'How to check AI agent activity and permissions',
+    description:'Check recorded AI tool calls, web searches and local model activity on macOS, Windows and Linux. Learn what an open connection can tell you.',
+    link:'Did my AI agent send anything off this computer?',
+    blurb:'Compare saved rules, network observations and reported requests.',
+    image:'ai-privacy', width:2048, height:1420,
+    alt:'Claude activity example showing five web searches, seven page fetches and 24 tool calls with separate reporting counts.',
+    caption:'Synthetic example. Some responses omit search and page counts. The same action can appear in several rows.'
+  },
+  {
     slug:'fleet', short:'Fleet and servers', icon:'fleet',
     title:'How to monitor AI on a headless Linux server',
     description:'Run a single CLI collector, switch machines in AgentMeter and investigate missing process activity with read-only Fleet reports.',

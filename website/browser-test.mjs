@@ -61,8 +61,8 @@ try {
       assert.ok((await page.textContent('#plan-result')).includes(expected))
       assert.equal(await choices.nth(i).getAttribute('aria-pressed'),'true')
     }
-    await page.locator('.scenario summary').press('Enter')
-    assert.ok(await page.locator('.scenario details p').isVisible())
+    await page.locator('#preview .scenario summary').press('Enter')
+    assert.ok(await page.locator('#preview .scenario details p').isVisible())
     const hosts=page.locator('.node-list button')
     for(const [i,word] of ['Studio Mac','Build PC','Model server'].entries()){
       await hosts.nth(i).press('Enter')
@@ -72,7 +72,15 @@ try {
     }
     assert.equal(await page.locator('#plugins .button').getAttribute('href'),download('plugins'))
     const buttons=page.locator('.cmds button')
-    const expected=12
+    const sample=page.locator('#privacy-review details')
+    assert.equal(await sample.count(),3)
+    for(const index of [0,2,1]){
+      await sample.nth(index).locator('summary').press('Enter')
+      assert.equal(await page.locator('#privacy-review details[open]').count(),1)
+      assert.ok(await sample.nth(index).locator('p').isVisible())
+    }
+    if([390,1440].includes(width))await page.locator('#privacy-review').screenshot({path:'previews/privacy-'+width+'.png'})
+    const expected=15
     assert.equal(await buttons.count(),expected)
     for(let i=0;i<expected;i++){
       const button=buttons.nth(i)
@@ -150,7 +158,15 @@ try {
     await page.waitForURL(url+'/privacy/')
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await page.click('footer a[href="/guides/"]')
-    assert.equal(await page.locator('.library .guide-list a').count(),5)
+    assert.equal(await page.locator('.library .guide-list a').count(),6)
+    await page.locator('.library a[href="/guides/ai-privacy/"]').press('Enter')
+    await page.waitForURL(url+'/guides/ai-privacy/')
+    assert.ok(await page.locator('#local-ai').isVisible())
+    await page.locator('details summary').last().press('Enter')
+    await page.locator('a[href="/privacy/#ai-review"]').press('Enter')
+    await page.waitForURL(url+'/privacy/#ai-review')
+    assert.ok(await page.locator('#ai-review').isVisible())
+    await page.goto(url+'/guides/')
     await page.locator('.library a[href="/guides/plan-limits/"]').click()
     await page.waitForURL(url+'/guides/plan-limits/')
     const schedules=page.locator('.schedules button')

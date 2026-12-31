@@ -1,6 +1,6 @@
 # AgentMeter website
 
-The public product site is a static bundle. It includes an interactive demo with synthetic data, desktop, CLI and agent plugin downloads, [five guides](guides.html), [support](support.html) and [privacy](privacy.html). It needs no database, application service, API keys or analytics. Build from the repository root so the builder can use the shared app artwork, screenshots and licenses.
+The public product site is a static bundle. It includes an interactive demo with synthetic data, desktop, CLI and agent plugin downloads, [six guides](guides.html), [support](support.html) and [privacy](privacy.html). It needs no database, application service, API keys or analytics. Build from the repository root so the builder can use the shared app artwork, screenshots and licenses.
 
 **Only publish the website.** Keep the fleet aggregator, mobile feed and SSH access private. Do not mount your home directory, user logs or the repository in the web container. Use a dedicated hostname with the site at its root.
 
@@ -91,7 +91,7 @@ Test the Pages preview URL first. When ready, retire the old hostname route and 
 ## Maintain the site
 
 - The [dashboard guide](support.html#workspace) and terminal picker use read-only examples from the matching documentation. Setup and timer tutorials identify the steps that create a connection or a rule. Product guides and the roadmap use the same stable tag as the installers. Preserve the older `#preview`, `#workspace` and `#engine-preview` bookmarks. Mobile links and enrollment are independent of desktop releases.
-- The stable version in [release.mjs](release.mjs) pins documentation and downloads. The 0.9 site includes twelve command examples, five product guides and a public verification report. The build reads dimensions from the Windows dashboard, Storage overview, build chain and managed report screenshots in `Desktop/screenshots`. Use only synthetic data. Keep the Docker allowlist and the website workflow’s path filters in sync with those files.
+- The stable version in [release.mjs](release.mjs) pins documentation and downloads. The 0.9 site includes fifteen command examples, six product guides and a public verification report. The build reads dimensions from the Windows dashboard, Storage overview, build chain and managed report screenshots in `Desktop/screenshots`. Use only synthetic data. Keep the Docker allowlist and the website workflow’s path filters in sync with those files.
 - Run both hosting modes and their tests after editing the site. Run the standalone tests before building with `SITE_BASE=/AgentMeter` because each build replaces `website/dist`. The browser check targets the standalone origin on loopback, normally port 8787. Set `SITE_TEST_PORT` to match a custom port.
 - Update [release.mjs](release.mjs) only when a public stable release has all listed files. Run `node website/check-release.mjs` with GitHub CLI to verify the published URLs. Check platform requirements and signing language in the homepage and support guide. Draft builds stay off the download page.
 - Edit [home.html](home.html), [layout.html](layout.html), [support.html](support.html) and [privacy.html](privacy.html). The build copies an explicit list of files. Add new assets to both the builder and Docker context allowlist. Keep real fleet information out of screenshots.

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.2 · Diagnostics, app privacy and updates
+## 0.9.2 · Diagnostics, app privacy and updates · December 31, 2026 UTC
 
 - Find the most important issues in a shorter [Diagnostics overview](docs/diagnostics.md). Open the related reading, review a driver or copy a redacted summary.
 - Check individual publishers or all nine sources in [Update Center](docs/verified-updates.md). Review versions, set aside a release for a day, and resume or remove a verified local download. Third-party tools use publisher guides.

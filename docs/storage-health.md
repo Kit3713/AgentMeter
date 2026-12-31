@@ -4,6 +4,14 @@
 
 See [How to interpret drive writes and SSD health](storage-evidence-drives.md) for counter rounding examples, warning definitions and the evidence available on each platform.
 
+## Do health checks wear out an SSD?
+
+Reading the drive’s existing health counters should have negligible impact on endurance. AgentMeter asks for the controller’s health log or operating system metadata. It writes no test pattern and starts no drive self-test. Checks are manual by default and can wake an idle device. Opening the chart uses the saved result. A failed scheduled check waits for the next interval.
+
+A refresh saves a small private history of the current readings and up to 128 earlier readings. If you need a regular baseline, a daily check is enough for a daily trend once there are three comparable readings. Choose manual checks to avoid scheduled wakeups.
+
+AgentMeter also writes usage history and snapshots. To see the observed process total for the selected computer, open **Storage → Overview** and look for **AgentMeter**. In the CLI, use `agentmeter storage --since 24h --compact --json` and check `summary.monitorWriteBytes`. This includes more than drive checks. It cannot tell you how much the SSD wrote internally. See [how NVMe defines host writes and endurance](https://learn.microsoft.com/en-us/windows/win32/api/nvme/ns-nvme-nvme_health_info_log).
+
 ## Does 10% mean I used 10% since installing AgentMeter?
 
 **No.** A reading of 10% means the drive estimates that it has used 10% of its rated endurance over its lifetime. This can include years of use before you installed AgentMeter. The first check gives you a baseline. It cannot tell you when that wear occurred or what share came from AI.

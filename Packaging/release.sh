@@ -61,6 +61,14 @@ if [[ "$mode" == --notarize ]]; then
   ditto -c -k --keepParent "root/Applications/$app" upload.zip
   xcrun notarytool submit upload.zip --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "root/Applications/$app"
+  # Stapler adds this ticket after we normalize the bundle. Under umask 077
+  # it can be owner-only. Both the ZIP and the installed app need it readable.
+  ticket="root/Applications/$app/Contents/CodeResources"
+  if [[ -L "$ticket" || ! -f "$ticket" || ! -s "$ticket" ]]; then
+    echo "Missing or unexpected Apple ticket" >&2
+    exit 1
+  fi
+  chmod 0644 "$ticket"
   xcrun stapler validate "root/Applications/$app"
   spctl --assess --type execute "root/Applications/$app"
 fi

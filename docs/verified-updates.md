@@ -7,7 +7,7 @@ Choose **This computer** in the dashboard and open **Diagnostics → Update Cent
 Open the card for AgentMeter or expand a detected tool. **Check all** contacts the nine public release sources from the viewing computer after review. Use an individual check to contact just that publisher. Each source keeps its own last success and failure. An unavailable source remains visible. A successful check for one tool cannot refresh another tool’s age.
 
 ```sh
-agentmeter update --all
+agentmeter update --all --json
 agentmeter update --tool codex --refresh
 agentmeter update --machine studio --all --inspect --json
 agentmeter update --machine studio --tool ollama --refresh --json
@@ -65,7 +65,7 @@ Use the ID in the local history and read the preview before applying. Resume che
 | Mac, Apple silicon, `/Applications/AgentMeter.app` | AgentMeter opens the signed PKG in Apple Installer. Quit AgentMeter when ready and complete the standard installation. The CLI helper inside this app uses the same installer. |
 | Mac, Apple silicon, `~/Applications` or another app folder | AgentMeter verifies the app ZIP, extracts it privately and shows the checked app in Finder. Quit the running copy and replace it in its existing folder. This keeps a per-user installation in place. |
 | Standalone Mac CLI | The verified app contains `Contents/Helpers/agentmeter`. Place the app in its intended folder and point your launcher to that helper. |
-| Windows x64 desktop | The Setup EXE is unsigned. AgentMeter selects the file in Explorer. Review the Windows warning and quit AgentMeter before starting Setup yourself. |
+| Windows x64 desktop | The Setup EXE is unsigned. AgentMeter selects the file in Explorer. Review the Windows warning. Right-click the AgentMeter icon in the system tray and choose **Quit** before starting Setup. Closing the dashboard may leave it running in the tray. |
 | Windows x64 CLI | The ZIP is unsigned. Review Windows warnings and extract the entire package into a separate directory before switching launchers. |
 | Linux x86-64 desktop | The AppImage is unsigned. Review the file, mark it executable, then quit the old app and launch the new one. |
 | Linux x86-64 CLI | The tarball is unsigned. Extract the whole package into a separate directory and select its launcher. Keep the old directory for recovery. |

@@ -13,6 +13,8 @@
 agentmeter storage writers --since 24h --by chain --labels --json</code></pre>
   <p>Both commands cover the preceding 24 hours. In the second report, <code>summary.breakdownPct</code> tells you what percentage of AI process bytes have a recorded chain. Omit <code>--labels</code> to hide executable names.</p>
 
+  <p>The headline comes from the largest child-process chain recorded for that computer and period. For example, <strong>Codex → clang</strong> can include CMake in the middle. Open the card to see the steps. If there is no qualifying child activity, there is no headline.</p>
+
   <h2 id="read-the-numbers">Work through an example</h2>
   <p>Suppose a Linux build records 4 GB from the agent and 76 GB from its children. The children account for 95% of those 80 GB. Two complete scans show the project growing from 18 GB to 20 GB. That leaves 2 GB of net growth. The writer ranking can help you investigate repeated builds, but it cannot tell you which files make up those 2 GB.</p>
 
@@ -22,5 +24,7 @@ agentmeter storage writers --since 24h --by chain --labels --json</code></pre>
   <h2 id="check-the-drive">Check the drive separately</h2>
   <p>Windows process transfers can include network traffic. Linux can charge a write before data reaches disk. On macOS, process counters can span volumes while the host counter covers <code>disk0</code>.</p>
   <p>During a repeat build, use <strong>Check disk writes</strong> for a short observation where permissions allow. Compare two <a href="{{docs}}/docs/storage-health.md">Drive health</a> readings from the same SSD to see changes in device-wide host writes. Its endurance estimate covers every workload. No counter identifies an agent’s share of flash wear.</p>
+  <h2 id="health-checks">Do health checks wear out an SSD?</h2>
+  <p>Reading existing health counters should have negligible impact on endurance. AgentMeter writes no test pattern. Checks are manual by default and can wake an idle drive. A refresh saves a small history. To see the monitoring app’s own process writes, find <strong>AgentMeter</strong> in Storage. Those bytes include other history and snapshots.</p>
   <p>For a remote build, select its <a href="/guides/fleet/">Fleet machine</a>. Writer details require Storage access. The owner registers folders on that machine, and remote scans require separate approval. See the <a href="{{docs}}/docs/storage.md">storage counter guide</a> for platform details.</p>
 </article>

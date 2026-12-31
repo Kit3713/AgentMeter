@@ -152,6 +152,8 @@ test('terminal examples are read-only commands from the matching guide',async()=
   const guides=['analytics','execution','diagnostics','laboratory','finance','fleet-management']
   sections.push('Performance','Storage','Drive health','Power','Day history','Watchdogs')
   guides.push('diagnostics','storage','storage-health','power','day-history','watchdog-timers')
+  sections.push('AI privacy','System checks','Update Center')
+  guides.push('ai-privacy','developer-system','verified-updates')
   assert.ok(support.includes('<code>agentmeter storage --since 7d --json</code>'))
   assert.equal(examples[6][1],'agentmeter impact --since 1h --json')
   assert.equal(examples[7][1],'agentmeter storage --since 7d --json')
@@ -161,7 +163,7 @@ test('terminal examples are read-only commands from the matching guide',async()=
   assert.equal(examples[11][1],'agentmeter timer list --fleet --json')
   assert.deepEqual(examples.map(match=>match[3]),sections)
   for(const [i,[,command,summary]] of examples.entries()) {
-    assert.match(command,/^agentmeter (analytics|tree|incidents|lab|finance|manage list|impact|storage|power|days|timer list) [A-Za-z0-9 -]*--json$/)
+    assert.match(command,/^agentmeter (analytics|tree|incidents|lab|finance|manage list|impact|storage|power|days|timer list|doctor|update) [A-Za-z0-9 -]*--json$/)
     assert.doesNotMatch(command,/--apply|--labels|--scan|--refresh|--sync/)
     assert.ok(summary.length>20)
     const guide=readFileSync(new URL('../docs/'+guides[i]+'.md',import.meta.url),'utf8')
@@ -224,7 +226,7 @@ test('mobile links separate signed downloads from public beta invitations', asyn
   assert.throws(()=>betaLinks('','https://play.google.com/console'))
 })
 
-test('people and crawlers get the same nine pages, text, share images and public paths',async()=>{
+test('people and crawlers get the same ten pages, text, share images and public paths',async()=>{
   const publicRoot=process.env.SITE_URL || 'https://kit3713.github.io/AgentMeter/'
   const xml=await get('/sitemap.xml')
   assert.equal(xml.status,200)
@@ -283,9 +285,9 @@ test('people and crawlers get the same nine pages, text, share images and public
     titles.add(item.name)
     descriptions.add(item.description)
   }
-  assert.equal(guides.length,5)
+  assert.equal(guides.length,6)
   assert.deepEqual(new Set(urls),canonical)
-  for(const n of [urls.length,canonical.size,descriptions.size,titles.size])assert.equal(n,9)
+  for(const n of [urls.length,canonical.size,descriptions.size,titles.size])assert.equal(n,10)
   const robots=await (await get('/robots.txt')).text()
   assert.equal(robots,'User-agent: *\nAllow: /\nSitemap: '+publicRoot+'sitemap.xml\n')
   const image=Buffer.from(await (await get('/share.png')).arrayBuffer())
@@ -344,4 +346,20 @@ test('the agent index links to actual guides and identifies the release plugin o
   assert.equal(entry.url,download('plugins'))
   assert.equal(entry.data,undefined)
   assert.doesNotMatch(JSON.stringify(catalog)+index,/localhost|127\.0\.0\.1|\/Users\/|ssh:\/\/|\/home\//)
+})
+
+test('the AI privacy guide distinguishes saved access, observations and private Fleet permissions',async()=>{
+  const text=async path=>(await get(path)).text()
+  const [guide,home,privacy,help,index]=await Promise.all(
+    ['/guides/ai-privacy/','/','/privacy/','/support/','/llms.txt'].map(text))
+  for (const link of ['/guides/ai-privacy/','/support/#updates']) assert.ok(home.includes('href="'+link+'"'))
+  assert.ok(home.includes('name="evidence"') && home.includes('2 requests marked remote'))
+  for(const page of [guide,privacy,help]) assert.ok(page.includes('/guides/ai-privacy/')||page.includes('Did my AI agent'))
+  assert.ok(guide.includes('agentmeter doctor --privacy --json') && guide.includes('id="local-ai"'))
+  assert.ok(guide.includes('11 of 16') && guide.includes('cannot establish an upload'))
+  for (const page of [guide,index]) assert.ok(page.includes(docs+'/docs/ai-privacy-research.md'))
+  for (const page of [help,privacy]) assert.ok(page.includes('<code>ai-privacy</code>'))
+  assert.ok(privacy.includes('id="ai-review"') && privacy.includes('15 minutes'))
+  for(const command of ['update --all','update --history','update --tool codex --refresh'])
+    assert.ok(help.includes('<code>agentmeter '+command+'</code>'))
 })

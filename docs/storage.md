@@ -41,6 +41,8 @@ AgentMeter withholds the child share if the split is incomplete or inconsistent,
 
 ## Trace a write spike
 
+The overview highlights the largest observed child-process chain by bytes for the selected computer and time range. The headline names the AI client and the last tool. For example, **Codex → clang** can include an intermediate shell and CMake. Open the card to see the chain. When the app detects repeated builds, the count refers to distinct observed build-tool launches. A single build can start many compiler processes. The app omits the headline when there is no qualifying evidence.
+
 1. Select a bar in **Storage → Overview** to narrow the writer ranking to that hour or day. Arrow keys and Return also work. Choose **All dates** to clear the selection.
 2. Open **Explore** under **Top writers** or **Top transfers**. The interval carries over. The highlighted finding on the overview can also open the relevant group directly.
 3. Change **Group by** and select a row. The inspector shows the process chain and evidence when known, direct and child counters, sample count, peak rate, first and last observation and share of the selection.
