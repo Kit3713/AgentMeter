@@ -24,6 +24,9 @@ struct FleetInspection:Codable {
   var additionalTools:[String:String]?
   var toolUpdates:Bool?
   var toolMethods:[String:String]?
+  // Optional even for new peers. Only granted updater methods may carry
+  // the remaining duplicate guard. The reporter enforces it independently.
+  var toolRetryAt:[String:Int]?
   static let privacyScopes = [FleetCapability.insights.rawValue,FleetCapability.aiPrivacy.rawValue]
 
   /// The controller owns all explanatory text. Raw reporter exceptions can
@@ -98,6 +101,12 @@ struct FleetInspection:Codable {
       guard toolUpdates == true, !toolMethods.isEmpty, toolMethods.count <= DeveloperDiagnostics.tools.count,
             toolMethods.allSatisfy({ FleetToolUpgrade.supported(method:$0.value,tool:$0.key,platform:platform) }) else { return false }
     }
+    if let toolRetryAt {
+      guard let toolMethods, !toolRetryAt.isEmpty, toolRetryAt.count <= toolMethods.count,
+            (1...4_102_444_800).contains(sampledAt),
+            toolRetryAt.allSatisfy({ toolMethods[$0.key] != nil && $0.value > sampledAt &&
+              $0.value <= sampledAt + ToolUpdate.retryInterval }) else { return false }
+    }
     if additionalTools != nil || toolUpdates != nil {
       guard query.name == .doctor, unavailable == nil, toolUpdates != false,
             FleetToolUpgrade.supports(version) else { return false }
@@ -150,6 +159,11 @@ struct FleetInspection:Codable {
       at == sampledAt && valid(at:now)
   }
 
+  static func mayInspectAgy(_ request:FleetRequest,grant:FleetGrant,now:Int,platform:String) -> Bool {
+    platform == "macOS" && request.valid && request.inspectAgy == true &&
+      grant.role == .administrator && grant.permits(.insights,now:now) && grant.permits(.toolUpdates,now:now)
+  }
+
   static func export(_ query:FleetToolQuery,request:FleetRequest,grant:FleetGrant,now:Int) throws -> Self {
     guard request.valid, query.valid(at:now), request.kind == .inspect,
           request.tool == query, query.permitted(by:grant,now:now) else { throw FleetOperator.denied }
@@ -157,11 +171,15 @@ struct FleetInspection:Codable {
     let key = try owner.reportKey(grant:grant.revision)
     let include = request.aiPrivacy == true && grant.permits(.aiPrivacy,now:now)
     let updates = request.toolUpdates == true && grant.permits(.toolUpdates,now:now)
+    #if os(macOS)
+    if mayInspectAgy(request,grant:grant,now:now,platform:platformName) { AppleAgyVersion.recheck() }
+    #endif
     var data = Data(), issue:Issue?, power:PowerEvidence?
     var scopes:[DevicePowerScope?]?
     var labEnergy:[LabEnergyReceipt]?
     var additional:[String:String]?
     var methods:[String:String]?
+    var retries:[String:Int]?
     var expiry = min(grant.expires,now + (query.liveOnly ? 150 : include ? 900 : FleetToolCache.maximumAge))
     do {
       var payload = try FleetToolReports.export(query,now:now,key:key,inspectionFormat:request.inspectionFormat,
@@ -173,6 +191,10 @@ struct FleetInspection:Codable {
       if query.name == .doctor {
         if updates, let versions = (payload["doctor"] as? ObjectMap)?["tools"] as? [String:String] {
           methods = FleetToolUpgrade.methods(versions,platform:platformName)
+          if let methods {
+            let active = ToolUpdate.retries(at:now).filter { methods[$0.key] != nil }
+            if !active.isEmpty { retries = active }
+          }
         }
         additional = try Self.extractTools(from:&payload)
       }
@@ -202,7 +224,8 @@ struct FleetInspection:Codable {
                 energyBudget:request.energyBudget,aiPrivacy:include ? true:nil,powerEvidence:issue == nil ? power:nil,
                 devicePowerScopes:issue == nil ? scopes:nil,labEnergy:issue == nil ? labEnergy:nil,
                 additionalTools:issue == nil ? additional:nil,
-                toolUpdates:issue == nil && updates ? true:nil,toolMethods:issue == nil ? methods:nil)
+                toolUpdates:issue == nil && updates ? true:nil,toolMethods:issue == nil ? methods:nil,
+                toolRetryAt:issue == nil ? retries:nil)
   }
 
   func result(binding:FleetTools.Binding,source:String,now:Int,includePrivacy:Bool = false) throws -> ObjectMap {

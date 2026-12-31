@@ -9,6 +9,9 @@ struct DeveloperCheckOptions {
   let inspect:Bool
   let privacy:Bool
   let change:Preference?
+  // Only an explicit inventory recheck can request the signed Mac CLI's
+  // version. Publisher checks, timer polls and privacy reports stay passive.
+  var inspectAgy:Bool { inspect && !privacy && (tool == nil || tool == "agy") }
   struct Preference {
     let tool:String, version:String
     let restore:Bool, apply:Bool

@@ -388,19 +388,21 @@ enum FleetTools {
             "machineID":binding?.target as Any? ?? NSNull()]
   }
 
-  static func inspect(_ options:Options,now:Int,includePrivacy:Bool = false,transport:FleetExchange.Transport = FleetExchange.send) throws -> ObjectMap {
+  static func inspect(_ options:Options,now:Int,includePrivacy:Bool = false,inspectAgy:Bool = false,
+                      transport:FleetExchange.Transport = FleetExchange.send) throws -> ObjectMap {
     let query = try FleetToolQuery(options,now:now)
     let source = options.values["--source"] ?? "cached"
     guard source == "live" || source == "cached" else { throw invalid }
     let binding = try Binding(options.positional[0],expected:options.values["--expected-id"])
     return try FleetToolCSV.response(options,query:query) {
-      try inspect(binding,query:query,source:source,now:now,includePrivacy:includePrivacy,transport:transport)
+      try inspect(binding,query:query,source:source,now:now,includePrivacy:includePrivacy,inspectAgy:inspectAgy,transport:transport)
     }
   }
 
-  static func inspect(_ binding:Binding,query:FleetToolQuery,source:String,now:Int,includePrivacy:Bool = false,
+  static func inspect(_ binding:Binding,query:FleetToolQuery,source:String,now:Int,includePrivacy:Bool = false,inspectAgy:Bool = false,
                       transport:FleetExchange.Transport = FleetExchange.send) throws -> ObjectMap {
     guard !includePrivacy || query.name == .doctor,
+          !inspectAgy || (!includePrivacy && query.name == .doctor && source == "live"),
           query.valid(at:now), source == "live" || source == "cached" else { throw invalid }
     guard query.quotaWait == nil || source == "live" else { throw invalid }
     let latest = try Binding(binding.alias,expected:binding.target)
@@ -439,25 +441,27 @@ enum FleetTools {
     do {
       return try IndexLease.withLock(lock) {
         acquired = true
-        return try inspectLive(latest,query:query,now:now,includePrivacy:includePrivacy,transport:transport)
+        return try inspectLive(latest,query:query,now:now,includePrivacy:includePrivacy,inspectAgy:inspectAgy,transport:transport)
       }
     } catch where !acquired {
       throw EngineFailure("Could not reserve a live report for this machine. Check for another inspection and retry.",2)
     }
   }
 
-  private static func inspectLive(_ binding:Binding,query:FleetToolQuery,now:Int,includePrivacy:Bool,
+  private static func inspectLive(_ binding:Binding,query:FleetToolQuery,now:Int,includePrivacy:Bool,inspectAgy:Bool,
                                   transport:FleetExchange.Transport) throws -> ObjectMap {
     let destination = try FleetExchange.Destination(binding.alias,now:now,mutation:false)
     guard destination.device == binding.device, destination.actor == binding.actor else { throw FleetOperator.changed }
+    let updates = query.name == .doctor && binding.device.role == .administrator &&
+      FleetToolUpgrade.supports(binding.report?.agentMeterVersion)
     let packet = FleetRequest(kind:.inspect,id:FleetID.make(),actor:binding.actor,target:binding.target,at:now,
                               tool:query,inspectionFormat:.expanded,quotaPace:query.supportsQuotaPace ? true : nil,
                               resourceScope:query.supportsResourceScope ? true : nil,
                               retainedStorage:query.supportsRetainedStorage ? true : nil,
                               energyBudget:query.supportsEnergyBudget ? true : nil,
                               aiPrivacy:includePrivacy && supportsPrivacy(binding.report?.agentMeterVersion) ? true:nil,
-                              toolUpdates:query.name == .doctor && binding.device.role == .administrator &&
-                                FleetToolUpgrade.supports(binding.report?.agentMeterVersion) ? true:nil)
+                              toolUpdates:updates ? true:nil,
+                              inspectAgy:updates && inspectAgy && binding.report?.platform == "macOS" ? true:nil)
     let journal = try FleetJournal()
     let start = ProcessInfo.processInfo.systemUptime
     let operation = packet.aiPrivacy == true ? "ai-privacy" : query.permission.rawValue

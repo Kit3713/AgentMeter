@@ -31,6 +31,17 @@ are separate operations.
   suffix such as `1.2.3+417` normalizes to `1.2.3`. A prerelease label
   cannot establish a stable installed release.
 
+The [standalone CLI check](../src/Engine/WindowsToolInventory.swift)
+can also recognize a console executable in a supported per-user Grok or
+Antigravity CLI location. A matching header alone establishes presence
+with **Version unknown**. For a unified Grok install, the reader compares
+the switch receipt, source and active copy using file lengths, Windows
+modification times and the first 4 KiB of the two files. A staged
+`agent-host.version` alone cannot establish the active Grok version.
+Conflicting standalone and registered Grok versions are left unresolved.
+These checks supply inventory evidence only. A standalone copy cannot
+authorize a WinGet request.
+
 The reader does not run tools, evaluate commands from the registry, search
 the shell path or crawl installation trees. Reparse points, network paths,
 offline files and oversized records are skipped. Product metadata is
@@ -79,7 +90,8 @@ installation is skipped. Authentication and installation are silent.
 AgentMeter passes no custom installer arguments, force options, license
 acceptance, hash exceptions, reboot or browser instructions.
 
-An update request records that the command started. WinGet decides which
+A nonzero exit observed during the first 250 milliseconds is reported as a
+failed start. A launch receipt otherwise records only that the command started. WinGet decides which
 eligible newer release is available and may decline it. Recheck the
 installed version to confirm the result. A different installer type, a
 changed installation, missing permissions, a renamed source or required

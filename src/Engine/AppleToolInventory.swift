@@ -124,6 +124,9 @@ enum AppleToolInventory {
     #if os(macOS)
     var found = [String:String]()
     for id in ["agy","grok"] { found[id] = signedCandidate(id,home:home)?.release }
+    if found["grok"] == nil {
+      found["grok"] = signedCandidate("grok-unified",home:home)?.release
+    }
     return found
     #else
     return [:]
@@ -134,6 +137,7 @@ enum AppleToolInventory {
   /// executable itself, never a mutable launcher link or a search path.
   static func verifiedUpdater(_ id:String,home:URL,installed:String) -> URL? {
     #if os(macOS)
+    guard ["agy","grok","claude"].contains(id) else { return nil }
     return signedTool(id,home:home,installed:installed)?.executable
     #else
     return nil
@@ -164,6 +168,25 @@ enum AppleToolInventory {
       release = "Unknown"
       identifier = "cli"
       team = "EQHXZ8M8AV"
+    case "grok-unified":
+      // This separate install chains two fixed links. The signed identifier
+      // includes the exact platform and release. This identifies an installed
+      // agent-host only and does not authorize running it as a Grok updater.
+      // https://x.ai/cli/unified/install.sh
+      let base = home.appendingPathComponent(".grok")
+      let agent = base.appendingPathComponent("bin/agent-host")
+      guard DeveloperTools.link(base.appendingPathComponent("bin/grok"),under:home)?.path == agent.path,
+            let target = DeveloperTools.link(agent,under:home),
+            target.deletingLastPathComponent().path == base.appendingPathComponent("downloads").path else { return nil }
+      let name = target.lastPathComponent, prefix = "agent-host-"
+      guard name.hasPrefix(prefix),
+            let suffix = ["-macos-aarch64","-macos-x86_64"].first(where:name.hasSuffix) else { return nil }
+      let value = String(name.dropFirst(prefix.count).dropLast(suffix.count))
+      guard ReleaseCatalog.GrokChannel.unified.accepts(value) else { return nil }
+      file = target
+      release = value
+      identifier = name
+      team = "5Y6N3AJ54S"
     case "grok":
       let link = home.appendingPathComponent(".grok/bin/grok")
       guard let target = DeveloperTools.link(link,under:home),
@@ -197,7 +220,7 @@ enum AppleToolInventory {
   }
 
   private static func signedTool(_ id:String,home:URL,installed:String?) -> NativeTool? {
-    guard let tool = nativeCandidate(id,home:home), installed == nil || installed == tool.release else { return nil }
+    guard let tool = nativeCandidate(id,home:home) else { return nil }
     // /tmp and /var are macOS aliases for directories under /private.
     var parts = tool.executable.path.split(separator:"/").map(String.init)
     if parts.first == "tmp" || parts.first == "var" { parts.insert("private",at:0) }
@@ -231,7 +254,11 @@ enum AppleToolInventory {
     guard fstat(current,&after) == 0,after.st_dev == before.st_dev,after.st_ino == before.st_ino,
           after.st_size == before.st_size,after.st_ctimespec.tv_sec == before.st_ctimespec.tv_sec,
           after.st_ctimespec.tv_nsec == before.st_ctimespec.tv_nsec else { return nil }
-    return tool
+    // Evidence may refine the displayed release. It never selects the
+    // executable, developer identity, arguments or verification policy.
+    let release = id == "agy" ? (AppleAgyVersion.cached(after,at:epoch()) ?? tool.release) : tool.release
+    guard installed == nil || installed == release else { return nil }
+    return NativeTool(executable:tool.executable,release:release,identifier:tool.identifier,team:tool.team)
   }
   #endif
 }

@@ -35,6 +35,18 @@ enum UpdateCenter {
     }
   }
 
+  static func checkHint(_ id:String? = nil) -> String {
+    let count = ReleaseCatalog.channelKeys(id).count
+    let request:String
+    switch id {
+    case "grok": request = "Check \(count) Grok CLI release feeds for the legacy and unified channels."
+    case "agy": request = "Check \(count) Google release feeds for Antigravity CLI across supported platforms."
+    case let id?: request = "Check " + ReleaseCatalog.source(id) + " for this application."
+    case nil: request = "Check \(count) public release feeds, including tools that may be absent."
+    }
+    return request + " This computer makes the requests. Installed versions and Fleet names stay private."
+  }
+
   static func guidance(_ id:String) -> String {
     switch id {
     case "agy": return "The Antigravity CLI has its own updater. An unversioned launcher is shown separately from the desktop app and IDE."
@@ -70,7 +82,8 @@ extension UpdateCenter {
     let raw:ObjectMap, local:Bool, shared:Bool, historical:Bool
     let target:String?
     let installed:[String:String]
-    let pushable:Set<String>
+    let offers:[String:FleetToolUpgrade.Offer]
+    let retryAt:[String:Int]
     let catalog:ReleaseCatalog?
     let review:ObjectMap?
     let deferrals:UpdateDeferral
@@ -88,15 +101,18 @@ extension UpdateCenter {
       else if let id = result["machineID"] as? String, FleetID.valid(id) { target = id }
       else { target = nil }
       if !local,!historical,!shared,let target,(result["expiresAt"] as? Int ?? 0) > now {
-        pushable = Set(FleetToolUpgrade.availableTools(machine:target,now:now))
-      } else { pushable = [] }
+        offers = FleetToolUpgrade.offers(machine:target,now:now).filter { tools[$0.key] == $0.value.approval.installed }
+      } else { offers = [:] }
+      retryAt = local && !historical ? ToolUpdate.retries(at:now) : offers.compactMapValues { $0.retryAt }
       if local,let catalog,catalog.failedAt("agentmeter") == nil {
         review = try? UpdateCommand.review(catalog,asCLI:UpdateCommand.cli,now:now)
       } else { review = nil }
       deferrals = UpdateDeferral(at:now)
     }
 
-    private func availability(_ id:String) -> (String,String,String) {
+    // Each tool has one public ID. Choose the feed only from this host's
+    // evidence, including its architecture and installed release channel.
+    private func availability(_ id:String,channel:String?,latest:String?) -> (String,String,String) {
       let app = id == "agentmeter"
       if historical { return ("historical","Last seen","Reconnect this computer to compare a current installation.") }
       guard let version = installed[id] else {
@@ -108,10 +124,15 @@ extension UpdateCenter {
       if !ReleaseCatalog.comparable(id,platform:raw["platform"] as? String) {
         return ("manual","Installed","Use the publisher’s own update channel on this computer. No comparable public version is available.")
       }
-      if catalog?.failedAt(id) != nil {
+      guard let channel else {
+        let reason = id == "grok" ? "Could not identify the installed Grok CLI channel." :
+          "A matching platform and CPU architecture are required for this comparison."
+        return ("manual","Check with publisher",reason)
+      }
+      if catalog?.failedAt(channel) != nil {
         return ("failed","Check failed","The publisher did not return a usable release. Check again before deciding.")
       }
-      guard let latest = catalog?.versions[id] else {
+      guard let latest else {
         return ("unchecked","Not checked","Check the public release to compare with this installation.")
       }
       guard let order = ReleaseVersion.compare(version,latest) else {
@@ -141,13 +162,19 @@ extension UpdateCenter {
     }
 
     private func item(_ id:String) -> ObjectMap {
-      let (state,status,detail) = availability(id)
       let app = id == "agentmeter"
       let detected = installed[id] != nil
       let comparable = ReleaseCatalog.comparable(id,platform:raw["platform"] as? String)
+      let channel = comparable ? ReleaseCatalog.channel(id,installed:installed[id],doctor:raw) : nil
+      let latest = channel.flatMap { key -> String? in
+        guard let value = catalog?.versions[key],
+              ReleaseCatalog.GrokChannel(rawValue:key)?.accepts(value) != false else { return nil }
+        return value
+      }
+      let (state,status,detail) = availability(id,channel:channel,latest:latest)
       let installer = ["antigravity","antigravity-ide","chatgpt","claude-desktop","gemini-desktop",
                        "cursor","windsurf","zed","vscode","gpt4all","ollama","lmstudio"].contains(id)
-      let source = comparable ? ReleaseCatalog.source(id) : "Publisher updater"
+      let source = comparable ? ReleaseCatalog.source(channel ?? id) : "Publisher updater"
       let canDefer = target != nil && ["available","unsupported"].contains(state)
       var info:ObjectMap = ["id":id,"name":DeveloperDiagnostics.names[id] ?? "AgentMeter",
         "kind":app ? "app":"tool","detected":detected,"state":state,"status":status,"detail":detail,
@@ -156,29 +183,53 @@ extension UpdateCenter {
         "releaseSource":source, "canStart":false]
       info["guideURL"] = UpdateCenter.guideURL(id)
       info["installed"] = installed[id]
-      if comparable {
-        info["latest"] = catalog?.versions[id]
-        info["checkedAt"] = catalog?.checkedAt(id)
-        info["failedAt"] = catalog?.failedAt(id)
-        if catalog?.versions[id] != nil || catalog?.failedAt(id) != nil { info["detail"] = source + " · " + detail }
+      if comparable { info["checkHint"] = UpdateCenter.checkHint(id) }
+      if let channel {
+        info["latest"] = latest
+        if latest != nil { info["checkedAt"] = catalog?.checkedAt(channel) }
+        info["failedAt"] = catalog?.failedAt(channel)
+        if latest != nil || catalog?.failedAt(channel) != nil { info["detail"] = source + " · " + detail }
       }
-      if !app,!historical,!shared,let version = installed[id],!["failed","current","ahead"].contains(state) {
-        if local,let plan = ToolUpdate.resolve(id,installed:version,verify:false) {
-          info["canStart"] = true
-          info["startLabel"] = "Update…"
-          info["startHint"] = "Review the update with " + ToolUpdateCommand.methodName(plan.method) + "."
-        } else if !local,pushable.contains(id) {
-          info["canStart"] = true
-          info["startLabel"] = "Push update…"
-          info["startHint"] = "Review an update on the selected computer."
-        } else if !local {
-          info["startHint"] = "Remote updates need an approved updater and a current administrator grant for Insights and tool updates."
-        } else {
-          info["startHint"] = "This installation requires the publisher’s updater or a manual installer."
+      if !app,!historical,!shared,let version = installed[id] {
+        info["retryAt"] = retryAt[id]
+        if !["failed","current","ahead"].contains(state) {
+          let method = local ? ToolUpdate.resolve(id,installed:version,verify:false)?.method : offers[id]?.approval.method
+          if let method {
+            let updater = ToolUpdateCommand.methodName(method)
+            info["canStart"] = retryAt[id] == nil
+            if retryAt[id] != nil { info["canStartAfterRetry"] = true }
+            info["startLabel"] = local ? "Update…" : "Push update…"
+            info["startHint"] = "Review the update with " + updater + "."
+            info["updateReason"] = (local ? "Uses " : "The selected computer uses ") + updater + "."
+          } else {
+            let reason = manualReason(id,version:version)
+            info["startHint"] = reason
+            info["updateReason"] = reason
+          }
+        } else if state == "failed" {
+          info["updateReason"] = "Retry the release check or review the publisher’s instructions."
         }
       }
-      if canDefer { info["deferredUntil"] = deferrals.until(target:target,tool:id,version:catalog?.versions[id]) }
+      if canDefer { info["deferredUntil"] = deferrals.until(target:target,tool:id,version:latest) }
       return info
+    }
+
+    private func manualReason(_ id:String,version:String) -> String {
+      if !local {
+        if id == "agy",version == "Unknown",raw["platform"] as? String == "macOS" {
+          return "Recheck on the reporting Mac, or request a fresh inventory with administrator, Insights and tool update access."
+        }
+        return "A push needs a verified updater on the selected computer and administrator access with Insights and tool updates."
+      }
+      switch id {
+      case "antigravity": return "Choose the Antigravity app download. The IDE and CLI use separate installers."
+      case "antigravity-ide": return "Use the IDE’s update prompt or choose the IDE download. Save work before restarting."
+      case "agy" where version == "Unknown" && raw["platform"] as? String == "macOS":
+        return "Recheck the installed version to identify a signed Antigravity CLI. The IDE has a separate updater."
+      case "agy": return "Check which CLI you installed before using the publisher’s agy update command."
+      case "grok": return "Confirm the intended Grok CLI installation before using the publisher’s grok update command."
+      default: return "AgentMeter could not verify a direct updater for this installation. Use the publisher’s instructions."
+      }
     }
 
     func render(now:Int,only:String? = nil) -> ObjectMap {
@@ -218,7 +269,7 @@ extension UpdateCenter {
       else { summary = known.count == 1 ? "No newer stable version":"No new updates for \(known.count) detected apps" }
       var center:ObjectMap = ["title":"Update Center","summary":summary,"items":items,"historical":historical,
         "available":available,"attention":available+failed,"detected":known.count,"failed":failed,
-        "deferred":deferred,"canCheck":!historical,"canInspect":true]
+        "deferred":deferred,"canCheck":!historical,"canInspect":true,"checkHint":UpdateCenter.checkHint()]
       center["checkedAt"] = items.flatMap { r in [r["checkedAt"] as? Int,r["failedAt"] as? Int].compactMap { $0 } }.max()
       if local {
         center["history"] = UpdateCommand.activity(now:now,asCLI:UpdateCommand.cli)
@@ -243,8 +294,11 @@ extension UpdateCenter {
     Use --start to review an installed updater. Only the same one-use review
     plus --apply can launch it. Check the installation again to confirm the
     result. Fleet pushes require administrator access, insights and tool-updates.
-    --inspect rechecks inventory without contacting publishers. --refresh
-    checks fixed public catalogs from the viewer, with --tool for one source.
+    --inspect rechecks inventory without contacting publishers. A supported
+    Mac can ask a verified Antigravity CLI for its version in isolation.
+    On a managed Mac this also requires administrator and tool update access.
+    --refresh checks public catalogs from the viewer. Use --tool to check one
+    tool across its public channels. A recent start shows the retry time.
     Set a release aside for 24 hours or restore it in this viewer. Review the
     exact version first. Changing this preference never updates a reporter.
     """
@@ -274,12 +328,17 @@ extension UpdateCenter {
       } else { values.append(item["status"] as? String ?? "Unknown") }
       if let stamp = item["checkedAt"] as? Int { values.append(dateAt(stamp).formatted(date:.abbreviated,time:.shortened)) }
       lines.append(values.joined(separator:" · "))
-      if item["canStart"] as? Bool == true {
+      if let deadline = item["retryAt"] as? Int {
+        lines.append("  Recheck the installed version. Next review at " + dateAt(deadline).formatted(date:.abbreviated,time:.standard) + ".")
+      } else if item["canStart"] as? Bool == true && item["deferredUntil"] == nil {
         let target = (result["machineID"] as? String).map { " --machine " + $0 } ?? ""
         lines.append("  Review with agentmeter update --start " + id + target)
       }
-      if item["state"] as? String == "available" || item["state"] as? String == "manual" || result["tool"] != nil {
+      let needsHelp = item["detected"] as? Bool == true && item["canStart"] as? Bool != true &&
+        ["manual","unknown","unchecked","failed"].contains(item["state"] as? String ?? "")
+      if needsHelp || item["state"] as? String == "available" || result["tool"] != nil {
         if let detail = item["detail"] as? String { lines.append("  " + detail) }
+        if let reason = item["updateReason"] as? String { lines.append("  " + reason) }
         if let link = item["guideURL"] as? String { lines.append("  " + link) }
       }
     }

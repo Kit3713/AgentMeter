@@ -4,7 +4,7 @@ Choose **This computer** in the dashboard and open **Diagnostics → Update Cent
 
 ## Check one program or the whole machine
 
-Open the card for AgentMeter or expand a detected tool. **Check all** contacts 22 fixed public release sources from the viewing computer after review. Use an individual check to contact one applicable catalog. Opening the tab does not contact public catalogs. Each source keeps its own last success and failure. An unavailable source remains visible. A successful check for one tool cannot refresh another tool’s age.
+Open the card for AgentMeter or expand a detected tool. **Check all** contacts 28 fixed public release feeds from the viewing computer after review. A single-tool check contacts just that tool’s feeds. Grok CLI has three and Antigravity CLI has five. Other comparable tools have one each. The [0.9.3 release](https://github.com/Kit3713/AgentMeter/blob/v0.9.3/docs/verified-updates.md) used 22 sources. Opening the tab does not contact public catalogs. Each source keeps its own last success and failure. An unavailable source remains visible. A successful check for one tool cannot refresh another tool’s age.
 
 ```sh
 agentmeter update --all --json
@@ -15,9 +15,21 @@ agentmeter update --machine studio --tool ollama --refresh --json
 
 `--inspect` requests available inventory without checking publishers. A direct shared report can identify the remote AgentMeter release. The full installed-tool inventory needs an authorized Insights report. Historical versions do not count toward current updates. See [installation evidence and publisher sources](developer-system.md).
 
+### Read the right version
+
+- **Grok CLI** compares an installed 1.x release with the legacy channel. A 2.x installation uses the unified channel, which has a separate Windows feed. A newer major release on a different channel is a migration decision.
+- **Antigravity** and **Antigravity IDE** each have their own Mac installer and version. **Antigravity CLI** (`agy`) has a separate updater. Its comparison uses the selected computer’s OS and processor. Missing evidence leaves the comparison unresolved.
+- **Recheck version** requests an inventory. On a Mac, an explicit recheck can run a verified, signed `agy --version` under [restricted conditions](developer-system.md#check-the-antigravity-cli-on-a-mac). A managed recheck requires a live connection and additional permission for that step. A public release check alone leaves the launcher untouched.
+
+```sh
+agentmeter update --tool agy --inspect
+agentmeter update --tool agy --refresh
+agentmeter update --machine studio --tool grok --refresh --json
+```
+
 ## Start a tool update
 
-Select **Update…** on this computer or **Push update…** on a managed computer. Read the target, installed version and method, save work and confirm. A launch receipt means the updater was started. The publisher or package manager decides what can be installed and may change dependencies. **Recheck** the installed version after it finishes. An uncertain result needs inspection before another attempt.
+Select **Update…** on this computer or **Push update…** on a managed computer. Read the target, installed version and method, save work and confirm. A launch receipt means the updater was started. The publisher or package manager decides what can be installed and may change dependencies. **Recheck** the installed version after it finishes. A nonzero exit observed within 250 milliseconds is reported as a failed start. A later failure can still occur. A request can reserve a tool for 120 seconds, even if the start failed. Use **Recheck version** during this interval. A recheck does not extend it. Inspect an uncertain result before another attempt.
 
 If a button says **Get installer…** or **Publisher guide**, it opens the publisher’s page on the viewer. Use the correct channel on the machine that owns the app. A shared-only connection cannot install a tool. The full row next to the button opens details.
 
@@ -39,7 +51,7 @@ agentmeter update --machine studio --start codex
 agentmeter update --machine studio --start codex --review REVIEW_ID --apply
 ```
 
-The [local ledger](../src/Engine/ToolUpdateReview.swift) consumes each approval once, binds the method and current installed release, records outcomes and limits recent history. The updater rechecks the installation before dispatch. Local and remote requests share a short per-tool duplicate guard. [Managed actions](fleet-management.md) require a direct, current 0.9.3 or newer reporter, administrator role and separate `insights` and `tool-updates` grants. Existing monitoring grants do not acquire this permission. Only the reporting installation selects its fixed updater. Requests cannot supply a shell command, installer URL, file path or credentials. Review [the managed test cases](../Tests/Portable/FleetToolUpgradeTests.swift) for expiry, grant changes, interruption and replay.
+The [local ledger](../src/Engine/ToolUpdateReview.swift) consumes each approval once, binds the method and current installed release, records outcomes and limits recent history. The updater rechecks the installation before dispatch. Local and remote requests share the same per-tool retry time on the target. Older reporters can omit this time. The target still checks the request. [Managed actions](fleet-management.md) require a direct, current 0.9.3 or newer reporter, administrator role and separate `insights` and `tool-updates` grants. Existing monitoring grants do not acquire this permission. Only the reporting installation selects its fixed updater. Requests cannot supply a shell command, installer URL, file path or credentials. Review [the managed test cases](../Tests/Portable/FleetToolUpgradeTests.swift) for expiry, grant changes, interruption and replay.
 
 ## Set aside a release
 

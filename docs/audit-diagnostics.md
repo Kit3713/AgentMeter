@@ -25,6 +25,32 @@ with no recorded build adds no positive measurement. Historical reports
 describe conditions at capture. Update suggestions and privacy review
 markers do not increase the current activity warning count.
 
+## Release checks and update outcomes
+
+**Check all** requests 28 public feeds for 22 comparable product IDs. Twenty
+have one feed, Grok CLI has three and Antigravity CLI has five. A single
+installed product contributes at most one comparison. The feed count is
+independent of the number of detected tools. For the released 0.9.3
+implementation, see the [original 22 sources](https://github.com/Kit3713/AgentMeter/blob/v0.9.3/docs/developer-system.md).
+
+Use the [selected machine’s release evidence](../src/Engine/ReleaseCatalog.swift)
+to choose a channel. Missing version, unrecognized channel, missing target
+architecture or a failed matching feed cannot establish that a newer release
+exists. An unrelated success cannot clear that failure. A version comparison
+can be correct even when the installed tool requires a manual update.
+
+[Launch monitoring](../src/Engine/ToolUpdateLaunch.swift) checks for a reported
+nonzero exit during a 250 ms wait. Scheduling delays and later failures limit
+what it detects. No launch acknowledgment proves installation. Confirm the
+installed version with a new inventory. Local and managed requests on a
+reporter share a 120-second per-tool reservation. At exactly 120 seconds the
+reservation expires. The reservation never stops a running updater.
+
+[Channel tests](../Tests/Portable/ToolChannelTests.swift),
+[Update Center tests](../Tests/Portable/UpdateCenterChannelTests.swift)
+and [Fleet tests](../Tests/Portable/FleetToolUpgradeTests.swift) cover
+channel choice, eligibility, retry timing and changes in authorization.
+
 ## Thresholds and clocks
 
 | Scope | Numeric boundary |

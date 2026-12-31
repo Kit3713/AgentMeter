@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Compare Grok CLI against its installed release channel. Check Antigravity CLI for the selected computer’s OS and CPU. Keep the app, IDE and CLI separate.
+- [Update Center](docs/verified-updates.md) now explains which tool can update directly and which needs its publisher’s installer. Explicit rechecks can read a signed Antigravity CLI version on a Mac. Windows recognizes supported standalone launchers even when their version is missing.
+- Show prompt updater failures and the earliest retry time on this computer and authorized Fleet reporters. Recheck the installed version to see what changed.
+
 ## 0.9.3 · Measurement audit and tool updates · December 31, 2026 UTC
 
 - Prefer a [system power reading](docs/power.md) when the OS exposes one. On supported Macs use the same Apple system channel as Stats. Use eligible kernel task energy for the CPU portion of an AI estimate. Keep measured system totals, estimated AI shares and missing time separate.

@@ -23,8 +23,9 @@ struct DeveloperCheckTarget:Hashable {
   func privacy(inspect:Bool) -> [String] {
     ["doctor","--privacy"] + (inspect ? ["--inspect"]:[]) + ["--json"] + scope
   }
-  func updateTool(_ item:UpdateSource) -> [String]? {
-    guard item.canStart,!item.app,item.detected,item.state != "historical",
+  func updateTool(_ item:UpdateSource,at now:Int = epoch()) -> [String]? {
+    guard item.canStart,!item.app,item.detected,item.deferredUntil == nil,
+          !["historical","current","ahead","failed"].contains(item.state),(item.retryAt ?? 0) <= now,
           let installed = item.installed,DeveloperDiagnostics.validInstallation(item.id,installed),
           machine == nil || machine?.installation.map(FleetID.valid) == true else { return nil }
     return ["update","--start",item.id,"--json"] + scope
@@ -45,14 +46,18 @@ struct DeveloperCheckTarget:Hashable {
 
 struct UpdateSource:Identifiable,Equatable {
   let id:String,name:String,state:String,status:String,detail:String,guidance:String
-  let installed:String?,latest:String?,checkedAt:Int?,failedAt:Int?,deferredUntil:Int?
+  let installed:String?,latest:String?,checkedAt:Int?,failedAt:Int?,deferredUntil:Int?,retryAt:Int?
   let canCheck:Bool,canDefer:Bool,canStart:Bool,detected:Bool
-  let startLabel:String,startHint:String
+  let startLabel:String,startHint:String,updateReason:String,checkHint:String?
   let guideURL:URL?,guideLabel:String
   var app:Bool { id == "agentmeter" }
   var guideOnRow:Bool {
-    !app && detected && !canStart && guideURL != nil && !["ahead","current","historical"].contains(state) &&
-      (!canCheck || state == "available" || guideLabel == "Get installer…")
+    !app && detected && !canStart && deferredUntil == nil && guideURL != nil &&
+      !["ahead","current","historical"].contains(state)
+  }
+  static func retry(_ value:Any?) -> Int? {
+    guard let time = QuotaPolicy.number(value) as? Int,(1...4_102_444_800).contains(time) else { return nil }
+    return time
   }
 
   init?(_ item:ObjectMap) {
@@ -70,12 +75,18 @@ struct UpdateSource:Identifiable,Equatable {
     checkedAt = item["checkedAt"] as? Int
     failedAt = item["failedAt"] as? Int
     deferredUntil = item["deferredUntil"] as? Int
+    retryAt = Self.retry(item["retryAt"])
     canCheck = item["canCheck"] as? Bool == true
     canDefer = item["canDefer"] as? Bool == true
     detected = item["detected"] as? Bool == true
     startLabel = item["startLabel"] as? String ?? ""
     startHint = item["startHint"] as? String ?? ""
-    canStart = item["canStart"] as? Bool == true && !startLabel.isEmpty
+    updateReason = item["updateReason"] as? String ?? ""
+    checkHint = (item["checkHint"] as? String).flatMap { $0.isEmpty ? nil:$0 }
+    // Only a supported deferred start can become eligible when its explicit
+    // deadline passes. Both preview and dispatch still check the clock.
+    let afterRetry = item["canStartAfterRetry"] as? Bool == true && retryAt != nil
+    canStart = (item["canStart"] as? Bool == true || afterRetry) && !startLabel.isEmpty
     guideLabel = item["guideLabel"] as? String ?? "Official guide"
     if let value = item["guideURL"] as? String, value == UpdateCenter.guideURL(id),
        let address = URL(string:value),address.scheme == "https",address.host != nil,
@@ -93,7 +104,7 @@ struct ToolUpdateReview {
   let expiresAt:Int
 
   init?(_ raw:ObjectMap,target:DeveloperCheckTarget,report:DeveloperCheckReport,item:UpdateSource,at now:Int) {
-    guard target.updateTool(item) != nil,!report.shared,!report.historical(at:now),
+    guard target.updateTool(item,at:now) != nil,!report.shared,!report.historical(at:now),
           report.center?.items.contains(item) == true,
           QuotaPolicy.number(raw["schema"]) as? Int == 1,raw["state"] as? String == "preview",
           let id = raw["id"] as? String,FleetID.valid(id),raw["tool"] as? String == item.id,
@@ -122,13 +133,13 @@ struct ToolUpdateReview {
   func arguments(on target:DeveloperCheckTarget,report:DeveloperCheckReport,at now:Int) -> [String]? {
     guard target == self.target,now < expiresAt,!report.shared,!report.historical(at:now),
           host == report.host,report.center?.items.contains(item) == true,
-          let preview = target.updateTool(item) else { return nil }
+          let preview = target.updateTool(item,at:now) else { return nil }
     return preview + ["--review",id,"--apply"]
   }
 
   func matches(_ response:ObjectMap) -> Bool {
     guard QuotaPolicy.number(response["schema"]) as? Int == 1,
-          ["started","uncertain"].contains(response["state"] as? String ?? ""),
+          ["started","uncertain","blocked"].contains(response["state"] as? String ?? ""),
           response["id"] as? String == id,response["method"] as? String == method,
           response["host"] as? String == host,response["machineID"] as? String == target.machine?.installation,
           target.machine != nil || response["machineID"] == nil,
@@ -142,7 +153,7 @@ struct ToolUpdateReview {
 /// Completed requests are evidence only. There is no second launch path
 /// or actionable review token in a history row.
 struct ToolUpdateHistoryEntry:Identifiable {
-  let id:String,title:String,detail:String,version:String
+  let id:String,title:String,detail:String,version:String,tool:String,method:String
   let at:Int
   let state:ToolUpdateCommand.Receipt.State
   init?(_ row:ObjectMap) {
@@ -160,6 +171,8 @@ struct ToolUpdateHistoryEntry:Identifiable {
     self.title = title
     self.detail = detail
     self.version = version
+    self.tool = tool
+    self.method = method
     self.at = at
     self.state = state
   }
@@ -239,6 +252,7 @@ struct DeveloperUpdate:Equatable {
 
 struct UpdateCenterReport {
   let summary:String,note:String,support:String
+  let checkHint:String?
   let checkedAt:Int?,available:Int
   let historical:Bool,canCheck:Bool,canInspect:Bool
   let items:[UpdateSource],history:[UpdateRecord]
@@ -252,6 +266,7 @@ struct UpdateCenterReport {
     guard let map = raw as? ObjectMap,let rows = map["items"] as? [ObjectMap],
           let summary = map["summary"] as? String else { return nil }
     self.summary = summary
+    checkHint = (map["checkHint"] as? String).flatMap { $0.isEmpty ? nil:$0 }
     note = map["note"] as? String ?? ""
     support = map["support"] as? String ?? ""
     checkedAt = map["checkedAt"] as? Int
@@ -306,6 +321,7 @@ struct DeveloperCheckReport {
   let requiresPrivacy:Bool
   let captured:Int
   let shared:Bool
+  let liveInventory:Bool
   var systemRows:[Row] { rows.filter { ["System","Drivers","Collector"].contains($0.section) } }
 
   init?(_ raw:ObjectMap,target:DeveloperCheckTarget,at now:Int) {
@@ -330,6 +346,7 @@ struct DeveloperCheckReport {
     let fallback = target.machine == nil ? nil:FleetObservationAge(["sampledAt":observed]).freshUntil
     freshUntil = raw["freshUntil"] as? Int ?? fallback
     shared = raw["source"] as? String == "shared"
+    liveInventory = ["live","local"].contains(raw["source"] as? String ?? "")
     requirement = raw["requirement"] as? String
     title = display["title"] as? String ?? "Diagnostics"
     summary = display["summary"] as? String ?? ""
@@ -368,15 +385,30 @@ struct DiagnosticApproval:Identifiable {
   }
 }
 
+/// A dispatch receipt describes the request. Only a newer inventory can
+/// describe the installed version. Keep each tool's evidence independent.
+struct ToolUpdateFeedback {
+  enum Stage { case requested, uncertain, blocked, guided, observed }
+  let stage:Stage
+  let before:String?
+  let at:Int
+  let retryAt:Int?
+  let title:String,detail:String
+  var waiting:Bool { stage == .requested || stage == .uncertain }
+  var warning:Bool { stage == .blocked || stage == .uncertain }
+}
+
+enum ToolRowAction { case start, guide, recheck, check }
+
 @MainActor final class DiagnosticsModel:ObservableObject {
   let target:DeveloperCheckTarget
   private weak var store:Store?
+  private let openPublisher:(URL)->Bool
   @Published private(set) var report:DeveloperCheckReport?
   @Published private(set) var progress = ""
   @Published private(set) var error = ""
   @Published private(set) var outcome = ""
-  @Published private(set) var toolResult:(title:String,detail:String,uncertain:Bool)?
-  private var pendingTools = Set<String>()
+  @Published private(set) var toolResults = [String:ToolUpdateFeedback]()
   @Published private(set) var historical = false
   @Published private(set) var copied = false
   @Published private(set) var privacyVisible = false
@@ -394,9 +426,10 @@ struct DiagnosticApproval:Identifiable {
   }
   private var changed:EngineFailure { EngineFailure("The report changed. Read it again and review the current selection.") }
 
-  init(store:Store,target:DeveloperCheckTarget) {
+  init(store:Store,target:DeveloperCheckTarget,openPublisher:@escaping (URL)->Bool = { NSWorkspace.shared.open($0) }) {
     self.store = store
     self.target = target
+    self.openPublisher = openPublisher
   }
   func start() {
     guard current else { return }
@@ -417,8 +450,7 @@ struct DiagnosticApproval:Identifiable {
     copied = false
     privacyVisible = false
     outcome = ""
-    toolResult = nil
-    pendingTools.removeAll()
+    toolResults.removeAll()
     error = ""
   }
 
@@ -460,24 +492,61 @@ struct DiagnosticApproval:Identifiable {
     }
   }
 
-  private func load(_ args:[String]) async throws {
+  private func load(_ args:[String],reconcile:Bool = true) async throws {
     let raw = try await query(args)
     let now = epoch()
     guard let next = DeveloperCheckReport(raw,target:target,at:now),next.valid(at:now) else {
       report = nil
       throw changed
     }
+    let priorInventory = report?.center?.items ?? []
     report = next
     historical = next.historical(at:now)
-    if !historical,!next.shared,args.contains("--inspect"),!privacyVisible {
-      toolResult = nil
-      pendingTools.removeAll()
+    if next.shared { toolResults.removeAll() }
+    if reconcile,!historical,!privacyVisible,next.liveInventory {
+      let explicit = args.contains("--inspect")
+      let items = next.center?.items ?? []
+      for item in items where item.detected {
+        guard let prior = toolResults[item.id],next.captured >= prior.at-5 else { continue }
+        // An uncertain handoff needs an explicit inventory check. An
+        // expired retry timer may refresh the view, never replay the start.
+        let deadline = prior.retryAt ?? priorInventory.first(where:{ $0.id == item.id })?.retryAt
+        let due = deadline.map { $0 <= now } == true
+        let changed = item.installed != prior.before && item.installed.map(DeveloperDiagnostics.safeVersion) == true
+        guard explicit || (prior.stage != .uncertain && (due || changed)) else { continue }
+        let old = prior.before
+        let version = item.installed
+        let title:String,detail:String
+        if let version,DeveloperDiagnostics.safeVersion(version) {
+          if version == old {
+            title = "Version unchanged · " + version
+            detail = "The update is unconfirmed. If the updater is still running, recheck after it finishes."
+          } else {
+            title = "Installed version · " + version
+            detail = old.flatMap { DeveloperDiagnostics.safeVersion($0) ? "Previously observed " + $0 + " on " + next.host + "." : nil }
+              ?? "Observed on " + next.host + "."
+          }
+        } else {
+          title = "Version unverified"
+          detail = "Check " + item.name + " on " + next.host + " before requesting another update."
+        }
+        toolResults[item.id] = ToolUpdateFeedback(stage:.observed,before:old,at:prior.at,
+          retryAt:prior.retryAt,title:title,detail:detail)
+      }
+      if explicit {
+        let missing = toolResults.keys.filter { id in !items.contains { $0.id == id && $0.detected } }
+        if !missing.isEmpty {
+          let names = missing.map { DeveloperDiagnostics.names[$0] ?? $0 }.sorted().joined(separator:", ")
+          error = "The new inventory on " + next.host + " could not confirm " + names + "."
+        }
+      }
     }
     // Once a deferral or a publisher receipt ages out, ask the same
     // offline renderer to reconsider it. Never replay a detailed app read.
     var deadlines = [Int]()
     for item in next.center?.items ?? [] {
       if let until = item.deferredUntil { deadlines.append(until) }
+      if let until = retryDate(item) { deadlines.append(until) }
       for stamp in [item.checkedAt,item.failedAt].compactMap({ $0 }) where stamp <= now+5 {
         deadlines.append(stamp + ReleaseCatalog.lifetime)
       }
@@ -512,7 +581,12 @@ struct DiagnosticApproval:Identifiable {
 
   func tick(at now:Int) {
     if copied && now-copiedAt >= 5 { copied = false }
-    if let review,review.expires <= now { self.review = nil }
+    if let review,review.expires <= now {
+      self.review = nil
+      if case .start(let start) = review.action {
+        error = "The " + start.item.name + " review expired. Review the current installation again."
+      }
+    }
     guard let report else { return }
     guard current,report.valid(at:now) else {
       stop()
@@ -558,11 +632,36 @@ struct DiagnosticApproval:Identifiable {
     guard current,let report,report.valid(at:now) else { return nil }
     return report
   }
+  func retryDate(_ item:UpdateSource) -> Int? {
+    [item.retryAt,toolResults[item.id]?.retryAt].compactMap { $0 }.max()
+  }
   func canStart(_ item:UpdateSource,at now:Int = epoch()) -> Bool {
     guard let report = active(at:now),!privacyVisible,store?.diagnosticsSection == .updates,
-          !historical,!report.shared,!report.historical(at:now),!pendingTools.contains(item.id),
+          !historical,!report.shared,!report.historical(at:now),toolResults[item.id]?.waiting != true,
+          (retryDate(item) ?? 0) <= now,
           report.center?.items.contains(item) == true else { return false }
-    return target.updateTool(item) != nil
+    return target.updateTool(item,at:now) != nil
+  }
+  func rowAction(_ item:UpdateSource,at now:Int = epoch()) -> ToolRowAction? {
+    guard let report = active(at:now),!privacyVisible,!report.shared,!item.app,item.detected,
+          store?.diagnosticsSection == .updates,item.deferredUntil == nil,
+          report.center?.items.contains(item) == true else { return nil }
+    if historical || report.historical(at:now) || item.state == "historical" ||
+       toolResults[item.id]?.waiting == true || (retryDate(item) ?? 0) > now { return .recheck }
+    if ["current","ahead"].contains(item.state) { return nil }
+    if toolResults[item.id]?.stage == .blocked { return item.guideURL == nil ? .recheck:.guide }
+    if canStart(item,at:now) { return .start }
+    if item.guideOnRow || (item.canStart && item.guideURL != nil) { return .guide }
+    return item.canCheck ? .check:.recheck
+  }
+  func perform(_ action:ToolRowAction,for item:UpdateSource) {
+    guard !busy,rowAction(item) == action else { return }
+    switch action {
+    case .start: prepareStart(item)
+    case .guide: guide(item)
+    case .recheck: recheck()
+    case .check: request(.check(item))
+    }
   }
   private func allowed(_ action:DiagnosticApproval.Action,at now:Int) -> Bool {
     guard let report = active(at:now) else { return false }
@@ -626,22 +725,7 @@ struct DiagnosticApproval:Identifiable {
         let time = epoch()
         guard self.allowed(.start(start),at:time),let report = self.report,
               let args = start.arguments(on:self.target,report:report,at:time) else { throw self.changed }
-        self.pendingTools.insert(start.item.id)
-        let context = start.item.name + " · " + start.host
-        let response = try? await self.query(args)
-        if self.target.machine == nil { try? await self.load(self.target.arguments(refresh:false)) }
-        guard !Task.isCancelled,self.current else { return }
-        guard let response,start.matches(response),let title = response["title"] as? String,!title.isEmpty,
-              let detail = response["detail"] as? String,!detail.isEmpty else {
-          if let saved = self.report?.center?.toolHistory.first(where:{ $0.id == start.id }) {
-            self.toolResult = (saved.title,saved.detail,saved.state != .started)
-            return
-          }
-          self.toolResult = (context + " · Start unconfirmed",
-            "The request may have reached the computer. Check the installed version before trying again.",true)
-          return
-        }
-        self.toolResult = (title,detail,response["state"] as? String == "uncertain")
+        try await self.submit(start,args:args,at:time)
       }
     case .package(let update):
       guard let args = update.arguments(on:target) else { return }
@@ -657,10 +741,77 @@ struct DiagnosticApproval:Identifiable {
       }
     }
   }
+  private func feedback(_ item:UpdateSource,_ stage:ToolUpdateFeedback.Stage,title:String,detail:String,
+                        at now:Int,retryAt:Int? = nil) {
+    guard current,!Task.isCancelled else { return }
+    toolResults[item.id] = ToolUpdateFeedback(stage:stage,before:item.installed,at:now,retryAt:retryAt,
+                                             title:title,detail:detail)
+    if report?.center?.tools.contains(where:{ $0.id == item.id }) != true {
+      error = [title,detail,error].filter { !$0.isEmpty }.joined(separator:" · ")
+    }
+    if let retryAt,retryAt > now { nextProjection = min(nextProjection ?? Int.max,retryAt) }
+  }
+  private func submit(_ start:ToolUpdateReview,args:[String],at now:Int) async throws {
+    let item = start.item
+    var response:ObjectMap?
+    var failure:String?
+    do { response = try await query(args) }
+    catch is CancellationError { throw CancellationError() }
+    catch { failure = (error as? EngineFailure)?.message ?? "Could not verify the updater’s response." }
+    // Refresh the local receipt ledger without treating the check immediately
+    // after dispatch as evidence that the installer has finished.
+    var saved:ToolUpdateHistoryEntry?
+    if target.machine == nil {
+      do {
+        try await load(target.arguments(refresh:false),reconcile:false)
+        saved = report?.center?.toolHistory.first {
+          $0.id == start.id && $0.tool == item.id && $0.version == start.installed && $0.method == start.method
+        }
+      } catch is CancellationError { throw CancellationError() }
+      catch {
+        self.error = (error as? EngineFailure)?.message ?? "Could not refresh the update history."
+      }
+    }
+    guard !Task.isCancelled,current else { return }
+    let reply = response.flatMap { start.matches($0) ? $0 : nil }
+    let code = reply?["state"] as? String ?? saved?.state.rawValue
+    let retryAt = UpdateSource.retry(reply?["retryAt"]) ??
+      report?.center?.items.first(where:{ $0.id == item.id })?.retryAt
+    let name = item.name + " on " + start.host
+    let reason = failure ?? (reply?["detail"] as? String) ?? saved?.detail
+    let blocked = code == "blocked" || (code == nil && failure != nil &&
+      (target.machine == nil || failure == FleetOperator.denied.message ||
+        failure == FleetOperator.changed.message || failure == FleetOperator.unavailable.message ||
+        failure == FleetToolUpgrade.requirement))
+    if blocked {
+      feedback(item,.blocked,title:"Update blocked · " + name,
+        detail:reason ?? "Recheck the installed version and review the update channel.",at:now,retryAt:retryAt)
+    } else if code == "started" {
+      feedback(item,.requested,title:"Update requested · " + name,
+        detail:reason ?? "The updater accepted the request. Recheck the version after it finishes.",at:now,retryAt:retryAt)
+    } else {
+      let instruction = "Recheck the installed version before requesting another update."
+      feedback(item,.uncertain,title:"Start unconfirmed · " + name,
+        detail:failure.map { $0 + " " + instruction } ?? reason ?? instruction,at:now,retryAt:retryAt)
+    }
+  }
   func prepareStart(_ item:UpdateSource) {
     guard canStart(item),let args = target.updateTool(item) else { return }
     launch("Preparing the " + item.name + " update…") {
-      let raw = try await self.query(args)
+      let raw:ObjectMap
+      do { raw = try await self.query(args) }
+      catch is CancellationError { throw CancellationError() }
+      catch {
+        let reason = (error as? EngineFailure)?.message ?? "The updater could not prepare a review."
+        if self.target.machine == nil {
+          do { try await self.load(self.target.arguments(refresh:false),reconcile:false) }
+          catch is CancellationError { throw CancellationError() }
+          catch { self.error = (error as? EngineFailure)?.message ?? "Could not refresh the update history." }
+        }
+        let retry = self.report?.center?.items.first(where:{ $0.id == item.id })?.retryAt
+        self.feedback(item,.blocked,title:"Review unavailable · " + item.name,detail:reason,at:epoch(),retryAt:retry)
+        return
+      }
       let now = epoch()
       guard self.canStart(item,at:now),let report = self.report,
             let start = ToolUpdateReview(raw,target:self.target,report:report,item:item,at:now) else { throw self.changed }
@@ -695,9 +846,19 @@ struct DiagnosticApproval:Identifiable {
     copiedAt = epoch()
   }
   func guide(_ item:UpdateSource) {
-    guard let url = item.guideURL,active(at:epoch())?.center?.items.contains(item) == true,
-          url.absoluteString == UpdateCenter.guideURL(item.id) else { return }
-    if !NSWorkspace.shared.open(url) { error = "Could not open the official guide in your browser." }
+    let now = epoch()
+    guard !busy,!privacyVisible,store?.diagnosticsSection == .updates,
+          let url = item.guideURL,let report = active(at:now),!report.historical(at:now),
+          report.center?.items.contains(item) == true,url.absoluteString == UpdateCenter.guideURL(item.id)
+    else { return }
+    guard openPublisher(url) else {
+      error = "Could not open the official guide for " + item.name + " in your browser."
+      return
+    }
+    if !item.app,item.detected,toolResults[item.id]?.waiting != true {
+      feedback(item,.guided,title:"Publisher page opened on this Mac",
+        detail:"Finish the update on " + report.host + ", then recheck the installed version.",at:now,retryAt:retryDate(item))
+    }
   }
 }
 
@@ -758,10 +919,12 @@ struct DiagnosticReviewView:View {
     case .check(let source):
       Text(source.map { "Check the latest release of " + $0.name + "?" } ?? "Check public releases?")
         .font(.title2.bold())
-      Text(source == nil
-        ? "This Mac will check public versions on GitHub, npm, PyPI, Homebrew, Microsoft, Cursor and LM Studio."
-        : "This Mac will check " + ReleaseCatalog.source(source?.id ?? "agentmeter") + " for this application.")
-      Text("AgentMeter keeps your machine IDs and installed version list private. Checking versions does not install software.")
+      if let source {
+        Text(verbatim:source.checkHint ?? UpdateCenter.checkHint(source.id))
+      } else {
+        Text(verbatim:checks.report?.center?.checkHint ?? UpdateCenter.checkHint())
+      }
+      Text("Checking versions does not install software.")
       if review.target.machine != nil && checks.report?.center?.canInspect == true {
         Text("Request the current software inventory from \(review.target.label) using Insights access.")
       }
@@ -771,6 +934,8 @@ struct DiagnosticReviewView:View {
         Label(start.host,systemImage:"desktopcomputer").fontWeight(.semibold)
         Text(verbatim:start.item.name + " · Installed " + start.installed).monospacedDigit()
         Text(verbatim:start.detail).fixedSize(horizontal:false,vertical:true)
+        Text("Recheck the version to confirm installation.")
+          .font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
       }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
     case .package(let update):
       Text(verbatim:update.title).font(.title2.bold())
@@ -787,8 +952,8 @@ struct DiagnosticReviewView:View {
       explanation
       HStack {
         Spacer()
-        Button("Cancel") { checks.review = nil }.keyboardShortcut(.cancelAction)
-        Button(action) { checks.confirm(review) }.buttonStyle(.borderedProminent)
+        Button("Cancel") { checks.review = nil }.buttonStyle(UpdateActionStyle()).keyboardShortcut(.cancelAction)
+        Button(action) { checks.confirm(review) }.buttonStyle(UpdateActionStyle(primary:true))
           .disabled(checks.busy || !checks.current)
       }
     }.padding(22).frame(width:526).fixedSize(horizontal:false,vertical:true).background(ink)
@@ -798,6 +963,21 @@ struct DiagnosticReviewView:View {
     DiagnosticReviewLayout(scale:scale) {
       prompt.scaleEffect(scale,anchor:.topLeading)
     }.contrast(contrast || systemContrast == .increased ? 1.18:1)
+  }
+}
+
+/// The whole visible control is a keyboard-accessible, independent target.
+private struct UpdateActionStyle:ButtonStyle {
+  var primary = false
+  var minimumWidth:CGFloat = 96
+  @Environment(\.isEnabled) private var enabled
+  func makeBody(configuration:Configuration) -> some View {
+    configuration.label.font(.callout.weight(.semibold))
+      .foregroundStyle(primary ? accent:primaryText)
+      .padding(.horizontal,12).frame(minWidth:minimumWidth,minHeight:44)
+      .contentShape(Rectangle())
+      .modifier(DashboardControlSurface(selected:primary,pressed:configuration.isPressed,raised:true))
+      .opacity(enabled ? 1:0.55)
   }
 }
 
@@ -833,13 +1013,17 @@ private extension UpdateSource {
 private struct UpdateGuideButton:View {
   @ObservedObject var checks:DiagnosticsModel
   let item:UpdateSource
+  var onRow = false
   var body:some View {
     if let address = item.guideURL {
-      Button(item.guideLabel,systemImage:"arrow.up.right.square") { checks.guide(item) }
-        .buttonStyle(.bordered).disabled(checks.busy)
+      Button(item.guideLabel,systemImage:"arrow.up.right.square") {
+        if onRow { checks.perform(.guide,for:item) } else { checks.guide(item) }
+      }
+        .buttonStyle(UpdateActionStyle(minimumWidth:onRow ? 144:96)).disabled(checks.busy || checks.historical)
         .help("Open " + address.absoluteString + " on this Mac.")
         .accessibilityLabel(Text(verbatim:item.guideLabel + " for " + item.name))
-        .accessibilityHint("Opens the official site on this Mac.")
+        .accessibilityHint("Opens the official site here. Finish the update on " + checks.target.label + ".")
+        .accessibilityIdentifier("diagnostics.guide." + item.id)
     }
   }
 }
@@ -851,9 +1035,12 @@ private struct UpdateOptions:View {
   @ViewBuilder private var buttons:some View {
     if item.canCheck && !checks.historical {
       Button("Check " + item.name + "…") { checks.request(.check(item)) }
-        .help("Check only this release source.")
+        .help(item.checkHint ?? "Check only this release source.")
     }
-    if !item.guideOnRow { UpdateGuideButton(checks:checks,item:item) }
+    if !checks.historical,checks.rowAction(item) != .guide,
+       !item.app || checks.report?.update != nil || !["available","unsupported"].contains(item.state) {
+      UpdateGuideButton(checks:checks,item:item)
+    }
     if !checks.historical,item.latest != nil,item.canDefer || item.deferredUntil != nil {
       Button(item.deferredUntil == nil ? "Set aside for 24 hours":"Restore update") { checks.setAside(item) }
         .help("Change how this version is shown on this Mac for " + checks.target.label + ".")
@@ -875,14 +1062,15 @@ private struct UpdateOptions:View {
       if !item.guidance.isEmpty && item.guidance != item.detail {
         Text(verbatim:item.guidance).foregroundStyle(soft)
       }
-      if !item.startHint.isEmpty,item.startHint != item.guidance,item.startHint != item.detail {
+      if !item.startHint.isEmpty,item.startHint != item.guidance,item.startHint != item.detail,
+         item.startHint != item.updateReason {
         Text(verbatim:item.startHint).foregroundStyle(soft)
       }
       if !item.timeLabel.isEmpty { Text(verbatim:item.timeLabel).font(.caption).foregroundStyle(soft) }
       ViewThatFits(in:.horizontal) {
         HStack(spacing:9) { buttons }.fixedSize()
         VStack(alignment:.leading,spacing:7) { buttons }
-      }.controlSize(.small).disabled(checks.busy)
+      }.buttonStyle(UpdateActionStyle()).disabled(checks.busy)
     }.font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
       .frame(maxWidth:.infinity,alignment:.leading)
   }
@@ -896,31 +1084,91 @@ private struct UpdateTool:View {
   private var label:String {
     [item.name,item.versions,item.status].compactMap { $0 }.joined(separator:", ")
   }
+  private var status:some View {
+    Label(item.status,systemImage:item.statusSymbol).font(.callout.weight(.medium)).foregroundStyle(item.color)
+  }
+  @ViewBuilder private var heading:some View {
+    HStack(spacing:12) {
+      AIAppMark(id:item.id,size:28)
+      ViewThatFits(in:.horizontal) {
+        HStack(spacing:10) {
+          Text(verbatim:item.name).fontWeight(.medium).fixedSize()
+          if let version = item.versions { Text(verbatim:version).monospacedDigit().foregroundStyle(soft).fixedSize() }
+          Spacer(minLength:8)
+          status.fixedSize()
+        }
+        VStack(alignment:.leading,spacing:3) {
+          Text(verbatim:item.name).fontWeight(.medium)
+          if let version = item.versions { Text(verbatim:version).monospacedDigit().foregroundStyle(soft) }
+          status
+        }.fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
+      }
+    }
+  }
+  @ViewBuilder private func primary(_ action:ToolRowAction) -> some View {
+    switch action {
+    case .start:
+      Button(item.startLabel) { checks.perform(.start,for:item) }
+        .buttonStyle(UpdateActionStyle(primary:true,minimumWidth:144))
+        .help(item.startHint)
+        .accessibilityLabel(Text(verbatim:item.startLabel + " " + item.name + " on " + checks.target.label))
+        .accessibilityIdentifier("diagnostics.start." + item.id)
+    case .guide:
+      UpdateGuideButton(checks:checks,item:item,onRow:true)
+    case .recheck:
+      Button("Recheck version",systemImage:"arrow.clockwise") { checks.perform(.recheck,for:item) }
+        .buttonStyle(UpdateActionStyle(minimumWidth:144))
+        .accessibilityLabel("Recheck " + item.name + " on " + checks.target.label)
+        .accessibilityIdentifier("diagnostics.recheck." + item.id)
+    case .check:
+      Button("Check release…") { checks.perform(.check,for:item) }
+        .buttonStyle(UpdateActionStyle(minimumWidth:144))
+        .accessibilityLabel("Check the public release of " + item.name)
+    }
+  }
+
+  @ViewBuilder private func context(_ action:ToolRowAction?) -> some View {
+    let feedback = checks.toolResults[item.id]
+    VStack(alignment:.leading,spacing:5) {
+      if let feedback {
+        Text(verbatim:feedback.title).fontWeight(.semibold)
+          .foregroundStyle(feedback.warning ? Color.orange:accent)
+        Text(verbatim:feedback.detail)
+      }
+      if !checks.historical,let until = checks.retryDate(item),until > epoch() {
+        Label("Recently requested · Earliest retry " +
+          dateAt(until).formatted(date:.omitted,time:.standard) + ".",systemImage:"clock")
+      } else if action == .guide,feedback == nil {
+        let reason = item.updateReason.isEmpty ? item.startHint:item.updateReason
+        let instruction = reason.isEmpty ? "Use the app’s updater or the publisher’s installer." : reason
+        Text(verbatim:checks.target.machine == nil ? instruction : checks.target.label + " · " + instruction)
+      } else if action == .start,!item.updateReason.isEmpty,feedback == nil {
+        Text(verbatim:item.updateReason)
+      }
+      if action != .recheck,item.detected,
+         item.installed == "Unknown" || (feedback != nil && (feedback?.stage != .observed || feedback?.before == item.installed)) {
+        Button("Recheck version",systemImage:"arrow.clockwise") { checks.recheck() }
+          .buttonStyle(UpdateActionStyle()).disabled(checks.busy)
+          .accessibilityLabel("Recheck " + item.name + " on " + checks.target.label)
+      }
+    }
+    .font(.callout).foregroundStyle(soft).textSelection(.enabled)
+    .fixedSize(horizontal:false,vertical:true)
+    .padding(.leading,48).padding(.trailing,8)
+  }
 
   var body:some View {
+    let action = checks.rowAction(item)
     VStack(alignment:.leading,spacing:0) {
       HStack(spacing:10) {
         DiagnosticDisclosureHeader(expanded:selected,toggle:{ expanded = selected ? nil:item.id }) {
-          HStack(spacing:12) {
-            AIAppMark(id:item.id,size:28)
-            Text(verbatim:item.name).fontWeight(.medium)
-            if let version = item.versions { Text(verbatim:version).monospacedDigit().foregroundStyle(soft) }
-            Spacer(minLength:8)
-            Label(item.status,systemImage:item.statusSymbol).font(.callout.weight(.medium)).foregroundStyle(item.color)
-          }
+          heading
         }.accessibilityLabel(Text(verbatim:label))
           .accessibilityHint(selected ? "Hide update guidance and actions.":"Show update guidance and actions.")
           .accessibilityIdentifier("diagnostics.details." + item.id)
-        if checks.canStart(item) {
-          Button(item.startLabel) { checks.prepareStart(item) }
-            .buttonStyle(.bordered).fixedSize().controlSize(.large).disabled(checks.busy)
-            .help(item.startHint)
-            .accessibilityLabel(Text(verbatim:item.startLabel + " " + item.name + " on " + checks.target.label))
-            .accessibilityIdentifier("diagnostics.start." + item.id)
-        } else if item.guideOnRow {
-          UpdateGuideButton(checks:checks,item:item).controlSize(.large).fixedSize()
-        }
+        if let action { primary(action).fixedSize().disabled(checks.busy) }
       }
+      context(action)
       if selected {
         UpdateOptions(checks:checks,item:item).padding(.vertical,12).padding(.leading,47).padding(.trailing,8)
       }
@@ -953,7 +1201,7 @@ private struct UpdateHistory:View {
               Button("Discard…") { checks.prepare(.discard,record:item) }
                 .accessibilityLabel("Discard AgentMeter \(item.version)")
             }
-          }.disabled(checks.busy)
+          }.buttonStyle(UpdateActionStyle()).disabled(checks.busy)
         }
       }.padding(.top,6)
     }
@@ -1009,12 +1257,19 @@ struct UpdateCenterView:View {
               $0.asset == update.asset && $0.version == update.version
           }) {
             Button("Resume update…") { checks.prepare(.resume,record:saved) }
-              .buttonStyle(.borderedProminent).disabled(checks.busy)
+              .buttonStyle(UpdateActionStyle(primary:true)).disabled(checks.busy)
           } else {
-            Button("Review update…") { checks.request(.package(update)) }.buttonStyle(.borderedProminent)
+            Button("Review update…") { checks.request(.package(update)) }.buttonStyle(UpdateActionStyle(primary:true))
               .disabled(checks.busy).help("Review the AgentMeter version, package and checksum before downloading.")
           }
+        } else if !checks.historical,source.deferredUntil == nil,["available","unsupported"].contains(source.state) {
+          UpdateGuideButton(checks:checks,item:source)
         }
+      }
+      if !checks.historical,report.update == nil,source.deferredUntil == nil,
+         ["available","unsupported"].contains(source.state) {
+        Text(verbatim:source.updateReason.isEmpty ? source.detail:source.updateReason)
+          .font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
       }
       DisclosureGroup("Details & options",isExpanded:$appDetails) {
         UpdateOptions(checks:checks,item:source).padding(.top,8)
@@ -1048,26 +1303,16 @@ struct UpdateCenterView:View {
           Spacer(minLength:4)
           if checks.busy { ProgressView().controlSize(.small) }
           if checks.historical || !value.canCheck {
-            Button("Recheck inventory",systemImage:"arrow.clockwise") { checks.recheck() }.disabled(checks.busy)
+            Button("Recheck inventory",systemImage:"arrow.clockwise") { checks.recheck() }
+              .buttonStyle(UpdateActionStyle()).disabled(checks.busy)
           } else {
             Button("Check all…",systemImage:"arrow.clockwise") { checks.request(.check(nil)) }
-              .buttonStyle(.borderedProminent).disabled(checks.busy)
-              .help("Review a check of the public release sources.")
+              .buttonStyle(UpdateActionStyle(primary:true)).disabled(checks.busy)
+              .help(value.checkHint ?? "Review a check of the public release sources.")
           }
         }.padding(.vertical,3)
         if !checks.outcome.isEmpty {
           Text(verbatim:checks.outcome).textSelection(.enabled).fixedSize(horizontal:false,vertical:true).modifier(Panel())
-        }
-        if let result = checks.toolResult {
-          HStack(spacing:12) {
-            VStack(alignment:.leading,spacing:4) {
-              Label(result.title,systemImage:result.uncertain ? "questionmark.circle":"arrow.up.circle")
-                .foregroundStyle(result.uncertain ? Color.orange:accent).fontWeight(.semibold)
-              Text(verbatim:result.detail).font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-            }
-            Spacer()
-            Button("Recheck version",systemImage:"arrow.clockwise") { checks.recheck() }.disabled(checks.busy)
-          }.modifier(Panel())
         }
         if let note = value.note.isEmpty ? report.requirement:value.note {
           Text(verbatim:note).font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
@@ -1076,6 +1321,10 @@ struct UpdateCenterView:View {
         if !value.tools.isEmpty {
           VStack(alignment:.leading,spacing:5) {
             Text("Detected tools").font(.headline).accessibilityAddTraits(.isHeader).padding(.bottom,3)
+            if checks.target.machine != nil,value.tools.contains(where:{ checks.rowAction($0) == .guide }) {
+              Text("Publisher links open on this Mac. Finish manual updates on " + report.host + ".")
+                .font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+            }
             list(value.tools)
           }.modifier(Panel())
         }

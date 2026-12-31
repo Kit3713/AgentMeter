@@ -78,7 +78,10 @@ enum WindowsToolUpgrade {
     #if os(Windows)
     let (program,args) = try reviewed(id,installed:installed,lookup:{ candidate(id) },inspect:catalog)
     let task = try process(program,args)
-    do { try task.run() } catch { throw ToolUpdate.unavailable }
+    try ToolUpdate.request { completed in
+      task.terminationHandler = { completed($0.terminationStatus) }
+      try task.run()
+    }
     #else
     throw ToolUpdate.unavailable
     #endif

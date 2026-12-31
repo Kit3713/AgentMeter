@@ -77,6 +77,14 @@ enum DeveloperTools {
     #elseif os(Linux)
     for (id,v) in LinuxToolInventory.versions(home:home,roots:roots) { use(id,v) }
     #endif
+    #if os(macOS) || os(Linux)
+    // Only consider fixed Homebrew prefixes after the owning native
+    // launchers. Never borrow another installation's version for Unknown.
+    for root in prefixes.prefix(8) {
+      use("agy",linkedCask("agy",under:root))
+      use("grok",linkedCask("grok",under:root))
+    }
+    #endif
     #if !os(macOS)
     for root in Array(applications.prefix(4)) + [home.appendingPathComponent("Applications",isDirectory:true)] where isRoot(root) {
       use("ollama",bundle(root,"Ollama",identifiers:["com.electron.ollama","com.ollama.ollama"]))
@@ -228,6 +236,41 @@ enum DeveloperTools {
           let value = version(String(release.dropLast(suffix.count+1))),
           ["bin/codex","codex","bin/codex.exe","codex.exe"].contains(where:{ executable(target.appendingPathComponent($0),under:home) }) else { return nil }
     return value
+  }
+
+  /// https://github.com/Homebrew/homebrew-cask/blob/main/Casks/a/antigravity-cli.rb
+  /// https://github.com/Homebrew/homebrew-cask/blob/main/Casks/g/grok-build.rb
+  /// The active command, staged executable and installation receipt must
+  /// identify the same release. Discovery never authorizes a native updater.
+  static func linkedCask(_ id:String,under root:URL) -> String? {
+    guard id == "agy" || id == "grok",
+          let target = link(root.appendingPathComponent("bin/"+id),under:root) else { return nil }
+    let base = root.appendingPathComponent("Caskroom/"+(id == "agy" ? "antigravity-cli" : "grok-build"))
+    guard target.pathComponents.starts(with:base.pathComponents) else { return nil }
+    let path = Array(target.pathComponents.dropFirst(base.pathComponents.count))
+    guard (2...3).contains(path.count),path[0].utf8.count <= 48,
+          executable(target,under:root), let data = read(base.appendingPathComponent(".metadata/INSTALL_RECEIPT.json"),under:root),
+          let metadata = try? JSONSerialization.jsonObject(with:data) as? ObjectMap,
+          let source = metadata["source"] as? ObjectMap,source["tap"] as? String == "homebrew/cask",
+          source["version"] as? String == path[0] else { return nil }
+    let parts = path[0].split(separator:",",omittingEmptySubsequences:false)
+    guard let raw = parts.first,let release = version(String(raw)), release == raw,
+          release.split(separator:".").count == 3 else { return nil }
+    if id == "agy" {
+      guard parts.count == 2,(1...20).contains(parts[1].utf8.count),
+            parts[1].utf8.allSatisfy({ (48...57).contains($0) }),
+            path.dropFirst().elementsEqual([".homebrew-command-wrappers","agy"]),
+            executable(base.appendingPathComponent(path[0]+"/antigravity"),under:root) else { return nil }
+    } else {
+      #if os(macOS)
+      let os = "macos"
+      #else
+      let os = "linux"
+      #endif
+      guard parts.count == 1, path.count == 2, release.hasPrefix("2."),
+            ["aarch64","x86_64"].contains(where:{ path[1] == "agent-host-\(release)-\(os)-\($0)" }) else { return nil }
+    }
+    return release
   }
 
   static func brew(_ target:URL,tool:String,binary:String,roots:[URL]) -> String? {

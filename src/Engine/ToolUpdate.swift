@@ -10,7 +10,8 @@ import Glibc
 enum ToolUpdate {
   static let unavailable = EngineFailure("No verified updater for this installation. Recheck the computer or use the publisher’s instructions.",2)
   static let changed = EngineFailure("The installation or review changed. Check this computer and review the update again.",2)
-  static let duplicate = EngineFailure("An update for this tool was just requested. Recheck the installed version before trying again.",2)
+  static let retryInterval = 120
+  private static var starts:URL { support.appendingPathComponent("tool-starts.json") }
   static let native:Set<String> = ["agy","grok","claude"]
   static let casks = ["codex":"codex","claude":"claude-code"]
   static let formulas = ["gemini":"gemini-cli","llama.cpp":"llama.cpp","ollama":"ollama"]
@@ -53,6 +54,8 @@ enum ToolUpdate {
   static func action(_ id:String) throws -> (installed:String,method:String) {
     guard validID(id), !StorageDevices.isolated, let installed = DeveloperTools.installed()[id],
           let launch = resolve(id,installed:installed,verify:true) else { throw unavailable }
+    let now = epoch()
+    try requireReady(retries(at:now)[id],now:now)
     return (installed,launch.method)
   }
 
@@ -189,25 +192,50 @@ enum ToolUpdate {
       env["HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK"] = "1"
     }
     worker.environment = env
-    do { try worker.run() } catch { throw unavailable }
+    try request { done in
+      worker.terminationHandler = { done($0.terminationStatus) }
+      try worker.run()
+    }
     #else
     throw unavailable
     #endif
   }
 
+  // Reads use the last atomic snapshot. Only reserve() can change it.
+  // A duplicate or a version recheck must never extend the waiting period.
+  private static func reservations() throws -> [String:Int] {
+    guard IndexMetadata(starts.path) != nil else { return [:] }
+    guard let data = HubRole.limited(starts,8192),
+          let rows = try? JSONDecoder().decode([String:Int].self,from:data),
+          rows.allSatisfy({ validID($0.key) && (1...4_102_444_800).contains($0.value) })
+    else { throw unavailable }
+    return rows
+  }
+
+  static func retries(at now:Int) -> [String:Int] {
+    guard (1...4_102_444_800).contains(now),let rows = try? reservations() else { return [:] }
+    return rows.filter { $0.value <= now && $0.value > now-retryInterval }
+      .mapValues { $0 + retryInterval }
+  }
+
+  static func requireReady(_ deadline:Int?,now:Int) throws {
+    guard let deadline,deadline > now else { return }
+    let seconds = deadline-now
+    guard seconds <= retryInterval else {
+      throw EngineFailure("The last update request has a future timestamp. Check the computer’s clock and recheck the installation.",2)
+    }
+    let wait = seconds == 1 ? "1 second" : "\(seconds) seconds"
+    throw EngineFailure("An update was requested recently. Recheck the installed version. You can review another request in \(wait).",2)
+  }
+
   /// Local and Fleet dispatches share a guard, including concurrent clients.
   static func reserve(_ id:String,now:Int) throws {
     guard validID(id),(1...4_102_444_800).contains(now) else { throw unavailable }
-    let file = support.appendingPathComponent("tool-starts.json")
+    let file = starts
     try ensureSupport()
     try IndexLease.withLock(file,waitMilliseconds:1500) {
-      var recent = [String:Int]()
-      if IndexMetadata(file.path) != nil {
-        guard let data = HubRole.limited(file,8192),let prior = try? JSONDecoder().decode([String:Int].self,from:data),
-              prior.allSatisfy({ validID($0.key) && (1...4_102_444_800).contains($0.value) }) else { throw unavailable }
-        recent = prior.filter { $0.value > now-120 }
-      }
-      guard recent[id] == nil else { throw duplicate }
+      var recent = try reservations().filter { $0.value > now-retryInterval }
+      try requireReady(recent[id].map { $0 + retryInterval },now:now)
       recent[id] = now
       try HubRole.write(JSONEncoder().encode(recent),file)
     }

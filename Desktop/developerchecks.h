@@ -248,13 +248,43 @@ private:
     static bool deferred(const QJsonObject &entry) {
         return entry.value("deferredUntil").toInteger()>QDateTime::currentSecsSinceEpoch();
     }
-    void toolActions(QVBoxLayout *layout,const QJsonObject &item) {
+    QPushButton *publisherGuide(const QJsonObject &item) {
+        const auto id=item.value("id").toString(),name=item.value("name").toString();
+        const auto caption=item.value("guideLabel").toString(tr("Publisher guide"));
+        auto *guide=button("guide-"+id,caption,[this,item]{actions.visit(item);});
+        const auto hint=actions.remote
+            ? tr("Opens in this computer’s browser. Finish the update on %1.").arg(actions.name)
+            : tr("Opens the publisher’s instructions in this computer’s browser.");
+        guide->setToolTip(Qt::convertFromPlainText(hint+"\n"+item.value("guideURL").toString()));
+        guide->setAccessibleDescription(hint);
+        guide->setAccessibleName(tr("%1 · %2 · %3").arg(caption,name,actions.name));
+        guide->setMinimumHeight(typeSize(44));
+        return guide;
+    }
+    QPushButton *checkVersion(const QJsonObject &item) {
+        const auto id=item.value("id").toString();
+        const auto caption=item.value("state")=="unchecked" ? tr("Check release…") : tr("Check again");
+        auto *check=button("check-"+id,caption,[this,item]{actions.check(item);});
+        check->setMinimumHeight(typeSize(40));
+        check->setAccessibleName(tr("Check for %1 updates · %2").arg(item.value("name").toString(),actions.name));
+        check->setAccessibleDescription(item.value("checkHint").toString());
+        return check;
+    }
+    QPushButton *recheckVersion(const QJsonObject &item) {
+        auto *action=button("recheck-"+item.value("id").toString(),tr("Recheck version"),[this]{actions.inspect();});
+        action->setAccessibleName(tr("Recheck version · %1 · %2").arg(item.value("name").toString(),actions.name));
+        action->setAccessibleDescription(tr("Read the installed version on %1 without starting another update.").arg(actions.name));
+        action->setMinimumHeight(typeSize(44));
+        return action;
+    }
+    void toolActions(QVBoxLayout *layout,const QJsonObject &item,QPushButton *visibleAction=nullptr) {
         using namespace Diagnostics;
         const auto detail=item.value("detail").toString(), guidance=item.value("guidance").toString();
         if (!detail.isEmpty()) layout->addWidget(label(detail,"toolDetail"));
         if (!guidance.isEmpty() && detail!=guidance) layout->addWidget(label(guidance));
         const auto hint=item.value("startHint").toString();
-        if (!hint.isEmpty() && !actions.historical() && hint!=guidance && hint!=detail)
+        if (!hint.isEmpty() && !actions.historical() && hint!=guidance && hint!=detail &&
+            hint!=item.value("updateReason").toString())
             layout->addWidget(label(hint,"toolStartHint"));
         const auto check=item.value("checkedAt").toInteger(), failed=item.value("failedAt").toInteger();
         QStringList evidence;
@@ -262,25 +292,19 @@ private:
         if (failed>0 && failed>=check) evidence<<tr("Check failed %1").arg(Diagnostics::time(failed));
         if (deferred(item)) evidence<<tr("Deferred until %1").arg(Diagnostics::time(item.value("deferredUntil").toInteger()));
         if (!evidence.isEmpty()) layout->addWidget(label(evidence.join(" · ")));
-        if (actions.historical()) return;
+        if (actions.historical() || item.value("state")=="historical") return;
         const auto id=item.value("id").toString();
-        const auto name=item.value("name").toString();
+        const auto visible=visibleAction ? visibleAction->objectName():QString();
         auto *bar=new AdaptiveRow(610);
-        if (actions.canCheck(item)) {
-            auto *check=button("check-"+id,tr("Check again"),[this,item]{actions.check(item);});
-            check->setAccessibleName(tr("Check for %1 updates").arg(name));
-            bar->row->addWidget(check,0,Qt::AlignLeading);
-        }
-        if (Actions::guide(item)) {
-            auto *guide=button("guide-"+id,item.value("guideLabel").toString(tr("Official guide")),[this,item]{actions.visit(item);});
-            guide->setToolTip(tr("Open in this computer’s browser\n%1").arg(item.value("guideURL").toString()));
-            guide->setAccessibleName(tr("%1 · %2").arg(name,guide->text()));
-            bar->row->addWidget(guide,0,Qt::AlignLeading);
-        }
-        if (deferred(item) || item.value("canDefer").toBool()) {
+        if (actions.canCheck(item) && visible!="check-"+id)
+            bar->row->addWidget(checkVersion(item),0,Qt::AlignLeading);
+        if (actions.canGuide(item) && visible!="guide-"+id)
+            bar->row->addWidget(publisherGuide(item),0,Qt::AlignLeading);
+        if (!actions.cacheOnly && (deferred(item) || item.value("canDefer").toBool())) {
             auto *later=button("defer-"+id,deferred(item) ? tr("Restore") : tr("Remind me later"),[this,item]{actions.defer(item);});
+            later->setMinimumHeight(typeSize(40));
             later->setToolTip(tr("Move this release into Deferred for 24 hours, or restore it now. This changes only your view of %1.").arg(actions.name));
-            later->setAccessibleName(name+" · "+later->text());
+            later->setAccessibleName(item.value("name").toString()+" · "+later->text());
             bar->row->addWidget(later,0,Qt::AlignLeading);
         }
         if (!bar->row->count()) { delete bar; return; }
@@ -291,34 +315,68 @@ private:
         const auto installed=item.value("installed").toString(), latest=item.value("latest").toString();
         const auto state=item.value("state").toString();
         QStringList versions;
-        if (item.value("installedUnknown").toBool()) versions<<tr("Version unknown");
+        if (installed=="Unknown" || item.value("installedUnknown").toBool()) versions<<tr("Version unknown");
         else if (!installed.isEmpty()) versions<<tr("Installed %1").arg(installed);
         if (!latest.isEmpty() && state!="current") versions<<tr("Latest %1").arg(latest);
         const auto id=item.value("id").toString(),name=item.value("name").toString();
-        const auto result=actions.historical() ? QJsonObject{}:actions.toolOutcomes.value(id);
+        const bool historical=actions.historical() || state=="historical";
+        const auto result=historical ? QJsonObject{}:actions.toolOutcomes.value(id);
+        const auto retry=historical ? 0:actions.retryAt(item);
+        const bool detected=item.value("detected").toBool() && !deferred(item);
+        const bool eligible=detected && !historical &&
+                            state!="current" && state!="ahead" && !actions.cacheOnly;
+        const bool recent=retry>0 || Diagnostics::Actions::waiting(result);
+        QString reason=eligible ? item.value("updateReason").toString().trimmed():QString();
+        auto status=historical ? tr("At capture"):item.value("status").toString();
+        if (recent) {
+            const auto outcome=result.value("state");
+            status=outcome=="started" ? tr("Updater started") : outcome=="uncertain" ? tr("Check manually") :
+                   outcome=="blocked" ? tr("Recheck needed") : tr("Recent request");
+            if (retry>0) {
+                const auto local=QLocale().toString(QDateTime::fromSecsSinceEpoch(retry),"d MMM HH:mm:ss t");
+                if (reason.isEmpty()) reason=tr("An update was requested recently.");
+                reason+=" "+tr("Retry after %1.").arg(local);
+            }
+        }
         QPushButton *action=nullptr;
-        if (!result.isEmpty()) {
-            action=button("recheck-"+id,tr("Recheck version"),[this]{actions.inspect();});
-        } else if (actions.canStart(item)) {
+        if (detected && (recent || historical) && actions.canInspect()) {
+            action=recheckVersion(item);
+        } else if (!recent && actions.canStart(item)) {
             action=button("start-"+id,item.value("startLabel").toString(),[this,item]{actions.startTool(item);},true);
             const auto hint=item.value("startHint").toString();
             action->setAccessibleDescription(hint);
             action->setToolTip(Qt::convertFromPlainText(hint));
+        } else if (!recent && eligible && actions.canGuide(item)) {
+            action=publisherGuide(item);
+            if (reason.isEmpty()) reason=item.value("startHint").toString();
+            if (actions.remote) versions<<tr("Finish on %1").arg(actions.name);
+        } else if (!recent && eligible && actions.canCheck(item)) {
+            action=checkVersion(item);
+        } else if (eligible && actions.canInspect()) {
+            action=recheckVersion(item);
         }
         if (action) {
             action->setAccessibleName(tr("%1 · %2 · %3").arg(action->text(),name,actions.name));
-            action->setMinimumHeight(typeSize(40));
+            action->setMinimumHeight(typeSize(44));
         }
-        auto *body=Diagnostics::disclosure(layout,expanded,"tool-"+id,name,versions.join(" · "),
-              actions.historical() ? tr("At capture") : item.value("status").toString(),
-              actions.historical() ? "historical":state,action);
-        toolActions(body,item);
+        QString subtitle=versions.join(" · ");
+        if (!reason.isEmpty()) subtitle+=(subtitle.isEmpty()?QString():"\n")+reason;
+        auto *body=Diagnostics::disclosure(layout,expanded,"tool-"+id,name,subtitle,status,
+              historical ? "historical":recent ? "info":state,action);
+        toolActions(body,item,action);
         if (!result.isEmpty()) {
-            auto *note=Diagnostics::label(result.value("title").toString()+" · "+result.value("detail").toString(),
-                                          "toolOutcome-"+id);
-            note->setContentsMargins(11,1,11,8);
-            if (result.value("state")!="started") note->setStyleSheet("color:"+warning.name()+";");
-            layout->addWidget(note);
+            auto text=result.value("title").toString()+" · "+result.value("detail").toString();
+            const auto phase=result.value("state");
+            if (phase=="blocked") text+=" "+tr("Recheck the installed version before trying again.");
+            auto *note=Diagnostics::label(text,(phase=="observed" ? "toolObserved-" : "toolOutcome-")+id);
+            if (phase=="blocked" || phase=="uncertain") note->setStyleSheet("color:"+warning.name()+";");
+            auto *followup=new Diagnostics::AdaptiveRow(520);
+            followup->row->setContentsMargins(11,1,0,8);
+            followup->row->addWidget(note,1);
+            if (actions.canInspect() && (!action || action->objectName()!="recheck-"+id) &&
+                (phase=="guided" || (phase=="observed" && result.value("before")==item.value("installed"))))
+                followup->row->addWidget(recheckVersion(item),0,Qt::AlignLeading|Qt::AlignVCenter);
+            layout->addWidget(followup);
         }
     }
     void history(QVBoxLayout *layout) {
@@ -375,9 +433,15 @@ private:
             card->addWidget(download,0,Qt::AlignLeading);
         }
         if (!app.isEmpty()) {
+            const auto state=app.value("state");
+            const bool external=!offer && !deferred(app) && actions.canGuide(app) &&
+                                (state=="available" || state=="unsupported");
+            auto *guide=external ? publisherGuide(app):nullptr;
+            const auto location=external && actions.remote ? tr("Finish on %1").arg(actions.name):QString();
             auto *details=disclosure(card,expanded,"tool-agentmeter",tr("Release details"),
-                deferred(app) ? tr("Deferred until %1").arg(Diagnostics::time(app.value("deferredUntil").toInteger())) : QString());
-            toolActions(details,app);
+                deferred(app) ? tr("Deferred until %1").arg(Diagnostics::time(app.value("deferredUntil").toInteger())) : location,
+                {},{},guide);
+            toolActions(details,app,guide);
         }
         const auto receipt=actions.receipt;
         if (!actions.remote && !receipt.isEmpty()) {

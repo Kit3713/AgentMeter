@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import XCTest
 @testable import AgentMeterEngine
@@ -92,5 +93,46 @@ final class WindowsToolUpgradeTests:XCTestCase {
     try FleetFixtures.isolated {
       XCTAssertFalse(Upgrade.supports("codex",installed:"1.2.3"))
     }
+  }
+
+  func testRapidFailureIsBlockedAndCannotReuseTheReview() throws {
+    try FleetFixtures.isolated {
+      let now = 1_800_000_000
+      typealias Review = ToolUpdateCommand
+      let inspect:(String) throws -> (String,ToolUpdate.Launch) = { _ in ("1.0.116",ToolUpdate.Launch("winget")) }
+      var requests = 0
+      let launch:(Review.Receipt) throws -> Void = { _ in
+        try ToolUpdate.request { done in
+          requests += 1
+          done(Int32(bitPattern:0x8a150000))
+        }
+      }
+      let preview = try Review.local(Review.Options(["--start","grok","--json"]),now:now,
+                                     inspect:inspect,launch:launch)
+      XCTAssertEqual(requests,0)
+      let approved = try Review.Options(["--start","grok","--review",preview.id,"--apply","--json"])
+      XCTAssertThrowsError(try Review.local(approved,now:now+1,inspect:inspect,launch:launch)) { error in
+        XCTAssertEqual((error as? EngineFailure)?.code,2)
+        XCTAssertTrue(error.localizedDescription.contains("exited unsuccessfully"))
+      }
+      XCTAssertEqual(Review.recent(now:now+1).first?.state,.blocked)
+      XCTAssertThrowsError(try Review.local(approved,now:now+2,inspect:inspect,launch:launch))
+      XCTAssertEqual(requests,1)
+    }
+  }
+
+  func testLaunchErrorImmediateSuccessAndLateExitRemainDistinct() throws {
+    XCTAssertThrowsError(try ToolUpdate.request { _ in throw EngineFailure("private launch detail") }) { error in
+      XCTAssertEqual((error as? EngineFailure)?.message,ToolUpdate.unavailable.message)
+    }
+    XCTAssertNoThrow(try ToolUpdate.request { done in done(0) })
+    XCTAssertThrowsError(try ToolUpdate.request { done in done(1) })
+    var later:(@Sendable (Int32) -> Void)?
+    let started = DispatchTime.now()
+    try ToolUpdate.request { later = $0 }
+    XCTAssertGreaterThanOrEqual(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds,200_000_000)
+    // A delayed result is unconfirmed. It must not change a later request.
+    try XCTUnwrap(later)(2)
+    XCTAssertNoThrow(try ToolUpdate.request { done in done(0) })
   }
 }

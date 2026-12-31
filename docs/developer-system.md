@@ -31,7 +31,7 @@ agentmeter doctor --machine studio --refresh --json
 agentmeter update --refresh
 ```
 
-The first two commands query the same 22 fixed public release sources from the viewing computer. The selected reporter supplies its own supported version and driver fields if authorized. The catalog request sends no installed-version list or machine report. Like any direct web request, it exposes the requesting connection’s address to the publisher.
+The first two commands query the same [28 fixed public release feeds](../src/Engine/ReleaseHTTP.swift) from the viewing computer. The selected reporter supplies its own supported version and driver fields if authorized. The catalog request sends no installed-version list or machine report. Like any direct web request, it exposes the requesting connection’s address to the publisher.
 
 | Software | Public reference |
 | --- | --- |
@@ -41,7 +41,9 @@ The first two commands query the same 22 fixed public release sources from the v
 | LM Studio | Version in the official download page’s changelog link |
 | Visual Studio Code | Microsoft’s stable version list |
 | Cursor | Cursor’s stable Apple silicon release for Mac comparisons |
-| Antigravity, Antigravity IDE, Antigravity CLI, Grok CLI, Claude Desktop, Gemini Desktop and ChatGPT | Matching [Homebrew cask metadata](https://formulae.brew.sh/docs/api/) on the Mac comparison channel only. A package listing can lag an app’s internal updater. |
+| [Grok CLI](https://docs.grok.com/build/whats-new) | xAI’s legacy stable (1.x), unified (2.x) and unified Windows (2.x) feeds. Choose using installed release and OS. |
+| [Antigravity CLI](https://antigravity.google/cli/install.sh) | Google’s release manifests for Mac and Linux on arm64 or x86-64, and Windows on x86-64. Select by OS and CPU. Verify the manifest’s artifact name, version and digest format. The check downloads no installer. |
+| Antigravity, Antigravity IDE, Claude Desktop, Gemini Desktop and ChatGPT | Matching [Homebrew cask metadata](https://formulae.brew.sh/docs/api/) on the Mac comparison channel only. A package listing can lag an app’s internal updater. |
 
 AgentMeter identifies supported installations through local metadata. A missing result can mean the tool is installed in a different location. A newer public version may belong to a different distribution channel. Check the source and installed version before deciding to update. The final command above checks GitHub for AgentMeter alone. Supported tool installations have a separate [reviewed update action](verified-updates.md#start-a-tool-update). Codex Desktop and Windsurf have no automatic release comparison in this version. A desktop app, IDE, CLI, and web account can share a brand and still have separate release numbers.
 
@@ -53,6 +55,14 @@ The [fixed ID list](../src/Engine/DeveloperDiagnostics.swift) covers AgentMeter 
 - [Shared readers](../src/Engine/DeveloperTools.swift) handle known Homebrew, npm and Python layouts. These inspections read bounded records without executing third-party version commands.
 
 The viewer uses numeric stable version components and avoids ranking incompatible release schemes. A newer entry is evidence of a published version. It cannot guarantee a compatible installer or justify a downgrade. [Parser tests](../Tests/Portable/ToolUpdateTests.swift) reject misidentified catalogs, foreign domains, malformed releases and cross-platform substitutions.
+
+## Check the Antigravity CLI on a Mac
+
+A normal inventory uses metadata and any current local receipt. An explicit **Recheck version** or `agentmeter update --tool agy --inspect` can ask a recognized, signed launcher for its version. A complete inventory recheck can do the same. A publisher refresh by itself, a privacy check and routine polling cannot request that execution.
+
+The [version reader](../src/Engine/AppleAgyVersion.swift) checks the signature, owner and file identity, uses an empty temporary home and working directory, disables automatic updates and restricts file access. Network requests, file writes and launching child tools are denied. The attempt has a two-second deadline. The reader accepts a short numeric release and checks the file identity again. If the restricted check fails, there is no unrestricted retry. A valid local receipt can supply the version for less than 24 hours while the file still matches.
+
+For a selected Mac the same step requires a live request, a compatible reporter, the administrator role, `insights` and `tool-updates`. A reader with only Insights can receive available inventory. A missing or unsupported version stays unknown. An inventory result grants no update permission.
 
 ## Read the results
 

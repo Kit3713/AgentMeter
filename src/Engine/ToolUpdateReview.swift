@@ -72,6 +72,9 @@ enum ToolUpdateCommand {
       guard let previous = try ledger().first(where:{ $0.id == key }),previous.state == .preview,
             previous.tool == tool, (previous.issued..<previous.expires).contains(now) else { throw ToolUpdate.changed }
     }
+    if request.review == nil {
+      try ToolUpdate.requireReady(ToolUpdate.retries(at:now)[tool],now:now)
+    }
     let (installed,choice) = try inspect(tool)
     guard DeveloperDiagnostics.validInstallation(tool,installed),
           ToolUpdate.validMethod(choice.method,tool:tool) else { throw ToolUpdate.unavailable }
@@ -135,7 +138,7 @@ enum ToolUpdateCommand {
       detail = "\(channel) will check its own channel and may install a new version of \(name) (\(version)). Save work first. Dependencies may change. Recheck the installed version afterward."
     case .started:
       title = "\(name) updater started on \(host)"
-      detail = "\(channel) accepted the request. Recheck the installed version after it finishes. A launch alone cannot confirm installation."
+      detail = "\(channel) launched. Recheck the installed version after it finishes. A launch alone cannot confirm installation."
     case .uncertain:
       title = "Check \(name) on \(host)"
       detail = "The update may have started. Check the installed version before reviewing another request."
@@ -158,8 +161,10 @@ enum ToolUpdateCommand {
             let host = data["host"] as? String, data["source"] as? String == "cached",data["fresh"] as? Bool == true,
             (data["freshUntil"] as? Int ?? 0) > now,(data["expiresAt"] as? Int ?? 0) > now,
             let doctor = data["doctor"] as? ObjectMap,let tools = doctor["tools"] as? [String:String],
-            let version = tools[request.tool],FleetToolUpgrade.availableTools(machine:id,now:now).contains(request.tool)
+            let version = tools[request.tool],let offer = FleetToolUpgrade.offers(machine:id,now:now)[request.tool],
+            version == offer.approval.installed
       else { throw EngineFailure(FleetToolUpgrade.requirement,2) }
+      try ToolUpdate.requireReady(offer.retryAt,now:now)
       let ticket:FleetTicket
       if let key = request.review {
         ticket = try FleetToolUpgrade.apply(machine:id,tool:request.tool,review:key,now:now)
@@ -171,7 +176,9 @@ enum ToolUpdateCommand {
       let state:Receipt.State = ticket.phase == .prepared ? .preview : (ticket.phase == .verified ? .started : .uncertain)
       let receipt = Receipt(id:ticket.id,tool:request.tool,installed:version,method:ticket.effect.after,
                             revision:"",issued:ticket.issued,state:state)
-      return render(receipt,host:host,machine:id,expires:ticket.expires)
+      var reply = render(receipt,host:host,machine:id,expires:ticket.expires)
+      reply["retryAt"] = ticket.toolRetryAt
+      return reply
     }
     let start = ProcessInfo.processInfo.systemUptime
     let record = try local(request,now:now,inspect:{ id in
@@ -183,7 +190,9 @@ enum ToolUpdateCommand {
       guard now + Int(ProcessInfo.processInfo.systemUptime-start) < record.expires else { throw ToolUpdate.changed }
       try ToolUpdate.start(record.tool,installed:record.installed,method:record.method,revision:record.revision)
     })
-    return render(record)
+    var reply = render(record)
+    if record.state != .preview { reply["retryAt"] = ToolUpdate.retries(at:epoch())[record.tool] }
+    return reply
   }
 
   static func text(_ result:ObjectMap) -> String {
@@ -191,6 +200,9 @@ enum ToolUpdateCommand {
     if result["state"] as? String == "preview",let tool = result["tool"] as? String,let id = result["id"] as? String {
       let host = (result["machineID"] as? String).map { " --machine " + $0 } ?? ""
       rows.append("After review, use agentmeter update --start \(tool)\(host) --review \(id) --apply")
+    }
+    if let until = result["retryAt"] as? Int {
+      rows.append("Next review at " + dateAt(until).formatted(date:.abbreviated,time:.standard) + ".")
     }
     return rows.joined(separator:"\n")
   }

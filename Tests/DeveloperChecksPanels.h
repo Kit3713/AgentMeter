@@ -57,21 +57,27 @@ inline QJsonObject example(const QJsonObject &machine={}) {
         {"source",host+" · Linux · "+Dashboard::Diagnostics::time(now)},{"rows",rows},
         {"notes",QJsonArray{"A missing version means the installation could not be verified."}}};
     QJsonObject payload=QJsonDocument::fromJson(R"data({
-      "updateCenter":{"title":"Update Center","summary":"3 updates available · 3 AI tools detected",
-        "support":"Synthetic health summary","canCheck":true,"canInspect":true,"available":3,"attention":1,
+      "updateCenter":{"title":"Update Center","summary":"4 updates available · 4 AI tools detected",
+        "checkHint":"Check public versions on GitHub and the approved publisher channels.",
+        "support":"Synthetic health summary","canCheck":true,"canInspect":true,"available":4,"attention":1,
         "items":[
           {"id":"agentmeter","name":"AgentMeter","kind":"app","detected":true,"state":"available",
            "status":"Update available","installed":"0.9.1","latest":"0.9.2","canCheck":true,"canDefer":true,
            "detail":"A new release is available.","guideURL":"https://github.com/Kit3713/AgentMeter/releases/latest","guideLabel":"Release notes"},
           {"id":"codex","name":"Codex CLI","kind":"tool","detected":true,"state":"available",
            "status":"Update available","installed":"1.1.0","latest":"1.2.0","canCheck":true,"canDefer":true,
-           "detail":"Review the update instructions for your installation.",
+           "detail":"Review the update instructions for your installation.","updateReason":"Follow your CLI installation channel.",
+           "checkHint":"Check the Codex CLI channel on GitHub.",
            "guideURL":"https://developers.openai.com/codex/cli/","guideLabel":"Official guide"},
           {"id":"claude","name":"Claude Code","kind":"tool","detected":true,"state":"available",
            "status":"Update available","installed":"3.1.0","latest":"3.2.0","canCheck":true,
            "canStart":true,"startHint":"Review the updater and the installed version before starting."},
           {"id":"ollama","name":"Ollama","kind":"tool","detected":true,"state":"failed",
            "status":"Check failed","installed":"0.15.1","detail":"The publisher did not respond.","canCheck":true},
+          {"id":"codex-desktop","name":"Codex Desktop","kind":"tool","detected":true,"state":"available",
+           "status":"Update available","installed":"2.0","latest":"2.1","canCheck":false,
+           "updateReason":"Use the desktop installer.","guideLabel":"Get installer…",
+           "guideURL":"https://developers.openai.com/codex/app/"},
           {"id":"gemini","name":"Gemini CLI","kind":"tool","detected":false,"state":"unknown",
            "status":"Unverified","detail":"No supported metadata."}]},
       "privacy":{"summary":"Review access for 3 AI tools","detailed":false,"canInspect":true},
@@ -95,6 +101,12 @@ inline QJsonObject example(const QJsonObject &machine={}) {
     auto claude=items[2].toObject();
     claude["startLabel"]=local ? "Update…" : "Push update…";
     items[2]=claude;
+    if (!local) {
+        auto desktop=items[4].toObject();
+        desktop["guideLabel"]="Publisher guide";
+        desktop["updateReason"]="This computer needs an administrator grant for remote updates.";
+        items[4]=desktop;
+    }
     center["items"]=items;
     center["checkedAt"]=now-3600;
     auto record=offer;
@@ -178,10 +190,17 @@ inline bool run() {
             bool invalid=false;
             QString mutation;
             qint64 deadline=0;
+            qint64 retry=0;
             void alter(const QString &value) { QMutexLocker guard(&lock); mutation=value; }
             QStringList last() { QMutexLocker guard(&lock); return calls.isEmpty()?QStringList{}:calls.last(); }
             bool correct() { QMutexLocker guard(&lock); return !invalid; }
             int count() { QMutexLocker guard(&lock); return int(calls.size()); }
+            int launches() {
+                QMutexLocker guard(&lock);
+                return int(std::count_if(calls.cbegin(),calls.cend(),[](const auto &args) {
+                    return args.contains("--start") && args.contains("--apply");
+                }));
+            }
         };
         const auto log=std::make_shared<Log>();
         auto *panel=new Panel(nullptr,machine,[=](const QStringList &args)->QJsonObject {
@@ -197,6 +216,10 @@ inline bool run() {
                 if (apply) expected<<"--review"<<review<<"--apply";
                 if (args!=expected) log->invalid=true;
                 if (!apply) log->deadline=QDateTime::currentSecsSinceEpoch()+90;
+                if (!apply && log->mutation=="duplicate") {
+                    log->retry=QDateTime::currentSecsSinceEpoch()+50;
+                    return {{"error","Another updater was requested recently."}};
+                }
                 QJsonObject result{{"schema",1},{"host",response["host"]},{"tool","claude"},{"installed","3.1.0"},
                     {"method","claude-update"},{"id",review},{"expiresAt",log->deadline},
                     {"state",apply ? (local ? "started":"uncertain") : "preview"},
@@ -211,6 +234,10 @@ inline bool run() {
                 if (log->mutation=="tool") result["tool"]="codex";
                 if (log->mutation=="method") result["method"]="unsupported";
                 if (log->mutation=="blocked" && apply) return {{"error","Launch unavailable"}};
+                if (log->mutation=="recent" && apply) {
+                    log->retry=QDateTime::currentSecsSinceEpoch()+120;
+                    if (!local) result["retryAt"]=log->retry;
+                }
                 if (log->mutation=="changed-method" && apply) result["method"]="download";
                 return result;
             }
@@ -237,6 +264,27 @@ inline bool run() {
             if (test=="stale") response["freshUntil"]=QDateTime::currentSecsSinceEpoch()-1;
             if (!local && args.contains("--inspect")) response["source"]="live";
             if (args.contains("--privacy")) response["privacy"]=privacyFixture();
+            if ((log->mutation=="recent" || log->mutation=="duplicate") && log->retry>0) {
+                auto center=response["updateCenter"].toObject();
+                auto items=center["items"].toArray();
+                auto row=items[2].toObject();
+                row["retryAt"]=log->retry;
+                row["updateReason"]="A recent launch is still being checked.";
+                items[2]=row;
+                center["items"]=items;
+                response["updateCenter"]=center;
+            }
+            if (log->mutation=="changed-version" && args.contains("--inspect")) {
+                auto center=response["updateCenter"].toObject();
+                auto items=center["items"].toArray();
+                auto row=items[4].toObject();
+                row["installed"]="2.1";
+                row["state"]="current";
+                row["status"]="Up to date";
+                items[4]=row;
+                center["items"]=items;
+                response["updateCenter"]=center;
+            }
             if (local && log->mutation=="blocked") {
                 auto center=response["updateCenter"].toObject();
                 auto records=center["toolHistory"].toArray();
@@ -358,7 +406,8 @@ inline bool run() {
         if (legacy || test=="stale") {
             checkpoint="restricted-updates";
             panel->setView(1);
-            if (control("checkReleases") || control("checkUpdate") || control("start-claude") || !control("diagnosticRecheck"))
+            if (control("checkReleases") || control("checkUpdate") || control("start-claude") ||
+                control("guide-codex") || control("guide-codex-desktop") || !control("diagnosticRecheck"))
                 return fail(__LINE__);
             if (legacy && !panel->findChild<QLabel *>("checkNote")) return fail(__LINE__);
             continue;
@@ -400,9 +449,77 @@ inline bool run() {
                 !events.at(2)->text().contains("blocked") || !click("toolUpdateHistory") ||
                 events.first()->isVisible() || log->count()!=count) return fail(__LINE__);
         }
+        checkpoint="compact-update-actions";
+        {
+            QScopedValueRollback<int> size(Dashboard::accessibility.textScale,130);
+            QScopedValueRollback<bool> contrast(Dashboard::accessibility.increaseContrast,true);
+            scroll.resize(405,360);
+            scroll.setStyleSheet(dashboardTheme());
+            panel->applyAccessibility();
+            auto *header=control("tool-codex-desktop");
+            auto *guide=control("guide-codex-desktop");
+            auto *start=control("start-claude");
+            if (!header || !guide || !start) return fail(__LINE__);
+            scroll.ensureWidgetVisible(guide);
+            const auto readable=[&] {
+                if (scroll.horizontalScrollBar()->maximum()>0) return false;
+                for (auto *item:{header,guide,start}) {
+                    if (!item->isVisible() || item->height()<Dashboard::typeSize(44) ||
+                        item->width()>scroll.viewport()->width() ||
+                        (item!=header && item->width()<item->fontMetrics().horizontalAdvance(item->text())))
+                        return false;
+                }
+                if (header->parentWidget()!=guide->parentWidget() ||
+                    header->geometry().intersects(guide->geometry())) return false;
+                for (const auto *line:header->findChildren<QLabel *>()) {
+                    if (!line->isVisible()) continue;
+                    if (line->height()+1<line->heightForWidth(line->width())) return false;
+                }
+                return true;
+            };
+            if (!wait(readable)) {
+                detail=QString("horizontal=%1 headerHeight=%2 actionHeight=%3 required=%4")
+                    .arg(scroll.horizontalScrollBar()->maximum()).arg(header->height()).arg(guide->height())
+                    .arg(Dashboard::typeSize(44));
+                return fail(__LINE__);
+            }
+            scroll.ensureWidgetVisible(guide);
+            if (!prefix.isEmpty() && !scroll.grab().save(prefix+"-diagnostics-"+test+"-update-targets.png"))
+                return fail(__LINE__);
+        }
+        scroll.setStyleSheet({});
+        scroll.resize(860,690);
+        panel->applyAccessibility();
+        QCoreApplication::processEvents();
         checkpoint="release-targets";
+        auto *guideCLI=control("guide-codex"),*guideDesktop=control("guide-codex-desktop");
+        const auto baseline=log->count();
+        if (!guideCLI || !guideDesktop || !guideCLI->isVisible() || !guideDesktop->isVisible() ||
+            !guideCLI->accessibleName().contains("Codex CLI") ||
+            !guideDesktop->accessibleName().contains("Codex Desktop") ||
+            guideDesktop->text()!=(local ? "Get installer…":"Publisher guide") ||
+            guideDesktop->height()<Dashboard::typeSize(44) || guideDesktop->focusPolicy()==Qt::NoFocus ||
+            !control("tool-codex")->accessibleName().contains("CLI installation channel") ||
+            (!local && (!guideDesktop->accessibleDescription().contains("Build server") ||
+                        !control("tool-codex-desktop")->accessibleName().contains("Finish on Build server") ||
+                        !control("tool-codex-desktop")->accessibleName().contains("administrator grant"))) ||
+            !control("check-ollama") || !control("check-ollama")->isVisible() ||
+            control("start-codex-desktop") || !url.isEmpty()) return fail(__LINE__);
         if (!DiagnosticTest::disclosure(control("tool-agentmeter")) ||
-            !DiagnosticTest::disclosure(control("tool-codex"))) return fail(__LINE__);
+            !DiagnosticTest::disclosure(control("tool-codex")) ||
+            !DiagnosticTest::disclosure(control("tool-codex-desktop")) ||
+            !url.isEmpty() || log->count()!=baseline || !click("guide-codex-desktop") ||
+            url!="https://developers.openai.com/codex/app/" || log->count()!=baseline) return fail(__LINE__);
+        auto *handoff=panel->findChild<QLabel *>("toolOutcome-codex-desktop");
+        if (!handoff || !handoff->text().contains(local ? "This computer":"Build server") ||
+            !control("recheck-codex-desktop")) return fail(__LINE__);
+        log->alter("changed-version");
+        if (!click("recheck-codex-desktop") || (!local && !confirm(true,"Insights")) || !ready())
+            return fail(__LINE__);
+        auto *verified=panel->findChild<QLabel *>("toolObserved-codex-desktop");
+        if (!verified || !verified->text().contains("Installed version · 2.1") ||
+            !verified->text().contains("Previously observed 2.0") || log->launches()) return fail(__LINE__);
+        log->alter({});
         auto *start=control("start-claude");
         if (!start || !start->isVisible() || !start->accessibleName().contains("Claude Code") ||
             start->text()!=(local ? "Update…" : "Push update…")) return fail(__LINE__);
@@ -435,13 +552,18 @@ inline bool run() {
         panel->setView(1);
         for (const auto *mutation:{"","changed-method"}) {
             log->alter(mutation);
+            const int launches=log->launches();
             if (!click("start-claude") || !ready() || !confirm(true,"Use the installed updater.") ||
-                !ready() || !log->last().contains("--apply") || control("start-claude")) return fail(__LINE__);
+                !ready() || log->launches()!=launches+1 || control("start-claude") ||
+                (local ? log->last()!=QStringList{"doctor","--json"} : !log->last().contains("--apply")))
+                return fail(__LINE__);
             auto *outcome=panel->findChild<QLabel *>("toolOutcome-claude");
             const auto expected=*mutation ? "Could not confirm" : local ? "Updater started":"Start unconfirmed";
             if (!outcome || !outcome->text().contains(expected) || !click("recheck-claude") ||
                 (!local && !confirm(true,"Insights")) || !ready() || !log->last().contains("--inspect") ||
                 !control("start-claude") || panel->findChild<QLabel *>("toolOutcome-claude")) return fail(__LINE__);
+            const auto *observed=panel->findChild<QLabel *>("toolObserved-claude");
+            if (!observed || !observed->text().contains("Version unchanged · 3.1.0")) return fail(__LINE__);
         }
         if (local) {
             log->alter("blocked");
@@ -451,13 +573,38 @@ inline bool run() {
             if (!outcome || !outcome->text().contains("blocked") || !click("recheck-claude") || !ready())
                 return fail(__LINE__);
         }
+        for (const auto *mutation:{"recent","duplicate"}) {
+            const bool duplicate=QLatin1StringView(mutation)=="duplicate";
+            if (!local && duplicate) continue;
+            log->alter(mutation);
+            const auto launches=log->launches();
+            if (!click("start-claude") || !ready() ||
+                (!duplicate && (!confirm(true,"Use the installed updater.") || !ready()))) return fail(__LINE__);
+            auto *row=control("tool-claude");
+            if (!row || !row->accessibleName().contains("Retry after") || !control("recheck-claude") ||
+                control("start-claude") || log->launches()!=launches+(!duplicate ? 1:0)) return fail(__LINE__);
+            if (!duplicate && !capture("recent-start")) return fail(__LINE__);
+            const int calls=log->count();
+            panel->actions.startTool(panel->actions.center()["items"].toArray().at(2).toObject());
+            if (!ready() || log->count()!=calls || !click("recheck-claude") ||
+                (!local && !confirm(true,"Insights")) || !ready() || control("start-claude") ||
+                !control("recheck-claude") || !control("tool-claude")->accessibleName().contains("Retry after"))
+                return fail(__LINE__);
+            // Age the synthetic receipt. A new read will clear the matching
+            // reservation from the synthetic ledger, without another apply.
+            panel->actions.toolOutcomes["claude"]["retryAt"]=1;
+            log->alter({});
+            if (!click("recheck-claude") || (!local && !confirm(true,"Insights")) ||
+                !ready() || !control("start-claude") || log->launches()!=launches+(!duplicate ? 1:0))
+                return fail(__LINE__);
+        }
         log->alter({});
         const auto before=log->count();
-        if (!click("checkReleases") || !confirm(false,"GitHub") || log->count()!=before ||
+        if (!click("checkReleases") || !confirm(false,"approved publisher channels") || log->count()!=before ||
             !click("checkReleases") || !confirm(true,"GitHub") || !ready() || !log->last().contains("--refresh") ||
             log->last().contains("--tool")) return fail(__LINE__);
         if (!click("tool-codex") || !click("guide-codex") || url!="https://developers.openai.com/codex/cli/" ||
-            !click("check-codex") || !confirm(true,"Codex CLI") || !ready() ||
+            !click("check-codex") || !confirm(true,"Codex CLI channel on GitHub") || !ready() ||
             log->last().mid(1,3)!=QStringList{"--refresh","--tool","codex"}) return fail(__LINE__);
         if (!capture("tool") || !click("defer-codex") || !ready() || !log->last().contains("--defer") ||
             !log->last().contains("--apply") || !click("deferredTools") || !click("defer-codex") ||
@@ -487,7 +634,7 @@ inline bool run() {
         checkpoint="long-tool-list";
         auto catalog=panel->actions.center();
         auto tools=catalog["items"].toArray();
-        for (const auto *key:{"agy","grok","antigravity","antigravity-ide","chatgpt","codex-desktop","claude-desktop",
+        for (const auto *key:{"agy","grok","antigravity","antigravity-ide","chatgpt","claude-desktop",
                               "gemini-desktop","cursor","windsurf","zed","vscode","gpt4all","copilot","opencode"}) {
             tools.append(QJsonObject{{"id",key},{"name",key},{"kind","tool"},{"detected",true},{"installed","Unknown"},
                 {"installedUnknown",true},{"state","unknown"},{"canCheck",false},{"guideLabel","Get installer…"},
@@ -496,6 +643,19 @@ inline bool run() {
         catalog["items"]=tools;
         panel->actions.report["updateCenter"]=catalog;
         panel->setView(1);
+        const auto beforeChannel=log->count();
+        for (const auto &scope:{QString(),QStringLiteral("Check both publisher channels for Grok CLI.")}) {
+            const QJsonObject grok{{"id","grok"},{"name","Grok CLI"},{"detected",true},{"canCheck",true},
+                {"state","unchecked"},{"installed","Unknown"},{"checkHint",scope}};
+            auto known=tools;
+            for (qsizetype i=0;i<known.size();++i)
+                if (known.at(i)["id"]=="grok") known[i]=grok;
+            catalog["items"]=known;
+            panel->actions.report["updateCenter"]=catalog;
+            panel->setView(1);
+            if (!click("check-grok") || !confirm(false,scope.isEmpty() ? "legacy and unified":scope) ||
+                log->count()!=beforeChannel) return fail(__LINE__);
+        }
         QCoreApplication::processEvents();
         auto *end=control("tool-opencode");
         if (!end || !end->accessibleName().contains("Version unknown") || control("check-opencode") ||

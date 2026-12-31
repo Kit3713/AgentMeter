@@ -34,7 +34,7 @@ struct ReleaseCatalog:Codable,Equatable,Sendable {
 
   private var valid:Bool {
     guard Self.epochs.contains(asOf), !versions.isEmpty || failed?.isEmpty == false,
-          versions.allSatisfy({ ReleaseHTTP.catalogs[$0.key] != nil && ReleaseVersion.components($0.value) != nil }),
+          versions.allSatisfy({ Self.validRecord($0.key,version:$0.value) }),
           assets.allSatisfy({ ReleaseHTTP.allowed(version:versions["agentmeter"] ?? "",asset:$0.key) && Self.digest($0.value) })
     else { return false }
     if let checked {
@@ -42,7 +42,7 @@ struct ReleaseCatalog:Codable,Equatable,Sendable {
             max(checked.values.max() ?? 0,failed?.values.max() ?? 0) == asOf else { return false }
     } else if failed != nil { return false }
     for (id,stamp) in failed ?? [:] {
-      guard ReleaseHTTP.catalogs[id] != nil, stamp <= asOf, stamp > (checkedAt(id) ?? 0) else { return false }
+      guard Self.validRecord(id), stamp <= asOf, stamp > (checkedAt(id) ?? 0) else { return false }
     }
     return true
   }
@@ -109,18 +109,117 @@ struct ReleaseCatalog:Codable,Equatable,Sendable {
   static let macCasks:[String:(String,String)] = [
     "antigravity":("antigravity","antigravity.google"),
     "antigravity-ide":("antigravity-ide","antigravity.google"),
-    "agy":("antigravity-cli","antigravity.google"),
-    "grok":("grok-build","grok.com"),
     "claude-desktop":("claude","claude.com"),
     "chatgpt":("chatgpt","chatgpt.com"),
     "gemini-desktop":("google-gemini","gemini.google")
   ]
+
+  /// The publisher maintains the original and unified CLIs independently.
+  /// The unified Windows build also has its own publication marker.
+  /// https://docs.grok.com/build/whats-new
+  /// https://x.ai/cli/install.sh and https://x.ai/cli/unified/install.ps1
+  enum GrokChannel:String,CaseIterable {
+    case legacy = "grok-legacy"
+    case unified = "grok-unified"
+    case windows = "grok-unified-windows"
+
+    func accepts(_ value:String) -> Bool {
+      guard DeveloperTools.version(value) == value, let parts = ReleaseVersion.components(value),
+            parts.count == 3 else { return false }
+      return parts[0] == (self == .legacy ? 1 : 2)
+    }
+  }
+
+  /// Google publishes a distinct manifest per target. Validate the expected
+  /// artifact identity and digest format without following an asset URL.
+  /// https://antigravity.google/cli/install.sh
+  enum AgyChannel:String,CaseIterable {
+    case macArm = "agy-mac-arm64"
+    case macIntel = "agy-mac-x64"
+    case linuxArm = "agy-linux-arm64"
+    case linuxIntel = "agy-linux-x64"
+    case windows = "agy-windows-x64"
+
+    var target:(os:String,arch:String,artifact:String) {
+      switch self {
+      case .macArm: return ("macOS","arm64","darwin-arm/cli_mac_arm64.tar.gz")
+      case .macIntel: return ("macOS","x86_64","darwin-x64/cli_mac_x64.tar.gz")
+      case .linuxArm: return ("Linux","arm64","linux-arm/cli_linux_arm64.tar.gz")
+      case .linuxIntel: return ("Linux","x86_64","linux-x64/cli_linux_x64.tar.gz")
+      case .windows: return ("Windows","x86_64","windows-x64/cli_windows_x64.exe")
+      }
+    }
+
+    func release(_ metadata:ObjectMap) -> String? {
+      guard let value = metadata["version"] as? String, DeveloperTools.version(value) == value,
+            value.split(separator:".").count == 3,
+            let sha = metadata["sha512"] as? String, sha.utf8.count == 128,
+            sha.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+            let url = metadata["url"] as? String, url.utf8.count <= 256 else { return nil }
+      let prefix = "https://storage.googleapis.com/antigravity-public/antigravity-cli/"+value+"-"
+      let suffix = "/"+target.artifact
+      guard url.hasPrefix(prefix), url.hasSuffix(suffix) else { return nil }
+      let build = url.dropFirst(prefix.count).dropLast(suffix.count)
+      guard (1...20).contains(build.utf8.count), build.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+      return value
+    }
+  }
+
+  /// Old receipts include Homebrew entries keyed "grok" and "agy". Accept
+  /// them for migration without relabeling them as publisher feeds.
+  private static func validRecord(_ key:String,version:String? = nil) -> Bool {
+    guard key == "grok" || key == "agy" || ReleaseHTTP.catalogs[key] != nil else { return false }
+    guard let version else { return true }
+    if AgyChannel(rawValue:key) != nil {
+      return DeveloperTools.version(version) == version && version.split(separator:".").count == 3
+    }
+    return GrokChannel(rawValue:key)?.accepts(version) ?? (ReleaseVersion.components(version) != nil)
+  }
+
+  /// Public tool IDs stay stable on the wire. Lookup keys are chosen here,
+  /// on the controller, based on the selected computer's own evidence.
+  static func channel(_ id:String,installed:String?,doctor:ObjectMap) -> String? {
+    let platform = doctor["platform"] as? String
+    if id == "agy" {
+      guard let system = DeveloperSystem.checked(doctor["system"]),system.platform == platform else { return nil }
+      return channel(id,installed:installed,platform:platform,architecture:system.architecture)
+    }
+    return channel(id,installed:installed,platform:platform)
+  }
+
+  static func channel(_ id:String,installed:String?,platform:String? = nil,architecture:String? = nil) -> String? {
+    if id == "agy" {
+      return AgyChannel.allCases.first { $0.target.os == platform && $0.target.arch == architecture }?.rawValue
+    }
+    guard id == "grok" else { return id }
+    guard let installed, let release = DeveloperTools.version(installed) else { return nil }
+    // Some Windows product receipts include a trailing zero build field.
+    let value = platform == "Windows" && release.split(separator:".").count == 4 && release.hasSuffix(".0")
+      ? String(release.dropLast(2)) : release
+    if GrokChannel.legacy.accepts(value) { return GrokChannel.legacy.rawValue }
+    guard GrokChannel.unified.accepts(value) else { return nil }
+    return platform == "Windows" ? GrokChannel.windows.rawValue : GrokChannel.unified.rawValue
+  }
+
   static func comparable(_ id:String,platform:String?) -> Bool {
+    if id == "grok" || id == "agy" { return platform == "macOS" || platform == "Linux" || platform == "Windows" }
     guard ReleaseHTTP.catalogs[id] != nil else { return false }
     return (macCasks[id] == nil && id != "cursor") || platform == "macOS"
   }
 
   static func source(_ id:String) -> String {
+    if id == "agy" { return "Google · Antigravity CLI" }
+    if let target = AgyChannel(rawValue:id)?.target {
+      return "Google · Antigravity CLI · " + target.os + " " + target.arch
+    }
+    if id == "grok" { return "Grok CLI · stable channels" }
+    if let channel = GrokChannel(rawValue:id) {
+      switch channel {
+      case .legacy: return "Grok CLI · legacy stable"
+      case .unified: return "Grok CLI · unified stable"
+      case .windows: return "Grok CLI · unified stable for Windows"
+      }
+    }
     if macCasks[id] != nil { return "Homebrew cask · macOS" }
     if packages[id] != nil { return "npm · stable" }
     if id == "vllm" || id == "mlx-lm" { return "PyPI" }
@@ -134,6 +233,13 @@ struct ReleaseCatalog:Codable,Equatable,Sendable {
   /// links and message bodies never enter the interface.
   mutating func accept(_ key:String,data:Data) {
     guard let address = ReleaseHTTP.catalogs[key], data.count <= ReleaseHTTP.maxCatalog else { return }
+    if let channel = GrokChannel(rawValue:key) {
+      guard data.count <= 32, var value = String(data:data,encoding:.utf8) else { return }
+      if value.last == "\n" || value.last == "\r\n" { value.removeLast() }
+      guard channel.accepts(value) else { return }
+      versions[key] = value
+      return
+    }
     if key == "lmstudio" {
       guard let text = String(data:data,encoding:.utf8),
             let range = text.range(of:#"href="/changelog/lmstudio-v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}""#,options:.regularExpression)
@@ -155,6 +261,10 @@ struct ReleaseCatalog:Codable,Equatable,Sendable {
       return
     }
     guard let json = try? JSONSerialization.jsonObject(with:data) as? ObjectMap else { return }
+    if let channel = AgyChannel(rawValue:key) {
+      if let version = channel.release(json) { versions[key] = version }
+      return
+    }
     if let (token,publisher) = Self.macCasks[key] {
       guard json["token"] as? String == token, json["tap"] as? String == "homebrew/cask",
             let disabled = json["disabled"] as? NSNumber,isBoolean(disabled),!disabled.boolValue,
@@ -229,13 +339,21 @@ struct ReleaseCatalog:Codable,Equatable,Sendable {
 
   typealias Fetch = @Sendable (String) throws -> Data
 
+  /// A check does not reveal the installed major version or selected OS.
+  static func channelKeys(_ id:String?) -> [String] {
+    guard let id else { return ReleaseHTTP.catalogs.keys.sorted() }
+    switch id {
+    case "grok": return GrokChannel.allCases.map(\.rawValue)
+    case "agy": return AgyChannel.allCases.map(\.rawValue)
+    default: return ReleaseHTTP.catalogs[id] == nil ? [] : [id]
+    }
+  }
+
   /// The only production reader accepts a fixed catalog ID. The test
   /// overload injects synthetic publisher responses without using a URL.
   private static func request(now:Int,only:String?,fetch:@escaping Fetch) throws -> Self {
-    guard epochs.contains(now), only.map({ ReleaseHTTP.catalogs[$0] != nil }) != false else {
-      throw ReleaseHTTP.unavailable
-    }
-    let ids = only.map { [$0] } ?? Array(ReleaseHTTP.catalogs.keys)
+    let ids = channelKeys(only)
+    guard epochs.contains(now), !ids.isEmpty else { throw ReleaseHTTP.unavailable }
     let answers = Replies(now)
     let group = DispatchGroup()
     for id in ids {

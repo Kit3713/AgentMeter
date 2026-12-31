@@ -192,6 +192,14 @@ struct FleetTicket: Codable, Equatable {
   var archiveReceipt:FleetArchiveReceipt?
   var financeReceipt:FleetFinanceReceipt?
   var timerReceipt:FleetTimerReceipt?
+  var toolRetryAt:Int?
+
+  private var retryValid:Bool {
+    guard let toolRetryAt else { return true }
+    guard change.operation == .updateTool,phase == .verified || phase == .uncertain,
+          (1...4_102_444_800).contains(issued),expires > issued,expires <= issued+120 else { return false }
+    return toolRetryAt > issued && toolRetryAt <= expires+ToolUpdate.retryInterval
+  }
 
   private var archiveValid:Bool {
     guard phase == .verified, change.operation.scope == .archiveControl else { return archiveReceipt == nil }
@@ -207,7 +215,7 @@ struct FleetTicket: Codable, Equatable {
 
   var valid: Bool {
     (change.operation != .updateTool || (actor != target && instance == nil && measurement == nil)) &&
-      archiveValid && financeValid && [id, actor, target, grant, revision, nextRevision].allSatisfy(FleetID.valid) &&
+      retryValid && archiveValid && financeValid && [id, actor, target, grant, revision, nextRevision].allSatisfy(FleetID.valid) &&
       (1...4_102_444_800).contains(issued) && expires > issued && expires <= issued + 120 &&
       effect.valid(for:change) && FleetTimerAction.validate(self) && (effect.runtime.map { $0.machineID == target } ?? true) &&
       (instance.map(FleetRuntime.validModel) ?? true) &&
@@ -244,6 +252,7 @@ struct FleetTicket: Codable, Equatable {
     if change.operation == .updateTool {
       result["requiresAll"] = change.operation.requiresAll
       result["installationVerified"] = false
+      result["retryAt"] = toolRetryAt
       if phase == .verified {
         result["launched"] = true
         result["note"] = "Updater started. Recheck the installed version after it finishes."
@@ -269,6 +278,7 @@ struct FleetTicket: Codable, Equatable {
 
   func matches(_ other: FleetTicket) -> Bool {
     if phase == .verified, other.phase == .verified, timerReceipt != other.timerReceipt { return false }
+    if phase == other.phase,toolRetryAt != other.toolRetryAt { return false }
     var preview = other
     preview.phase = phase
     preview.instance = instance
@@ -276,6 +286,7 @@ struct FleetTicket: Codable, Equatable {
     preview.archiveReceipt = archiveReceipt
     preview.financeReceipt = financeReceipt
     preview.timerReceipt = timerReceipt
+    preview.toolRetryAt = toolRetryAt
     return self == preview
   }
 }
@@ -446,6 +457,11 @@ enum FleetOperator {
               ticket.financeReceipt = nil
               ticket.timerReceipt = nil
               ticket.phase = .uncertain
+            }
+            if ticket.change.operation == .updateTool,let tool = ticket.change.value,
+               let deadline = ToolUpdate.retries(at:current())[tool],
+               deadline > ticket.issued,deadline <= ticket.expires + ToolUpdate.retryInterval {
+              ticket.toolRetryAt = deadline
             }
             do { try journal.store(ticket, binding:policy.machineID, replacing:.executing, now:current()) }
             catch { throw uncertain }

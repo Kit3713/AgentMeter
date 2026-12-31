@@ -43,17 +43,38 @@ public:
     }
     bool canCheck(const QJsonObject &item={}) const {
         return enabled && !cacheOnly && readable() && !historical() && center().value("canCheck").toBool() &&
-               (item.isEmpty() || (item.value("canCheck").toBool() && tool(item.value("id").toString())));
+               (item.isEmpty() || (item.value("canCheck").toBool() && currentItem(item)));
     }
     bool canInspect() const {
         return enabled && (!remote || (!cacheOnly && (expired || report.isEmpty() ||
             (privacy ? privacyReport() : center()).value("canInspect").toBool())));
     }
+    bool canGuide(const QJsonObject &item) const {
+        return currentItem(item) && guide(item);
+    }
+    static bool waiting(const QJsonObject &feedback) {
+        const auto state=feedback.value("state");
+        return state=="started" || state=="uncertain" || state=="blocked";
+    }
+    qint64 retryAt(const QJsonObject &item) const {
+        const auto outcome=toolOutcomes.value(item.value("id").toString());
+        const auto valid=[](const QJsonObject &row) {
+            const auto time=row.value("retryAt").toInteger();
+            return time>0 && time<=4'102'444'800 ? time:qint64(0);
+        };
+        const auto until=qMax(valid(outcome),valid(item));
+        return until>now() ? until:0;
+    }
     bool canStart(const QJsonObject &item) const {
-        if (!enabled || cacheOnly || privacy || historical() || !sameItem(item) ||
-            item.value("id")=="agentmeter" || item.value("state")=="historical" ||
-            toolOutcomes.contains(item.value("id").toString()) ||
-            !item.value("detected").toBool() || !item.value("canStart").toBool() ||
+        const auto state=item.value("state");
+        const auto deadline=item.value("retryAt").toInteger();
+        const bool ready=item.value("canStart").toBool() ||
+            (item.value("canStartAfterRetry").toBool() && deadline>0 && deadline<=now());
+        if (!currentItem(item) || retryAt(item)>0 || item.value("id")=="agentmeter" ||
+            state=="current" || state=="ahead" || state=="failed" ||
+            waiting(toolOutcomes.value(item.value("id").toString())) ||
+            item.value("deferredUntil").toInteger()>now() ||
+            !item.value("detected").toBool() || !ready ||
             item.value("installed").toString().isEmpty() ||
             item.value("startLabel").toString().trimmed().isEmpty()) return false;
         const auto source=report.value("source");
@@ -106,7 +127,7 @@ private:
     QWidget *owner;
     QPointer<QMessageBox> review;
     QTimer timer;
-    qint64 nextCheck=0;
+    qint64 nextCheck=0,nextRetry=0;
     quint64 generation=0;
     bool validating=false, preparingTool=false;
     static qint64 now() {return QDateTime::currentSecsSinceEpoch();}
@@ -147,7 +168,14 @@ private:
     }
     static bool tool(const QString &id) { return guides().contains(id); }
     bool idle() const {return enabled && !busy && !review && owner->isVisible();}
-    void notify() {if (changed) changed();}
+    void notify() {
+        nextRetry=0;
+        for (const QJsonValue raw:center().value("items").toArray()) {
+            const auto until=retryAt(raw.toObject());
+            if (until>0 && (!nextRetry || until<nextRetry)) nextRetry=until;
+        }
+        if (changed) changed();
+    }
     void message(const QString &text,bool failed=false) {
         status=text;
         error=failed;
@@ -173,6 +201,15 @@ private:
     }
     bool sameItem(const QJsonObject &item) const {
         return readable() && tool(item.value("id").toString()) && center().value("items").toArray().contains(item);
+    }
+    bool currentItem(const QJsonObject &item) const {
+        if (!enabled || cacheOnly || privacy || historical() || item.value("state")=="historical" ||
+            !sameItem(item)) return false;
+        if (!remote) return true;
+        const auto source=report.value("source");
+        if (source=="shared") return item.value("id")=="agentmeter";
+        return (source=="live" || source=="cached") && report.value("expiresAt").toInteger()>now() &&
+               report.value("machineID")==identity && validId(identity);
     }
     bool matchesTool(const QJsonObject &item,const QJsonObject &result) const {
         static const QRegularExpression method("\\A(?:brew-cask|brew-formula|winget|agy-update|claude-update|grok-update)\\z");
@@ -222,7 +259,31 @@ private:
         });
         request->setFuture(QtConcurrent::run([run=query,args]{return run(args);}));
     }
-    void accept(const QJsonObject &result) {
+    void observeVersions(bool inspected) {
+        const auto captured=report.value("asOf").toInteger();
+        for (const QJsonValue entry:center().value("items").toArray()) {
+            const auto id=entry["id"].toString();
+            auto prior=toolOutcomes.find(id);
+            if (prior==toolOutcomes.end() || captured<=0 || captured<prior->value("at").toInteger()-5) continue;
+            // A refreshed report can retire an older observation. It
+            // cannot turn the dispatch receipt into an installed version.
+            if (!inspected && prior->value("state")!="observed") continue;
+            const auto before=prior->value("before").toString(prior->value("installed").toString());
+            const auto version=entry["installed"].toString();
+            const bool missing=version.isEmpty() || version=="Unknown";
+            const auto title=missing ? tr("Version unverified") :
+                version==before ? tr("Version unchanged · %1").arg(version) : tr("Installed version · %1").arg(version);
+            const auto detail=missing ? tr("Check %1 on %2 before requesting another update.").arg(entry["name"].toString(),name) :
+                version==before ? tr("If the updater is still running, recheck after it finishes.") :
+                before.isEmpty() || before=="Unknown" ? tr("Observed on %1.").arg(name) :
+                tr("Previously observed %1 on %2.").arg(before,name);
+            // A new inventory describes the version only. A running
+            // reservation can still prevent another update request.
+            *prior={{"state","observed"},{"installed",version},{"before",before},{"at",captured},
+                    {"title",title},{"detail",detail},{"retryAt",retryAt(entry.toObject())}};
+        }
+    }
+    void accept(const QJsonObject &result,bool inspected=false) {
         if (!matches(result)) {
             report={};
             toolOutcomes.clear();
@@ -234,9 +295,32 @@ private:
             past=false;
             past=historical();
             if (past || (remote && !result.contains("expiresAt"))) toolOutcomes.clear();
+            else if (!privacy && result.value("source")==(remote ? "live":"local")) observeVersions(inspected);
             nextCheck=now()+15;
         }
         notify();
+    }
+    // An updater can finish, decline or be started elsewhere while a row
+    // is open. Read the local ledger once. Never replay the launch or
+    // extend a retry time from the clock of a rejected request.
+    void localStatus(const QJsonObject &item,const QJsonObject &offer={}) {
+        run(doctor(),tr("Reading recent update activity…"),[this,item,offer](const auto &saved) {
+            if (!matches(saved) || saved.value("source")!="local" || saved.value("host")!=report.value("host")) {
+                notify();
+                return;
+            }
+            report=saved;
+            if (!offer.isEmpty()) {
+                for (const auto &record:toolHistory()) {
+                    if (matchesTool(item,record) && record.value("id")==offer.value("id") &&
+                        record.value("method")==offer.value("method")) {
+                        toolOutcomes[item.value("id").toString()]=record;
+                        break;
+                    }
+                }
+            }
+            accept(saved);
+        });
     }
     void poll() {
         if (!owner->isVisible() || report.isEmpty()) return;
@@ -251,6 +335,7 @@ private:
             if (review) review->reject();
             notify();
         }
+        if (nextRetry && now()>=nextRetry && !busy && !review) notify();
         if (!remote || validating || now()<nextCheck || !report.value("expiresAt").isDouble()) return;
         // Recheck the precise, installation-bound receipt in the local
         // cache only. This never contacts a publisher or a reporter.
@@ -368,10 +453,7 @@ public:
             if (inspect) flags<<"--inspect";
             run(doctor(flags),
                 inspect ? tr("Rechecking %1…").arg(name) : tr("Reading the saved report…"),
-                [this,inspect](const auto &result) {
-                    if (inspect && (!remote || result.value("source")=="live")) toolOutcomes.clear();
-                    accept(result);
-                });
+                [this,inspect](const auto &result) {accept(result,inspect);});
         };
         if (remote && canInspect()) {
             const auto detail=privacy ? tr("Use Insights and AI privacy access to review saved AI settings, current connections and request counts from the past 24 hours. "
@@ -383,8 +465,12 @@ public:
     void check(const QJsonObject &item={}) {
         if (!idle() || !canCheck(item) || (!item.isEmpty() && !sameItem(item))) return;
         const auto tool=item.value("name").toString();
-        QString detail=item.isEmpty() ? tr("Check public versions on GitHub, npm, PyPI, Homebrew, Microsoft, Cursor and LM Studio.") :
-            tr("Check the public version listed for %1.").arg(tool);
+        QString detail=(item.isEmpty() ? center():item).value("checkHint").toString().trimmed();
+        if (detail.isEmpty()) {
+            if (item.isEmpty()) detail=tr("Check public versions on GitHub, npm, PyPI, Homebrew, Microsoft, Cursor and LM Studio.");
+            else if (item.value("id")=="grok") detail=tr("Check the public Grok CLI releases for the legacy and unified channels.");
+            else detail=tr("Check the public version listed for %1.").arg(tool);
+        }
         detail+=" "+tr("No machine identifiers or installed version list are sent to publishers.");
         if (remote) detail+="\n\n"+tr("Request current inventory from %1 when Insights access is available.").arg(name);
         ask(item.isEmpty()?tr("Check all releases?"):tr("Check %1?").arg(tool),detail,
@@ -416,6 +502,14 @@ public:
             const auto confirm=offer.value("confirm").toString();
             if (!canStart(item) || !matchesTool(item,offer) || offer.value("state")!="preview" ||
                 until<=now() || confirm.trimmed().isEmpty()) {
+                if (offer.contains("error") && canStart(item)) {
+                    toolOutcomes[item.value("id").toString()]={{"state","blocked"},{"title",tr("Update review unavailable")},
+                        {"installed",item.value("installed")},{"at",now()},
+                        {"detail",offer.value("error").toString(tr("Recheck the installed version before trying again."))}};
+                    if (!remote) localStatus(item);
+                    else notify();
+                    return;
+                }
                 message(offer.value("error").toString(tr("This update could not be verified. Recheck the installation.")),true);
                 return;
             }
@@ -433,39 +527,22 @@ public:
                     const auto id=item.value("id").toString();
                     if (!matchesTool(item,result) || result.value("id")!=offer.value("id") ||
                         result.value("method")!=offer.value("method") || result.value("expiresAt")!=offer.value("expiresAt") ||
-                        (state!="started" && state!="uncertain")) {
+                        (state!="started" && state!="uncertain" && state!="blocked")) {
                         toolOutcomes[id]={{"state","uncertain"},{"title",tr("Could not confirm whether the update started.")},
-                            {"detail",result.value("error").toString(tr("Recheck before trying again."))}};
-                        if (!remote && result.contains("error")) {
-                            // A failed local launch can leave a definitive
-                            // blocked receipt. Read its exact review once.
-                            run(doctor(),tr("Checking local update history…"),[this,item,offer,id](const auto &saved) {
-                                if (matches(saved) && saved.value("source")=="local" &&
-                                    saved.value("host")==report.value("host")) {
-                                    auto current=center();
-                                    current["toolHistory"]=saved.value("updateCenter").toObject().value("toolHistory");
-                                    report["updateCenter"]=current;
-                                    for (const auto &record:toolHistory()) {
-                                        if (matchesTool(item,record) && record.value("id")==offer.value("id") &&
-                                            record.value("method")==offer.value("method"))
-                                            toolOutcomes[id]=record;
-                                    }
-                                }
-                                notify();
-                            });
-                            return;
-                        }
+                            {"installed",item.value("installed")},{"at",now()},
+                            {"detail",result.value("error").toString(tr("Check the installed version manually before trying again."))}};
                     } else toolOutcomes[id]=result;
                     // Starting an updater does not verify a new version.
                     // Keep the action gated until a deliberate new inspection.
-                    notify();
+                    if (remote) notify();
+                    else localStatus(item,offer);
                 });
             });
             if (review) review->setProperty("toolReviewUntil",until);
         });
     }
     void defer(const QJsonObject &item) {
-        if (!idle() || !sameItem(item) || historical()) return;
+        if (!idle() || !currentItem(item)) return;
         const auto version=item.value("latest").toString();
         if (version.isEmpty()) return;
         const bool restore=item.value("deferredUntil").toInteger()>now();
@@ -476,9 +553,18 @@ public:
         run(args,tr("Saving this version preference…"),[this](const auto &result){accept(result);});
     }
     void visit(const QJsonObject &item) {
-        if (!idle() || !sameItem(item) || !guide(item) || historical()) return;
-        if (!openGuide(QUrl(item.value("guideURL").toString(),QUrl::StrictMode)))
+        if (!idle() || !canGuide(item)) return;
+        if (!openGuide(QUrl(item.value("guideURL").toString(),QUrl::StrictMode))) {
             message(tr("The official guide could not be opened in this computer’s browser."),true);
+            return;
+        }
+        const auto id=item.value("id").toString();
+        if (id!="agentmeter" && item.value("detected").toBool() && !waiting(toolOutcomes.value(id))) {
+            toolOutcomes[id]={{"state","guided"},{"title",tr("Publisher page opened here")},{"at",now()},
+                {"installed",item.value("installed")},{"retryAt",retryAt(item)},
+                {"detail",tr("Finish the update on %1, then recheck the installed version.").arg(name)}};
+            notify();
+        }
     }
     void copySummary() {
         const auto summary=support();

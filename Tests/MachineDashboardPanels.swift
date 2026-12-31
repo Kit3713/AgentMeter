@@ -174,6 +174,10 @@ final class MachineDashboardPanels {
                     ["doctor","--privacy","--inspect","--json"],["doctor","--json","--refresh"],
                     ["doctor","--json","--refresh","--tool","codex"]].contains(options))
       var reply = checks(remote:remote)
+      if args.contains("--inspect"),!args.contains("--privacy") {
+        reply["source"] = remote ? "live":"local"
+        reply["asOf"] = epoch()
+      }
       if args.contains("--privacy") { reply["privacy"] = Self.privacyReport(managed:remote,at:now) }
       return reply
     }
@@ -678,6 +682,7 @@ extension MachineDashboardPanels {
     verifyDeveloperChecks()
     verifyUpdateCenter()
     verifyToolStart()
+    verifyUpdateActions()
     try verifyUpdatePreferences(demo)
     let account = String(repeating:"1",count:32)
     let quotaDemo = MachineDashboardPanels()
@@ -1061,8 +1066,10 @@ extension MachineDashboardPanels {
   func toolReview(remote:Bool,state:String = "preview") -> ObjectMap {
     let receipt = ToolUpdateCommand.Receipt(id:String(repeating:"3",count:32),tool:"claude",installed:"2.1.12",
       method:"claude-update",revision:"",issued:now,state:.init(rawValue:state)!)
-    return ToolUpdateCommand.render(receipt,host:remote ? "msi":"This computer",
-                                    machine:remote ? id:nil,expires:now+60)
+    var result = ToolUpdateCommand.render(receipt,host:remote ? "msi":"This computer",
+                                         machine:remote ? id:nil,expires:now+60)
+    result["retryAt"] = nil // Exercise compatible receipts without a retry timestamp.
+    return result
   }
 
   func checks(remote:Bool) -> ObjectMap {
@@ -1225,13 +1232,13 @@ extension MachineDashboardPanels {
       let applied = args + ["--review",start.id,"--apply"]
       precondition((try! ToolUpdateCommand.Options(Array(applied.dropFirst()))).review == start.id)
       precondition(fixture.requests.contains(applied) && !checks.canStart(tool))
-      precondition(checks.toolResult?.uncertain == remote)
+      precondition(checks.toolResults[tool.id]?.stage == (remote ? .uncertain:.requested))
       checks.confirm(review)
       precondition(fixture.requests.filter { $0 == applied }.count == 1)
       checks.recheck()
       if remote { checks.confirm(checks.review!) }
       settle()
-      precondition(checks.toolResult == nil && checks.canStart(tool))
+      precondition(checks.toolResults[tool.id]?.stage == .observed && checks.canStart(tool))
       if remote {
         checks.prepareStart(tool)
         settle()
@@ -1243,6 +1250,144 @@ extension MachineDashboardPanels {
       checks.stop()
     }
     print("PASS • local and selected update starts, changed identity, timeout, one-use approval and uncertain result")
+  }
+
+  @MainActor static func verifyUpdateActions() {
+    for remote in [false,true] {
+      let fixture = MachineDashboardPanels()
+      let store = fixture.dashboard(.diagnostics,machine:remote ? "msi":nil)
+      store.openDiagnostics(.updates)
+      let target = DeveloperCheckTarget(store)!
+      let host = remote ? "msi":"This computer"
+      let tool = remote ? "agy":"grok"
+      var installed = "1.2.3", opened = [URL](), starts = [[String]]()
+      var refused = true, cached = remote, retryExpired = false
+      let deadline = fixture.now + 45
+      let failure = "The installed updater declined this request."
+      let key = String(repeating:"4",count:32)
+      let expected = ["update","--start",tool,"--json"] + (remote ? ["--machine",fixture.id]:[])
+      store.machineQuery = { args in
+        if args.first == "update" {
+          starts.append(args)
+          let apply = args.contains("--apply")
+          precondition(args == expected + (apply ? ["--review",key,"--apply"]:[]))
+          if apply && refused { throw EngineFailure(failure,2) }
+          let receipt = ToolUpdateCommand.Receipt(id:key,tool:tool,installed:installed,method:tool+"-update",
+            revision:"",issued:fixture.now,state:apply ? (remote ? .uncertain:.started):.preview)
+          var result = ToolUpdateCommand.render(receipt,host:host,machine:remote ? fixture.id:nil)
+          if apply { result["retryAt"] = deadline }
+          return result
+        }
+        var raw = try fixture.query(args)
+        guard args.first == "doctor",var center = raw["updateCenter"] as? ObjectMap else { return raw }
+        raw["source"] = remote ? (cached ? "cached":"live"):"local"
+        raw["asOf"] = epoch()
+        center["checkHint"] = "Compare releases across the selected public catalogs."
+        if !remote,refused,starts.contains(where:{ $0.contains("--apply") }) {
+          // A generic history record must not erase the actual rejection.
+          let record = ToolUpdateCommand.Receipt(id:key,tool:tool,installed:installed,method:tool+"-update",
+            revision:"",issued:fixture.now,state:.blocked)
+          center["toolHistory"] = [ToolUpdateCommand.render(record)]
+        }
+        var rows = [[String:Any]]()
+        for id in [tool,"chatgpt","ollama","codex-desktop","cursor","gemini","copilot"] {
+          var row:ObjectMap = ["id":id,"name":DeveloperDiagnostics.names[id] ?? id,"detected":true,
+            "state":id == "gemini" ? "unchecked":"available","status":"Review",
+            "installed":id == tool ? installed:"1.0.0","latest":"1.2.4","canCheck":true,
+            "guideLabel":remote ? "Publisher guide":"Get installer…",
+            "checkHint":"Check the channels for " + id,
+            "updateReason":"Use the installed channel on " + host + "."]
+          row["guideURL"] = UpdateCenter.guideURL(id)
+          if id == "copilot" { row["guideURL"] = "https://invalid.example/installer" }
+          if id == tool || id == "cursor" {
+            row["canStart"] = true
+            row["startLabel"] = remote ? "Push update…":"Update…"
+          }
+          if id == "cursor",!retryExpired {
+            row["canStart"] = false
+            row["canStartAfterRetry"] = true
+            row["retryAt"] = deadline
+          }
+          rows.append(row)
+        }
+        center["items"] = rows
+        raw["updateCenter"] = center
+        return raw
+      }
+      let checks = DiagnosticsModel(store:store,target:target,openPublisher:{ opened.append($0); return true })
+      func settle() {
+        let end = Date().addingTimeInterval(5)
+        while checks.busy && Date() < end { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.01)) }
+        precondition(!checks.busy && checks.error.isEmpty)
+      }
+      func find(_ id:String) -> UpdateSource { checks.report!.center!.tools.first { $0.id == id }! }
+      func inspect() {
+        checks.recheck()
+        if remote { checks.confirm(checks.review!) }
+        settle()
+      }
+      checks.start()
+      settle()
+      precondition(starts.isEmpty && opened.isEmpty)
+      precondition(checks.report?.center?.checkHint?.contains("catalogs") == true)
+      for id in ["chatgpt","ollama","codex-desktop","gemini"] {
+        let item = find(id)
+        precondition(item.checkHint?.contains(id) == true && item.updateReason.contains(host))
+        precondition(checks.rowAction(item) == .guide)
+        checks.perform(.guide,for:item)
+        precondition(opened.last?.absoluteString == UpdateCenter.guideURL(id))
+        precondition(checks.toolResults[id]?.detail.contains(host) == true)
+      }
+      checks.perform(.guide,for:find("copilot"))
+      precondition(opened.count == 4 && starts.isEmpty)
+      let recent = find("cursor")
+      let invalid: ObjectMap = ["id":"cursor","name":"Cursor","installed":"1.2.3","state":"available",
+        "status":"Review","detected":true,"canStartAfterRetry":true,"startLabel":"Update…","retryAt":true]
+      precondition(UpdateSource(invalid)?.canStart == false)
+      precondition(checks.rowAction(recent) == .recheck && !checks.canStart(recent))
+      precondition(target.updateTool(recent,at:deadline-1) == nil)
+      precondition(checks.rowAction(recent,at:deadline) == .start)
+      let item = find(tool)
+      precondition(checks.rowAction(item) == .start)
+      checks.perform(.start,for:item)
+      settle()
+      precondition(starts == [expected] && checks.review != nil)
+      checks.confirm(checks.review!)
+      settle()
+      precondition(checks.toolResults[tool]?.detail.contains(failure) == true)
+      precondition(checks.toolResults[tool]?.stage == (remote ? .uncertain:.blocked))
+      precondition(checks.rowAction(item) == (remote ? .recheck:.guide))
+      if remote {
+        inspect()
+        precondition(checks.toolResults[tool]?.stage == .uncertain)
+        cached = false
+      }
+      inspect()
+      refused = false
+      checks.perform(.start,for:find(tool))
+      settle()
+      checks.confirm(checks.review!)
+      settle()
+      precondition(checks.rowAction(find(tool)) == .recheck && checks.retryDate(find(tool)) == deadline)
+      checks.perform(.start,for:find(tool))
+      precondition(starts.count == 4 && checks.review == nil)
+      installed = "1.2.4"
+      inspect()
+      precondition(checks.toolResults[tool]?.title.contains(installed) == true)
+      precondition(checks.toolResults[tool]?.detail.contains("1.2.3") == true)
+      precondition(checks.rowAction(find(tool),at:deadline-1) == .recheck)
+      let before = fixture.requests.count
+      retryExpired = true
+      checks.tick(at:deadline)
+      settle()
+      precondition(fixture.requests.count == before+1 && fixture.requests.last == target.arguments(refresh:false))
+      precondition(find("cursor").retryAt == nil && checks.rowAction(find("cursor")) == .start)
+      precondition(starts.count == 4 && opened.count == 4)
+      checks.stop()
+      checks.guide(item)
+      precondition(opened.count == 4)
+    }
+    print("PASS • per-app publisher links, local and managed review, blocked and uncertain receipts, retry and version verification")
   }
 
   @MainActor static func verifyUpdateCenter() {

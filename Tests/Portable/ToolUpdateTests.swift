@@ -201,7 +201,9 @@ final class ToolUpdateTests:XCTestCase {
     editor["downloadUrl"] = "https://downloads.cursor.com/release"
     record.accept("cursor",data:try JSONSerialization.data(withJSONObject:editor))
     XCTAssertEqual(record.versions["cursor"],"3.3.0")
-    XCTAssertTrue(Set(ReleaseHTTP.catalogs.keys).isSubset(of:Set(UpdateCenter.sources)))
+    let internalKeys = Set(ReleaseCatalog.channelKeys("grok") + ReleaseCatalog.channelKeys("agy"))
+    XCTAssertEqual(Set(ReleaseHTTP.catalogs.keys).subtracting(UpdateCenter.sources),internalKeys)
+    XCTAssertTrue(UpdateCenter.sources.contains("grok"))
     XCTAssertEqual(Set(UpdateCenter.sources),Set(DeveloperDiagnostics.names.keys).union(["agentmeter"]))
   }
 }

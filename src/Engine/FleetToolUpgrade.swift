@@ -54,9 +54,14 @@ enum FleetToolUpgrade {
     return destination
   }
 
+  struct Offer {
+    let approval:Approval
+    let retryAt:Int?
+  }
+
   /// Cached only. A folder copy, linked hub, missing version, partial
   /// collection or ordinary Insights receipt cannot authorize an action.
-  private static func inventory(_ destination:FleetExchange.Destination,now:Int) throws -> [String:Approval] {
+  private static func inventory(_ destination:FleetExchange.Destination,now:Int) throws -> [String:Offer] {
     let missing = EngineFailure(requirement,2)
     guard destination.role == .administrator, let device = destination.device,
           let release = destination.report?.agentMeterVersion, supports(release),
@@ -70,11 +75,14 @@ enum FleetToolUpgrade {
           let until = metadata["freshUntil"] as? Int, let observed = metadata["observedAt"] as? Int,
           let doctor = checked["doctor"] as? ObjectMap, doctor["asOf"] as? Int == observed,
           let tools = doctor["tools"] as? [String:String] else { throw missing }
-    var result = [String:Approval]()
+    var result = [String:Offer]()
     for (tool,method) in methods {
       guard let installed = tools[tool] else { throw missing }
       let proof = Approval(grant:receipt.grant,version:release,installed:installed,method:method,observed:observed,until:until)
-      if proof.valid(tool:tool,at:now) { result[tool] = proof }
+      if proof.valid(tool:tool,at:now) {
+        let retry = receipt.toolRetryAt?[tool].flatMap { $0 > now ? $0:nil }
+        result[tool] = Offer(approval:proof,retryAt:retry)
+      }
     }
     return result
   }
@@ -82,7 +90,12 @@ enum FleetToolUpgrade {
   static func approval(_ destination:FleetExchange.Destination,change:FleetChange,now:Int) throws -> Approval {
     guard change.operation == .updateTool, change.valid, let tool = change.value,
           let result = try inventory(destination,now:now)[tool] else { throw EngineFailure(requirement,2) }
-    return result
+    try ToolUpdate.requireReady(result.retryAt,now:now)
+    return result.approval
+  }
+
+  static func offers(machine:String,now:Int) -> [String:Offer] {
+    (try? inventory(destination(machine,now:now),now:now)) ?? [:]
   }
 
   static func available(machine:String,now:Int) -> Bool {
@@ -90,7 +103,7 @@ enum FleetToolUpgrade {
   }
 
   static func availableTools(machine:String,now:Int) -> [String] {
-    (try? inventory(destination(machine,now:now),now:now).keys.sorted()) ?? []
+    offers(machine:machine,now:now).filter { $0.value.retryAt == nil }.keys.sorted()
   }
 
   static func preview(machine:String,tool:String,now:Int,

@@ -11,11 +11,13 @@ enum DeveloperDiagnostics {
     agentmeter doctor [--machine HOST] --restore ID --version VERSION [--apply] [--json]
     Review developer tools, GPU support and recent system counters.
     Reads local metadata and existing Fleet receipts. A refresh checks public
-    versions on GitHub, npm, PyPI, Homebrew, Microsoft, Cursor and LM Studio.
+    versions on GitHub, npm, PyPI, Homebrew, Microsoft, Google, Cursor, Grok and LM Studio.
     This check does not install software.
     A selected reporter needs an Insights grant to supply its software inventory.
     Public checks run on the controller and never send your version list.
     Use --inspect to recheck the inventory without asking publishers.
+    On macOS this can read a signed Antigravity CLI version in isolation.
+    A remote version probe requires administrator, Insights and tool updates.
     Use --privacy to review saved AI rules, recent activity and request counts.
     Remote detail needs insights and ai-privacy access on 0.9.2 or newer.
     See the update command for Update Center and release IDs. Set aside a version
@@ -106,7 +108,16 @@ enum DeveloperDiagnostics {
     var updates = 0
     func compare(_ key:String,_ name:String,_ version:String) {
       let section = key == "agentmeter" ? "AgentMeter" : "AI tools"
-      guard let latest = catalog[key] else {
+      guard version != "Unknown" else {
+        add(section,name,version,"The launcher is present. An installed version is required for comparison.","unknown")
+        return
+      }
+      guard let lookup = ReleaseCatalog.channel(key,installed:version,doctor:value) else {
+        add(section,name,version,"Use the installed CLI’s own release channel.","unknown")
+        return
+      }
+      guard let latest = catalog[lookup],
+            ReleaseCatalog.GrokChannel(rawValue:lookup)?.accepts(latest) != false else {
         add(section,name,version,"No recent release check", "unknown")
         return
       }

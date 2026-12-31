@@ -20,6 +20,8 @@ final class FleetToolUpgradeTests:XCTestCase {
     var reads = 0
     var starts = [[String]]()
     var fail = false
+    var retry:[String:Int]?
+    var reserveTool = false
     var inspection:FleetInspection?
     var requests = [FleetRequest]()
 
@@ -57,6 +59,7 @@ final class FleetToolUpgradeTests:XCTestCase {
         self.reads += 1
         return (self.installed,self.method)
       },start:{ id,version,method in
+        if self.reserveTool { try ToolUpdate.reserve(id,now:packet.at) }
         self.starts.append([id,version,method])
         if self.fail { throw FleetOperator.uncertain }
       })
@@ -77,7 +80,8 @@ final class FleetToolUpgradeTests:XCTestCase {
           response.inspection = FleetInspection(actor:actor,target:target,query:page.query,grant:page.grant,
             sampledAt:page.sampledAt,expiresAt:page.expiresAt,platform:page.platform,version:page.version,
             data:data,additionalTools:additional,toolUpdates:page.toolUpdates,
-            toolMethods:page.toolUpdates == true ? methods:nil)
+            toolMethods:page.toolUpdates == true ? methods:nil,
+            toolRetryAt:page.toolUpdates == true ? retry:nil)
           inspection = response.inspection
         }
         return try JSONDecoder().decode(FleetResponse.self,from:JSONEncoder().encode(response))
@@ -324,6 +328,114 @@ final class FleetToolUpgradeTests:XCTestCase {
       let status = try FleetExchange.execute(Options(["status","studio",ticket.id]),now:now+3,transport:pair.send)
       XCTAssertEqual(status["phase"] as? String,"uncertain")
       XCTAssertEqual(pair.starts.count,1)
+    }
+  }
+
+  func testRetryTimesAreBoundToToolHostFreshnessAndGrant() throws {
+    try paired { pair in
+      let until = now+30
+      pair.retry = ["claude":until]
+      try pair.inspect(now)
+      let page = try XCTUnwrap(pair.inspection)
+      let valid = try JSONDecoder().decode(FleetInspection.self,from:JSONEncoder().encode(page))
+      XCTAssertTrue(valid.valid(at:now))
+      XCTAssertEqual(valid.toolRetryAt,pair.retry)
+      XCTAssertFalse(String(decoding:valid.data,as:UTF8.self).contains("retry"))
+      for values in [[:],["claude":now],["claude":now+121],["grok":until],["unrecognized":until]] {
+        var invalid = page
+        invalid.toolRetryAt = values
+        XCTAssertFalse(invalid.valid(at:now))
+      }
+      var old = page
+      old.toolMethods = nil
+      XCTAssertFalse(old.valid(at:now))
+      old.toolRetryAt = nil
+      XCTAssertTrue(old.valid(at:now))
+      XCTAssertFalse(Upgrade.available(machine:pair.target,now:until-1))
+      XCTAssertEqual(try pair.catalog(until-1)["available"] as? Bool,false)
+      XCTAssertThrowsError(try Upgrade.preview(machine:pair.target,tool:"claude",now:until-1,transport:blocked)) { error in
+        XCTAssertTrue((error as? EngineFailure)?.message.contains("1 second") == true)
+      }
+      let doc:Row = ["tools":pair.versions,"version":page.version,"platform":page.platform]
+      func entry(_ t:Int,host:String) throws -> Row {
+        let sample:Row = ["doctor":doc,"source":"cached","host":"studio","machineID":host,"fresh":true,
+                          "freshUntil":now+91,"expiresAt":now+300]
+        let center = UpdateCenter.Context(sample,catalog:nil,now:t).render(now:t,only:"claude")
+        return try XCTUnwrap((center["items"] as? [Row])?.first)
+      }
+      let waiting = try entry(until-1,host:pair.target)
+      XCTAssertEqual(waiting["canStart"] as? Bool,false)
+      XCTAssertEqual(waiting["canStartAfterRetry"] as? Bool,true)
+      XCTAssertEqual(waiting["retryAt"] as? Int,until)
+      XCTAssertNil(try entry(until-1,host:FleetID.make())["retryAt"])
+      XCTAssertEqual(try entry(until,host:pair.target)["canStart"] as? Bool,true)
+      XCTAssertTrue(Upgrade.available(machine:pair.target,now:until))
+      XCTAssertFalse(Upgrade.available(machine:pair.target,now:now+91))
+      try pair.grant(until+1,scopes:"insights")
+      try pair.inspect(until+2)
+      let revoked = try entry(until+2,host:pair.target)
+      XCTAssertNil(revoked["retryAt"])
+      XCTAssertEqual(revoked["canStart"] as? Bool,false)
+      XCTAssertTrue(pair.starts.isEmpty)
+    }
+  }
+
+  func testReceiptUsesDispatchTimeAndRetainsNoAuthority() throws {
+    try paired { pair in
+      pair.reserveTool = true
+      try pair.inspect(now)
+      let first = try pair.preview(now+1)
+      XCTAssertNil(first.toolRetryAt)
+      let result = try pair.apply(first,now+14)
+      XCTAssertEqual(result.phase,.verified)
+      XCTAssertEqual(result.toolRetryAt,now+134)
+      XCTAssertEqual(result.json["retryAt"] as? Int,now+134)
+      XCTAssertEqual(result.json["installationVerified"] as? Bool,false)
+      XCTAssertTrue(result.valid)
+      XCTAssertTrue(first.matches(result))
+      var changed = result
+      changed.toolRetryAt = now+133
+      XCTAssertFalse(changed.matches(result))
+      changed.toolRetryAt = result.expires + 121
+      XCTAssertFalse(changed.valid)
+      changed = first
+      changed.toolRetryAt = now+120
+      XCTAssertFalse(changed.valid)
+      XCTAssertTrue(ToolUpdate.retries(at:now+15).isEmpty)
+      XCTAssertEqual(pair.starts.count,1)
+    }
+  }
+
+  func testSignedVersionProbeCannotBeImpliedByAReadOrAnOldGrant() throws {
+    try paired { pair in
+      try pair.inspect(now)
+      var request = try XCTUnwrap(pair.requests.first)
+      let current = FleetGrant(role:.administrator,allow:[.insights,.toolUpdates],revision:FleetID.make(),expires:now+80)
+      let older = FleetGrant(role:.administrator,allow:[.insights],revision:FleetID.make(),expires:now+80)
+      func allowed(_ grant:FleetGrant,_ platform:String = "macOS",_ t:Int? = nil) -> Bool {
+        FleetInspection.mayInspectAgy(request,grant:grant,now:t ?? now,platform:platform)
+      }
+      XCTAssertNil(request.inspectAgy)
+      XCTAssertFalse(allowed(current))
+      request.inspectAgy = true
+      XCTAssertTrue(request.valid)
+      XCTAssertTrue(allowed(current))
+      XCTAssertFalse(allowed(older))
+      XCTAssertFalse(allowed(current,"macOS",now+80))
+      XCTAssertFalse(allowed(current,"Windows"))
+      XCTAssertFalse(allowed(current,"Linux"))
+      request.aiPrivacy = true
+      XCTAssertFalse(request.valid)
+      request.aiPrivacy = nil
+      request.toolUpdates = nil
+      XCTAssertFalse(request.valid)
+      XCTAssertFalse(allowed(current))
+      let cached = try Options(["inspect","studio","doctor","--source","cached"])
+      XCTAssertThrowsError(try FleetTools.inspect(cached,now:now,inspectAgy:true,transport:blocked))
+      let live = try Options(["inspect","studio","doctor","--source","live"])
+      _ = try FleetTools.inspect(live,now:now+2,inspectAgy:true,transport:pair.send)
+      XCTAssertEqual(pair.requests.last?.inspectAgy,FleetInspection.platformName == "macOS" ? true : nil)
+      XCTAssertTrue(pair.starts.isEmpty)
     }
   }
 

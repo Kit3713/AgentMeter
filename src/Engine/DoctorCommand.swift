@@ -5,9 +5,12 @@ extension DeveloperDiagnostics {
   static func run(_ flags:[String],now:Int,updatesOnly:Bool = false) throws -> ObjectMap {
     let query = try DeveloperCheckOptions(flags,updatesOnly:updatesOnly)
     let start = ProcessInfo.processInfo.systemUptime
+    #if os(macOS)
+    if AppleAgyVersion.requested(query) { AppleAgyVersion.recheck() }
+    #endif
     func observedTime() -> Int { now+max(0,Int(ProcessInfo.processInfo.systemUptime-start)) }
     var report = try observe(machine:query.machine,refresh:query.inspect || query.refresh,now:now,
-                             privacy:query.privacy,pull:query.inspect)
+                             privacy:query.privacy,pull:query.inspect,inspectAgy:query.inspectAgy)
     var notes = [String]()
     if query.refresh {
       // The selected computer only supplies fixed inventory fields, never
@@ -49,9 +52,13 @@ extension DeveloperDiagnostics {
     if query.tool == nil || query.tool == "agentmeter" || !updatesOnly { result["update"] = context.review }
     if let stamp = center["checkedAt"] as? Int { result["checkedAt"] = stamp }
     else { notes.append("Check public releases to compare versions. Opening Diagnostics is offline.") }
-    var versions = catalog?.versions ?? [:]
-    for key in UpdateCenter.sources where catalog?.failedAt(key) != nil ||
-        !ReleaseCatalog.comparable(key,platform:raw["platform"] as? String) { versions[key] = nil }
+    var versions = [String:String]()
+    let platform = raw["platform"] as? String
+    for id in UpdateCenter.sources where ReleaseCatalog.comparable(id,platform:platform) {
+      guard let key = ReleaseCatalog.channel(id,installed:context.installed[id],doctor:raw),
+            catalog?.failedAt(key) == nil else { continue }
+      versions[key] = catalog?.versions[key]
+    }
     var panel = render(raw,now:at,catalog:context.historical ? [:]:versions)
     if let host = result["host"] as? String {
       panel["source"] = host + " · " + (panel["source"] as? String ?? "Unknown")
@@ -95,7 +102,8 @@ extension DeveloperDiagnostics {
     try observe(machine:machine,refresh:refresh,now:now).data
   }
 
-  private static func observe(machine:String?,refresh:Bool,now:Int,privacy:Bool = false,pull:Bool = false) throws -> Observation {
+  private static func observe(machine:String?,refresh:Bool,now:Int,privacy:Bool = false,pull:Bool = false,
+                              inspectAgy:Bool = false) throws -> Observation {
     guard let machine else {
       let raw = capture(now:now)
       guard checked(raw,at:now) != nil else { throw EngineFailure("The local system report is incomplete.",2) }
@@ -116,7 +124,7 @@ extension DeveloperDiagnostics {
       let finish = now+max(0,Int(ProcessInfo.processInfo.systemUptime-start))
       let live:Bool
       if case .success = response { live = true } else { live = false }
-      var read = try observe(machine:machine,refresh:live,now:finish,privacy:privacy,pull:false)
+      var read = try observe(machine:machine,refresh:live,now:finish,privacy:privacy,pull:false,inspectAgy:inspectAgy)
       guard read.data["machineID"] as? String == host.machineID, read.data["host"] as? String == host.id else {
         throw EngineFailure("The reporting installation changed. Check the connection and select it again.",2)
       }
@@ -136,7 +144,8 @@ extension DeveloperDiagnostics {
        let alias = policy.devices.first(where:{ $0.value.machineID == id && !$0.value.revoked })?.key {
       let source = fresh && refresh && !StorageDevices.isolated ? "live" : "cached"
       let flags = ["inspect",alias,"doctor","--expected-id",id,"--source",source]
-      if let scoped = try? FleetTools.inspect(FleetControlCommand.Options(flags),now:now,includePrivacy:privacy),
+      if let scoped = try? FleetTools.inspect(FleetControlCommand.Options(flags),now:now,includePrivacy:privacy,
+                                             inspectAgy:inspectAgy && source == "live"),
          let meta = scoped["fleet"] as? ObjectMap, meta["stale"] as? Bool == false || (privacy && source == "cached"),
          let expires = meta["expiresAt"] as? Int, expires > now,
          let observed = meta["observedAt"] as? Int,
