@@ -1,8 +1,30 @@
-# Update AgentMeter
+# Update Center
 
-Choose **This computer** in the dashboard and open **Diagnostics → Developer checks**. Review the version, package name and SHA-256 value before confirming the download. The update runs on the computer that owns the installation. AgentMeter keeps the current app running while you review the package.
+Choose **This computer** in the dashboard and open **Diagnostics → Update Center**. Review the version, package name and SHA-256 value before confirming the download. The update runs on the computer that owns the installation. AgentMeter keeps the current app running while you review the package.
 
-## Check from the CLI
+## Check one program or the whole machine
+
+Open the card for AgentMeter or expand a detected tool. **Check all** contacts the nine public release sources from the viewing computer after review. Use an individual check to contact just that publisher. Each source keeps its own last success and failure. An unavailable source remains visible. A successful check for one tool cannot refresh another tool’s age.
+
+```sh
+agentmeter update --all
+agentmeter update --tool codex --refresh
+agentmeter update --machine studio --all --inspect --json
+agentmeter update --machine studio --tool ollama --refresh --json
+```
+
+`--inspect` requests available inventory without checking publishers. A direct shared report can identify the remote AgentMeter release. The full installed-tool inventory needs an authorized Insights report. Historical versions do not count toward current updates. See [installation evidence and publisher sources](developer-system.md).
+
+Check a third-party tool’s release channel and follow the publisher guide on its machine. The viewer never runs package managers or replaces tools. For a specific available version, set it aside for 24 hours. This only affects the update list in this viewer, for the selected installation and version. A newer version appears normally. The setting does not schedule a notification.
+
+```sh
+agentmeter update --machine studio --defer ollama --version VERSION
+agentmeter update --machine studio --defer ollama --version VERSION --apply
+agentmeter update --machine studio --restore ollama --version VERSION
+agentmeter update --machine studio --restore ollama --version VERSION --apply
+```
+
+## Check AgentMeter from the CLI
 
 `agentmeter update` works offline by default. It reads a local release check less than 24 hours old. An unchecked or expired result means the installed version has yet to be compared with a recent release.
 
@@ -21,6 +43,20 @@ agentmeter update --version VERSION --sha256 DIGEST --apply
 Applying fetches the release information again. If the version or checksum changed, review the new release before proceeding. AgentMeter downloads the matching package into a new private folder, checks the file against the [digest GitHub publishes for that release asset](https://docs.github.com/en/rest/releases/assets), and discards failed downloads. A missing digest or unsupported platform prevents the download.
 
 **Verified** means the package passed the checks below. Installation still requires your action. The result includes the local path so you can continue if the file manager or installer is unavailable. After restarting, check the installed version with `agentmeter update --json`.
+
+## Resume or remove a saved download
+
+Review **Download history** on the computer that downloaded the package. It retains up to ten recent local receipts. A verified package can be checked again without another download. A missing, changed, superseded or active package may be unavailable for some actions. Downloads made without a receipt stay untouched.
+
+```sh
+agentmeter update --history
+agentmeter update --resume ID
+agentmeter update --resume ID --apply
+agentmeter update --discard ID
+agentmeter update --discard ID --apply
+```
+
+Use the ID in the local history and read the preview before applying. Resume checks the current release and saved files again. Discard affects only a matching saved download. Neither grants a remote installation permission.
 
 ## Finish on this computer
 

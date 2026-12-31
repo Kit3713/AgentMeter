@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dashboardtheme.h"
+#include "developerchecks.h"
 #include "labpanel.h"
 #include "machineusage.h"
 #include <QtWidgets>
@@ -124,12 +125,10 @@ inline void incidents(QVBoxLayout *layout,const QJsonArray &rows,const QJsonArra
             if (col==0 && finding["severity"]=="warning") item->setForeground(warning);
             table->setItem(i,col++,item);
         }
+        Diagnostics::IncidentItem::describe(table,i,finding.value("severity").toString());
     }
-    table->resizeColumnsToContents();
-    table->horizontalHeader()->setStretchLastSection(true);
-    table->setFixedHeight(table->horizontalHeader()->sizeHint().height()+
-                          qMin(6,int(findings.size()))*table->verticalHeader()->defaultSectionSize()+
-                          table->horizontalScrollBar()->sizeHint().height()+6);
+    Diagnostics::IncidentItem::attach(table);
+    table->setFixedHeight(qMin(5,int(findings.size()))*table->verticalHeader()->defaultSectionSize()+6);
     layout->addWidget(table);
     auto *detail=new QFrame;
     detail->setObjectName("chartBox");
@@ -176,9 +175,18 @@ inline void incidents(QVBoxLayout *layout,const QJsonArray &rows,const QJsonArra
         evidence->setText(rows.at(row+1).toObject()["note"].toString());
     });
     layout->addWidget(detail);
-    table->setCurrentCell(0,0);
+    table->setCurrentCell(0,1);
 }
 } // namespace MachineSystem
+
+inline DeveloperChecksPanel *machineDiagnostics(QWidget *parent,const QJsonObject &machine,
+                                               const QJsonObject &report,DeveloperChecksPanel::Query query) {
+    if (machine.value("host").toString().isEmpty()) return nullptr;
+    auto *checks=new DeveloperChecksPanel(parent,machine,std::move(query));
+    checks->setObjectName("machineSystem");
+    checks->setReadings(Diagnostics::Readings::selected(report,MachineSystem::content(report)));
+    return checks;
+}
 
 inline QWidget *machineExtras(QWidget *parent,const QString &area,const QString &page,const QJsonObject &report,
                               std::function<void(const QString &,const QString &)> choose) {

@@ -220,9 +220,14 @@ def review_options(schema, tools, actions, limits):
     assert remaining["mcp"] <= {"help"}
     if "help" in flags["mcp"]:
         route("mcp", "help", "mcp")
-    route("doctor", "machine", "fleet")
-    route("doctor update", "refresh", "Version catalog refresh")
-    route("update", "version sha256 apply", "Software installation")
+    route("doctor update", "machine", "fleet")
+    route("doctor update", "inspect", "doctor")
+    route("doctor", "privacy", "doctor")
+    route("doctor update", "refresh tool", "Version catalog refresh")
+    route("update", "all", "Version catalog refresh")
+    route("doctor update", "defer restore", "Update display preferences")
+    route("doctor", "version apply", "Update display preferences")
+    route("update", "version sha256 apply history resume discard", "Software installation")
     route("timer", "fleet machine", "fleet")
     route("timer", "name", "Private labels")
     route("timer manage", "heartbeat watch provider window above at-least", "timer-set")

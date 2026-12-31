@@ -89,86 +89,12 @@ final class MachineReportFind: ObservableObject {
   }
 }
 
-/// Read the engine's evidence labels verbatim. Device power and assigned
-/// portions can overlap, so the view never combines or extrapolates them.
-struct MachinePowerSummary: View {
-  let power:ObjectMap
-  var historical = false
-  var validUntil:Int?
-  @State private var selected:Int?
-
-  private var breakdown:some View {
-    let rows = power["rows"] as? [ObjectMap] ?? []
-    return Grid(alignment:.leading,horizontalSpacing:15,verticalSpacing:7) {
-      ForEach(rows.indices,id:\.self) { i in
-        GridRow {
-          Text(verbatim:rows[i]["title"] as? String ?? "—").fontWeight(.medium)
-          Text(verbatim:rows[i]["value"] as? String ?? "—").monospacedDigit().gridColumnAlignment(.trailing)
-          Text(verbatim:rows[i]["note"] as? String ?? "").foregroundStyle(soft)
-            .frame(maxWidth:.infinity,alignment:.leading)
-        }
-      }
-    }.font(.callout).fixedSize(horizontal:false,vertical:true)
-  }
-
-  private func plot(_ chart:ObjectMap) -> some View {
-    let samples = chart["points"] as? [ObjectMap] ?? []
-    let points = samples.compactMap { item -> (Int,Double)? in
-      guard let at = item["time"] as? Int, at > 0, let n = item["value"] as? NSNumber,
-            !isBoolean(n), n.doubleValue.isFinite, n.doubleValue >= 0 else { return nil }
-      return (at,n.doubleValue)
-    }
-    return VStack(alignment:.leading,spacing:4) {
-      Plot(chart["title"] as? String ?? "Power",palette[3],points,chart["style"] as? String ?? "W",
-           bars:chart["bars"] as? Bool == true,selected:selected,
-           select:{ t in selected = t == selected ? nil : t }).frame(height:132)
-      if let selected, let value = samples.first(where:{ $0["time"] as? Int == selected })?["text"] as? String {
-        Text(dateAt(selected).formatted(date:.abbreviated,time:.standard) + " · " + value)
-          .font(.caption.monospacedDigit()).foregroundStyle(soft)
-      }
-    }
-  }
-
-  var body:some View {
-    VStack(alignment:.leading,spacing:8) {
-      HStack(spacing:16) {
-        Text(verbatim:power["title"] as? String ?? "Power").font(.headline)
-        Spacer(minLength:4)
-        if let watts = power["watts"] as? String, !watts.isEmpty {
-          Text(verbatim:watts).foregroundStyle(accent).accessibilityLabel("Power " + watts)
-        }
-        if let energy = power["energy"] as? String, !energy.isEmpty {
-          Text(verbatim:energy).accessibilityLabel("Energy " + energy)
-        }
-      }.font(.title2.weight(.semibold)).monospacedDigit().minimumScaleFactor(0.8)
-      if let source = power["source"] as? String {
-        TimelineView(.periodic(from:.now,by:10)) { clock in
-          let past = historical || (validUntil ?? Int.max) <= stamp(clock.date)
-          Text(verbatim:(past ? "Historical observation · " : "") + source)
-            .font(.callout).fixedSize(horizontal:false,vertical:true)
-        }
-      }
-      let scope = ["scope","coverage"].compactMap { power[$0] as? String }.filter { !$0.isEmpty }
-      if !scope.isEmpty { Text(verbatim:scope.joined(separator:" · ")).font(.caption).foregroundStyle(soft) }
-      if let chart = power["chart"] as? ObjectMap, !(chart["points"] as? [ObjectMap] ?? []).isEmpty {
-        ViewThatFits(in:.horizontal) {
-          HStack(alignment:.center,spacing:18) {
-            breakdown.frame(minWidth:338)
-            plot(chart).frame(minWidth:285)
-          }
-          VStack(alignment:.leading,spacing:8) { breakdown; plot(chart) }
-        }
-      } else { breakdown }
-      ForEach(Array((power["notes"] as? [String] ?? []).enumerated()),id:\.offset) { _,text in
-        Text(verbatim:text).font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
-      }
-    }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel()).textSelection(.enabled)
-  }
-}
-
 /// Local measurements and Fleet pages share the same metric groups and units.
 struct MachineResourceSummary:View {
   let panel:ObjectMap
+  var sharedPower:ObjectMap?
+  var sharedHistory:ObjectMap?
+  var onSharedSelection:((Int?) -> Void)?
 
   @ViewBuilder private func strip(_ entries:[ObjectMap]) -> some View {
     if !entries.isEmpty {
@@ -189,18 +115,23 @@ struct MachineResourceSummary:View {
   var body:some View {
     let entries = panel["metrics"] as? [ObjectMap] ?? []
     VStack(alignment:.leading,spacing:8) {
-      if let sample = panel["sample"] as? ObjectMap, let label = sample["label"] as? String {
-        Text(verbatim:label).font(.caption.monospacedDigit()).foregroundStyle(soft)
-          .fixedSize(horizontal:false,vertical:true)
+      if panel["tool"] as? String == "impact live" {
+        PerformanceMetrics(panel:panel,sharedHistory:sharedHistory)
+      } else {
+        if let sample = panel["sample"] as? ObjectMap, let label = sample["label"] as? String {
+          Text(verbatim:label).font(.caption.monospacedDigit()).foregroundStyle(soft)
+            .fixedSize(horizontal:false,vertical:true)
+        }
+        strip(entries.filter { $0["scope"] as? String == "host" })
+        if let note = panel["attribution"] as? String, !note.isEmpty {
+          Text(verbatim:note).font(.callout.weight(.medium)).fixedSize(horizontal:false,vertical:true)
+        }
+        strip(entries.filter { $0["scope"] as? String != "host" })
       }
-      strip(entries.filter { $0["scope"] as? String == "host" })
-      if let note = panel["attribution"] as? String, !note.isEmpty {
-        Text(verbatim:note).font(.callout.weight(.medium)).fixedSize(horizontal:false,vertical:true)
-      }
-      strip(entries.filter { $0["scope"] as? String != "host" })
       if let power = panel["power"] as? ObjectMap, !power.isEmpty {
         MachinePowerSummary(power:power,historical:panel["historical"] as? Bool == true,
-                            validUntil:(panel["sample"] as? ObjectMap)?["freshUntil"] as? Int)
+                            validUntil:(panel["sample"] as? ObjectMap)?["freshUntil"] as? Int,
+                            sharedPower:sharedPower,onSharedSelection:onSharedSelection)
       }
       if let services = panel["services"] as? [ObjectMap], !services.isEmpty {
         VStack(alignment:.leading,spacing:7) {
@@ -272,17 +203,28 @@ struct MachineResourcePlots:View {
             n.doubleValue >= 0, n.doubleValue < Double(Int.max) else { return nil }
       return (t,n.doubleValue)
     }
-    return Plot(group["title"] as? String ?? "",index.isMultiple(of:2) ? accent : palette[3],
-                points,group["style"] as? String ?? "n",bars:group["bars"] as? Bool == true,
+    let performance = ["impact live","impact"].contains(source["tool"] as? String ?? "")
+    let style = group["style"] as? String ?? "n"
+    let tone = style == "%" ? 0 : style == "B" ? 3:index.isMultiple(of:2) ? 2:1
+    let color = performance ? palette[tone] : (index.isMultiple(of:2) ? accent:palette[3])
+    return Plot(group["title"] as? String ?? "",color,
+                points,style,bars:group["bars"] as? Bool == true,
                 selected:selected,select:select)
       .frame(height:142)
   }
 
   @ViewBuilder var body:some View {
     if let series = source["charts"] as? [ObjectMap], !series.isEmpty {
-      if let caption = source["chartSource"] as? String { Text(caption).font(.caption).foregroundStyle(soft) }
+      let performance = ["impact live","impact"].contains(source["tool"] as? String ?? "")
+      if performance { PerformanceHistoryHeading(source:source["chartSource"] as? String ?? "") }
+      else if let caption = source["chartSource"] as? String { Text(caption).font(.caption).foregroundStyle(soft) }
+      // Keep host and AI CPU side by side, followed by the two memory charts.
+      let rank = ["%":0,"B":1,"B/s":2]
+      let order = performance ? series.indices.sorted {
+        rank[series[$0]["style"] as? String ?? ""] ?? 3 < rank[series[$1]["style"] as? String ?? ""] ?? 3
+      }:Array(series.indices)
       LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
-        ForEach(series.indices,id:\.self) { i in chart(series[i],index:i) }
+        ForEach(order,id:\.self) { i in chart(series[i],index:i) }
       }
     }
   }
@@ -316,11 +258,22 @@ private struct MachineActivityContent:View {
 
   @ViewBuilder private func charts(now:Int) -> some View {
     let data = MachineResourcePlots.source(panel,report:report,now:now)
-    if let energy = data["sharedEnergy"] as? String {
+    // Only the identity-checked, current supplement may accompany this
+    // reading. A pairing gap cannot inherit a different sample's wattage.
+    let current = panel["power"] as? ObjectMap
+    let attached = tool == "impact live" && data["sharedEnergy"] != nil && current?["watts"] != nil
+    let recent = attached ? data["power"] as? ObjectMap:nil
+    let shared = tool == "impact live" && (panel["charts"] as? [ObjectMap] ?? []).isEmpty &&
+      !(data["charts"] as? [ObjectMap] ?? []).isEmpty
+    MachineResourceSummary(panel:panel,sharedPower:recent,sharedHistory:shared ? data:nil,
+                           onSharedSelection:{ sample = $0 })
+    if recent == nil, let energy = data["sharedEnergy"] as? String {
       Text(verbatim:energy).font(.callout.monospacedDigit()).fixedSize(horizontal:false,vertical:true)
     }
     if let series = data["charts"] as? [ObjectMap], !series.isEmpty {
-      MachineResourcePlots(source:data,selected:sample,select:{ value in sample = sample == value ? nil : value })
+      let plots = recent?["chart"] != nil && current?["chart"] == nil ?
+        data.merging(["charts":series.filter { $0["style"] as? String != "W" }]) { _,new in new }:data
+      MachineResourcePlots(source:plots,selected:sample,select:{ value in sample = sample == value ? nil : value })
       if let sample {
         let detail = series.map { group -> String in
           let points = group["points"] as? [ObjectMap] ?? []
@@ -411,7 +364,6 @@ private struct MachineActivityContent:View {
             }
           }
         }
-        MachineResourceSummary(panel:panel)
         if ["impact live","disk live"].contains(tool), report["sharedReport"] as? Bool != true,
            (panel["charts"] as? [ObjectMap] ?? []).isEmpty {
           TimelineView(.periodic(from:.now,by:5)) { clock in charts(now:stamp(clock.date)) }

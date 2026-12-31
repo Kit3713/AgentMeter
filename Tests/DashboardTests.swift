@@ -47,6 +47,7 @@ import SwiftUI
   }
   static func navigation() {
     accessibility()
+    MachineDashboardPanels.verifyPrivacyDisplay()
     let primary = DashboardArea.primary
     // Every local page has a managed destination. The two Fleet pages are
     // controller operations themselves and never recurse through inspect.
@@ -532,6 +533,7 @@ import SwiftUI
     try retention(fixture)
     try offlineActivity(fixture)
     try collectorHandoff(fixture)
+    try collectorTiming(fixture)
     precondition(FleetPeer.aliases("Host lab msi *.company\n# Host blocked\nHost -V") == ["lab","msi"])
     for os in ["macos","linux","windows"] {
       let draft = FleetForm(after:RemoteSetup(host:"installer",os:os,install:true,windows:os != "windows"))
@@ -762,5 +764,119 @@ import SwiftUI
     precondition(PanelSpot(NSRect(x: 9000, y: 0, width: 320, height: 300), on: [main, side]) == nil)
     print("PASS • Desktop panel display, restart, disconnected display and changed resolution")
     print("PASS • Quotas totals, weighted cache hit, shared model names, Claude drill-down, selection, Grok and return navigation")
+  }
+}
+
+private extension DashboardTests {
+  // No sampler, live process lookup, directory watcher or provider is started.
+  static func collectorTiming(_ fixture:URL) throws {
+    let start = 1_800_000_000
+    let acquired = DispatchTime(uptimeNanoseconds:1_000_000_000)
+    precondition(Collector.nextPoll(acquired:acquired,interval:15,now:acquired+8) == acquired+15)
+    let delayed = acquired+75
+    precondition(Collector.nextPoll(acquired:acquired,interval:15,now:delayed) == delayed)
+    precondition(Collector.nextPoll(acquired:delayed,interval:15,now:delayed+1) == delayed+15)
+    let root = fixture.appendingPathComponent("collector-timing",isDirectory:true)
+    let directory = root.appendingPathComponent(".claude/sessions",isDirectory:true)
+    try fm.createDirectory(at:directory,withIntermediateDirectories:true)
+    try fm.createDirectory(at:root.appendingPathComponent(".claude/projects"),withIntermediateDirectories:true)
+    let context = EngineContext(home:root,support:root.appendingPathComponent("state"),sources:Source.defaults)
+    let collector = EngineContext.$active.withValue(context) { Collector() }
+    try collector.queue.sync {
+      try EngineContext.$active.withValue(context) {
+        try ensureSupport()
+        let history = collector.h
+        history.tick(start)
+        func status(_ id:String,_ state:String,pid:Int = 11,at:Int = 1_800_000_000) throws {
+          let doc:ObjectMap = ["pid":pid,"sessionId":id,"status":state,"statusUpdatedAt":at*1000]
+          try JSONSerialization.data(withJSONObject:doc).write(to:directory.appendingPathComponent(id+".json"))
+        }
+        var checked = [String]()
+        func pass(_ limit:Int = 4,_ budget:Int = 2_000) -> Meter {
+          checked = []
+          collector.busy(limit:limit,budgetMS:budget) { pid,id in
+            checked.append(id)
+            guard pid == 11 else { return nil }
+            return ([],false,UInt64(start-60)*1_000_000)
+          }
+          var data = history.snapshot()
+          collector.applyWaiting(to:&data)
+          return data.meter
+        }
+        try status("focus","busy")
+        let first = pass()
+        precondition(first.busyCount == 1 && first.waiting?.isEmpty == true)
+        for i in 0..<9 { try status("old-\(i)","busy",pid:500+i) }
+        var discovered = Set<String>()
+        for _ in 0..<5 {
+          let partial = pass()
+          precondition(checked.count <= 4 && checked.first == "focus")
+          precondition(partial.busyCount == 1 && partial.waiting == nil)
+          discovered.formUnion(checked)
+        }
+        precondition(discovered.count == 10)
+        try status("focus","waiting_for_permission")
+        let waiting = pass()
+        precondition(waiting.waiting?.first?.id == "CC-focus" && waiting.busyCount == 0)
+        try status("focus","idle")
+        let resolved = pass()
+        precondition(resolved.waiting == nil && resolved.busyCount == 0)
+        precondition(pass(4,0).waiting == nil && checked.isEmpty)
+        try status("recycled","busy",at:start-120)
+        let link = directory.appendingPathComponent("redirect.json")
+        try fm.createSymbolicLink(at:link,withDestinationURL:directory.appendingPathComponent("focus.json"))
+        try Data(repeating:0,count:131_073).write(to:directory.appendingPathComponent("large.json"))
+        _ = pass(64)
+        let malformed = pass(64)
+        precondition(malformed.waiting == nil && malformed.busyCount == 0)
+        precondition(checked.count == 11 && checked.filter { $0 == "focus" }.count == 1)
+
+        func publish(_ offset:Int,_ dt:Double,_ low:Bool = true,failEncoding:Bool = false) -> Bool {
+          history.tick(start+offset)
+          var data = history.snapshot()
+          var load = Load(t:start+offset,seconds:dt,cores:8,physical:16_000_000_000,systemCPU:20,
+            swap:nil,thermal:"Nominal",direct:nil,children:nil,other:nil,visible:6,sampled:6)
+          if dt > 0 { load.power = PowerSample(systemW:42,source:.modeled,partial:true) }
+          if failEncoding { load.systemCPU = .nan }
+          data.impact = Impact(load:load,rows:[],notes:[])
+          return collector.publishSnapshots(data,lowWrite:low,cadence:6)
+        }
+        func pair(_ offset:Int,_ watts:Bool) {
+          let meter = ExecutionSnapshot.read(Meter.self,cache)
+          let impact = ExecutionSnapshot.read(Impact.self,Impact.file)
+          precondition(meter?.updated == start+offset && impact?.load.t == meter?.updated)
+          precondition((impact?.load.power?.valid == true) == watts)
+        }
+        precondition(publish(0,0))
+        pair(0,false)
+        precondition(!publish(6,6))
+        pair(6,true)
+        precondition(!publish(21,15))
+        pair(6,true)
+        precondition(publish(60,39))
+        pair(60,true)
+        precondition(!publish(66,6,false))
+        pair(60,true)
+        precondition(publish(75,9,false))
+        // The snapshot is already readable before a possible archive stall.
+        pair(75,true)
+        precondition(publish(164,89.216))
+        pair(164,true)
+        precondition(PowerCommand.localFleet(now:start+239)["ageSeconds"] as? Int == 75)
+        precondition(PowerCommand.localFleet(now:start+255)["systemW"] == nil)
+        precondition(publish(320,0))
+        pair(320,false)
+        precondition(!publish(344,24))
+        pair(344,true)
+        precondition(publish(444,0))
+        precondition(!publish(450,6,failEncoding:true))
+        pair(444,false)
+        precondition(history.issues.contains("Cannot save CLI snapshot"))
+        precondition(!publish(456,6))
+        pair(456,true)
+        precondition(!history.issues.contains("Cannot save CLI snapshot") && collector.lastWrite == start+444)
+      }
+    }
+    print("PASS • bounded status discovery, paired caches, skipped missed ticks and recovery after delayed archive work")
   }
 }

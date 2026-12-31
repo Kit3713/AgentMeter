@@ -90,13 +90,15 @@ class SectionTabs final : public QWidget {
     }
     void select(int index)
     {
-        if (section < 0) return;
-        const auto &entries = sections().at(section).tabs;
-        if (index >= 0 && index < entries.size() && activated) activated(entries.at(index).page);
+        if (section < 0 || index < 0 || index >= chooser->count()) return;
+        const auto page = static_cast<Page>(chooser->itemData(index).toInt());
+        if (page == Page::Diagnostics && diagnosticActivated) diagnosticActivated(index);
+        else if (activated) activated(page);
     }
 
 public:
     std::function<void(Page)> activated;
+    std::function<void(int)> diagnosticActivated;
     explicit SectionTabs(QWidget *parent = nullptr) : QWidget(parent)
     {
         auto *row = new QHBoxLayout(this);
@@ -119,7 +121,7 @@ public:
         connect(chooser, &QComboBox::currentIndexChanged, this, &SectionTabs::select);
     }
 
-    void display(Page page)
+    void display(Page page, int view = 0)
     {
         const QSignalBlocker quietTabs(tabs), quietChooser(chooser);
         const auto next = sectionOf(page);
@@ -131,22 +133,31 @@ public:
             chooser->setAccessibleName(name);
             while (tabs->count()) tabs->removeTab(0);
             chooser->clear();
+            const auto add = [this](Page route, const QString &title) {
+                // A tab interprets '&' as a keyboard mnemonic. The compact
+                // chooser and assistive technology use the unescaped label.
+                const int index = tabs->addTab(QString(title).replace('&', "&&"));
+                tabs->setAccessibleTabName(index, title);
+                tabs->setTabToolTip(index, title);
+                chooser->addItem(title, static_cast<int>(route));
+            };
             for (const auto &tab : entry.tabs) {
-                const auto title = QString::fromLatin1(tab.title);
-                tabs->addTab(title);
-                chooser->addItem(title);
+                add(tab.page, QString::fromLatin1(tab.title));
+                // Three views share one authorized Diagnostics report.
+                if (tab.page == Page::Diagnostics) {
+                    add(tab.page, tr("Update Center"));
+                    add(tab.page, tr("System & drivers"));
+                }
             }
         }
-        for (int i = 0; i < entry.tabs.size(); ++i) {
-            if (entry.tabs.at(i).page != page) continue;
-            tabs->setCurrentIndex(i);
-            chooser->setCurrentIndex(i);
-            break;
-        }
+        const int selected = page == Page::Diagnostics ? qBound(0, view, 2) : chooser->findData(static_cast<int>(page));
+        tabs->setCurrentIndex(selected);
+        chooser->setCurrentIndex(selected);
+        chooser->setToolTip(chooser->currentText());
         // Invalidate the old section's cached size before fitting. A
         // queued update can run before the parent toolbar has reflowed.
         tabs->updateGeometry();
-        setVisible(entry.tabs.size() > 1);
+        setVisible(tabs->count() > 1);
         fit();
     }
 

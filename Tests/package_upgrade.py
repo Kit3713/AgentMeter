@@ -1,4 +1,4 @@
-"""Upgrade standalone profiles from the pinned published clients through 0.9.0.
+"""Upgrade standalone profiles from the pinned published clients through 0.9.1.
 
 The Windows installers may run only on a disposable GitHub-hosted runner.
 macOS uses the ZIP's embedded helper. Linux uses the extracted CLI launcher.
@@ -39,6 +39,11 @@ ASSETS = {
         "darwin": ("macOS-arm64.zip", "89fd10dd084bf4268ea28f13d8d6c942ed1b7885bccadcb03bccaaed356ce973"),
         "linux": ("Linux-x86_64-CLI.tar.gz", "4c1410ffb4524404c3f26842c010897ffe8249ec2fb8f63aa023c010d9781c35"),
         "win32": ("Windows-x64-Setup.exe", "e70fcff6fdc0995147b30f94f87150b7e2a3d33ffb2c95a288b0e2ab59ca003c"),
+    },
+    "0.9.1": {
+        "darwin": ("macOS-arm64.zip", "fcfd2938966c43ff4d672b76249de3bdd24abe8712a1abcda78664d8dad48529"),
+        "linux": ("Linux-x86_64-CLI.tar.gz", "e4e1d24ea5395c5770271d17e625d937ce15d33f140d50c90fff7f4f12d47ed2"),
+        "win32": ("Windows-x64-Setup.exe", "651294b4b5ff9decaf702ac4da25420a89e266a16535e7f6e813e52e32d66049"),
     },
 }
 

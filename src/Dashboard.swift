@@ -16,6 +16,7 @@ final class Store: ObservableObject {
   @Published var machines = DashboardMachines()
   @Published var dashboardVisible = false
   @Published var accessibilityPresented = false
+  @Published var diagnosticsDestination = DiagnosticsDestination.overview
   var machineQuery: FleetToolModel.Query?
   let machineQueue = DispatchQueue(label:"AgentMeter.DashboardMachines",qos:.utility)
   var lastMachinePage = DashboardPage.agents
@@ -23,6 +24,7 @@ final class Store: ObservableObject {
   @Published var inspector: Store?
   @Published var fleetTools: FleetToolLaunch?
   weak var inlineReport:FleetToolModel?
+  weak var diagnosticsController:DiagnosticsModel?
   weak var reportFind:MachineReportFind?
   var managementTarget = ""
   var managementSelection: FleetToolAction?
@@ -301,8 +303,11 @@ final class Store: ObservableObject {
     guard let inlineReport, inlineReport.activeMachine != nil, !inlineReport.path.isEmpty else { return nil }
     return inlineReport
   }
-  func goBack() {
+  @MainActor func goBack() {
     if fleetTools != nil { fleetTools = nil }
+    else if let diagnosticsController,diagnosticsController.current,diagnosticsController.privacyVisible {
+      diagnosticsController.closePrivacy()
+    }
     else if let previousReport { previousReport.goBack() }
     else { inspector = nil }
   }
@@ -326,6 +331,7 @@ final class Store: ObservableObject {
   }
   func show(_ n: Int) {
     guard let target = DashboardPage(rawValue:n) else { return }
+    if target.area == .diagnostics { diagnosticsDestination = target == .incidents ? .incidents : .overview }
     if target.area != .fleet { lastMachinePage = target }
     else { machines.consent = nil }
     fleetTools = nil
@@ -350,9 +356,10 @@ final class Store: ObservableObject {
 }
 struct Panel: ViewModifier {
   func body(content: Content) -> some View {
+    let shape = RoundedRectangle(cornerRadius:11,style:.continuous)
     content.padding(UserDefaults.standard.bool(forKey:"denseCards") ? 9 : 14)
-      .background(panelSurface,in:RoundedRectangle(cornerRadius:10))
-      .overlay(RoundedRectangle(cornerRadius:10).stroke(panelEdge))
+      .background(panelSurface,in:shape)
+      .overlay(shape.strokeBorder(cardOutline).allowsHitTesting(false))
   }
 }
 struct RingCard: View {
@@ -847,11 +854,57 @@ struct Period {
 let ink = Color(red:17/255,green:21/255,blue:28/255)
 let panelSurface = Color(red:24/255,green:30/255,blue:38/255)
 let panelEdge = Color.white.opacity(0.075)
+let cardOutline = Color(red:43/255,green:53/255,blue:65/255)
+private let sidebarSurface = Color(red:14/255,green:19/255,blue:26/255)
 let primaryText = Color(red:237/255,green:242/255,blue:248/255)
 let soft = Color(red:166/255,green:178/255,blue:194/255)
 var accent: Color {
   let selected = UserDefaults.standard.integer(forKey:"accentIndex")
   return selected == 0 ? Color(red:85/255,green:215/255,blue:191/255) : Glance.tint(selected)
+}
+
+/// Applied to the native control's label. Preserve its normal keyboard
+/// activation and accessibility role while giving focus a visible outline.
+struct DashboardControlSurface:ViewModifier {
+  var selected = false
+  var pressed = false
+  var raised = false
+  var marker = false
+  @Environment(\.isFocused) private var focused
+  @Environment(\.colorSchemeContrast) private var contrast
+  @State private var hovering = false
+
+  func body(content:Content) -> some View {
+    let shape = RoundedRectangle(cornerRadius:8,style:.continuous)
+    let tint = accent
+    let background:Color = pressed ? tint.opacity(0.22) :
+      selected ? tint.opacity(hovering ? 0.20:0.14) :
+      hovering ? Color.white.opacity(raised ? 0.10:0.06) : raised ? panelSurface : .clear
+    let stroke:Color = focused ? tint : selected ? tint.opacity(contrast == .increased ? 0.65:0.25) :
+      hovering ? Color.white.opacity(0.18) : raised ? cardOutline : .clear
+    content
+      .background(background,in:shape)
+      .overlay {
+        if focused || selected || hovering || raised {
+          shape.strokeBorder(stroke,lineWidth:focused ? 2 : 1).allowsHitTesting(false)
+        }
+      }
+      .overlay(alignment:.leading) {
+        if selected && marker {
+          Capsule().fill(tint).frame(width:3,height:18).padding(.leading,1).allowsHitTesting(false)
+        }
+      }
+      .contentShape(Rectangle())
+      .onHover { hovering = $0 }
+  }
+}
+
+private struct SidebarButtonStyle:ButtonStyle {
+  var selected = false
+  var marker = false
+  func makeBody(configuration:Configuration) -> some View {
+    configuration.label.modifier(DashboardControlSurface(selected:selected,pressed:configuration.isPressed,marker:marker))
+  }
 }
 
 private struct ReadingStatus: View {
@@ -886,12 +939,17 @@ private struct ReadingStatus: View {
       }
       TimelineView(.periodic(from: .now, by: 10)) { clock in
         let state = status(stamp(clock.date), d)
-        HStack(spacing: 5) {
-          Circle().fill(state.1).frame(width: 7, height: 7)
-          Text(state.0).foregroundStyle(state.1)
+        HStack(spacing:8) {
+          HStack(spacing:5) {
+            Circle().fill(state.1).frame(width:6,height:6).accessibilityHidden(true)
+            Text(state.0).fontWeight(.semibold)
+          }.foregroundStyle(state.1)
+            .padding(.horizontal,8).padding(.vertical,4)
+            .background(state.1.opacity(0.09),in:Capsule())
+            .overlay(Capsule().strokeBorder(state.1.opacity(0.22)).allowsHitTesting(false))
           Text(dateAt(d.meter.updated), format: .dateTime.hour().minute().second())
             .monospacedDigit().foregroundStyle(soft)
-        }.font(.callout).lineLimit(1)
+        }.font(.callout).lineLimit(1).accessibilityElement(children:.combine)
       }
     }
   }
@@ -904,16 +962,16 @@ private struct Sidebar: View {
 
   private var brand: some View {
     HStack(spacing:10) {
-      Image(nsImage:NSApplication.shared.applicationIconImage).resizable().scaledToFit()
-        .frame(width:32,height:32).accessibilityHidden(true)
+      Image(nsImage:NSApplication.shared.applicationIconImage).resizable().interpolation(.high).scaledToFit()
+        .frame(width:36,height:36).accessibilityHidden(true)
       if !compactMode {
-        Text("AgentMeter").font(.system(size:17,weight:.semibold)).tracking(-0.35)
+        Text("AgentMeter").font(.system(size:17,weight:.semibold)).tracking(-0.35).foregroundStyle(primaryText)
         Spacer(minLength:0)
       }
     }
     .frame(maxWidth:.infinity,alignment:compactMode ? .center : .leading)
-    .padding(.horizontal,compactMode ? 0:8)
-    .frame(height:46)
+    .padding(.horizontal,compactMode ? 0:6)
+    .frame(height:40)
   }
 
   private func nav(_ area: DashboardArea) -> some View {
@@ -925,25 +983,27 @@ private struct Sidebar: View {
     let detail = alerts == 1 ? ", 1 expired timer" : alerts > 1 ? ", \(alerts) expired timers" : warning ? ", warning":""
     return Button { store.navigate(area.pages[0]) } label: {
       HStack(spacing:11) {
-        Image(systemName:area.symbol).font(.system(size:15,weight:.medium)).frame(width:20)
+        Image(systemName:area.symbol).font(.system(size:15,weight:selected ? .semibold:.medium)).frame(width:20)
           .overlay(alignment:.topTrailing) {
-            if compactMode && warning { Circle().fill(.orange).frame(width:6,height:6).offset(x:3,y:-2) }
+            if compactMode && warning {
+              Image(systemName:"exclamationmark.circle.fill").font(.system(size:10,weight:.bold))
+                .foregroundStyle(.orange).background(sidebarSurface,in:Circle()).offset(x:6,y:-5)
+            }
           }
           .accessibilityHidden(true)
         if !compactMode {
           Text(area.title).font(.system(size:13,weight:selected ? .semibold:.medium))
           Spacer(minLength:4)
-          if warning { Circle().fill(.orange).frame(width:6,height:6) }
+          if warning {
+            Image(systemName:alerts > 0 ? "timer" : "exclamationmark.triangle.fill")
+              .font(.system(size:12,weight:.semibold)).foregroundStyle(.orange)
+            if alerts > 0 { Text(String(alerts)).font(.caption.monospacedDigit()).foregroundStyle(.orange) }
+          }
         }
       }
       .padding(.horizontal,compactMode ? 0:12).frame(maxWidth:.infinity,minHeight:35)
-      .foregroundStyle(selected ? accent : primaryText.opacity(0.86))
-      .background(selected ? accent.opacity(0.13) : .clear,in:RoundedRectangle(cornerRadius:7))
-      .overlay(alignment:.leading) {
-        if selected { Capsule().fill(accent).frame(width:3,height:18) }
-      }
-      .contentShape(Rectangle())
-    }.buttonStyle(.plain)
+      .foregroundStyle(selected ? accent : primaryText.opacity(0.90))
+    }.buttonStyle(SidebarButtonStyle(selected:selected,marker:true))
       .accessibilityLabel(area.title + detail)
       .accessibilityAddTraits(selected ? .isSelected:[])
       .help(area.title + detail + shortcut)
@@ -973,9 +1033,7 @@ private struct Sidebar: View {
         if !compactMode { providerDetail(i,meter) }
       }
       .padding(.horizontal,compactMode ? 0:10).frame(maxWidth:.infinity,minHeight:compactMode ? 28:43)
-      .contentShape(Rectangle())
-      .background(selected ? accent.opacity(0.12):.clear,in:RoundedRectangle(cornerRadius:7))
-    }.buttonStyle(.plain).help(meter.providerPreview(i))
+    }.buttonStyle(SidebarButtonStyle(selected:selected,marker:!compactMode)).help(meter.providerPreview(i))
       .accessibilityLabel("Inspect " + providers[i]).accessibilityValue(meter.providerPreview(i))
       .accessibilityAddTraits(selected ? .isSelected:[])
   }
@@ -985,11 +1043,13 @@ private struct Sidebar: View {
       HStack {
         if !compactMode {
           Text("Providers today").font(.system(size:11,weight:.semibold)).foregroundStyle(soft)
+            .accessibilityAddTraits(.isHeader)
           Spacer()
         }
         Button(action:store.manageSources) {
-          Image(systemName:"plus").font(.system(size:12,weight:.medium)).frame(width:22,height:22).contentShape(Rectangle())
-        }.buttonStyle(.plain).help("Manage providers and accounts").accessibilityLabel("Manage providers and accounts")
+          Image(systemName:"plus").font(.system(size:12,weight:.semibold)).frame(width:26,height:24)
+            .foregroundStyle(primaryText)
+        }.buttonStyle(SidebarButtonStyle()).help("Manage providers and accounts").accessibilityLabel("Manage providers and accounts")
       }.padding(.horizontal,compactMode ? 0:10)
       if let meter = store.data?.meter {
         let ids = meter.visible
@@ -1026,7 +1086,7 @@ private struct Sidebar: View {
     VStack(spacing:2) {
       if store.showingLocalPage {
         Button { desktopPanel.toggle() } label: { panelLabel }
-          .buttonStyle(.plain).help(desktopPanel ? "Hide the desktop panel" : "Show the desktop panel")
+          .buttonStyle(SidebarButtonStyle()).help(desktopPanel ? "Hide the desktop panel" : "Show the desktop panel")
           .accessibilityLabel("Desktop panel").accessibilityValue(desktopPanel ? "Shown" : "Hidden")
       }
       nav(.settings)
@@ -1062,11 +1122,11 @@ private struct Sidebar: View {
             if !compactMode { Text("Collapse sidebar"); Spacer() }
           }.font(.callout).foregroundStyle(soft).frame(maxWidth:.infinity,minHeight:28)
             .padding(.horizontal,compactMode ? 0:12).contentShape(Rectangle())
-        }.buttonStyle(.plain).help(compactMode ? "Expand sidebar" : "Collapse sidebar")
+        }.buttonStyle(SidebarButtonStyle()).help(compactMode ? "Expand sidebar" : "Collapse sidebar")
           .accessibilityLabel(compactMode ? "Expand sidebar" : "Collapse sidebar")
       }
     }.padding(.vertical,14).padding(.horizontal,compactMode ? 7:12)
-      .frame(width:compactMode ? 66:218).background(Color.black.opacity(0.14))
+      .frame(width:compactMode ? 66:218).background(sidebarSurface)
   }
 }
 
@@ -1075,9 +1135,11 @@ struct DashboardSectionHeading:View {
   var body:some View {
     let area = store.page.area
     return HStack(spacing:14) {
-      Text(area.title).font(.system(size:23,weight:.semibold)).tracking(-0.45)
+      Text(area.title).font(.system(size:23,weight:.semibold)).tracking(-0.45).foregroundStyle(primaryText)
         .lineLimit(1).fixedSize(horizontal:true,vertical:false).accessibilityAddTraits(.isHeader)
-      if area.pages.count > 1 {
+      if area == .diagnostics {
+        DiagnosticsDestinationPicker(store:store)
+      } else if area.pages.count > 1 {
         Picker(area.title + " section",selection:Binding(get:{ store.page },set:store.navigate)) {
           ForEach(area.pages) { page in Text(page.title).tag(page) }
         }.pickerStyle(.segmented).labelsHidden().fixedSize()
@@ -1101,12 +1163,13 @@ struct Dashboard: View {
         DayHistoryButton(store:store)
         WatchdogButton(store:store)
       }
-      if store.page.area == .diagnostics { DeveloperChecksButton(store:store) }
       if store.showingLocalPage && (store.page == .history || store.isResourcePage) {
         if store.loading { ProgressView().controlSize(.small) }
         PeriodPicker(store:store)
       }
-      if store.showingLocalPage { ReadingStatus(store:store) }
+      if store.showingLocalPage {
+        if store.page.area != .diagnostics { ReadingStatus(store:store) }
+      }
       else if store.page.area != .fleet { DashboardMachineHeading(store:store) }
     }.frame(minHeight:35)
   }
@@ -1119,6 +1182,8 @@ struct Dashboard: View {
       if store.showingLocalPage && (store.page == .history || store.isResourcePage) { PeriodDates(store:store) }
       if store.page.area == .fleet {
         DashboardFleetView(store:store)
+      } else if store.page == .diagnostics,let target = DeveloperCheckTarget(store) {
+        DiagnosticsWorkspace(store:store,target:target).id(target)
       } else if !store.machines.local {
         DashboardRemotePage(store:store)
       } else if let data = store.data {

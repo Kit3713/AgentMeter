@@ -76,7 +76,7 @@ agentmeter manage preview studio interval 120
 
 | Role ceiling | Possible permissions |
 |---|---|
-| `observer` | `history`, `usage` and `details` for synchronization. `insights`, `storage`, `timers` and `costs` for individual inspections |
+| `observer` | `history`, `usage` and `details` for synchronization. `insights`, `storage`, `timers` and `costs` for individual inspections. The optional `ai-privacy` extension requires `insights` |
 | `operator` | Observer permissions plus `configuration` for polling, `maintenance` for suspension, `runtime` for model residency and separate `storage-control`, `costs-control`, `index-control`, `timer-control` and `incident-control` grants |
 | `administrator` | Operator permissions plus `update` for approved CLI slots, `storage-purge` for imported drive records, `archive-control` for retention and archive recovery, and `finance-restore` for cost or price backups |
 
@@ -89,6 +89,12 @@ The remote control request uses a fixed SSH command prefix and a bounded encoded
 On the reporter, grant just the scopes required for the task. A new grant replaces the previous one. For example, `--allow storage` lets an observer inspect existing storage reports. An operator with `--allow storage,storage-control` can also request a check or schedule. The `actions` array in `manage tools HOST --json` lists each operation’s `requiresAll` permissions and any `requiresForCosts` additions. An eligible enrollment can still lack the target’s grant.
 
 [Watchdog changes](watchdog-timers.md) require both `timers` and `timer-control`. Detailed readings and measured rules also require `insights`. A shared count of expired timers grants no control. A [developer check](developer-system.md) can report a version with `insights`. It cannot install a package on the reporter.
+
+### Read-only AI privacy review
+
+Detailed [AI app privacy](ai-privacy.md) adds selected saved settings, request counts, connection categories and package declarations. The reporter requires both `insights` and `ai-privacy` on 0.9.2 or newer. A shared report and a previous Insights grant remain usable for their original scopes. The extension is requested only when a user explicitly rechecks the selected computer’s Privacy view.
+
+To preview a new grant on the reporter, use `agentmeter manage grant CONTROLLER_ID --role observer --allow insights,ai-privacy --hours 1`. Each grant replaces the previous list. Preserve every other intended permission before applying a reviewed grant. Use `agentmeter doctor --machine studio --privacy --inspect` on the controller. Omit `--inspect` for cached results. The detailed receipt is eligible for at most 15 minutes within the grant. A verified replacement or denial invalidates earlier receipts. An offline controller cannot learn of a change until contact resumes or its receipt expires.
 
 Start with a short period and check the machine, coverage and observation time. Replace `studio` with your alias. For an unattended script, pin the reviewed installation with `--expected-id MACHINE` on inspection and preview.
 

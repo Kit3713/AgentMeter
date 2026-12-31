@@ -220,7 +220,7 @@ class Window : public QWidget {
     QWidget *fleetBar = new QWidget;
     QPushButton *newComputer = new QPushButton("Add computer…");
     QPushButton *advancedFleet = new QPushButton("Connections and details");
-    QPushButton *machineChoice = new QPushButton;
+    SidebarButton *machineChoice = new SidebarButton(SidebarButton::Role::Machine);
     // Keep the menu outside the rail's transparent child style.
     QMenu *machineMenu = new QMenu(this);
     QJsonArray machineRows{Dashboard::localMachine()};
@@ -241,8 +241,9 @@ class Window : public QWidget {
     QPushButton *connection = new QPushButton("Connect usage…");
     QPushButton *dayHistory = new QPushButton("Day history…");
     QPointer<Dashboard::DayHistoryDialog> dayWindow;
-    QPushButton *developerChecks=new QPushButton(tr("Developer checks…"));
-    QPointer<Dashboard::DeveloperChecksDialog> checksWindow;
+    int diagnosticView=0;
+    bool thresholdSettings=false;
+    QPointer<Dashboard::DeveloperChecksPanel> machineChecks;
     QPushButton *timerBadge=new QPushButton(tr("Timers…"));
     QPointer<Dashboard::Watchdogs::LocalDialog> timerWindow;
     QTimer timerBadgeExpiry;
@@ -829,7 +830,7 @@ class Window : public QWidget {
         if (histories.contains(selectedHost)) fleetHost->setCurrentText(selectedHost);
         drawHistory();
     }
-    QList<QPushButton*> links;
+    QList<SidebarButton*> links;
     QList<ProviderButton*> providers;
     QVBoxLayout *providerLayout=new QVBoxLayout;
     QLabel *heading=new QLabel;
@@ -856,8 +857,7 @@ class Window : public QWidget {
     void machineCaption() {
         const auto label = fleetSection() ? QString("All machines") : machine.isEmpty() ? QString("This computer") :
                            Dashboard::machineName(machine);
-        const auto title = machineChoice->fontMetrics().elidedText(label,Qt::ElideRight,qMax(86,rail->width()-93));
-        machineChoice->setText(collapsed ? QString() : "  "+title);
+        machineChoice->setText(collapsed ? QString() : QString(label).replace('&',"&&"));
         machineChoice->setAccessibleName(label);
         const auto hint = label+"  ·  Switch machine";
         machineChoice->setToolTip(Qt::convertFromPlainText(hint));
@@ -1025,10 +1025,14 @@ class Window : public QWidget {
                 if (!Dashboard::sameRoute(machine,found)) {
                     visit.stop();
                     if (dayWindow && remotePage()) dayWindow->reject();
-                    if (checksWindow && remotePage()) checksWindow->reject();
+                    if (machineChecks && remotePage()) machineChecks->actions.revoke();
                 }
                 machine=found;
-                if (remotePage() && !machinePanel && !machine.value("pages").toObject().isEmpty())
+                if (machineChecks && machineChecks->actions.report.value("expiresAt").isDouble()) {
+                    const auto access=machine.value("pages")["Diagnostics/Overview"]["access"].toString();
+                    if (access=="denied" || access=="expired" || access=="blocked") machineChecks->actions.revoke();
+                }
+                if (remotePage() && !machinePanel && !machineChecks && !machine.value("pages").toObject().isEmpty())
                     navigate(currentPage,{},machineSettings);
                 else if (machinePanel) machinePanel->updateDashboard(machine);
             }
@@ -1066,6 +1070,18 @@ class Window : public QWidget {
 
     void machineContent() {
         machineWaiting->hide();
+        if (machineChecks && remotePage() && !machineSettings && !machineMissing && currentPage==Page::Diagnostics &&
+            diagnosticView>0 && machineChecks->property("selectionKey").toString()==machine.value("selectionKey").toString() &&
+            machineChecks->actions.host==machine.value("host") && machineChecks->actions.identity==machine.value("machineID").toString()) {
+            machineChecks->setView(diagnosticView);
+            return;
+        }
+        if (machineChecks) {
+            machineChecks->hide();
+            machineCenter->removeWidget(machineChecks);
+            machineChecks->deleteLater();
+            machineChecks.clear();
+        }
         if (machinePanel) {
             machinePanel->hide();
             machineCenter->removeWidget(machinePanel);
@@ -1077,6 +1093,20 @@ class Window : public QWidget {
             machineWaiting->setText(QString("Reading saved measurements for %1…").arg(Dashboard::machineName(machine)));
             machineWaiting->show();
             refreshMachines();
+            return;
+        }
+        if (!machineSettings && !machineMissing && currentPage==Page::Diagnostics && diagnosticView>0) {
+            auto *checks=new Dashboard::DeveloperChecksPanel(nullptr,machine,
+                testing ? DeveloperChecksPanels::windowQuery(machine) : Dashboard::DeveloperChecksPanel::Query{});
+            machineChecks=checks;
+            checks->setProperty("selectionKey",machine.value("selectionKey").toString());
+            checks->actions.cacheOnly=visit.cachedOnly;
+            checks->openTarget=[this,checks](const QString &target) {
+                if (machineChecks==checks && remotePage()) inspectFinding(target);
+            };
+            checks->setView(diagnosticView);
+            machineCenter->addWidget(checks,1);
+            checks->show();
             return;
         }
         const auto &section=Dashboard::sections().at(Dashboard::sectionOf(currentPage));
@@ -1096,6 +1126,10 @@ class Window : public QWidget {
         next->openPerformance=[this,next] {
             if (machinePanel==next && !machineMissing && remotePage()) navigate(Page::Performance);
         };
+        if (!machineMissing) next->openDiagnosticTarget=[this,next](const QString &target) {
+            if (machinePanel==next && remotePage()) inspectFinding(target);
+        };
+        if (testing) next->diagnosticQuery=DeveloperChecksPanels::windowQuery(machine);
         next->pinDashboard(machine,&visit,[this] { refreshMachines(); },waitingRequested,timersRequested);
         machinePanel=next;
         machineCenter->addWidget(next,1);
@@ -1180,12 +1214,36 @@ class Window : public QWidget {
         dayWindow->setAttribute(Qt::WA_DeleteOnClose);
         dayWindow->open();
     }
-    void openDeveloperChecks() {
-        if (testing || TestProfile::interactive() || checksWindow || developerChecks->isHidden()) return;
-        if (remotePage() && (machineMissing || !Fleet::valid(machine.value("host").toString()))) return;
-        checksWindow=new Dashboard::DeveloperChecksDialog(this,remotePage() ? machine : QJsonObject{});
-        checksWindow->setAttribute(Qt::WA_DeleteOnClose);
-        checksWindow->open();
+    void openDiagnostics(int view) {
+        diagnosticView=qBound(0,view,2);
+        navigate(Page::Diagnostics);
+    }
+    void inspectFinding(const QString &target) {
+        if (currentPage!=Page::Diagnostics || machineSettings || machineMissing) return;
+        if (target=="updates" || target=="system") openDiagnostics(target=="updates" ? 1:2);
+        else if (target=="access") { if (remotePage()) machineAccess->click(); }
+        else if (target=="settings") {
+            const QScopedValueRollback<bool> focus(thresholdSettings,true);
+            openSettings();
+        } else if (target=="agents") {
+            navigate(Page::Agents);
+            if (localPage()) {
+                agentSearch->clear();
+                view->setCurrentIndex(view->findData("attention"));
+            }
+        } else if (target=="history") navigate(Page::History);
+        else if (target=="quotas") navigate(Page::Quotas);
+        else if (target=="disk") navigate(Page::IO);
+        else if (target=="storage") navigate(Page::Storage);
+        else if (target=="incidents") navigate(Page::Incidents);
+        else if (target=="performance" || target=="cpu" || target=="ram") {
+            navigate(Page::Performance);
+            const int index=target=="ram" ? 1 : 0;
+            if (localPage()) {
+                insights->focusMetric(index);
+                if (index<cards.size() && cards.at(index)->isVisible()) cards.at(index)->setFocus(Qt::OtherFocusReason);
+            } else if (machinePanel) machinePanel->focusDiagnosticMetric(index);
+        }
     }
     void showTimerBadge() {
         timerBadgeExpiry.stop();
@@ -1247,7 +1305,6 @@ class Window : public QWidget {
     {
         if (navigating) return;
         if (dayWindow) dayWindow->reject();
-        if (checksWindow) checksWindow->reject();
         if (timerWindow) timerWindow->reject();
         closeTools();
         {
@@ -1267,13 +1324,13 @@ class Window : public QWidget {
             sources->setCurrentIndex(source.isEmpty() ? 0 : sources->findData(source));
             sources->setToolTip(sources->currentText());
             highlight();
-            sectionTabs->display(next);
+            if (next!=Page::Diagnostics) diagnosticView=0;
+            sectionTabs->display(next,diagnosticView);
             if (machineSettings) sectionTabs->hide();
             accessibilityButton->setVisible(machineSettings);
             connection->setVisible(localPage() && next == Page::Quotas);
             dayHistory->setVisible(!machineSettings && (fleetSection() ||
                 ((next==Page::Agents || next==Page::Execution) && !machineMissing)));
-            developerChecks->setVisible(next==Page::Diagnostics && !machineSettings && !machineMissing);
             status->setVisible(localPage());
             showMachineInfo();
             providerCaption->setVisible(localPage() && !collapsed);
@@ -1298,6 +1355,7 @@ class Window : public QWidget {
             for (auto *card : std::as_const(cards)) card->hide();
             for (auto *card : std::as_const(resourceCards)) card->hide();
             metrics->hide();
+            if (insight==5) insights->checks->setView(diagnosticView);
             insights->showPage(insight);
             machineContent();
             if (showsUsage()) {
@@ -1322,6 +1380,7 @@ class Window : public QWidget {
     void openSection(int section)
     {
         const auto &entry = Dashboard::sections().at(section);
+        if (entry.tabs.constFirst().page==Page::Diagnostics) diagnosticView=0;
         navigate(entry.tabs.constFirst().page);
         navigation->ensureWidgetVisible(links.at(section), 0, 2);
     }
@@ -1527,9 +1586,9 @@ class Window : public QWidget {
     QList<QLabel*> widgets;
     QWidget *rail = new QWidget;
     QLabel *brandName = new QLabel;
-    QPushButton *settingsAction = new QPushButton;
-    QPushButton *widgetAction = new QPushButton;
-    QPushButton *collapseAction = new QPushButton;
+    SidebarButton *settingsAction = new SidebarButton;
+    SidebarButton *widgetAction = new SidebarButton;
+    SidebarButton *collapseAction = new SidebarButton;
     bool collapsed = false;
     int warningCount = 0;
     QTabBar *scopeTabs = new QTabBar;
@@ -1561,17 +1620,53 @@ class Window : public QWidget {
         table->setColumnWidth(0, (std::max)(minimum, available));
     }
     bool eventFilter(QObject *obj,QEvent *event) override {
+        if (auto *button = qobject_cast<QAbstractButton *>(obj); button && rail->isAncestorOf(button)) {
+            if (event->type() == QEvent::FocusIn && navigation->isAncestorOf(button))
+                navigation->ensureWidgetVisible(button,0,4);
+            if (event->type() == QEvent::KeyPress) {
+                auto *key = static_cast<QKeyEvent *>(event);
+                if (key->modifiers() == Qt::NoModifier) {
+                    if (key->key() == Qt::Key_F2 && !button->toolTip().isEmpty()) {
+                        QToolTip::showText(button->mapToGlobal(button->rect().bottomLeft()),button->toolTip(),button);
+                        return true;
+                    }
+                    // Arrow keys only move focus. A remote view is opened
+                    // after explicit activation with Space or Return.
+                    if (button->objectName() == "nav") {
+                        const int current = links.indexOf(dynamic_cast<SidebarButton *>(button));
+                        const int last = int(links.size())-1;
+                        const int target = key->key()==Qt::Key_Up ? qMax(0,current-1) :
+                            key->key()==Qt::Key_Down ? qMin(last,current+1) :
+                            key->key()==Qt::Key_Home ? 0 : key->key()==Qt::Key_End ? last : -1;
+                        if (current >= 0 && target >= 0) {
+                            links.at(target)->setFocus(Qt::ShortcutFocusReason);
+                            return true;
+                        }
+                    }
+                    if (key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter) {
+                        if (!key->isAutoRepeat()) button->click();
+                        return true;
+                    }
+                }
+            }
+        }
         if (event->type()==QEvent::Resize && obj==table->viewport()) {
             fitOverview();
             emptyState->setGeometry(table->viewport()->rect());
         }
         return QWidget::eventFilter(obj,event);
     }
-    void setReading(int i, const QString &title, const QString &value, const QString &note)
+    void setReading(int i, const QString &title, const QString &value, const QString &note,
+                    bool linked = false, bool standalone = false)
     {
         auto *label = i<cards.size() ? cards.at(i) : resourceCards.at(i-cards.size());
         const int symbol = title.contains("CPU") ? 2 : title.contains("memory") ? 9 :
-                           title.contains("agent") ? 5 : title.contains("/ s") || title.startsWith("Disk") ? 3 : 1;
+                           title.contains("agent") ? 5 : title.contains("/ s") || title.startsWith("Disk") ||
+                           title.contains("reads") || title.contains("writes") ? 3 : 1;
+        label->setProperty("performance",currentPage==Page::Performance);
+        label->setProperty("metricIndex",currentPage==Page::Performance ? i%4 : -1);
+        label->setProperty("aiScope",linked);
+        label->setProperty("standalone",standalone);
         label->display(symbol, title, value, note, dense);
         label->show();
     }
@@ -1583,7 +1678,18 @@ class Window : public QWidget {
         int visible = 0;
         for (int i = 0; i < readings.size(); ++i)
             if (!readings.at(i)->isHidden()) visible |= 1 << i;
-        const bool changed = tileColumns != count || visibleReadings != visible;
+        const bool performance = currentPage==Page::Performance;
+        const bool paired = performance && visible==0xff;
+        const bool layoutChanged = performance != metrics->property("comparison").toBool();
+        const bool changed = layoutChanged || tileColumns != count || visibleReadings != visible;
+        if (layoutChanged) {
+            metrics->setProperty("comparison",performance);
+            metrics->style()->unpolish(metrics);
+            metrics->style()->polish(metrics);
+            strip->setContentsMargins(performance ? QMargins() : QMargins(3,10,3,10));
+            strip->setHorizontalSpacing(performance ? 10 : 6);
+            strip->setVerticalSpacing(performance ? 0 : 6);
+        }
         if (changed) {
             for (auto *card : readings) strip->removeWidget(card);
             tileColumns = count;
@@ -1595,7 +1701,8 @@ class Window : public QWidget {
             card->setCompact(height() < 590);
             if (changed) {
                 card->setDivider(position % count != 0);
-                strip->addWidget(card, position / count, position % count);
+                const int row = paired ? 2*((position%4)/count) + position/4 : position/count;
+                strip->addWidget(card, row, position % count);
             }
             ++position;
         }
@@ -1606,11 +1713,11 @@ class Window : public QWidget {
     void diagnosticsBadge()
     {
         auto *diagnostics = links.at(Dashboard::sectionOf(Page::Diagnostics));
-        diagnostics->setText(collapsed ? QString() : localPage() && warningCount ?
-                             QString("  Diagnostics  (%1)").arg(warningCount) : QString("  Diagnostics"));
-        diagnostics->setAccessibleDescription(localPage() ? QString("%1 warnings").arg(warningCount) : QString("Diagnostics"));
-        diagnostics->setToolTip((localPage() ? QString("Diagnostics · %1 warnings   ").arg(warningCount) : QString("Diagnostics   ")) +
-                                QKeySequence("Ctrl+7").toString(QKeySequence::NativeText));
+        diagnostics->setWarnings(localPage() ? warningCount : 0);
+        const auto count = warningCount==1 ? tr("1 warning") : tr("%1 warnings").arg(QLocale().toString(warningCount));
+        const auto hint = localPage() ? tr("Diagnostics · %1").arg(count) : tr("Diagnostics");
+        diagnostics->setAccessibleDescription(localPage() ? count : hint);
+        diagnostics->setToolTip(hint+"   "+QKeySequence("Ctrl+7").toString(QKeySequence::NativeText));
     }
 
     void arrangeSidebar()
@@ -1623,27 +1730,23 @@ class Window : public QWidget {
             brandName->setVisible(!compact);
             providerCaption->setVisible(localPage() && !compact);
             for (auto *link : std::as_const(links)) {
-                link->setText(compact ? QString() : "  " + link->accessibleName());
-                link->setStyleSheet(compact ? "QPushButton#nav { padding:8px 2px; text-align:center; }" : "");
+                link->setText(compact ? QString() : link->accessibleName());
             }
             const auto action = [compact](QPushButton *button, int symbol, const QString &label) {
                 button->setIcon(sectionIcon(symbol));
                 button->setIconSize(QSize(19,19));
-                button->setText(compact ? QString() : "  " + label);
+                button->setText(compact ? QString() : label);
                 button->setAccessibleName(label);
-                button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-                button->setStyleSheet(compact ?
-                    "QPushButton { padding:6px 2px; border:1px solid transparent; text-align:center; }" :
-                    "QPushButton { padding:6px 10px; border:1px solid transparent; text-align:left; }");
             };
             action(settingsAction,7,"Settings");
-            action(machineChoice,4,"This computer");
+            action(machineChoice,12,"This computer");
             action(widgetAction,8,"Desktop widget");
             action(collapseAction,10,compact ? "Expand sidebar" : "Collapse sidebar");
             collapseAction->setToolTip(collapseAction->accessibleName());
             diagnosticsBadge();
         }
-        rail->setFixedWidth(compact ? 70 : width() < 1110 ? 202 : 228);
+        rail->setFixedWidth(compact ? qMin(90,Dashboard::typeSize(70)) :
+                            Dashboard::typeSize(width() < Dashboard::typeSize(1110) ? 202 : 228));
         machineCaption();
     }
 
@@ -1784,6 +1887,7 @@ class Window : public QWidget {
         while (providers.size()>names.size()) delete providers.takeLast();
         while (providers.size()<names.size()) {
             auto button=new ProviderButton;
+            button->installEventFilter(this);
             providerLayout->addWidget(button);
             providers<<button;
             connect(button, &QAbstractButton::clicked, this, [this,button] {
@@ -1911,6 +2015,7 @@ class Window : public QWidget {
         auto *accessibility=new Dashboard::AccessibilityPanel;
         sections->addTab(accessibility,tr("Accessibility"));
         sections->addTab(health,"Diagnostics");
+        if (thresholdSettings) sections->setCurrentWidget(health);
         auto colors=new QComboBox;
         colors->addItems({"Mint","Sky","Iris","Amber","Rose"});
         for (int n=0;n<accents.size();++n) {
@@ -2636,7 +2741,7 @@ public:
         rail->setFixedWidth(240);
         shell->addWidget(rail);
         auto side=new QVBoxLayout(rail);
-        side->setContentsMargins(10,18,10,12);
+        side->setContentsMargins(10,14,10,10);
         side->setSpacing(8);
         auto brand=new QHBoxLayout;
         auto logo=new QLabel;
@@ -2645,12 +2750,14 @@ public:
         brandName->setText(TestProfile::interactive()
             ? "AgentMeter<br><span style='font-size:12px;color:#ffc65b'>TEST PROFILE</span>" : "AgentMeter");
         brandName->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-        brand->setSpacing(9);
+        brand->setSpacing(10);
+        brand->setContentsMargins(0,0,0,3);
         brand->addSpacing(3);
         brand->addWidget(logo);
         brand->addWidget(brandName,1);
         side->addLayout(brand);
         machineChoice->setObjectName("dashboardMachine");
+        for (auto *button : {machineChoice,widgetAction,settingsAction,collapseAction}) button->installEventFilter(this);
         machineChoice->setEnabled(!TestProfile::interactive());
         machineChoice->setMenu(machineMenu);
         machineMenu->setObjectName("dashboardMachineMenu");
@@ -2667,7 +2774,7 @@ public:
         scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         auto menu=new QWidget;
         auto nav=new QVBoxLayout(menu);
-        nav->setContentsMargins(0,8,0,0);
+        nav->setContentsMargins(0,4,0,0);
         nav->setSpacing(3);
         scroll->setWidget(menu);
         side->addWidget(scroll,1);
@@ -2678,17 +2785,17 @@ public:
             nav->addWidget(caption);
             return caption;
         };
-        nav->addSpacing(3);
         const auto &sections = Dashboard::sections();
         for (int i = 0; i < sections.size(); ++i) {
             const auto label = QString::fromLatin1(sections.at(i).name);
-            auto *link = new QPushButton(sectionIcon(i),"  " + label);
+            auto *link = new SidebarButton(SidebarButton::Role::Section);
+            link->setIcon(sectionIcon(i));
+            link->setText(label);
             link->setObjectName("nav");
             link->setAccessibleName(label);
             link->setCheckable(true);
             link->setIconSize(QSize(20,20));
-            link->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-            link->setCursor(Qt::PointingHandCursor);
+            link->installEventFilter(this);
             auto *shortcut = new QShortcut(QKeySequence("Ctrl+" + QString::number(i+1)), this);
             link->setToolTip(label + "   " + shortcut->key().toString(QKeySequence::NativeText));
             shortcut->setAutoRepeat(false);
@@ -2697,7 +2804,7 @@ public:
             nav->addWidget(link);
             connect(link,&QPushButton::clicked,this,[this,i] { openSection(i); });
         }
-        nav->addSpacing(13);
+        nav->addSpacing(11);
         providerCaption = section("PROVIDERS TODAY");
         providerLayout->setSpacing(2);
         nav->addLayout(providerLayout);
@@ -2730,6 +2837,10 @@ public:
         nav->addWidget(machineInfo);
         machineInfo->hide();
         nav->addStretch();
+        auto *separator = new QFrame;
+        separator->setObjectName("sidebarDivider");
+        separator->setFixedHeight(1);
+        side->addWidget(separator);
         auto *settings = settingsAction;
         settings->setObjectName("dashboardSettings");
         settings->setEnabled(!TestProfile::interactive());
@@ -2775,6 +2886,7 @@ public:
         connect(connection,&QPushButton::clicked,this,&Window::customize);
         connection->hide();
         sectionTabs->activated = [this](Page selected) { navigate(selected); };
+        sectionTabs->diagnosticActivated = [this](int view) { openDiagnostics(view); };
         toolbar->setHorizontalSpacing(18);
         toolbar->setVerticalSpacing(8);
         toolbar->addWidget(heading,0,0);
@@ -2792,11 +2904,6 @@ public:
         dayHistory->setToolTip(tr("Compare calendar dates and weekday totals across providers."));
         connect(dayHistory,&QPushButton::clicked,this,&Window::openDayHistory);
         pageActions->addWidget(dayHistory);
-        developerChecks->setObjectName("openDeveloperChecks");
-        developerChecks->setToolTip(tr("Review AgentMeter, AI tools, drivers and collection status for the selected computer."));
-        developerChecks->setEnabled(!TestProfile::interactive());
-        pageActions->addWidget(developerChecks);
-        connect(developerChecks,&QPushButton::clicked,this,&Window::openDeveloperChecks);
         timerBadge->setObjectName("dashboardTimers");
         pageActions->addWidget(timerBadge);
         connect(timerBadge,&QPushButton::clicked,this,&Window::openTimers);
@@ -3262,6 +3369,10 @@ public:
         insights->openPerformance=[this] {
             if (localPage() && currentPage==Page::Local) navigate(Page::Performance);
         };
+        insights->hostTrend=[this](int index,const QList<QPair<qint64,double>> &series) {
+            if (localPage() && currentPage==Page::Performance && index>=0 && index<cards.size())
+                cards.at(index)->setTrend(series);
+        };
         insights->resourceSelection=[this](const QJsonObject &panel) {
             if (!localPage() || (currentPage!=Page::Performance && currentPage!=Page::IO)) return;
             const auto metrics=panel.value("metrics").toArray();
@@ -3271,24 +3382,17 @@ public:
                     const auto row=item.toObject();
                     if (row.value("scope")!=scope || count>=8) continue;
                     setReading(count++,row.value("title").toString(),row.value("value").toString("—"),
-                               row.value("note").toString());
+                               row.value("note").toString(),scope=="ai",metrics.size()!=8);
                 }
             }
             const auto all=cards+resourceCards;
             for (int i=count;i<all.size();++i) all.at(i)->hide();
             arrangeReadings();
         };
-        insights->inspectFinding=[this](const QString &target) {
-            if (target=="settings") { customize(); return; }
-            if (target=="agents") {
-                navigate(Page::Agents);
-                agentSearch->clear();
-                view->setCurrentIndex(view->findData("attention"));
-            } else if (target=="history") navigate(Page::History);
-            else if (target=="quotas") navigate(Page::Quotas);
-            else if (target=="disk") navigate(Page::IO);
-            else { navigate(Page::Performance); insights->focusMetric(target=="ram" ? 1 : 0); }
-        };
+        insights->checks->openTarget=[this](const QString &target) { if (localPage()) inspectFinding(target); };
+        insights->checks->capture=[this] { if (localPage() && !testing && !TestProfile::interactive()) scan(); };
+        insights->checks->actions.enabled=!TestProfile::interactive();
+        if (testing) insights->checks->actions.query=DeveloperChecksPanels::windowQuery({});
         insights->openProvider = [this](const QString &name) {
             if (sources->findData(name) > 0) navigate(Page::History, name);
         };
@@ -3723,7 +3827,25 @@ public:
             navigate(selected);
             qApp->processEvents();
             const auto section = Dashboard::sectionOf(selected);
-            if (developerChecks->isHidden()==(selected==Page::Diagnostics)) return failure(__LINE__);
+            if (insights->checks->isVisible()!=(selected==Page::Diagnostics)) return failure(__LINE__);
+            if (selected==Page::Diagnostics) {
+                auto *picker=sectionTabs->findChild<QComboBox *>("dashboardChooser");
+                if (!picker || picker->count()!=4 || picker->currentIndex()!=0 || picker->itemText(1)!="Update Center")
+                    return failure(__LINE__);
+                const QDeadlineTimer ready(5000);
+                while (insights->checks->actions.busy && !ready.hasExpired())
+                    QCoreApplication::processEvents(QEventLoop::AllEvents,10);
+                if (insights->checks->actions.busy || !insights->checks->actions.readable()) return failure(__LINE__);
+                for (int viewID : {1,2,0}) {
+                    picker->setCurrentIndex(viewID);
+                    qApp->processEvents();
+                    qApp->processEvents();
+                    if (currentPage!=Page::Diagnostics || diagnosticView!=viewID || !insights->checks->isVisible() ||
+                        workspace->horizontalScrollBar()->maximum()>0) return failure(__LINE__);
+                    if (!render.isEmpty() && !grab().save(render+"-diagnostic-page-"+QString::number(viewID)+".png"))
+                        return failure(__LINE__);
+                }
+            }
             if (heading->text()!=Dashboard::sections().at(section).name || !links.at(section)->isChecked()) return failure(__LINE__);
             if (selected==Page::Performance || selected==Page::IO) {
                 if (metrics->isHidden() || cards[0]->value()=="—" || cards[1]->value()=="—" ||

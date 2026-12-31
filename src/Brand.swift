@@ -7,7 +7,8 @@ let badges = sources.map {
 }
 private let images: [String: NSImage] = {
   var all = [String: NSImage]()
-  for name in Set(badges.flatMap { $0 }) {
+  // Managed reports can contain products absent from the local profile.
+  for name in ["codex","claude","gemini","antigravity","grok"] {
     if let url = Bundle.main.url(forResource: name, withExtension: "svg"),
       let image = NSImage(contentsOf: url)
     {
@@ -19,6 +20,13 @@ private let images: [String: NSImage] = {
 struct Brand: View {
   let index: Int
   var compact = false
+  static func artwork(_ product:String) -> NSImage? {
+    switch product {
+    case "codex-desktop": return images["codex"]
+    case "claude-desktop": return images["claude"]
+    default: return images[product]
+    }
+  }
   private var marks: [String] {
     compact ? Array(badges[index].prefix(1)) : badges[index]
   }

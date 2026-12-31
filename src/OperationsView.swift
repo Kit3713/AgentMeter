@@ -88,6 +88,10 @@ extension Store {
   func navigate(_ page: DashboardPage) { show(page.rawValue) }
   func cycleSection(_ direction: Int) {
     guard inspector == nil, page.area.pages.count > 1 else { return }
+    if page.area == .diagnostics {
+      openDiagnostics(diagnosticsSection.adjacent(direction))
+      return
+    }
     navigate(page.adjacent(direction))
   }
 }

@@ -108,6 +108,9 @@ extension FleetControlCommand {
           }
           let names = allow.split(separator:",", omittingEmptySubsequences:false)
           let scopes = Set(names.compactMap { FleetCapability(rawValue:String($0)) })
+          if scopes.contains(.aiPrivacy) && !scopes.contains(.insights) {
+            throw EngineFailure("AI privacy reports require insights and ai-privacy access.")
+          }
           if scopes.contains(.usage) && !scopes.contains(.history) {
             throw EngineFailure("Usage sync also requires history. Use --allow history,usage.")
           }

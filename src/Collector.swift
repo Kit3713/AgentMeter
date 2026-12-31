@@ -5,7 +5,7 @@ import Foundation
 final class Collector {
   let queue = DispatchQueue(label: "usage", qos: .utility)
   let h = History()
-  var probe = MacProbe()
+  lazy var probe = MacProbe()
   private var cacheRecovery = ResourceCacheRecovery()
   private lazy var files = IndexFileReader(h)
   private lazy var catalog = IndexCatalog(archive)
@@ -355,45 +355,120 @@ final class Collector {
     StorageWatchMeter.terminalJobs(pid:pid,session:session)
   }
   private var waiting = [Agent]()
-  func busy() {
+  private var statusComplete = true
+  private var activeStatus = [URL:Int]()
+  private var statusRoots = [Int:URL]()
+  private var statusProfiles = [Int]()
+  private var statusFiles:FileManager.DirectoryEnumerator?
+
+  // A status file can be replaced during a write. Never follow a redirect,
+  // block on a pipe, or hydrate a placeholder while polling for live jobs.
+  private static func status(_ url:URL,remaining:inout Int) -> ObjectMap? {
+    let flags = O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC
+    let parent = open(url.deletingLastPathComponent().path,flags | O_DIRECTORY)
+    guard parent >= 0 else { return nil }
+    defer { close(parent) }
+    var info = stat()
+    let name = url.lastPathComponent
+    guard fstatat(parent,name,&info,AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG,
+          info.st_flags & UInt32(SF_DATALESS) == 0, info.st_uid == geteuid(),
+          info.st_size > 0, info.st_size <= min(remaining,131_072) else { return nil }
+    let fd = openat(parent,name,flags)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var current = stat()
+    guard fstat(fd,&current) == 0, current.st_dev == info.st_dev, current.st_ino == info.st_ino,
+          current.st_size == info.st_size else { return nil }
+    remaining -= Int(info.st_size)
+    let file = FileHandle(fileDescriptor:fd,closeOnDealloc:false)
+    guard let bytes = try? file.read(upToCount:Int(info.st_size)+1), bytes.count == info.st_size,
+          fstatat(parent,name,&current,AT_SYMLINK_NOFOLLOW) == 0,
+          current.st_dev == info.st_dev, current.st_ino == info.st_ino, current.st_size == info.st_size,
+          current.st_mtimespec.tv_sec == info.st_mtimespec.tv_sec,
+          current.st_mtimespec.tv_nsec == info.st_mtimespec.tv_nsec else { return nil }
+    return try? JSONSerialization.jsonObject(with:bytes) as? ObjectMap
+  }
+
+  // Prioritize a fresh check of live status files. Resume discovery on the
+  // next pass if a large sessions folder exhausted this poll's budget.
+  func busy(limit:Int = 256,budgetMS:Int = 50,
+            lookup:(Int32,String) -> ([TerminalJob],Bool,UInt64)? = Collector.terminalJobs) {
     waiting.removeAll(keepingCapacity:true)
     h.clearBusySignals()
-    for index in available where sources[index].kind==1 {
-      guard let dir=sources[index].configRoot?.appendingPathComponent("sessions") else { continue }
-      for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-      where f.pathExtension == "json" {
-        guard let d = try? Data(contentsOf: f),
-          let obj = try? JSONSerialization.jsonObject(with: d) as? ObjectMap,
-          let sid = obj["sessionId"] as? String, !sid.isEmpty,
-          let pid = obj["pid"] as? Int32, pid > 0,
-          let (jobs,partial,born) = Self.terminalJobs(pid:pid,session:sid)
-        else { continue }
-        let k = keys[index]+"-" + sid.suffix(10)
-        let stamp = obj["statusUpdatedAt"] as? Int ?? 0
-        let started = stamp > 10_000_000_000 ? stamp / 1000 : stamp
-        let status = obj["status"] as? String ?? ""
-        if let signal = ExecutionSnapshot.waitSignal(status), started >= Int(born / 1_000_000),
-           started <= h.now, started >= (h.lastSeen[k]?.last ?? 0) {
-          waiting.append(Agent(jobs:jobs, processBorn:born, jobsPartial:partial, signal:signal,
-            processID:Int(pid), id:k, provider:index, model:h.lastSeen[k]?.model ?? "Claude", last:started))
-          continue
-        }
-        guard status == "busy" || !jobs.isEmpty else { continue }
-        // A recycled PID may still have a stale session file. A verified output
-        // descriptor for this session can independently establish a live job.
-        if jobs.isEmpty && started > 0 && started < Int(born / 1_000_000) { continue }
+    let deadline = DispatchTime.now() + .milliseconds(budgetMS)
+    var roots = [Int:URL]()
+    for index in available where sources[index].kind == 1 {
+      roots[index] = sources[index].configRoot?.appendingPathComponent("sessions",isDirectory:true)
+    }
+    if roots != statusRoots {
+      statusRoots = roots
+      activeStatus.removeAll()
+      statusProfiles.removeAll()
+      statusFiles = nil
+    }
+    statusComplete = statusProfiles.isEmpty
+    if statusComplete { statusProfiles = roots.keys.sorted(by:>) }
+    var bytes = 2*1024*1024, entries = limit
+    let previous = activeStatus
+    activeStatus.removeAll(keepingCapacity:true)
+    func check(_ index:Int,_ file:URL) {
+      guard let obj = Self.status(file,remaining:&bytes),
+            let sid = obj["sessionId"] as? String, (1...128).contains(sid.utf8.count), !sid.utf8.contains(0),
+            let pid = obj["pid"] as? Int32, pid > 0 else { statusComplete = false; return }
+      guard let (jobs,partial,born) = lookup(pid,sid) else { return }
+      let k = keys[index]+"-" + sid.suffix(10)
+      let stamp = obj["statusUpdatedAt"] as? Int ?? 0
+      let started = stamp > 10_000_000_000 ? stamp / 1000 : stamp
+      let status = obj["status"] as? String ?? ""
+      if let signal = ExecutionSnapshot.waitSignal(status), started >= Int(born / 1_000_000),
+         started <= h.now, started >= (h.lastSeen[k]?.last ?? 0) {
+        waiting.append(Agent(jobs:jobs, processBorn:born, jobsPartial:partial, signal:signal,
+          processID:Int(pid), id:k, provider:index, model:h.lastSeen[k]?.model ?? "Claude", last:started))
+      } else {
+        guard status == "busy" || !jobs.isEmpty else { return }
+        // A verified output descriptor can independently establish a live job.
+        if jobs.isEmpty && started > 0 && started < Int(born / 1_000_000) { return }
         h.claudeBusy(String(k), started, pid:Int(pid),provider:index)
-        if !jobs.isEmpty || (started > 0 && started <= h.now + 5) {
-          h.lastSeen[k]?.processBorn = born
-        }
+        if !jobs.isEmpty || (started > 0 && started <= h.now + 5) { h.lastSeen[k]?.processBorn = born }
         h.lastSeen[k]?.jobs = jobs
         h.lastSeen[k]?.jobsPartial = partial
-        if obj["status"] as? String != "busy" {
+        if status != "busy" {
           h.lastSeen[k]?.signal = "Live Claude terminal jobs"
           h.lastSeen[k]?.busySince = jobs.first?.start
         }
-        if h.names[k] == nil, let title = obj["name"] as? String { h.name(k, title) }
+        if h.names[k] == nil, let title = obj["name"] as? String { h.name(k,title) }
       }
+      if activeStatus.count < limit/2 { activeStatus[file] = index }
+    }
+    for (file,index) in previous {
+      guard entries > 0, bytes > 0, DispatchTime.now() < deadline else { statusComplete = false; break }
+      entries -= 1
+      check(index,file)
+    }
+    while let index = statusProfiles.last, let directory = roots[index] {
+      guard entries > 0, bytes > 0, DispatchTime.now() < deadline else { statusComplete = false; break }
+      if statusFiles == nil {
+        var info = stat()
+        let found = lstat(directory.path,&info) == 0
+        guard found && info.st_mode & S_IFMT == S_IFDIR else {
+          if found || errno != ENOENT { statusComplete = false }
+          statusProfiles.removeLast()
+          continue
+        }
+        statusFiles = fm.enumerator(at:directory,includingPropertiesForKeys:[],
+          options:.skipsSubdirectoryDescendants,errorHandler:{ [weak self] _,_ in
+            self?.statusComplete = false
+            return false
+          })
+        if statusFiles == nil { statusComplete = false }
+      }
+      guard let file = statusFiles?.nextObject() as? URL else {
+        statusProfiles.removeLast()
+        statusFiles = nil
+        continue
+      }
+      entries -= 1
+      if file.pathExtension == "json", previous[file] != index { check(index,file) }
     }
     for i in sources.indices where sources[i].kind==1 && sources[i].enabled {
       for l in QuotaBridge.receipts(i,now:h.now) where l.time <= h.now + 5 {
@@ -402,6 +477,13 @@ final class Collector {
         } else { dirty = true }
         h.observe(l)
       }
+    }
+  }
+  func applyWaiting(to data:inout ViewData) {
+    data.applyWaiting(waiting)
+    if !statusComplete {
+      if waiting.isEmpty { data.meter.waiting = nil }
+      data.meter.problems.append("Claude session status coverage is incomplete.")
     }
   }
   var checking = Set<String>()
@@ -468,7 +550,41 @@ final class Collector {
       }
     }
   }
+  // Encode both snapshots before replacing either one. Readers match the
+  // real capture times and never infer a pair across polls. Return whether
+  // the regular archive commit is due, even if the cache write failed.
+  func publishSnapshots(_ data:ViewData, lowWrite:Bool, cadence:Int) -> Bool {
+    let scheduled = h.now < lastWrite || h.now - lastWrite >= max(lowWrite ? 60 : 15,cadence)
+      || (dirty && queueFiles.isEmpty)
+    guard scheduled || cacheRecovery.shouldPublish(data.impact?.load) else { return false }
+    do {
+      let encoder = JSONEncoder()
+      let usage = try encoder.encode(h.cachedMeter(data.meter))
+      if let impact = data.impact {
+        try encoder.encode(impact).write(to:Impact.file,options:.atomic)
+      } else if fm.fileExists(atPath:Impact.file.path) {
+        try fm.removeItem(at:Impact.file)
+      }
+      try usage.write(to:cache,options:.atomic)
+      cacheRecovery.didPublish(data.impact?.load)
+      if scheduled { lastWrite = h.now; dirty = false }
+      h.issues.remove("Cannot save CLI snapshot")
+    } catch { h.issues.insert("Cannot save CLI snapshot") }
+    if h.now / 60 != lastMinute {
+      try? JSONEncoder().encode(data.time).write(to:Timeline.file,options:.atomic)
+      lastMinute = h.now / 60
+    }
+    return scheduled
+  }
+
+  // Time spent projecting and saving this observation is part of the
+  // poll interval. If that work overruns, queue one pass and skip missed ticks.
+  static func nextPoll(acquired:DispatchTime,interval:Int,now:DispatchTime = .now()) -> DispatchTime {
+    max(now,acquired + .seconds(interval))
+  }
+
   func run() {
+    var acquired = DispatchTime.now()
     autoreleasepool {
       h.tick(epoch())
       if !defaults.bool(forKey:"poll") {
@@ -491,9 +607,11 @@ final class Collector {
         changed.remove(path)
         if read(URL(fileURLWithPath:path)) { changed.insert(path) }
       }
-      // Session matching and projecting history can take several seconds.
-      // Sample first so the resource and usage timestamps refer to the same
-      // acquisition, even when those later steps are slow.
+      // Resolve session files before the sample. Keep the wall stamp and
+      // uptime together at acquisition, including after slow file reads.
+      h.tick(epoch())
+      busy()
+      if wasBusy != Set(h.lastSeen.values.filter { $0.running }.map { $0.id }) { dirty = true }
       let measurement: Impact?
       if defaults.bool(forKey: "monitor") {
         let custom = Set(
@@ -502,15 +620,15 @@ final class Collector {
           })
         if probe.tracker.last.isEmpty { dirty = true }
         let children = defaults.bool(forKey: "children")
+        acquired = .now()
         measurement = probe.sample(children:children,extra:custom)
       } else {
+        acquired = .now()
         measurement = nil
       }
       h.tick(measurement?.load.t ?? epoch())
-      busy()
-      if wasBusy != Set(h.lastSeen.values.filter { $0.running }.map { $0.id }) { dirty = true }
       var data = h.snapshot(reuseTimeline: h.now / 60 == lastMinute)
-      data.applyWaiting(waiting)
+      applyWaiting(to:&data)
       data.meter.checks = checked
       data.indexing = queueFiles.count
       data.scanned = scanned
@@ -525,12 +643,6 @@ final class Collector {
           trend.append(l)
           trend.removeAll { $0.t < h.now - 3600 }
         }
-        storageWindow.observe(impact, profile:support, meter:data.meter)
-        if !storageWindow.pending.isEmpty {
-          samples.append(contentsOf:storageWindow.pending)
-          if samples.count > 60 { samples.removeFirst(samples.count-60) }
-          storageWindow.committed()
-        }
         impact.thresholds = ResourceThresholds(
           cpu: defaults.integer(forKey: "cpu"), memory: defaults.integer(forKey: "ram"),
           writes: defaults.integer(forKey: "writes"))
@@ -540,30 +652,19 @@ final class Collector {
       } else {
         if !probe.tracker.last.isEmpty { probe = MacProbe(); dirty = true }
         trend.removeAll()
-        storageWindow.flush(capacity:false)
+      }
+      // The live pair can be read while storage attribution, capacity checks
+      // and the archive transaction run on this same serial writer queue.
+      let scheduled = publishSnapshots(data,lowWrite:defaults.bool(forKey:"lowWrite"),cadence:interval)
+      if let impact = data.impact {
+        storageWindow.observe(impact,profile:support,meter:data.meter)
+      } else { storageWindow.flush(capacity:false) }
+      if !storageWindow.pending.isEmpty {
         samples.append(contentsOf:storageWindow.pending)
+        if samples.count > 60 { samples.removeFirst(samples.count-60) }
         storageWindow.committed()
       }
-      let scheduled = h.now < lastWrite || h.now - lastWrite >= max(defaults.bool(forKey:"lowWrite") ? 60 : 15, interval)
-        || (dirty && queueFiles.isEmpty)
-      if scheduled || cacheRecovery.shouldPublish(data.impact?.load) {
-        if scheduled { commit() }
-        if h.now / 60 != lastMinute {
-          try? JSONEncoder().encode(data.time).write(to: Timeline.file, options: .atomic)
-          lastMinute = h.now / 60
-        }
-        do {
-          if let impact = data.impact {
-            try JSONEncoder().encode(impact).write(to: Impact.file, options: .atomic)
-          } else if fm.fileExists(atPath: Impact.file.path) {
-            try fm.removeItem(at: Impact.file)
-          }
-          try JSONEncoder().encode(h.cachedMeter(data.meter)).write(to: cache, options: .atomic)
-          cacheRecovery.didPublish(data.impact?.load)
-          if scheduled { lastWrite = h.now }
-        } catch { h.issues.insert("Cannot save CLI snapshot") }
-        if scheduled { dirty = false }
-      }
+      if scheduled { commit() }
       if h.needsSave && h.now - lastQuotas >= 300 {
         try? JSONEncoder().encode(h.quotas).write(to: qfile, options: .atomic)
         lastQuotas = h.now
@@ -578,7 +679,7 @@ final class Collector {
       DispatchQueue.main.async { self.publish?(copy) }
       cycle += 1
     }
-    queue.asyncAfter(deadline: .now() + Double(interval)) { self.run() }
+    queue.asyncAfter(deadline: Self.nextPoll(acquired:acquired,interval:interval)) { self.run() }
   }
   var batchRunning = false
   private var storageWindow = StorageWindow()

@@ -45,11 +45,15 @@ enum PowerPresentation {
     for entry in series.suffix(ResourceSeries.limit) {
       guard let time = entry["sampleEnd"] as? Int, time > latest, time <= 4_102_444_800,
             let n = QuotaPolicy.number(entry["systemW"]), (0...PowerSample.maximum).contains(n.doubleValue) else { continue }
+      var point:ObjectMap = ["time":time,"value":n.doubleValue]
       var label = watts(n.doubleValue) + " system"
       if let ai = QuotaPolicy.number(entry["aiW"]), (0...PowerSample.maximum).contains(ai.doubleValue) {
         label += " · " + watts(ai.doubleValue) + " linked to AI"
+        // Reporter history rounds each power component to milliwatts.
+        if ai.doubleValue <= n.doubleValue + 0.002 { point["linked"] = min(ai.doubleValue,n.doubleValue) }
       }
-      points.append(["time":time,"value":n.doubleValue,"text":label])
+      point["text"] = label
+      points.append(point)
       latest = time
     }
     return points.count > 1 ? ["title":"System power","style":"W","points":points] : nil
@@ -92,6 +96,7 @@ enum PowerPresentation {
       "localNote":p.serviceOnly ? "From the visible runtime service" : "Local runtimes and their linked children",
       "rows":rows,"notes":notes
     ]
+    if let ai = p.aiW { panel["aiShare"] = min(1,ai / p.systemW) }
     if let hour, hour.until == t+1, hour.systemWh != nil {
       panel["energy"] = energy(hour.systemWh)
       panel["coverage"] = "Last hour · " + elapsed(hour.seconds) + " covered · " + energy(hour.aiWh) + " linked to AI"
@@ -134,6 +139,9 @@ enum PowerPresentation {
       "coverage":elapsed(e.seconds) + " of " + elapsed(e.elapsed) + " covered · " + elapsed(e.localSeconds) + " with attribution",
       "rows":rows,"notes":e.partial ? ["Partial coverage. Gaps are excluded and may hide additional work."] : []
     ]
+    if let ai = e.aiWh, let system = e.systemWh, system > 0 {
+      panel["aiShare"] = min(1,ai / system)
+    }
     if var plot = chart(series) {
       if e.elapsed > 3600 { plot["bars"] = true }
       panel["chart"] = plot

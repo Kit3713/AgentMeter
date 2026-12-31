@@ -125,6 +125,10 @@ class DesktopExercise final : public QObject {
         {Qt::Key_5, false, "Local AI", "Overview", false},
         {Qt::Key_6, false, "Fleet", "Machines", false},
         {Qt::Key_7, false, "Diagnostics", "Overview", false},
+        {Qt::Key_BracketRight, true, "Diagnostics", "Update Center", false},
+        {Qt::Key_BracketRight, true, "Diagnostics", "System & drivers", false},
+        {Qt::Key_BracketRight, true, "Diagnostics", "Incidents", true},
+        {Qt::Key_BracketRight, true, "Diagnostics", "Overview", false},
         {Qt::Key_8, false, "Fleet", "Machines", false},
         {Qt::Key_9, false, "Usage", "Analytics", true},
         {Qt::Key_BracketRight, true, "Usage", "Quotas", false},
@@ -166,7 +170,7 @@ class DesktopExercise final : public QObject {
         if (index >= 0 && index < count * 2) {
             const auto &expected = visits[index % count];
             const bool wide = index >= count;
-            if (heading->text() != expected.section || tabs->tabText(tabs->currentIndex()) != expected.tab ||
+            if (heading->text() != expected.section || tabs->tabText(tabs->currentIndex()).replace("&&","&") != expected.tab ||
                 chooser->currentText() != expected.tab || chooser->currentIndex() != tabs->currentIndex()) return fail(__LINE__);
             const int shown = int(tabs->isVisible()) + int(chooser->isVisible());
             if (shown != int(tabs->count() > 1)) return fail(__LINE__);
@@ -179,6 +183,20 @@ class DesktopExercise final : public QObject {
                 ++active;
             }
             if (active != 1) return fail(__LINE__);
+            if (index==0) {
+                // Moving through the rail must not start another view or a
+                // machine request. A keyboard activation is a separate step.
+                const auto links=window->findChildren<QPushButton *>("nav");
+                auto *first=links.constFirst();
+                first->setFocus(Qt::TabFocusReason);
+                QKeyEvent down(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier);
+                QCoreApplication::sendEvent(first,&down);
+                if (window->focusWidget()!=links.at(1) || !first->isChecked() ||
+                    heading->text()!="Activity") return fail(__LINE__);
+                QKeyEvent home(QEvent::KeyPress,Qt::Key_Home,Qt::NoModifier);
+                QCoreApplication::sendEvent(links.at(1),&home);
+                if (window->focusWidget()!=first) return fail(__LINE__);
+            }
             int visible = 0;
             for (const auto *panel : window->findChildren<QWidget *>()) {
                 if (!panel->property("dashboardTool").isValid() || !panel->isVisible()) continue;

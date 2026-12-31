@@ -30,7 +30,8 @@ Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://git
 - **What needs attention?** Look for verified Claude waits or create [watchdog timers](docs/watchdog-timers.md) in the app, CLI or [Claude Code and Codex plugins](docs/agent-plugins.md).
 - **Where did the work happen?** Choose a machine in the sidebar. [Day history](docs/day-history.md) compares dates and weekdays on that computer or across Fleet. [Headless reporters](docs/fleet-dashboard.md) can show host load and supported AI services even when the reporting user has no active agent.
 - **What did the build leave behind?** Compare [retained files](docs/storage-folders.md) with writes by compilers and other children. Check [estimated power](docs/power.md), covered energy and a [monthly energy budget](docs/finance.md).
-- **Is this environment current?** Review [developer tools, system limits and drivers](docs/developer-system.md). Check for an [AgentMeter update](docs/verified-updates.md) and review the matching package.
+- **What did an AI app do?** Open [Privacy & permissions](docs/ai-privacy.md) under Diagnostics. Compare recorded requests and child processes with saved settings and OS permissions. Read [what the evidence can tell you](docs/ai-privacy-research.md).
+- **Is this environment current?** Check [System & drivers](docs/developer-system.md), compare installed versions in [Update Center](docs/verified-updates.md) and review the matching package.
 
 Read the [community research behind 0.9.0](docs/usage-research-0.9.md), the [0.9.1 power checks on three platforms](docs/verification-0.9.1.md) and the [Fleet connection evaluation](docs/fleet-transport-research.md).
 
@@ -99,7 +100,7 @@ Press ⌘1 through ⌘7 on Mac or Ctrl+1 through Ctrl+7 on Windows and Linux. Ea
 | 4 | [Storage](docs/storage.md) | Overview, Live I/O | `agentmeter storage --since 7d --json` |
 | 5 | Local AI | Overview, [Model lab](docs/laboratory.md) | `agentmeter lab --since 24h --details --json` |
 | 6 | Fleet | [All machines](docs/fleet-dashboard.md), [Connections](FLEET.md), [Management](docs/fleet-management.md) | `agentmeter manage list --dashboard --json` |
-| 7 | Diagnostics | Overview, [Incidents](docs/diagnostics.md), [Developer checks](docs/developer-system.md) | `agentmeter doctor --json` |
+| 7 | Diagnostics | [Overview and incidents](docs/diagnostics.md), [Privacy](docs/ai-privacy.md), [Update Center](docs/verified-updates.md), [System & drivers](docs/developer-system.md) | `agentmeter doctor --privacy` |
 
 The examples below use the native macOS app. For Qt, see [Windows and Linux CLI examples](Desktop/README.md#agent-queries) and [platform differences](Desktop/README.md#platform-differences).
 

@@ -328,7 +328,7 @@ enum FleetOperator {
       let journal = try FleetJournal()
       if reportWithdrawal, let tool = request.tool,
          !tool.permitted(by:policy.grants[boundActor],now:now) {
-        try journal.audit(tool.permission.rawValue,"rejected",actor:boundActor,target:policy.machineID,
+        try journal.audit(request.aiPrivacy == true ? "ai-privacy" : tool.permission.rawValue,"rejected",actor:boundActor,target:policy.machineID,
                           request:request.id,now:now)
         var reply = FleetResponse(request,now:now)
         reply.toolDenied = true
@@ -351,7 +351,11 @@ enum FleetOperator {
           response.inspection = try FleetInspection.export(tool,request:request,grant:grant,now:now)
           guard grant.expires > current(), try FleetPolicy.load() == policy else { throw denied }
           let outcome = response.inspection?.unavailable != nil ? "unavailable" : "exported"
-          try journal.audit(tool.permission.rawValue,outcome,actor:boundActor,target:policy.machineID,
+          if request.aiPrivacy == true && response.inspection?.aiPrivacy != true {
+            try journal.audit("ai-privacy","rejected",actor:boundActor,target:policy.machineID,request:request.id,now:now)
+          }
+          let operation = response.inspection?.aiPrivacy == true ? "ai-privacy" : tool.permission.rawValue
+          try journal.audit(operation,outcome,actor:boundActor,target:policy.machineID,
                             request:request.id,now:now)
         case .sync:
           guard grant.permits(.history, now:now), !request.usage || grant.permits(.usage, now:now),

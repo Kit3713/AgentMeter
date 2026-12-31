@@ -255,11 +255,18 @@ struct DashboardMachineMenu:View {
   private var all:Bool { store.page.area == .fleet }
   private var title:String { all ? "All computers" : store.machines.title }
   private var symbol:String { all ? "network" : store.machines.active?.symbol ?? "desktopcomputer" }
+  private var unavailable:Bool { !all && !store.machines.local && store.machines.active?.fresh(at:epoch()) != true }
+  private var description:String {
+    guard !all, !store.machines.local else { return title }
+    guard let host = store.machines.active else { return title + " · Unavailable" }
+    return [title,host.platform,host.status(at:epoch()),host.managed ? "Managed" : "Read only"].joined(separator:" · ")
+  }
   var body:some View {
     Menu {
       Button { store.chooseMachine(nil) } label: {
         Label("This computer",systemImage:!all && store.machines.local ? "checkmark" : "desktopcomputer")
       }
+      .accessibilityAddTraits(!all && store.machines.local ? .isSelected:[])
       if !store.machines.rows.isEmpty {
         Divider()
         ForEach(store.machines.rows) { host in
@@ -269,31 +276,41 @@ struct DashboardMachineMenu:View {
             Label(host.host + " · " + host.platform + " · " + host.status(at:epoch()) + access,
                   systemImage:selected ? "checkmark" : host.symbol)
           }
+          .accessibilityAddTraits(!all && store.machines.selected == host.id ? .isSelected:[])
         }
       }
       Divider()
       Button("All computers",systemImage:"network") { store.navigate(.machines) }
+        .accessibilityAddTraits(all ? .isSelected:[])
       Button("Refresh machine list",systemImage:"arrow.clockwise") { store.refreshMachines(force:true) }
         .disabled(store.machines.loading)
       Divider()
       Button("Accessibility…",systemImage:"accessibility") { store.accessibilityPresented = true }
     } label: {
-      HStack(spacing:8) {
-        Image(systemName:symbol).frame(width:20)
+      HStack(spacing:compact ? 4:9) {
+        Image(systemName:symbol).font(.system(size:15,weight:.medium))
+          .foregroundStyle(unavailable ? .orange:accent).frame(width:20)
+          .overlay(alignment:.topTrailing) {
+            if compact && unavailable {
+              Image(systemName:"exclamationmark.circle.fill").font(.system(size:10,weight:.bold))
+                .foregroundStyle(.orange).background(panelSurface,in:Circle()).offset(x:5,y:-5)
+            }
+          }
         if !compact {
-          Text(verbatim:title).font(.callout).lineLimit(1).truncationMode(.middle)
+          Text(verbatim:title).font(.system(size:13,weight:.medium)).foregroundStyle(primaryText)
+            .lineLimit(1).truncationMode(.middle)
           Spacer(minLength:0)
-          if !all && !store.machines.local && store.machines.active?.fresh(at:epoch()) != true {
+          if unavailable {
             Image(systemName:"exclamationmark.circle").foregroundStyle(.orange)
           }
-          Image(systemName:"chevron.up.chevron.down").font(.caption)
         }
-      }.padding(.horizontal,compact ? 0:10).frame(maxWidth:.infinity,minHeight:30)
-        .background(panelSurface,in:RoundedRectangle(cornerRadius:7)).contentShape(Rectangle())
+        Image(systemName:"chevron.up.chevron.down").font(.system(size:compact ? 9:10,weight:.semibold)).foregroundStyle(soft)
+      }.padding(.horizontal,compact ? 0:11).frame(maxWidth:.infinity,minHeight:38)
+        .modifier(DashboardControlSurface(raised:true))
     }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
       .accessibilityIdentifier("dashboard.machinePicker")
-      .accessibilityLabel("Choose computer").accessibilityValue(title)
-      .help("Switch computers · " + title)
+      .accessibilityLabel("Choose computer").accessibilityValue(description)
+      .help("Switch computers · " + description)
       .onHover { entered in if entered { store.refreshMachines() } }
   }
 }
@@ -301,17 +318,31 @@ struct DashboardMachineMenu:View {
 struct DashboardMachineHeading:View {
   @ObservedObject var store:Store
   var body:some View {
-    HStack(spacing:6) {
-      if let host = store.machines.active {
-        Image(systemName:host.symbol)
-        Text(verbatim:host.host).fontWeight(.medium).truncationMode(.middle)
-        Text(host.platform).foregroundStyle(soft)
-        if !host.managed { Text("Read only").foregroundStyle(soft) }
-        if !host.fresh(at:epoch()) { Text(host.status(at:epoch())).foregroundStyle(.orange) }
-      } else {
-        Text(store.machines.title + " · Unavailable").foregroundStyle(.orange)
+    let host = store.machines.active
+    let now = epoch()
+    let name = store.machines.title
+    let access = host?.managed == false ? "Read only" : nil
+    let warning = host?.fresh(at:now) == true ? nil : host?.status(at:now) ?? "Unavailable"
+    let description = [name,host?.platform,access,warning].compactMap { $0 }.joined(separator:" · ")
+    let identity = HStack(spacing:6) {
+      Image(systemName:host?.symbol ?? "exclamationmark.circle")
+        .foregroundStyle(warning == nil ? accent : .orange)
+      Text(verbatim:name).fontWeight(.semibold).truncationMode(.middle)
+    }
+    ViewThatFits(in:.horizontal) {
+      HStack(spacing:6) {
+        identity
+        if let host { Text(verbatim:host.platform).foregroundStyle(soft) }
+        if let access { Text(verbatim:access).foregroundStyle(soft) }
+        if let warning { Text(verbatim:warning).foregroundStyle(.orange) }
+      }.fixedSize()
+      VStack(alignment:.trailing,spacing:1) {
+        identity
+        let detail = [access,warning ?? host?.platform].compactMap { $0 }.joined(separator:" · ")
+        Text(verbatim:detail).font(.caption).foregroundStyle(warning == nil ? soft:.orange)
       }
-    }.lineLimit(1).font(.callout)
+    }.lineLimit(1).font(.callout).help(description)
+      .accessibilityElement(children:.ignore).accessibilityLabel(Text(verbatim:description))
   }
 }
 
@@ -831,6 +862,8 @@ struct DashboardRemotePage:View {
               store.fleetTools = FleetToolLaunch(host:name,page:store.page)
             }
           }
+        } else if store.page == .diagnostics {
+          MachineDiagnosticsOverview(store:store,host:host,snapshot:nil) { EmptyView() }
         } else {
           DashboardSharedPage(host:host,page:store.page)
         }

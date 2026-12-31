@@ -26,6 +26,77 @@ inline QJsonObject powerExample(qint64 now,bool archive=false) {
 
 template<class Preview> bool resourcePanels(Preview preview) {
     const auto now=QDateTime::currentSecsSinceEpoch();
+    {
+        // Use the controller's projection with a synthetic hour. The chart
+        // has a real gap between the two bursts and a host-only reading.
+        QJsonArray history;
+        QJsonObject latest;
+        for (int i=59;i>=0;--i) {
+            if (i==30 || i==31) continue;
+            const int load=(i<21 || (i>32 && i<48)) ? 12+(i*7)%13 : (i*3)%7;
+            latest={{"systemW",34+load+(i*11)%8},{"source","modeled"},
+                    {"serviceOnly",false},{"gpuActive",false},{"gpuLinked",false},
+                    {"partial",i==10},{"coverage",1.0}};
+            if (i!=10) {
+                latest["localW"]=load;
+                latest["clientW"]=3;
+                latest["localChildW"]=1;
+                latest["clientChildW"]=2;
+            }
+            if (i) history.append(QJsonObject{{"timestamp",now-i*60},{"sampleSeconds",60},{"power",latest}});
+        }
+        const QJsonObject impact{{"systemCPUPercent",42.0},{"physicalBytes",qint64(32000000000)},
+            {"availableBytes",qint64(11540000000)},{"diskReadBps",36500000},{"diskWriteBps",2100000},
+            {"cpuPct",16.7},{"memoryBytes",qint64(2510000000)},{"readBps",4830000},{"writeBps",420000},
+            {"sampleSeconds",60},{"linkedProcesses",3},{"cpuSamples",3},{"visibleProcesses",61},
+            {"power",latest},{"processScopeComplete",true}};
+        auto panel=Engine::query({"manage"},{{"fleetAction","localPresentation"},{"timestamp",now},
+            {"cores",8},{"platform","Linux"},{"disk",false},{"impact",impact},{"powerSamples",history}});
+        // A reporter supplies the host history separately from its power
+        // history. Use the same capture timestamps, including the missing pair.
+        auto charts=panel["charts"].toArray();
+        for (int i=0;i<charts.size();++i) {
+            auto chart=charts[i].toObject();
+            const auto index=Dashboard::Performance::metricIndex(chart["title"].toString());
+            const auto original=chart["points"].toArray();
+            if (original.isEmpty()) continue;
+            const auto finalPoint=original.last().toObject();
+            const auto last=finalPoint["value"].toDouble();
+            if (index<0 || last<=0) continue;
+            QJsonArray trend;
+            for (int m=59;m>=0;--m) {
+                if (m==30 || m==31) continue;
+                const double intensity=m<21 || (m>32 && m<48) ? 1.0 : 0.46;
+                const auto n=index==1 ? last*(1+(m%8)/100.) : last*intensity*(1+((m*7+index*3)%13)/20.);
+                const auto label=index==0 ? QString::number(n,'f',1)+"%" : byteLabel(n,index>=2);
+                trend.append(m ? QJsonObject{{"time",now-m*60},{"value",n},{"text",label}} : finalPoint);
+            }
+            chart["points"]=trend;
+            charts[i]=chart;
+        }
+        panel["charts"]=charts;
+        const auto points=panel.value("power")["chart"]["points"].toArray();
+        if (points.size()!=58 || points.last()["value"]!=46 || points.last()["linked"]!=18 ||
+            !points[points.size()-11]["linked"].isUndefined()) return false;
+        QScrollArea window;
+        window.setWidgetResizable(true);
+        auto *view=new Dashboard::MachineActivityPanel(&window,{{"sharedReport",true}},panel,{},{},{});
+        window.setWidget(view);
+        window.show();
+        auto *plot=view->findChild<QWidget *>("machinePowerPlot");
+        if (!plot || !view->findChild<QWidget *>("performanceShare") || !preview(window,"performance-comparison"))
+            return false;
+        if (view->findChildren<QWidget *>("resourceAI").size()!=4) return false;
+        QKeyEvent end(QEvent::KeyPress,Qt::Key_End,Qt::NoModifier);
+        QApplication::sendEvent(plot,&end);
+        if (!plot->accessibleDescription().contains("18 W") || !plot->accessibleDescription().contains("46 W")) return false;
+        QJsonObject gap{{"power",QJsonObject{{"title","System power"},{"source","Waiting for a paired reading"}}}};
+        Dashboard::MachinePowerPanel unavailable(nullptr,gap);
+        if (unavailable.findChild<QWidget *>("machinePowerPlot") || unavailable.findChild<QWidget *>("performanceShare"))
+            return false;
+        for (auto *label:unavailable.findChildren<QLabel *>())
+            if (label->property("powerReading").isValid()) return false;
+    }
     for (const bool historic:{false,true}) {
         QScrollArea window;
         window.setWidgetResizable(true);
@@ -41,6 +112,7 @@ template<class Preview> bool resourcePanels(Preview preview) {
         bool labeled=false,historical=false,other=false;
         for (const auto *label:power->findChildren<QLabel *>()) {
             if (label->property("powerReading")=="energy" && label->text()=="7.4 Wh") labeled=true;
+            if (label->property("powerReading")=="ai") return false;
             if (label->text().contains("Historical observation")) historical=true;
             if (label->text()=="Other activity") other=true;
         }
@@ -241,6 +313,11 @@ template<class Wait,class Preview> bool run(Wait wait, Preview preview) {
             if (!managed && key=="Performance/Performance") {
                 auto readings=page.value("activity").toObject();
                 readings["power"]=powerExample(now);
+                // This fixture adds a legacy power payload after projection.
+                // Keep its synthetic sample label consistent with that payload.
+                auto sample=readings.value("sample").toObject();
+                sample["label"]=sample.value("label").toString().remove(" · Power unavailable in this report");
+                readings["sample"]=sample;
                 page["activity"]=readings;
                 target["pages"]=QJsonObject{{key,page}};
             }
@@ -335,6 +412,16 @@ template<class Wait,class Preview> bool run(Wait wait, Preview preview) {
             };
             Dashboard::MachineVisit visit;
             FleetToolsPanel panel(nullptr,"demo",key.section('/',0,0),key.section('/',1),[](bool) {},query);
+            QString diagnosticTarget;
+            if (key=="Diagnostics/Overview") {
+                panel.openDiagnosticTarget=[&](const QString &value){diagnosticTarget=value;};
+                panel.diagnosticQuery=[id](const QStringList &args) {
+                    if (qEnvironmentVariableIsEmpty("AGENTMETER_TEST_HOME") ||
+                        args!=QStringList{"doctor","--json","--machine",id})
+                        return QJsonObject{{"error","Unexpected fixture inspection"}};
+                    return Engine::query(args);
+                };
+            }
             bool openedPower=false;
             panel.openPerformance=[&] { openedPower=true; };
             panel.pinDashboard(target,&visit,[] {},waiting);
@@ -347,6 +434,18 @@ template<class Wait,class Preview> bool run(Wait wait, Preview preview) {
                 return false;
             }
             if (key=="Performance/Performance" && body->widget()->objectName()!="machineActivity") return false;
+            if (key=="Performance/Performance" && !managed) {
+                panel.focusDiagnosticMetric(1);
+                auto *reading=panel.focusWidget();
+                if (!reading || !reading->property("performance").toBool() ||
+                    reading->property("scope").toString()!="ai" || reading->property("metricIndex").toInt()!=1 ||
+                    reads->load()!=0) {
+                    qWarning()<<"Diagnostic shortcut expected AI memory at index 1 with no additional reads"
+                              <<"scope"<<(reading ? reading->property("scope").toString() : "missing")
+                              <<"metric"<<(reading ? reading->property("metricIndex").toInt() : -1)<<"reads"<<reads->load();
+                    return false;
+                }
+            }
             if (runtime) {
                 auto *drill=body->widget()->findChild<QPushButton *>("machinePowerDetails");
                 if (!drill || !drill->isVisible()) return false;
@@ -366,6 +465,21 @@ template<class Wait,class Preview> bool run(Wait wait, Preview preview) {
             if (key=="Storage/Overview" && managed && body->widget()->objectName()!="storageOverview") return false;
             if (key=="Diagnostics/Overview" && !page.value("system").toObject().isEmpty() &&
                 body->widget()->objectName()!="machineSystem") return false;
+            if (key=="Diagnostics/Overview") {
+                if (!wait([&]{return body->widget()->findChild<QPushButton *>("copyCheckSummary")!=nullptr;}))
+                    return false;
+                auto *updates=body->widget()->findChild<QPushButton *>("openUpdateCenter");
+                if (!updates || !updates->isVisible()) return false;
+                updates->click();
+                if (diagnosticTarget!="updates" || reads->load()!=(managed ? 1 : 0) ||
+                    body->widget()->findChild<QPushButton *>("checkUpdate")) return false;
+                if (!managed) {
+                    auto *cpu=body->widget()->findChild<QPushButton *>("inspect-cpu");
+                    if (!cpu || !cpu->isVisible()) return false;
+                    cpu->click();
+                    if (diagnosticTarget!="cpu" || reads->load()!=0) return false;
+                }
+            }
             if (key.startsWith("Usage/") && !page.value("usage").toObject().isEmpty() &&
                 body->widget()->objectName()!="machineUsage") return false;
             if (!managed && (key=="Performance/Performance" || key=="Diagnostics/Overview" || key=="Activity/Agents") &&

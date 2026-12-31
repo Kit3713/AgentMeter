@@ -1,6 +1,8 @@
 #pragma once
 #include <QtWidgets>
 #include "dashboardtheme.h"
+#include "performance.h"
+#include "navigation.h"
 #include "machineview.h"
 #include <functional>
 #include <utility>
@@ -52,11 +54,12 @@ inline QWidget *machineServices(QWidget *parent,const QJsonObject &panel)
 class MachineActivityChart final : public QWidget {
     Q_DISABLE_COPY_MOVE(MachineActivityChart)
     Q_DECLARE_TR_FUNCTIONS(MachineActivityChart)
-    struct Point { qint64 at; double value; QString label; };
+    using Point=Performance::Point;
     QList<Point> points;
+    Performance::Scope presentation=Performance::Scope::Standard;
     QString title;
     QColor color;
-    bool bars=false;
+    bool bars=false,percent=false;
     int current=-1, pinned=-1, peak=0;
     double high=1;
 
@@ -85,6 +88,10 @@ class MachineActivityChart final : public QWidget {
     }
     void inspect(double x) {
         if (points.isEmpty()) return;
+        if (presentation!=Performance::Scope::Standard) {
+            select(Performance::nearest(points,x,width(),presentation,percent));
+            return;
+        }
         const auto desired=qBound(0.,(x-12.)/qMax(1.,width()-24.),1.);
         int selected=0;
         for (int i=1;i<points.size();++i)
@@ -99,10 +106,15 @@ class MachineActivityChart final : public QWidget {
         else QWidget::mousePressEvent(e);
     }
     void mouseMoveEvent(QMouseEvent *e) override {
-        if (!accessibility.quietLiveUpdates) inspect(e->position().x());
+        if (accessibility.quietLiveUpdates) return;
+        inspect(e->position().x());
+        if (presentation!=Performance::Scope::Standard && current>=0)
+            QToolTip::showText(e->globalPosition().toPoint(),
+                Qt::convertFromPlainText(title+"\n"+reading(current)),this);
     }
     void leaveEvent(QEvent *event) override {
-        if (selected && !accessibility.quietLiveUpdates) select(pinned);
+        if (!accessibility.quietLiveUpdates &&
+            (selected || (presentation!=Performance::Scope::Standard && !hasFocus()))) select(pinned);
         QWidget::leaveEvent(event);
     }
     void keyPressEvent(QKeyEvent *e) override {
@@ -121,6 +133,11 @@ class MachineActivityChart final : public QWidget {
     }
     void paintEvent(QPaintEvent *) override {
         if (points.isEmpty()) return;
+        if (presentation!=Performance::Scope::Standard) {
+            Performance::drawPlot(this,points,title,presentation,percent,bars,current,
+                                  objectName()!="machinePowerPlot");
+            return;
+        }
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         auto small=font();
@@ -194,8 +211,9 @@ public:
         }
         select(pinned);
     }
-    MachineActivityChart(const QJsonObject &chart,const QColor &tint,QWidget *parent)
-        : QWidget(parent),title(chart.value("title").toString()),color(tint),bars(chart.value("bars").toBool()) {
+    MachineActivityChart(const QJsonObject &chart,const QColor &tint,QWidget *parent,
+                         Performance::Scope scope=Performance::Scope::Standard)
+        : QWidget(parent),presentation(scope),title(chart.value("title").toString()),color(tint),bars(chart.value("bars").toBool()) {
         const auto data=chart.value("points").toArray();
         for (const auto &raw:data) {
             const auto item=raw.toObject();
@@ -203,11 +221,15 @@ public:
             const auto v=item.value("value").toDouble(-1);
             if (t<=last || v<0 || !qIsFinite(v)) continue;
             if (!points.isEmpty() && v>points[peak].value) peak=int(points.size());
-            points.append(Point{t,v,item.value("text").toString()});
+            const auto linked=item.value("linked").toDouble(-1);
+            points.append(Point{t,v,item.value("text").toString(),
+                                scope==Performance::Scope::Power && linked>=0 && linked<=v ? linked : -1});
             high=qMax(high,v);
         }
-        if (chart.value("style")=="%") high=qMax(100.,high);
-        setMinimumHeight(typeSize(146));
+        percent=chart.value("style")=="%";
+        if (percent) high=qMax(100.,high);
+        setMinimumHeight(typeSize(scope==Performance::Scope::Power ? 154 :
+                                  scope==Performance::Scope::Standard ? 146 : 134));
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
@@ -222,6 +244,7 @@ class MachinePowerPanel final : public QFrame {
     Q_DISABLE_COPY_MOVE(MachinePowerPanel)
     Q_DECLARE_TR_FUNCTIONS(MachinePowerPanel)
     QBoxLayout *details=nullptr;
+    QBoxLayout *powerHeader=nullptr;
     QLabel *source=nullptr;
     QString evidence;
     QTimer expiry;
@@ -238,10 +261,89 @@ class MachinePowerPanel final : public QFrame {
     }
     void resizeEvent(QResizeEvent *event) override {
         QFrame::resizeEvent(event);
-        if (details) details->setDirection(width()<typeSize(680) ? QBoxLayout::TopToBottom:QBoxLayout::LeftToRight);
+        if (details) details->setDirection(width()<typeSize(720) ? QBoxLayout::TopToBottom:QBoxLayout::LeftToRight);
+        if (powerHeader) {
+            const bool stacked=width()<typeSize(690);
+            powerHeader->setDirection(stacked ? QBoxLayout::TopToBottom:QBoxLayout::LeftToRight);
+            powerHeader->setStretch(1,stacked ? 0:1);
+            source->setAlignment((stacked ? Qt::AlignLeft:Qt::AlignRight)|Qt::AlignVCenter);
+        }
     }
     void historical() {
         source->setText(tr("Historical observation · %1").arg(evidence));
+    }
+    void addPower(QVBoxLayout *layout,const QJsonObject &power) {
+        const auto watts=power.value("watts").toString(), energy=power.value("energy").toString();
+        // A baseline or acquisition gap has evidence but no numeric readings.
+        if (watts.isEmpty() && energy.isEmpty()) return;
+        details=new QBoxLayout(QBoxLayout::LeftToRight);
+        details->setSpacing(14);
+        layout->addLayout(details);
+        auto *readings=new QVBoxLayout;
+        readings->setSpacing(7);
+        details->addLayout(readings,6);
+        auto *head=new QHBoxLayout;
+        head->setSpacing(10);
+        readings->addLayout(head);
+        auto rows=power.value("rows").toArray();
+        const QJsonObject ai=!rows.isEmpty() && rows.first()["title"]=="AI share" ?
+                             rows.takeAt(0).toObject() : QJsonObject{};
+        const auto add=[&](const QString &key,const QString &caption,const QString &value,const QString &note) {
+            if (value.isEmpty()) return;
+            auto *stat=new QVBoxLayout;
+            stat->setSpacing(1);
+            auto *name=line(caption);
+            const bool primary=power["title"]=="System energy" ? key=="energy" : key=="watts";
+            auto *number=line(value,key=="ai" ? "powerAI" : primary ? "powerSystem" : "heading");
+            number->setProperty("powerReading",key);
+            number->setAccessibleName(caption+" · "+value);
+            number->setAccessibleDescription(note);
+            number->setToolTip(Qt::convertFromPlainText(number->accessibleName()+"\n"+note));
+            stat->addWidget(name);
+            stat->addWidget(number);
+            head->addLayout(stat,1);
+        };
+        const bool archive=power["title"]=="System energy";
+        if (archive) add("energy",tr("System"),energy,power["coverage"].toString());
+        else add("watts",tr("System"),watts,power["source"].toString());
+        const double share=power.value("aiShare").toDouble(-1);
+        auto aiLabel=ai.value("title").toString();
+        if (share>=0 && share<=1) aiLabel+=" · "+Performance::shareText(share);
+        if (!ai.isEmpty()) add("ai",aiLabel,ai["value"].toString("—"),ai["note"].toString());
+        if (archive) add("watts",tr("Average power"),watts,power["source"].toString());
+        else add("energy",power["coverage"].toString().startsWith("Last hour") ? tr("Last hour") : tr("Energy"),
+                 energy,power["coverage"].toString());
+        if (share>=0 && share<=1 && !ai.isEmpty()) {
+            auto *bar=new Performance::ShareBar(share,
+                tr("Estimated AI share %1 of %2").arg(ai["value"].toString(),archive ? energy:watts),this);
+            readings->addWidget(bar);
+        }
+        if (!rows.isEmpty()) {
+            auto *grid=new QGridLayout;
+            grid->setVerticalSpacing(4);
+            grid->setHorizontalSpacing(12);
+            grid->setColumnStretch(0,5);
+            grid->setColumnStretch(2,8);
+            for (int i=0;i<rows.size();++i) {
+                const auto item=rows.at(i).toObject();
+                const auto name=item["title"].toString(), note=item["note"].toString();
+                grid->addWidget(line(name,""),i,0);
+                auto *value=line(item["value"].toString("—"),"chartTitle");
+                value->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
+                value->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+                value->setAccessibleName(name+" · "+value->text());
+                value->setAccessibleDescription(note);
+                grid->addWidget(value,i,1);
+                grid->addWidget(line(note),i,2);
+            }
+            readings->addLayout(grid);
+        }
+        const auto chart=power.value("chart").toObject();
+        if (!chart.value("points").toArray().isEmpty()) {
+            auto *plot=new MachineActivityChart(chart,systemColor(),this,Performance::Scope::Power);
+            plot->setObjectName("machinePowerPlot");
+            details->addWidget(plot,5);
+        }
     }
 public:
     explicit MachinePowerPanel(QWidget *parent,const QJsonObject &panel,std::function<void()> open={})
@@ -256,30 +358,44 @@ public:
         layout->setSpacing(7);
         layout->setAlignment(Qt::AlignTop);
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Maximum);
-        auto *header=new QHBoxLayout;
-        header->setSpacing(18);
-        header->addWidget(line(title,"chartTitle"),1);
-        const QStringList fields=local ? QStringList{"local"}:QStringList{"watts","energy"};
-        for (const auto &field:fields) {
-            const auto value=power.value(field).toString();
-            if (value.isEmpty()) continue;
-            auto *number=line(value,"brand");
-            number->setProperty("powerReading",field);
-            number->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
-            number->setAccessibleName((field=="energy" ? tr("Energy "):tr("Power "))+value);
-            header->addWidget(number);
-        }
+        evidence=power.value("source").toString();
+        source=line(evidence);
         if (local) {
+            auto *header=new QHBoxLayout;
+            header->setSpacing(18);
+            header->addWidget(line(title,"chartTitle"),1);
+            const auto value=power.value("local").toString();
+            if (!value.isEmpty()) {
+                auto *number=line(value,"brand");
+                number->setProperty("powerReading","local");
+                number->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
+                number->setAccessibleName(tr("Power ")+value);
+                header->addWidget(number);
+            }
             auto *button=new QPushButton(tr("Performance"),this);
             button->setObjectName("machinePowerDetails");
             button->setAccessibleName(tr("Open power details in Performance"));
             connect(button,&QPushButton::clicked,this,[open] { open(); });
             header->addWidget(button);
+            layout->addLayout(header);
+            layout->addWidget(source);
+        } else {
+            layout->setContentsMargins(15,13,15,12);
+            powerHeader=new QBoxLayout(QBoxLayout::LeftToRight);
+            auto *name=new QHBoxLayout;
+            name->setSpacing(7);
+            auto *heading=line(title,"chartTitle");
+            heading->setWordWrap(false);
+            heading->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
+            source->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Maximum);
+            name->addWidget(new Performance::PowerMark(this));
+            name->addWidget(heading);
+            name->addStretch();
+            powerHeader->addLayout(name);
+            powerHeader->addWidget(source,1);
+            layout->addLayout(powerHeader);
+            addPower(layout,power);
         }
-        layout->addLayout(header);
-        evidence=power.value("source").toString();
-        source=line(evidence);
-        layout->addWidget(source);
         const auto until=panel.value("sample").toObject().value("freshUntil").toInteger();
         const auto now=QDateTime::currentSecsSinceEpoch();
         if (panel.value("historical").toBool() || (until>0 && until<=now)) historical();
@@ -300,34 +416,8 @@ public:
             if (!note.isEmpty()) layout->addWidget(line(note));
             return;
         }
-        details=new QBoxLayout(QBoxLayout::LeftToRight);
-        details->setSpacing(16);
-        layout->addLayout(details);
-        const auto rows=power.value("rows").toArray();
-        if (!rows.isEmpty()) {
-            auto *grid=new QGridLayout;
-            grid->setColumnStretch(0,2);
-            grid->setColumnStretch(2,3);
-            int i=0;
-            for (const auto &raw:rows) {
-                const auto item=raw.toObject();
-                grid->addWidget(line(item.value("title").toString(),"chartTitle"),i,0);
-                auto *value=line(item.value("value").toString("—"),"");
-                value->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
-                value->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
-                grid->addWidget(value,i,1);
-                grid->addWidget(line(item.value("note").toString()),i,2);
-                ++i;
-            }
-            details->addLayout(grid,1);
-        }
-        const auto chart=power.value("chart").toObject();
-        if (!chart.value("points").toArray().isEmpty()) {
-            auto *plot=new MachineActivityChart(chart,cached,this);
-            plot->setObjectName("machinePowerPlot");
-            details->addWidget(plot,1);
-        }
         for (const auto &note:power.value("notes").toArray()) layout->addWidget(line(note.toString()));
+        layout->addStretch(1);
     }
 };
 
@@ -341,6 +431,7 @@ class MachineActivityPanel final : public QWidget {
     QPushButton *focusButton=nullptr;
     QGridLayout *tiles=nullptr,*plots=nullptr;
     QList<QWidget *> cards;
+    QList<SummaryReading *> systemCards;
     QList<MachineActivityChart *> charts;
     QLabel *chartSource=nullptr;
     QLabel *sharedEnergy=nullptr;
@@ -355,6 +446,14 @@ class MachineActivityPanel final : public QWidget {
     qint64 selectedEnd=0;
     QJsonArray rows;
     bool narrow=false;
+    bool performance=false, pairedReadings=false;
+    int plotColumns=0, cardColumns=0;
+    int performanceColumns() const {
+        return width()>=typeSize(780) ? 4 : width()>=typeSize(420) ? 2 : 1;
+    }
+    int historyColumns() const {
+        return width()>=typeSize(1160) ? 4 : width()>=typeSize(460) ? 2 : 1;
+    }
     static QLabel *label(const QString &value,const QString &style=QStringLiteral("subtle")) {
         auto *out=new QLabel;
         out->setTextFormat(Qt::PlainText);
@@ -368,26 +467,50 @@ class MachineActivityPanel final : public QWidget {
     }
     void arrange(bool compact) {
         narrow=compact;
-        const int columns=compact ? 2:4;
+        const int columns=performance ? performanceColumns() : compact ? 2:4;
+        cardColumns=columns;
         for (int i=0;i<cards.size();++i) {
             tiles->removeWidget(cards[i]);
+            if (pairedReadings) {
+                const int item=i%hostCards;
+                tiles->addWidget(cards[i],(item/columns)*2+(i>=hostCards ? 1:0),item%columns);
+                continue;
+            }
             const int index=i<hostCards ? i : i-hostCards+((hostCards+columns-1)/columns)*columns;
             tiles->addWidget(cards[i],index/columns,index%columns);
         }
-        const int perRow=compact ? 1:2;
+        plotColumns=performance ? historyColumns() : compact ? 1:2;
         for (int i=0;i<charts.size();++i) {
             plots->removeWidget(charts[i]);
-            plots->addWidget(charts[i],i/perRow,i%perRow);
+            if (!performance) {
+                plots->addWidget(charts[i],i/plotColumns,i%plotColumns);
+                continue;
+            }
+            const int column=i%plotColumns;
+            const int count=qMin(plotColumns,int(charts.size())-i+column);
+            const int left=column*plotColumns/count, right=(column+1)*plotColumns/count;
+            plots->addWidget(charts[i],i/plotColumns,left,1,right-left);
+        }
+        if (performance) {
+            for (int i=0;i<4;++i) {
+                tiles->setColumnStretch(i,i<columns ? 1:0);
+                plots->setColumnStretch(i,i<plotColumns ? 1:0);
+            }
         }
     }
     void resizeEvent(QResizeEvent *event) override {
         QWidget::resizeEvent(event);
         const bool compact=event->size().width()<typeSize(660);
-        if (compact!=narrow) arrange(compact);
+        if (compact!=narrow || (performance && (plotColumns!=historyColumns() ||
+                                               cardColumns!=performanceColumns()))) arrange(compact);
     }
     void setCharts(const QJsonObject &source) {
         qDeleteAll(charts);
         charts.clear();
+        for (auto *card:std::as_const(systemCards)) {
+            card->setTrend({});
+            card->setToolTip(Qt::convertFromPlainText(card->text()));
+        }
         sharedEnergy->setText(source.value("sharedEnergy").toString());
         sharedEnergy->setVisible(!sharedEnergy->text().isEmpty());
         const auto groups=source.value("charts").toArray();
@@ -395,9 +518,28 @@ class MachineActivityPanel final : public QWidget {
         chartSource->setVisible(!groups.isEmpty() && !chartSource->text().isEmpty());
         for (const auto &raw:groups) {
             const auto item=raw.toObject();
-            auto *chart=new MachineActivityChart(item,charts.size()%2?cached:activeColor(),this);
+            const auto style=!performance ? Performance::Scope::Standard :
+                item["style"]=="W" ? Performance::Scope::Power :
+                item["scope"]=="host" ? Performance::Scope::System : Performance::Scope::AI;
+            auto *chart=new MachineActivityChart(item,charts.size()%2?cached:activeColor(),this,style);
             chart->setObjectName(item.value("scope")=="host" ? "machineHostPlot":"machineActivityPlot");
             charts.append(chart);
+            if (style==Performance::Scope::System) {
+                const auto index=Performance::metricIndex(item["title"].toString());
+                QList<QPair<qint64,double>> samples;
+                for (const auto &rawPoint:item["points"].toArray()) {
+                    const auto point=rawPoint.toObject();
+                    const auto at=point["time"].toInteger();
+                    const auto value=point["value"].toDouble(-1);
+                    if (at>0 && value>=0 && qIsFinite(value) && (samples.isEmpty() || at>samples.last().first))
+                        samples.append({at,value});
+                }
+                for (auto *card:std::as_const(systemCards)) {
+                    if (index<0 || card->property("metricIndex").toInt()!=index) continue;
+                    card->setTrend(samples);
+                    card->setToolTip(Qt::convertFromPlainText(card->text()+"\n"+chartSource->text()));
+                }
+            }
         }
         arrange(narrow);
     }
@@ -502,6 +644,8 @@ public:
                          std::function<void(const QString &)> focus,
                          std::function<void(qint64)> at) : QWidget(parent) {
         setObjectName("machineActivity");
+        const auto name=panel.value("tool").toString();
+        performance=name=="impact" || name=="impact live";
         auto *page=new QVBoxLayout(this);
         page->setContentsMargins(0,0,0,8);
         page->setSpacing(10);
@@ -511,10 +655,37 @@ public:
         if (!attribution.isEmpty()) page->addWidget(label(attribution,"chartTitle"));
         tiles=new QGridLayout;
         tiles->setSpacing(8);
-        page->addLayout(tiles);
         const auto metrics=panel.value("metrics").toArray();
+        const bool comparisons=performance && name=="impact live" && !metrics.isEmpty() &&
+            std::all_of(metrics.cbegin(),metrics.cend(),[](const auto &item) {
+                const auto scope=item.toObject().value("scope");
+                return scope=="ai" || scope=="host";
+            });
+        if (comparisons) {
+            const auto hosts=std::count_if(metrics.cbegin(),metrics.cend(),
+                [](const auto &item){ return item.toObject().value("scope")=="host"; });
+            pairedReadings=hosts==4 && metrics.size()==8;
+            tiles->setHorizontalSpacing(10);
+            tiles->setVerticalSpacing(0);
+            page->insertLayout(0,tiles);
+        } else page->addLayout(tiles);
         for (const auto &raw:metrics) {
             const auto item=raw.toObject();
+            if (comparisons) {
+                const bool host=item["scope"]=="host";
+                auto *metric=new SummaryReading(this);
+                if (!host) metric->setObjectName("resourceAI");
+                metric->setProperty("scope",item["scope"].toString());
+                metric->setProperty("performance",true);
+                metric->setProperty("standalone",!pairedReadings);
+                const auto title=item["title"].toString();
+                const int symbol=title.contains("CPU") ? 2 : title.contains("memory") ? 9 : 3;
+                metric->setProperty("metricIndex",Performance::metricIndex(title));
+                metric->display(symbol,title,item["value"].toString("—"),item["note"].toString(),false);
+                if (host) { cards.insert(hostCards++,metric); systemCards.append(metric); }
+                else cards.append(metric);
+                continue;
+            }
             auto *tile=new QFrame(this);
             tile->setObjectName("metrics");
             tile->setProperty("scope",item.value("scope").toString());
@@ -529,7 +700,6 @@ public:
         }
         if (!panel.value("power").toObject().isEmpty()) page->addWidget(new MachinePowerPanel(this,panel));
         if (auto *services=machineServices(this,panel)) page->addWidget(services);
-        const auto name=panel.value("tool").toString();
         const bool managed=report.value("sharedReport")!=true;
         sharedEnergy=label({});
         sharedEnergy->setProperty("sharedEnergy",true);

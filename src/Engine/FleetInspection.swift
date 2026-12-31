@@ -13,6 +13,8 @@ struct FleetInspection:Codable {
   var resourceScope:Bool?
   var retainedStorage:Bool?
   var energyBudget:Bool?
+  var aiPrivacy:Bool?
+  static let privacyScopes = [FleetCapability.insights.rawValue,FleetCapability.aiPrivacy.rawValue]
 
   /// The controller owns all explanatory text. Raw reporter exceptions can
   /// disclose a source name, a folder, a model or an internal service URL.
@@ -82,12 +84,14 @@ struct FleetInspection:Codable {
   #endif
 
   func valid(at now:Int) -> Bool {
+    if let aiPrivacy { guard aiPrivacy,query.name == .doctor,FleetTools.supportsPrivacy(version),
+                             (1...4_102_444_800).contains(sampledAt),expiresAt <= sampledAt+900 else { return false } }
     if let quotaPace { guard quotaPace, query.supportsQuotaPace else { return false } }
     if let resourceScope { guard resourceScope, query.supportsResourceScope else { return false } }
     if let retainedStorage { guard retainedStorage, query.supportsRetainedStorage else { return false } }
     if let energyBudget { guard energyBudget, query.supportsEnergyBudget else { return false } }
     return [actor,target,grant].allSatisfy(FleetID.valid) && actor != target && query.valid(at:sampledAt)
-      && permissions == query.combinedScopes
+      && permissions == (aiPrivacy == true ? Self.privacyScopes : query.combinedScopes)
       && (!query.explainQuota || (quotaPace == true && FleetTools.supports090(version)))
       && (![.timers,.doctor].contains(query.name) || FleetTools.supports090(version))
       && (1...4_102_444_800).contains(sampledAt) && sampledAt <= now+10 && expiresAt > max(now,sampledAt)
@@ -101,6 +105,7 @@ struct FleetInspection:Codable {
       (resourceScope == nil || resourceScope == request.resourceScope) &&
       (retainedStorage == nil || retainedStorage == request.retainedStorage) &&
       (energyBudget == nil || energyBudget == request.energyBudget) &&
+      (aiPrivacy == nil || aiPrivacy == request.aiPrivacy) &&
       at == sampledAt && valid(at:now)
   }
 
@@ -109,13 +114,21 @@ struct FleetInspection:Codable {
           request.tool == query, query.permitted(by:grant,now:now) else { throw FleetOperator.denied }
     let owner = try FleetPrivacy(actor:request.actor,target:request.target)
     let key = try owner.reportKey(grant:grant.revision)
+    let include = request.aiPrivacy == true && grant.permits(.aiPrivacy,now:now)
     var data = Data(), issue:Issue?
-    var expiry = min(grant.expires,now + (query.liveOnly ? 150 : FleetToolCache.maximumAge))
+    var expiry = min(grant.expires,now + (query.liveOnly ? 150 : include ? 900 : FleetToolCache.maximumAge))
     do {
-      let payload = try FleetToolReports.export(query,now:now,key:key,inspectionFormat:request.inspectionFormat,
+      var payload = try FleetToolReports.export(query,now:now,key:key,inspectionFormat:request.inspectionFormat,
                                                 quotaPace:request.quotaPace == true,resourceScope:request.resourceScope == true,
                                                 retainedStorage:request.retainedStorage == true,
                                                 energyBudget:request.energyBudget == true)
+      if include {
+        // Personal configuration files stay on the reporting computer.
+        // Limit even an authorized, typed receipt to a short review.
+        let snapshot = AIPrivacyEvidence.capture(now:now,details:true)
+        guard snapshot.valid(platform:platformName,now:now) else { throw FleetTools.corrupt }
+        payload["aiPrivacy"] = snapshot.json
+      }
       if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(payload) {
         expiry = min(expiry,cutoff)
       }
@@ -127,15 +140,20 @@ struct FleetInspection:Codable {
     }
     return Self(actor:request.actor,target:request.target,query:query,grant:grant.revision,
                 sampledAt:now,expiresAt:expiry,platform:platformName,version:AM_VERSION,
-                data:data,unavailable:issue,permissions:query.combinedScopes,quotaPace:request.quotaPace,
+                data:data,unavailable:issue,permissions:include ? Self.privacyScopes : query.combinedScopes,quotaPace:request.quotaPace,
                 resourceScope:request.resourceScope,retainedStorage:request.retainedStorage,
-                energyBudget:request.energyBudget)
+                energyBudget:request.energyBudget,aiPrivacy:include ? true:nil)
   }
 
-  func result(binding:FleetTools.Binding,source:String,now:Int) throws -> ObjectMap {
+  func result(binding:FleetTools.Binding,source:String,now:Int,includePrivacy:Bool = false) throws -> ObjectMap {
     guard valid(at:now), unavailable == nil, actor == binding.actor, target == binding.target,
           !query.liveOnly || source == "live", query.allowed(for:binding.device.role),
-          let object = try JSONSerialization.jsonObject(with:data) as? ObjectMap else { throw FleetTools.corrupt }
+          var object = try JSONSerialization.jsonObject(with:data) as? ObjectMap else { throw FleetTools.corrupt }
+    let evidence = object.removeValue(forKey:"aiPrivacy")
+    if aiPrivacy == true {
+      guard expiresAt <= sampledAt+900,
+            AIPrivacyEvidence.checked(evidence,platform:platform,now:sampledAt) != nil else { throw FleetTools.corrupt }
+    } else if evidence != nil { throw FleetTools.corrupt }
     var result = try FleetToolReports.checked(query,object,at:sampledAt,quotaPace:quotaPace == true,
                                                resourceScope:resourceScope == true,retainedStorage:retainedStorage == true,
                                                energyBudget:energyBudget == true)
@@ -214,6 +232,7 @@ struct FleetInspection:Codable {
     var display = FleetToolDisplay(query:query,result:result)
     let explain = !stale && quotaPace == true && query.name == .quotas && FleetTools.supports090(version)
     result["display"] = display.render(stale:stale,platform:platform,at:now,freshUntil:freshUntil,explain:explain)
+    if includePrivacy { result["aiPrivacy"] = evidence }
     result["fleet"] = metadata
     result["tool"] = query.name.rawValue
     return result

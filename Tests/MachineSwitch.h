@@ -164,6 +164,21 @@ bool Window::exerciseMachines(const Snapshot &snapshot,const Snapshot &resource)
         if (!shared() || !concealed() || currentPage!=item.page || machinePanel->selectedMachine()!="test-headless" ||
             heading->text()!=QString::fromLatin1(section.name) || machineChoice->accessibleName()!="test-headless")
             return fail(__LINE__);
+        if (item.page==Page::Diagnostics) {
+            auto *picker=sectionTabs->findChild<QComboBox *>("dashboardChooser");
+            if (!picker || picker->count()!=4) return fail(__LINE__);
+            for (int tab : {1,2}) {
+                picker->setCurrentIndex(tab);
+                if (!wait([&]{return machineChecks && !machineChecks->actions.busy;}) ||
+                    machinePanel || !concealed() || !machineChecks->actions.readable() ||
+                    machineChecks->actions.host!="test-headless" || machineChecks->findChild<QPushButton *>("checkUpdate") ||
+                    machineChecks->findChild<QAbstractButton *>("updateHistory") ||
+                    machineChecks->findChild<QAbstractButton *>("tool-codex")) return fail(__LINE__);
+                screenshot(tab==1 ? "update-center":"system");
+            }
+            picker->setCurrentIndex(0);
+            if (!wait(shared) || machineChecks || !concealed()) return fail(__LINE__);
+        }
     }
     openSettings();
     if (heading->text()!="Settings" || !shared() || !concealed()) return fail(__LINE__);

@@ -17,6 +17,10 @@ jobs:
           umask 077
           bash Packaging/release.sh
       - run: bash Tests/dashboard.sh
+      - name: Check macOS process identity and TCP scope on the test executable
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -ISharedCore/include Tests/AIConnectionsApple.c -o "$RUNNER_TEMP/ai-apple"
+          "$RUNNER_TEMP/ai-apple"
       - name: Compare the Mac installer and ZIP payloads without installing
         run: |
           version=$(python3 Packaging/Qt/release_version.py)
@@ -42,6 +46,7 @@ jobs:
       - run: python3 Tests/fleet_management.py "$PACKAGED_CLI"
       - run: python3 Tests/fleet_sleep.py "$PACKAGED_CLI"
       - run: python3 Tests/fleet_coverage.py "$PACKAGED_CLI"
+      - run: python3 Tests/privacy_cli.py "$PACKAGED_CLI"
       - run: python3 Tests/quota_pace.py "$PACKAGED_CLI"
       - run: python3 Tests/watchdog_timers.py "$PACKAGED_CLI"
       - run: python3 Tests/power_history.py "$PACKAGED_CLI"
@@ -63,6 +68,12 @@ jobs:
       - run: python3 -B Tests/packaging_test.py
       - run: python3 -B Packaging/plugins.py "$RUNNER_TEMP/plugin-build"
       - run: bash Tests/fleet_runtime_http.sh
+      - name: Check connection categories on isolated fixtures
+        run: |
+          clang -std=gnu11 -Wall -Wextra -Werror -ISharedCore/include Tests/AIConnectionsLinux.c SharedCore/LinuxStorageIO.c -o "$RUNNER_TEMP/ai-linux"
+          "$RUNNER_TEMP/ai-linux"
+          clang -std=c11 -Wall -Wextra -Werror -ISharedCore/include Tests/AIConnectionsWindows.c -o "$RUNNER_TEMP/ai-win-logic"
+          "$RUNNER_TEMP/ai-win-logic"
       - run: swift test
       - name: Build the separate disposable cgroup fixture
         run: bash Tests/build_linux_cgroup.sh "$RUNNER_TEMP/amqa-cgroup"
@@ -121,6 +132,14 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev libcurl4-openssl-dev libssl-dev patchelf libgl1-mesa-dev libxkbcommon-dev libegl1-mesa-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth desktop-file-utils
       - run: swift --version
+      - name: Verify Windows process lifetime and loopback listener classification
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -ISharedCore/include Tests/AIConnectionsWindowsNative.c SharedCore/AIConnectionsWindows.c -o "$env:RUNNER_TEMP/ai-win.exe" -liphlpapi -lws2_32 -ladvapi32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/ai-win.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: jurplel/install-qt-action@v4
         with:
           # Older Qt Mac kits link the AGL framework removed from the current SDK.
@@ -209,6 +228,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/fleet_sleep.py build-desktop/Release/agentmeter.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python Tests/privacy_cli.py build-desktop/Release/agentmeter.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/fleet_coverage.py build-desktop/Release/agentmeter.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/quota_pace.py build-desktop/Release/agentmeter.exe
@@ -229,6 +250,7 @@ jobs:
           python3 Tests/engine.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/fleet_management.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/fleet_sleep.py .build/release/agentmeter build-desktop/agentmeter
+          python3 Tests/privacy_cli.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/fleet_coverage.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/fleet_dashboard.py .build/release/agentmeter
           python3 Tests/fleet_dashboard.py build-desktop/agentmeter
@@ -281,6 +303,7 @@ jobs:
           python3 Tests/engine.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/fleet_management.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/fleet_sleep.py .build/release/agentmeter build-desktop/agentmeter
+          python3 Tests/privacy_cli.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/fleet_coverage.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/fleet_dashboard.py .build/release/agentmeter
           python3 Tests/fleet_dashboard.py build-desktop/agentmeter
@@ -375,6 +398,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/fleet_sleep.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python Tests/privacy_cli.py "$target/AgentMeter-CLI/agentmeter.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/fleet_coverage.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/power_history.py "$target/AgentMeter-CLI/agentmeter.exe"
@@ -405,6 +430,7 @@ jobs:
           python3 Tests/packaged_sqlite.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_management.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_sleep.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/privacy_cli.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/fleet_coverage.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/watchdog_timers.py "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/power_history.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"

@@ -10,10 +10,13 @@ struct FleetSystemPresentation {
   private var notes = [String]()
   private var builds = [Row]()
   private var findings = [Row]()
+  private var observations = [Row]()
 
   private var result: Row? {
     guard !cards.isEmpty || !sections.isEmpty || !builds.isEmpty || !notes.isEmpty else { return nil }
-    return ["cards":cards, "sections":sections, "links":links, "notes":notes, "builds":builds, "findings":findings]
+    var result:Row = ["cards":cards, "sections":sections, "links":links, "notes":notes, "builds":builds, "findings":findings]
+    if !observations.isEmpty { result["observations"] = observations }
+    return result
   }
   private static func number(_ raw: Any?) -> Double? {
     guard let n = raw as? NSNumber, !isBoolean(n), n.doubleValue.isFinite else { return nil }
@@ -121,6 +124,13 @@ struct FleetSystemPresentation {
         if state != "within range", let action = item["action"] as? String {
           let message = state == "insufficient" ? action : title + " · " + action
           if !page.notes.contains(message) { page.notes.append(message) }
+          let targets = ["cpuPct":"cpu","runtimeCPUPercent":"cpu","memoryBytes":"ram","writeBps":"disk","coverage":"settings"]
+          let current = report["fresh"] as? Bool == true
+          let warning = current && ["high","increase","partial"].contains(state)
+          var finding:Row = ["check":title,"reading":current ? state : "Historical · " + state,
+                             "severity":warning ? "warning":"info","hint":action]
+          finding["target"] = targets[metric]
+          page.observations.append(finding)
         }
         return [title,state,value(item["recentMedian"],unit),value(item["baselineMedian"],unit),
                 value(item["recentSamples"]) + " / " + value(item["baselineSamples"])]
@@ -175,6 +185,28 @@ struct FleetSystemPresentation {
       page.card(transfer ? "Transfers":"Process writes",value(monitor["writeBps"],"bytes/s"),"AgentMeter")
       page.card("Unreadable sources",value(report["readErrors"]),time(report["asOf"]))
       let issues = report["diagnostics"] as? [Row] ?? []
+      // Route only fixed finding identifiers. A reporter cannot supply an
+      // arbitrary destination, instruction or action.
+      page.observations = issues.map { item in
+        let label = item["check"] as? String ?? "Source check"
+        let target:String, hint:String
+        switch label {
+        case "High AI CPU","System thermal state","Process CPU","Sampling":
+          target = "cpu"; hint = "Compare AI load with the whole computer in Performance."
+        case "High AI memory":
+          target = "ram"; hint = "Compare memory usage by process in Performance."
+        case "High AI writes","Host disk","Process I/O","Rate sampling":
+          target = "disk"; hint = "Check coverage and the busiest writers in Storage."
+        case "Agents to review","Busy signal":
+          target = "agents"; hint = "Check for stalled tasks and unanswered prompts."
+        case "Indexing","Session tokens increased":
+          target = "history"; hint = "Review recent usage and collection gaps."
+        default:
+          target = "settings"; hint = "Check collection settings on this computer."
+        }
+        return ["check":label,"severity":item["severity"] as? String == "warning" ? "warning":"info",
+                "target":target,"hint":hint]
+      }
       page.table("Current observations",["Check","Severity"],issues.map {
         [$0["check"] as? String ?? "Source check",$0["severity"] as? String ?? "—"]
       })

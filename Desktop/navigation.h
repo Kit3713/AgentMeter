@@ -4,6 +4,111 @@
 #include "limits.h"
 #include <QtWidgets>
 #include <algorithm>
+#include <cmath>
+
+// Keep the real push button's menu, shortcuts, checked state and accessible
+// role. Only its drawing is shared by the full-size and compact sidebar.
+class SidebarButton final : public QPushButton {
+    Q_DISABLE_COPY_MOVE(SidebarButton)
+public:
+    enum class Role { Section, Machine, Action };
+    explicit SidebarButton(Role role = Role::Action) : kind(role)
+    {
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        setFocusPolicy(Qt::StrongFocus);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover);
+    }
+    QSize sizeHint() const override
+    {
+        const int pixels = kind == Role::Machine ? 40 : kind == Role::Section ? 37 : 33;
+        return {170, Dashboard::typeSize(pixels)};
+    }
+    void setWarnings(int n)
+    {
+        if (warnings == n) return;
+        warnings = n;
+        update();
+    }
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        using namespace Dashboard;
+        const bool machine = kind == Role::Machine;
+        const bool small = text().isEmpty();
+        const bool selected = isChecked();
+        const bool hover = isEnabled() && underMouse();
+        const bool contrast = accessibility.increaseContrast;
+        const auto accent = activeColor();
+        const auto area = [this](QRect r) { return QStyle::visualRect(layoutDirection(), rect(), r); };
+        const auto alignment = QStyle::visualAlignment(layoutDirection(), Qt::AlignLeft | Qt::AlignVCenter);
+        const int center = height()/2;
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QColor fill = machine ? panelColor() : QColor(Qt::transparent);
+        QColor stroke = machine ? edgeColor() : QColor(Qt::transparent);
+        if (hover || isDown()) {
+            fill = isDown() ? tinted(panelColor(),accent,10) : hoverColor();
+            stroke = machine ? detailColor() : edgeColor();
+        }
+        if (selected) {
+            fill = contrast ? QColor("#134f80") : tinted(panelColor(),accent,hover ? 19 : 12);
+            stroke = contrast ? focusColor() : tinted(panelColor(),accent,29);
+        }
+        painter.setBrush(fill);
+        painter.setPen(hasFocus() ? QPen(focusColor(),2) : QPen(stroke,1));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),8,8);
+        if (selected) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(contrast ? focusColor() : accent);
+            painter.drawRoundedRect(area(QRect(4,center-9,3,18)),1.5,1.5);
+        }
+        const int side = typeSize(kind == Role::Section ? 19 : 18);
+        const int x = small ? (width()-side)/2 : 12;
+        icon().paint(&painter,area(QRect(x,center-side/2,side,side)),Qt::AlignCenter,
+                     isEnabled() ? QIcon::Normal : QIcon::Disabled, selected ? QIcon::On : QIcon::Off);
+        int tail = 10;
+        if (machine) {
+            // The marker remains visible beside the monitor in icon-only mode.
+            const int arrow = width()-(small ? 7 : 17);
+            painter.setPen(QPen(detailColor(),1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            const int radius = small ? 2 : 4;
+            const auto chevron = area(QRect(arrow-radius,center-radius/2,2*radius,radius));
+            painter.drawPolyline(QPolygon{chevron.topLeft(),QPoint(chevron.center().x(),chevron.bottom()),
+                                          chevron.topRight()});
+            tail = 29;
+        }
+        auto type = font();
+        if (warnings > 0) {
+            const QString badge = small ? QStringLiteral("!") :
+                warnings > 99 ? QStringLiteral("99+") : QLocale().toString(warnings);
+            type.setPixelSize(typeSize(12));
+            type.setWeight(QFont::DemiBold);
+            painter.setFont(type);
+            const int h = typeSize(small ? 14 : 19);
+            const int w = qMax(h,painter.fontMetrics().horizontalAdvance(badge)+(small ? 3 : 10));
+            const auto box = area(QRect(width()-w-(small ? 2 : 9),small ? 2 : center-h/2,w,h));
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(warning);
+            painter.drawRoundedRect(box,h/2.,h/2.);
+            painter.setPen(QColor("#251907"));
+            painter.drawText(box,Qt::AlignCenter,badge);
+            tail += w+5;
+        }
+        if (small) return;
+        type.setPixelSize(typeSize(14));
+        type.setWeight(selected || machine ? QFont::DemiBold : QFont::Medium);
+        painter.setFont(type);
+        painter.setPen(!isEnabled() ? detailColor() : selected && !contrast ? accent :
+                       machine || hover || selected || contrast ? labelColor() : QColor("#c6d0dd"));
+        const int left = x+side+10;
+        const auto bounds = area(QRect(left,0,qMax(0,width()-left-tail),height()));
+        painter.drawText(bounds,alignment,painter.fontMetrics().elidedText(accessibleName(),Qt::ElideRight,bounds.width()));
+    }
+private:
+    Role kind;
+    int warnings = 0;
+};
 
 // Each logo is a packaged raster, read only when the source changes.
 class ProviderButton final : public QAbstractButton {
@@ -17,10 +122,10 @@ public:
     {
         setCheckable(true);
         setFocusPolicy(Qt::StrongFocus);
-        setFixedHeight(2 * Dashboard::typeSize(16) + 17);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         setCursor(Qt::PointingHandCursor);
     }
+    QSize sizeHint() const override { return {0,Dashboard::typeSize(47)}; }
 
     void refresh(const QString &name, const QString &tokens, const QJsonObject &quotas, const QString &tip)
     {
@@ -58,9 +163,11 @@ protected:
         p.setRenderHint(QPainter::Antialiasing);
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         const auto accent = Dashboard::activeColor();
-        p.setPen(hasFocus() ? QPen(accent) : QPen(Qt::NoPen));
-        p.setBrush(isChecked() ? QColor("#293747") : underMouse() ? QColor("#222b37") : Qt::transparent);
-        p.drawRoundedRect(rect().adjusted(1,1,-1,-1), 7, 7);
+        p.setPen(hasFocus() ? QPen(Dashboard::focusColor(),2) :
+                 isChecked() ? QPen(accent) : QPen(Qt::NoPen));
+        p.setBrush(isChecked() ? Dashboard::tinted(Dashboard::panelColor(),accent,12) :
+                   underMouse() ? Dashboard::hoverColor() : QColor(Qt::transparent));
+        p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1), 8, 8);
         const auto mid = height() / 2;
         const bool compact = width() < 100;
         const auto area = [&](const QRect &r) { return QStyle::visualRect(layoutDirection(), rect(), r); };
@@ -84,20 +191,20 @@ protected:
         const auto title = Accounts::base(text()) != text() ? text().section(" / ", 1) :
                            text().startsWith("API / ") ? text().mid(6) : text();
         const int free = (std::max)(0, width() - (remaining >= 0 ? 77 : 49));
-        p.setPen(isChecked() ? accent : Dashboard::text);
+        p.setPen(isChecked() ? accent : Dashboard::labelColor());
         p.drawText(area(QRect(41, 2, free, mid)), alignment, p.fontMetrics().elidedText(title, Qt::ElideRight, free));
         font.setPixelSize(Dashboard::typeSize(12));
         font.setWeight(QFont::Normal);
         p.setFont(font);
-        p.setPen(Dashboard::muted);
+        p.setPen(Dashboard::detailColor());
         const auto usage = total == "No logs" ? total : total + tr(" tokens");
         const auto summary = window.isEmpty() ? usage : total + "   ·   " + window;
         p.drawText(area(QRect(41, mid - 2, free, mid - 1)), alignment,
                    p.fontMetrics().horizontalAdvance(summary) <= free ? summary :
-                   p.fontMetrics().horizontalAdvance(usage) <= free ? usage : total);
+                   p.fontMetrics().elidedText(usage, Qt::ElideRight, free));
         if (remaining >= 0) {
             const QRectF circle = area(QRect(width() - 29, mid - 10, 20, 20));
-            p.setPen(QPen(QColor("#445163"), 3));
+            p.setPen(QPen(Dashboard::accessibility.increaseContrast ? Dashboard::edgeColor() : QColor("#526477"), 3));
             p.setBrush(Qt::NoBrush);
             p.drawEllipse(circle);
             if (remaining > 0) {
@@ -109,7 +216,7 @@ protected:
 };
 
 // Two device pixels per logical pixel keep the 20px glyphs sharp at 125–200%.
-inline QIcon sectionIcon(int index)
+inline QIcon sectionIcon(int index, const QColor &active = Dashboard::activeColor())
 {
     QIcon icon;
     for (const auto state : {QIcon::Off, QIcon::On}) {
@@ -118,7 +225,8 @@ inline QIcon sectionIcon(int index)
         QPainter p(&map);
         p.scale(2, 2);
         p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(QPen(state == QIcon::On ? Dashboard::activeColor() : QColor("#b5c3d3"),
+        p.setPen(QPen(state == QIcon::On ? active :
+                      Dashboard::accessibility.increaseContrast ? QColor(Qt::white) : QColor("#b5c3d3"),
                       1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         switch (index) {
         case 0:
@@ -181,6 +289,18 @@ inline QIcon sectionIcon(int index)
             p.drawEllipse(3,3,13,13);
             p.drawLine(14,14,21,21);
             break;
+        case 12: // Computer
+            p.drawRoundedRect(2,4,20,13,2,2);
+            p.drawLine(12,17,12,21);
+            p.drawLine(7,21,17,21);
+            break;
+        case 13: // Read
+        case 14: // Write
+            if (index == 14) { p.translate(24,24); p.rotate(180); }
+            p.drawLine(12,2,12,17);
+            p.drawPolyline(QPolygon{{5,10},{12,17},{19,10}});
+            p.drawLine(4,21,20,21);
+            break;
         }
         p.end();
         map.setDevicePixelRatio(2);
@@ -190,8 +310,8 @@ inline QIcon sectionIcon(int index)
 }
 
 
-// One low-contrast band of equal-width readings. Values and labels are kept as
-// plain text for accessibility, including when a narrow window elides a note.
+// Values and labels stay available as plain text at every width. Performance
+// pairs system and AI readings while preserving their independent scopes.
 class SummaryReading final : public QWidget {
     Q_DISABLE_COPY_MOVE(SummaryReading)
     QString title, number, note;
@@ -199,8 +319,49 @@ class SummaryReading final : public QWidget {
     QColor accent;
     int glyph = -1;
     bool dense = false, tight = false, separator = false;
+    bool performance = false, linked = false, standalone = false;
+    QList<QPair<qint64,double>> trend;
 
-    void sizeReading() { setFixedHeight(Dashboard::typeSize(tight ? 44 : dense ? 56 : 66)); }
+    void sizeReading()
+    {
+        const int px = performance ? (standalone ? 86 : linked ? 51 : (tight || dense ? 74 : 79)) :
+                                    tight ? 44 : dense ? 56 : 66;
+        setFixedHeight(Dashboard::typeSize(px));
+    }
+
+    void trace(QPainter &p,const QRect &rect) const
+    {
+        // Use the same whole-machine samples as the full plot. Draw gaps
+        // explicitly and skip traces too narrow to convey actual change.
+        if (rect.width() < Dashboard::typeSize(48) || trend.size() < 2 || number=="—") return;
+        const double first = double(trend.first().first);
+        const double duration = double(trend.last().first)-first;
+        if (duration <= 0) return;
+        double peak = 0;
+        for (const auto &point : trend)
+            if (std::isfinite(point.second)) peak = qMax(peak,point.second);
+        if (peak <= 0) return;
+        p.save();
+        p.setPen(QPen(accent,1.7,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        QPolygonF line;
+        const auto flush = [&] {
+            if (line.size() > 1) p.drawPolyline(line);
+            else if (!line.isEmpty()) p.drawPoint(line.first());
+            line.clear();
+        };
+        double previous = first;
+        for (const auto &[stamp,value] : trend) {
+            const auto now = double(stamp);
+            if (now-previous > 2*duration/(trend.size()-1) || now < previous) flush();
+            previous = now;
+            if (!std::isfinite(value) || value < 0) { flush(); continue; }
+            line.append(QPointF(rect.left()+rect.width()*(now-first)/duration,
+                                 rect.bottom()-rect.height()*value/peak));
+        }
+        flush();
+        p.restore();
+    }
 
 public:
     explicit SummaryReading(QWidget *parent) : QWidget(parent)
@@ -209,6 +370,13 @@ public:
     }
     QString value() const { return number; }
     QString text() const { return title + " · " + number + " · " + note; }
+    void setTrend(const QList<QPair<qint64,double>> &samples)
+    {
+        if (performance && !linked && title!="Installed memory" && trend != samples) {
+            trend = samples;
+            update();
+        }
+    }
     void setCompact(bool compact)
     {
         if (tight == compact) return;
@@ -224,11 +392,18 @@ public:
     }
     void display(int symbol, const QString &label, const QString &value, const QString &detail, bool compact)
     {
-        const auto color = Dashboard::activeColor();
+        performance = property("performance").toBool();
+        standalone = property("standalone").toBool();
+        linked = objectName()=="resourceAI" || property("aiScope").toBool();
+        const int metric = property("metricIndex").isValid() ? property("metricIndex").toInt() : -1;
+        const auto color = performance && metric >= 0 ? Dashboard::performanceColor(metric) : Dashboard::activeColor();
+        if (!performance || linked || label != title) trend.clear();
+        if (performance && metric >= 2) symbol = metric == 2 ? 13 : 14;
+        const auto side = Dashboard::typeSize(16);
         if (glyph != symbol || accent != color) {
             glyph = symbol;
             accent = color;
-            icon = sectionIcon(glyph).pixmap(QSize(16,16), devicePixelRatioF(), QIcon::Normal, QIcon::On);
+            icon = sectionIcon(glyph,accent).pixmap(QSize(side,side), devicePixelRatioF(), QIcon::Normal, QIcon::On);
         }
         title = label;
         number = value;
@@ -236,31 +411,95 @@ public:
         dense = compact;
         sizeReading();
         setAccessibleName(text());
+        setFocusPolicy(performance ? Qt::TabFocus : Qt::NoFocus);
+        setAccessibleDescription(performance ? tr("Press F2 for the full reading and coverage note.") : QString());
         setToolTip(Qt::convertFromPlainText(text()));
         update();
     }
 
 protected:
+    void keyPressEvent(QKeyEvent *key) override
+    {
+        if (key->key()==Qt::Key_F2 && key->modifiers()==Qt::NoModifier) {
+            QToolTip::showText(mapToGlobal(rect().bottomLeft()),toolTip(),this);
+            return;
+        }
+        QWidget::keyPressEvent(key);
+    }
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        const int pad = width() < 175 ? 8 : 12;
+        const int pad = width() < 175 ? 8 : performance ? 14 : 12;
         const auto area = [&](QRect r) { return QStyle::visualRect(layoutDirection(), rect(), r); };
         const auto alignment = QStyle::visualAlignment(layoutDirection(), Qt::AlignLeft | Qt::AlignVCenter);
-        if (separator) painter.fillRect(area(QRect(0,6,1,height()-12)), QColor("#303b47"));
-        painter.drawPixmap(area(QRect(pad,1,16,16)), icon);
+        const int captionHeight = Dashboard::typeSize(17);
+        int top = 0, bottom = height();
+        if (performance) {
+            const bool first = standalone || !linked, last = standalone || linked;
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(Dashboard::edgeColor(),1));
+            painter.setBrush(Dashboard::panelColor());
+            // Align the two halves on their common edge, even when the
+            // layout wraps four comparisons into two columns.
+            const auto box = QRectF(rect()).adjusted(.5,first ? 4.5 : -12,-.5,last ? -4.5 : 12);
+            painter.drawRoundedRect(box,10,10);
+            if (!first) painter.fillRect(QRect(pad,0,width()-2*pad,1),Dashboard::edgeColor());
+            if (hasFocus()) {
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(Dashboard::focusColor(),2));
+                painter.drawRoundedRect(QRectF(rect()).adjusted(2,first ? 6 : 1,-2,last ? -6 : -1),7,7);
+            }
+            top = first ? 12 : 5;
+            bottom -= last ? 10 : 5;
+        } else if (separator) {
+            painter.fillRect(area(QRect(0,6,1,height()-12)), Dashboard::edgeColor());
+        }
+        const auto side = Dashboard::typeSize(16);
+        const bool inlineAI = performance && linked && !standalone;
+        if (!inlineAI) painter.drawPixmap(area(QRect(pad,top+(captionHeight-side)/2,side,side)),icon);
         const auto line = [&](const QString &text, int y, int h, int px, int inset, QFont::Weight weight, const QColor &color) {
             auto type = font();
             type.setPixelSize(Dashboard::typeSize(px));
             type.setWeight(weight);
+            const auto bounds = area(QRect(pad + inset, y, qMax(0,width()-2*pad-inset), h));
+            if (px>17 && weight==QFont::DemiBold && QFontMetrics(type).horizontalAdvance(text)>bounds.width())
+                type.setPixelSize(Dashboard::typeSize(17));
             painter.setFont(type);
             painter.setPen(color);
-            const auto bounds = area(QRect(pad + inset, y, width() - 2*pad - inset, h));
-            painter.drawText(bounds, alignment, painter.fontMetrics().elidedText(text, Qt::ElideRight, bounds.width()));
+            const auto elision = text.endsWith("(est.)") ? Qt::ElideMiddle : Qt::ElideRight;
+            painter.drawText(bounds, alignment, painter.fontMetrics().elidedText(text, elision, bounds.width()));
         };
-        const int captionHeight = Dashboard::typeSize(17);
-        line(title,0,captionHeight,13,21,QFont::Medium,Dashboard::muted);
-        line(number,captionHeight,height()-(tight ? 1 : 2)*captionHeight,tight || dense ? 19 : 24,0,QFont::DemiBold,Dashboard::text);
-        if (!tight) line(note,height()-captionHeight,captionHeight,12,0,QFont::Normal,Dashboard::muted);
+        const bool showNote = performance || !tight;
+        if (inlineAI) {
+            auto type = font();
+            type.setPixelSize(Dashboard::typeSize(14));
+            type.setWeight(QFont::DemiBold);
+            painter.setFont(type);
+            const int space = qMax(0,width()-2*pad), h = bottom-top-captionHeight;
+            const int valueWidth = qMin(painter.fontMetrics().horizontalAdvance(number)+1,space*2/3);
+            painter.setPen(number=="—" ? Dashboard::detailColor() : accent);
+            painter.drawText(area({width()-pad-valueWidth,top,valueWidth,h}),
+                QStyle::visualAlignment(layoutDirection(),Qt::AlignRight|Qt::AlignVCenter),
+                painter.fontMetrics().elidedText(number,Qt::ElideRight,valueWidth));
+            type.setPixelSize(Dashboard::typeSize(13));
+            type.setWeight(QFont::Medium);
+            painter.setFont(type);
+            painter.setPen(Dashboard::labelColor());
+            const int labelWidth = qMax(0,space-valueWidth-5);
+            painter.drawText(area({pad,top,labelWidth,h}),alignment,
+                             painter.fontMetrics().elidedText(title,Qt::ElideRight,labelWidth));
+        } else {
+            line(title,top,captionHeight,13,side+5,performance ? QFont::DemiBold : QFont::Medium,
+                 performance ? Dashboard::labelColor() : Dashboard::detailColor());
+            const int h = bottom-top-(showNote ? 2 : 1)*captionHeight;
+            line(number,top+captionHeight,h,tight || dense ? 18 : performance ? 22 : 24,0,QFont::DemiBold,
+                 number=="—" ? Dashboard::detailColor() : Dashboard::labelColor());
+            if (performance && !linked && !trend.isEmpty()) {
+                const int x = pad+painter.fontMetrics().horizontalAdvance(number)+14;
+                const int amount = qMin(width()-x-pad,width()*2/5);
+                trace(painter,area({width()-pad-amount,top+captionHeight+5,amount,h-10}));
+            }
+        }
+        if (showNote) line(note,bottom-captionHeight,captionHeight,12,0,QFont::Normal,Dashboard::detailColor());
     }
 };

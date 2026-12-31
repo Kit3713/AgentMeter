@@ -1,308 +1,508 @@
 #pragma once
 
-#include "dashboardtheme.h"
-#include "engine.h"
-#include "fleet.h"
-#include <QtConcurrent/QtConcurrentRun>
-#include <functional>
+#include "diagnosticactions.h"
+#include "diagnosticreports.h"
+#include "privacyreport.h"
 
 namespace Dashboard {
-// The engine owns device detection, supported release sources and installer
-// verification. A displayed remote report never yields a local update action.
-class DeveloperChecksDialog final : public QDialog {
-    Q_DISABLE_COPY_MOVE(DeveloperChecksDialog)
-    Q_DECLARE_TR_FUNCTIONS(DeveloperChecksDialog)
-public:
-    using Query=std::function<QJsonObject(const QStringList &)>;
-private:
-    const bool remote;
-    const QString host,identity,label;
-    Query query;
-    QScrollArea *scroll=new QScrollArea;
-    QPushButton *refresh=new QPushButton(tr("Check official releases…"));
-    QPushButton *closeButton=new QPushButton(tr("Close"));
-    QPointer<QMessageBox> review;
-    QTimer expiry;
-    qint64 expires=0, observed=0, nextCheck=0, freshUntil=0;
-    QPointer<QLabel> receipt;
-    quint64 revision=0;
-    bool applying=false, checking=false;
 
-    static QLabel *line(const QString &value,const QString &name={}) {
-        auto *label=new QLabel;
-        label->setObjectName(name);
-        label->setTextFormat(Qt::PlainText);
-        label->setText(value);
-        label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-        label->setWordWrap(true);
-        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        return label;
+// The dashboard owns navigation. The same inline surface presents a local
+// sample, an explicitly scoped machine report, or a historical shared report.
+class DeveloperChecksPanel final : public QWidget, public AccessibilityView {
+    Q_DISABLE_COPY_MOVE(DeveloperChecksPanel)
+    Q_DECLARE_TR_FUNCTIONS(DeveloperChecksPanel)
+public:
+    using Query=Diagnostics::Actions::Query;
+    Diagnostics::Actions actions;
+    std::function<void(const QString &)> openTarget;
+    std::function<void(const QString &,const QString &)> chooseReport;
+    std::function<void()> capture,viewAccess;
+private:
+    Diagnostics::Readings readings;
+    QVBoxLayout *stack=new QVBoxLayout(this);
+    QLabel *task=Diagnostics::label({},"diagnosticTask");
+    QProgressBar *activity=new QProgressBar;
+    QTimer pending;
+    bool showPending=false;
+    QWidget *content=nullptr;
+    QSet<QString> expanded;
+    int view=0;
+    bool privacy=false;
+    QPointer<PrivacyReport> access;
+    void progress() {
+        const bool waiting=actions.busy && actions.report.isEmpty();
+        if (!waiting) {
+            pending.stop();
+            showPending=false;
+        } else if (!showPending && !pending.isActive()) pending.start();
+        const bool display=!waiting || showPending;
+        task->setText(actions.status);
+        task->setVisible(display && !actions.status.isEmpty());
+        task->setStyleSheet("color:"+(actions.error ? warning : detailColor()).name()+";");
+        activity->setVisible(display && actions.busy && !accessibility.reduceMotion);
+        if (content) for (auto *button : content->findChildren<QPushButton *>())
+            if (button->property("checkAction").toBool()) button->setEnabled(!actions.busy && actions.enabled);
     }
-    static QLabel *status(const QString &state) {
-        auto *item=line(state=="ok" ? tr("OK") : state=="warning" ? tr("Review") :
-                        state=="info" ? tr("Info") : state=="update" ? tr("Update") : tr("Unknown"),"checkState");
-        const auto color=state=="ok" ? activeColor() : state=="warning" || state=="update" ? warning : muted;
-        item->setStyleSheet("color:"+color.name()+";font-weight:600;");
-        return item;
+    QPushButton *button(const QString &id,const QString &caption,std::function<void()> run,bool primary=false) {
+        auto *widget=Diagnostics::action(id,caption,primary);
+        widget->setProperty("checkAction",true);
+        connect(widget,&QPushButton::clicked,this,std::move(run));
+        return widget;
     }
-    static QVBoxLayout *content(const QString &title,const QString &detail={}) {
+    QPushButton *recheck() {
+        auto *widget=button("diagnosticRecheck",actions.remote && !actions.canInspect() ? tr("Reread report") : tr("Recheck"),[this] {
+            if (capture && !actions.remote) capture();
+            actions.inspect();
+        });
+        widget->setToolTip(actions.remote ? tr("Read this computer’s inventory with its current permissions.") :
+            tr("Recheck the local sample and installed tools without contacting publishers."));
+        return widget;
+    }
+    void route(const QString &target) {
+        if (openTarget) openTarget(target);
+        else if (target=="updates" || target=="system") setView(target=="updates" ? 1:2);
+    }
+    static QString routeName(const QString &target) {
+        static const QMap<QString,QString> targets{
+            {"updates",tr("Update Center")},{"system",tr("System && drivers")},{"cpu",tr("Inspect CPU")},
+            {"ram",tr("Inspect memory")},{"performance",tr("Performance")},{"settings",tr("Settings")},
+            {"disk",tr("Inspect I/O")},{"storage",tr("Storage")},{"agents",tr("View agents")},
+            {"history",tr("Usage history")},{"quotas",tr("View allowances")},{"incidents",tr("View incidents")}};
+        return targets.value(target);
+    }
+    QPushButton *destination(const QString &target) {
+        const auto title=routeName(target);
+        if (title.isEmpty() || (!openTarget && target!="updates" && target!="system")) return nullptr;
+        auto *action=Diagnostics::action("inspect-"+target,title);
+        connect(action,&QPushButton::clicked,this,[this,target]{route(target);});
+        return action;
+    }
+    void source(QVBoxLayout *layout,bool controls=true) {
+        const auto display=actions.display();
+        const auto raw=display.value("source").toString();
+        QStringList parts{raw.isEmpty() ? actions.name : raw};
+        if (actions.remote && !raw.contains(actions.name,Qt::CaseInsensitive) && !raw.isEmpty()) parts.prepend(actions.name);
+        if (actions.remote) {
+            if (actions.historical()) parts<<tr("Historical");
+            const auto source=actions.report.value("source").toString();
+            if (source=="live") parts<<tr("Insights · Live read");
+            else if (source=="cached") parts<<tr("Insights · Cache");
+            else if (source=="shared") parts<<tr("Shared report");
+            if (actions.report.value("expiresAt").toInteger()>0)
+                parts<<tr("Access until %1").arg(Diagnostics::time(actions.report.value("expiresAt").toInteger()));
+        }
+        auto *bar=new Diagnostics::AdaptiveRow(490);
+        bar->row->addWidget(Diagnostics::label(parts.join(" · ")),1);
+        if (controls) {
+            if (!actions.support().isEmpty())
+                bar->row->addWidget(button("copyCheckSummary",tr("Copy summary"),[this]{actions.copySummary();}),0,Qt::AlignLeading);
+            bar->row->addWidget(recheck(),0,Qt::AlignLeading);
+        }
+        layout->addWidget(bar);
+    }
+    void finding(QVBoxLayout *parent,const QJsonObject &item) {
+        auto *bar=new Diagnostics::AdaptiveRow(560);
+        bar->row->setContentsMargins(10,8,10,8);
+        auto *copy=new QVBoxLayout;
+        copy->setSpacing(4);
+        QStringList heading{item.value("check").toString(),item.value("reading").toString()};
+        heading.removeAll(QString());
+        copy->addWidget(Diagnostics::title(heading.join(" · "),16));
+        const auto hint=item.value("hint").toString();
+        if (!hint.isEmpty()) copy->addWidget(Diagnostics::label(hint));
+        bar->row->addLayout(copy,1);
+        if (auto *action=destination(item.value("target").toString())) bar->row->addWidget(action,0,Qt::AlignLeading|Qt::AlignVCenter);
+        parent->addWidget(bar);
+    }
+    void overview(QVBoxLayout *layout) {
+        using namespace Diagnostics;
+        const auto health=actions.display().value("health").toObject();
+        const auto center=actions.center();
+        QJsonArray warnings,other;
+        QSet<QString> seen;
+        for (const QJsonValue finding : readings.findings) {
+            const auto item=finding.toObject();
+            if (item.value("check").toString().isEmpty()) continue;
+            const auto key=item.value("check").toString()+"\n"+item.value("reading").toString()+"\n"+item.value("hint").toString();
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            (item.value("severity")=="warning" ? warnings : other).append(item);
+        }
+        for (const QJsonValue reading : actions.display().value("rows").toArray()) {
+            if (reading["state"]!="warning" || reading["section"]=="AI tools" || reading["section"]=="AgentMeter") continue;
+            warnings.append(QJsonObject{{"check",reading["title"]},{"reading",reading["value"]},
+                {"hint",reading["next"].toString(reading["note"].toString())},{"target",reading["target"]}});
+        }
+        const bool past=readings.historical || actions.historical();
+        const auto state=past ? QString("historical") : !warnings.isEmpty() ? QString("warning") :
+            !readings.measured || readings.partial ? QString("unknown") : health.value("state").toString("unknown");
+        QString heading=health.value("title").toString();
+        QString detail=health.value("detail").toString();
+        if (past) heading=tr("Historical health report");
+        else if (!readings.issue.isEmpty()) {heading=tr("Collection needs attention"); detail=readings.issue;}
+        else if (!warnings.isEmpty()) {
+            heading=warnings.size()==1 ? tr("One warning to review") : tr("%1 warnings to review").arg(warnings.size());
+            detail=readings.partial ? tr("Some sources could not be read.") : tr("From the latest activity and resource checks.");
+        } else if (!readings.measured) heading=tr("Waiting for a current reading");
+        else if (readings.partial) heading=tr("Coverage is partial");
+        else if (heading.isEmpty()) heading=tr("No warnings in this sample");
+        auto *updates=Diagnostics::action("openUpdateCenter",tr("Update Center"),true);
+        connect(updates,&QPushButton::clicked,this,[this]{route("updates");});
+        auto *top=hero(layout,state,heading,detail,updates);
+        const auto summary=center.value("summary").toString();
+        if (!summary.isEmpty()) top->addWidget(label(summary,"checksSummary"));
+        if (!warnings.isEmpty()) {
+            auto *priority=group(layout,past ? tr("At capture") : tr("Needs attention"));
+            for (qsizetype i=0;i<qMin<qsizetype>(2,warnings.size());++i) finding(priority,warnings.at(i).toObject());
+            if (warnings.size()>2) {
+                auto *more=disclosure(priority,expanded,"moreWarnings",tr("%1 more warnings").arg(warnings.size()-2));
+                for (qsizetype i=2;i<warnings.size();++i) finding(more,warnings.at(i).toObject());
+            }
+        }
+        const auto privacyReport=actions.report.value("privacy").toObject();
+        auto *links=group(layout);
+        const bool older=actions.historical() || privacyReport.value("historical").toBool();
+        const bool review=privacyReport.value("state")=="review";
+        const auto privacyStatus=older ? tr("Historical") : review ? tr("Review") : QString();
+        auto *permissions=new Disclosure("openPrivacy",tr("Privacy & permissions"),
+            privacyReport.value("summary").toString(tr("Review the access of monitored AI tools.")),privacyStatus,
+            review && !older ? "warning":"unknown",false);
+        permissions->setEnabled(actions.readable() && !actions.busy);
+        const auto permissionHint=actions.remote ?
+            tr("Review AI settings, connections and recorded requests from the selected computer’s permitted report.") :
+            tr("Review AI settings, connections and recorded requests on this computer.");
+        permissions->setToolTip(permissionHint);
+        permissions->setAccessibleDescription(permissionHint);
+        connect(permissions,&QAbstractButton::clicked,this,[this]{setPrivacy(true);});
+        links->addWidget(permissions);
+        if (!other.isEmpty()) {
+            auto *notes=disclosure(links,expanded,"otherChecks",tr("Other observations"),{},QString::number(other.size()));
+            for (const QJsonValue item : other) finding(notes,item.toObject());
+        }
+        if (!readings.evidence.isEmpty() || !readings.links.isEmpty()) {
+            auto *data=disclosure(links,expanded,"diagnosticEvidence",tr("Measurements and coverage"),
+                readings.at>0 ? tr("Captured %1").arg(Diagnostics::time(readings.at)) : QString());
+            for (const QJsonValue item : readings.evidence) {
+                data->addWidget(title(item["title"].toString(),16));
+                for (const QJsonValue line : item["lines"].toArray()) data->addWidget(label(line.toString()));
+            }
+            if (chooseReport) for (const QJsonValue link : readings.links) {
+                auto *open=button("diagnosticRelated",link["title"].toString(),[this,link] {
+                    chooseReport(link["tool"].toString(),link["group"].toString());
+                });
+                data->addWidget(open,0,Qt::AlignLeading);
+            }
+        }
+        source(layout);
+    }
+
+    void system(QVBoxLayout *layout) {
+        using namespace Diagnostics;
+        const auto health=actions.display().value("health").toObject();
+        const auto historical=actions.historical();
+        const auto state=historical ? QStringLiteral("historical") : health.value("state").toString("unknown");
+        const auto caption=historical ? tr("Historical system report") : health.value("title").toString(tr("System & drivers"));
+        hero(layout,state,caption,health.value("detail").toString(),recheck());
+        source(layout,false);
+        QMap<QString,QVBoxLayout *> groups;
+        for (const QJsonValue row : actions.display().value("rows").toArray()) {
+            const auto section=row["section"].toString();
+            if (section=="AI tools" || section=="AgentMeter") continue;
+            if (!groups.contains(section)) groups[section]=group(layout,section);
+            auto *rows=groups.value(section);
+            const auto note=row["note"].toString(), next=row["next"].toString(), target=row["target"].toString();
+            auto title=row["title"].toString(), value=row["value"].toString();
+            const auto id="system-"+row["id"].toString(section+"-"+title);
+            const auto state=row["state"].toString();
+            const auto detail=state=="warning" ? tr("Review") :
+                state=="unknown" && value!=tr("Unverified") ? tr("Unverified") : QString();
+            if (note.isEmpty() && next.isEmpty() && routeName(target).isEmpty()) {
+                auto *field=label(title+" · "+value,"systemReading");
+                field->setContentsMargins(10,10,10,10);
+                rows->addWidget(field);
+                continue;
+            }
+            auto *body=disclosure(rows,expanded,id,title,value,detail,state);
+            if (!note.isEmpty()) body->addWidget(label(note));
+            if (!next.isEmpty() && note!=next) body->addWidget(label(next,"checkNext"));
+            if (!target.isEmpty() && target!="system")
+                if (auto *button=destination(target)) body->addWidget(button,0,Qt::AlignLeading);
+        }
+        if (groups.isEmpty()) layout->addWidget(label(tr("No system measurements were included in this report.")));
+        notes(layout);
+    }
+
+    void notes(QVBoxLayout *layout) {
+        const auto requirement=actions.report.value("requirement").toString();
+        const auto note=actions.center().value("note").toString();
+        if (!requirement.isEmpty()) layout->addWidget(Diagnostics::label(requirement,"checkNote"));
+        if (!note.isEmpty() && note!=requirement) layout->addWidget(Diagnostics::label(note,"checkNote"));
+        QStringList lines;
+        for (const QJsonValue item : actions.display().value("notes").toArray()) {
+            const auto text=item.toString();
+            if (!text.isEmpty() && text!=requirement && text!=note && !lines.contains(text)) lines<<text;
+        }
+        if (!lines.isEmpty()) {
+            auto *details=Diagnostics::disclosure(layout,expanded,"checkNotes",tr("Sources and limitations"));
+            for (const auto &line : lines) details->addWidget(Diagnostics::label(line,"checkNote"));
+        }
+    }
+    static bool deferred(const QJsonObject &entry) {
+        return entry.value("deferredUntil").toInteger()>QDateTime::currentSecsSinceEpoch();
+    }
+    void toolActions(QVBoxLayout *layout,const QJsonObject &item) {
+        using namespace Diagnostics;
+        const auto detail=item.value("detail").toString(), guidance=item.value("guidance").toString();
+        if (!detail.isEmpty()) layout->addWidget(label(detail,"toolDetail"));
+        if (!guidance.isEmpty() && detail!=guidance) layout->addWidget(label(guidance));
+        const auto check=item.value("checkedAt").toInteger(), failed=item.value("failedAt").toInteger();
+        QStringList evidence;
+        if (check>0) evidence<<tr("Checked %1").arg(Diagnostics::time(check));
+        if (failed>0 && failed>=check) evidence<<tr("Check failed %1").arg(Diagnostics::time(failed));
+        if (deferred(item)) evidence<<tr("Deferred until %1").arg(Diagnostics::time(item.value("deferredUntil").toInteger()));
+        if (!evidence.isEmpty()) layout->addWidget(label(evidence.join(" · ")));
+        if (actions.historical()) return;
+        const auto id=item.value("id").toString();
+        const auto name=item.value("name").toString();
+        auto *bar=new AdaptiveRow(610);
+        if (actions.canCheck(item)) {
+            auto *check=button("check-"+id,tr("Check again"),[this,item]{actions.check(item);});
+            check->setAccessibleName(tr("Check for %1 updates").arg(name));
+            bar->row->addWidget(check,0,Qt::AlignLeading);
+        }
+        if (Actions::guide(item)) {
+            auto *guide=button("guide-"+id,item.value("guideLabel").toString(tr("Official guide")),[this,item]{actions.visit(item);});
+            guide->setToolTip(tr("Open in this computer’s browser\n%1").arg(item.value("guideURL").toString()));
+            guide->setAccessibleName(tr("%1 · %2").arg(name,guide->text()));
+            bar->row->addWidget(guide,0,Qt::AlignLeading);
+        }
+        if (deferred(item) || item.value("canDefer").toBool()) {
+            auto *later=button("defer-"+id,deferred(item) ? tr("Restore") : tr("Remind me later"),[this,item]{actions.defer(item);});
+            later->setToolTip(tr("Move this release into Deferred for 24 hours, or restore it now. This changes only your view of %1.").arg(actions.name));
+            later->setAccessibleName(name+" · "+later->text());
+            bar->row->addWidget(later,0,Qt::AlignLeading);
+        }
+        if (!bar->row->count()) { delete bar; return; }
+        bar->row->addStretch();
+        layout->addWidget(bar);
+    }
+    void tool(QVBoxLayout *layout,const QJsonObject &item) {
+        const auto installed=item.value("installed").toString(), latest=item.value("latest").toString();
+        const auto state=item.value("state").toString();
+        QStringList versions;
+        if (!installed.isEmpty()) versions<<tr("Installed %1").arg(installed);
+        if (!latest.isEmpty() && state!="current") versions<<tr("Latest %1").arg(latest);
+        const auto id="tool-"+item.value("id").toString();
+        auto *body=Diagnostics::disclosure(layout,expanded,id,item.value("name").toString(),versions.join(" · "),
+              actions.historical() ? tr("At capture") : item.value("status").toString(),actions.historical() ? "historical":state);
+        toolActions(body,item);
+    }
+    void history(QVBoxLayout *layout) {
+        using namespace Diagnostics;
+        if (actions.remote) return;
+        const auto records=actions.center().value("history").toArray();
+        if (records.isEmpty()) return;
+        auto *items=disclosure(layout,expanded,"updateHistory",tr("Update history"),{},QString::number(records.size()));
+        for (const QJsonValue raw : records) {
+            const auto record=raw.toObject();
+            const auto id=record.value("id").toString();
+            const auto version=record.value("version").toString();
+            auto *entry=disclosure(items,expanded,"download-"+id,record.value("title").toString(),
+                Diagnostics::time(record.value("at").toInteger()),version,record.value("state").toString());
+            entry->addWidget(label(record.value("detail").toString()));
+            entry->addWidget(label(record.value("asset").toString(),"checkFile"));
+            auto *bar=new AdaptiveRow(450);
+            if (record.value("canResume").toBool())
+                bar->row->addWidget(button("resume-"+id,tr("Resume…"),[this,record]{actions.history(record,"resume");}),0,Qt::AlignLeading);
+            if (record.value("canDiscard").toBool())
+                bar->row->addWidget(button("discard-"+id,tr("Discard…"),[this,record]{actions.history(record,"discard");}),0,Qt::AlignLeading);
+            if (bar->row->count()) {bar->row->addStretch(); entry->addWidget(bar);}
+            else delete bar;
+        }
+    }
+    void updates(QVBoxLayout *layout) {
+        using namespace Diagnostics;
+        const auto center=actions.center();
+        QJsonObject app;
+        QJsonArray detected,missing,later;
+        for (const QJsonValue raw : center.value("items").toArray()) {
+            const auto item=raw.toObject();
+            if (item.value("id")=="agentmeter") app=item;
+            else if (deferred(item)) later.append(item);
+            else (item.value("detected").toBool() ? detected : missing).append(item);
+        }
+        const auto installed=app.value("installed").toString();
+        const auto latest=app.value("latest").toString();
+        QStringList version;
+        if (!installed.isEmpty()) version<<tr("Installed %1").arg(installed);
+        if (!latest.isEmpty() && app.value("state")!="current") version<<tr("Latest %1").arg(latest);
+        if (actions.historical()) version<<tr("At capture");
+        else if (!app.value("status").toString().isEmpty()) version<<app.value("status").toString();
+        const bool offer=!actions.remote && !actions.historical() && !deferred(app) &&
+            Actions::package(actions.report.value("update").toObject());
+        auto *primary=actions.canCheck()?button("checkReleases",tr("Check all…"),[this]{actions.check();},!offer):recheck();
+        auto *card=hero(layout,app.value("state").toString(),tr("AgentMeter"),
+            version.isEmpty()?tr("Release information unavailable"):version.join(" · "),primary,true);
+        if (offer) {
+            const auto plan=actions.report.value("update").toObject();
+            const auto caption=plan.value("resumeID").isString() ? tr("Review saved download…") : tr("Review update…");
+            auto *download=button("checkUpdate",caption,[this]{actions.download();},true);
+            download->setAccessibleName(tr("Review AgentMeter %1 for this computer").arg(plan.value("version").toString()));
+            card->addWidget(download,0,Qt::AlignLeading);
+        }
+        if (!app.isEmpty()) {
+            auto *details=disclosure(card,expanded,"tool-agentmeter",tr("Release details"),
+                deferred(app) ? tr("Deferred until %1").arg(Diagnostics::time(app.value("deferredUntil").toInteger())) : QString());
+            toolActions(details,app);
+        }
+        const auto receipt=actions.receipt;
+        if (!actions.remote && !receipt.isEmpty()) {
+            card->addWidget(label(receipt.value("title").toString(),"updateResult"));
+            card->addWidget(label(receipt.value("detail").toString()));
+            if (receipt.value("state")=="verified" && !receipt.value("path").toString().isEmpty()) {
+                auto *file=label(receipt.value("path").toString(),"updatePath");
+                file->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);
+                card->addWidget(file);
+            }
+        }
+        const auto summary=center.value("summary").toString();
+        QStringList checked;
+        if (!summary.isEmpty()) checked<<summary;
+        if (center.value("checkedAt").toInteger()>0)
+            checked<<tr("Last checked %1").arg(Diagnostics::time(center.value("checkedAt").toInteger()));
+        if (!checked.isEmpty()) layout->addWidget(label(checked.join(" · "),"checksSummary"));
+        if (!detected.isEmpty()) {
+            auto *rows=group(layout,tr("AI tools"));
+            for (const QJsonValue item : detected) tool(rows,item.toObject());
+        }
+        if (!later.isEmpty() || !missing.isEmpty() || (!actions.remote && !center.value("history").toArray().isEmpty())) {
+            auto *quiet=group(layout);
+            if (!later.isEmpty()) {
+                auto *tools=disclosure(quiet,expanded,"deferredTools",tr("Deferred"),{},QString::number(later.size()));
+                for (const QJsonValue item : later) tool(tools,item.toObject());
+            }
+            if (!missing.isEmpty()) {
+                auto *tools=disclosure(quiet,expanded,"unverifiedTools",tr("Unverified tools"),{},QString::number(missing.size()));
+                for (const QJsonValue item : missing) tool(tools,item.toObject());
+            }
+            history(quiet);
+        }
+        notes(layout);
+        source(layout,false);
+    }
+
+
+    void permissions(QVBoxLayout *layout) {
+        auto *back=Diagnostics::action("closePrivacy",tr("← Overview"));
+        connect(back,&QPushButton::clicked,this,[this]{setPrivacy(false);});
+        layout->addWidget(back,0,Qt::AlignLeading);
+        layout->addWidget(Diagnostics::title(tr("Privacy & permissions"),21));
+        if (!actions.privacyReport().value("summary").toString().isEmpty())
+            layout->addWidget(Diagnostics::label(actions.privacyReport().value("summary").toString(),"privacySummary"));
+        layout->addWidget(Diagnostics::label(actions.remote ?
+            tr("Review the selected computer’s reported AI tools. Permission changes must be made on that computer.") :
+            tr("Review AI settings and a snapshot of app connections. A connection alone cannot show what was shared.")));
+        source(layout);
+        auto data=actions.privacyReport();
+        if (actions.remote && viewAccess &&
+            (actions.expired || actions.report.value("source")=="shared" || !data.value("detailed").toBool())) {
+            layout->addWidget(button("diagnosticAccess",tr("View access…"),viewAccess),0,Qt::AlignLeading);
+        }
+        if (!actions.readable() || !data.value("detailed").toBool()) {
+            if (!actions.busy) layout->addWidget(Diagnostics::label(data.value("note").toString(
+                tr("Detailed AI tool permissions are unavailable for this report.")),"privacyNotice"));
+            return;
+        }
+        if (actions.historical()) data["historical"]=true;
+        const auto selected=access ? access->selectedTool() : QString();
+        access=new PrivacyReport(nullptr,data,actions.remote);
+        if (!selected.isEmpty()) access->setSelectedTool(selected);
+        layout->addWidget(access);
+    }
+    void setPrivacy(bool value) {
+        if (value && !actions.openPrivacy()) return;
+        if (!value) actions.leavePrivacy();
+        privacy=value;
+        redraw();
+        const auto key=value ? "closePrivacy":"openPrivacy";
+        if (auto *button=content->findChild<QAbstractButton *>(key)) button->setFocus(Qt::OtherFocusReason);
+    }
+    void redraw() {
+        const auto *focused=QApplication::focusWidget();
+        const auto key=content && focused && content->isAncestorOf(focused) ? focused->objectName() : QString();
         auto *body=new QWidget;
         auto *layout=new QVBoxLayout(body);
-        layout->setSizeConstraint(QLayout::SetMinimumSize);
-        layout->setContentsMargins(4,4,10,6);
-        layout->setSpacing(8);
-        layout->addWidget(line(title,"chartTitle"));
-        if (!detail.isEmpty()) layout->addWidget(line(detail,"subtle"));
-        return layout;
-    }
-    void publish(QVBoxLayout *layout) {
-        // Give the scroll area the complete layout. Installing the title
-        // alone causes a short first frame and can compress every card.
+        layout->setContentsMargins(0,0,0,0);
+        layout->setSpacing(12);
+        layout->setAlignment(Qt::AlignTop);
+        if (privacy) permissions(layout);
+        else if (view==0) overview(layout);
+        else if (actions.readable()) {
+            if (view==1) updates(layout);
+            else system(layout);
+        } else if (!actions.busy) {
+            layout->addWidget(Diagnostics::label(tr("No verified checks are available for this computer.")));
+            layout->addWidget(recheck(),0,Qt::AlignLeading);
+        }
         layout->addStretch();
-        auto *body=layout->parentWidget();
-        body->ensurePolished();
-        layout->activate();
-        scroll->setWidget(body);
-        scroll->verticalScrollBar()->setValue(0);
+        if (content) {
+            stack->removeWidget(content);
+            content->hide();
+            content->setParent(nullptr);
+            content->deleteLater();
+        }
+        content=body;
+        stack->addWidget(content,1);
+        content->show();
+        progress();
+        stack->activate();
+        if (!key.isEmpty()) {
+            auto *restore=content->findChild<QWidget *>(key);
+            if (restore && restore->isVisible() && restore->isEnabled()) restore->setFocus(Qt::OtherFocusReason);
+        }
     }
-    void message(const QString &title,const QString &detail={}) {
-        publish(content(title,detail));
-    }
-    static bool offerValid(const QJsonObject &offer) {
-        static const QRegularExpression digest("\\A[0-9a-f]{64}\\z");
-        for (const auto *key : {"title","detail","action","asset","version"})
-            if (offer.value(key).toString().trimmed().isEmpty()) return false;
-        return digest.match(offer.value("sha256").toString()).hasMatch();
-    }
-    void render(const QJsonObject &result) {
-        const auto display=result.value("display").toObject();
-        const auto title=display.value("title").toString(tr("Developer checks"));
-        const auto origin=display.value("source").toString();
-        auto *layout=content(origin.startsWith(label+" · ") ? title : title+" · "+label,origin);
-        if (remote && expires>0) {
-            receipt=line(result.value("source")=="live" ? tr("Insights · Live read") : tr("Insights · Cached report"),"subtle");
-            layout->addWidget(receipt);
-        }
-        const auto summary=display.value("summary").toString();
-        if (!summary.isEmpty()) layout->addWidget(line(summary,"checksSummary"));
-        const auto offer=result.value("update").toObject();
-        if (!remote && offerValid(offer)) {
-            auto *update=new QPushButton(offer.value("action").toString());
-            update->setObjectName("checkUpdate");
-            update->setToolTip(Qt::convertFromPlainText(offer.value("detail").toString()));
-            layout->addWidget(update,0,Qt::AlignLeft);
-            connect(update,&QPushButton::clicked,this,[this,offer] { confirm(offer); });
-        }
-        QMap<QString,QGridLayout *> groups;
-        for (const QJsonValue raw : display.value("rows").toArray()) {
-            const auto row=raw.toObject();
-            const auto group=row.value("section").toString(tr("Other checks"));
-            auto *grid=groups.value(group);
-            if (!grid) {
-                auto *box=new QFrame;
-                box->setObjectName("chartBox");
-                box->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Minimum);
-                grid=new QGridLayout(box);
-                grid->setContentsMargins(12,10,12,10);
-                grid->setHorizontalSpacing(10);
-                grid->setVerticalSpacing(7);
-                grid->setColumnStretch(0,3);
-                grid->setColumnStretch(1,7);
-                grid->addWidget(line(group,"chartTitle"),0,0,1,2);
-                groups.insert(group,grid);
-                layout->addWidget(box);
-            }
-            auto *left=new QVBoxLayout, *right=new QVBoxLayout;
-            for (auto *stack : {left,right}) {
-                stack->setAlignment(Qt::AlignTop);
-                stack->setSpacing(2);
-            }
-            left->addWidget(line(row.value("title").toString(),"checkName"));
-            left->addWidget(status(row.value("state").toString()));
-            right->addWidget(line(row.value("value").toString(),"checkValue"));
-            const auto note=row.value("note").toString();
-            if (!note.isEmpty()) right->addWidget(line(note,"subtle"));
-            const int at=grid->rowCount();
-            grid->addLayout(left,at,0);
-            grid->addLayout(right,at,1);
-        }
-        for (const QJsonValue note : display.value("notes").toArray())
-            if (!note.toString().isEmpty()) layout->addWidget(line(note.toString(),"checkNote"));
-        publish(layout);
-    }
-    void replace(const QString &message) {
-        ++revision;
-        expiry.stop();
-        expires=0;
-        observed=0;
-        freshUntil=0;
-        if (review) review->reject();
-        this->message(message);
-    }
-    void finish(const QJsonObject &result,const QJsonObject &offer) {
-        if (result.contains("error")) {
-            message(tr("Developer checks · %1").arg(label),result.value("error").toString());
-            return;
-        }
-        if (!offer.isEmpty()) {
-            if (remote || !result.value("verified").toBool() || result.value("state")!="verified" ||
-                result.value("version")!=offer.value("version") || result.value("asset")!=offer.value("asset") ||
-                result.value("title").toString().isEmpty()) {
-                message(tr("Could not verify the update result."),tr("Check the downloaded file before trying again."));
-                return;
-            }
-            auto *layout=content(result.value("title").toString(),result.value("detail").toString());
-            const auto action=result.value("action").toString();
-            if (action=="revealed") layout->addWidget(line(tr("The downloaded file is selected in your file manager.")));
-            if (action=="downloaded") layout->addWidget(line(tr("The verified download is ready.")));
-            if (!result.value("path").toString().isEmpty()) layout->addWidget(line(result.value("path").toString(),"updatePath"));
-            publish(layout);
-            return;
-        }
-        // A report can win deduplication under a different name than
-        // the enrollment. Only its exact installation ID can bind that alias.
-        const auto source=result.value("host").toString();
-        const bool same=identity.isEmpty() ? source==host && result.value("machineID").toString().isEmpty() :
-                                            result.value("machineID")==identity;
-        if (result.value("display").toObject().isEmpty() || (remote && (!Fleet::valid(source) || !same))) {
-            message(tr("Developer checks are unavailable for %1.").arg(label));
-            return;
-        }
-        if (remote && result.value("expiresAt").isDouble()) {
-            expires=result.value("expiresAt").toInteger();
-            observed=result.value("asOf").toInteger();
-            freshUntil=result.value("freshUntil").toInteger();
-            if (identity.isEmpty() || result.value("machineID")!=identity || observed<=0 ||
-                expires<=QDateTime::currentSecsSinceEpoch()) { revoke(); return; }
-            nextCheck=QDateTime::currentSecsSinceEpoch()+15;
-            expiry.start();
-        }
-        render(result);
-    }
-    void read(bool online,const QJsonObject &offer={}) {
-        if (!isVisible() || applying || (remote && !offer.isEmpty())) return;
-        QStringList args{"doctor","--json"};
-        if (remote) {
-            if (host.isEmpty()) { replace(tr("Choose an available machine.")); return; }
-            args<<"--machine"<<(identity.isEmpty() ? host : identity);
-        }
-        if (online) args<<"--refresh";
-        if (!offer.isEmpty()) {
-            if (!offerValid(offer)) return;
-            args=QStringList{"update","--version",offer.value("version").toString(),
-                             "--sha256",offer.value("sha256").toString(),"--apply","--json"};
-            applying=true;
-        }
-        replace(applying ? tr("Downloading and verifying %1…").arg(offer.value("asset").toString()) :
-            online ? tr("Checking official releases…") : tr("Reading developer checks…"));
-        refresh->setEnabled(false);
-        closeButton->setEnabled(!applying);
-        auto *job=new QFutureWatcher<QJsonObject>(this);
-        connect(job,&QFutureWatcher<QJsonObject>::finished,this,[this,job,ticket=revision,offer] {
-            const auto result=job->result();
-            job->deleteLater();
-            if (ticket!=revision || !isVisible()) return;
-            applying=false;
-            closeButton->setEnabled(true);
-            refresh->setEnabled(true);
-            finish(result,offer);
-        });
-        job->setFuture(QtConcurrent::run([run=query,args]{return run(args);}));
-    }
-    void confirm(const QJsonObject &offer={}) {
-        if (review || !isVisible() || !refresh->isEnabled() || (remote && !offer.isEmpty())) return;
-        const bool update=!offer.isEmpty();
-        QString body;
-        if (update) {
-            body=tr("%1\n\nVersion · %2\nFile · %3\nSHA-256 · %4")
-                .arg(offer.value("detail").toString(),offer.value("version").toString(),
-                     offer.value("asset").toString(),offer.value("sha256").toString());
-        } else {
-            body=tr("Check available releases for %1? This computer contacts GitHub, npm, PyPI and LM Studio "
-                    "at official addresses. AgentMeter sends no machine identifiers or installed version list to those sites.").arg(label);
-            if (remote) body+=tr("\n\nThis also requests a current inspection from the selected machine with its existing permissions.");
-        }
-        auto *box=new QMessageBox(QMessageBox::Question,update ? offer.value("title").toString() :
-                                  tr("Check official releases"),{},QMessageBox::Yes|QMessageBox::Cancel,this);
-        review=box;
-        box->setObjectName("developerReview");
-        box->setAttribute(Qt::WA_DeleteOnClose);
-        box->setTextFormat(Qt::PlainText);
-        box->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        box->setText(body);
-        box->button(QMessageBox::Yes)->setText(update ? offer.value("action").toString() : tr("Check releases"));
-        box->setDefaultButton(QMessageBox::Cancel);
-        box->setEscapeButton(QMessageBox::Cancel);
-        connect(box,&QDialog::finished,this,[this,box,offer,ticket=revision](int answer) {
-            if (review!=box) return;
-            review.clear();
-            if (answer==QMessageBox::Yes && ticket==revision && isVisible()) read(offer.isEmpty(),offer);
-        });
-        box->open();
-    }
-    void validate() {
-        const auto now=QDateTime::currentSecsSinceEpoch();
-        if (expires<=now) { revoke(); return; }
-        if (receipt && freshUntil>0 && now>=freshUntil) receipt->setText(tr("Insights · Historical report"));
-        if (checking || now<nextCheck || !isVisible()) return;
-        nextCheck=now+15;
-        checking=true;
-        // Require the original tool's cached and scoped reply. Revalidation
-        // never repeats a release lookup or requests a remote inspection.
-        auto *job=new QFutureWatcher<QJsonObject>(this);
-        connect(job,&QFutureWatcher<QJsonObject>::finished,this,[this,job,ticket=revision] {
-            checking=false;
-            const auto result=job->result();
-            job->deleteLater();
-            if (revision!=ticket || !isVisible()) return;
-            const auto meta=result.value("fleet").toObject();
-            if (result.value("tool")=="doctor" && meta.value("permission")=="insights" && meta.value("source")=="cached" &&
-                meta.value("host")==host && meta.value("machineID")==identity && meta.value("expiresAt").toInteger()>=expires &&
-                result.value("asOf").toInteger()==observed) return;
-            revoke();
-        });
-        job->setFuture(QtConcurrent::run([run=query,alias=host,id=identity]{
-            return run({"manage","inspect",alias,"doctor","--expected-id",id,"--source","cached","--json"});
-        }));
-    }
+protected:
     void showEvent(QShowEvent *event) override {
-        QDialog::showEvent(event);
-        read(false);
+        QWidget::showEvent(event);
+        actions.start();
+        redraw();
     }
     void hideEvent(QHideEvent *event) override {
-        ++revision;
-        expiry.stop();
-        if (review) review->reject();
-        QDialog::hideEvent(event);
+        actions.stop();
+        privacy=false;
+        QWidget::hideEvent(event);
     }
 public:
-    explicit DeveloperChecksDialog(QWidget *parent,const QJsonObject &machine,Query request={})
-        : QDialog(parent),remote(!machine.isEmpty()),host(machine.value("host").toString()),
-          identity(machine.value("machineID").toString()),label(remote ? machine.value("label").toString(host) :
-                                                            tr("This computer")),query(std::move(request)) {
-        if (!query) query=[](const auto &args){return Engine::query(args);};
-        setWindowTitle(tr("Developer checks · %1").arg(label));
+    DeveloperChecksPanel(QWidget *parent,const QJsonObject &machine={},Query query={})
+        : QWidget(parent),actions(this,machine,std::move(query)) {
         setObjectName("developerChecks");
-        auto *layout=new QVBoxLayout(this);
-        scroll->setFrameShape(QFrame::NoFrame);
-        scroll->setWidgetResizable(true);
-        layout->addWidget(scroll,1);
-        auto *buttons=new QDialogButtonBox;
-        refresh->setObjectName("checkReleases");
-        buttons->addButton(refresh,QDialogButtonBox::ActionRole);
-        buttons->addButton(closeButton,QDialogButtonBox::RejectRole);
-        connect(refresh,&QPushButton::clicked,this,[this]{confirm();});
-        connect(buttons,&QDialogButtonBox::rejected,this,&DeveloperChecksDialog::reject);
-        layout->addWidget(buttons);
-        expiry.setInterval(1000);
-        connect(&expiry,&QTimer::timeout,this,&DeveloperChecksDialog::validate);
-        resize(QSize(typeSize(680),typeSize(605)).boundedTo(screen()->availableGeometry().size()-QSize(30,60)));
+        setAccessibleName(tr("Diagnostics for %1").arg(actions.name));
+        stack->setContentsMargins(0,0,0,0);
+        stack->setSpacing(8);
+        activity->setRange(0,0);
+        activity->setFixedHeight(typeSize(3));
+        activity->setTextVisible(false);
+        activity->setAccessibleName(tr("Checking diagnostics"));
+        pending.setSingleShot(true);
+        pending.setInterval(175);
+        connect(&pending,&QTimer::timeout,this,[this]{showPending=true; progress();});
+        stack->addWidget(task);
+        stack->addWidget(activity);
+        actions.changed=[this]{redraw();};
+        actions.progress=[this]{progress();};
+        progress();
+        setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
     }
-    void reject() override { if (!applying) QDialog::reject(); }
-    void revoke() {
-        if (!remote) return;
-        replace(tr("Access to this machine’s developer checks changed. Reopen the report to check access."));
-        refresh->setEnabled(false);
+    void setView(int value) {
+        if (privacy) actions.leavePrivacy();
+        privacy=false;
+        view=qBound(0,value,2);
+        if (isVisible()) redraw();
     }
+    void setReadings(Diagnostics::Readings value) {
+        readings=std::move(value);
+        if (isVisible() && view==0 && !privacy) redraw();
+    }
+    void applyAccessibility() override {if (isVisible()) redraw();}
 };
 } // namespace Dashboard

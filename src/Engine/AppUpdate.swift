@@ -9,7 +9,7 @@ enum AppUpdate {
   static let staging = EngineFailure("Could not create a private folder for this update. Check local storage and permissions.",2)
   static let maximum = 192 * 1024 * 1024
 
-  enum Target:CaseIterable {
+  enum Target:String,CaseIterable,Codable,Sendable {
     case macInstaller, macUser, macCustom, macCLI, windowsInstaller, windowsCLI, linuxImage, linuxCLI
 
     var suffix:String {
@@ -30,6 +30,16 @@ enum AppUpdate {
       case .windowsInstaller: return "Download and show in Explorer"
       case .linuxImage: return "Download AppImage"
       case .macCLI,.linuxCLI,.windowsCLI: return "Download CLI package"
+      }
+    }
+    var unpacked:Bool { self == .macUser || self == .macCustom || self == .macCLI }
+    var resumeButton:String {
+      switch self {
+      case .macInstaller: return "Verify and open Installer"
+      case .macUser,.macCustom: return "Verify and show in Finder"
+      case .windowsInstaller: return "Verify and show in Explorer"
+      case .linuxImage: return "Verify and show AppImage"
+      default: return "Verify saved package"
       }
     }
 
@@ -68,7 +78,7 @@ enum AppUpdate {
     return .macCustom
   }
 
-  private static func target(cli:Bool) -> Target? {
+  static func target(cli:Bool) -> Target? {
     #if os(macOS) && arch(arm64)
     guard let path = Bundle.main.executableURL ?? CommandLine.arguments.first.map({ URL(fileURLWithPath:$0) })
       else { return nil }
@@ -109,29 +119,30 @@ enum AppUpdate {
       default: checks = "Checks SHA-256 against the official GitHub release."
       }
       return ["title":"Update AgentMeter to \(version)", "version":version, "asset":asset,
-              "action":target.button,"detail":"\(checks) \(target.instruction) Your current copy stays open."]
+              "action":target.button,"detail":"\(checks) The download leaves AgentMeter open. \(target.instruction)"]
     }
   }
 
-  private static func selected(_ version:String,_ asset:String,_ sha256:String) throws -> Plan {
-    let executable = Bundle.main.executableURL?.lastPathComponent
-    let command = executable == "agentmeter" || executable?.lowercased() == "agentmeter.exe"
-    for cli in [command,!command] {
-      if let destination = target(cli:cli), asset == "AgentMeter-\(version)-\(destination.suffix)" {
-        return try Plan(version:version,asset:asset,sha256:sha256,target:destination)
-      }
-    }
-    throw invalid
+  static func selected(_ version:String,_ asset:String,_ sha256:String,asCLI:Bool) throws -> Plan {
+    guard let destination = target(cli:asCLI) else { throw invalid }
+    return try Plan(version:version,asset:asset,sha256:sha256,target:destination)
   }
 
   static func review(version:String,asset:String,sha256:String) throws -> ObjectMap {
-    try selected(version,asset,sha256).review
+    // Compatibility for the read-only asset preview. A handoff always uses
+    // the actual invocation context, including the CLI inside a Mac app.
+    if let preview = try? selected(version,asset,sha256,asCLI:true) { return preview.review }
+    return try selected(version,asset,sha256,asCLI:false).review
   }
 
-  static func handoff(version:String,asset:String,sha256:String) throws -> ObjectMap {
-    let plan = try selected(version,asset,sha256)
+  static func handoff(version:String,asset:String,sha256:String,now:Int = epoch()) throws -> ObjectMap {
+    let plan = try selected(version,asset,sha256,asCLI:UpdateCommand.cli)
     guard !StorageDevices.isolated else { throw invalid }
-    return try stage(plan,root:support,download:{ file in
+    let history = AppUpdateActivity(root:support,target:plan.target)
+    if let existing = try history.match(plan,now:now) {
+      return try history.resume(existing.id,plan:plan,now:now,verify:verifySaved,present:present)
+    }
+    return try stage(plan,root:support,now:now,download:{ file in
       try ReleaseHTTP.download(version:version,asset:asset,to:file)
     },verify:verifyPlatform,present:present)
   }
@@ -140,63 +151,75 @@ enum AppUpdate {
     guard let info = IndexMetadata(file.path), info.kind == .file, (1...maximum).contains(info.length),
           let attrs = try? fm.attributesOfItem(atPath:file.path), ((attrs[.referenceCount] as? NSNumber)?.intValue ?? 1) == 1,
           let data = try? Data(contentsOf:file,options:.mappedIfSafe), data.count == info.length else { throw integrity }
+    let digest = try checksum(data)
+    guard IndexMetadata(file.path) == info else { throw integrity }
+    return digest
+  }
+
+  static func checksum(_ data:Data) throws -> String {
     var output = [UInt8](repeating:0,count:32)
     let ok = data.withUnsafeBytes { ptr in
       am_update_sha256(ptr.bindMemory(to:UInt8.self).baseAddress,ptr.count,&output,32)
     }
-    guard ok == 1, IndexMetadata(file.path) == info else { throw integrity }
+    guard ok == 1 else { throw integrity }
     return output.map { String(format:"%02x",$0) }.joined()
   }
 
   /// Test seams are local closures. No caller can pass a URL, executable,
   /// script or save destination through the CLI or the Fleet protocol.
-  static func stage(_ plan:Plan,root:URL,download:(URL) throws -> Void,
+  static func stage(_ plan:Plan,root:URL,now:Int = epoch(),download:(URL) throws -> Void,
                     verify:(Plan,URL) throws -> URL,present:(Target,URL) throws -> String) throws -> ObjectMap {
     let directory = root.appendingPathComponent("updates",isDirectory:true)
     let folder = directory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+    let original:String
     do {
       try IndexDatabase.ensureDirectory(root)
+      _ = try AppUpdateFiles.identity(root,directory:true)
       try IndexDatabase.ensureDirectory(directory)
-      guard IndexMetadata(root.path)?.kind == .directory, IndexMetadata(directory.path)?.kind == .directory else { throw staging }
+      _ = try AppUpdateFiles.identity(directory,directory:true)
       #if os(Windows)
       try fm.createDirectory(at:folder,withIntermediateDirectories:false)
       #else
       try fm.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
       #endif
+      original = try AppUpdateFiles.identity(folder,directory:true)
     } catch { throw staging }
+    func sameFolder() -> Bool {
+      (try? AppUpdateFiles.identity(root,directory:true)) != nil &&
+        (try? AppUpdateFiles.identity(directory,directory:true)) != nil &&
+        (try? AppUpdateFiles.identity(folder,directory:true)) == original
+    }
     var keep = false
-    defer { if !keep { try? fm.removeItem(at:folder) } }
+    defer { if !keep && sameFolder() { try? fm.removeItem(at:folder) } }
     let partial = folder.appendingPathComponent("package.download")
     let file = folder.appendingPathComponent(plan.asset)
     do { try download(partial) }
     catch { throw ReleaseHTTP.unavailable }
-    guard try checksum(partial) == plan.sha256 else { throw integrity }
+    guard sameFolder(), try checksum(partial) == plan.sha256 else { throw integrity }
     do {
       #if !os(Windows)
       try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:partial.path)
       #endif
       try fm.moveItem(at:partial,to:file)
     } catch { throw staging }
-    guard let downloaded = IndexMetadata(file.path), downloaded.kind == .file else { throw integrity }
+    guard sameFolder(), let downloaded = IndexMetadata(file.path), downloaded.kind == .file else { throw integrity }
+    let originalFile = try AppUpdateFiles.identity(file)
     let verified = try verify(plan,file)
-    let app = [.macUser,.macCustom,.macCLI].contains(plan.target)
-    guard verified.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path,
+    let app = plan.target.unpacked
+    guard sameFolder(), try AppUpdateFiles.identity(file) == originalFile,
+          verified.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path,
           let info = IndexMetadata(verified.path) else { throw integrity }
     if app {
       guard verified.lastPathComponent == "AgentMeter.app", info.kind == .directory else { throw integrity }
     } else {
       guard verified == file, info.kind == .file, info.inode == downloaded.inode,
             info.length == downloaded.length else { throw integrity }
-      // Windows updates the file timestamp when the Internet zone is
-      // attached. Revalidate the actual contents after a metadata change.
-      if info.mtime != downloaded.mtime, try checksum(verified) != plan.sha256 { throw integrity }
+      // Windows can update the timestamp when its Internet zone is attached.
+      // Recording the receipt always checks the bytes again after this step.
     }
-    // Once verified, keep the package available even if Finder, Explorer
-    // or Installer is unavailable in the current login session.
+    let history = AppUpdateActivity(root:root,target:plan.target)
+    let result = try history.record(plan,folder:folder,at:now,present:present)
     keep = true
-    let result = (try? present(plan.target,verified)) ?? "downloaded"
-    let title = result == "installer-opened" ? "Installer opened" : "AgentMeter \(plan.version) verified"
-    return ["title":title,"detail":plan.target.instruction,"version":plan.version,"asset":plan.asset,
-            "action":result,"path":verified.path,"verified":true]
+    return result
   }
 }

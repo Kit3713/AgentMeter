@@ -46,6 +46,14 @@ extension AppUpdate {
   }
 
   static func verifyPlatform(_ plan:Plan,_ package:URL) throws -> URL {
+    try validate(plan,package,resume:false)
+  }
+
+  static func verifySaved(_ plan:Plan,_ package:URL) throws -> URL {
+    try validate(plan,package,resume:true)
+  }
+
+  private static func validate(_ plan:Plan,_ package:URL,resume:Bool) throws -> URL {
     #if os(macOS)
     do {
       try quarantine(package,plan:plan)
@@ -58,7 +66,9 @@ extension AppUpdate {
       guard [.macUser,.macCustom,.macCLI].contains(plan.target) else { throw invalid }
       try preflightZip(package)
       let folder = package.deletingLastPathComponent()
-      try utility("/usr/bin/ditto",["-x","-k","--qtn","--noacl",package.path,folder.path])
+      // Keep the checked archive for future digest verification. A later
+      // review must never extract over an existing or moved application.
+      if !resume { try utility("/usr/bin/ditto",["-x","-k","--qtn","--noacl",package.path,folder.path]) }
       let app = folder.appendingPathComponent("AgentMeter.app",isDirectory:true)
       try checkBundle(app,version:plan.version)
       try quarantine(app,plan:plan)
@@ -68,13 +78,12 @@ extension AppUpdate {
       let cli = app.appendingPathComponent("Contents/Helpers/agentmeter")
       try utility("/usr/bin/codesign",["--verify","--strict","-R","="+team,cli.path])
       try assess("execute",app)
-      try fm.removeItem(at:package)
       return app
     } catch {
       throw EngineFailure("The package failed the AgentMeter Developer ID, app bundle or Gatekeeper check. Nothing was opened.",2)
     }
     #elseif os(Windows)
-    try markInternetSource(package)
+    try markInternetSource(package,resume:resume)
     return package
     #elseif os(Linux)
     return package
@@ -219,23 +228,25 @@ extension AppUpdate {
     return text
   }
   #elseif os(Windows)
-  private static func markInternetSource(_ file:URL) throws {
+  private static func markInternetSource(_ file:URL,resume:Bool) throws {
     // A direct HTTPS download must retain Windows' normal internet-file
     // checks. Never execute the unsigned installer from this process.
     let failure = EngineFailure("Windows could not mark this file as an internet download. Use your browser to download the release.",2)
     let stream = file.path + ":Zone.Identifier"
-    let handle = stream.withCString(encodedAs:UTF16.self) {
-      CreateFileW($0,DWORD(GENERIC_WRITE),0,nil,DWORD(CREATE_NEW),DWORD(FILE_ATTRIBUTE_NORMAL),nil)
-    }
-    guard let handle, handle != INVALID_HANDLE_VALUE else { throw failure }
     let zone = Data("[ZoneTransfer]\r\nZoneId=3\r\n".utf8)
-    var written:DWORD = 0
-    let ok = zone.withUnsafeBytes { ptr in
-      WriteFile(handle,ptr.baseAddress,DWORD(ptr.count),&written,nil)
+    if !resume {
+      let handle = stream.withCString(encodedAs:UTF16.self) {
+        CreateFileW($0,DWORD(GENERIC_WRITE),0,nil,DWORD(CREATE_NEW),DWORD(FILE_ATTRIBUTE_NORMAL),nil)
+      }
+      guard let handle, handle != INVALID_HANDLE_VALUE else { throw failure }
+      var written:DWORD = 0
+      let ok = zone.withUnsafeBytes { ptr in
+        WriteFile(handle,ptr.baseAddress,DWORD(ptr.count),&written,nil)
+      }
+      let complete = ok && written == DWORD(zone.count) && FlushFileBuffers(handle)
+      CloseHandle(handle)
+      guard complete else { throw failure }
     }
-    let complete = ok && written == DWORD(zone.count) && FlushFileBuffers(handle)
-    CloseHandle(handle)
-    guard complete else { throw failure }
     let reader = stream.withCString(encodedAs:UTF16.self) {
       CreateFileW($0,DWORD(GENERIC_READ),DWORD(FILE_SHARE_READ),nil,DWORD(OPEN_EXISTING),DWORD(FILE_ATTRIBUTE_NORMAL),nil)
     }

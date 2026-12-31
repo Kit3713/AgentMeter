@@ -1679,6 +1679,21 @@ struct FleetToolsView: View {
 
   private func inlineMenu(_ host:DashboardMachine, dashboard:Store) -> some View {
     Menu {
+      if model.launch.section == .diagnostics {
+        Menu("Diagnostic reports") {
+          ForEach(model.choices.filter(\.available)) { choice in
+            Button(choice.title) {
+              model.sharedOnly = false
+              model.select(model.initialSelection(choice.id),drill:choice.id != "diagnose")
+            }
+          }
+          Button("Shared report") { model.sharedOnly = true }
+        }
+        if !model.sharedOnly,model.chosen?.id == "diagnose" {
+          Button("Filters…") { showFilters = true }
+        }
+        Divider()
+      }
       if model.chosen?.available == true {
         Button("Read saved report") { model.sharedOnly = false; model.cached() }
           .disabled(!model.canRead || model.liveOnly)
@@ -1774,6 +1789,22 @@ struct FleetToolsView: View {
   }
 
   @ViewBuilder private func embedded(_ host:DashboardMachine, dashboard:Store) -> some View {
+    if model.launch.section == .diagnostics,
+       model.sharedOnly || model.chosen?.id == "diagnose" || model.chosen == nil {
+      let snapshot = !model.sharedOnly && model.activeMachine?.id == host.id ? model.snapshot:nil
+      VStack(alignment:.leading,spacing:8) {
+        if !model.sharedOnly, model.busy.isEmpty,!model.message.isEmpty,model.message != FleetTools.cacheMiss.message {
+          Text(verbatim:model.message).font(.callout).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+        }
+        MachineDiagnosticsOverview(store:dashboard,host:host,snapshot:snapshot) {
+          if !model.busy.isEmpty { ProgressView().controlSize(.small).accessibilityLabel(model.busy) }
+          inlineMenu(host,dashboard:dashboard)
+        }
+      }
+    } else { embeddedReport(host,dashboard:dashboard) }
+  }
+
+  @ViewBuilder private func embeddedReport(_ host:DashboardMachine,dashboard:Store) -> some View {
     VStack(alignment:.leading,spacing:10) {
       inlineHeader(host,dashboard:dashboard)
       if !model.sharedOnly, let choice = model.chosen, choice.id != "storage" {
@@ -1796,7 +1827,7 @@ struct FleetToolsView: View {
                                description:Text(verbatim:message ?? "Check timer access."))
       } else if !model.sharedOnly,model.chosen?.id == "doctor" {
         ContentUnavailableView("Developer checks on " + host.host,systemImage:"stethoscope",
-          description:Text("Open Developer checks for the current shared report, or review a live inventory with Insights access."))
+          description:Text("Open System & drivers for shared readings, or review a live inventory with Insights access."))
       } else {
         DashboardSharedPage(host:host,page:model.launch.section)
           .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)

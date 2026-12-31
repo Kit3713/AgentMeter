@@ -29,6 +29,9 @@ struct FleetRequest: Codable, Equatable {
   // Only send nested allocation details to controllers that can validate them.
   var retainedStorage:Bool?
   var energyBudget:Bool?
+  // Requested only on an explicit per-app privacy check. Older hosts
+  // ignore this field and supply their existing developer report.
+  var aiPrivacy:Bool?
   var wantsDetails: Bool { details == true }
 
   var valid: Bool {
@@ -46,6 +49,9 @@ struct FleetRequest: Codable, Equatable {
       if let retainedStorage {
         guard retainedStorage, inspectionFormat == .expanded, tool.supportsRetainedStorage else { return false }
       }
+      if let aiPrivacy {
+        guard aiPrivacy, inspectionFormat == .expanded, tool.name == .doctor else { return false }
+      }
       if let energyBudget {
         guard energyBudget, inspectionFormat == .expanded, tool.supportsEnergyBudget else { return false }
       }
@@ -56,7 +62,7 @@ struct FleetRequest: Codable, Equatable {
         && !usage && details == nil
     }
     guard tool == nil, inspectionFormat == nil, quotaPace == nil, resourceScope == nil,
-          retainedStorage == nil, energyBudget == nil else { return false }
+          retainedStorage == nil, energyBudget == nil, aiPrivacy == nil else { return false }
     if kind == .sync {
       guard let since, let until, since >= 0, until > since,
             until <= at, until - since <= 86_400, since % 60 == 0, until % 60 == 0 else { return false }

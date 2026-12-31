@@ -14,6 +14,7 @@ final class MachineDashboardPanels {
   var wrongTimerScopes = false
   var includeTimers = false
   var supportsTimers = true
+  var simulateDownloads = false
   var quotaRefilled = false
   var quotaRevision:String { quotaRefilled ? "34b5" : "6e27" }
   var replaced = false
@@ -137,9 +138,32 @@ final class MachineDashboardPanels {
     lock.lock()
     log.append(args)
     lock.unlock()
+    if simulateDownloads,args.first == "update" {
+      // Exercise the review controller without opening files or dispatching
+      // any real package, handoff or removal request.
+      guard let center = checks(remote:false)["updateCenter"] as? ObjectMap,
+            var item = (center["history"] as? [ObjectMap])?.first,let key = item["id"] as? String,
+            args.count >= 4,["--discard","--resume"].contains(args[1]),
+            args == ["update",args[1],key,"--json"] + (args.last == "--apply" ? ["--apply"]:[]) else {
+        throw EngineFailure("Unexpected simulated update request.")
+      }
+      let discard = args[1] == "--discard"
+      item["state"] = args.last == "--apply" ? (discard ? "discarded":"verified"):"preview"
+      item["operation"] = discard ? "discard":"resume"
+      item["title"] = discard ? "Removed fixture":"Verified fixture"
+      item["action"] = discard ? "Remove download":"Resume"
+      return item
+    }
     if args.first == "doctor" {
-      precondition(args == ["doctor","--json"] || args == ["doctor","--json","--machine",id])
-      return checks(remote:args.count == 4)
+      let options = args.filter { !["--machine",id].contains($0) }
+      let remote = args.contains("--machine")
+      precondition(!remote || args.contains(id))
+      precondition([["doctor","--json"],["doctor","--inspect","--json"],["doctor","--privacy","--json"],
+                    ["doctor","--privacy","--inspect","--json"],["doctor","--json","--refresh"],
+                    ["doctor","--json","--refresh","--tool","codex"]].contains(options))
+      var reply = checks(remote:remote)
+      if args.contains("--privacy") { reply["privacy"] = Self.privacyReport(managed:remote,at:now) }
+      return reply
     }
     if args.starts(with:["manage","list","--dashboard"]) {
       let selected = args.count == 6 && args[3] == "--selected" ? args[4] : nil
@@ -226,6 +250,14 @@ final class MachineDashboardPanels {
       }
     }
     if query.name.titles.area == "Usage" { report = Self.usage(query.name,now:sampled) }
+    if query.name == .diagnose {
+      report["asOf"] = sampled
+      report["monitor"] = ["cpuPct":0.27,"memoryBytes":52_100_000,"writeBps":8800]
+      report["readErrors"] = 0
+      report["diagnostics"] = [["check":"High AI memory","severity":"warning"]]
+      report["memoryBytes"] = 13_180_000_000
+      report["linkedProcesses"] = 7
+    }
     if query.name == .quotas {
       report["selections"] = wrongExplanation ? [:] : query.selections
       if quotaRefilled, var windows = report["windows"] as? [ObjectMap] {
@@ -375,6 +407,8 @@ extension MachineDashboardPanels {
     try verifyDayHistory(demo)
     try verifyWatchdogs()
     verifyDeveloperChecks()
+    verifyUpdateCenter()
+    try verifyUpdatePreferences(demo)
     let account = String(repeating:"1",count:32)
     let quotaDemo = MachineDashboardPanels()
     let quotaStore = quotaDemo.dashboard(.quotas)
@@ -754,23 +788,36 @@ extension MachineDashboardPanels {
     next[next.count-1] += 1
     let version = next.map(String.init).joined(separator:".")
     let asset = AppUpdate.asset(version:version,cli:false)!
-    let release = ReleaseCatalog(asOf:now,versions:["agentmeter":version],assets:[asset:String(repeating:"7",count:64)])
     let system = remote ?
       DeveloperSystem(platform:"Windows",architecture:"x86_64",release:"10.0",build:"26100",
         drivers:[.init(kind:"nvidia",version:"32.0.15.7283")],cuda:"12.4") :
       DeveloperSystem(platform:"macOS",architecture:"arm64",release:"26.1",build:"25B78",metalPlugin:true)
-    let payload:ObjectMap = ["platform":system.platform,"version":"0.9.0","asOf":now-12,"system":system.json,
+    let payload:ObjectMap = ["platform":system.platform,"version":String(AM_VERSION),"asOf":now-12,"system":system.json,
       "tools":["claude":"2.1.12","codex":"0.89.0","ollama":"0.12.1"],
       "counters":["observed":now-18,"diskCapacity":1_000_000_000_000,"diskAvailable":87_000_000_000,
                   "physicalBytes":32_000_000_000,"availableBytes":19_600_000_000]]
     let versions = ["agentmeter":version,"claude":"2.1.12","codex":"0.90.0","ollama":"0.12.1"]
-    var result:ObjectMap = ["display":DeveloperDiagnostics.render(payload,now:now,catalog:versions),"asOf":now-12,
-                            "source":remote ? "cached":"local"]
+    let release = ReleaseCatalog(asOf:now-180,versions:versions,assets:[asset:String(repeating:"7",count:64)])
+    let scope = remote ? "cached":"local"
+    var result:ObjectMap = ["doctor":payload,"asOf":now-12,"source":scope]
     if remote {
       result["host"] = "msi"
       result["machineID"] = id
       result["expiresAt"] = now+600
-    } else { result["update"] = try? UpdateCommand.review(release,asCLI:false) }
+      result["freshUntil"] = now+120
+    }
+    let context = UpdateCenter.Context(result,catalog:release,now:now)
+    var center = context.render(now:now)
+    var display = DeveloperDiagnostics.render(payload,now:now,catalog:versions)
+    DeveloperDiagnostics.decorate(&display,center:&center,raw:payload,scope:scope,historical:false,at:now)
+    result["display"] = display
+    result["update"] = context.review
+    let saved:ObjectMap = ["id":"00112233-4455-6677-8899-AABBCCDDEEFF","title":"AgentMeter \(version)",
+      "detail":"Verified download. Review the file before continuing.","version":version,"asset":asset,
+      "sha256":String(repeating:"7",count:64),"at":now-150,"state":"verified","canResume":true,"canDiscard":true]
+    if !remote { center["history"] = [saved] }
+    result["updateCenter"] = center
+    result["privacy"] = Self.privacyReport(managed:remote,detailed:false,at:now)
     return result
   }
 
@@ -785,6 +832,7 @@ extension MachineDashboardPanels {
     precondition(panel.rows.contains { $0.section == "Drivers" && $0.title == "Metal" })
     let offer = panel.update!
     precondition(offer.arguments(on:local) == ["update","--version",offer.version,"--sha256",offer.digest,"--apply","--json"])
+    precondition(!offer.matches(["state":"verified","version":offer.version,"asset":offer.asset]))
     var invalid = raw["update"] as! ObjectMap
     invalid["sha256"] = "invalid"
     precondition(DeveloperUpdate(invalid,target:local) == nil)
@@ -819,6 +867,198 @@ extension MachineDashboardPanels {
     screen.navigate(.agents)
     precondition(DeveloperCheckTarget(screen) == nil && demo.requests.isEmpty)
     print("PASS • Developer checks bind the host, reject expired or revoked access and keep updates local")
+  }
+
+  @MainActor static func verifyUpdateCenter() {
+    let demo = MachineDashboardPanels()
+    let screen = demo.dashboard(.diagnostics,machine:nil)
+    let target = DeveloperCheckTarget(screen)!
+    for section in [DiagnosticsDestination.updates,.system,.incidents,.overview] {
+      screen.cycleSection(1)
+      precondition(screen.diagnosticsSection == section && screen.page == section.page)
+    }
+    screen.cycleSection(-1)
+    precondition(screen.page == .incidents)
+    screen.openDiagnostics(.updates)
+    precondition(screen.page == .diagnostics && screen.diagnosticsSection == .updates)
+    let raw = demo.checks(remote:false)
+    let report = DeveloperCheckReport(raw,target:target,at:demo.now)!
+    let center = report.center!
+    precondition(center.tools.map(\.id) == ["codex","claude","ollama"] && center.other.contains { $0.id == "gemini" })
+    precondition(center.items.first?.app == true && center.support.contains("System checks"))
+    let codex = center.tools[0]
+    let postpone = target.preference(codex)
+    precondition(postpone == ["doctor","--defer","codex","--version","0.90.0","--apply","--json"])
+    let entries = (raw["updateCenter"] as! ObjectMap)["items"] as! [ObjectMap]
+    var altered = entries[1]
+    altered["guideURL"] = "https://example.invalid/guide"
+    altered["deferredUntil"] = demo.now+86400
+    let deferred = UpdateSource(altered)!
+    precondition(deferred.guideURL == nil && codex.guideURL?.absoluteString == UpdateCenter.guideURL("codex"))
+    precondition(target.preference(deferred)?.contains("--restore") == true)
+    let saved = center.history.first!
+    precondition(saved.preview(.resume,on:target) == ["update","--resume",saved.id,"--json"])
+    var preview:ObjectMap = ["state":"preview","operation":"resume","id":saved.id,"title":saved.title,
+      "detail":saved.detail,"action":"Review download","version":saved.version,"asset":saved.asset,"sha256":saved.digest!]
+    let resume = DeveloperUpdate(preview,target:target,record:saved,operation:.resume)!
+    precondition(resume.arguments(on:target) == ["update","--resume",saved.id,"--json","--apply"])
+    precondition(DeveloperUpdate(preview,target:target,record:saved,operation:.discard) == nil)
+    preview["state"] = "verified"
+    precondition(resume.matches(preview))
+    preview["sha256"] = String(repeating:"9",count:64)
+    precondition(!resume.matches(preview))
+    preview["state"] = "preview"
+    precondition(DeveloperUpdate(preview,target:target,record:saved,operation:.resume) == nil)
+    let remote = demo.dashboard(.diagnostics)
+    let host = DeveloperCheckTarget(remote)!
+    precondition(host.preference(codex) == ["doctor","--machine",demo.id,"--defer","codex","--version","0.90.0","--apply","--json"])
+    precondition(saved.preview(.discard,on:host) == nil && resume.arguments(on:host) == nil)
+    var response = demo.checks(remote:true)
+    response["updateCenter"] = raw["updateCenter"]
+    response["update"] = raw["update"]
+    let received = DeveloperCheckReport(response,target:host,at:demo.now)!
+    precondition(received.center?.history.isEmpty == true && received.update == nil)
+    response["source"] = "shared"
+    response["expiresAt"] = nil
+    let shared = DeveloperCheckReport(response,target:host,at:demo.now)!
+    precondition(shared.center?.tools.isEmpty == true && shared.historical(at:demo.now+180))
+    let controller = DiagnosticsModel(store:remote,target:host)
+    var inventory:[[String]] { demo.requests.filter { $0.first == "doctor" } }
+    func settle() {
+      let end = Date().addingTimeInterval(4)
+      while controller.busy && Date() < end { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
+      precondition(!controller.busy && controller.error.isEmpty)
+    }
+    controller.start()
+    settle()
+    let previousSummary = controller.summary
+    precondition(!previousSummary.isEmpty && previousSummary != center.support)
+    precondition(inventory == [host.arguments(refresh:false)])
+    controller.request(.check(codex))
+    let expired = controller.review!
+    controller.tick(at:expired.expires)
+    precondition(controller.review == nil && inventory.count == 1)
+    controller.request(.check(codex))
+    controller.confirm(controller.review!)
+    settle()
+    precondition(inventory.last == host.arguments(refresh:true,tool:"codex"))
+    controller.showPrivacy()
+    settle()
+    let summary = privacyReport(managed:true,at:demo.now)["support"] as? String
+    precondition(!controller.summary.isEmpty && controller.summary == summary && inventory.last == host.privacy(inspect:false))
+    controller.recheck()
+    precondition(controller.review != nil && inventory.last == host.privacy(inspect:false))
+    controller.confirm(controller.review!)
+    settle()
+    precondition(inventory.last == host.privacy(inspect:true))
+    remote.goBack()
+    settle()
+    precondition(!controller.privacyVisible && controller.summary == previousSummary)
+    controller.request(.check(nil))
+    let request = controller.review!
+    let prior = inventory.count
+    remote.chooseMachine(remote.machines.rows[1].id)
+    controller.confirm(request)
+    precondition(controller.review == nil && inventory.count == prior)
+    controller.stop()
+    precondition(controller.report == nil && !demo.requests.contains(where:{ $0.contains("--apply") }))
+    remote.chooseMachine(remote.machines.rows[0].id)
+    controller.start()
+    settle()
+    demo.access = "denied"
+    controller.tick(at:epoch()+16)
+    let end = Date().addingTimeInterval(4)
+    while controller.report != nil && Date() < end { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.01)) }
+    precondition(controller.report == nil && controller.review == nil && !controller.error.isEmpty)
+    let simulation = MachineDashboardPanels()
+    simulation.simulateDownloads = true
+    let localScreen = simulation.dashboard(.diagnostics,machine:nil)
+    localScreen.openDiagnostics(.updates)
+    let localController = DiagnosticsModel(store:localScreen,target:DeveloperCheckTarget(localScreen)!)
+    func settleDownload() {
+      let until = Date().addingTimeInterval(4)
+      while localController.busy && Date() < until { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.01)) }
+      precondition(!localController.busy && localController.error.isEmpty)
+    }
+    localController.start()
+    settleDownload()
+    localController.request(.package(localController.report!.update!))
+    precondition(localController.review != nil && simulation.requests.allSatisfy { $0.first == "doctor" })
+    localController.review = nil
+    for operation in [UpdateRecord.Operation.resume,.discard] {
+      let item = localController.report!.center!.history.first!
+      let read = item.preview(operation,on:localController.target)!
+      let before = simulation.requests.count
+      localController.prepare(operation,record:item)
+      settleDownload()
+      precondition(simulation.requests.count == before+1 && simulation.requests.last == read)
+      localController.confirm(localController.review!)
+      settleDownload()
+      let applied = Array(simulation.requests.suffix(2))
+      precondition(applied[0] == read + ["--apply"] && applied[1] == ["doctor","--json"])
+      precondition(localController.outcome.hasPrefix(operation == .resume ? "Verified fixture":"Removed fixture"))
+    }
+    localController.stop()
+    print("PASS • Update Center navigation, official guides, deferred versions, saved downloads and explicit privacy scope")
+  }
+
+  /// Read and change only a temporary viewer preference. No application,
+  /// download, publisher or real computer is contacted by this test.
+  static func verifyUpdatePreferences(_ fixture:MachineDashboardPanels) throws {
+    let root = home.appendingPathComponent("update-center-fixture")
+    let context = EngineContext(home:root,support:root.appendingPathComponent("storage"),sources:Source.defaults)
+    let now = fixture.now
+    try EngineContext.$active.withValue(context) {
+      try StorageDevices.$offline.withValue(true) {
+        try ensureSupport()
+        try fixture.seedDayReports()
+        let screen = fixture.dashboard(.diagnostics,machine:nil)
+        let local = DeveloperCheckTarget(screen)!
+        let preview = DeveloperCheckReport(fixture.checks(remote:false),target:local,at:now)!.update!
+        let receipt = ReleaseCatalog(asOf:now,versions:["agentmeter":preview.version],assets:[preview.asset:preview.digest])
+        try JSONEncoder().encode(receipt).write(to:ReleaseCatalog.file,options:.withoutOverwriting)
+        let demoFolder = root.appendingPathComponent(".codex")
+        try fm.createDirectory(at:demoFolder,withIntermediateDirectories:true)
+        let settings = "approval_policy = 'on-request'\nsandbox_mode = 'read-only'\nmodel = 'fixture-only-value'\n"
+        try Data(settings.utf8).write(to:demoFolder.appendingPathComponent("config.toml"),options:.withoutOverwriting)
+        func evaluate(_ target:DeveloperCheckTarget,_ args:[String]) throws -> DeveloperCheckReport {
+          precondition(args.first == "doctor" && !args.contains("--refresh"))
+          return DeveloperCheckReport(try EngineRouter.query(args,now:now),target:target,at:now)!
+        }
+        let inventory = try evaluate(local,local.arguments(refresh:false))
+        let app = inventory.center!.app!
+        precondition(inventory.update == preview && app.canDefer && app.deferredUntil == nil)
+        precondition(inventory.privacy?["detailed"] as? Bool == false)
+        precondition(AIPrivacyDisplay(inventory.privacy!,managed:false).tools.isEmpty)
+        let detailed = try evaluate(local,local.privacy(inspect:false)).privacy!
+        let device = AIPrivacyDisplay(detailed,managed:false)
+        let codex = device.tools.first { $0.id == "codex" }!
+        precondition(codex.sections.map(\.id) == ["settings","activity","permissions"])
+        precondition(codex.section("settings")!.rows.contains { $0.title == "File access" && $0.value == "Read only" })
+        precondition(codex.section("permissions")!.rows.contains { $0.control == .files })
+        precondition(!(detailed["support"] as! String).contains("Codex"))
+        let representation = String(decoding:try JSONSerialization.data(withJSONObject:detailed),as:UTF8.self)
+        precondition(!representation.contains("fixture-only-value") && !representation.contains(root.lastPathComponent))
+        let hidden = try evaluate(local,local.preference(app)!)
+        let item = hidden.center!.app!
+        precondition(item.deferredUntil == now+UpdateDeferral.window && hidden.center!.available == 0)
+        screen.chooseMachine(screen.machines.rows[0].id)
+        let selected = DeveloperCheckTarget(screen)!
+        let remote = try evaluate(selected,selected.arguments(refresh:false))
+        precondition(remote.center?.app?.deferredUntil == nil && remote.update == nil && remote.center?.history.isEmpty == true)
+        let saved = try evaluate(selected,selected.privacy(inspect:false)).privacy!
+        let shared = AIPrivacyDisplay(saved,managed:true)
+        precondition(saved["platform"] as? String == "Windows")
+        let remoteAgent = shared.tools.first { $0.id == "codex" }!
+        precondition(remoteAgent.section("settings")!.rows.contains { $0.state == "unknown" })
+        precondition(remoteAgent.sections.flatMap(\.rows).allSatisfy { $0.control == nil && $0.value != "Read only" })
+        screen.chooseMachine(nil)
+        let restored = try evaluate(local,local.preference(item)!)
+        precondition(restored.center?.app?.deferredUntil == nil && restored.center?.available == 1)
+      }
+    }
+    print("PASS • offline Update Center uses real per-installation set-aside and restore commands")
+    print("PASS • explicit AI privacy reads stay on their machine with redacted summaries and local-only controls")
   }
 
   static func timerRows(at now:Int) -> [WatchdogTimer] {
@@ -1348,5 +1588,101 @@ extension MachineDashboardPanels {
               "local":["operatingUSD":5.76,"electricityUSD":3.26,"amortizationUSD":2.50],"budgets":[budget]]
     default: return [:]
     }
+  }
+}
+
+extension MachineDashboardPanels {
+  /// Exercise the real display contract with a closed, synthetic evidence
+  /// set. No process snapshots, app launches or permission files are needed.
+  static func privacyReport(managed:Bool = false,historical:Bool = false,platform:String? = nil,
+                            detailed:Bool = true,listener:Bool = false,at now:Int = epoch()) -> ObjectMap {
+    let os = platform ?? (managed ? "Windows":"macOS")
+    let stamp = now-(historical ? 3600:12)
+    var evidence = AIPrivacyEvidence()
+    evidence.observedAt = stamp
+    evidence.usageAt = stamp
+    evidence.activity["codex"] = .init(processes:2,children:1,readBps:18_400,writeBps:9100,
+                                       helpers:["shell"],input:2300,cached:12400,output:810)
+    if detailed {
+      evidence.settings["codex"] = [
+        "status":"configured","basis":"sandbox","mode":"workspace-write","extraDirectories":"empty",
+        "sandboxNetwork":"disabled","web":"disabled","approval":"never","reviewer":"user",
+        "mcp":"configured","plugins":"configured","apps":"enabled","hooks":"disabled","history":"save-all",
+        "analytics":"disabled","feedback":"enabled","events":"none","metrics":"none","traces":"none",
+        "prompts":"disabled","responses":"disabled","reviews":"disabled"
+      ]
+      evidence.networkAt = stamp
+      evidence.activity["codex"]?.tcp = Int(AM_AI_TCP_OTHER) | (listener ? Int(AM_AI_LISTEN_OTHER):0)
+      evidence.activity["codex"]?.tcpChecked = 2
+      switch os {
+      case "macOS": evidence.apps["codex-desktop"] = ["manifest":"matched","camera":"declared","documents":"declared"]
+      case "Windows": evidence.apps["codex-desktop"] = ["metadata":"msix","camera":"declared"]
+      case "Linux":
+        evidence.apps["gpt4all"] = ["metadata":"flatpak","network":"requested"]
+        evidence.activity["ollama"] = .init(service:true)
+      default: preconditionFailure("Unexpected preview platform")
+      }
+    }
+    precondition(AIPrivacyEvidence.checked(evidence.json,platform:os,now:stamp) == evidence)
+    return AIPrivacyReport(evidence:evidence,platform:os,scope:managed ? "cached":"local",asOf:stamp,now:now,
+      historical:historical,detailed:detailed,tools:["codex":"0.89.0","claude":"2.1.12","ollama":"0.12.1"]).json
+  }
+
+  static func verifyPrivacyDisplay() {
+    func controls(_ input:ObjectMap,_ managed:Bool = false) -> [AIPrivacyDisplay.Control] {
+      AIPrivacyDisplay(input,managed:managed).tools.flatMap { $0.sections.flatMap { $0.rows.compactMap(\.control) } }
+    }
+    let current = privacyReport()
+    let tools = AIPrivacyDisplay(current,managed:false).tools
+    precondition(tools.first?.id == "codex" && Set(tools.map(\.id)) == ["codex","claude","ollama"])
+    precondition(tools[0].active == true && tools[1].active == nil)
+    precondition(tools[0].sections.map(\.id) == ["settings","activity","permissions"])
+    precondition(tools[0].section("settings",step:1)?.id == "activity")
+    precondition(tools[0].section("settings",step:-1)?.id == "permissions")
+    precondition(tools[0].section("permissions",step:1)?.id == "settings")
+    precondition(tools[0].sections[0].rows.count >= 12)
+    let settings = tools[0].sections[0]
+    precondition(settings.reviews.count == 1 && settings.rows[settings.reviews[0]].value == "Never ask")
+    precondition(tools[0].sections[1].reviews.isEmpty)
+    precondition(tools[0].reviews.first?.section == "settings" && tools[0].reviews.first?.index == settings.reviews[0])
+    precondition(tools[0].sections[1].rows.contains { $0.title == "Established TCP" })
+    let flagged = AIPrivacyDisplay(privacyReport(managed:true,listener:true),managed:true).tools[0]
+    precondition(flagged.reviews.map(\.section) == ["settings","activity"])
+    precondition(Set(flagged.reviews.map(\.id)).count == 2)
+    precondition([AIPrivacyDisplay.Control.files,.disk,.camera,.automation].allSatisfy(controls(current).contains))
+    precondition(controls(current,true).isEmpty)
+    for os in ["macOS","Windows","Linux"] {
+      let report = privacyReport(managed:true,platform:os)
+      let remote = AIPrivacyDisplay(report,managed:true).tools
+      precondition(controls(report).isEmpty && controls(report,true).isEmpty)
+      precondition(remote.first?.sections[0].rows.map(\.value) == tools[0].sections[0].rows.map(\.value))
+      if os == "Linux" {
+        precondition(remote.first { $0.id == "ollama" }?.active == true)
+        precondition(remote.contains { $0.id == "gpt4all" })
+      }
+    }
+    let expired = AIPrivacyDisplay(current,managed:false,historical:true)
+    precondition(expired.tools.count == tools.count && expired.tools[0].sections[2].rows.allSatisfy { $0.control == nil })
+    precondition(AIPrivacyDisplay(privacyReport(historical:true),managed:true).tools.count == tools.count)
+    for (key,value) in ["historical":true,"detailed":false,"platform":"Linux","state":"historical"] as ObjectMap {
+      var invalid = current
+      invalid[key] = value
+      precondition(controls(invalid).isEmpty)
+    }
+    var invalid = current
+    invalid["historical"] = nil
+    precondition(controls(invalid).isEmpty)
+    var app:ObjectMap = ["id":"codex","name":"Codex","detected":true,"active":false]
+    let rows:[ObjectMap] = [["title":"Files","value":"Unknown","control":"files"],
+                            ["title":"Files","value":"Unknown","control":"other","action":"Open"]]
+    app["sections"] = [["id":"permissions","title":"OS permissions","rows":rows] as ObjectMap]
+    invalid = current
+    invalid["apps"] = [app,app,["id":"ollama","name":"Ollama","detected":false] as ObjectMap]
+    let partial = AIPrivacyDisplay(invalid,managed:false).tools
+    precondition(partial.count == 1 && partial[0].active == false && controls(invalid).isEmpty)
+    precondition(partial[0].section("activity")?.id == "permissions")
+    invalid["detailed"] = false
+    precondition(AIPrivacyDisplay(invalid,managed:false).tools.isEmpty)
+    print("PASS • detected app settings, activity, unknown states and local-only permission guidance")
   }
 }

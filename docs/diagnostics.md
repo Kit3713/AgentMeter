@@ -1,4 +1,13 @@
-# Incident review
+# Diagnostics
+
+Use **Overview** to find issues on the selected computer. The most important items link to the reading or setting that helps explain them. Open the remaining observations when you need more context. **Copy summary** uses a short description prepared on the viewing computer.
+
+- [Privacy & permissions](ai-privacy.md) opens from Overview. Choose an AI app to review observed activity, saved configuration and OS declarations. **Show review** takes you directly to a finding.
+- [Update Center](verified-updates.md) keeps app updates, individual release checks and saved downloads together.
+- [System & drivers](developer-system.md) explains hardware, operating-system and collector observations. **Recheck** requests the available inventory without checking public releases.
+- **Incidents** compares recent readings with the machine’s measured baseline.
+
+## Incident review
 
 Open **Diagnostics → Incidents**, choose this machine or **Fleet**, then select a finding. The chart compares measured values for the same scope. It shows the observation, baseline, sample sizes, possible explanation and a suggested check. **Replay** inspects archived evidence at a chosen time. Job and agent status require a fresh live snapshot and cannot be replayed.
 

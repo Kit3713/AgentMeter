@@ -1,16 +1,17 @@
 # System and driver checks
 
-Use **Developer checks** on the selected machine or run a local report.
+Select the computer, then open **Diagnostics → System & drivers**. Open **Update Center** on the same tab to check software releases. The [AI privacy review](ai-privacy.md) is a separate, explicit check in Overview.
 
 ```sh
 agentmeter doctor
 agentmeter doctor --json
 agentmeter doctor --machine studio --json
+agentmeter doctor --machine studio --inspect --json
 agentmeter manage inspect studio doctor --source live --json
 ```
 
 The selected-machine command reads existing reports. For a current driver
-inventory, use the final command with an active **Insights** grant on an
+inventory, use one of the last two commands with an active **Insights** grant on an
 enrolled AgentMeter 0.9.0 or newer machine. A headless reporter uses the same
 checks. An older or offline reporter can still supply basic historical
 resource readings. Check the source, observation time and freshness before

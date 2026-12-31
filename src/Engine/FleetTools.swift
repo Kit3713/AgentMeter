@@ -28,7 +28,7 @@ struct FleetToolQuery: Codable, Equatable {
     }
     var titles:(area:String,page:String,title:String,description:String) {
       switch self {
-      case .doctor: return ("Diagnostics","Overview","Developer diagnostics","Installed versions, host capabilities and collector coverage. Catalog refresh stays on this computer.")
+      case .doctor: return ("Diagnostics","Overview","Developer diagnostics","Versions, host capabilities and collector coverage. Use doctor --privacy for a separate AI app and activity review.")
       case .summary: return ("Activity","Agents","Activity","Busy sessions, recent activity and pace from the latest snapshot.")
       case .brief: return ("Activity","Agents","Workload overview","CPU, memory and busiest linked writers from a fresh dashboard sample.")
       case .helpers: return ("Activity","Execution tree","Helper usage","Claude helper and unattributed usage today under anonymous group IDs.")
@@ -231,6 +231,10 @@ enum FleetTools {
   static let explanationRequirement = "Explain change requires AgentMeter 0.9.0 or later on the selected machine. Clear Explain change to read its quota windows."
   static let timerRequirement = "Timer reports require AgentMeter 0.9.0 or later on the selected machine."
   static let doctorRequirement = "Developer diagnostics require AgentMeter 0.9.0 or later on the selected machine."
+  static func supportsPrivacy(_ release:String?) -> Bool {
+    guard let release,FleetID.validVersion(release),let order = ReleaseVersion.compare(release,"0.9.2") else { return false }
+    return order >= 0
+  }
   static func supports090(_ release:String?) -> Bool {
     guard let release, FleetID.validVersion(release) else { return false }
     return release.compare("0.9.0",options:.numeric) != .orderedAscending
@@ -247,7 +251,8 @@ enum FleetTools {
     }
     return [
       row("Live provider check","Usage","Quotas","Credentials, provider sign-in and terminal checks stay on the reporting machine."),
-      row("Version catalog refresh","Diagnostics","Overview","Use doctor --refresh on this computer to update the version catalog. A managed report reads installed versions only."),
+      row("Version catalog refresh","Diagnostics","Overview","Use Update Center or update --all --refresh on this viewer to check public versions. The selected reporter supplies installed versions only."),
+      row("Update display preferences","Diagnostics","Overview","Set aside a release for one computer and version on this viewer. Restore it in Update Center. This does not change the reporter."),
       row("Software installation","Diagnostics","Overview","Run update on the machine that owns the installation. On Linux, managed activation requires a previously staged and approved version."),
       row("Display accessibility","Settings","Settings","Your display and accessibility settings apply to both local and selected-machine views. They stay on your computer and are never sent to other machines."),
       row("Diagnostic sample","Diagnostics","Overview",sampleRequirement),
@@ -315,6 +320,7 @@ enum FleetTools {
     let route = binding?.live(now) == true
     let tools = FleetToolQuery.Name.allCases.map { entry -> ObjectMap in
       var row = entry.catalog
+      if entry == .doctor { row["privacyPermissions"] = FleetInspection.privacyScopes }
       if entry.liveOnlySwitches.contains("--sample"), binding?.peer.windows == true {
         row["unavailableSwitches"] = ["--sample":sampleRequirement]
       }
@@ -367,19 +373,20 @@ enum FleetTools {
             "machineID":binding?.target as Any? ?? NSNull()]
   }
 
-  static func inspect(_ options:Options,now:Int,transport:FleetExchange.Transport = FleetExchange.send) throws -> ObjectMap {
+  static func inspect(_ options:Options,now:Int,includePrivacy:Bool = false,transport:FleetExchange.Transport = FleetExchange.send) throws -> ObjectMap {
     let query = try FleetToolQuery(options,now:now)
     let source = options.values["--source"] ?? "cached"
     guard source == "live" || source == "cached" else { throw invalid }
     let binding = try Binding(options.positional[0],expected:options.values["--expected-id"])
     return try FleetToolCSV.response(options,query:query) {
-      try inspect(binding,query:query,source:source,now:now,transport:transport)
+      try inspect(binding,query:query,source:source,now:now,includePrivacy:includePrivacy,transport:transport)
     }
   }
 
-  static func inspect(_ binding:Binding,query:FleetToolQuery,source:String,now:Int,
+  static func inspect(_ binding:Binding,query:FleetToolQuery,source:String,now:Int,includePrivacy:Bool = false,
                       transport:FleetExchange.Transport = FleetExchange.send) throws -> ObjectMap {
-    guard query.valid(at:now), source == "live" || source == "cached" else { throw invalid }
+    guard !includePrivacy || query.name == .doctor,
+          query.valid(at:now), source == "live" || source == "cached" else { throw invalid }
     guard query.quotaWait == nil || source == "live" else { throw invalid }
     let latest = try Binding(binding.alias,expected:binding.target)
     guard latest.device == binding.device, latest.actor == binding.actor,
@@ -396,7 +403,7 @@ enum FleetTools {
       let page = try FleetToolCache.read(binding,query:query,now:now)
       let current = try Binding(binding.alias,expected:binding.target)
       guard current.actor == binding.actor, current.revision == binding.revision else { throw cacheMiss }
-      return try page.result(binding:current,source:source,now:now)
+      return try page.result(binding:current,source:source,now:now,includePrivacy:includePrivacy)
     }
     guard !latest.needsUpdate else { throw EngineFailure("Update the reporter to AgentMeter 0.8.0 or later for live tool access.",2) }
     if query.name == .timers, !supports090(latest.report?.agentMeterVersion) { throw EngineFailure(timerRequirement,2) }
@@ -417,14 +424,14 @@ enum FleetTools {
     do {
       return try IndexLease.withLock(lock) {
         acquired = true
-        return try inspectLive(latest,query:query,now:now,transport:transport)
+        return try inspectLive(latest,query:query,now:now,includePrivacy:includePrivacy,transport:transport)
       }
     } catch where !acquired {
       throw EngineFailure("Could not reserve a live report for this machine. Check for another inspection and retry.",2)
     }
   }
 
-  private static func inspectLive(_ binding:Binding,query:FleetToolQuery,now:Int,
+  private static func inspectLive(_ binding:Binding,query:FleetToolQuery,now:Int,includePrivacy:Bool,
                                   transport:FleetExchange.Transport) throws -> ObjectMap {
     let destination = try FleetExchange.Destination(binding.alias,now:now,mutation:false)
     guard destination.device == binding.device, destination.actor == binding.actor else { throw FleetOperator.changed }
@@ -432,10 +439,12 @@ enum FleetTools {
                               tool:query,inspectionFormat:.expanded,quotaPace:query.supportsQuotaPace ? true : nil,
                               resourceScope:query.supportsResourceScope ? true : nil,
                               retainedStorage:query.supportsRetainedStorage ? true : nil,
-                              energyBudget:query.supportsEnergyBudget ? true : nil)
+                              energyBudget:query.supportsEnergyBudget ? true : nil,
+                              aiPrivacy:includePrivacy && supportsPrivacy(binding.report?.agentMeterVersion) ? true:nil)
     let journal = try FleetJournal()
     let start = ProcessInfo.processInfo.systemUptime
-    try journal.audit(query.permission.rawValue,"requested",actor:binding.actor,target:binding.target,
+    let operation = packet.aiPrivacy == true ? "ai-privacy" : query.permission.rawValue
+    try journal.audit(operation,"requested",actor:binding.actor,target:binding.target,
                       request:packet.id,now:now)
     do {
       let response = try transport(binding.device.channel,packet)
@@ -465,16 +474,16 @@ enum FleetTools {
         }
         throw issue.error
       }
-      let result = try page.result(binding:binding,source:"live",now:finish)
+      let result = try page.result(binding:binding,source:"live",now:finish,includePrivacy:includePrivacy)
       try IndexLease.withLock(FleetPolicy.file) {
         try destination.checkBinding(now:finish,mutation:false)
         try FleetToolCache.save(binding,page:page,now:finish)
-        try journal.audit(query.permission.rawValue,"received",actor:binding.actor,target:binding.target,
+        try journal.audit(operation,packet.aiPrivacy == true && page.aiPrivacy != true ? "basic-only":"received",actor:binding.actor,target:binding.target,
                           request:packet.id,now:finish)
       }
       return result
     } catch {
-      try? journal.audit(query.permission.rawValue,"unavailable",actor:binding.actor,target:binding.target,
+      try? journal.audit(operation,"unavailable",actor:binding.actor,target:binding.target,
                          request:packet.id,now:now)
       throw error
     }

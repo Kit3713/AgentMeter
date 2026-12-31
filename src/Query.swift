@@ -174,7 +174,11 @@ struct Report {
       agentmeter impact --at UNIX     archived sample and overlapping usage
       agentmeter --version [--json]    identify the installed helper
       agentmeter diagnose              resource warnings and session changes
-      agentmeter doctor [--refresh] [--machine HOST]   AI tool updates, drivers and system checks
+      agentmeter doctor [--inspect] [--machine HOST]   AI tool versions, drivers and system checks
+      agentmeter doctor --privacy [--inspect] [--machine HOST]   AI app access and observed behavior
+      agentmeter update --all [--machine HOST]   open Update Center for the selected computer
+      agentmeter update --tool ID --refresh [--machine HOST]   check a publisher from this viewer
+      agentmeter update --history       review, resume or remove saved local downloads
       agentmeter update --refresh       check for a stable AgentMeter update and preview the package
       agentmeter disk                  host, client and child process writes
       agentmeter storage [--since 7d] [--json]   Host and AI writes, space, disk health and folder growth

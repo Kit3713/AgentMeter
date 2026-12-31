@@ -1,11 +1,11 @@
 # Use AgentMeter in Claude Code and Codex
 
-The 0.9.1 plugin packages the same eight tools for both clients. It runs the local `agentmeter mcp` process over standard input and output. It has no background network listener and requires no extra model key. A plugin does not give either agent additional access to a remote machine.
+The 0.9.2 plugin packages the same eight tools for both clients. It runs the local `agentmeter mcp` process over standard input and output. It has no background network listener and requires no extra model key. A plugin does not give either agent additional access to a remote machine.
 
 ## Install
 
 1. Install [AgentMeter 0.9.0 or later](https://github.com/Kit3713/AgentMeter/releases/latest). Run `agentmeter --version --json` in the same environment as your agent. If the command is missing, add the installed CLI directory to the agent’s PATH and restart the client. On Windows and Linux, keep all files in the extracted CLI bundle together.
-2. Extract **AgentMeter-0.9.1-Agent-Plugins.zip** from the release. Keep the extracted **AgentMeter-Plugins** folder. Open a terminal in the folder that contains it. For example, if you see **Downloads/AgentMeter-Plugins**, start in **Downloads**. If you use a source checkout, substitute its full path for `./AgentMeter-Plugins` below.
+2. Extract **AgentMeter-0.9.2-Agent-Plugins.zip** from the release. Keep the extracted **AgentMeter-Plugins** folder. Open a terminal in the folder that contains it. For example, if you see **Downloads/AgentMeter-Plugins**, start in **Downloads**. If you use a source checkout, substitute its full path for `./AgentMeter-Plugins` below.
 3. Choose your client below. Review the install prompt. Restart the session or reload plugins if necessary.
 
 ### Claude Code

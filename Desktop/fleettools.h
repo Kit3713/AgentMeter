@@ -88,6 +88,9 @@ private:
     QPointer<QWidget> runtimePower;
     QPointer<StoragePanel> storagePage;
     QPointer<Dashboard::Watchdogs::Panel> timerPage;
+    QPointer<Dashboard::DeveloperChecksPanel> diagnosticPage;
+    int pendingFinding=-1;
+    QPointer<QWidget> findingFocus;
     QPointer<QMessageBox> review;
     QPointer<QDialog> filterSheet;
     QTimer clock;
@@ -535,6 +538,7 @@ private:
         sharedVisible=false;
         storagePage.clear();
         timerPage.clear();
+        diagnosticPage.clear();
         if (review) review->reject();
         if (filterSheet) filterSheet->reject();
         report = {};
@@ -613,7 +617,9 @@ private:
             views->setVisible(expanded() && !identity.isEmpty() && !sharedOnly);
             accessButton->setVisible(expanded() && !identity.isEmpty());
             exportFile->setVisible(expanded() && !report.isEmpty() && current.value("csv").toBool() && !liveOnly());
-            refresh->setVisible(expanded() || selected.name!="storage" || report.isEmpty());
+            const bool inlineChecks=openDiagnosticTarget && area=="Diagnostics" && page=="Overview" &&
+                                    (selected.name=="diagnose" || selected.name=="@shared");
+            refresh->setVisible(expanded() || (!inlineChecks && (selected.name!="storage" || report.isEmpty())));
             visitControls();
             if (!expanded() && !needsChoice && !saved.active()) context->hide();
             displaySource();
@@ -1354,6 +1360,21 @@ private:
             return activityPanel;
         }
         if (area=="Usage") return Dashboard::machineUsage(body,area,page,payload,choose,explainQuota());
+        if (visit && openDiagnosticTarget && area=="Diagnostics" && page=="Overview" &&
+            (shared || selected.name=="diagnose")) {
+            auto *panel=Dashboard::machineDiagnostics(body,dashboard,payload,diagnosticQuery);
+            if (!panel) return nullptr;
+            diagnosticPage=panel;
+            panel->actions.cacheOnly=visit->cachedOnly;
+            if (!shared && !saved.active()) panel->chooseReport=choose;
+            panel->openTarget=[this,ticket=revision](const QString &target) {
+                if (ticket==revision && isVisible() && openDiagnosticTarget) openDiagnosticTarget(target);
+            };
+            panel->viewAccess=[this,ticket=revision] {
+                if (ticket==revision && isVisible() && openDiagnosticTarget) openDiagnosticTarget("access");
+            };
+            return panel;
+        }
         if (!shared && selected.name=="accounts" &&
             Dashboard::Usage::paceSection(payload.value("display")["usage"]["sections"].toArray())>=0)
             return Dashboard::machineUsage(body,"Usage","Quotas",payload,{});
@@ -1381,6 +1402,23 @@ private:
         if (available) layout->addWidget(new Dashboard::MachinePowerPanel(runtimePower,panel,openPerformance));
         runtimePower->setVisible(available);
     }
+    void focusFinding() {
+        if (pendingFinding<0 || !visit || !isVisible() || !body->widget()) return;
+        const int index=std::exchange(pendingFinding,-1);
+        if (QApplication::focusWidget() && QApplication::focusWidget()!=findingFocus) return;
+        QWidget *reading=nullptr;
+        for (auto *tile : body->widget()->findChildren<QWidget *>()) {
+            if (!tile->isVisible() || !tile->property("performance").toBool() ||
+                tile->property("metricIndex").toInt()!=index || tile->focusPolicy()==Qt::NoFocus) continue;
+            const auto scope=tile->property("scope").toString();
+            if (scope=="host") {reading=tile; break;}
+            // Older or partial reports may include AI readings only.
+            if (scope=="ai") reading=tile;
+        }
+        if (!reading) return;
+        reading->setFocus(Qt::OtherFocusReason);
+        body->ensureWidgetVisible(reading);
+    }
     void showShared() {
         if (!visit || !isVisible() || !report.isEmpty()) return;
         const auto info=machinePage();
@@ -1393,6 +1431,7 @@ private:
         body->show();
         screen->show();
         sharedVisible=true;
+        focusFinding();
     }
     QSet<QString> storageActions() const {
         QSet<QString> allowed;
@@ -1556,6 +1595,7 @@ private:
         body->setWidget(screen);
         body->show();
         screen->show();
+        focusFinding();
     }
     void filterLabel() {
         const auto text = selected.filters.isEmpty() ? tr("Filters…") : tr("Filters (%1)…").arg(selected.filters.size());
@@ -1609,6 +1649,14 @@ protected:
     }
 public:
     std::function<void()> openPerformance;
+    std::function<void(const QString &)> openDiagnosticTarget;
+    Dashboard::DeveloperChecksPanel::Query diagnosticQuery;
+    void focusDiagnosticMetric(int index) {
+        if (!visit || area!="Performance" || page!="Performance" || (index!=0 && index!=1)) return;
+        findingFocus=QApplication::focusWidget();
+        pendingFinding=index;
+        focusFinding();
+    }
     void pinDashboard(const QJsonObject &row, Dashboard::MachineVisit *session, std::function<void()> reloadList,
                       bool waiting=false,bool timers=false) {
         waitingRequested=waiting && area=="Activity" && page=="Agents";
@@ -1652,6 +1700,17 @@ public:
             return;
         }
         if (renewAllowances(row.value("quotaRevision").toString(),previousQuota)) return;
+        if (diagnosticPage && body->isAncestorOf(diagnosticPage)) {
+            diagnosticPage->actions.cacheOnly=visit->cachedOnly;
+            if (scopeUnavailable() && diagnosticPage->actions.report.value("expiresAt").isDouble())
+                diagnosticPage->actions.revoke();
+            if (sharedVisible && !running && (previousPage!=machinePage() || previousReport!=dashboard.value("sharedReport"))) {
+                const QJsonObject payload{{"display",machinePage()},{"sharedReport",true},
+                    {"hostReport",dashboard.value("sharedReport")}};
+                diagnosticPage->setReadings(Dashboard::Diagnostics::Readings::selected(payload,Dashboard::MachineSystem::content(payload)));
+                return;
+            }
+        }
         if (sharedVisible && !running && (previousPage!=machinePage() || previousReport!=dashboard.value("sharedReport"))) {
             const auto focus=quotaFocus();
             showShared();

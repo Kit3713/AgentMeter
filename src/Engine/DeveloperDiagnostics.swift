@@ -5,12 +5,20 @@ import AgentMeterCore
 /// to a website, package manager, executable or file of the caller's choice.
 enum DeveloperDiagnostics {
   static let help = """
-    agentmeter doctor [--machine HOST] [--refresh] [--json]
+    agentmeter doctor [--machine HOST] [--refresh [--tool ID] | --inspect] [--json]
+    agentmeter doctor [--machine HOST] --privacy [--inspect] [--json]
+    agentmeter doctor [--machine HOST] --defer ID --version VERSION [--apply] [--json]
+    agentmeter doctor [--machine HOST] --restore ID --version VERSION [--apply] [--json]
     Review developer tools, GPU support and recent system counters.
     Reads local metadata and existing Fleet receipts. A refresh checks public
     releases at GitHub, npm, PyPI and LM Studio. It does not install anything.
     A selected reporter needs an Insights grant to supply its software inventory.
     Public checks run on the controller and never send your version list.
+    Use --inspect to recheck the inventory without asking publishers.
+    Use --privacy to review saved AI rules, recent activity and request counts.
+    Remote detail needs insights and ai-privacy access on 0.9.2 or newer.
+    See the update command for Update Center and release IDs. Set aside a version
+    for 24 hours with --defer or bring it back with --restore.
     """
   static let tools = ["claude","codex","gemini","ollama","llama.cpp","lmstudio","vllm","mlx-lm"]
   static let names = ["claude":"Claude Code","codex":"Codex CLI","gemini":"Gemini CLI","ollama":"Ollama",

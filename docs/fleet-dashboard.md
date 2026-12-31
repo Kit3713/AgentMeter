@@ -35,6 +35,9 @@ The second column lists what the regular report can supply when collected. The l
 | Local AI → Overview | Runtime activity and local usage | `savings` | `costs` |
 | Local AI → Model lab | Runtime activity | `lab --since 7d --details` | `insights` |
 | Diagnostics → Overview | Coverage and changes in resource usage | `diagnose` | `insights` |
+| Diagnostics → Privacy & permissions | Already shared activity, or detailed review on request | `doctor --machine HOST --privacy --inspect` | `insights,ai-privacy` for private detail |
+| Diagnostics → Update Center | Installed versions and publisher checks on the viewer | `update --machine HOST --all` | `insights` for the tool inventory |
+| Diagnostics → System & drivers | Host configuration and collector observations | `doctor --machine HOST --inspect` | `insights` |
 | Diagnostics → Incidents | Resource warnings when available | `incidents --details` | `insights` |
 | Settings | Platform, version and route | `settings` | `insights` |
 

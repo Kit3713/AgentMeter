@@ -12,11 +12,12 @@ private extension EnvironmentValues {
 struct MetricStrip<Content: View>: View {
   @ViewBuilder let content: () -> Content
   var body: some View {
+    let shape = RoundedRectangle(cornerRadius:11,style:.continuous)
     HStack(spacing:1,content:content)
       .environment(\.inMetricStrip,true)
-      .background(panelEdge)
-      .clipShape(RoundedRectangle(cornerRadius:10))
-      .overlay(RoundedRectangle(cornerRadius:10).stroke(panelEdge))
+      .background(cardOutline)
+      .clipShape(shape)
+      .overlay(shape.strokeBorder(cardOutline).allowsHitTesting(false))
   }
 }
 
@@ -32,17 +33,21 @@ struct Stat: View {
     self.color = color
   }
   var body: some View {
+    let shape = RoundedRectangle(cornerRadius:inStrip ? 0:11,style:.continuous)
     VStack(alignment:.leading,spacing:compactHeight ? 1:4) {
-      Text(title).font(.system(size:12,weight:.medium)).foregroundStyle(soft)
+      Text(title).font(.system(size:12,weight:.semibold)).foregroundStyle(soft)
       Text(value).font(.system(size:compactHeight ? 18:22,weight:.semibold)).monospacedDigit()
-        .tracking(-0.3).foregroundStyle(inStrip ? primaryText : color)
-      Text(detail).font(.system(size:11)).foregroundStyle(soft)
+        .tracking(-0.4).foregroundStyle(inStrip ? primaryText : color)
+      Text(detail).font(.system(size:11)).monospacedDigit().foregroundStyle(soft)
     }.lineLimit(1).minimumScaleFactor(0.75)
       .frame(maxWidth:.infinity,alignment:.leading)
       .padding(.horizontal,14).frame(height:compactHeight ? 60:80)
-      .background(panelSurface,in:RoundedRectangle(cornerRadius:inStrip ? 0:10))
-      .overlay(RoundedRectangle(cornerRadius:10).stroke(inStrip ? Color.clear:panelEdge))
-      .accessibilityElement(children:.combine)
+      .background(panelSurface,in:shape)
+      .overlay { if !inStrip { shape.strokeBorder(cardOutline).allowsHitTesting(false) } }
+      .accessibilityElement(children:.ignore)
+      .accessibilityLabel(Text(verbatim:title))
+      .accessibilityValue(Text(verbatim:[value == "—" ? "Unavailable" : value,detail].filter { !$0.isEmpty }.joined(separator:", ")))
+      .help([title,value,detail].filter { !$0.isEmpty }.joined(separator:" · "))
   }
 }
 // Samples arrive in time order. Keep the original values for precise inspection.
@@ -504,25 +509,57 @@ struct SystemView: View {
   private func liveSummary(_ load:Load) -> ObjectMap? {
     let captured = store.selectedLoad == nil ? d.impact : store.selectedImpact
     let history = Array(d.trend.suffix(3600))
+    var summary:ObjectMap?
     if let captured, captured.load.t == load.t {
-      return FleetActivityPresentation.local(captured,platform:"macOS",disk:disk,at:epoch(),history:history)
+      summary = FleetActivityPresentation.local(captured,platform:"macOS",disk:disk,at:epoch(),history:history)
+    } else {
+      summary = FleetActivityPresentation.local(load,platform:"macOS",disk:disk,at:epoch(),history:history)
     }
-    return FleetActivityPresentation.local(load,platform:"macOS",disk:disk,at:epoch(),history:history)
+    // The per-minute previews respect the chart range and CPU preference.
+    // Energy retains its own labeled hour of evidence.
+    if !disk, let charts = summary?["charts"] as? [ObjectMap] {
+      let cutoff = d.meter.updated - store.chartMinutes*60
+      let cpu = store.settings.bool(forKey:"cpuChart")
+      let shown = charts.compactMap { item -> ObjectMap? in
+        if !cpu, item["scope"] as? String == "ai", item["style"] as? String == "%" { return nil }
+        var chart = item
+        chart["points"] = (item["points"] as? [ObjectMap] ?? []).filter { ($0["time"] as? Int ?? 0) >= cutoff }
+        return chart
+      }
+      summary?["charts"] = shown
+    }
+    return summary
   }
   // Keep the local sample resolution and the existing sample inspector.
   // The process filters below never change the whole-machine history.
-  private func hostCharts(_ samples:[Load],selection:Int?,pick:@escaping (Int)->Void) -> some View {
+  @ViewBuilder private func hostCharts(_ samples:[Load],selection:Int?,pick:@escaping (Int)->Void) -> some View {
     let cpu = samples.compactMap { l in l.systemCPU.map { (l.t,$0) } }
     let memory = samples.compactMap { l in l.availableMemory.map { (l.t,Double($0)) } }
     let reads = series(samples,\.diskRead)
     let writes = series(samples,\.diskWrite)
-    return LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
-      if !cpu.isEmpty { Plot("System CPU",accent,cpu,"%",selected:selection,select:pick).frame(height:136) }
+    let linked = !disk && samples.contains { $0.machineShare != nil || $0.memory != nil }
+    let aiCPU = linked && store.settings.bool(forKey:"cpuChart")
+    if !disk && (linked || !cpu.isEmpty || !memory.isEmpty || !reads.isEmpty || !writes.isEmpty) {
+      PerformanceHistoryHeading(source:store.span == "Live" ? "Local observations":"Saved observations")
+    }
+    LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
+      if !cpu.isEmpty {
+        Plot("System CPU",disk ? accent:palette[0],cpu,"%",selected:selection,select:pick).frame(height:136)
+      }
+      if aiCPU {
+        Plot(store.span == "Live" ? "AI CPU · capacity" : "AI CPU · mean",palette[0],
+             samples.compactMap { l in l.machineShare.map { (l.t,$0) } },"%",selected:selection,select:pick)
+          .frame(height:136)
+      }
       if !memory.isEmpty {
         Plot("Available memory (est.)",palette[3],memory,"B",selected:selection,select:pick).frame(height:136)
       }
+      if linked {
+        Plot("AI memory",palette[3],samples.compactMap { l in l.memory.map { (l.t,Double($0)) } },
+             "B",selected:selection,select:pick).frame(height:136)
+      }
       if !reads.isEmpty {
-        Plot("Host disk reads",palette[0],reads,"B/s",selected:selection,select:pick).frame(height:136)
+        Plot("Host disk reads",disk ? palette[0]:palette[2],reads,"B/s",selected:selection,select:pick).frame(height:136)
       }
       if !writes.isEmpty {
         Plot("Host disk writes",palette[1],writes,"B/s",selected:selection,select:pick).frame(height:136)
@@ -553,8 +590,8 @@ struct SystemView: View {
          let power = PowerPresentation.history(samples,from:window.lowerBound,until:window.upperBound) {
         MachinePowerSummary(power:power,historical:true)
       }
-      if !samples.isEmpty { hostCharts(samples,selection:selection,pick:pick) }
       if disk {
+        if !samples.isEmpty { hostCharts(samples,selection:selection,pick:pick) }
         if summary == nil {
           MetricStrip {
             Stat("AI clients", bytes(clients), "Direct writes")
@@ -614,17 +651,7 @@ struct SystemView: View {
             bytes(live ? l.flatMap { perSecond($0.written,$0.seconds) } : writes),
             live ? "Thermal · " + (l?.thermal ?? "—") : "Observed intervals", palette[1])
         } }
-        if samples.contains(where:{ $0.machineShare != nil || $0.memory != nil }) {
-          HStack {
-            if store.settings.bool(forKey:"cpuChart") {
-              Plot(live ? "AI CPU · capacity" : "AI CPU · mean", accent,
-                samples.compactMap { l in l.machineShare.map { (l.t, $0) } }, "%",selected:selection,select:pick)
-            }
-            Plot(
-              "AI memory", palette[3], samples.compactMap { l in l.memory.map { (l.t, Double($0)) } },
-              "B",selected:selection,select:pick)
-          }.frame(height:141)
-        }
+        if !samples.isEmpty { hostCharts(samples,selection:selection,pick:pick) }
         if live, let l {
           if !noAI { CPUContext(load: l) }
           GPUContext(store:store,load:l,samples:samples,expanded:$gpuExpanded)
@@ -632,7 +659,7 @@ struct SystemView: View {
       }
       if let sample = store.selectedLoad {
         SampleInspector(store:store,sample:sample)
-      } else if !samples.isEmpty {
+      } else if disk && !samples.isEmpty {
         Label("Click a point to inspect CPU, memory, I/O and model activity together.",systemImage:"cursorarrow.click")
           .font(.caption).foregroundStyle(soft)
       }
@@ -641,10 +668,10 @@ struct SystemView: View {
       } else if !live {
         HStack {
           Plot(
-            disk ? "Direct writes" : "AI reads", accent, series(samples, disk ? \.direct : \.read),
+            disk ? "Direct writes" : "AI reads", disk ? accent:palette[2], series(samples, disk ? \.direct : \.read),
             "B/s",selected:selection,select:pick)
           Plot(
-            disk ? "Child writes" : "AI writes", palette[3],
+            disk ? "Child writes" : "AI writes", disk ? palette[3]:palette[1],
             series(samples, disk ? \.children : \.written), "B/s",selected:selection,select:pick)
         }
         Text(
@@ -1519,7 +1546,7 @@ struct QuotasView: View {
         TimelineView(.periodic(from:.now,by:1)) { clock in
           let now = stamp(clock.date)
           VStack(alignment:.leading,spacing:14) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 210))], spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum:210),alignment:.top)],spacing:10) {
               ForEach(m.visible, id: \.self) { i in
                 Button { store.openSource(i) } label: { RingCard(i:i,m:m,now:now).contentShape(Rectangle()) }
                   .buttonStyle(.plain).help(m.providerPreview(i))
@@ -1624,82 +1651,55 @@ extension ViewData {
 }
 
 struct DiagnosticsView: View {
-  @ObservedObject var store: Store
-  let d: ViewData
-  var body: some View {
-    let notices = d.resourceFindings
-    ScrollView {
-      VStack(alignment: .leading, spacing: 14) {
-        HelperStatus()
-        Text("Current observations").font(.headline)
-        if notices.isEmpty {
-          Label("No active warnings in measured data", systemImage: "checkmark.circle")
-            .foregroundStyle(accent).modifier(Panel())
-        }
-        ForEach(Array(notices.enumerated()), id: \.offset) { _, notice in
-          HStack {
-            Image(systemName: notice.severity == "warning" ? "exclamationmark.circle" : "info.circle")
-              .foregroundStyle(notice.severity == "warning" ? Color.orange : soft)
-            Text(notice.summary).fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            Button("Inspect") {
-              switch notice.target {
-              case "agents":
-                store.filter = notice.session ?? ""
-                store.focus = notice.session
-                store.agentView = notice.session == nil ? "attention" : "all"
-                store.show(2)
-              case "quotas": store.show(3)
-              case "disk": store.show(5)
-              case "cpu", "ram":
-                store.show(1)
-                if notice.target == "ram" { store.sorting = "Memory" }
-              case "history": store.show(0)
-              default: store.show(6)
-              }
-            }
-          }.modifier(Panel())
-        }
-        Text("AgentMeter’s own impact").font(.headline)
-        let l = d.impact?.load
-        let cores = l.flatMap { reading in reading.monitorCPU.map { reading.coreLabel($0) + " logical cores" } }
-        let writes = l.flatMap { reading in
-          (0.1...95).contains(reading.seconds) ? reading.monitorWrites.map { Double($0) / reading.seconds } : nil
-        }
-        MetricStrip {
-          Stat("CPU · Mac", pct(l.flatMap { $0.share($0.monitorCPU) }), cores ?? "Share of total capacity")
-          Stat("Memory", bytes(l?.monitorMemory), "Physical footprint", palette[3])
-          Stat("Writes", IncidentDisplay.measurement(writes, "bytes/s"), "Last sampling interval", palette[0])
-        }
-        Text("Collection health").font(.headline)
-        let helper = home.appendingPathComponent(".local/bin/agentmeter")
-        let correct = fm.isExecutableFile(atPath:helper.path) && helper.resolvingSymlinksInPath().path == Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/agentmeter").path
-        Label(correct ? "Agent queries connected" : "Helper missing or linked to a different app in ~/.local/bin", systemImage:correct ? "checkmark.circle" : "exclamationmark.triangle").foregroundStyle(correct ? accent : Color.orange)
-        if let impact = d.impact {
-          let measured = impact.rows.filter { $0.cpu != nil }.count
-          Text("Measured CPU for \(measured) of \(impact.rows.count) linked processes. Measured writes for \(impact.load.sampled) of \(impact.load.visible) visible user processes. New processes need two readings.").foregroundStyle(soft)
-        }
-        ForEach(sources.indices, id: \.self) { i in
-          HStack {
-            Brand(index: i)
-            Text(providers[i])
-            Spacer()
-            Text(
-              !sources[i].enabled
-                ? "Disabled"
-                : (!available.contains(i)
-                  ? "Folder missing"
-                  : d.meter.week[i].total == 0 ? "No records in seven days" : "Receiving data")
-            ).foregroundStyle(soft)
-            Text(compact(d.meter.week[i].total) + " / 7d").monospacedDigit().frame(
-              width: 120, alignment: .trailing)
-          }.padding(.horizontal, 8)
-        }
-        Text(
-          "Attribution follows executable names and live parent relationships. A session can run remotely or share a process with other sessions. Activity alone cannot identify its exact CPU or disk cost."
-        ).font(.callout).foregroundStyle(soft)
-      }
+  @ObservedObject var store:Store
+  let d:ViewData
+
+  private var collection:some View {
+    let load = d.impact?.load
+    let cores = load.flatMap { reading in reading.monitorCPU.map { reading.coreLabel($0) + " logical cores" } }
+    let writes = load.flatMap { reading in
+      (0.1...95).contains(reading.seconds) ? reading.monitorWrites.map { Double($0) / reading.seconds } : nil
     }
+    return VStack(alignment:.leading,spacing:12) {
+      Text("AgentMeter’s own impact").font(.headline)
+      MetricStrip {
+        Stat("CPU · Mac",pct(load.flatMap { $0.share($0.monitorCPU) }),cores ?? "Share of total capacity")
+        Stat("Memory",bytes(load?.monitorMemory),"Physical footprint",palette[3])
+        Stat("Writes",IncidentDisplay.measurement(writes,"bytes/s"),"Last sampling interval",palette[0])
+      }
+      if let impact = d.impact {
+        let measured = impact.rows.filter { $0.cpu != nil }.count
+        Text("Measured CPU for \(measured) of \(impact.rows.count) linked processes and writes for \(impact.load.sampled) of \(impact.load.visible) visible processes. New processes need two readings.")
+          .font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+      }
+      HelperStatus()
+      HStack {
+        Text("Usage sources").font(.headline)
+        Spacer()
+        Button("Manage sources…") { store.manageSources() }
+      }
+      ForEach(sources.indices,id:\.self) { i in
+        HStack {
+          Brand(index:i)
+          Text(verbatim:providers[i])
+          Spacer()
+          Text(!sources[i].enabled ? "Disabled" : !available.contains(i) ? "Folder missing" :
+                 d.meter.week[i].total == 0 ? "No records in seven days" : "Receiving data")
+            .foregroundStyle(soft)
+          Text(compact(d.meter.week[i].total) + " / 7d").monospacedDigit().frame(width:120,alignment:.trailing)
+        }.accessibilityElement(children:.combine)
+      }
+      Text("Attribution follows executable names and live parent relationships. A session can run remotely or share a process with other sessions. Activity alone cannot identify its exact CPU or disk cost.")
+        .font(.caption).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+    }
+  }
+
+  var body:some View {
+    let time = d.meter.updated
+    let source = time > 0 ? "This computer · " + dateAt(time).formatted(date:.abbreviated,time:.standard) : "Waiting for a local sample"
+    DiagnosticOverview(store:store,observations:d.resourceFindings.map(DiagnosticNotice.init),
+      source:source,historical:time > 0 && ExecutionSnapshot.state(time,now:epoch()) != "fresh",
+      tools:{ EmptyView() },details:{ collection })
   }
 }
 final class PriceEditor: ObservableObject {

@@ -8,7 +8,9 @@ AgentMeter uses the [shared Swift engine](../docs/engine.md) and SQLite archive 
 | [Watchdogs](../docs/watchdog-timers.md) | Desktop, CLI and scoped management | Same | Same |
 | [Claude Code and Codex plugins](../docs/agent-plugins.md) | CLI on PATH and a supported client | Same | Same |
 | [Power](../docs/power.md) | Battery or estimated system watts | Battery or estimated system watts | Battery or estimated system watts, optional CPU package and service readings |
-| [Developer checks](../docs/developer-system.md) | OS build and Metal evidence | Display drivers and OS evidence | Kernel and GPU driver evidence |
+| [System & drivers](../docs/developer-system.md) | OS build and Metal evidence | Display drivers and OS evidence | Kernel and GPU driver evidence |
+| [Privacy & permissions](../docs/ai-privacy.md) | Saved preferences, recorded requests, TCP snapshot, app declarations and Settings | Same activity review, supported MSIX declarations and Win32 metadata | Same activity review, supported Flatpak declarations and service evidence |
+| [Update Center](../docs/verified-updates.md) | Signed app or installer review | Unsigned Setup or CLI review | Unsigned AppImage or CLI review |
 | [Updates](../docs/verified-updates.md) | Signed installer or app ZIP | Unsigned Setup or CLI ZIP | Unsigned AppImage or CLI archive |
 | [Accessibility settings](../ACCESSIBILITY.md) | Five preferences on the viewing computer | Same | Same |
 | [Claude and Codex profiles](../README.md#multiple-accounts) | Separate folders, limits, helper filters, Fleet links | Same | Same |

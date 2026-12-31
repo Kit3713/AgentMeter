@@ -1,6 +1,6 @@
 #ifndef AGENT_METER_CORE_H
 #define AGENT_METER_CORE_H
-#define AM_VERSION "0.9.1"
+#define AM_VERSION "0.9.2"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -11,6 +11,8 @@
 #include "FleetPrivacy.h"
 #include "Discovery.h"
 #include "DeveloperSystem.h"
+#include "AIConnections.h"
+#include "WindowsAppPrivacy.h"
 #include "LabGPU.h"
 #include "PowerSensor.h"
 #include "DeveloperTools.h"

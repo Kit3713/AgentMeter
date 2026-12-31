@@ -1,5 +1,7 @@
 # AgentMeter roadmap · One engine for every desktop and server
 
+**0.9.2** brings [Update Center](docs/verified-updates.md), a shorter Diagnostics overview, [AI privacy review](docs/ai-privacy.md) and a refreshed Performance tab. The [privacy research](docs/ai-privacy-research.md) separates observed activity from policy, lists platform limits and prioritizes work that requires new evidence or consent.
+
 [Version 0.9.1](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.1) keeps usable power samples during a slow refresh, shows why a reading is unavailable and separates pending measurements when a desktop profile changes. The [power verification report](docs/verification-0.9.1.md) covers the desktop clients, headless CLI and Fleet.
 
 [Version 0.9.0](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.0) adds personal plan forecasts, quota explanations, daily comparisons, watchdogs, power estimates, developer checks and agent plugins. The [community review](docs/usage-research-0.9.md) explains the use cases. The [release report](docs/verification-0.9.0.md) covers forecast errors, live Fleet checks, accessibility and platform limits. Surprise provider resets remain a research question.

@@ -1,5 +1,6 @@
 #pragma once
 #include "dashboardtheme.h"
+#include "developerchecks.h"
 #include "limits.h"
 #include "machineactivity.h"
 #include "planallowance.h"
@@ -10,6 +11,9 @@
 class ResourceTrend final : public QWidget {
     Q_DISABLE_COPY_MOVE(ResourceTrend)
     QList<QPair<qint64,double>> samples;
+    QList<Dashboard::Performance::Point> plotSamples;
+    Dashboard::Performance::Scope presentation=Dashboard::Performance::Scope::Standard;
+    int hovered=-1;
     QString unit, caption;
     QString hostTitle;
     double peak = -1;
@@ -19,6 +23,8 @@ class ResourceTrend final : public QWidget {
     int leftEdge() const { return unit == "%" && width() >= 285 ? Dashboard::typeSize(46) : 0; }
     int hit(double x) const
     {
+        if (presentation!=Dashboard::Performance::Scope::Standard)
+            return Dashboard::Performance::nearest(plotSamples,x,width(),presentation,unit=="%");
         if (samples.isEmpty() || width() <= leftEdge() || x < leftEdge()) return -1;
         return std::clamp(int((x - leftEdge()) * samples.size() / (width()-leftEdge())), 0, int(samples.size())-1);
     }
@@ -64,6 +70,13 @@ public:
         setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         setMinimumHeight(Dashboard::typeSize(110));
     }
+    void setPerformance(Dashboard::Performance::Scope role) {
+        if (role!=presentation) hovered=-1;
+        presentation=role;
+        const int height=role==Dashboard::Performance::Scope::Standard ? (hostTitle.isEmpty() ? 120:110) :
+                         hostTitle.isEmpty() ? 156:134;
+        setMinimumHeight(Dashboard::typeSize(height));
+    }
     void set(const QList<QPair<qint64,double>> &points, const QString &suffix,
              const QString &title = "Latest 60 samples")
     {
@@ -71,8 +84,11 @@ public:
         samples = points;
         unit = suffix;
         peak = -1;
+        plotSamples.clear();
         for (const auto &[time,value] : std::as_const(samples)) {
             peak = (std::max)(peak,value);
+            if (presentation!=Dashboard::Performance::Scope::Standard)
+                plotSamples.append({time,value,value<0 ? tr("No reading") : amount(value)});
         }
         describe();
     }
@@ -82,6 +98,7 @@ protected:
     {
         const auto i = hit(event->position().x());
         if (inspect && i >= 0 && event->button() == Qt::LeftButton) {
+            hovered=-1;
             const auto time = samples.at(i).first;
             inspect(time == selected ? 0 : time);
         } else QWidget::mousePressEvent(event);
@@ -89,6 +106,7 @@ protected:
     void keyPressEvent(QKeyEvent *event) override
     {
         if (samples.isEmpty()) { QWidget::keyPressEvent(event); return; }
+        hovered=-1;
         const int last = int(samples.size())-1;
         int index = last;
         switch (event->key()) {
@@ -115,11 +133,26 @@ protected:
     {
         if (Dashboard::accessibility.quietLiveUpdates) return;
         const int i = hit(event->position().x());
+        if (presentation!=Dashboard::Performance::Scope::Standard && hovered!=i) { hovered=i; update(); }
         if (i >= 0) QToolTip::showText(event->globalPosition().toPoint(),
-                                      timeAt(i) + "   " + amount(samples.at(i).second), this);
+                                      timeAt(i) + "   " + (samples.at(i).second<0 ? tr("No reading") :
+                                      amount(samples.at(i).second)), this);
+    }
+    void leaveEvent(QEvent *event) override {
+        if (hovered>=0) { hovered=-1; update(); }
+        QWidget::leaveEvent(event);
     }
     void paintEvent(QPaintEvent *) override
     {
+        if (presentation!=Dashboard::Performance::Scope::Standard) {
+            int index=Dashboard::accessibility.quietLiveUpdates ? -1:hovered;
+            if (index<0 && selected>0) {
+                for (int i=0;i<plotSamples.size();++i) if (plotSamples[i].at==selected) { index=i; break; }
+            }
+            Dashboard::Performance::drawPlot(this,plotSamples,hostTitle.isEmpty() ? caption:hostTitle,
+                presentation,unit=="%",false,index,!hostTitle.isEmpty());
+            return;
+        }
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         auto type = font();
@@ -375,7 +408,8 @@ class Insights final : public QWidget {
     qint64 panelStamp=0;
     int panelPage=0,hostColumns=0;
     void arrangeSystemCharts() {
-        const int cols=width()>=Dashboard::typeSize(940) ? 4:2;
+        const int cols=page==1 ? (width()>=Dashboard::typeSize(1160) ? 4:width()<Dashboard::typeSize(370) ? 1:2)
+                               : (width()>=Dashboard::typeSize(940) ? 4:2);
         if (cols==hostColumns) return;
         hostColumns=cols;
         for (int i=0;i<hostPlots.size();++i) {
@@ -443,8 +477,11 @@ class Insights final : public QWidget {
                 for (auto &point:series) if (point.second>=0) point.second/=divisor;
             }
             auto *plot=hostPlots.at(i);
+            plot->setPerformance(page==1 ? Dashboard::Performance::Scope::System :
+                                          Dashboard::Performance::Scope::Standard);
             plot->selected=graph->selected;
             plot->set(series,unit,plot->accessibleName());
+            if (page==1 && hostTrend) hostTrend(i,series);
         }
     }
     QCheckBox *freeze = new QCheckBox("Freeze display");
@@ -505,46 +542,7 @@ class Insights final : public QWidget {
             return;
         }
         if (page==5) {
-            const auto observations=last.diagnostics();
-            int warnings=0;
-            for (QJsonValue x : observations) if (x["severity"]=="warning") ++warnings;
-            info->setText(warnings ? QString("%1 %2   ·   Choose a finding to inspect it").arg(warnings).arg(warnings==1 ? "warning" : "warnings") :
-                "No active warnings in measured data   ·   Select a finding to inspect it");
-            columns({"Check","Reading","Interpretation and next step"});
-            rows->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);
-            rows->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
-            rows->horizontalHeader()->setMinimumSectionSize(108);
-            for (QJsonValue x : observations) {
-                row({x["check"].toString(),x["reading"].toString(),x["hint"].toString()});
-                const int i=rows->rowCount()-1;
-                rows->item(i,0)->setData(Qt::UserRole,x["target"].toString());
-                rows->item(i,0)->setForeground(x["severity"]=="warning" ? QColor("#ffb76d") : QColor("#7bcaff"));
-            }
-            const auto own=last.impact.value("monitor").toObject();
-            auto pct=[](QJsonValue n) {return n.isDouble() ? QString::number(n.toDouble(),'f',2)+"%" : QString("—");};
-            const auto rawCPU=last.engineImpact.value("load")["monitorCPU"];
-            const auto cores=rawCPU.isDouble() ? QString("%1 logical cores   ·   ").arg(rawCPU.toDouble()/100.,0,'f',2) : QString();
-            row({"AgentMeter",pct(own["cpuPct"]),cores+byteLabel(own["memoryBytes"])+" memory   ·   "+byteLabel(own["writeBps"],true)+" writes"});
-            row({"Installed RAM",byteLabel(last.impact["physicalBytes"]),"Available   "+byteLabel(last.impact["availableBytes"])});
-            row({"Host disk",byteLabel(last.impact["diskWriteBps"],true),last.impact["diskSource"].toString()+"   ·   Writes across the host"});
-            row({"AI transfers",byteLabel(last.impact["writeBps"],true),last.impact["ioSource"].toString()+"   ·   Writes"});
-            row({"Version",AM_VERSION,"Use --version to compare the CLI"});
-            const auto state = !last.now ? "Waiting" : !last.collectionError.isEmpty() ? "Unavailable" :
-                               last.partial || last.unreadable ? "Partial" : "Ready";
-            row({"Collection",state,QString("%1 eligible files   ·   %2 read errors").arg(last.files).arg(last.unreadable)});
-            row({"Storage","Local SQLite","The Swift engine reads history and Antigravity records."});
-            row({"Tray",QSystemTrayIcon::isSystemTrayAvailable()?"Available":"No host","No host means closing quits"});
-            if (last.impact["systemCPUPercent"].isDouble())
-                row({"Host CPU",QString::number(last.impact["systemCPUPercent"].toDouble(),'f',1)+"%","All processes · compare with AI CPU on Performance"});
-            row({"CPU coverage",last.impact["cpuSamples"].toInt(),"Of "+QString::number(last.impact["linkedProcesses"].toInt())+" recognized processes"});
-
-            row({"Busy turns",int(last.busy.size()),"Explicit turn or PID evidence"});
-            row({"Cache writes",last.all.writesKnown,"Reporting records of "+QString::number(last.all.records)});
-            row({"Reasoning",last.all.thinkingKnown,"Reporting records of "+QString::number(last.all.records)});
-
-            for (auto [provider,m] : last.providers.asKeyValueRange())
-                row({provider,m.records,"Latest "+QDateTime::fromSecsSinceEpoch(m.last).toString("hh:mm:ss")});
-            rows->resizeRowsToContents();
+            checks->setReadings(Dashboard::Diagnostics::Readings::local(last));
             return;
         }
         const auto &visibleTrend=pinned.isEmpty() ? trend : pinned;
@@ -613,7 +611,9 @@ class Insights final : public QWidget {
             unit=divisor==1e9 ? " GB/s" : divisor==1e6 ? " MB/s" : divisor==1e3 ? " KB/s" : " B/s";
             for (auto &item:series) if (item.second>=0) item.second/=divisor;
         }
-        graph->set(series,unit,caption);
+        graph->setPerformance(page==1 ? Dashboard::Performance::Scope::AI :
+                                       Dashboard::Performance::Scope::Standard);
+        graph->set(series,unit,page==1 ? metric->currentText()+"   ·   "+caption : caption);
         const int sort = rows->horizontalHeader()->sortIndicatorSection();
         const auto order = rows->horizontalHeader()->sortIndicatorOrder();
         QStringList headers{"Process","PID","CPU %","RAM MB","Read / s","Write / s"};
@@ -684,10 +684,12 @@ class Insights final : public QWidget {
         info->setText(hint);
     }
 public:
-    std::function<void(QString)> openProvider,inspectFinding;
+    std::function<void(QString)> openProvider;
+    Dashboard::DeveloperChecksPanel *checks=new Dashboard::DeveloperChecksPanel(this);
     std::function<void()> openPerformance;
     std::function<QJsonObject(const QStringList &)> powerQuery=[](const auto &args) { return Engine::query(args); };
     std::function<void(const QJsonObject &)> resourceSelection;
+    std::function<void(int,const QList<QPair<qint64,double>> &)> hostTrend;
     void focusMetric(int field) { metric->setCurrentIndex(metric->findData(field)); }
     void focusSearch() {
         if (findProcess->isVisible()) {
@@ -718,7 +720,10 @@ public:
         layout->addWidget(context);
         auto *powerLine=new QHBoxLayout(powerControls);
         powerLine->setContentsMargins(0,0,0,0);
-        powerLine->addWidget(new QLabel(tr("Power")));
+        auto *powerTitle=new QLabel(tr("Power and energy"));
+        powerTitle->setObjectName("chartTitle");
+        powerTitle->setBuddy(powerPeriod);
+        powerLine->addWidget(powerTitle);
         powerPeriod->setObjectName("powerPeriod");
         powerPeriod->setAccessibleName(tr("Power reporting period"));
         powerPeriod->addItem(tr("Latest sample"),"");
@@ -830,6 +835,8 @@ public:
         layout->addWidget(inference);
         layout->addWidget(findProcess);
         layout->addWidget(rows,1);
+        layout->addWidget(checks,1);
+        checks->hide();
         for (auto *table : {rows, shares, inference}) {
             table->setTabKeyNavigation(false);
             table->setShowGrid(false);
@@ -840,11 +847,6 @@ public:
         }
         shares->setAccessibleName("Provider usage");
         const auto inspectRow = [this](int i,int) {
-            if (page==5 && inspectFinding && rows->item(i,0)) {
-                auto target=rows->item(i,0)->data(Qt::UserRole).toString();
-                if (!target.isEmpty()) inspectFinding(target);
-                return;
-            }
             if (page==4 && openProvider && rows->item(i,0)) openProvider(rows->item(i,0)->text());
         };
         connect(rows,&QTableWidget::cellClicked,this,inspectRow);
@@ -892,7 +894,7 @@ public:
         page = id;
         rows->horizontalHeader()->setStretchLastSection(id==4);
         rows->setObjectName(id == 4 ? "quotaWindows" : "");
-        rows->setAccessibleName(id == 4 ? "Quota windows" : id == 5 ? "Diagnostics" : "Measured processes");
+        rows->setAccessibleName(id == 4 ? "Quota windows" : "Measured processes");
         QSignalBlocker block(metric),scopeBlock(scope),filterBlock(findProcess),freezeBlock(freeze);
         metric->clear();
         metric->addItem("AI CPU",0); metric->addItem("AI memory",1);
@@ -908,9 +910,15 @@ public:
         for (auto *label:{info,context})
             label->setSizePolicy(QSizePolicy::Ignored,id==1 || id==2 ? QSizePolicy::Maximum:QSizePolicy::Preferred);
         systemCharts->setVisible(id==1 || id==2);
+        systemCharts->setStyleSheet(id==1 ? "QFrame#chartBox { border:none; background:transparent; }" : "");
+        systemGrid->setContentsMargins(id==1 ? QMargins() : QMargins(9,9,9,9));
+        systemGrid->setSpacing(id==1 ? 8 : 14);
+        arrangeSystemCharts();
         if (powerPanel) powerPanel->setVisible(id>=1 && id<=3);
         if (services) services->setVisible(id==1 || id==2);
-        rows->show();
+        rows->setVisible(id!=5);
+        info->setVisible(id!=5);
+        checks->setVisible(id==5);
         scope->setVisible(id>=1 && id<=3);
         context->setVisible(id==2 || id==3);
         savings->hide();

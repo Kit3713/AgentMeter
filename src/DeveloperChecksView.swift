@@ -1,22 +1,32 @@
 #if os(macOS) && !SWIFT_PACKAGE
 import SwiftUI
 
-/// Pin the installation until the sheet is dismissed. An unavailable host
-/// cannot fall back to a check or update on this computer.
-struct DeveloperCheckTarget:Hashable,Identifiable {
+/// An unavailable installation can never fall back to this computer.
+struct DeveloperCheckTarget:Hashable {
   let machine:DashboardMachine.ID?
-  var id:Self { self }
   var label:String { machine?.host ?? "This computer" }
+  private var scope:[String] { machine.map { ["--machine",$0.installation ?? $0.host] } ?? [] }
 
   init?(_ store:Store) {
-    guard store.page.area == .diagnostics,store.machines.local || store.machines.active != nil else { return nil }
+    guard store.page == .diagnostics,store.machines.local || store.machines.active != nil else { return nil }
     machine = store.machines.active?.id
   }
-  func arguments(refresh:Bool) -> [String] {
+  func arguments(refresh:Bool,tool:String? = nil) -> [String] {
     var args = ["doctor","--json"]
-    if refresh { args.append("--refresh") }
-    if let machine { args += ["--machine",machine.installation ?? machine.host] }
-    return args
+    if refresh {
+      args.append("--refresh")
+      if let tool { args += ["--tool",tool] }
+    }
+    return args + scope
+  }
+  var inspect:[String] { ["doctor","--inspect","--json"] + scope }
+  func privacy(inspect:Bool) -> [String] {
+    ["doctor","--privacy"] + (inspect ? ["--inspect"]:[]) + ["--json"] + scope
+  }
+  func preference(_ item:UpdateSource) -> [String]? {
+    guard let version = item.latest,item.canDefer || item.deferredUntil != nil else { return nil }
+    let flag = item.deferredUntil == nil ? "--defer":"--restore"
+    return ["doctor"] + scope + [flag,item.id,"--version",version,"--apply","--json"]
   }
   func authorized(_ catalog:ObjectMap,through expiry:Int) -> Bool {
     guard let machine,let installation = machine.installation,
@@ -27,14 +37,89 @@ struct DeveloperCheckTarget:Hashable,Identifiable {
   }
 }
 
+struct UpdateSource:Identifiable,Equatable {
+  let id:String,name:String,state:String,status:String,detail:String,guidance:String
+  let installed:String?,latest:String?,checkedAt:Int?,failedAt:Int?,deferredUntil:Int?
+  let canCheck:Bool,canDefer:Bool,detected:Bool
+  let guideURL:URL?,guideLabel:String
+  var app:Bool { id == "agentmeter" }
+
+  init?(_ item:ObjectMap) {
+    guard let id = item["id"] as? String,id == "agentmeter" || DeveloperDiagnostics.tools.contains(id),
+          let name = item["name"] as? String,let state = item["state"] as? String,
+          let status = item["status"] as? String else { return nil }
+    self.id = id
+    self.name = name
+    self.state = state
+    self.status = status
+    detail = item["detail"] as? String ?? ""
+    guidance = item["guidance"] as? String ?? ""
+    installed = item["installed"] as? String
+    latest = item["latest"] as? String
+    checkedAt = item["checkedAt"] as? Int
+    failedAt = item["failedAt"] as? Int
+    deferredUntil = item["deferredUntil"] as? Int
+    canCheck = item["canCheck"] as? Bool == true
+    canDefer = item["canDefer"] as? Bool == true
+    detected = item["detected"] as? Bool == true
+    guideLabel = item["guideLabel"] as? String ?? "Official guide"
+    if let value = item["guideURL"] as? String, value == UpdateCenter.guideURL(id),
+       let address = URL(string:value),address.scheme == "https",address.host != nil,
+       address.user == nil,address.password == nil { guideURL = address }
+    else { guideURL = nil }
+  }
+}
+
+struct UpdateRecord:Identifiable,Equatable {
+  enum Operation:String { case resume,discard }
+  let id:String,title:String,detail:String,version:String,asset:String,at:Int
+  let digest:String?
+  let canResume:Bool,canDiscard:Bool
+
+  init?(_ row:ObjectMap) {
+    guard let id = row["id"] as? String, UUID(uuidString:id) != nil,
+          let title = row["title"] as? String,let version = row["version"] as? String,
+          let asset = row["asset"] as? String,ReleaseHTTP.allowed(version:version,asset:asset),
+          let at = row["at"] as? Int,at > 0 else { return nil }
+    self.id = id
+    self.title = title
+    detail = row["detail"] as? String ?? ""
+    self.version = version
+    self.asset = asset
+    self.at = at
+    digest = row["sha256"] as? String
+    let verified = digest.map(ReleaseCatalog.digest) == true
+    canResume = verified && row["canResume"] as? Bool == true
+    canDiscard = verified && row["canDiscard"] as? Bool == true
+  }
+  func preview(_ operation:Operation,on target:DeveloperCheckTarget) -> [String]? {
+    guard target.machine == nil,let digest,ReleaseCatalog.digest(digest),
+          operation == .resume ? canResume:canDiscard else { return nil }
+    return ["update","--" + operation.rawValue,id,"--json"]
+  }
+}
+
 struct DeveloperUpdate:Equatable {
   let title:String,detail:String,version:String,asset:String,digest:String,action:String
-  init?(_ raw:ObjectMap,target:DeveloperCheckTarget) {
+  let record:UpdateRecord?
+  let operation:UpdateRecord.Operation?
+  let resumeID:String?
+  init?(_ raw:ObjectMap,target:DeveloperCheckTarget,record:UpdateRecord? = nil,
+        operation:UpdateRecord.Operation? = nil) {
     guard target.machine == nil,let version = raw["version"] as? String,FleetID.validVersion(version),
-          let asset = raw["asset"] as? String,asset == AppUpdate.asset(version:version,cli:false),
-          let digest = raw["sha256"] as? String,ReleaseCatalog.digest(digest),
+          let asset = raw["asset"] as? String,let digest = raw["sha256"] as? String,ReleaseCatalog.digest(digest),
           let title = raw["title"] as? String,let detail = raw["detail"] as? String,
           let action = raw["action"] as? String,!action.isEmpty else { return nil }
+    if let record,let operation {
+      guard record.preview(operation,on:target) != nil,raw["state"] as? String == "preview",
+            raw["operation"] as? String == operation.rawValue,raw["id"] as? String == record.id,
+            record.version == version,record.asset == asset,record.digest == digest else { return nil }
+    } else {
+      guard record == nil,operation == nil,asset == AppUpdate.asset(version:version,cli:false) else { return nil }
+    }
+    self.record = record
+    self.operation = operation
+    resumeID = raw["resumeID"] as? String
     self.title = title
     self.detail = detail
     self.version = version
@@ -44,21 +129,72 @@ struct DeveloperUpdate:Equatable {
   }
   func arguments(on target:DeveloperCheckTarget) -> [String]? {
     guard target.machine == nil else { return nil }
+    if let record,let operation {
+      return record.preview(operation,on:target).map { $0 + ["--apply"] }
+    }
     return ["update","--version",version,"--sha256",digest,"--apply","--json"]
+  }
+  func matches(_ result:ObjectMap) -> Bool {
+    guard result["state"] as? String == (operation == .discard ? "discarded":"verified"),
+          result["version"] as? String == version,result["asset"] as? String == asset,
+          result["sha256"] as? String == digest else { return false }
+    return record == nil || result["id"] as? String == record?.id
+  }
+}
+
+struct UpdateCenterReport {
+  let summary:String,note:String,support:String
+  let checkedAt:Int?,available:Int
+  let historical:Bool,canCheck:Bool,canInspect:Bool
+  let items:[UpdateSource],history:[UpdateRecord]
+  var app:UpdateSource? { items.first { $0.app } }
+  var tools:[UpdateSource] { items.filter { !$0.app && $0.detected && $0.deferredUntil == nil } }
+  var other:[UpdateSource] { items.filter { !$0.app && !$0.detected && $0.deferredUntil == nil } }
+  var deferred:[UpdateSource] { items.filter { $0.deferredUntil != nil } }
+
+  init?(_ raw:Any?,target:DeveloperCheckTarget,shared:Bool) {
+    guard let map = raw as? ObjectMap,let rows = map["items"] as? [ObjectMap],
+          let summary = map["summary"] as? String else { return nil }
+    self.summary = summary
+    note = map["note"] as? String ?? ""
+    support = map["support"] as? String ?? ""
+    checkedAt = map["checkedAt"] as? Int
+    available = map["available"] as? Int ?? 0
+    historical = map["historical"] as? Bool == true
+    canCheck = map["canCheck"] as? Bool == true
+    canInspect = map["canInspect"] as? Bool == true
+    var seen = Set<String>()
+    items = rows.compactMap(UpdateSource.init).filter { (!shared || $0.app) && seen.insert($0.id).inserted }
+    let entries = map["history"] as? [ObjectMap] ?? []
+    history = target.machine == nil ? entries.prefix(10).compactMap(UpdateRecord.init):[]
   }
 }
 
 struct DeveloperCheckReport {
-  struct Row {
-    let section:String,title:String,value:String,note:String,state:String
-    init?(_ item:ObjectMap) {
+  struct Health {
+    let title:String,state:String,detail:String
+    init?(_ raw:Any?) {
+      guard let row = raw as? ObjectMap,let title = row["title"] as? String,
+            let state = row["state"] as? String else { return nil }
+      self.title = title
+      self.state = state
+      detail = row["detail"] as? String ?? ""
+    }
+  }
+  struct Row:Identifiable {
+    let id:String,section:String,title:String,value:String,note:String,state:String
+    let next:String?,target:String?
+    init?(_ item:ObjectMap,index:Int) {
       guard let title = item["title"] as? String,let value = item["value"] as? String,
             let section = item["section"] as? String else { return nil }
       self.section = section
       self.title = title
       self.value = value
+      id = item["id"] as? String ?? section + "-" + String(index)
       state = item["state"] as? String ?? "unknown"
       note = item["note"] as? String ?? ""
+      next = item["next"] as? String
+      target = item["target"] as? String
     }
   }
   let title:String,summary:String,source:String
@@ -66,10 +202,16 @@ struct DeveloperCheckReport {
   let expiresAt:Int?,freshUntil:Int?
   let requirement:String?
   let update:DeveloperUpdate?
+  let health:Health?
+  let center:UpdateCenterReport?
+  let privacy:ObjectMap?
+  let requiresPrivacy:Bool
+  let captured:Int
+  let shared:Bool
+  var systemRows:[Row] { rows.filter { ["System","Drivers","Collector"].contains($0.section) } }
 
   init?(_ raw:ObjectMap,target:DeveloperCheckTarget,at now:Int) {
     if let machine = target.machine {
-      // A direct enrollment and a hub can name the same installation differently.
       guard let host = raw["host"] as? String,MachineReport.validName(host),
             raw["machineID"] as? String == machine.installation,
             machine.installation != nil || host.lowercased() == machine.host.lowercased(),
@@ -83,248 +225,781 @@ struct DeveloperCheckReport {
           expiry == nil || target.machine?.installation != nil,
           let display = raw["display"] as? ObjectMap,let entries = display["rows"] as? [ObjectMap] else { return nil }
     expiresAt = expiry
-    freshUntil = raw["freshUntil"] as? Int
+    let observed = raw["asOf"] as? Int ?? now
+    guard (1...4_102_444_800).contains(observed) else { return nil }
+    captured = observed
+    let fallback = target.machine == nil ? nil:FleetObservationAge(["sampledAt":observed]).freshUntil
+    freshUntil = raw["freshUntil"] as? Int ?? fallback
+    shared = raw["source"] as? String == "shared"
     requirement = raw["requirement"] as? String
-    title = display["title"] as? String ?? "Developer checks"
+    title = display["title"] as? String ?? "Diagnostics"
     summary = display["summary"] as? String ?? ""
     let origin = ["cached":"Cached Insights report","live":"Insights inspection","shared":"Shared report"]
     source = [origin[raw["source"] as? String ?? ""],display["source"] as? String].compactMap { $0 }.joined(separator:" · ")
     notes = (display["notes"] as? [String] ?? []).filter { $0 != raw["requirement"] as? String }
-    rows = entries.compactMap(Row.init)
+    rows = entries.enumerated().compactMap { Row($0.element,index:$0.offset) }
     var seen = Set<String>()
     sections = rows.compactMap { seen.insert($0.section).inserted ? $0.section:nil }
     update = (raw["update"] as? ObjectMap).flatMap { DeveloperUpdate($0,target:target) }
+    health = Health(display["health"])
+    center = UpdateCenterReport(raw["updateCenter"],target:target,shared:shared)
+    privacy = raw["privacy"] as? ObjectMap
+    requiresPrivacy = raw["privacyPermissions"] as? [String] == FleetInspection.privacyScopes
+  }
+  func valid(at now:Int) -> Bool {
+    captured <= now+10 && (expiresAt ?? Int.max) > now
+  }
+  func historical(at now:Int) -> Bool {
+    !valid(at:now) || center?.historical == true || health?.state == "historical" || (freshUntil ?? Int.max) <= now
   }
 }
 
-private struct DeveloperRows:View {
-  let report:DeveloperCheckReport
-
-  private func status(_ state:String) -> (String,Color,String) {
-    switch state {
-    case "ok": return ("checkmark.circle",accent,"OK")
-    case "warning": return ("exclamationmark.triangle",.orange,"Warning")
-    case "update": return ("arrow.down.circle",.orange,"Update available")
-    case "info": return ("info.circle",soft,"Information")
-    default: return ("questionmark.circle",soft,"Unknown")
-    }
+struct DiagnosticApproval:Identifiable {
+  enum Action {
+    case inspect, check(UpdateSource?), package(DeveloperUpdate)
   }
-  private func row(_ entry:DeveloperCheckReport.Row) -> some View {
-    let (icon,color,label) = status(entry.state)
-    return HStack(alignment:.firstTextBaseline,spacing:10) {
-      Image(systemName:icon).foregroundStyle(color).accessibilityLabel(label).help(label).frame(width:18)
-      Text(verbatim:entry.title).fontWeight(.medium).frame(width:146,alignment:.leading)
-      Text(verbatim:entry.value).monospacedDigit().foregroundStyle(color).frame(width:135,alignment:.leading)
-      Text(verbatim:entry.note).font(.callout).foregroundStyle(soft).frame(maxWidth:.infinity,alignment:.leading)
-    }.fixedSize(horizontal:false,vertical:true).accessibilityElement(children:.combine)
-  }
-  var body:some View {
-    ScrollViewReader { reader in
-      if report.rows.count > 8 {
-        HStack(spacing:16) {
-          Text("Jump to").foregroundStyle(soft)
-          ForEach(report.sections,id:\.self) { name in
-            Button(name) { reader.scrollTo(name,anchor:.top) }.buttonStyle(.link)
-              .accessibilityLabel("Jump to " + name)
-          }
-        }.font(.callout)
-      }
-      ScrollView {
-        VStack(alignment:.leading,spacing:12) {
-          ForEach(report.sections,id:\.self) { name in
-            let rows = report.rows.filter { $0.section == name }
-            VStack(alignment:.leading,spacing:9) {
-              Text(verbatim:name).font(.headline).accessibilityAddTraits(.isHeader)
-              ForEach(rows.indices,id:\.self) { i in
-                if i > 0 { Divider() }
-                row(rows[i])
-              }
-            }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel()).id(name)
-          }
-          if report.rows.isEmpty {
-            Text("No details in this report. Check reporter support and Insights access.").foregroundStyle(soft)
-          }
-          ForEach(report.notes.indices,id:\.self) { i in
-            Text(verbatim:report.notes[i]).font(.caption).foregroundStyle(soft)
-          }
-        }.textSelection(.enabled).padding(.trailing,6)
-      }
-    }
-  }
-}
-
-struct DeveloperChecksSheet:View {
-  @ObservedObject var store:Store
+  let id = UUID()
+  let action:Action
   let target:DeveloperCheckTarget
-  @Environment(\.dismiss) private var dismiss
-  @State private var report:DeveloperCheckReport?
-  @State private var message = ""
-  @State private var outcome = ""
-  @State private var review:Review?
-  @State private var busy = false
-  @State private var request = UUID()
-  @State private var approved:Review?
-  private enum Review:Equatable { case refresh, update(DeveloperUpdate) }
-  private var current:Bool { target == DeveloperCheckTarget(store) }
-  private var updating:Bool {
-    if case .update = approved { return busy }
-    return false
+  let expires:Int
+  init(_ action:Action,target:DeveloperCheckTarget,at now:Int,expiry:Int?) {
+    self.action = action
+    self.target = target
+    expires = min(now+120,expiry ?? Int.max)
+  }
+}
+
+@MainActor final class DiagnosticsModel:ObservableObject {
+  let target:DeveloperCheckTarget
+  private weak var store:Store?
+  @Published private(set) var report:DeveloperCheckReport?
+  @Published private(set) var progress = ""
+  @Published private(set) var error = ""
+  @Published private(set) var outcome = ""
+  @Published private(set) var historical = false
+  @Published private(set) var copied = false
+  @Published private(set) var privacyVisible = false
+  @Published var review:DiagnosticApproval?
+  private var operation:Task<Void,Never>?
+  private var access:Task<Void,Never>?
+  private var nextValidation = 0
+  private var nextProjection:Int?
+  private var generation = 0
+  private var copiedAt = 0
+  var busy:Bool { !progress.isEmpty }
+  var current:Bool {
+    guard let store else { return false }
+    return store.dashboardVisible && target == DeveloperCheckTarget(store) && store.fleetTools == nil
+  }
+  private var changed:EngineFailure { EngineFailure("The report changed. Read it again and review the current selection.") }
+
+  init(store:Store,target:DeveloperCheckTarget) {
+    self.store = store
+    self.target = target
+  }
+  func start() {
+    guard current else { return }
+    store?.diagnosticsController = self
+    if report == nil { read() }
+  }
+  func stop() {
+    if store?.diagnosticsController === self { store?.diagnosticsController = nil }
+    generation += 1
+    operation?.cancel()
+    access?.cancel()
+    operation = nil
+    access = nil
+    nextProjection = nil
+    report = nil
+    review = nil
+    progress = ""
+    copied = false
+    privacyVisible = false
+    outcome = ""
+    error = ""
   }
 
   private func query(_ args:[String]) async throws -> ObjectMap {
+    guard current,!Task.isCancelled else { throw CancellationError() }
     let context = EngineContext.active
-    let run = store.machineQuery
-    return try await Task.detached(priority:.userInitiated) {
+    let run = store?.machineQuery
+    let raw = try await Task.detached(priority:.userInitiated) {
       try EngineContext.$active.withValue(context ?? EngineContext.fixture()) {
         if let run { return try run(args) }
         return try EngineRouter.query(args)
       }
     }.value
+    guard current,!Task.isCancelled else { throw CancellationError() }
+    return raw
   }
-  private func load() async {
-    guard current,!busy else { return }
-    busy = true
-    message = ""
-    defer { busy = false; approved = nil }
-    do {
-      if case .update(let selected) = approved {
-        guard report?.update == selected,let args = selected.arguments(on:target) else { return }
-        let result = try await query(args)
-        guard current,!Task.isCancelled else { return }
-        guard result["state"] as? String == "verified",
-              result["version"] as? String == selected.version,result["asset"] as? String == selected.asset,
-              let detail = result["detail"] as? String else {
-          report = nil
-          throw EngineFailure("Unable to verify the update result. Check AgentMeter before trying again.")
+  private func launch(_ message:String,_ body:@escaping @MainActor () async throws -> Void) {
+    guard !busy,current else { return }
+    generation += 1
+    let ticket = generation
+    progress = message
+    error = ""
+    copied = false
+    review = nil
+    operation = Task { [weak self] in
+      guard let self else { return }
+      defer {
+        if self.generation == ticket {
+          self.progress = ""
+          self.operation = nil
         }
-        outcome = [result["title"] as? String,detail,result["path"] as? String].compactMap { $0 }.joined(separator:"\n")
-      } else {
-        report = nil
-        let raw = try await query(target.arguments(refresh:approved == .refresh))
-        guard current,!Task.isCancelled else { return }
-        guard let value = DeveloperCheckReport(raw,target:target,at:epoch()) else {
-          throw EngineFailure("This report expired or belongs to a different computer. Check access and try again.")
-        }
-        report = value
       }
-    } catch {
-      guard current,!Task.isCancelled else { return }
-      message = (error as? EngineFailure)?.message ?? "The check could not be completed."
+      do { try await body() }
+      catch is CancellationError { return }
+      catch {
+        guard ticket == self.generation,self.current else { return }
+        self.error = (error as? EngineFailure)?.message ?? "The request could not be completed."
+      }
     }
   }
 
-  /// Recheck the controller's local grant catalog while a scoped receipt
-  /// is visible. Only an explicit release check may contact a remote host.
-  private func validate(_ expiry:Int) async {
-    guard let machine = target.machine else { return }
-    while current && !Task.isCancelled {
-      let wait = min(15,max(0,expiry-epoch()))
-      if wait > 0 { do { try await Task.sleep(for:.seconds(wait)) } catch { return } }
-      guard !Task.isCancelled,current,report?.expiresAt == expiry else { return }
-      let catalog = epoch() < expiry ? try? await query(["manage","tools",machine.host,"--json"]) : nil
-      guard !Task.isCancelled,current,report?.expiresAt == expiry else { return }
-      guard epoch() < expiry,let catalog,target.authorized(catalog,through:expiry) else {
-        report = nil
-        review = nil
-        message = "Insights access changed or the report expired. Check permissions and read the report again."
+  private func load(_ args:[String]) async throws {
+    let raw = try await query(args)
+    let now = epoch()
+    guard let next = DeveloperCheckReport(raw,target:target,at:now),next.valid(at:now) else {
+      report = nil
+      throw changed
+    }
+    report = next
+    historical = next.historical(at:now)
+    // Once a deferral or a publisher receipt ages out, ask the same
+    // offline renderer to reconsider it. Never replay a detailed app read.
+    var deadlines = [Int]()
+    for item in next.center?.items ?? [] {
+      if let until = item.deferredUntil { deadlines.append(until) }
+      for stamp in [item.checkedAt,item.failedAt].compactMap({ $0 }) where stamp <= now+5 {
+        deadlines.append(stamp + ReleaseCatalog.lifetime)
+      }
+    }
+    nextProjection = deadlines.filter { $0 > now }.min()
+    nextValidation = now+15
+  }
+  func read() {
+    if current { store?.diagnosticsController = self }
+    let args = privacyVisible ? target.privacy(inspect:false):target.arguments(refresh:false)
+    launch(target.machine == nil ? "Reading local checks…":"Reading saved checks…") { try await self.load(args) }
+  }
+  func showPrivacy() {
+    guard current,!busy,!privacyVisible else { return }
+    privacyVisible = true
+    report = nil
+    read()
+  }
+  func closePrivacy() {
+    guard privacyVisible else { return }
+    stop()
+    start()
+  }
+  var canInspect:Bool {
+    if privacyVisible { return report?.privacy?["canInspect"] as? Bool == true }
+    return report?.center?.canInspect == true
+  }
+  var summary:String {
+    if privacyVisible { return report?.privacy?["support"] as? String ?? "" }
+    return report?.center?.support ?? ""
+  }
+
+  func tick(at now:Int) {
+    if copied && now-copiedAt >= 5 { copied = false }
+    if let review,review.expires <= now { self.review = nil }
+    guard let report else { return }
+    guard current,report.valid(at:now) else {
+      stop()
+      error = "Access expired. Check the selected machine and read the report again."
+      return
+    }
+    let stale = report.historical(at:now)
+    if stale != historical { historical = stale }
+    if !privacyVisible,!busy,review == nil,let nextProjection,nextProjection <= now {
+      self.nextProjection = nil
+      read()
+      return
+    }
+    guard let machine = target.machine,let expiry = report.expiresAt,now >= nextValidation,access == nil else { return }
+    nextValidation = now+15
+    access = Task { [weak self] in
+      guard let self else { return }
+      defer { self.access = nil }
+      if report.requiresPrivacy,let identity = machine.installation {
+        let cached = try? await self.query(["manage","inspect",machine.host,"doctor","--expected-id",identity,"--source","cached","--json"])
+        guard !Task.isCancelled,self.current,self.report?.expiresAt == expiry,self.report?.requiresPrivacy == true,
+              self.report?.captured == report.captured else { return }
+        guard let meta = cached?["fleet"] as? ObjectMap,meta["machineID"] as? String == identity,
+              meta["permissions"] as? [String] == FleetInspection.privacyScopes,
+              meta["expiresAt"] as? Int == expiry,meta["observedAt"] as? Int == report.captured else {
+          self.stop()
+          self.error = "AI privacy access changed. Recheck the selected computer."
+          return
+        }
+        if meta["stale"] as? Bool == true { self.historical = true }
+        return
+      }
+      let catalog = try? await self.query(["manage","tools",machine.host,"--json"])
+      guard !Task.isCancelled,self.current,self.report?.expiresAt == expiry else { return }
+      guard let catalog,self.target.authorized(catalog,through:expiry) else {
+        self.stop()
+        self.error = "Insights access changed. Review permissions before reading this report again."
         return
       }
     }
   }
-
-  private func begin(_ choice:Review?) {
-    guard current,!busy else { return }
+  private func active(at now:Int) -> DeveloperCheckReport? {
+    guard current,let report,report.valid(at:now) else { return nil }
+    return report
+  }
+  private func allowed(_ action:DiagnosticApproval.Action,at now:Int) -> Bool {
+    guard let report = active(at:now) else { return false }
+    switch action {
+    case .inspect: return canInspect
+    case .check(let item):
+      guard !report.historical(at:now) else { return false }
+      if let item { return item.canCheck && report.center?.items.contains(item) == true }
+      return report.center?.canCheck == true
+    case .package(let update):
+      guard target.machine == nil,!report.historical(at:now) else { return false }
+      if let record = update.record { return report.center?.history.contains(record) == true }
+      guard let app = report.center?.app,app.state == "available",app.latest == update.version,
+            app.deferredUntil == nil else { return false }
+      return report.update == update
+    }
+  }
+  func request(_ action:DiagnosticApproval.Action,at now:Int = epoch()) {
+    guard !busy,allowed(action,at:now) else { return }
+    review = DiagnosticApproval(action,target:target,at:now,expiry:report?.expiresAt)
+  }
+  func recheck() {
+    if target.machine != nil && canInspect { request(.inspect); return }
+    if target.machine == nil {
+      store?.refreshVisibleReading?()
+      let args = privacyVisible ? target.privacy(inspect:true):target.inspect
+      launch("Rechecking this computer…") { try await self.load(args) }
+      return
+    }
+    read()
+  }
+  func confirm(_ item:DiagnosticApproval,at now:Int = epoch()) {
+    guard review?.id == item.id,item.target == target,item.expires > now,!busy,allowed(item.action,at:now) else {
+      review = nil
+      error = "The review expired. Select the current item again."
+      return
+    }
     review = nil
-    approved = choice
-    request = UUID()
-  }
-  @ViewBuilder private func confirmation(_ selection:Review) -> some View {
-    VStack(alignment:.leading,spacing:10) {
-      switch selection {
-      case .refresh:
-        Text("Check official releases?").font(.headline)
-        Text("This Mac will contact GitHub and tool publishers at fixed public addresses. AgentMeter keeps your machine IDs and installed version list private.")
-        if let host = target.machine {
-          Text("If Insights access permits, request a current software inventory from \(host.host). This check cannot install an update.")
+    switch item.action {
+    case .inspect:
+      launch("Checking inventory…") {
+        try await self.load(self.privacyVisible ? self.target.privacy(inspect:true):self.target.inspect)
+        if !self.privacyVisible,let inline = self.store?.inlineReport,inline.selection.tool == "diagnose",inline.automaticRead(at:epoch()) {
+          inline.refreshReport()
         }
-      case .update(let update):
-        Text(verbatim:update.title).font(.headline)
-        Text(verbatim:update.detail)
-        Text("AgentMeter \(update.version) · \(update.asset)").fontWeight(.medium)
-        Text("SHA-256 · \(update.digest)").font(.caption.monospaced()).textSelection(.enabled)
       }
-      HStack {
-        Spacer()
-        Button("Cancel") { review = nil }
-        if case .update(let update) = selection {
-          Button(update.action) { begin(selection) }.buttonStyle(.borderedProminent)
-        } else { Button("Check releases") { begin(selection) }.buttonStyle(.borderedProminent) }
-      }
-    }.fixedSize(horizontal:false,vertical:true).modifier(Panel())
-  }
-  var body:some View {
-    VStack(alignment:.leading,spacing:12) {
-      HStack {
-        Label(report?.title ?? "Developer checks",systemImage:"stethoscope").font(.title2.bold())
-        Text(verbatim:target.label).fontWeight(.medium).foregroundStyle(soft).lineLimit(1).truncationMode(.middle)
-        Spacer()
-        if busy { ProgressView().controlSize(.small) }
-        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(updating)
-      }
-      if current {
-        if !outcome.isEmpty {
-          Text(verbatim:outcome).textSelection(.enabled).modifier(Panel())
-        } else if let review {
-          confirmation(review)
-        } else {
-          HStack {
-            Button("Read again",systemImage:"arrow.clockwise") { begin(nil) }
-              .help("Read local metadata or the latest cached machine report.")
-            Button("Check official releases…") { review = .refresh }
-            Spacer()
-            if let update = report?.update {
-              Button("Review AgentMeter update…") { review = .update(update) }.buttonStyle(.borderedProminent)
-            }
-          }.disabled(busy)
+    case .check(let source):
+      let args = target.arguments(refresh:true,tool:source?.id)
+      launch(source.map { "Checking " + $0.name + "…" } ?? "Checking official releases…") { try await self.load(args) }
+    case .package(let update):
+      guard let args = update.arguments(on:target) else { return }
+      launch(update.operation == .discard ? "Removing saved download…" : "Checking the release and verifying the package…") {
+        self.outcome = ""
+        let result = try await self.query(args)
+        guard update.matches(result),let detail = result["detail"] as? String else {
+          self.report = nil
+          throw self.changed
         }
-        if !message.isEmpty { Text(verbatim:message).foregroundStyle(.orange).textSelection(.enabled) }
-        if let report {
-          VStack(alignment:.leading,spacing:4) {
-            Text(verbatim:report.summary).fontWeight(.medium)
-            Text(verbatim:report.source).font(.callout).foregroundStyle(soft)
-            if let hint = report.requirement {
-              Text(verbatim:hint).font(.callout).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
-            } else if let cutoff = report.freshUntil {
-              TimelineView(.explicit([Date.now,dateAt(cutoff)])) { clock in
-                if stamp(clock.date) >= cutoff {
-                  Text("Historical report. Request a fresh check to see current readings.").foregroundStyle(.orange)
-                }
-              }
-            }
-          }
-          DeveloperRows(report:report)
-        } else if busy { ProgressView("Reading developer checks…").frame(maxWidth:.infinity,maxHeight:.infinity) }
-        else { Spacer() }
+        self.outcome = [result["title"] as? String,detail,result["path"] as? String].compactMap { $0 }.joined(separator:"\n")
+        try await self.load(self.target.arguments(refresh:false))
       }
-    }.padding(18).background(ink)
-      .modifier(ViewerAccessibilityModifier(minimum:CGSize(width:655,height:430)))
-      .frame(width:780,height:552)
-      .interactiveDismissDisabled(updating)
-      .onChange(of:current) { _,valid in if !valid { dismiss() } }
-      .task(id:request) { await load() }
-      .task(id:report?.expiresAt) { if let expiry = report?.expiresAt { await validate(expiry) } }
+    }
+  }
+  func prepare(_ operation:UpdateRecord.Operation,record:UpdateRecord) {
+    guard let report = active(at:epoch()),report.center?.history.contains(record) == true,
+          let args = record.preview(operation,on:target) else { return }
+    launch("Reading saved download…") {
+      let raw = try await self.query(args)
+      guard let selected = DeveloperUpdate(raw,target:self.target,record:record,operation:operation) else { throw self.changed }
+      self.review = DiagnosticApproval(.package(selected),target:self.target,at:epoch(),expiry:nil)
+    }
+  }
+  func setAside(_ item:UpdateSource) {
+    guard let report = active(at:epoch()),!report.historical(at:epoch()),report.center?.items.contains(item) == true,
+          let args = target.preference(item) else { return }
+    launch("Saving this version preference…") {
+      try await self.load(self.target.arguments(refresh:false))
+      guard let current = self.active(at:epoch()),!current.historical(at:epoch()),
+            let found = current.center?.items.first(where:{ $0.id == item.id }),
+            found.latest == item.latest,found.deferredUntil == item.deferredUntil,
+            self.target.preference(found) == args else { throw self.changed }
+      try await self.load(args)
+    }
+  }
+  func copySummary() {
+    guard active(at:epoch()) != nil,!summary.isEmpty else { return }
+    NSPasteboard.general.clearContents()
+    copied = NSPasteboard.general.setString(summary,forType:.string)
+    copiedAt = epoch()
+  }
+  func guide(_ item:UpdateSource) {
+    guard let url = item.guideURL,active(at:epoch())?.center?.items.contains(item) == true,
+          url.absoluteString == UpdateCenter.guideURL(item.id) else { return }
+    if !NSWorkspace.shared.open(url) { error = "Could not open the official guide in your browser." }
   }
 }
 
-struct DeveloperChecksButton:View {
-  @ObservedObject var store:Store
-  @State private var target:DeveloperCheckTarget?
+struct DiagnosticActions:View {
+  @ObservedObject var checks:DiagnosticsModel
   var body:some View {
-    Button("Developer checks…",systemImage:"stethoscope") { target = DeveloperCheckTarget(store) }
-      .fixedSize().disabled(DeveloperCheckTarget(store) == nil)
-      .help("Check AI tools, drivers, system resources and AgentMeter releases.")
-      .sheet(item:$target) { target in DeveloperChecksSheet(store:store,target:target) }
-      .onChange(of:DeveloperCheckTarget(store)) { _,scope in if target != scope { target = nil } }
+    HStack(spacing:10) {
+      if checks.busy { ProgressView().controlSize(.small).accessibilityLabel(checks.progress) }
+      Button("Recheck",systemImage:"arrow.clockwise") { checks.recheck() }
+        .keyboardShortcut("r",modifiers:.command)
+        .help("Check system and tool readings again without contacting publishers.")
+      Button(checks.copied ? "Copied" : "Copy summary",systemImage:checks.copied ? "checkmark":"doc.on.doc") {
+        checks.copySummary()
+      }.disabled(checks.summary.isEmpty)
+        .help("Copy the redacted diagnostics summary to this Mac.")
+    }.fixedSize().disabled(checks.busy)
+  }
+}
+
+/// Keep the confirmation sheet sized to its actual instructions at every
+/// viewer text size, including package names and the full checksum.
+private struct DiagnosticReviewLayout:Layout {
+  let scale:CGFloat
+  func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout ()) -> CGSize {
+    let size = subviews.first?.sizeThatFits(.unspecified) ?? .zero
+    return CGSize(width:ceil(size.width*scale),height:ceil(size.height*scale))
+  }
+  func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout ()) {
+    subviews.first?.place(at:bounds.origin,anchor:.topLeading,proposal:.unspecified)
+  }
+}
+
+struct DiagnosticReviewView:View {
+  @ObservedObject var checks:DiagnosticsModel
+  let review:DiagnosticApproval
+  @AppStorage(ViewerAccessibility.text) private var textScale = 100
+  @AppStorage(ViewerAccessibility.contrast) private var contrast = false
+  @Environment(\.colorSchemeContrast) private var systemContrast
+
+  private var action:String {
+    switch review.action {
+    case .inspect: return checks.privacyVisible ? "Review access":"Read inventory"
+    case .check(let source): return source == nil ? "Check all":"Check release"
+    case .package(let update): return update.action
+    }
+  }
+  @ViewBuilder private var explanation:some View {
+    switch review.action {
+    case .inspect:
+      Text("Recheck \(review.target.label)?").font(.title2.bold())
+      if checks.privacyVisible {
+        Text("Check saved AI settings, current connections and recorded requests from the past 24 hours.")
+        Text("Request the selected computer’s report using Insights and AI privacy access. Connection contents and addresses are excluded. This read cannot change permissions.")
+      } else {
+        Text("Request the current AI tool inventory, drivers and system readings using Insights access. This check does not contact software publishers.")
+      }
+    case .check(let source):
+      Text(source.map { "Check the latest release of " + $0.name + "?" } ?? "Check official releases?")
+        .font(.title2.bold())
+      Text(source == nil
+        ? "This Mac will contact GitHub, npm, PyPI and LM Studio for public release information."
+        : "This Mac will check the official release source for this application.")
+      Text("AgentMeter keeps your machine IDs and installed version list private. Checking versions does not install software.")
+      if review.target.machine != nil && checks.report?.center?.canInspect == true {
+        Text("Request the current software inventory from \(review.target.label) using Insights access.")
+      }
+    case .package(let update):
+      Text(verbatim:update.title).font(.title2.bold())
+      Text(verbatim:update.detail)
+      VStack(alignment:.leading,spacing:5) {
+        Text("AgentMeter \(update.version) · \(update.asset)").fontWeight(.medium)
+        Text("SHA-256").font(.caption.weight(.medium)).foregroundStyle(soft)
+        Text(verbatim:update.digest).font(.caption.monospaced()).textSelection(.enabled)
+      }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
+    }
+  }
+  private var prompt:some View {
+    VStack(alignment:.leading,spacing:14) {
+      explanation
+      HStack {
+        Spacer()
+        Button("Cancel") { checks.review = nil }.keyboardShortcut(.cancelAction)
+        Button(action) { checks.confirm(review) }.buttonStyle(.borderedProminent)
+          .disabled(checks.busy || !checks.current)
+      }
+    }.padding(22).frame(width:526).fixedSize(horizontal:false,vertical:true).background(ink)
+  }
+  var body:some View {
+    let scale = CGFloat(ViewerAccessibility.percent(textScale))/100
+    DiagnosticReviewLayout(scale:scale) {
+      prompt.scaleEffect(scale,anchor:.topLeading)
+    }.contrast(contrast || systemContrast == .increased ? 1.18:1)
+  }
+}
+
+private extension UpdateSource {
+  var versions:String? {
+    guard let installed else { return nil }
+    if let latest,["available","unsupported"].contains(state) { return installed + " → " + latest }
+    return installed
+  }
+  var color:Color {
+    switch state {
+    case "available": return accent
+    case "failed","unsupported": return .orange
+    default: return soft
+    }
+  }
+  var statusSymbol:String {
+    switch state {
+    case "available": return "arrow.down.circle.fill"
+    case "failed","unsupported": return "exclamationmark.triangle"
+    case "current","ahead": return "checkmark.circle"
+    case "historical": return "clock"
+    default: return "questionmark.circle"
+    }
+  }
+  var timeLabel:String {
+    if let failedAt { return "Last attempt " + dateAt(failedAt).formatted(date:.abbreviated,time:.shortened) }
+    if let checkedAt { return "Checked " + dateAt(checkedAt).formatted(date:.abbreviated,time:.shortened) }
+    return ""
+  }
+}
+
+private struct UpdateOptions:View {
+  @ObservedObject var checks:DiagnosticsModel
+  let item:UpdateSource
+
+  @ViewBuilder private var buttons:some View {
+    if item.canCheck && !checks.historical {
+      Button("Check " + item.name + "…") { checks.request(.check(item)) }
+        .help("Check only this release source.")
+    }
+    if let address = item.guideURL {
+      Button(item.guideLabel,systemImage:"arrow.up.right.square") { checks.guide(item) }
+        .help("Open " + address.absoluteString + " on this Mac.")
+        .accessibilityHint("Opens the official site on this Mac.")
+    }
+    if !checks.historical,item.latest != nil,item.canDefer || item.deferredUntil != nil {
+      Button(item.deferredUntil == nil ? "Set aside for 24 hours":"Restore update") { checks.setAside(item) }
+        .help("Change how this version is shown on this Mac for " + checks.target.label + ".")
+    }
+  }
+
+  var body:some View {
+    VStack(alignment:.leading,spacing:8) {
+      if let date = item.deferredUntil,!item.app {
+        Text("Set aside until " + dateAt(date).formatted(date:.abbreviated,time:.shortened)).fontWeight(.medium)
+      }
+      if !item.detail.isEmpty { Text(verbatim:item.detail) }
+      if item.failedAt != nil && item.state != "failed" {
+        Label("The most recent release check failed.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+      }
+      if let latest = item.latest,["unknown","failed","ahead"].contains(item.state) {
+        Text("Last recorded public version · " + latest).monospacedDigit()
+      }
+      if !item.guidance.isEmpty && item.guidance != item.detail {
+        Text(verbatim:item.guidance).foregroundStyle(soft)
+      }
+      if !item.timeLabel.isEmpty { Text(verbatim:item.timeLabel).font(.caption).foregroundStyle(soft) }
+      ViewThatFits(in:.horizontal) {
+        HStack(spacing:9) { buttons }.fixedSize()
+        VStack(alignment:.leading,spacing:7) { buttons }
+      }.controlSize(.small).disabled(checks.busy)
+    }.font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+      .frame(maxWidth:.infinity,alignment:.leading)
+  }
+}
+
+private struct UpdateTool:View {
+  @ObservedObject var checks:DiagnosticsModel
+  let item:UpdateSource
+  @Binding var expanded:String?
+  @State private var hovered = false
+  private var selected:Bool { expanded == item.id }
+  private var label:String {
+    [item.name,item.versions,item.status].compactMap { $0 }.joined(separator:", ")
+  }
+
+  var body:some View {
+    VStack(alignment:.leading,spacing:0) {
+      Button { expanded = selected ? nil:item.id } label: {
+        HStack(spacing:12) {
+          AIAppMark(id:item.id,size:28)
+          Text(verbatim:item.name).fontWeight(.medium)
+          if let version = item.versions { Text(verbatim:version).monospacedDigit().foregroundStyle(soft) }
+          Spacer(minLength:8)
+          Label(item.status,systemImage:item.statusSymbol).font(.callout.weight(.medium)).foregroundStyle(item.color)
+          Image(systemName:selected ? "chevron.up":"chevron.down").font(.caption.weight(.semibold)).foregroundStyle(soft)
+        }.padding(.vertical,8).padding(.horizontal,8).contentShape(Rectangle())
+          .background(hovered || selected ? Color.primary.opacity(0.05):Color.clear,in:RoundedRectangle(cornerRadius:8))
+      }.buttonStyle(.plain).onHover { hovered = $0 }
+        .accessibilityLabel(Text(verbatim:label)).accessibilityValue(selected ? "Expanded":"Collapsed")
+        .accessibilityHint("Show update guidance and actions.")
+      if selected {
+        UpdateOptions(checks:checks,item:item).padding(.vertical,12).padding(.leading,47).padding(.trailing,8)
+      }
+    }
+  }
+}
+
+private struct UpdateHistory:View {
+  @ObservedObject var checks:DiagnosticsModel
+  let records:[UpdateRecord]
+  @State private var expanded = false
+  var body:some View {
+    DisclosureGroup("Download history",isExpanded:$expanded) {
+      VStack(alignment:.leading,spacing:10) {
+        ForEach(records) { item in
+          Divider()
+          HStack(alignment:.firstTextBaseline,spacing:12) {
+            VStack(alignment:.leading,spacing:5) {
+              Text(verbatim:item.title).fontWeight(.semibold)
+              Text(verbatim:item.asset + " · " + dateAt(item.at).formatted(date:.abbreviated,time:.shortened))
+                .font(.caption).foregroundStyle(soft).textSelection(.enabled)
+              if !item.detail.isEmpty { Text(verbatim:item.detail).font(.callout).fixedSize(horizontal:false,vertical:true) }
+            }
+            Spacer()
+            if item.canResume {
+              Button("Resume…") { checks.prepare(.resume,record:item) }
+                .accessibilityLabel("Resume AgentMeter \(item.version)")
+            }
+            if item.canDiscard {
+              Button("Discard…") { checks.prepare(.discard,record:item) }
+                .accessibilityLabel("Discard AgentMeter \(item.version)")
+            }
+          }.disabled(checks.busy)
+        }
+      }.padding(.top,6)
+    }
+  }
+}
+
+struct UpdateCenterView:View {
+  @ObservedObject var store:Store
+  @ObservedObject var checks:DiagnosticsModel
+  @State private var expanded:String?
+  @State private var other = false
+  @State private var deferred = false
+  @State private var appDetails = false
+
+  @ViewBuilder private func app(_ source:UpdateSource,report:DeveloperCheckReport) -> some View {
+    VStack(alignment:.leading,spacing:12) {
+      HStack(spacing:14) {
+        Image(nsImage:NSApplication.shared.applicationIconImage).resizable().scaledToFit()
+          .frame(width:54,height:54).accessibilityHidden(true)
+        VStack(alignment:.leading,spacing:4) {
+          HStack(alignment:.firstTextBaseline,spacing:9) {
+            Text("AgentMeter").font(.title2.weight(.semibold))
+            if let installed = source.versions { Text(verbatim:installed).monospacedDigit().foregroundStyle(soft) }
+          }
+          if let date = source.deferredUntil {
+            Label("Set aside until " + dateAt(date).formatted(date:.abbreviated,time:.shortened),systemImage:"clock")
+              .font(.callout.weight(.medium)).foregroundStyle(soft)
+          } else {
+            Label(source.status,systemImage:source.statusSymbol)
+              .font(.callout.weight(.medium)).foregroundStyle(source.color)
+          }
+        }
+        Spacer(minLength:4)
+        if let update = report.update,source.state == "available",source.latest == update.version,
+           source.deferredUntil == nil,!checks.historical {
+          if let saved = report.center?.history.first(where:{
+            $0.canResume && $0.id == update.resumeID && $0.digest == update.digest &&
+              $0.asset == update.asset && $0.version == update.version
+          }) {
+            Button("Resume update…") { checks.prepare(.resume,record:saved) }
+              .buttonStyle(.borderedProminent).disabled(checks.busy)
+          } else {
+            Button("Review update…") { checks.request(.package(update)) }.buttonStyle(.borderedProminent)
+              .disabled(checks.busy).help("Review the AgentMeter version, package and checksum before downloading.")
+          }
+        }
+      }
+      DisclosureGroup("Details & options",isExpanded:$appDetails) {
+        UpdateOptions(checks:checks,item:source).padding(.top,8)
+      }
+    }.padding(4).modifier(Panel())
+  }
+
+  @ViewBuilder private func list(_ items:[UpdateSource]) -> some View {
+    ForEach(items) { source in
+      if items.first?.id != source.id { Divider().padding(.leading,47) }
+      UpdateTool(checks:checks,item:source,expanded:$expanded)
+    }
+  }
+
+  private func center(_ value:UpdateCenterReport,report:DeveloperCheckReport) -> some View {
+    ScrollView {
+      VStack(alignment:.leading,spacing:14) {
+        HStack(spacing:12) {
+          VStack(alignment:.leading,spacing:4) {
+            Text(verbatim:checks.historical ? "Last known versions" : value.summary)
+              .font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            if checks.busy {
+              Text(verbatim:checks.progress).font(.callout).foregroundStyle(soft)
+            } else if checks.historical {
+              Text("Historical inventory · " + report.source).font(.callout).foregroundStyle(.orange)
+            } else if let checkedAt = value.checkedAt {
+              Text("Last release check " + dateAt(checkedAt).formatted(date:.abbreviated,time:.shortened))
+                .font(.callout).foregroundStyle(soft)
+            } else { Text(verbatim:report.source).font(.callout).foregroundStyle(soft) }
+          }
+          Spacer(minLength:4)
+          if checks.busy { ProgressView().controlSize(.small) }
+          if checks.historical || !value.canCheck {
+            Button("Recheck inventory",systemImage:"arrow.clockwise") { checks.recheck() }.disabled(checks.busy)
+          } else {
+            Button("Check all…",systemImage:"arrow.clockwise") { checks.request(.check(nil)) }
+              .buttonStyle(.borderedProminent).disabled(checks.busy)
+              .help("Review a check of the official release sources.")
+          }
+        }.padding(.vertical,3)
+        if !checks.outcome.isEmpty {
+          Text(verbatim:checks.outcome).textSelection(.enabled).fixedSize(horizontal:false,vertical:true).modifier(Panel())
+        }
+        if let note = value.note.isEmpty ? report.requirement:value.note {
+          Text(verbatim:note).font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
+        }
+        if let source = value.app { app(source,report:report) }
+        if !value.tools.isEmpty {
+          VStack(alignment:.leading,spacing:5) {
+            Text("Detected tools").font(.headline).accessibilityAddTraits(.isHeader).padding(.bottom,3)
+            list(value.tools)
+          }.modifier(Panel())
+        }
+        let postponed = value.deferred.filter { !$0.app }
+        if !postponed.isEmpty || !value.other.isEmpty || !value.history.isEmpty {
+          VStack(alignment:.leading,spacing:10) {
+            if !postponed.isEmpty {
+              DisclosureGroup("Set aside · \(postponed.count)",isExpanded:$deferred) { list(postponed) }
+            }
+            if !value.other.isEmpty {
+              DisclosureGroup("Unverified tools · \(value.other.count)",isExpanded:$other) {
+                Text("These tools have no verified installation in this report.").font(.callout).foregroundStyle(soft)
+                  .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,6)
+                list(value.other)
+              }
+            }
+            if !value.history.isEmpty { UpdateHistory(checks:checks,records:value.history) }
+          }.modifier(Panel())
+        }
+      }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,4)
+    }
+  }
+  var body:some View {
+    if let report = checks.report,let value = report.center { center(value,report:report) }
+    else if checks.busy { ProgressView(checks.progress).frame(maxWidth:.infinity,maxHeight:.infinity) }
+    else {
+      ContentUnavailableView("Update Center unavailable",systemImage:"arrow.down.circle",
+        description:Text("Read the inventory again or check access to the selected computer."))
+    }
+  }
+}
+
+private struct DiagnosticReadingView:View {
+  @ObservedObject var store:Store
+  let row:DeveloperCheckReport.Row
+  @Binding var expanded:String?
+  private var selected:Bool { row.id == expanded }
+  private var tone:Color {
+    switch row.state {
+    case "ok": return accent
+    case "warning","update": return .orange
+    default: return soft
+    }
+  }
+  private var symbol:String {
+    switch row.state {
+    case "ok": return "checkmark.circle"
+    case "warning": return "exclamationmark.triangle"
+    case "update": return "arrow.down.circle"
+    case "info": return "info.circle"
+    default: return "questionmark.circle"
+    }
+  }
+  var body:some View {
+    VStack(alignment:.leading,spacing:6) {
+      Button { expanded = selected ? nil:row.id } label: {
+        HStack(alignment:.firstTextBaseline,spacing:10) {
+          Image(systemName:symbol).foregroundStyle(tone).frame(width:18)
+          Text(verbatim:row.title).fontWeight(.medium)
+          Spacer(minLength:8)
+          Text(verbatim:row.value).monospacedDigit().multilineTextAlignment(.trailing).foregroundStyle(tone)
+          Image(systemName:selected ? "chevron.up":"chevron.down").font(.caption).foregroundStyle(soft)
+        }.padding(.vertical,6).contentShape(Rectangle())
+      }.buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim:[row.title,row.value,row.state].joined(separator:", ")))
+        .accessibilityValue(selected ? "Expanded":"Collapsed")
+      if selected {
+        let issue = DiagnosticNotice(row)
+        VStack(alignment:.leading,spacing:6) {
+          if !row.note.isEmpty { Text(verbatim:row.note).foregroundStyle(soft).textSelection(.enabled) }
+          if let next = row.next,!next.isEmpty,next != row.note { Text(verbatim:next).textSelection(.enabled) }
+          if let label = issue.actionTitle,issue.target != "system" {
+            Button(label) { issue.inspect(on:store) }.controlSize(.small)
+          }
+        }.font(.callout).fixedSize(horizontal:false,vertical:true).padding(.leading,28).padding(.bottom,8)
+      }
+    }
+  }
+}
+
+struct DiagnosticSystemView:View {
+  @ObservedObject var store:Store
+  @ObservedObject var checks:DiagnosticsModel
+  @State private var expanded:String?
+  @State private var more = false
+
+  private func group(_ title:String,rows:[DeveloperCheckReport.Row]) -> some View {
+    VStack(alignment:.leading,spacing:5) {
+      Label(title,systemImage:title == "Drivers" ? "cpu" : title == "Collector" ? "waveform.path.ecg":"desktopcomputer")
+        .font(.headline).padding(.bottom,4).accessibilityAddTraits(.isHeader)
+      ForEach(rows) { row in
+        if rows.first?.id != row.id { Divider().padding(.leading,28) }
+        DiagnosticReadingView(store:store,row:row,expanded:$expanded)
+      }
+    }.modifier(Panel())
+  }
+  var body:some View {
+    VStack(alignment:.leading,spacing:10) {
+      HStack(spacing:12) {
+        VStack(alignment:.leading,spacing:4) {
+          Text(verbatim:checks.historical ? "Historical readings" : checks.report?.health?.title ?? "System & drivers")
+            .font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+          if let source = checks.report?.source {
+            Text(verbatim:source).foregroundStyle(soft).font(.callout).fixedSize(horizontal:false,vertical:true)
+          }
+        }
+        Spacer()
+        DiagnosticActions(checks:checks)
+      }
+      if let report = checks.report {
+        ScrollView {
+          VStack(alignment:.leading,spacing:12) {
+            if let requirement = report.requirement {
+              Text(verbatim:requirement).font(.callout).foregroundStyle(soft)
+            }
+            ForEach(["System","Drivers","Collector"],id:\.self) { section in
+              let rows = report.systemRows.filter { $0.section == section }
+              if !rows.isEmpty { group(section,rows:rows) }
+            }
+            if report.systemRows.isEmpty {
+              Text("No system measurements in this report.").foregroundStyle(soft)
+            }
+            if !report.notes.isEmpty {
+              DisclosureGroup("About these checks",isExpanded:$more) {
+                VStack(alignment:.leading,spacing:8) {
+                  ForEach(report.notes.indices,id:\.self) { i in Text(verbatim:report.notes[i]) }
+                }.font(.callout).foregroundStyle(soft).frame(maxWidth:.infinity,alignment:.leading).padding(.top,8)
+              }
+            }
+          }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,4)
+        }
+      } else { Spacer() }
+    }
   }
 }
 #endif

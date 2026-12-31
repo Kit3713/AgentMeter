@@ -91,7 +91,8 @@ import SwiftUI
   }
 
   @MainActor static func capture(_ name: String, _ content: AnyView, destination: URL, padding:CGFloat = 16,
-                                 sizes: [(String, Int, Int)] = [("narrow", 760, 650), ("wide", 1100, 800)]) throws {
+                                 sizes: [(String, Int, Int)] = [("narrow", 760, 650), ("wide", 1100, 800)],
+                                 prepare:(() throws -> Void)? = nil) throws {
     let frame = NSRect(x: -16000, y: -16000, width: 760, height: 650)
     let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
     let page = content.padding(padding).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -100,9 +101,15 @@ import SwiftUI
     window.contentView = view
     window.orderBack(nil)
     defer { window.orderOut(nil); window.contentView = nil }
+    var setup = prepare
     for (size, width, height) in sizes {
       window.setContentSize(NSSize(width: width, height: height))
       RunLoop.main.run(until: Date(timeIntervalSinceNow: size == "narrow" ? 1.2 : 0.3))
+      if let prepare = setup {
+        try prepare()
+        setup = nil
+        RunLoop.main.run(until:Date(timeIntervalSinceNow:0.35))
+      }
       view.layoutSubtreeIfNeeded()
       guard view.bounds.width == CGFloat(width), view.bounds.height == CGFloat(height) else {
         print("Preview \(name) measured \(view.bounds.size), expected \(width) × \(height)")
@@ -255,9 +262,28 @@ extension MachineDashboardPanels {
     let fixture = MachineDashboardPanels()
     for host in ["local","msi"] {
       let selected = fixture.dashboard(.diagnostics,machine:host == "local" ? nil:host)
-      let sheet = DeveloperChecksSheet(store:selected,target:DeveloperCheckTarget(selected)!)
-      try PanelPreviews.capture("developer-checks",AnyView(sheet),destination:destination,padding:0,sizes:[(host,780,552)])
+      for (name,section) in [("diagnostics",DiagnosticsDestination.overview),("updates",.updates),("system",.system)] {
+        selected.openDiagnostics(section)
+        try PanelPreviews.capture(name + "-" + host,AnyView(Dashboard(store:selected)),destination:destination,
+                                  padding:0,sizes:[("narrow",890,610),("wide",1120,830)])
+      }
+      selected.openDiagnostics(.overview)
+      try PanelPreviews.capture("app-access-" + host,AnyView(Dashboard(store:selected)),destination:destination,
+                                padding:0,sizes:[("narrow",890,610),("wide",1120,830)]) {
+        guard let checks = selected.diagnosticsController,checks.current,!checks.busy else {
+          throw PanelPreviews.Failure.records
+        }
+        checks.showPrivacy()
+      }
     }
+    let updateScreen = fixture.dashboard(.diagnostics,machine:nil)
+    updateScreen.openDiagnostics(.updates)
+    let localTarget = DeveloperCheckTarget(updateScreen)!
+    let checks = DiagnosticsModel(store:updateScreen,target:localTarget)
+    let report = DeveloperCheckReport(fixture.checks(remote:false),target:localTarget,at:fixture.now)!
+    let review = DiagnosticApproval(.package(report.update!),target:localTarget,at:fixture.now,expiry:nil)
+    try PanelPreviews.capture("update",AnyView(DiagnosticReviewView(checks:checks,review:review)),
+                              destination:destination,padding:0,sizes:[("review",562,350)])
     try watchdogPreviews(destination)
     let loads = Self.powerLoads(fixture.now)
     guard let energy = PowerPresentation.history(loads,from:fixture.now+1-3600,until:fixture.now+1) else {

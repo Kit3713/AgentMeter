@@ -37,7 +37,7 @@ enum EngineRouter {
     "storage": StorageCommand.help,
     "diagnose": ProcessReport.guide,
     "doctor": DeveloperDiagnostics.help,
-    "update": UpdateCommand.help,
+    "update": UpdateCommand.help + "\n" + UpdateCenter.help,
     "incidents": DiagnosticsCommand.help,
     "lab": LabCommand.help,
     "finance": FinanceCommand.help,
@@ -108,7 +108,9 @@ enum EngineRouter {
     case "analytics": return try AnalyticsCommand.run(flags, now:now)
     case "days": return try ActivityDays.run(args,now:now)
     case "doctor": return try DeveloperDiagnostics.run(flags,now:now)
-    case "update": return try UpdateCommand.run(flags,now:now)
+    case "update":
+      if UpdateCenter.manages(flags) { return try UpdateCenter.command(flags,now:now) }
+      return try UpdateCommand.run(flags,now:now)
     case "tree": return try ExecutionCommand.run(flags, now:now)
     case "quotas": return try QuotaCommand.run(flags, now:now)
     case "wait": return try QuotaWait.run(flags, now:now)
@@ -210,7 +212,7 @@ enum EngineRouter {
       if name == "savings" { return SavingsCommand.table(result) }
       if name == "days" { return ActivityDays.text(result) }
       if name == "doctor" { return DeveloperDiagnostics.text(result) }
-      if name == "update" { return UpdateCommand.text(result) }
+      if name == "update" { return result["updateCenter"] != nil ? UpdateCenter.text(result) : UpdateCommand.text(result) }
       if name == "power" { return PowerCommand.text(result) }
       if name == "timer" { return TimerCommand.table(result) }
       if name == "prices", let catalog = result["rates"] as? [String:[Double]] {

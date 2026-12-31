@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine.h"
+#include "diagnosticwidgets.h"
 
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
@@ -86,6 +87,7 @@ public:
         table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
         table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
         table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+        Dashboard::Diagnostics::IncidentItem::attach(table);
         table->setMinimumHeight(108);
         layout->addWidget(table, 1);
         table->hide();
@@ -178,15 +180,6 @@ protected:
     {
         ++generation;
         QWidget::hideEvent(event);
-    }
-
-    void resizeEvent(QResizeEvent *event) override
-    {
-        QWidget::resizeEvent(event);
-        // Values always remain visible in the selected row's detail area.
-        const int em = fontMetrics().horizontalAdvance('M');
-        table->setColumnHidden(3, width() < 61 * em);
-        table->setColumnHidden(2, width() < 48 * em);
     }
 
 private:
@@ -282,10 +275,11 @@ private:
                 if (i > 1) cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
                 table->setItem(index, i, cell);
             }
+            Dashboard::Diagnostics::IncidentItem::describe(table,index,row.value("severity").toString());
             if (row.value("id").toString() == previous) preferred = index;
             ++index;
         }
-        if (!rows.isEmpty()) table->setCurrentCell(preferred, 0);
+        if (!rows.isEmpty()) table->setCurrentCell(preferred, 1);
         table->setVisible(!rows.isEmpty());
         inspect();
         message(rows.isEmpty() ? page.value("empty").toString() : QString());

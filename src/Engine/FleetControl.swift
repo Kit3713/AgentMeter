@@ -35,6 +35,7 @@ enum FleetControlCommand {
     watch rules with both timers and insights access. Timer names stay on the reporter.
     agentmeter manage inspect HOST doctor [--source cached|live] [--json]
     Inspect installed versions and system capabilities with insights access.
+    Explicit AI app detail also requires ai-privacy on 0.9.2 or newer.
     Only the controller can request a version catalog refresh.
     Finance --plan-windows requires --source live and both costs and insights.
     It adds masked subscription windows from saved readings. No report is cached.
@@ -94,6 +95,7 @@ enum FleetControlCommand {
     Enroll only a live, direct SSH registration. The channel requires a separately
     provisioned restricted SSH key bound to the controller ID on the target.
     Observer permits history, usage, details and separate storage, insights and costs reads.
+    Private AI app review requires explicit insights,ai-privacy access.
     A report grant cannot run scans, start an audit or change settings.
     Operator permits configuration, maintenance, runtime and separately granted actions.
     Timer reads require timers. Timer changes require timers,timer-control.

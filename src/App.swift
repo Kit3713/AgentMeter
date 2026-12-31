@@ -196,7 +196,7 @@ struct RootView: View {
     show()
   }
   @objc private func nextSection(_ item:NSMenuItem) { store.cycleSection(item.tag) }
-  @objc private func closeInspector() { store.goBack() }
+  @MainActor @objc private func closeInspector() { store.goBack() }
   @objc private func findSession() {
     guard !store.setup else { return }
     store.requestSessionSearch()
@@ -215,8 +215,9 @@ struct RootView: View {
       return !store.setup && store.canFindSession
     }
     if item.action == #selector(closeInspector) {
-      item.title = store.previousReport == nil ? "Back to Dashboard" : "Previous Report"
-      return !store.setup && (store.inspector != nil || store.fleetTools != nil || store.previousReport != nil)
+      let privacy = store.diagnosticsController?.privacyVisible == true && store.diagnosticsController?.current == true
+      item.title = privacy ? "Back to Diagnostics" : store.previousReport == nil ? "Back to Dashboard" : "Previous Report"
+      return !store.setup && (privacy || store.inspector != nil || store.fleetTools != nil || store.previousReport != nil)
     }
     return item.action != #selector(savePanel) || store.settings.bool(forKey: "desktopPanel")
   }
