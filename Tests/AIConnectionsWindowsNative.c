@@ -74,10 +74,9 @@ static bool exercise(int32_t pid,uint64_t born,int family) {
     // wildcard. Nothing connects to this listener, even on the same host.
     int bound;
     if (ipv6) {
-        const struct in6_addr loopback=IN6ADDR_LOOPBACK_INIT;
         struct sockaddr_in6 local={0};
         local.sin6_family=AF_INET6;
-        local.sin6_addr=loopback;
+        local.sin6_addr.s6_addr[15]=1;  // ::1, independent of the SDK's aggregate initializer
         bound=bind(listener,(const struct sockaddr *)&local,sizeof(local));
     } else {
         struct sockaddr_in local={0};

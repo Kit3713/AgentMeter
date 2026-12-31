@@ -285,7 +285,7 @@ jobs:
           if ($problems.Count) { throw ($problems -join [Environment]::NewLine) }
       - if: failure() && runner.os == 'Windows'
         shell: pwsh
-        run: Get-ChildItem build-desktop/preview-*.txt | Get-Content
+        run: if (Test-Path build-desktop) { Get-ChildItem build-desktop/preview-*.txt | Get-Content }
       - uses: actions/upload-artifact@v4
         if: success() || (failure() && hashFiles('build-desktop/preview-*.png') != '')
         with:
