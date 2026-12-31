@@ -271,7 +271,7 @@ class Window : public QWidget {
             if (!values.isEmpty()) for (auto m=values.last().first/60+1;m<t/60;++m) values.append({m*60,-1});
             values.append({t,n<0 ? -1. : n/(cpuMetric?10.:1048576.)});
         }
-        fleetChart->set(values,cpuMetric?"%":field==2?" MiB":" MiB/s","Reported hour · Arrow keys show local time");
+        fleetChart->set(values,cpuMetric?"%":field==2?" MiB":" MiB/s","Reported hour · Arrow keys show local time",{0,60});
         for (QWidget *w : QList<QWidget*>{fleetHost,fleetField,fleetChart}) w->setVisible(!points.isEmpty());
     }
     struct FleetView {
@@ -3671,19 +3671,19 @@ public:
             }
             if (k==0) note=reading(1,data)+" excluding reads";
             if (k==4 && data.impact.value("cpuPct").isDouble()) {
-                const int cores=qMax(1,QThread::idealThreadCount());
-                note=QString("%1 of %2 cores").arg(data.impact.value("cpuPct").toDouble()*cores/100,0,'f',2).arg(cores);
+                const int cores=sampledCores(data.impact);
+                const auto share=data.impact.value("cpuPctRaw").toDouble(data.impact.value("cpuPct").toDouble());
+                note=QString("%1 of %2 cores").arg(share*cores/100,0,'f',2).arg(cores);
             }
             if (k==5) note=reading(8,data)+(reading(8,data)=="1" ? " linked process" : " linked processes");
-            if (k==31) note="Last full 60 minutes";
+            if (k==31) note="60 complete minutes";
             if (k==26) note=QString("%1 / %2 priced").arg(data.all.priced).arg(data.all.records);
             if (k==12 || k==13) note="Reported records only";
             if (k==6 || k==7) {
                 const int sampled = data.impact.value(k==6 ? "readSamples" : "writeSamples").toInt();
                 note = QString("%1 / %2 measured").arg(sampled).arg(reading(8,data));
             }
-            const auto title = quotas && i==1 ? QString("Next hour") : fields.at(k);
-            setReading(i, title, reading(k,data), note);
+            setReading(i, fields.at(k), reading(k,data), note);
         }
         arrangeReadings();
     }
@@ -4016,7 +4016,8 @@ public:
             return failure(__LINE__);
         period->setCurrentIndex(0);
         navigate(Page::Quotas);
-        if (!cards[1]->text().contains("Next hour") || !cards[3]->text().contains("API estimate")) return failure(__LINE__);
+        if (!cards[1]->text().contains("Previous hour") || !cards[1]->text().contains("60 complete minutes") ||
+            !cards[3]->text().contains("API estimate")) return failure(__LINE__);
         navigate(Page::Agents);
         if (!exerciseMachines(s,resource)) return failure(__LINE__);
         customize();
@@ -4104,6 +4105,7 @@ int selfTest()
     if (verified.value("integrity") != "ok") return 40;
     if (!ReporterSetupPanels::run(s.engineContext)) return 61;
     QJsonArray points;
+    s.engineImpact={}; // This usage-only fixture has no paired process sample.
     auto host=Fleet::report(s,"test-node",1.0);
     // The last hour can cross local midnight. Earlier resource samples
     // cannot carry a later day's allowance or token totals.
@@ -4193,6 +4195,8 @@ int selfTest()
     // two-second interval used by the synthetic rates above.
     s.sampleSeconds = 2;
     s.impact = impact;
+    s.impact["cores"]=16;
+    s.engineImpact={}; // Discard the usage reader's unpaired baseline.
     const auto now = s.now;
     QJsonObject limits;
     Limits::observe(limits,1,10080,20,now+9000,now,"test","Ultra");
@@ -4243,6 +4247,7 @@ int selfTest()
             populated.sessions.size() < s.sessions.size()+4) return 57;
         populated.sampleSeconds = s.sampleSeconds;
         populated.impact = s.impact;
+        populated.engineImpact = s.engineImpact;
         populated.quotas = s.quotas;
         s = std::move(populated);
     }

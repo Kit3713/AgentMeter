@@ -19,6 +19,18 @@ public func timedRate(_ tokens: Int64, _ milliseconds: Int64) -> Int64 {
   roundedRatio(tokens, 1000, milliseconds)
 }
 
+// Sum native durations before rounding a rate. Keep the signed nanosecond
+// correction separate so a large archive never accumulates raw ns in Int.
+@_cdecl("am_engine_v1_timed_rate_precise")
+public func preciseTimedRate(_ tokens:Int64, _ milliseconds:Int64, _ correction:Int64) -> Int64 {
+  guard milliseconds >= 0 else { return -1 }
+  if correction == 0 { return timedRate(tokens,milliseconds) }
+  let (ns,overflow) = milliseconds.multipliedReportingOverflow(by:1_000_000)
+  let (total,tooLarge) = ns.addingReportingOverflow(correction)
+  guard !overflow, !tooLarge else { return -1 }
+  return roundedRatio(tokens,1_000_000_000,total)
+}
+
 // LM Studio reports a rate per request. Its arithmetic mean is distinct
 // from total tokens / total evaluation time. Input unit is milli-tokens/s.
 @_cdecl("am_engine_v1_reported_rate")
@@ -56,11 +68,22 @@ public func engineABIVersion() -> UInt32 { 1 }
 struct TimedTokens {
   let count: Int
   let milliseconds: Int
-  var rate: Int { Int(timedRate(Int64(count), Int64(milliseconds))) }
+  let adjustmentNS: Int
+  var durationMS: Double { Double(milliseconds) + Double(adjustmentNS)/1_000_000 }
+  var rate: Int { Int(preciseTimedRate(Int64(count),Int64(milliseconds),Int64(adjustmentNS))) }
 
   init?(prefill: Bool, counts: Counts) {
+    let key = prefill ? "prefill" : "eval"
     guard let fields = counts.telemetry,
-          let ms = fields[prefill ? "prefill-ms" : "eval-ms"], ms > 0 else { return nil }
+          let ms = fields[key+"-ms"], ms >= 0 else { return nil }
+    // Native durations are split into the existing nearest-ms field and
+    // their positive ns remainder. A remainder >= 0.5 ms rounded up.
+    if let remainder = fields[key+"-nanos"] {
+      guard (1..<1_000_000).contains(remainder), ms <= 86_400_000 else { return nil }
+      adjustmentNS = remainder < 500_000 ? remainder : remainder - 1_000_000
+      guard ms < 86_400_000 || adjustmentNS < 0 else { return nil }
+    } else { adjustmentNS = 0 }
+    guard ms > 0 || adjustmentNS > 0 else { return nil }
     if prefill {
       if let explicit = fields["prefill-count"], explicit < 0 { return nil }
       count = Int(prefillTokens(Int64(fields["prefill-count"] ?? -1),

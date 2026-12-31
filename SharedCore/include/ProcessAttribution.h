@@ -108,10 +108,21 @@ static inline bool am_process_seconds(double seconds) {
 }
 static inline double am_process_interval(double seconds, double wallDelta) {
     const double drift = wallDelta - seconds;
-    return am_process_seconds(seconds) && drift >= -2 && drift <= 2 ? seconds : 0;
+    return am_process_seconds(seconds) && wallDelta >= 0 && drift >= -2 && drift <= 2 ? seconds : 0;
 }
 static inline bool am_process_skew(double cpu, double system) {
     return cpu > 100 || (system >= 0 && cpu > system + 3);
+}
+
+// Busy and total are cumulative ticks over the same CPUs. An idle counter
+// can move backwards (including Linux iowait). That leaves an unusable
+// denominator for this pair, not evidence of a fully occupied host.
+static inline double am_host_cpu_percent(double old_busy, double old_total,
+                                         double busy, double total) {
+    if (!(old_busy >= 0 && old_total >= old_busy && busy >= old_busy &&
+          total > old_total && total >= busy && total <= DBL_MAX)) return -1;
+    const double active = busy - old_busy, elapsed = total - old_total;
+    return active <= elapsed ? (active / elapsed) * 100.0 : -1;
 }
 
 // A positive PID and stable birth are necessary to pair counter samples.

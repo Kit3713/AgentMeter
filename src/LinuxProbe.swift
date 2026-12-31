@@ -77,6 +77,7 @@ final class LinuxProbe {
         if !excluded { complete = false }
         continue
       }
+      if counter.born == 0 || counter.parent < 0 { complete = false }
       result[pid] = counter
     }
     return (result,complete && result[Int(getpid())] != nil)
@@ -116,10 +117,9 @@ final class LinuxProbe {
   private func systemCPU() -> Double? {
     let next = text("/proc/stat").flatMap(Self.hostTicks)
     defer { priorCPU = next }
-    guard let next, let priorCPU, next.total > priorCPU.total, next.busy >= priorCPU.busy else {
-      return nil
-    }
-    return min(100, 100 * (next.busy - priorCPU.busy) / (next.total - priorCPU.total))
+    guard let next, let priorCPU else { return nil }
+    let used = am_host_cpu_percent(priorCPU.busy,priorCPU.total,next.busy,next.total)
+    return used >= 0 ? used : nil
   }
 
   static func diskBytes(_ raw:String) -> (read:Int,write:Int)? {
@@ -143,11 +143,12 @@ final class LinuxProbe {
       return kb * 1024
     }
     let physical = bytes("MemTotal") ?? Int(clamping: ProcessInfo.processInfo.physicalMemory)
+    let available = bytes("MemAvailable").flatMap { $0 <= physical ? $0 : nil }
     let (records,complete) = counters()
     let load = Load(t: now, seconds: dt, cores: cores, physical: physical,
       systemCPU: system, swap: diffCounter(bytes("SwapTotal"), bytes("SwapFree")),
       thermal: "Unknown", diskRead: disk.read, diskWrite: disk.write, direct: nil, children: nil, other: nil,
-      visible: records.count, sampled: 0, availableMemory: bytes("MemAvailable"),
+      visible: records.count, sampled: 0, availableMemory: available,
       processScopeComplete:complete,serviceMetrics:serviceMetrics)
     var impact = tracker.update(records, load: load, monitor: Int(getpid()), children: children, extra: extra,
                                 pairedIO:storage.tasks)

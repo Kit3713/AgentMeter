@@ -23,6 +23,7 @@ enum FleetCapability: String, Codable, CaseIterable {
   // acquires permission to read a new family of reports.
   case storage, insights, costs, timers
   case aiPrivacy = "ai-privacy"
+  case toolUpdates = "tool-updates"
   case timerControl = "timer-control"
   case storageControl = "storage-control", costControl = "costs-control"
   case storagePurge = "storage-purge"
@@ -61,7 +62,7 @@ struct FleetGrant: Codable, Equatable {
       (!allow.contains(.archiveControl) || allow.contains(.indexControl)) &&
       (!allow.contains(.costControl) || allow.contains(.costs)) &&
       (!allow.contains(.financeRestore) || allow.contains(.costControl)) &&
-      (allow.isDisjoint(with:[.indexControl,.incidentControl,.aiPrivacy]) || allow.contains(.insights)) &&
+      (allow.isDisjoint(with:[.indexControl,.incidentControl,.aiPrivacy,.toolUpdates]) || allow.contains(.insights)) &&
       (1...4_102_444_800).contains(expires)
   }
 
@@ -70,28 +71,30 @@ struct FleetGrant: Codable, Equatable {
   }
 }
 
-// Keep the optional disclosure outside the original permission array. An
+// Keep the optional grants outside the original permission array. An
 // older reporter can still read the policy. Re-saving it there safely drops
 // this opt-in. A prior Insights grant never acquires it on upgrade.
 extension FleetGrant {
-  private enum CodingKeys:String,CodingKey { case role,allow,revision,expires,aiPrivacy }
+  private enum CodingKeys:String,CodingKey { case role,allow,revision,expires,aiPrivacy,toolUpdates }
   init(from decoder:Decoder) throws {
     let raw = try decoder.container(keyedBy:CodingKeys.self)
     var scopes = try raw.decode(Set<FleetCapability>.self,forKey:.allow)
-    guard !scopes.contains(.aiPrivacy) else {
-      throw DecodingError.dataCorruptedError(forKey:.allow,in:raw,debugDescription:"Use the separate AI privacy choice.")
+    guard scopes.isDisjoint(with:[.aiPrivacy,.toolUpdates]) else {
+      throw DecodingError.dataCorruptedError(forKey:.allow,in:raw,debugDescription:"Use the separate optional permissions.")
     }
     if try raw.decodeIfPresent(Bool.self,forKey:.aiPrivacy) == true { scopes.insert(.aiPrivacy) }
+    if try raw.decodeIfPresent(Bool.self,forKey:.toolUpdates) == true { scopes.insert(.toolUpdates) }
     self.init(role:try raw.decode(FleetRole.self,forKey:.role),allow:scopes,
               revision:try raw.decode(String.self,forKey:.revision),expires:try raw.decode(Int.self,forKey:.expires))
   }
   func encode(to encoder:Encoder) throws {
     var raw = encoder.container(keyedBy:CodingKeys.self)
     try raw.encode(role,forKey:.role)
-    try raw.encode(allow.subtracting([.aiPrivacy]),forKey:.allow)
+    try raw.encode(allow.subtracting([.aiPrivacy,.toolUpdates]),forKey:.allow)
     try raw.encode(revision,forKey:.revision)
     try raw.encode(expires,forKey:.expires)
     if allow.contains(.aiPrivacy) { try raw.encode(true,forKey:.aiPrivacy) }
+    if allow.contains(.toolUpdates) { try raw.encode(true,forKey:.toolUpdates) }
   }
 }
 

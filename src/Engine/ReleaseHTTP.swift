@@ -17,7 +17,20 @@ enum ReleaseHTTP {
     "llama.cpp":"https://api.github.com/repos/ggml-org/llama.cpp/releases/latest",
     "vllm":"https://pypi.org/pypi/vllm/json",
     "mlx-lm":"https://pypi.org/pypi/mlx-lm/json",
-    "lmstudio":"https://lmstudio.ai/download"
+    "lmstudio":"https://lmstudio.ai/download",
+    "antigravity":"https://formulae.brew.sh/api/cask/antigravity.json",
+    "antigravity-ide":"https://formulae.brew.sh/api/cask/antigravity-ide.json",
+    "agy":"https://formulae.brew.sh/api/cask/antigravity-cli.json",
+    "grok":"https://formulae.brew.sh/api/cask/grok-build.json",
+    "claude-desktop":"https://formulae.brew.sh/api/cask/claude.json",
+    "chatgpt":"https://formulae.brew.sh/api/cask/chatgpt.json",
+    "gemini-desktop":"https://formulae.brew.sh/api/cask/google-gemini.json",
+    "vscode":"https://update.code.visualstudio.com/api/releases/stable",
+    "opencode":"https://registry.npmjs.org/@opencode%2fcli/latest",
+    "zed":"https://api.github.com/repos/zed-industries/zed/releases/latest",
+    "copilot":"https://api.github.com/repos/github/copilot-cli/releases/latest",
+    "gpt4all":"https://api.github.com/repos/nomic-ai/gpt4all/releases/latest",
+    "cursor":"https://cursor.com/api/download?platform=darwin-arm64&releaseTrack=stable"
   ]
   static let assets = ["macOS-arm64.zip","macOS-arm64.pkg","Windows-x64-Setup.exe",
                        "Windows-x64-CLI.zip","Linux-x86_64.AppImage","Linux-x86_64-CLI.tar.gz"]

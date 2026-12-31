@@ -347,7 +347,8 @@ extension MachineReport {
     for i in sources.indices where sources[i].enabled && sources[i].kind<4 {
       for minutes in [300,10080] {
         let uncapped=minutes==300 && meter.noFiveHourCap(i,at:timestamp) != nil
-        guard let q=meter.limit(i,uncapped ? 10080 : minutes), q.valid(timestamp) else { continue }
+        guard let q=meter.limit(i,uncapped ? 10080 : minutes), q.valid(timestamp),
+              meter.matchesQuotaBinding(q),q.time <= meter.updated+5 else { continue }
         var row=["sourceIndex":Double(sources[i].kind),"minutes":Double(minutes),"observed":Double(q.time),"reset":Double(q.reset)]
         if uncapped { row["uncapped"]=1 } else { row["usedPct"]=q.used; row["remainingPct"]=q.leftPct }
         add("quotas",family(i),row,account:i,pace:uncapped ? nil : meter.pace(i,minutes,at:timestamp))
@@ -690,12 +691,13 @@ enum FleetHub {
         switch group {
         case "hosts":
           var fields:[String:Any]=["fresh":r.fresh(now),"platform":r.platform,"details":r.readings != nil]
+          if r.routePaused { fields["paused"] = true }
           fields["machineID"] = r.machineID
           fields["agentMeterVersion"] = r.agentMeterVersion
           fields["aiCPUPercent"]=r.aiCPUPercent; fields["memoryBytes"]=r.aiMemoryBytes
           fields["agents"]=r.tools?.reduce(0){$0+$1.agents}
           if r.tools != nil || r.tokens != nil {
-            let usage = FleetSummary([r],now:r.timestamp)
+            let usage = r.observedSummary
             fields["tokens"]=usage.tokens; fields["cached"]=usage.cached
             fields["cacheKnown"]=usage.cacheKnown; fields["records"]=usage.records
           }
@@ -716,6 +718,10 @@ enum FleetHub {
             append(fields,Double(t.total))
           }
         case "diagnostics":
+          if r.routePaused {
+            append(["metric":"coverage","unit":"status","state":"paused","paused":true],5)
+            continue
+          }
           for finding in r.diagnostics(at:now) {
             var fields=finding.fields(detailed)
             let route=inventory.connections[r.id.lowercased()] ?? ""

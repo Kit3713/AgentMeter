@@ -60,6 +60,11 @@ enum FleetControlCommand {
     agentmeter manage approve-update VERSION [--manifest DIGEST --apply]   Review a staged Linux CLI slot
     agentmeter manage withdraw-update VERSION [--apply]  Withdraw local package approval
     agentmeter manage preview HOST interval 60..900 | suspend | resume | activate VERSION
+    agentmeter manage preview HOST update-tool TOOL_ID [--expected-id MACHINE]
+    Review a supported tool updater on a direct 0.9.3 or newer reporter.
+    First read manage inspect HOST doctor --source live. Administrator access
+    with insights,tool-updates is required. Applying starts the updater.
+    Recheck the installed version afterward. No automatic rollback is available.
     agentmeter manage preview HOST load MODEL | unload INSTANCE    LM Studio maintenance only
     agentmeter manage preview HOST write-budget TB|off
     agentmeter manage preview HOST health-schedule 6|24|off | footprint-schedule 6|24|off
@@ -91,6 +96,7 @@ enum FleetControlCommand {
     agentmeter manage status HOST REQUEST
     agentmeter manage recover HOST REQUEST   Preview an inverse operation
     Use @local in place of HOST for changes on this computer, after grant self.
+    The update-tool action is for a separate installation. Use update locally.
     Identity --apply creates an opaque installation ID for new reports. It grants no rights.
     Enroll only a live, direct SSH registration. The channel requires a separately
     provisioned restricted SSH key bound to the controller ID on the target.

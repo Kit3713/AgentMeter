@@ -13,6 +13,10 @@ struct AIPrivacyEvidence:Codable,Equatable {
     "whisper":"Whisper","local":"Local AI","alpaca":"Alpaca","api":"API usage"]
   static let providers = Dictionary(uniqueKeysWithValues:names.map { ($0.value,$0.key) } + [("Gemini","gemini")])
   static let aliases = ["codex-desktop":"codex","claude-desktop":"claude"]
+  // Only inventory IDs. Never turn a desktop version into evidence of a
+  // CLI installation or treat an app's declared capability as a grant.
+  static let relatedTools = ["codex":["codex-desktop"],"claude":["claude-desktop"],
+                             "gemini":["gemini-desktop"],"antigravity":["antigravity-ide","agy"]]
   static let commandLine:Set<String> = ["codex","claude","gemini","grok","opencode"]
   static let models:Set<String> = ["ollama","lmstudio","llama.cpp","vllm","mlx-lm","gpt4all",
     "localai","koboldcpp","whisper","local","alpaca"]
@@ -127,14 +131,17 @@ struct AIPrivacyEvidence:Codable,Equatable {
       queried += use.tcpChecked ?? 0
       records += use.recorded?.records ?? 0
     }
+    if let networkAt {
+      guard queried > 0, let observedAt, (networkAt-90...networkAt+5).contains(observedAt) else { return false }
+    }
     return queried <= Int(AM_AI_TCP_LIMIT) && records <= AIPrivacyActivity.maxRecords
   }
 
   static func rate(_ total:Int?,seconds:Double) -> Int? {
     guard let bytes = total, (0...1_000_000_000_000_000).contains(bytes),
           (0.1...95).contains(seconds) else { return nil }
-    let value = Double(bytes)/seconds
-    return value <= 1e15 ? Int(value.rounded()) : nil
+    guard let value = perSecond(bytes,seconds), value <= 1_000_000_000_000_000 else { return nil }
+    return value
   }
 
   private mutating func services(_ ids:[String]) {
@@ -164,11 +171,15 @@ struct AIPrivacyEvidence:Codable,Equatable {
         if !host.partial || tool.children > 0 { use.children = tool.children }
         use.readBps = tool.readBps
         use.writeBps = tool.writeBps
-        use.partialIO = host.partial
+        // A group rate can be a subtotal of the processes with readable
+        // counters. The shared report omits the individual pair counts.
+        use.partialIO = host.partial ? true : nil
       }
       if tool.total > 0 {
         evidence.usageAt = host.timestamp
-        use.input = tool.input; use.output = tool.output; use.cached = tool.cacheReading.value
+        use.input = tool.input
+        use.output = tool.output
+        if !tool.cachePartial { use.cached = tool.cacheReading.value }
         use.dayKnown = host.usageDayStart != nil
       }
       if use.valid { evidence.activity[id] = use }
@@ -192,20 +203,7 @@ struct AIPrivacyEvidence:Codable,Equatable {
       #endif
     }
     if let meter = MachineReport.cachedMeter(now:now) {
-      for index in meter.today.indices where sources.indices.contains(index) {
-        let counts = meter.today[index], kind = sources[index].kind
-        guard let family = AIPrivacyActivity.family(kind),counts.total > 0 else { continue }
-        var use = evidence.activity[family] ?? Use()
-        use.dayKnown = true
-        func add(_ quantity:Int?,_ next:Int) -> Int? {
-          guard (0...1_000_000_000_000_000).contains(next), (quantity ?? 0) <= 1_000_000_000_000_000-next else { return nil }
-          return (quantity ?? 0)+next
-        }
-        use.input = add(use.input,counts.fresh)
-        use.output = add(use.output,counts.output)
-        if meter.cacheReads(index).value != nil { use.cached = add(use.cached,counts.cached) }
-        if use.valid { evidence.activity[family] = use; evidence.usageAt = meter.updated }
-      }
+      evidence.addUsage(meter)
     }
     if details,let records = try? AIPrivacyActivity.read(at:now) {
       for (family,report) in records { evidence.activity[family,default:Use()].recorded = report }
@@ -217,10 +215,45 @@ struct AIPrivacyEvidence:Codable,Equatable {
     return evidence
   }
 
+  mutating func addUsage(_ meter:Meter) {
+    // A partial cache subtotal cannot represent an entire family. Older
+    // evidence has no coverage field, so keep that figure unknown.
+    var missingCache = Set<String>()
+    var invalid = Set<String>()
+    for index in meter.today.indices where sources.indices.contains(index) && sources[index].enabled {
+      let counts = meter.today[index], kind = sources[index].kind
+      guard let family = AIPrivacyActivity.family(kind), !invalid.contains(family),
+            counts.fresh > 0 || counts.output > 0 || counts.cached > 0 else { continue }
+      var use = activity[family] ?? Use()
+      use.dayKnown = true
+      func add(_ quantity:Int?,_ next:Int) -> Int? {
+        guard (0...1_000_000_000_000_000).contains(next), (quantity ?? 0) <= 1_000_000_000_000_000-next else { return nil }
+        return (quantity ?? 0)+next
+      }
+      guard let input = add(use.input,counts.fresh), let output = add(use.output,counts.output) else {
+        invalid.insert(family)
+        activity[family] = nil
+        continue
+      }
+      use.input = input
+      use.output = output
+      let reading = meter.cacheReads(index)
+      if !missingCache.contains(family), !reading.partial, let value = reading.value,
+         let total = add(use.cached,value) { use.cached = total }
+      else { missingCache.insert(family); use.cached = nil }
+      if use.valid { activity[family] = use }
+    }
+    usageAt = activity.values.contains { $0.input != nil } ? meter.updated : nil
+  }
+
   mutating func add(_ impact:Impact,at now:Int,network:Bool) {
     let load = impact.load
     observedAt = load.t
     services((load.serviceMetrics ?? []).filter(\.valid).map(\.id))
+    guard impact.rows.allSatisfy({ $0.id > 0 }),
+          Set(impact.rows.map(\.id)).count == impact.rows.count else { return }
+    let completeInventory = load.processScopeComplete == true && impact.includeChildren != false &&
+      (load.linked ?? impact.rows.count) == impact.rows.count
     let classified = impact.rows.compactMap { row in Self.providers[row.provider].map { ($0,row) } }
     let groups = Dictionary(grouping:classified,by:{ $0.0 })
     for (id,items) in groups {
@@ -233,13 +266,13 @@ struct AIPrivacyEvidence:Codable,Equatable {
         use.helpers = Set(children.compactMap { Use.kind($0.name) }).sorted()
       }
       let complete = !rows.contains { $0.taskIOPartial == true || $0.read == nil || $0.written == nil }
-      use.partialIO = !complete || load.processScopeComplete != true || impact.includeChildren == false
+      use.partialIO = !complete || !completeInventory
       use.readBps = Self.rate(measuredSum(rows.map { $0.read }),seconds:load.seconds)
       use.writeBps = Self.rate(measuredSum(rows.map { $0.written }),seconds:load.seconds)
       if use.valid { activity[id] = use }
     }
     guard network,(now-90...now+5).contains(load.t) else { return }
-    checkConnections(classified,now:now)
+    checkConnections(classified,now:now,completeInventory:completeInventory)
   }
 }
 
@@ -249,7 +282,8 @@ extension AIPrivacyEvidence {
   /// Only the current, locally attributed processes are eligible. The
   /// adapter independently rechecks ownership and process lifetime. A
   /// reporter cannot submit a PID or choose a network destination.
-  mutating func checkConnections(_ grouped:[(String,ImpactRow)],now:Int,read:ConnectionReader = { values in
+  mutating func checkConnections(_ grouped:[(String,ImpactRow)],now:Int,completeInventory:Bool = true,
+                                 read:ConnectionReader = { values in
     let n = Int32(values.count)
     values.withUnsafeMutableBufferPointer { am_ai_connections($0.baseAddress,n) }
   }) {
@@ -284,7 +318,7 @@ extension AIPrivacyEvidence {
     }
     for id in Array(activity.keys) {
       guard var use = activity[id],let count = use.tcpChecked else { continue }
-      if count != use.processes || use.children == nil { use.tcpPartial = true }
+      if !completeInventory || count != use.processes || use.children == nil { use.tcpPartial = true }
       activity[id] = use
     }
   }

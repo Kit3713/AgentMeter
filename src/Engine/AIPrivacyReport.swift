@@ -16,6 +16,13 @@ struct AIPrivacyReport {
   var local:Bool { scope == "local" }
   var share:Bool { scope == "shared" }
   var actions:Bool { local && detailed && !historical && platform == FleetInspection.platformName }
+  private var currentProcesses:Bool {
+    guard !historical, let t = evidence.observedAt else { return false }
+    return (now-(share ? 150 : 90)...now+(share ? 10 : 5)).contains(t)
+  }
+  private func relatedInstallation(_ id:String) -> Bool {
+    (Evidence.relatedTools[id] ?? []).contains { tools[$0] != nil }
+  }
   var origin:String {
     if historical { return "Historical report" }
     switch scope {
@@ -112,7 +119,7 @@ struct AIPrivacyReport {
       rows.append(Self.row(title,"Check on device",text,"unknown",control:key))
     }
     let cli = Evidence.commandLine.contains(id)
-    let desktop = evidence.apps[bundle] != nil || !cli && !Evidence.models.contains(id)
+    let desktop = evidence.apps[bundle] != nil || relatedInstallation(id) || !cli && !Evidence.models.contains(id)
     let note:String
     switch platform {
     case "macOS":
@@ -152,20 +159,20 @@ struct AIPrivacyReport {
 
   private func networkRows(_ use:Evidence.Use) -> [Row] {
     guard let flags = use.tcp,let count = use.tcpChecked else {
-      guard use.processes != nil || use.service == true else { return [] }
+      guard (use.processes ?? 0) > 0 || use.service == true else { return [] }
       return [Self.row("Network activity","Unverified",share ? "Shared reports omit connection checks." :
         "An eligible process may have exited or may run under another user. Only TCP is checked.","unknown")]
     }
     var rows = [Row]()
     let other = flags & Int(AM_AI_TCP_OTHER) != 0
     let loopback = flags & Int(AM_AI_TCP_LOCAL) != 0
-    let partial = use.tcpPartial == true
+    let partial = use.tcpPartial == true || use.children == nil || count != use.processes
     let label = other ? (loopback ? "Local and non-loopback":"Non-loopback seen") :
       loopback ? "Loopback seen" : partial ? "Inconclusive":"None seen"
     var detail = "\(count) " + (count == 1 ? "process":"processes") + " checked"
     if let stamp = evidence.networkAt { detail += " · " + dateAt(stamp).formatted(date:.abbreviated,time:.shortened) }
     if partial { detail += " · Partial" }
-    detail += ". A connection can be inbound or outbound. It cannot establish what data moved."
+    detail += ". A connection can be inbound or outbound. A non-loopback peer can be on this same computer. Data transfer is unverified."
     rows.append(Self.row("Established TCP",label,detail,partial && !other && !loopback ? "unknown":"info"))
     if (use.childTCP ?? 0) & Int(AM_AI_TCP_OTHER) != 0 {
       rows.append(Self.row("Child connection","Non-loopback seen",
@@ -185,11 +192,11 @@ struct AIPrivacyReport {
   func activity(_ id:String) -> Row {
     let use = evidence.activity[id]
     var rows = [Row]()
-    if let n = use?.processes {
+    if let n = use?.processes, n > 0 {
       var value = n == 1 ? "1 process":"\(n) processes"
-      if let count = use?.children,count > 0 { value += " · \(count) " + (count == 1 ? "child":"children") }
+      if let count = use?.children,count > 0 { value += " · includes \(count) " + (count == 1 ? "child":"children") }
       let family = ["codex","claude"].contains(id)
-      var scope = family ? "Includes desktop and CLI processes linked to this family." : "Linked by the collector’s process and parent observations."
+      var scope = family ? "May include desktop and CLI processes linked to this family." : "Linked by the collector’s process and parent observations."
       if use?.children == nil { scope += " Child coverage is unknown." }
       rows.append(Self.row("Linked processes",value,scope))
     }
@@ -208,14 +215,17 @@ struct AIPrivacyReport {
       let reading = [inward,outward].compactMap { $0 }.joined(separator:" · ")
       var note = transfers ? "Windows counts files, networking and devices together. These values cannot measure an upload." :
         "Process storage counters cannot show file names, contents or a transfer destination."
+      if use.readBps == 0 || use.writeBps == 0 { note += " Whole-byte rates below 1 B/s can display as zero." }
       if use.partialIO == true { note += " Coverage is partial." }
+      else if use.partialIO == nil { note += " Per-process coverage is unknown." }
       rows.append(Self.row(transfers ? "Process transfers":"Storage activity",reading,note))
     }
     if let input = use?.input,let output = use?.output {
       var text = "\(input.formatted()) fresh input · \(output.formatted()) output"
       if let cached = use?.cached { text += " · \(cached.formatted()) cached" }
       let span = use?.dayKnown == true ? "since the reporter’s midnight" : "for the reported period"
-      var note = "Tokens \(span). Counts cannot measure network bytes or identify the content."
+      var note = "Recorded tokens \(span). Counts cannot measure network bytes or identify the content."
+      if use?.cached == nil { note += " Cache coverage is incomplete or unknown." }
       if let stamp = evidence.usageAt { note += " " + dateAt(stamp).formatted(date:.omitted,time:.shortened) + "." }
       rows.append(Self.row("Recorded context",text,note))
     }
@@ -224,7 +234,8 @@ struct AIPrivacyReport {
       rows.append(Self.row("Process evidence","No reading","Short runs, other users and unsupported launchers can be missed. Recheck while the app is active.","unknown"))
     }
     let clock = use?.processes != nil || use?.service == true ? evidence.observedAt : nil
-    let at = clock.map { "Captured " + dateAt($0).formatted(date:.abbreviated,time:.shortened)+" · " } ?? ""
+    let at = clock.map { (currentProcesses ? "Captured " : "Past sample · ") +
+      dateAt($0).formatted(date:.abbreviated,time:.shortened)+" · " } ?? ""
     return section("activity","Observed activity",at+"A snapshot can miss short connections, UDP and delegated work.",rows)
   }
 }
@@ -259,7 +270,10 @@ extension AIPrivacyReport {
       result["tokens"] = context
     }
     if let record = use.recorded {
-      result["requests"] = ["from":max(1,asOf-AIPrivacyActivity.window+1),"until":asOf+1,"latest":record.latest,
+      // An inventory check can take time. Local request selection uses the
+      // later review clock. A remote review keeps the reporter's cutoff.
+      let cutoff = local ? now : asOf
+      result["requests"] = ["from":max(1,cutoff-AIPrivacyActivity.window+1),"until":cutoff+1,"latest":record.latest,
         "limited":record.limited,"records":record.records,"counts":record.sums,"known":record.known] as Row
     }
     return result
@@ -268,9 +282,10 @@ extension AIPrivacyReport {
   private func item(_ id:String) -> Row? {
     guard let name = Evidence.names[id] else { return nil }
     let use = evidence.activity[id]
-    let active = !historical && (use?.processes != nil || use?.service == true)
+    let observed = (use?.processes ?? 0) > 0 || use?.service == true
+    let active = currentProcesses && observed
     let configured = ["configured","empty"].contains(evidence.settings[id]?["status"] ?? "")
-    let bundle = evidence.apps.keys.contains { (Evidence.aliases[$0] ?? $0) == id }
+    let bundle = relatedInstallation(id) || evidence.apps.keys.contains { (Evidence.aliases[$0] ?? $0) == id }
     guard tools[id] != nil || use != nil || configured || bundle else { return nil }
     let sections = detailed ? [settings(id),activity(id),permissions(id)] : []
     let facts = sections.flatMap { $0["rows"] as? [Row] ?? [] }
@@ -284,6 +299,9 @@ extension AIPrivacyReport {
     } else if active {
       status = "Observed"
       summary = use?.service == true ? "Runtime service observed":"Linked processes in the last sample"
+    } else if observed {
+      status = "Last seen"
+      summary = "Past process sample"
     } else if use?.input != nil || use?.recorded != nil {
       status = "Recorded"
       summary = use?.dayKnown == true ? "Usage since host midnight" : "Recorded usage"
@@ -292,7 +310,8 @@ extension AIPrivacyReport {
     } else {
       status = "Detected"; summary = "Installation metadata found"
     }
-    var app:Row = ["id":id,"name":name,"detected":true,"status":status,"summary":summary,"reviewCount":reviews.count,
+    let label = id == "gemini" && relatedInstallation(id) ? "Gemini" : name
+    var app:Row = ["id":id,"name":label,"detected":true,"status":status,"summary":summary,"reviewCount":review ? reviews.count : 0,
       "state":historical ? "historical":review ? "review":"info","sections":sections]
     app["version"] = tools[id]
     if detailed,let use { app["observations"] = observations(use) }
@@ -312,10 +331,11 @@ extension AIPrivacyReport {
     let count = apps.count
     let review = apps.filter { $0["state"] as? String == "review" }.count
     let summary:String
-    if historical { summary = "Historical evidence · \(count) " + (count == 1 ? "app":"apps") }
-    else if count == 0 { summary = share ? "No supported apps in this report" : "No supported AI app detected" }
+    let units = count == 1 ? "AI source" : "AI sources"
+    if historical { summary = "Historical evidence · \(count) " + units }
+    else if count == 0 { summary = share ? "No supported sources in this report" : "No supported AI source detected" }
     else {
-      summary = "\(count) " + (count == 1 ? "app":"apps") + (review == 0 ? " detected":" · \(review) to review")
+      summary = "\(count) " + units + (review == 0 ? " detected":" · \(review) to review")
     }
     let note:String
     if historical { note = "This snapshot is historical. Reconnect for a current report." }

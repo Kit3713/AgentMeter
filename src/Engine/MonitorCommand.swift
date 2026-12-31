@@ -19,7 +19,7 @@ enum MonitorCommand {
       Machine totals precede filtering. --compact omits names, tool details and process IDs.
       A scan can recover recorded turns. Verified waits and terminal jobs require a live collector.
       """,
-    "tokens":"agentmeter tokens [--json] [--scan]   Today's tokens by source, seven-day total and last complete hour.",
+    "tokens":"agentmeter tokens [--json] [--scan]   Today's tokens by source, seven-day total and the previous 60 completed minutes (projectedHour in JSON).",
     "history":"agentmeter history [1m|5m|15m|1h|1d] [--json] [--scan]   Recent time buckets in local time.",
     "claude":"agentmeter claude [--json] [--scan]   All enabled Claude accounts and primary plan status.",
     "resets":"agentmeter resets [--json] [--scan]   Remaining quota and reset times for fresh readings.",
@@ -222,6 +222,20 @@ enum MonitorCommand {
     guard var s = current else {
       throw EngineFailure("No matching dashboard snapshot. Open AgentMeter or use --scan.",2)
     }
+    // A snapshot can still be seconds old while belonging to a different
+    // civil day. Never relabel yesterday's tokens as today's activity.
+    if midnight(s.updated) != midnight(now), !["alerts","resets"].contains(name) {
+      let reason = "The dashboard is from a different calendar day. Refresh it or use --scan."
+      if name == "summary" || name == "-q" {
+        var row:ObjectMap = ["schema":1,"asOf":s.updated,"ageSeconds":max(0,now-s.updated),
+          "stale":true,"snapshotState":"stale","partial":true,"warnings":[reason],"source":"dashboard",
+          "totalToday":NSNull(),"perMinute":NSNull(),"busy":NSNull(),"estimatedAgents":NSNull(),
+          "recentCount":NSNull(),"validLimits":[ObjectMap]()]
+        if !opts.json { row["text"] = reason }
+        return row
+      }
+      throw EngineFailure(reason,2)
+    }
     if s.quotaTrace != nil { s.limits = s.limits.filter(s.matchesQuotaBinding) }
     let age = now - s.updated
     let state = ExecutionSnapshot.state(s.updated,now:now)
@@ -273,7 +287,7 @@ enum MonitorCommand {
         return row
       }
       return finish(s.visible.map { keys[$0] + " " + details(s.today[$0],s.cacheReads($0)) } +
-        ["ALL " + details(all,s.cacheReads()), "\(flags)today \(all.total)  7d \(week.total)  next hour ~\(s.projectedHour)"])
+        ["ALL " + details(all,s.cacheReads()), "\(flags)today \(all.total)  7d \(week.total)  previous hour \(s.projectedHour)"])
     case "history":
       let history = try series(s,view?.time,interval:opts.interval,json:opts.json,flags:flags)
       result.merge(history) { _,new in new }
@@ -347,7 +361,7 @@ enum MonitorCommand {
       if opts.compact {
         return finish(["\(flags)left% 5h/7d \(quota) recent:\(s.recent.count) today:\(compact(s.totalToday)) pace:\(compact(s.perMinute))/min"])
       }
-      let summary = "\(flags)Remaining % (5h/7d) • \(duration(age)) ago\n\(quota)\nToday \(compact(s.totalToday)) • \(compact(s.perMinute))/min (15m) • next hour ~\(compact(s.projectedHour)) • \(s.recent.count) busy/recent"
+      let summary = "\(flags)Remaining % (5h/7d) • \(duration(age)) ago\n\(quota)\nToday \(compact(s.totalToday)) • \(compact(s.perMinute))/min (15m) • previous hour \(compact(s.projectedHour)) • \(s.recent.count) busy/recent"
       return finish([summary] + (stale ? [] : s.alarms(now)) + s.problems)
     }
   }

@@ -119,16 +119,21 @@ enum StorageFootprint {
       let state = allocated == nil ? "unavailable" : partial ? "partial" : "reported"
       let points = (history ?? []) + [point].compactMap { $0 }
       let scans = StorageBalance.history(points)
+      // A legacy scan can omit its volume or capacity. Resolve the last
+      // known scope across that gap for earlier saved reports as well.
+      let changed = point != nil && scans.last?["sameScope"] as? Bool == false
+      let baseline = changed ? nil : comparedAt
       let note = "Known tool folders on the home volume. Subtotals are included once. Allocations can share blocks and include other work. Growth cannot establish authorship or recoverable space. A partial scan reports only observed files."
       let rendered = rows.map { row -> ObjectMap in
         var item = row.json
-        item["retained"] = row.retained?.render(at:at,baselineAt:comparedAt,partial:partial || row.state != "reported",now:now)
+        if changed { item["growthBytes"] = NSNull() }
+        item["retained"] = row.retained?.render(at:at,baselineAt:baseline,partial:partial || row.state != "reported",now:now)
         return item
       }
       var result:ObjectMap = ["schema":1,"at":at,"state":state,"usedBytes":used as Any? ?? NSNull(),
         "allocatedBytes":allocated as Any? ?? NSNull(),"logicalBytes":logical as Any? ?? NSNull(),
-        "sharePct":pct as Any? ?? NSNull(),"growthBytes":growth as Any? ?? NSNull(),
-        "baselineAt":comparedAt as Any? ?? NSNull(),"durationMs":durationMs,
+        "sharePct":pct as Any? ?? NSNull(),"growthBytes":(changed ? nil : growth) as Any? ?? NSNull(),
+        "baselineAt":baseline as Any? ?? NSNull(),"durationMs":durationMs,
         "partial":partial,"stale":at > now+5 || now-at > 86400,
         "history":scans,"rows":rendered,"note":note,"asOf":now,
         "balance":StorageBalance.report(scans,period:period,now:now,partial:partial)]
@@ -281,8 +286,7 @@ enum StorageFootprint {
       if let point = old.point, point.at < now { points.append(point) }
       record.history = Array(points.suffix(366))
       if let before = points.last, let after = record.point,
-         before.volume == nil || before.volume == after.volume,
-         before.capacity == nil || after.capacity == nil || before.capacity == after.capacity {
+         StorageBalance.history(points + [after]).last?["sameScope"] as? Bool != false {
         record.growth = after.allocated - before.allocated
         record.comparedAt = before.at
       }

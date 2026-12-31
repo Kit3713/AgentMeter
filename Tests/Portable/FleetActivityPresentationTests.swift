@@ -30,6 +30,7 @@ final class FleetActivityPresentationTests:XCTestCase {
     XCTAssertEqual(Array(cells.suffix(4)),["2","0","—","—"])
     let live = try XCTUnwrap(FleetActivityPresentation.shared(.diskLive,report:report))
     let charts = try XCTUnwrap(live["charts"] as? [ObjectMap])
+    XCTAssertTrue(charts.allSatisfy { ($0["bucketOrigin"] as? Int) == 0 && ($0["bucketSeconds"] as? Int) == 60 })
     let writes = try XCTUnwrap(charts.first?["points"] as? [ObjectMap])
     XCTAssertEqual(writes.compactMap { $0["time"] as? Int },[now-180,now-60,now])
     XCTAssertEqual(writes.compactMap { $0["value"] as? Double },[1000,0,512])
@@ -87,6 +88,19 @@ final class FleetActivityPresentationTests:XCTestCase {
          cpu:100,memory:60,read:0,written:100,direct:40,children:60,other:nil,visible:2,sampled:2)
   }
 
+  func testChartAdjacencyNeverRequiresMoreThanOneSamplePerMinute() {
+    let start = now - 17
+    for (duration,width) in [(3600,60),(7200,60),(7201,61),(86_400,720),(604_800,5040)] {
+      var chart:ObjectMap = [:]
+      ResourceSeries.annotateChart(&chart,from:start,until:start+duration)
+      XCTAssertEqual(chart["bucketOrigin"] as? Int,width == 60 ? 0 : start)
+      XCTAssertEqual(chart["bucketSeconds"] as? Int,width)
+    }
+    var invalid:ObjectMap = [:]
+    ResourceSeries.annotateChart(&invalid,from:now,until:now)
+    XCTAssertTrue(invalid.isEmpty)
+  }
+
   func testArchiveSeriesUsesOnlyMeasuredIntervalsAndFitsOneWireRead() throws {
     let range = (now-7199)..<(now+1)
     var series = ResourceSeries(range)
@@ -127,6 +141,7 @@ final class FleetActivityPresentationTests:XCTestCase {
       let panel = try read(query,checked)
       let charts = try XCTUnwrap(panel["charts"] as? [ObjectMap])
       XCTAssertEqual(charts.count,4)
+      XCTAssertTrue(charts.allSatisfy { ($0["bucketOrigin"] as? Int) == 0 && ($0["bucketSeconds"] as? Int) == 60 })
       var unexpected = received
       var extras = rows
       extras[0]["path"] = "untrusted"

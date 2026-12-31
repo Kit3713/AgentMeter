@@ -4,6 +4,7 @@ import AgentMeterCore
 struct FleetChange: Codable, Equatable {
   enum Operation: String, Codable, CaseIterable {
     case interval, suspend, resume, activate, load, unload
+    case updateTool = "update-tool"
     case writeBudget = "write-budget", healthSchedule = "health-schedule", footprintSchedule = "footprint-schedule"
     case refreshHealth = "health-refresh", footprintScan = "footprint-scan", foldersScan = "folders-scan"
     case diskAudit = "disk-audit", folderScan = "folder-scan", clearHealth = "health-clear"
@@ -22,6 +23,7 @@ struct FleetChange: Codable, Equatable {
       case .interval: return .configuration
       case .suspend, .resume: return .maintenance
       case .activate: return .update
+      case .updateTool: return .toolUpdates
       case .load, .unload: return .runtime
       case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
         return .storageControl
@@ -45,7 +47,7 @@ struct FleetChange: Codable, Equatable {
       case .archiveControl: grants = [.insights,.indexControl,scope]
       case .financeRestore: grants = [.costs,.costControl,scope]
       case .costControl: grants = [.costs,scope]
-      case .incidentControl,.indexControl: grants = [.insights,scope]
+      case .incidentControl,.indexControl,.toolUpdates: grants = [.insights,scope]
       case .timerControl: grants = [.timers,scope]
       default: grants = [scope]
       }
@@ -69,6 +71,7 @@ struct FleetChange: Codable, Equatable {
       return String(seconds) == raw && (60...900).contains(seconds) && seconds % 60 == 0
     case .resume, .suspend: return value == nil
     case .activate: return value.map(FleetID.validVersion) == true
+    case .updateTool: return value.map { DeveloperDiagnostics.tools.contains($0) && ToolUpdate.validID($0) } == true
     case .load, .unload: return value.map(FleetRuntime.validModel) == true
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
       return FleetStorageAction.valid(self)
@@ -89,6 +92,7 @@ struct FleetChange: Codable, Equatable {
     case .suspend: return "Suspend automatic SSH polls here. Running jobs and explicit refreshes continue."
     case .resume: return "Resume automatic polling of already configured SSH peers on this machine."
     case .activate: return "Select an approved, staged Linux CLI version for subsequent launches. No process restart."
+    case .updateTool: return "Start the selected tool’s supported updater on this machine. It can download and install software. Recheck the installed version afterward. No automatic rollback."
     case .load: return "Load an installed model in the maintenance-controlled LM Studio instance. Clients keep their selections."
     case .unload: return "Release only the named LM Studio instance under an active maintenance interlock."
     case .writeBudget: return "Change the weekly write warning threshold in decimal TB. No workload will be stopped."
@@ -154,6 +158,10 @@ struct FleetEffect: Codable, Equatable {
     case .activate:
       return FleetID.validVersion(before) && after == change.value &&
         recovery == FleetChange(operation:.activate,value:before) && runtime == nil
+    case .updateTool:
+      guard let tool = change.value, recovery == nil, runtime == nil,
+            DeveloperDiagnostics.validInstallation(tool,before), DeveloperDiagnostics.safeVersion(before) else { return false }
+      return ToolUpdate.canPush(after,tool:tool)
     case .load, .unload:
       return runtime?.valid(for:change) == true && before == (change.operation == .load ? "unloaded" : "loaded")
         && after == (change.operation == .load ? "loaded" : "unloaded")
@@ -198,7 +206,8 @@ struct FleetTicket: Codable, Equatable {
   }
 
   var valid: Bool {
-    archiveValid && financeValid && [id, actor, target, grant, revision, nextRevision].allSatisfy(FleetID.valid) &&
+    (change.operation != .updateTool || (actor != target && instance == nil && measurement == nil)) &&
+      archiveValid && financeValid && [id, actor, target, grant, revision, nextRevision].allSatisfy(FleetID.valid) &&
       (1...4_102_444_800).contains(issued) && expires > issued && expires <= issued + 120 &&
       effect.valid(for:change) && FleetTimerAction.validate(self) && (effect.runtime.map { $0.machineID == target } ?? true) &&
       (instance.map(FleetRuntime.validModel) ?? true) &&
@@ -232,6 +241,14 @@ struct FleetTicket: Codable, Equatable {
       "recovery":recovery?.operation.rawValue as Any? ?? NSNull()
     ]
     if let value = change.value { result["value"] = value }
+    if change.operation == .updateTool {
+      result["requiresAll"] = change.operation.requiresAll
+      result["installationVerified"] = false
+      if phase == .verified {
+        result["launched"] = true
+        result["note"] = "Updater started. Recheck the installed version after it finishes."
+      }
+    }
     if let instance { result["instance"] = instance }
     if let measurement { result["measurement"] = measurement.json }
     if let archive = effect.archive { result["archive"] = archive.json }
@@ -273,7 +290,8 @@ enum FleetOperator {
   static let uncertain = EngineFailure("Outcome uncertain. Check request status and audit before taking further action.", 2)
 
   static func effect(_ change: FleetChange, policy: FleetPolicy, now: Int, actor:String? = nil,
-                     runtime: FleetRuntime = .local, reviewedTimer:FleetTimerEvidence? = nil) throws -> FleetEffect {
+                     runtime: FleetRuntime = .local, reviewedTimer:FleetTimerEvidence? = nil,
+                     updater:FleetToolUpgrade.Updater = .local) throws -> FleetEffect {
     guard change.valid else { throw EngineFailure(FleetControlCommand.help) }
     let result: FleetEffect
     switch change.operation {
@@ -286,6 +304,11 @@ enum FleetOperator {
                            recovery:FleetChange(operation:suspend ? .resume : .suspend))
     case .activate:
       result = try FleetUpdate.preview(change, policy: policy)
+    case .updateTool:
+      guard let tool = change.value else { throw denied }
+      let action = try updater.action(tool)
+      result = FleetEffect(before:action.installed,after:action.method)
+      guard result.valid(for:change) else { throw denied }
     case .load, .unload:
       result = try runtime.preview(change, policy:policy, now:now)
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:
@@ -309,6 +332,7 @@ enum FleetOperator {
 
   static func receive(_ request: FleetRequest, boundActor: String, now: Int,
                       runtime: FleetRuntime = .local,
+                      updater:FleetToolUpgrade.Updater = .local,
                       reportWithdrawal: Bool = false,
                       uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) throws -> FleetResponse {
     guard request.valid, boundActor == request.actor,
@@ -376,10 +400,16 @@ enum FleetOperator {
           } else if let proposed = request.change { change = proposed }
           else { throw denied }
           guard grant.permits(change.operation.scope, now:now) else { throw denied }
-          let expected = try effect(change, policy:policy, now:now, actor:boundActor,runtime:runtime)
+          if change.operation == .updateTool {
+            guard let approval = request.toolApproval, approval.grant == grant.revision, approval.until > current(),
+                  approval.version == AM_VERSION, grant.permits(.insights,now:now) else { throw denied }
+          }
+          let expected = try effect(change, policy:policy, now:now, actor:boundActor,runtime:runtime,updater:updater)
+          if let approval = request.toolApproval,
+             approval.installed != expected.before || approval.method != expected.after { throw changed }
           guard original?.permitsRecovery(expected) != false else { throw changed }
           let expires = min(now + 120, grant.expires, (expected.runtime?.expires ?? (now + 155)) - 35,
-                            expected.timer?.actionDeadline ?? Int.max)
+                            expected.timer?.actionDeadline ?? Int.max,request.toolApproval?.until ?? Int.max)
           guard expires > current() else { throw changed }
           let ticket = FleetTicket(id:request.id, actor:boundActor, target:policy.machineID,
                                    issued:now, expires:expires,
@@ -393,17 +423,22 @@ enum FleetOperator {
                 grant.permits(ticket.change.operation.scope, now:now), grant.revision == ticket.grant else { throw denied }
           if let timer = ticket.effect.timer, !timer.permitted(by:grant,now:now) { throw denied }
           if request.kind == .apply {
+            if ticket.change.operation == .updateTool || request.toolReview != nil {
+              guard ticket.change.operation == .updateTool, request.toolReview == ticket,
+                    let approval = request.toolApproval, approval.until > current(), approval.version == AM_VERSION,
+                    grant.permits(.insights,now:now) else { throw changed }
+            }
             guard ticket.phase == .prepared, ticket.issued <= now + 10, ticket.expires > now,
                   policy.revision == ticket.revision,
                   try effect(ticket.change, policy:policy, now:now, actor:boundActor,runtime:runtime,
-                             reviewedTimer:ticket.effect.timer) == ticket.effect,
+                             reviewedTimer:ticket.effect.timer,updater:updater) == ticket.effect,
                   current() < ticket.expires, try FleetPolicy.load() == policy else { throw changed }
             ticket.phase = .executing
             try journal.store(ticket, binding:policy.machineID, replacing:.prepared, now:current())
             do {
               let active = current()
               guard active < ticket.expires else { throw changed }
-              try commit(&ticket, policy:policy, current:current, runtime:runtime)
+              try commit(&ticket, policy:policy, current:current, runtime:runtime,updater:updater)
               ticket.phase = .verified
             } catch {
               ticket.measurement = nil
@@ -427,7 +462,7 @@ enum FleetOperator {
   }
 
   private static func commit(_ ticket: inout FleetTicket, policy: FleetPolicy, current: () -> Int,
-                             runtime: FleetRuntime) throws {
+                             runtime: FleetRuntime,updater:FleetToolUpgrade.Updater) throws {
     var next = policy
     next.revision = ticket.nextRevision
     switch ticket.change.operation {
@@ -438,6 +473,12 @@ enum FleetOperator {
     case .resume: next.suspended = false
     case .activate:
       try FleetUpdate.activate(ticket, policy:policy, current:current)
+    case .updateTool:
+      guard ticket.valid, let tool = ticket.change.value, let grant = policy.grants[ticket.actor],
+            grant.revision == ticket.grant, try FleetPolicy.load() == policy else { throw changed }
+      let at = current()
+      guard at < ticket.expires, grant.permits(.toolUpdates,now:at) else { throw changed }
+      try updater.start(tool,ticket.effect.before,ticket.effect.after)
     case .load, .unload:
       ticket.instance = try runtime.apply(ticket, current:current)
     case .writeBudget,.healthSchedule,.footprintSchedule,.refreshHealth,.footprintScan,.foldersScan,.diskAudit:

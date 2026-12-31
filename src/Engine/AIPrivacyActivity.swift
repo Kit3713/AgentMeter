@@ -28,7 +28,8 @@ struct AIPrivacyActivity:Codable,Equatable {
     records += 1
     latest = max(stamp,latest)
     for id in Self.metrics {
-      guard let n = fields[id],(0...1_000_000_000).contains(n) else { continue }
+      guard let n = fields[id] else { continue }
+      guard (0...1_000_000_000).contains(n) else { limited = true; continue }
       if id == "remote-execution" && (family != "local" || n != 1) { continue }
       sums[id,default:0] += n
       known[id,default:0] += 1
@@ -96,7 +97,7 @@ struct AIPrivacyActivity:Codable,Equatable {
 
   var rows:[ObjectMap] {
     let descriptions = [
-      ("remote-execution","Remote execution","Local AI usage records marked these requests as remote. Check which model and server handled your task."),
+      ("remote-execution","Remote execution","The Local AI feed marked these requests as remote. The marker cannot identify a recipient or the data sent."),
       ("searches","Web searches","The provider reported search requests. Search terms and results are excluded."),
       ("fetches","Web page fetches","The provider reported page requests. Addresses, contents and outcomes are unknown."),
       ("tool-calls","Tool calls","Model responses requested tools. This count cannot confirm execution, success or data access."),
@@ -105,7 +106,7 @@ struct AIPrivacyActivity:Codable,Equatable {
     ]
     return descriptions.compactMap { id,title,detail in
       guard let n = sums[id],let k = known[id] else { return nil }
-      let count = limited ? "newest \(records.formatted())" : records.formatted()
+      let count = records.formatted()
       let line = id == "remote-execution" ? "\(k.formatted()) marked among \(count) indexed responses" :
         "\(k.formatted()) of \(count) indexed responses reported this counter"
       let note = "Last 24 h · \(line). " + (limited ? "Partial sample. " : "") +

@@ -127,8 +127,10 @@ struct ExecutionSnapshot {
     var conflicts = Set<Int>(), seen = Set<String>(), multiple = Set<String>()
     let waits = self.meter?.waiting ?? []
     let waitIDs = Set(waits.map(\.id))
-    agents = waits + ((self.meter?.recent ?? []) + (self.meter?.quietReview ?? [])).filter {
-      !waitIDs.contains($0.id)
+    let activity = (self.meter?.recent ?? []) + (self.meter?.quietReview ?? [])
+    agents = waits + activity.filter {
+      if waitIDs.contains($0.id) { multiple.insert($0.id); return false }
+      return true
     }
     for agent in agents where !seen.insert(agent.id).inserted { multiple.insert(agent.id) }
     duplicatedSessions = multiple

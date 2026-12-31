@@ -6,21 +6,23 @@ import AgentMeterCore
 enum PowerEstimator {
   typealias Calibration = (idle:Double,load:Double)
 
-  static func capture(_ impact: inout Impact) {
+  static func capture(_ impact: inout Impact, observed:PowerSensor.Reading? = nil) {
     let t = impact.load.t
     guard impact.load.power == nil, am_process_seconds(impact.load.seconds) else { return }
     let offline = StorageDevices.isolated
     let hardware = offline ? PowerHardware() : PowerHardware.sample(now:t)
-    let battery = offline ? nil : PowerSensor.systemWatts()
-    impact.load.power = estimate(impact,discharge:battery,hardware:hardware,
-                                 calibration:FinanceStore().powerCalibration())
+    let reading = offline ? PowerSensor.Reading() : (observed ?? PowerSensor.capture(at:t))
+    impact.load.power = estimate(impact,discharge:reading.sensor == nil ? reading.watts : nil,
+                                 hardware:hardware,calibration:FinanceStore().powerCalibration(),
+                                 measured:reading)
   }
 
   /// System energy and attributed energy have different evidence. The
-  /// machine's battery can measure the former. Process attribution always
-  /// remains an estimate, including when a physical reading is available.
+  /// reporter can read a system sensor or battery discharge. Process
+  /// attribution remains an estimate even with a measured host total.
   static func estimate(_ impact: Impact, discharge:Double? = nil,
-                       hardware:PowerHardware = .init(), calibration:Calibration? = nil) -> PowerSample? {
+                       hardware:PowerHardware = .init(), calibration:Calibration? = nil,
+                       measured:PowerSensor.Reading = .init()) -> PowerSample? {
     let l = impact.load
     guard (1...65_536).contains(l.cores), l.physical >= 0, (0.1...95).contains(l.seconds) else { return nil }
     func watts(_ n:Double?) -> Double? { n.flatMap { (0...PowerSample.maximum).contains($0) ? $0 : nil } }
@@ -32,7 +34,8 @@ enum PowerEstimator {
     }
     let cpu = fraction(l.systemCPU)
     let battery = watts(discharge).flatMap { $0 > 0 ? $0 : nil }
-    guard cpu != nil || battery != nil else { return nil }
+    let meter = measured.sensor == nil ? nil : watts(measured.watts).flatMap { $0 > 0 ? $0 : nil }
+    guard cpu != nil || battery != nil || meter != nil else { return nil }
     let pkg = watts(hardware.packageW)
     let type = hardware.deviceType.flatMap { ["AMD","NVIDIA"].contains($0) ? $0 : nil }
     let board = type == nil ? nil : watts(hardware.deviceW)
@@ -59,16 +62,26 @@ enum PowerEstimator {
     } else {
       modeled = machine + gpuActive
     }
-    let system = battery ?? modeled
+    let system = meter ?? battery ?? modeled
     guard system.isFinite, system > 0, system <= PowerSample.maximum else { return nil }
-    let source:PowerSample.Source = battery != nil ? .battery :
+    let source:PowerSample.Source = meter != nil ? .device : battery != nil ? .battery :
       (calibrated != nil ? .calibrated : (board != nil || pkg != nil ? .device : .modeled))
     var sample = PowerSample(systemW:system,source:source,packageW:pkg,deviceW:board,
                              deviceType:board == nil ? nil : type,gpuActive:gpuActive > 0,partial:true)
+    if meter != nil {
+      sample.systemSensor = measured.sensor
+      sample.averagingMilliseconds = measured.averagingMilliseconds
+    }
     // Reserve a baseline for the system. Do not apportion the battery's full
     // discharge, every watt on a GPU board, or any cloud server consumption.
     let dynamic = cpuActive + gpuActive
-    let scale = min(1, max(0,modeled-idle)/max(0.000001,dynamic)) * min(1,system/modeled)
+    // A hardware reading fixes the host total. The model provides only
+    // allocation weights. Never inflate them to consume unexplained power.
+    let allowed = meter != nil && calibrated != nil ? min(modeled,system) : modeled
+    let shrink = meter != nil && calibrated != nil ? 1 : min(1,system/modeled)
+    let scale = min(1, max(0,allowed-idle)/max(0.000001,dynamic)) * shrink
+    if meter != nil && calibrated != nil && system <= idle && dynamic > 0 &&
+       impact.noAIDetected != true { return sample }
     let cpuBudget = cpuActive * scale
     let gpuBudget = gpuActive * scale
     let serviceRows = l.serviceMetrics ?? []

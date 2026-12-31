@@ -173,7 +173,7 @@ enum AppleAppPrivacy {
     return result
   }
 
-  private static func manifest(_ root:Int32,_ app:String) -> Data? {
+  static func manifest(_ root:Int32,_ app:String) -> Data? {
     let flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY
     let contents = openat(root,app+"/Contents",flags | O_DIRECTORY)
     guard contents >= 0 else { return nil }

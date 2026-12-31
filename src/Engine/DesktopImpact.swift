@@ -18,6 +18,7 @@ extension Impact {
     }
     let duration = number(snapshot["sampleSeconds"]) ?? 0
     let seconds = am_process_seconds(duration) ? duration : 0
+    func paired(_ value:Any?) -> Double? { seconds > 0 ? number(value) : nil }
     func bytes(_ rate:Any?) -> Int? {
       guard seconds > 0, let value = number(rate) else { return nil }
       return Int(exactly:(value * seconds).rounded())
@@ -36,7 +37,8 @@ extension Impact {
     }
     let monitor = snapshot["monitor"] as? ObjectMap
     var load = Load(t:now, seconds:seconds, cores:coreCount, physical:count(snapshot["physicalBytes"]) ?? 0,
-                    systemCPU:number(snapshot["systemCPUPercent"]), swap:nil, thermal:"Unknown",
+                    systemCPU:paired(snapshot["systemCPUPercent"]).flatMap { $0 <= 100 ? $0 : nil },
+                    swap:nil, thermal:"Unknown",
                     diskRead:bytes(snapshot["diskReadBps"]), diskWrite:bytes(snapshot["diskWriteBps"]),
                     direct:bytes(snapshot["directWriteBps"]), children:bytes(snapshot["childWriteBps"]),
                     other:nil, visible:count(snapshot["linkedProcesses"]) ?? 0,
@@ -44,16 +46,18 @@ extension Impact {
     load.cpu = cpu(snapshot)
     load.measuredCPU = count(snapshot["cpuSamples"])
     load.memory = count(snapshot["memoryBytes"])
-    load.availableMemory = count(snapshot["availableBytes"])
+    if let available = count(snapshot["availableBytes"]), load.physical == 0 || available <= load.physical {
+      load.availableMemory = available
+    }
     load.written = bytes(snapshot["writeBps"])
     load.read = bytes(snapshot["readBps"])
     load.monitorCPU = cpu(monitor)
     load.monitorMemory = count(monitor?["memoryBytes"])
     load.monitorWrites = bytes(monitor?["writeBps"])
-    load.systemGPUPercent = number(snapshot["systemGPUPercent"])
-    load.aiGPUMsPerSecond = number(snapshot["aiGPUMsPerSecond"])
-    load.runtimeGPUMsPerSecond = number(snapshot["runtimeGPUMsPerSecond"])
-    load.runtimeGPUProcesses = count(snapshot["runtimeGPUProcesses"])
+    load.systemGPUPercent = number(snapshot["systemGPUPercent"]).flatMap { $0 <= 100 ? $0 : nil }
+    load.aiGPUMsPerSecond = paired(snapshot["aiGPUMsPerSecond"])
+    load.runtimeGPUMsPerSecond = paired(snapshot["runtimeGPUMsPerSecond"])
+    load.runtimeGPUProcesses = seconds > 0 ? count(snapshot["runtimeGPUProcesses"]) : nil
     load.workerProcesses = count(snapshot["workerProcesses"])
     let inventory = snapshot["processes"] as? [ObjectMap] ?? []
     let rows = inventory.compactMap { m -> ImpactRow? in
@@ -62,7 +66,7 @@ extension Impact {
       let child = m["child"] as? Bool == true
       let ancestor = count(m["parentAI"]) ?? 0
       return ImpactRow(born:(m["born"] as? String).flatMap(UInt64.init), launchedBy:m["launchedBy"] as? String,
-        parentAI:ancestor > 0 ? ancestor : nil, gpuMsPerSecond:number(m["gpuMsPerSecond"]), id:pid, parent:count(m["parent"]) ?? ancestor,
+        parentAI:ancestor > 0 ? ancestor : nil, gpuMsPerSecond:paired(m["gpuMsPerSecond"]), id:pid, parent:count(m["parent"]) ?? ancestor,
         root:child ? ancestor : pid, name:name, provider:provider, child:child, cpu:cpu(m),
         memory:count(m["memoryBytes"]), read:bytes(m["readBps"]), written:bytes(m["writeBps"]),
         taskIOPartial:m["taskIOPartial"] as? Bool)
@@ -71,7 +75,7 @@ extension Impact {
     // Otherwise its absence could be mistaken for a verified exit.
     load.linked = max(load.visible,inventory.count)
     load.serviceMetrics = RuntimeServiceReading.desktop(snapshot["serviceMetrics"],seconds:seconds)
-    load.power = PowerSample.checked(snapshot["power"])
+    load.power = seconds > 0 ? PowerSample.checked(snapshot["power"]) : nil
     // linkedProcesses is a subset of the user inventory. Legacy adapters
     // lack the explicit survey result and cannot establish an empty scope.
     if let complete = snapshot["processScopeComplete"] as? NSNumber, isBoolean(complete) {

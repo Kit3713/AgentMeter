@@ -60,8 +60,12 @@ struct IncidentDisplay: Codable {
     heading = "\(active) active · \(checks) checks" + hosts + clipped
     period = (replay ? "Replay" : "Snapshot") + " · " + Self.time(from) + " – " + Self.time(at)
     gaps = coverage["gaps"] as? [String] ?? []
-    empty = checks == 0 ? "No checks with enough evidence in this selection."
-      : "No incident threshold crossed in the measured checks."
+    if active > 0 && data.isEmpty && (result["suppressed"] as? Int ?? 0) >= active {
+      empty = "Active notices are acknowledged or in cooldown."
+    } else {
+      empty = checks == 0 ? "No checks with enough evidence in this selection."
+        : "No incident threshold crossed in the measured checks."
+    }
     if let observer = result["overhead"] as? [String: Any], !observer.isEmpty {
       let cpu = Self.measurement(observer["cpuPercent"] as? Double, "% of machine")
       let cores = (observer["cpuCores"] as? Double).map { " (" + Self.numeric($0, decimals: 3) + " cores)" } ?? ""

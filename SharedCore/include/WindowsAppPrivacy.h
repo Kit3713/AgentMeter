@@ -18,6 +18,21 @@ enum {
 // zero means the manifest could not be checked, even if registered.
 bool am_windows_app_package(int32_t app, uint8_t *manifest, uint32_t *bytes);
 bool am_windows_app_desktop(int32_t app);
+
+// The inventory reader accepts additional fixed tool IDs. These do not
+// extend the package or application privacy allowlists above.
+enum {
+    AM_TOOL_GROK=100, AM_TOOL_AGY, AM_TOOL_ANTIGRAVITY_IDE,
+    AM_TOOL_GEMINI_DESKTOP, AM_TOOL_ZED, AM_TOOL_VSCODE,
+    AM_TOOL_OPENCODE, AM_TOOL_COPILOT, AM_TOOL_CLAUDE,
+    AM_TOOL_CODEX, AM_TOOL_GEMINI, AM_TOOL_LLAMA
+};
+bool am_windows_tool_version(int32_t tool, char *version, uint32_t capacity);
+// Local review only. Returns a verified protected Microsoft executable
+// and the current version of a matching per-user portable registration.
+// No launcher, package path, registry key or command input is accepted.
+bool am_windows_winget_candidate(int32_t tool, char *version, uint32_t capacity,
+                                 uint16_t *executable, uint32_t characters);
 #endif
 
 #ifdef __cplusplus

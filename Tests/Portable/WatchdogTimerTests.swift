@@ -203,6 +203,14 @@ final class WatchdogTimerTests:XCTestCase {
       XCTAssertNil(try command(["list","--machine","older"],2)["active"])
       XCTAssertThrowsError(try command(["list","--machine","unknown"],2))
       try FleetHub.pause(peer,true)
+      // Pause applies to a registration. The other connection still has a
+      // current report for this installation, with its own complete counts.
+      let viaAlias = try command(["list","--fleet"],3)
+      XCTAssertEqual(viaAlias["reporting"] as? Int,2)
+      XCTAssertEqual(viaAlias["active"] as? Int,100)
+      XCTAssertEqual(viaAlias["expired"] as? Int,0)
+      XCTAssertEqual(try command(["list","--machine",FleetFixtures.north],3)["active"] as? Int,99)
+      try FleetHub.pause(duplicate,true)
       XCTAssertEqual(try command(["list","--fleet"],3)["reporting"] as? Int,1)
       try FleetHub.pause(peer,false)
       let expired = try command(["list","--machine","studio"],15)
@@ -303,6 +311,11 @@ final class WatchdogTimerTests:XCTestCase {
 
   func testStrictNamesIDsOptionsAndBoundedDurations() throws {
     try FleetFixtures.isolated {
+      for metric in ["tokens-today","tokens-minute","host-writes"] {
+        XCTAssertNil(TimerCommand.watch(metric:metric,above:"1000000000000000.000001",provider:nil))
+        XCTAssertNil(TimerCommand.watch(metric:metric,above:"999999999999999.999999",provider:nil))
+        XCTAssertEqual(TimerCommand.watch(metric:metric,above:"1000000000000000.000000",provider:nil)?.above,1e15)
+      }
       XCTAssertEqual(TimerCommand.duration("1s"),1)
       XCTAssertEqual(TimerCommand.duration("30d"),2592000)
       for raw in ["0s","-1s","+1m","01m","31d","15 minutes","1.5h","1h30m","99999999m"] {

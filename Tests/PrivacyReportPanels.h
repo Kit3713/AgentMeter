@@ -20,6 +20,52 @@ inline bool failure(const QString &file,int line,const QString &stage,const QStr
     }
     return false;
 }
+
+inline bool clickAt(QAbstractButton *row,const QPoint &point)
+{
+    if (!row || !row->isVisible() || !row->isEnabled() || row->height()<Dashboard::typeSize(44) ||
+        !row->rect().contains(point) || row->childAt(point)) return false;
+    const auto global=row->mapToGlobal(point);
+    QMouseEvent down(QEvent::MouseButtonPress,point,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+    QMouseEvent up(QEvent::MouseButtonRelease,point,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+    QCoreApplication::sendEvent(row,&down);
+    if (!row->isDown()) return false;
+    QCoreApplication::sendEvent(row,&up);
+    return true;
+}
+
+inline bool disclosure(QAbstractButton *row)
+{
+    QCoreApplication::processEvents();
+    if (!row || !row->isCheckable() || row->focusPolicy()!=Qt::StrongFocus || row->accessibleName().isEmpty())
+        return false;
+    const bool initial=row->isChecked();
+    const auto *caption=row->findChild<QLabel *>("diagnosticTitle");
+    if (!caption || !caption->isVisible()) return false;
+    for (int hit=0;hit<4;++hit) {
+        // Opening a disclosure can introduce a scrollbar and move the edge.
+        QCoreApplication::processEvents();
+        for (int pass=0;pass<4;++pass) QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
+        const auto point=hit==0 ? QPoint(2,2) : hit==1 ? caption->mapTo(row,caption->rect().center()) :
+            hit==2 ? QPoint(row->width()-Dashboard::typeSize(20),row->height()/2) :
+                     QPoint(row->width()-2,row->height()-2);
+        const bool before=row->isChecked();
+        if (!clickAt(row,point) || row->isChecked()==before) return false;
+    }
+    const auto key=[row](int code,bool expanded) {
+        QKeyEvent press(QEvent::KeyPress,code,Qt::NoModifier);
+        QKeyEvent release(QEvent::KeyRelease,code,Qt::NoModifier);
+        QCoreApplication::sendEvent(row,&press);
+        QCoreApplication::sendEvent(row,&release);
+        return row->isChecked()==expanded;
+    };
+    row->setFocus(Qt::TabFocusReason);
+    if (!key(row->isRightToLeft() ? Qt::Key_Left:Qt::Key_Right,true) ||
+        !key(row->isRightToLeft() ? Qt::Key_Right:Qt::Key_Left,false) ||
+        !key(Qt::Key_Return,true) || !key(Qt::Key_Space,false)) return false;
+    row->setChecked(initial);
+    return true;
+}
 }
 
 // Synthetic snapshots only. No provider, shell or system settings launch.
@@ -92,6 +138,7 @@ inline bool run()
     auto *section=panel.findChild<QAbstractButton *>("privacy-0-permissions");
     auto *review=panel.findChild<QPushButton *>("privacyReview");
     if (!section || section->isChecked() || !review || !review->isVisible()) return fail(__LINE__,"review-button");
+    if (!DiagnosticTest::disclosure(section)) return fail(__LINE__,"wide-hit-target");
     review->click();
     QCoreApplication::processEvents();
     if (!section->isChecked() || panel.findChild<QPushButton *>("privacySettingAction") ||
@@ -111,6 +158,7 @@ inline bool run()
     if (panel.selectedTool()!="codex" || !restored || !restored->isChecked()) return fail(__LINE__,"restore-section");
     auto *activity=panel.findChild<QAbstractButton *>("privacy-0-activity");
     if (!activity) return fail(__LINE__,"activity-section");
+    if (!DiagnosticTest::disclosure(activity)) return fail(__LINE__,"compact-hit-target");
     activity->click();
     QCoreApplication::processEvents();
     for (int pass=0;pass<4;++pass) QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);

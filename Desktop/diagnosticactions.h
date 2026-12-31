@@ -4,6 +4,7 @@
 #include "fleet.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtWidgets>
+#include <algorithm>
 #include <functional>
 
 namespace Dashboard::Diagnostics {
@@ -22,6 +23,7 @@ public:
     const QString host,identity,name;
     Query query;
     QJsonObject report, receipt;
+    QMap<QString,QJsonObject> toolOutcomes;
     QString status;
     bool busy=false, error=false, expired=false, past=false, cacheOnly=false, enabled=true, privacy=false;
     QJsonObject center() const {return report.value("updateCenter").toObject();}
@@ -47,6 +49,45 @@ public:
         return enabled && (!remote || (!cacheOnly && (expired || report.isEmpty() ||
             (privacy ? privacyReport() : center()).value("canInspect").toBool())));
     }
+    bool canStart(const QJsonObject &item) const {
+        if (!enabled || cacheOnly || privacy || historical() || !sameItem(item) ||
+            item.value("id")=="agentmeter" || item.value("state")=="historical" ||
+            toolOutcomes.contains(item.value("id").toString()) ||
+            !item.value("detected").toBool() || !item.value("canStart").toBool() ||
+            item.value("installed").toString().isEmpty() ||
+            item.value("startLabel").toString().trimmed().isEmpty()) return false;
+        const auto source=report.value("source");
+        if (!remote) return source=="local" && report.value("host")=="This computer";
+        return (source=="live" || source=="cached") && report.value("expiresAt").toInteger()>now() &&
+               report.value("machineID")==identity && validId(identity);
+    }
+    QList<QJsonObject> toolHistory() const {
+        QList<QJsonObject> records;
+        if (remote || !readable() || report.value("host")!="This computer" ||
+            report.value("source")!="local") return records;
+        QSet<QString> seen;
+        const auto current=now();
+        const auto add=[&](const QJsonObject &row) {
+            const auto issued=row.value("at").toInteger();
+            const auto key=row.value("id").toString(),kind=row.value("tool").toString();
+            const auto state=row.value("state").toString();
+            const auto version=row.value("installed").toString();
+            if (issued<=current-7*86400 || issued>current || seen.contains(key) ||
+                !tool(kind) || kind=="agentmeter" || version.isEmpty() || version.size()>44 ||
+                (state!="started" && state!="uncertain" && state!="blocked") ||
+                !matchesTool({{"id",kind},{"installed",version}},row)) return;
+            seen.insert(key);
+            records.append(row);
+        };
+        // A just-approved update can arrive before the next inventory.
+        // Use the version from the review, which may since have changed.
+        for (const auto &row:toolOutcomes) add(row);
+        for (const QJsonValue row:center().value("toolHistory").toArray()) add(row.toObject());
+        std::stable_sort(records.begin(),records.end(),[](const auto &lhs,const auto &rhs) {
+            return lhs.value("at").toInteger()>rhs.value("at").toInteger();
+        });
+        return records.mid(0,12);
+    }
     static bool package(const QJsonObject &value) {
         static const QRegularExpression digest("\\A[0-9a-f]{64}\\z");
         for (const auto *key : {"title","detail","action","asset","version"})
@@ -54,19 +95,12 @@ public:
         return digest.match(value.value("sha256").toString()).hasMatch();
     }
     static bool guide(const QJsonObject &item) {
-        static const QMap<QString,QString> sites{
-            {"agentmeter","github.com"},{"codex","developers.openai.com"},{"claude","code.claude.com"},
-            {"gemini","geminicli.com"},{"ollama","ollama.com"},{"llama.cpp","github.com"},
-            {"lmstudio","lmstudio.ai"},{"vllm","docs.vllm.ai"},{"mlx-lm","github.com"}};
-        const auto id=item.value("id").toString();
-        const QUrl url(item.value("guideURL").toString(),QUrl::StrictMode);
-        if (url.scheme()!="https" || !url.isValid() || !url.userInfo().isEmpty() || url.port()!=-1 ||
-            url.hasQuery() || url.hasFragment() || !sites.contains(id) || sites.value(id)!=url.host()) return false;
-        if (id=="agentmeter")
-            return url.path()=="/Kit3713/AgentMeter/releases/latest" ||
-                QRegularExpression("\\A/Kit3713/AgentMeter/releases/tag/v[0-9]+\\.[0-9]+\\.[0-9]+\\z").match(url.path()).hasMatch();
-        return (id!="llama.cpp" || url.path()=="/ggml-org/llama.cpp/releases") &&
-               (id!="mlx-lm" || url.path()=="/ml-explore/mlx-lm");
+        const auto id=item.value("id").toString(), address=item.value("guideURL").toString();
+        if (!tool(id)) return false;
+        if (guides().value(id)==address) return true;
+        static const QRegularExpression release(
+            "\\Ahttps://github\\.com/Kit3713/AgentMeter/releases/tag/v[0-9]+\\.[0-9]+\\.[0-9]+\\z");
+        return id=="agentmeter" && release.match(address).hasMatch();
     }
 private:
     QWidget *owner;
@@ -74,12 +108,44 @@ private:
     QTimer timer;
     qint64 nextCheck=0;
     quint64 generation=0;
-    bool validating=false;
+    bool validating=false, preparingTool=false;
     static qint64 now() {return QDateTime::currentSecsSinceEpoch();}
-    static bool tool(const QString &id) {
-        static const QSet<QString> tools{"agentmeter","codex","claude","gemini","ollama","llama.cpp","lmstudio","vllm","mlx-lm"};
-        return tools.contains(id);
+    static bool validId(const QString &id) {
+        static const QRegularExpression pattern("\\A[0-9a-f]{32}\\z");
+        return pattern.match(id).hasMatch();
     }
+    // Only exact publisher handoffs from UpdateCenter.swift may open on
+    // this viewer. A reporter or arbitrary URL cannot choose the destination.
+    static const QMap<QString,QString> &guides() {
+        static const QMap<QString,QString> links{
+            {"agentmeter","https://github.com/Kit3713/AgentMeter/releases/latest"},
+            {"claude","https://code.claude.com/docs/en/setup"},
+            {"codex","https://developers.openai.com/codex/cli/"},
+            {"gemini","https://geminicli.com/docs/get-started/installation/"},
+            {"ollama","https://ollama.com/download"},
+            {"llama.cpp","https://github.com/ggml-org/llama.cpp/releases"},
+            {"lmstudio","https://lmstudio.ai/download"},
+            {"vllm","https://docs.vllm.ai/en/stable/getting_started/installation/"},
+            {"mlx-lm","https://github.com/ml-explore/mlx-lm"},
+            {"agy","https://antigravity.google/docs/cli/reference/"},
+            {"grok","https://docs.grok.com/build/overview"},
+            {"antigravity","https://antigravity.google/download"},
+            {"antigravity-ide","https://antigravity.google/download"},
+            {"chatgpt","https://chatgpt.com/download/"},
+            {"codex-desktop","https://developers.openai.com/codex/app/"},
+            {"claude-desktop","https://claude.com/download"},
+            {"gemini-desktop","https://gemini.google/desktop/"},
+            {"cursor","https://cursor.com/download"},
+            {"windsurf","https://windsurf.com/download"},
+            {"zed","https://zed.dev/download"},
+            {"vscode","https://code.visualstudio.com/download"},
+            {"gpt4all","https://github.com/nomic-ai/gpt4all/releases"},
+            {"opencode","https://opencode.ai/download"},
+            {"copilot","https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli"}
+        };
+        return links;
+    }
+    static bool tool(const QString &id) { return guides().contains(id); }
     bool idle() const {return enabled && !busy && !review && owner->isVisible();}
     void notify() {if (changed) changed();}
     void message(const QString &text,bool failed=false) {
@@ -107,6 +173,16 @@ private:
     }
     bool sameItem(const QJsonObject &item) const {
         return readable() && tool(item.value("id").toString()) && center().value("items").toArray().contains(item);
+    }
+    bool matchesTool(const QJsonObject &item,const QJsonObject &result) const {
+        static const QRegularExpression method("\\A(?:brew-cask|brew-formula|winget|agy-update|claude-update|grok-update)\\z");
+        return !result.contains("error") && result.value("schema")==1 &&
+               result.value("host")==report.value("host") && result.value("tool")==item.value("id") &&
+               result.value("installed")==item.value("installed") &&
+               (remote ? result.value("machineID")==identity : result.value("machineID").toString().isEmpty()) &&
+               validId(result.value("id").toString()) && method.match(result.value("method").toString()).hasMatch() &&
+               !result.value("title").toString().trimmed().isEmpty() &&
+               !result.value("detail").toString().trimmed().isEmpty();
     }
     void ask(const QString &heading,const QString &body,const QString &approve,std::function<void()> proceed) {
         if (!idle()) return;
@@ -149,6 +225,7 @@ private:
     void accept(const QJsonObject &result) {
         if (!matches(result)) {
             report={};
+            toolOutcomes.clear();
             expired=remote;
             message(result.value("error").toString(tr("The report no longer matches this computer or its access.")),true);
         } else {
@@ -156,6 +233,7 @@ private:
             expired=false;
             past=false;
             past=historical();
+            if (past || (remote && !result.contains("expiresAt"))) toolOutcomes.clear();
             nextCheck=now()+15;
         }
         notify();
@@ -163,6 +241,11 @@ private:
     void poll() {
         if (!owner->isVisible() || report.isEmpty()) return;
         if (!readable()) { revoke(); return; }
+        if (review && review->property("toolReviewUntil").isValid() &&
+            review->property("toolReviewUntil").toLongLong()<=now()) {
+            review->reject();
+            message(tr("This review expired. Review the update again to continue."),true);
+        }
         if (historical() && !past) {
             past=true;
             if (review) review->reject();
@@ -187,7 +270,11 @@ private:
                 meta.value("host")!=host || meta.value("machineID")!=identity ||
                 meta.value("expiresAt").toInteger()<report.value("expiresAt").toInteger() ||
                 result.value("asOf")!=report.value("asOf")) { revoke(); return; }
-            if (!past && meta.value("stale").toBool()) {past=true; notify();}
+            if (!past && meta.value("stale").toBool()) {
+                past=true;
+                if (review) review->reject();
+                notify();
+            }
         });
         request->setFuture(QtConcurrent::run([run=query,alias=host,id=identity]{
             return run({"manage","inspect",alias,"doctor","--expected-id",id,"--source","cached","--json"});
@@ -238,9 +325,10 @@ public:
     }
     void stop() {
         timer.stop();
+        cancelToolReview();
         if (review) review->reject();
         if (privacy) leavePrivacy();
-        if (remote) { ++generation; report={}; busy=false; }
+        if (remote) { ++generation; report={}; toolOutcomes.clear(); busy=false; }
     }
     bool openPrivacy() {
         if (!idle() || !readable() || privacy) return false;
@@ -263,8 +351,9 @@ public:
     }
     void revoke() {
         ++generation;
-        busy=false;
+        busy=preparingTool=false;
         report={};
+        toolOutcomes.clear();
         expired=true;
         if (review) review->reject();
         message(tr("Access changed or expired. Recheck this computer to request a current report."),true);
@@ -279,7 +368,10 @@ public:
             if (inspect) flags<<"--inspect";
             run(doctor(flags),
                 inspect ? tr("Rechecking %1…").arg(name) : tr("Reading the saved report…"),
-                [this](const auto &result){accept(result);});
+                [this,inspect](const auto &result) {
+                    if (inspect && (!remote || result.value("source")=="live")) toolOutcomes.clear();
+                    accept(result);
+                });
         };
         if (remote && canInspect()) {
             const auto detail=privacy ? tr("Use Insights and AI privacy access to review saved AI settings, current connections and request counts from the past 24 hours. "
@@ -291,7 +383,7 @@ public:
     void check(const QJsonObject &item={}) {
         if (!idle() || !canCheck(item) || (!item.isEmpty() && !sameItem(item))) return;
         const auto tool=item.value("name").toString();
-        QString detail=item.isEmpty() ? tr("Check the official release sources on GitHub, npm, PyPI and LM Studio.") :
+        QString detail=item.isEmpty() ? tr("Check official releases on GitHub, npm, PyPI and supported publishers’ sites.") :
             tr("Contact the official release source for %1.").arg(tool);
         detail+=" "+tr("No machine identifiers or installed version list are sent to publishers.");
         if (remote) detail+="\n\n"+tr("Request current inventory from %1 when Insights access is available.").arg(name);
@@ -302,6 +394,74 @@ public:
             if (!item.isEmpty()) flags<<"--tool"<<item.value("id").toString();
             run(doctor(flags),item.isEmpty() ? tr("Checking release sources…") : tr("Checking %1…").arg(tool),
                 [this](const auto &result){accept(result);});
+        });
+    }
+    void cancelToolReview() {
+        if (preparingTool) {
+            ++generation;
+            busy=preparingTool=false;
+            status.clear();
+        }
+        if (review && review->property("toolReviewUntil").isValid()) review->reject();
+    }
+    void startTool(const QJsonObject &item) {
+        if (!idle() || !canStart(item)) return;
+        const auto title=item.value("name").toString();
+        QStringList args{"update","--start",item.value("id").toString(),"--json"};
+        if (remote) args<<"--machine"<<identity;
+        preparingTool=true;
+        run(args,tr("Preparing %1 update review…").arg(title),[this,args,item,title](const auto &offer) {
+            preparingTool=false;
+            const auto until=offer.value("expiresAt").toInteger();
+            const auto confirm=offer.value("confirm").toString();
+            if (!canStart(item) || !matchesTool(item,offer) || offer.value("state")!="preview" ||
+                until<=now() || confirm.trimmed().isEmpty()) {
+                message(offer.value("error").toString(tr("This update could not be verified. Recheck the installation.")),true);
+                return;
+            }
+            const auto body=tr("Computer · %1\nTool · %2\nInstalled · %3\n\n%4")
+                .arg(offer.value("host").toString(),title,item.value("installed").toString(),offer.value("detail").toString());
+            ask(offer.value("title").toString(),body,confirm,[this,args,item,title,offer] {
+                if (!canStart(item) || !matchesTool(item,offer) || offer.value("expiresAt").toInteger()<=now()) {
+                    message(tr("The selection or review changed. Review the update again."),true);
+                    return;
+                }
+                auto apply=args;
+                apply<<"--review"<<offer.value("id").toString()<<"--apply";
+                run(apply,tr("Starting %1 update…").arg(title),[this,item,offer](const auto &result) {
+                    const auto state=result.value("state");
+                    const auto id=item.value("id").toString();
+                    if (!matchesTool(item,result) || result.value("id")!=offer.value("id") ||
+                        result.value("method")!=offer.value("method") || result.value("expiresAt")!=offer.value("expiresAt") ||
+                        (state!="started" && state!="uncertain")) {
+                        toolOutcomes[id]={{"state","uncertain"},{"title",tr("Could not confirm whether the update started.")},
+                            {"detail",result.value("error").toString(tr("Recheck before trying again."))}};
+                        if (!remote && result.contains("error")) {
+                            // A failed local launch can leave a definitive
+                            // blocked receipt. Read its exact review once.
+                            run(doctor(),tr("Checking local update history…"),[this,item,offer,id](const auto &saved) {
+                                if (matches(saved) && saved.value("source")=="local" &&
+                                    saved.value("host")==report.value("host")) {
+                                    auto current=center();
+                                    current["toolHistory"]=saved.value("updateCenter").toObject().value("toolHistory");
+                                    report["updateCenter"]=current;
+                                    for (const auto &record:toolHistory()) {
+                                        if (matchesTool(item,record) && record.value("id")==offer.value("id") &&
+                                            record.value("method")==offer.value("method"))
+                                            toolOutcomes[id]=record;
+                                    }
+                                }
+                                notify();
+                            });
+                            return;
+                        }
+                    } else toolOutcomes[id]=result;
+                    // Starting an updater does not verify a new version.
+                    // Keep the action gated until a deliberate new inspection.
+                    notify();
+                });
+            });
+            if (review) review->setProperty("toolReviewUntil",until);
         });
     }
     void defer(const QJsonObject &item) {

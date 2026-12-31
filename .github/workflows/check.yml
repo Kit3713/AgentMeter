@@ -37,7 +37,7 @@ jobs:
       - run: '"$PACKAGED_CLI" --help'
       - run: python3 Tests/engine.py "$PACKAGED_CLI"
       - run: python3 Tests/analytics_parity.py "$PACKAGED_CLI"
-      - run: python3 Tests/measurement_parity.py --expect-digest f6d2862a5218a4cb2126beaf4668ba9546230a7c82626c6c814fb1d6840e7a34 "$PACKAGED_CLI"
+      - run: python3 Tests/measurement_parity.py --expect-digest e948d45b766f4bd0869f1f4846492f224f89a2e1927b7568597780a655d964c6 "$PACKAGED_CLI"
       - run: python3 Tests/execution_parity.py "$PACKAGED_CLI"
       - run: python3 Tests/storage.py "$PACKAGED_CLI"
       - run: python3 Tests/storage_devices.py "$PACKAGED_CLI"
@@ -74,6 +74,10 @@ jobs:
           "$RUNNER_TEMP/ai-linux"
           clang -std=c11 -Wall -Wextra -Werror -ISharedCore/include Tests/AIConnectionsWindows.c -o "$RUNNER_TEMP/ai-win-logic"
           "$RUNNER_TEMP/ai-win-logic"
+          clang -std=c11 -Wall -Wextra -Werror -ISharedCore/include Tests/WindowsSystemPower.c -o "$RUNNER_TEMP/pm-win-logic"
+          "$RUNNER_TEMP/pm-win-logic"
+      - run: python3 -B Tests/resource_reference.py --self-test
+      - run: python3 -B Tests/mac_gauge_reference.py --self-test
       - run: swift test
       - name: Build the separate disposable cgroup fixture
         run: bash Tests/build_linux_cgroup.sh "$RUNNER_TEMP/amqa-cgroup"
@@ -140,6 +144,22 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP/ai-win.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Exercise Windows power meter scope, precision and unavailable readings
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -ISharedCore/include Tests/WindowsSystemPowerNative.c SharedCore/WindowsSystemPower.c -o "$env:RUNNER_TEMP/am-power.exe" -lcfgmgr32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/am-power.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Keep the single-read power meter check separate from the installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Power-reading-Windows
+          path: ${{ runner.temp }}/am-power.exe
+          retention-days: 2
+          if-no-files-found: error
       - uses: jurplel/install-qt-action@v4
         with:
           # Older Qt Mac kits link the AGL framework removed from the current SDK.
@@ -174,7 +194,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/analytics_parity.py $cli
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python Tests/measurement_parity.py --expect-digest f6d2862a5218a4cb2126beaf4668ba9546230a7c82626c6c814fb1d6840e7a34 $cli
+          python Tests/measurement_parity.py --expect-digest e948d45b766f4bd0869f1f4846492f224f89a2e1927b7568597780a655d964c6 $cli
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python Tests/execution_parity.py $cli --qt-panels build-desktop/Release/panel_tests.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -333,7 +353,7 @@ jobs:
         run: |
           python3 Tests/analytics_parity.py .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/execution_parity.py .build/release/agentmeter build-desktop/agentmeter --qt-panels build-desktop/panel_tests
-          python3 Tests/measurement_parity.py --expect-digest f6d2862a5218a4cb2126beaf4668ba9546230a7c82626c6c814fb1d6840e7a34 .build/release/agentmeter build-desktop/agentmeter
+          python3 Tests/measurement_parity.py --expect-digest e948d45b766f4bd0869f1f4846492f224f89a2e1927b7568597780a655d964c6 .build/release/agentmeter build-desktop/agentmeter
           python3 Tests/storage.py .build/release/agentmeter build-desktop/agentmeter
       - name: Measure synthetic launch, indexing, cached queries and idle polls
         shell: bash
@@ -384,7 +404,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/analytics_parity.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $python Tests/measurement_parity.py --expect-digest f6d2862a5218a4cb2126beaf4668ba9546230a7c82626c6c814fb1d6840e7a34 "$target/AgentMeter-CLI/agentmeter.exe"
+          & $python Tests/measurement_parity.py --expect-digest e948d45b766f4bd0869f1f4846492f224f89a2e1927b7568597780a655d964c6 "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python Tests/execution_parity.py "$target/AgentMeter-CLI/agentmeter.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -422,7 +442,7 @@ jobs:
           python3 Tests/package_upgrade.py "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/engine.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/analytics_parity.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
-          python3 Tests/measurement_parity.py --expect-digest f6d2862a5218a4cb2126beaf4668ba9546230a7c82626c6c814fb1d6840e7a34 "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
+          python3 Tests/measurement_parity.py --expect-digest e948d45b766f4bd0869f1f4846492f224f89a2e1927b7568597780a655d964c6 "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/execution_parity.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/storage.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"
           python3 Tests/storage_devices.py "$workspace/squashfs-root/AppRun" "$workspace/AgentMeter-CLI/agentmeter"

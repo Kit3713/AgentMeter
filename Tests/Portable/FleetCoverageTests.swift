@@ -301,7 +301,7 @@ final class FleetCoverageTests: XCTestCase {
       ]
       let administrative:[FleetCapability:Set<FleetCapability>] = [
         .storagePurge:[.storage,.storageControl], .archiveControl:[.insights,.indexControl],
-        .financeRestore:[.costs,.costControl]
+        .financeRestore:[.costs,.costControl], .toolUpdates:[.insights]
       ]
       for operation in FleetChange.Operation.allCases {
         let name = operation.rawValue
@@ -347,6 +347,7 @@ final class FleetCoverageTests: XCTestCase {
       XCTAssertEqual(FleetChange.Operation(rawValue:"index-retention")?.scope,.archiveControl)
       XCTAssertEqual(FleetChange.Operation(rawValue:"restore-index")?.scope,.archiveControl)
       XCTAssertEqual(FleetChange.Operation(rawValue:"restore-finance")?.scope,.financeRestore)
+      XCTAssertEqual(FleetChange.Operation(rawValue:"update-tool")?.scope,.toolUpdates)
       XCTAssertEqual(FleetChange.Operation(rawValue:"health-clear")?.scope,.storagePurge)
       XCTAssertEqual(FleetChange.Operation(rawValue:"folder-scan")?.scope,.storageControl)
       XCTAssertNil(try FleetPolicy.load(),"Inventory may not enroll the controller")

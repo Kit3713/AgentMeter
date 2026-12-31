@@ -209,7 +209,7 @@ struct MachineResourcePlots:View {
     let color = performance ? palette[tone] : (index.isMultiple(of:2) ? accent:palette[3])
     return Plot(group["title"] as? String ?? "",color,
                 points,style,bars:group["bars"] as? Bool == true,
-                selected:selected,select:select)
+                selected:selected,bucket:PlotBucket(group),select:select)
       .frame(height:142)
   }
 

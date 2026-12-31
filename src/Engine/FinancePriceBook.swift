@@ -17,6 +17,13 @@ enum PriceBook {
     }
     return rates
   }()
+  /// The undated editor starts from today's built-in price. User overrides
+  /// and dated revisions remain separate and keep their existing precedence.
+  static func builtIn(_ model:String,at time:Int) -> [Double]? {
+    guard model.utf8.count <= 95, !model.utf8.contains(0) else { return nil }
+    let rate = am_rate_for_time(model,Int64(time))
+    return rate.model == nil ? nil : values(rate)
+  }
   static func validModel(_ key: String) -> Bool {
     key.range(of:#"\A[a-z0-9][a-z0-9._:/+@ -]{0,94}\z"#,options:.regularExpression) != nil
   }
@@ -154,10 +161,19 @@ enum PriceBook {
     /// same timestamp and tier, replacing reads and writes with standard input.
     func quote(_ model: String, at t: Int, counts c: Counts) -> (cost: AMCost, version: String) {
       let result = resolved(model, at: t)
-      guard let rate = result.rate else { return (AMCost(), result.version) }
+      let fields = c.telemetry
+      // An absent counter is allowed on legacy records. A contradictory
+      // counter has no reliable split between fresh, read and write tokens.
+      guard let rate = result.rate, fields?["cache-observed"] != 0,
+            fields?["cache-write-invalid"] != 1 else { return (AMCost(), result.version) }
+      let openAI = fields?["cache-30m"] != nil || fields?["cache-12h"] != nil
+      if openAI && (fields?["cache-5m"] != nil || fields?["cache-1h"] != nil) {
+        return (AMCost(), result.version)
+      }
+      let short = fields?[openAI ? "cache-30m" : "cache-5m"] ?? 0
+      let extended = fields?[openAI ? "cache-12h" : "cache-1h"] ?? 0
       let cost = am_quote(rate, Int64(t), Int64(c.fresh), Int64(c.cached), Int64(c.output),
-                          Int64(c.write ?? 0), Int64(c.telemetry?["cache-5m"] ?? 0),
-                          Int64(c.telemetry?["cache-1h"] ?? 0))
+                          Int64(c.write ?? 0), Int64(short), Int64(extended))
       return (cost, result.version)
     }
   }

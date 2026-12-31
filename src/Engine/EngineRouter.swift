@@ -212,6 +212,7 @@ enum EngineRouter {
       if name == "savings" { return SavingsCommand.table(result) }
       if name == "days" { return ActivityDays.text(result) }
       if name == "doctor" { return DeveloperDiagnostics.text(result) }
+      if name == "update" && args.contains("--start") { return ToolUpdateCommand.text(result) }
       if name == "update" { return result["updateCenter"] != nil ? UpdateCenter.text(result) : UpdateCommand.text(result) }
       if name == "power" { return PowerCommand.text(result) }
       if name == "timer" { return TimerCommand.table(result) }

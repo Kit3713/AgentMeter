@@ -41,7 +41,7 @@ struct QuotaPattern:Codable,Sendable,Equatable {
           let points = QuotaPolicy.number(raw["usedPoints"])?.doubleValue,
           (1...Double(days*2400)).contains(points),
           let remaining = QuotaPolicy.number(raw["remainingAtResetPct"])?.doubleValue,
-          (0...100).contains(remaining), remaining <= 100-pace.usedPct else { return nil }
+          (0...100).contains(remaining), remaining <= QuotaPolicy.points(from:pace.usedPct,to:100) + 1e-9 else { return nil }
     let eta = integer("remainingSeconds")
     if let eta {
       guard eta > 0, eta < pace.reset-pace.asOf, remaining == 0 else { return nil }
@@ -52,7 +52,7 @@ struct QuotaPattern:Codable,Sendable,Equatable {
     let span = eta ?? (pace.reset-pace.asOf)
     guard let matched = integer("matchedSeconds"), matched >= min(900,span), matched <= span,
           matched*3 >= span*2,
-          recent*Double(span-matched)/3600 <= (100-pace.usedPct)/3 + 1e-9 else { return nil }
+          recent*Double(span-matched)/3600 <= QuotaPolicy.points(from:pace.usedPct,to:100)/3 + 1e-9 else { return nil }
     let valid = Self(from:from,asOf:pace.asOf,days:days,matchingDays:matches,observedSeconds:seconds,
                      usedPoints:points,remainingAtResetPct:remaining,remainingSeconds:eta,matchedSeconds:matched)
     return Set(raw.keys) == Set(valid.json.keys) ? valid : nil
@@ -134,7 +134,7 @@ struct QuotaPattern:Codable,Sendable,Equatable {
         else { cell = Slot(t,calendar); slot = cell }
         let end = splitHours ? min(cell.end,point.time) : point.time
         let fraction = Double(end-t)/Double(elapsed)
-        result.append(Interval(from:t,until:end,points:(point.used-old.used)*fraction,
+        result.append(Interval(from:t,until:end,points:QuotaPolicy.points(from:old.used,to:point.used)*fraction,
                                day:cell.day,weekday:cell.weekday,hour:cell.hour))
         t = end
       }
@@ -262,7 +262,7 @@ struct QuotaPattern:Codable,Sendable,Equatable {
     // lengthens, repeated observations at each local hour carry more weight.
     // An unsupported hour retains the measured recent rate in full.
     let decay = sample.minutes == 300 ? 1800.0 : 5400.0
-    var left = 100-sample.used
+    var left = QuotaPolicy.points(from:sample.used,to:100)
     var t = sample.time, matchedSeconds = 0, matches = Int.max, gap = 0
     var eta:Int?
     while t < sample.reset && left > 0 {

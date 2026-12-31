@@ -183,7 +183,10 @@ final class Archive: IndexDatabase {
           SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM events WHERE src=?1 AND eid=?2 AND session=?3)
           """)
         defer { sqlite3_finalize(link) }
-        let conflict = try prepare("UPDATE helper_links SET helper=NULL WHERE src=?1 AND eid=?2 AND (parent<>?3 OR helper<>?4)")
+        let conflict = try prepare("""
+          UPDATE helper_links SET helper=NULL
+          WHERE src=?1 AND eid=?2 AND helper IS NOT NULL AND (parent<>?3 OR helper<>?4)
+          """)
         defer { sqlite3_finalize(conflict) }
         for (source,id,parent,helper) in helperLinks {
           guard let profile = ids[source] else { continue }
@@ -216,14 +219,22 @@ final class Archive: IndexDatabase {
       if !quotas.isEmpty { try storeQuotas(quotas, floor:floor) }
       if !quotaEvidence.isEmpty { try storeQuotas(quotaEvidence, floor:floor, evidenceOnly:true) }
       let quotaChanged = sqlite3_total_changes(db) != beforeQuotas
+      var cursorsChanged = false
       if !changes.isEmpty {
-        let cursor = try prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
+        let beforeCursors = sqlite3_total_changes(db)
+        // Replaying unchanged positions should touch neither the cursor row
+        // nor its unique index. Rotation can move a position backwards.
+        let cursor = try prepare("""
+          INSERT INTO cursors(key,pos) VALUES(?,?)
+          ON CONFLICT(key) DO UPDATE SET pos=excluded.pos WHERE cursors.pos IS NOT excluded.pos
+          """)
         defer { sqlite3_finalize(cursor) }
         for (k, n) in changes {
           try check(bind(cursor, 1, k))
           try check(bind(cursor, 2, n))
           try step(cursor)
         }
+        cursorsChanged = sqlite3_total_changes(db) != beforeCursors
       }
       if !names.isEmpty {
         let beforeNames = sqlite3_total_changes(db)
@@ -265,7 +276,7 @@ final class Archive: IndexDatabase {
           }
         }
       }
-      if let index { try saveCoverage(index, changed:!changes.isEmpty || inserted > 0) }
+      if let index { try saveCoverage(index, changed:cursorsChanged || inserted > 0) }
       if sqlite3_total_changes(db) != before {
         var auxiliary:Int?
         for l in samples { auxiliary = min(auxiliary ?? Int.max,l.t) }
@@ -575,9 +586,13 @@ final class Archive: IndexDatabase {
     guard version > 0 && !ids.isEmpty else { return [] }
     var result = [Sample]()
     let decoder = JSONDecoder()
-    try rows("SELECT src,data FROM quota_samples INDEXED BY quotaTime WHERE t>=\(start) AND t<\(end) AND src IN (\(visible)) ORDER BY t") { s in
+    try rows("""
+      SELECT src,t,minutes,data FROM quota_samples INDEXED BY quotaTime
+      WHERE t>=\(start) AND t<\(end) AND src IN (\(visible)) ORDER BY t
+      """) { s in
       guard let provider = lookup[int(s,0)],
-            var sample = try? decoder.decode(Sample.self,from:Data(string(s,1).utf8)),
+            var sample = try? decoder.decode(Sample.self,from:Data(string(s,3).utf8)),
+            sample.time == int(s,1), sample.minutes == int(s,2),
             sample.profileKey == nil || sample.profileKey == keys[provider] else { return }
       sample.provider = provider
       result.append(sample)
@@ -702,8 +717,10 @@ final class Archive: IndexDatabase {
     try rows("SELECT t,data FROM machine WHERE t>=\(start) AND t<\(end) ORDER BY t") { s in
       guard let bytes = sqlite3_column_text(s,1) else { return }
       let data = Data(bytes:bytes,count:Int(sqlite3_column_bytes(s,1)))
-      let reader = detailIn?.contains(int(s,0)) == false ? totals : decoder
-      if let item = try? reader.decode(Load.self,from:data) {
+      let stamp = int(s,0)
+      let reader = detailIn?.contains(stamp) == false ? totals : decoder
+      // A misplaced payload cannot move another interval into this query.
+      if let item = try? reader.decode(Load.self,from:data), item.t == stamp {
         try visit(item)
       }
     }

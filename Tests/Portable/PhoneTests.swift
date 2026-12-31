@@ -18,6 +18,20 @@ final class PhoneTests: XCTestCase {
   private func document(titles: Bool, savings: Savings? = nil) throws -> [String:Any] {
     PhoneFeed.document(try meter(),impact:nil,savings:savings,machines:[],names:["CC-abc":"Private project"],titles:titles,now:now)
   }
+  func testNewDayAndChangedAccountCannotInheritPreviousMeasurements() throws {
+    var snapshot = try meter()
+    snapshot.limits = [Sample(provider:0,minutes:300,used:18,reset:now+900,time:now-5)]
+    func doc(_ value:Meter,_ t:Int) -> ObjectMap {
+      PhoneFeed.document(value,impact:nil,savings:nil,machines:[],names:[:],titles:false,now:t)
+    }
+    XCTAssertEqual((doc(snapshot,now)["limits"] as? [ObjectMap])?.count,1)
+    snapshot.quotaTrace = ["0-300":try JSONDecoder().decode(QuotaPace.Trace.self,
+      from:Data(#"{"binding":"different","points":[]}"#.utf8))]
+    XCTAssertEqual((doc(snapshot,now)["limits"] as? [ObjectMap])?.count,0)
+    let cut = midnight(now)
+    snapshot.updated = cut-1
+    XCTAssertNil((doc(snapshot,cut+1)["mac"] as? ObjectMap)?["tokensToday"])
+  }
   func testTitlesNeedPermission() throws {
     let hidden = try document(titles:false), shown = try document(titles:true)
     XCTAssertFalse(String(decoding:try JSONSerialization.data(withJSONObject:hidden),as:UTF8.self).contains("Private"))

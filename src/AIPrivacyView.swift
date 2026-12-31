@@ -188,7 +188,8 @@ struct AIPrivacyView:View {
           if tool.state == "review" {
             Image(systemName:"exclamationmark.circle").foregroundStyle(.orange).accessibilityLabel("Review")
           }
-        }.padding(.vertical,5).contentShape(Rectangle()).tag(tool.id)
+        }.padding(.vertical,5).frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+          .contentShape(Rectangle()).tag(tool.id)
           .accessibilityElement(children:.combine).listRowSeparator(.hidden)
       }.listStyle(.inset).scrollContentBackground(.hidden)
         .accessibilityLabel("Detected AI apps").accessibilityIdentifier("privacy.apps")
@@ -303,20 +304,31 @@ struct AIPrivacyView:View {
     jump = item
   }
 
+  private func reviewHeading(_ title:String,symbol:String) -> some View {
+    Label(title,systemImage:symbol).font(.callout.weight(.medium))
+      .padding(.horizontal,10).frame(minHeight:44)
+      .background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
+      .contentShape(Rectangle())
+  }
+
   @ViewBuilder private func reviewLinks(_ tool:Tool) -> some View {
     let reviews = tool.reviews
     if !display.historical, let first = reviews.first {
       if reviews.count == 1 {
-        Button("Show review",systemImage:"scope") { show(first) }
+        Button { show(first) } label: { reviewHeading("Show review",symbol:"scope") }
+          .buttonStyle(DiagnosticHeadingStyle())
           .help("Go to " + first.label)
           .accessibilityHint("Jump to " + first.label)
           .accessibilityIdentifier("privacy.review")
       } else {
-        Menu("\(reviews.count) to review") {
+        Menu {
           ForEach(reviews) { item in
             Button(item.label) { show(item) }
           }
-        }.fixedSize().accessibilityIdentifier("privacy.reviews")
+        } label: {
+          reviewHeading("\(reviews.count) to review",symbol:"chevron.down")
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+          .accessibilityIdentifier("privacy.reviews")
       }
     }
   }
@@ -348,7 +360,7 @@ struct AIPrivacyView:View {
           HStack(spacing:8) {
             sections(tool,current:current)
             Spacer(minLength:0)
-            reviewLinks(tool).controlSize(.small)
+            reviewLinks(tool)
           }
         }
         ScrollView {

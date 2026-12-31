@@ -7,6 +7,11 @@ struct PowerSample: Codable, Equatable {
   enum Source: String, Codable, CaseIterable {
     case battery, calibrated, device, modeled, mixed
   }
+  /// Only whole-system meters may set this. Older readers retain the known
+  /// `.device` source and ignore this optional, closed discriminator.
+  enum SystemSensor: String, Codable, CaseIterable, Sendable {
+    case appleSMC, linuxACPI, windowsPMI
+  }
   var systemW: Double
   var source: Source
   var localW: Double?
@@ -28,6 +33,15 @@ struct PowerSample: Codable, Equatable {
   // observed watt-hours and remains explicit in the attribution coverage.
   var coverage = 1.0
   var attributionCoverage: Double?
+  var systemSensor: SystemSensor?
+  var averagingMilliseconds: Int?
+  /// Fraction of *observed* time with a direct system reading in a mixed rollup.
+  var sensorFraction: Double?
+  var measuredFraction:Double? {
+    if source == .mixed { return sensorFraction }
+    return systemSensor != nil || source == .battery ? 1 : 0
+  }
+  var systemMeasured:Bool? { measuredFraction.map { $0 == 1 } }
   var attributed: Double { attributionCoverage ?? (localW == nil ? 0 : 1) }
   var childrenW: Double? {
     guard let localChildW, let clientChildW else { return nil }
@@ -44,6 +58,16 @@ struct PowerSample: Codable, Equatable {
     guard systemW > 0, systemW <= Self.maximum, coverage > 0, coverage <= 1 else { return false }
     for case let watts? in [localW, clientW, localChildW, clientChildW, packageW, deviceW, serviceW] {
       guard (0...Self.maximum).contains(watts) else { return false }
+    }
+    if let systemSensor {
+      guard source == .device, systemSensor != .appleSMC || (Double(Float(0.01))...1000).contains(systemW) else { return false }
+    }
+    if let averagingMilliseconds {
+      guard systemSensor == .linuxACPI || systemSensor == .windowsPMI,
+            (1...95_000).contains(averagingMilliseconds) else { return false }
+    }
+    if let sensorFraction {
+      guard source == .mixed, (0...1).contains(sensorFraction) else { return false }
     }
     return validAttribution() && validDevice() && validService()
   }
@@ -92,6 +116,7 @@ struct PowerSample: Codable, Equatable {
   /// Aggregate the same intervals as the machine archive. Averaging the final
   /// poll and stretching it to a minute would hide short, expensive builds.
   static func rollup(_ items:[Load]) -> Self? {
+    guard items.allSatisfy({ $0.seconds.isFinite && $0.seconds >= 0 }) else { return nil }
     let duration = items.reduce(0.0) { $0 + $1.seconds }
     guard duration.isFinite, duration > 0 else { return nil }
     let inputs = items.compactMap { item -> (Self,Double)? in
@@ -100,6 +125,7 @@ struct PowerSample: Codable, Equatable {
     }
     guard let (first,_) = inputs.first else { return nil }
     let observed = inputs.reduce(0.0) { $0 + $1.1 }
+    guard observed > 0,observed.isFinite else { return nil }
     let linked = inputs.reduce(0.0) { $0 + $1.0.attributed * $1.1 }
     func mean(_ key: KeyPath<Self, Double?>, requireAll: Bool = false) -> Double? {
       var sum = 0.0, any = false
@@ -109,12 +135,26 @@ struct PowerSample: Codable, Equatable {
       }
       return any ? sum / observed : nil
     }
-    let sameSource = inputs.allSatisfy { $0.0.source == first.source }
+    // An ACPI total and a package-based estimate can both use the legacy
+    // device tag. Preserve their distinct evidence when rolling up.
+    let sameSource = inputs.allSatisfy {
+      $0.0.source == first.source && $0.0.systemSensor == first.systemSensor
+    }
     let device = inputs.allSatisfy { $0.0.deviceType == first.deviceType } ? first.deviceType : nil
     let watts = inputs.reduce(0.0) { $0 + $1.0.systemW * $1.1 } / observed
     var sample = Self(systemW:watts,source:sameSource ? first.source : .mixed,
                       localW:mean(\.localW),clientW:mean(\.clientW),
                       localChildW:mean(\.localChildW),clientChildW:mean(\.clientChildW))
+    if sameSource {
+      sample.systemSensor = first.systemSensor
+      if inputs.allSatisfy({ $0.0.averagingMilliseconds == first.averagingMilliseconds }) {
+        sample.averagingMilliseconds = first.averagingMilliseconds
+      }
+    }
+    if sample.source == .mixed && inputs.allSatisfy({ $0.0.measuredFraction != nil }) {
+      let measured = inputs.reduce(0.0) { $0 + ($1.0.measuredFraction ?? 0) * $1.1 }
+      sample.sensorFraction = min(1,measured/observed)
+    }
     sample.coverage = min(1,observed/duration)
     sample.attributionCoverage = min(1,linked/observed)
     sample.packageW = mean(\.packageW,requireAll:true)

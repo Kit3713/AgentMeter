@@ -108,7 +108,7 @@ enum QuotaExplanation {
     var sessions = [ObjectMap]()
 
     func result(_ pace:QuotaPace) -> ObjectMap {
-      let change = pace.usedPct-pace.startUsedPct
+      let change = QuotaPolicy.points(from:pace.startUsedPct,to:pace.usedPct)
       var row:ObjectMap = ["from":pace.from,"asOf":pace.asOf,"changePoints":change,
                            "partial":partial,"truncated":truncated]
       if let totals {
@@ -247,7 +247,8 @@ enum QuotaExplanation {
             let start = QuotaPolicy.number(day["startUsedPct"])?.doubleValue, (0...pace.startUsedPct).contains(start),
             let difference = QuotaPolicy.number(day["changePoints"])?.doubleValue,
             difference >= 0, abs(difference-(pace.usedPct-start)) < 1e-9 else { return nil }
-      canonical["day"] = ["midnight":midnight,"from":from,"startUsedPct":start,"changePoints":pace.usedPct-start] as ObjectMap
+      canonical["day"] = ["midnight":midnight,"from":from,"startUsedPct":start,
+                          "changePoints":QuotaPolicy.points(from:start,to:pace.usedPct)] as ObjectMap
     }
     guard Set(canonical.keys) == Set(raw.keys), raw["state"] as? String == canonical["state"] as? String else { return nil }
     return canonical

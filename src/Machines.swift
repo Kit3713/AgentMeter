@@ -142,9 +142,29 @@ struct FleetSummary: Codable {
   }
 }
 
+// Eligibility belongs to the viewer's selected route. Exclude this value
+// from synthesized Codable in both directions, including on older reports.
+// A cached observation keeps its real timestamp through pause and resume.
+private struct FleetRouteState:Codable { var paused = false }
+private extension KeyedEncodingContainer {
+  mutating func encode(_ value:FleetRouteState,forKey key:Key) throws {}
+}
+private extension KeyedDecodingContainer {
+  func decode(_ type:FleetRouteState.Type,forKey key:Key) throws -> FleetRouteState { FleetRouteState() }
+}
+
 /// A single host's aggregate readings. No paths, process or session IDs, or prompts.
 /// An opaque, opt-in installation ID survives changes to the user's SSH alias.
 struct MachineReport: Identifiable, Codable {
+  private var routeState = FleetRouteState()
+  var routePaused:Bool { routeState.paused }
+  /// Historical cards still need the original quantities. Never use this
+  /// shortcut for a live total or to authorize an operation.
+  var observedSummary:FleetSummary {
+    var copy = self
+    copy.routeState.paused = false
+    return FleetSummary([copy],now:timestamp)
+  }
   var version = 1
   var machineID: String?
   var agentMeterVersion: String?
@@ -301,15 +321,16 @@ struct MachineReport: Identifiable, Codable {
     let shared = folder.flatMap { $0.standardizedFileURL == direct.standardizedFileURL ? nil : scan($0) } ?? Inventory()
     do {
       let policy = try FleetPolicy.load()
-      var inventory = merge(ssh, shared, now: now, policy: policy)
+      var inventory = merge(ssh, shared, now: now, policy: policy, pauses:FleetHub.Pauses())
       if linked { HubRole.appendLinks(&inventory, now: now, policy: policy) }
       return inventory
     } catch { return Inventory(unavailable: true) }
   }
 
-  static func merge(_ ssh: Inventory, _ shared: Inventory, now: Int, policy: FleetPolicy? = nil) -> Inventory {
+  static func merge(_ ssh: Inventory, _ shared: Inventory, now: Int, policy: FleetPolicy? = nil,
+                    pauses:FleetHub.Pauses? = nil) -> Inventory {
     var result = Inventory(ignored: ssh.ignored + shared.ignored,
-                           unavailable: ssh.unavailable || shared.unavailable)
+                           unavailable: ssh.unavailable || shared.unavailable, pauses:pauses)
     for (source, inventory) in [("ssh", ssh), ("folder", shared)] {
       for item in inventory.items { result.insert(item, via: source, now: now, policy: policy) }
     }
@@ -354,11 +375,11 @@ struct MachineReport: Identifiable, Codable {
     diskWriteBytesPerSecond = perSecond(l.diskWrite, l.seconds)
     directWriteBytesPerSecond = perSecond(l.direct, l.seconds)
     childWriteBytesPerSecond = perSecond(l.children, l.seconds)
-    linked = max(sample.rows.count,l.linked ?? 0)
+    linked = sample.linkedProcessCount
     measured = max(sample.rows.filter { $0.cpu != nil }.count,l.measuredCPU ?? 0)
     runtimes = Set(sample.localRows.map { $0.provider }).sorted()
   }
-  func fresh(_ now: Int) -> Bool { (now - 150...now + 10).contains(timestamp) }
+  func fresh(_ now: Int) -> Bool { !routePaused && (now - 150...now + 10).contains(timestamp) }
   var valid: Bool {
     guard machineID.map(FleetID.valid) ?? true, agentMeterVersion.map(FleetID.validVersion) ?? true,
       localUsage.map({ Savings(reported: $0) != nil }) ?? true, version == 1, Self.validName(id), ["macOS","Linux","Windows"].contains(platform),
@@ -448,10 +469,13 @@ struct MachineReport: Identifiable, Codable {
     // A valid SSH registration can share its installation with another alias.
     // Its connection still exists even though only one row contributes totals.
     var directAliases = [String:String]()
+    var pauses:FleetHub.Pauses?
 
     /// Both identity and label are unique in a visible fleet. An identity
     /// collision never upgrades a folder or hub into an SSH target.
-    mutating func insert(_ item: MachineReport, via route: String, now: Int, policy: FleetPolicy? = nil) {
+    mutating func insert(_ observation: MachineReport, via route: String, now: Int, policy: FleetPolicy? = nil) {
+      var item = observation
+      item.routeState.paused = pauses?.contains(item.id,via:route) == true
       let alias = item.id.lowercased()
       guard policy?.accepts(item) != false else { ignored += 1; return }
       if route == "ssh", let machineID = item.machineID { directAliases[alias] = machineID }
@@ -496,21 +520,66 @@ struct MachineReport: Identifiable, Codable {
   }
 }
 
+extension Impact {
+  /// A collector may send fewer detail rows than the number it linked.
+  /// The direct counter is bytes. Each child belongs in this count once.
+  var linkedProcessCount:Int { max(rows.count,load.linked ?? 0) }
+}
+
 /// Speeds from an AI speed monitor (github.com/abc3-Mac/ai-speed-monitor) at an address the user enters.
 struct SpeedReport: Decodable {
+  static let pollSeconds:TimeInterval = 4
+  static let liveSeconds:TimeInterval = 60
+  // Local receipt timing cannot be supplied or overridden by the feed.
+  private enum CodingKeys:String,CodingKey { case hosts }
+  private var requestedAt = Date()
   struct Host: Decodable, Identifiable {
     struct Memory: Decodable { let gpu_temp: Double? }
     let name: String, model: String?
-    let last_write: Double?, live_write: Double?, phase: String?, seen_ago: Double?, recent_n: Int?
+    let last_write: Double?, live_write: Double?, phase: String?, recent_n: Int?
+    private var seen_ago: Double?
     let mem: Memory?, hot: Double?, periods: [String: [Double]]?
     var id: String { name }
-    var busy: Bool { (seen_ago ?? .infinity) < 60 && ((phase ?? "idle") != "idle" || (recent_n ?? 0) > 0) }
-    /// Tokens written per second now, or in the last finished reply.
-    var speed: Double? { [live_write, last_write].compactMap { $0 }.first { $0 > 0 && $0.isFinite } }
-    var hotNow: Bool { (mem?.gpu_temp ?? 0) >= (hot ?? 80) }
-    var idleAllWeek: Bool { !busy && periods?["week"].map { $0.allSatisfy { $0 == 0 } } == true }
+    fileprivate func aged(by elapsed:TimeInterval) -> Self {
+      var value = self
+      value.seen_ago = age.flatMap { elapsed >= 0 ? $0 + elapsed : nil }
+      return value
+    }
+    var age:Double? { seen_ago.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }
+    var fresh:Bool { (age ?? .infinity) < SpeedReport.liveSeconds }
+    private var phaseName:String? { phase?.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() }
+    var busy:Bool { fresh && (liveSpeed != nil || phaseName == "writing" || (recent_n ?? 0) > 0) }
+    var liveSpeed:Double? {
+      guard fresh, phaseName != "idle", let n = live_write, n.isFinite, n > 0 else { return nil }
+      return n
+    }
+    var speed:Double? { liveSpeed ?? last_write.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } }
+    var rateLabel:String {
+      guard let n = speed else { return fresh ? "—" : age == nil ? "Age unknown" : "Stale" }
+      let amount = n < 0.01 ? "<0.01" : n.formatted(.number.precision(.fractionLength(0...2)))
+      return (liveSpeed != nil ? "Live " : "Last ") + amount
+    }
+    var temperatureC:Double? {
+      guard fresh, let t = mem?.gpu_temp, (0...250).contains(t) else { return nil }
+      return t
+    }
+    var hotNow:Bool {
+      guard let t = temperatureC else { return false }
+      let threshold = hot ?? 80
+      return (0...250).contains(threshold) && t >= threshold
+    }
+    var idleAllWeek:Bool {
+      guard fresh, !busy, let week = periods?["week"], !week.isEmpty else { return false }
+      return week.allSatisfy { $0 == 0 }
+    }
   }
   let hosts: [Host]
+  func visible(at now:Date) -> [Host] {
+    // Include request latency. An old response cannot keep reporting live
+    // speed or heat after a stalled request, clock correction or sleep.
+    let elapsed = now.timeIntervalSince(requestedAt)
+    return Array(hosts.lazy.map { $0.aged(by:elapsed) }.filter { !$0.idleAllWeek }.prefix(8))
+  }
   static let preference = "speedMonitor"
   static func address(_ text: String?) -> URL? {
     guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
@@ -518,9 +587,10 @@ struct SpeedReport: Decodable {
     else { return nil }
     return url.path.hasSuffix("/api/state") ? url : url.appendingPathComponent("api/state")
   }
-  static func parse(_ data: Data) -> SpeedReport? {
-    guard data.count <= 1_048_576 else { return nil }
-    return try? JSONDecoder().decode(Self.self, from: data)
+  static func parse(_ data: Data, requestedAt:Date = Date()) -> SpeedReport? {
+    guard data.count <= 1_048_576, var report = try? JSONDecoder().decode(Self.self,from:data) else { return nil }
+    report.requestedAt = requestedAt
+    return report
   }
 }
 
@@ -611,7 +681,8 @@ enum MachineCommand {
           else { throw EngineFailure("Unable to encode machine report.",2) }
           fields["connection"] = inventory.connections[r.id.lowercased()]
           fields["fresh"] = r.fresh(now)
-          fields["ageSeconds"] = now - r.timestamp
+          if r.routePaused { fields["paused"] = true }
+          fields["ageSeconds"] = max(0,now - r.timestamp)
           fields["memoryBasis"] = r.platform == "Linux" ? "rss" : r.platform == "Windows" ? "workingSet" : "footprint"
           return fields
         }
@@ -620,8 +691,8 @@ enum MachineCommand {
     }
     var lines = [fleet.label]
     for r in reports {
-      let state = r.fresh(now) ? "current" : "STALE"
-      let text = [r.id,r.platform,state,"age=\(now-r.timestamp)s","AI",pct(r.aiCPUPercent),"runtimes",pct(r.runtimeCPUPercent),
+      let state = r.routePaused ? "PAUSED" : r.fresh(now) ? "current" : "STALE"
+      let text = [r.id,r.platform,state,"age=\(max(0,now-r.timestamp))s","AI",pct(r.aiCPUPercent),"runtimes",pct(r.runtimeCPUPercent),
                   "RAM",bytes(r.aiMemoryBytes),"writes",bytes(r.writeBytesPerSecond)+"/s",r.runtimes.joined(separator:",")]
       lines.append(text.joined(separator:" "))
       for tool in r.tools ?? [] {
@@ -833,6 +904,7 @@ extension MachineReport {
     }
   }
   func diagnostics(at now:Int) -> [Diagnostic] {
+    guard !routePaused else { return [] }
     let points=(history ?? []).filter{$0.count==5}.prefix(60).flatMap{$0.map{Int64($0)}}
     return points.withUnsafeBufferPointer { buffer in
       (0...4).compactMap { i -> Diagnostic? in

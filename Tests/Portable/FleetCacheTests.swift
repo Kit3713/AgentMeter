@@ -164,7 +164,7 @@ final class FleetCacheTests: XCTestCase {
     }
   }
 
-  func testClampedSourceCountsRemainNumericButUnverified() throws {
+  func testInvalidSourceCountsPreserveInputWithoutInventingReads() throws {
     try FleetFixtures.isolated {
       let now = midnight(epoch()) + 43_200, sample = FleetFixtures.impact(now)
       let h = History()
@@ -183,7 +183,7 @@ final class FleetCacheTests: XCTestCase {
       XCTAssertEqual(report.models?.first?.cacheLabel,"—")
       for group in ["usage","models","agents"] {
         let row = try XCTUnwrap(report.readings?[group]?.first)
-        XCTAssertEqual(row.values["cached"],10)
+        XCTAssertEqual(row.values["cached"],0)
         XCTAssertEqual(row.cacheKnown,0)
         XCTAssertEqual(row.records,1)
         XCTAssertNil(row.values["cachePct"])

@@ -56,13 +56,13 @@ extension DeveloperDiagnostics {
         "\(unknown) " + (unknown == 1 ? "check is":"checks are") + " unverified.")
     }
     panel["health"] = ["state":health.0,"title":health.1,"detail":health.2,
-                       "checks":checked,"warnings":warnings,"unknown":unknown] as ObjectMap
+                       "checks":checked,"measured":checked-unknown,"warnings":warnings,"unknown":unknown] as ObjectMap
     let platform = raw["platform"] as? String ?? "Unknown platform"
     let version = raw["version"] as? String ?? "unknown"
     let age = max(0,now-((raw["asOf"] as? Int) ?? now))
     let origin = ["cached":"cached Insights report","live":"Insights report","shared":"shared report","local":"local check"]
     var lines = ["AgentMeter \(version) · \(platform)",(origin[scope] ?? "Report")+" · \(age) s old" + (historical ? " · Historical":""),
-                 "System checks \(checked) · Warnings \(warnings) · Unverified \(unknown)"]
+                 "System checks \(checked) · Measured \(checked-unknown) · Warnings \(warnings) · Unverified \(unknown)"]
     if warnings != 0 { lines.append("Review " + names.prefix(6).joined(separator:", ")) }
     if let summary = center["summary"] as? String { lines.append("Updates · "+summary) }
     center["support"] = lines.joined(separator:"\n")

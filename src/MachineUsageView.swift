@@ -161,10 +161,9 @@ private struct MachineUsageChart:View {
             context.fill(Path(band),with:.color(.white.opacity(0.055)))
           }
           for (index,reading) in row.enumerated() {
-            guard let reading, reading >= 0, reading.isFinite else { continue }
-            let h = max(1.5,floor*min(1,reading/peak))
-            let x = mid + (CGFloat(index)-CGFloat(series.count)/2)*bar
-            let rect = CGRect(x:x,y:floor-h,width:max(0.5,bar*0.9),height:h)
+            guard let h = ChartGeometry.height(reading,peak:peak,extent:floor) else { continue }
+            let center = mid + (CGFloat(index)+0.5-CGFloat(series.count)/2)*bar
+            let rect = CGRect(x:center-bar*0.45,y:floor-h,width:bar*0.9,height:h+1)
             context.fill(Path(roundedRect:rect,cornerRadius:min(2,bar/4)),
                          with:.color(palette[index % palette.count].opacity(slot == focus ? 1:0.80)))
           }
@@ -173,8 +172,8 @@ private struct MachineUsageChart:View {
       .contentShape(Rectangle())
       .onContinuousHover { event in
         guard !quiet, !reduced, case .active(let point) = event, space.size.width > 0 else { return }
-        let i = Int(point.x / space.size.width * CGFloat(points.count))
-        if cells.indices.contains(i), selected != i { selected = i }
+        if let i = ChartGeometry.slot(point.x,width:space.size.width,count:points.count),
+           cells.indices.contains(i),selected != i { selected = i }
       }
     }.frame(height:115)
   }
@@ -200,8 +199,12 @@ private struct MachineUsageChart:View {
           let origin = CGPoint(x:40+CGFloat(position%24)*width,y:20+CGFloat(position/24)*height)
           let rect = CGRect(origin:origin,size:CGSize(width:width-2,height:height-2))
           let path = Path(roundedRect:rect,cornerRadius:2)
-          if points.indices.contains(index), let value = points[index].first ?? nil {
-            context.fill(path,with:.color(tint.opacity(0.18+0.82*min(1,value/peak))))
+          if points.indices.contains(index),let value = points[index].first ?? nil,
+             let opacity = ChartGeometry.heat(value,peak:peak) {
+            context.fill(path,with:.color(tint.opacity(opacity)))
+            if value == 0 {
+              context.fill(Path(ellipseIn:CGRect(x:rect.midX-2,y:rect.midY-2,width:4,height:4)),with:.color(tint))
+            }
           } else { context.fill(path,with:.color(panelEdge)) }
           if chosen == index { context.stroke(path,with:.color(.white),lineWidth:1.5) }
         }
@@ -210,9 +213,8 @@ private struct MachineUsageChart:View {
       .onContinuousHover { event in
         guard !quiet, !reduced, case .active(let point) = event, frame.size.width > 40,
               point.x >= 40, point.y >= 20 else { return }
-        let col = Int((point.x-40)*24/(frame.size.width-40))
-        let row = Int((point.y-20)*7/(frame.size.height-20))
-        guard (0...23).contains(col), (0...6).contains(row) else { return }
+        guard let col = ChartGeometry.slot(point.x-40,width:frame.size.width-40,count:24),
+              let row = ChartGeometry.slot(point.y-20,width:frame.size.height-20,count:7) else { return }
         let index = slots[row*24+col]
         if cells.indices.contains(index), selected != index { selected = index }
       }

@@ -177,6 +177,31 @@ final class StorageWriterTests:XCTestCase {
     }
   }
 
+  func testDuplicatePathAndExcessReadsCannotInflateRanking() throws {
+    try isolated { _ in
+      var tracker = StorageWorkTracker()
+      _ = tracker.observe(data(now-10))
+      let sample = data(now)
+      let paths = tracker.observe(sample).leading
+      let ld = try XCTUnwrap(paths.first { $0.id.chain.last == "ld" })
+      var reading = sample.storageReading()
+      reading.storage?.work = paths
+      XCTAssertEqual(StorageWork.checked(reading)?.count,4)
+      reading.read = 2
+      XCTAssertEqual(StorageWork.checked(reading)?.count,4)
+      reading.read = 1
+      XCTAssertNil(StorageWork.checked(reading))
+      reading.read = nil
+      reading.storage?.work = [ld,ld] // 26 bytes would fit in the 98-byte child total.
+      XCTAssertNil(StorageWork.checked(reading))
+      try write([reading])
+      let result = try ask()
+      XCTAssertTrue(try rows(result).isEmpty)
+      let summary = try XCTUnwrap(result["summary"] as? ObjectMap)
+      XCTAssertEqual(summary["unlinkedWriteBytes"] as? Int,100)
+    }
+  }
+
   func testMissingAndExcessDetail() throws {
     try isolated { _ in
       var tracker = StorageWorkTracker()

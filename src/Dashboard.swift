@@ -815,8 +815,9 @@ private struct SessionTrend: View {
     Canvas { context,size in
       let slot = size.width / CGFloat(bins.count)
       for (index,value) in bins.enumerated() {
-        let height = value > 0 ? max(2,size.height * CGFloat(value) / CGFloat(max(1,peak))) : 1
-        let box = CGRect(x:CGFloat(index)*slot,y:size.height-height,width:max(1,slot-2),height:height)
+        let height = 1 + (ChartGeometry.height(Double(value),peak:Double(peak),extent:size.height-1) ?? 0)
+        let width = min(slot,max(1,slot-2))
+        let box = CGRect(x:(CGFloat(index)+0.5)*slot-width/2,y:size.height-height,width:width,height:height)
         context.fill(Path(roundedRect:box,cornerRadius:1.4),with:.color(value > 0 ? color.opacity(0.80):soft.opacity(0.32)))
       }
     }.accessibilityHidden(true)

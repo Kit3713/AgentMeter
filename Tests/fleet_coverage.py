@@ -24,6 +24,7 @@ REQUIREMENTS = {"phone": "Phone pairing and status line", "statusline": "Phone p
 OPERATIONS = {
     "configuration": {"interval"}, "maintenance": {"suspend", "resume"},
     "runtime": {"load", "unload"}, "update": {"activate"},
+    "tool-updates": {"update-tool"},
     "storage-control": {"write-budget", "health-schedule", "footprint-schedule",
                         "health-refresh", "footprint-scan", "folders-scan", "folder-scan",
                         "folder-schedule", "disk-audit"},
@@ -42,6 +43,7 @@ ADDITIONAL_SCOPES = {
     "archive-control": {"insights", "index-control"},
     "finance-restore": {"costs", "costs-control"},
     "timer-control": {"timers"},
+    "tool-updates": {"insights"},
 }
 
 # Explicit subcommand counterparts. Direct reports (e.g. lab devices) are
@@ -228,6 +230,7 @@ def review_options(schema, tools, actions, limits):
     route("doctor update", "defer restore", "Update display preferences")
     route("doctor", "version apply", "Update display preferences")
     route("update", "version sha256 apply history resume discard", "Software installation")
+    route("update", "start review", "update-tool")
     route("timer", "fleet machine", "fleet")
     route("timer", "name", "Private labels")
     route("timer manage", "heartbeat watch provider window above at-least", "timer-set")

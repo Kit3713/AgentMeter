@@ -32,7 +32,7 @@ plugins = tool("plugins", "Packaging")
 
 class PackagingTests(unittest.TestCase):
     def test_upgrade_requires_verified_packages_before_extracting_or_installing(self):
-        self.assertEqual(set(upgrade.ASSETS), {"0.6.1", "0.7.0", "0.8.1", "0.9.0", "0.9.1"})
+        self.assertEqual(set(upgrade.ASSETS), {"0.6.1", "0.7.0", "0.8.1", "0.9.0", "0.9.1", "0.9.2"})
         with tempfile.TemporaryDirectory() as directory, patch.object(upgrade.subprocess, "run") as run:
             root = Path(directory)
             for version, hosts in upgrade.ASSETS.items():

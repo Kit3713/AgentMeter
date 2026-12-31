@@ -41,17 +41,20 @@ enum PhoneFeed {
                        names: [String:String], titles: Bool, now: Int) -> [String:Any] {
     var doc = [String:Any]()
     let shown = meter.recent.filter { sources.indices.contains($0.provider) && sources[$0.provider].kind != 6 }
-    doc["mac"] = ["seen":meter.updated,"tokensToday":meter.totalToday,"activeAgents":meter.estimatedAgents,
+    let sameDay = midnight(meter.updated) == midnight(now)
+    var local:ObjectMap = ["seen":meter.updated,"activeAgents":meter.estimatedAgents,
       "agents":shown.prefix(12).map { a in
         ["title":String((titles ? names[a.id] : nil) ?? providers[a.provider]).prefix(80).description,"busy":a.running] as [String:Any]
-      }] as [String:Any]
+      }]
+    if sameDay { local["tokensToday"] = meter.totalToday }
+    doc["mac"] = local
     doc["limits"] = sources.indices.compactMap { i -> [String:Any]? in
-      let windows = [300,10080].compactMap { meter.limit(i,$0) }.filter { $0.valid(now) }
+      let windows = [300,10080].compactMap { meter.limit(i,$0) }.filter { $0.valid(now) && meter.matchesQuotaBinding($0) && $0.time <= meter.updated+5 }
       guard !windows.isEmpty else { return nil }
       var row: [String:Any] = ["name":i<5 ? providers[i] : Report.family(i)+" · "+String(keys[i].prefix(8)),
         "windows":windows.map { ["label":$0.window,"left":$0.leftPct,"reset":$0.reset] as [String:Any] }]
       row["plan"] = meter.noFiveHourCap(i,at:now)
-      if meter.today.indices.contains(i) { row["tokensToday"] = meter.today[i].total }
+      if sameDay,meter.today.indices.contains(i) { row["tokensToday"] = meter.today[i].total }
       return row
     }
     if let savings, savings.first != nil {
@@ -69,21 +72,22 @@ enum PhoneFeed {
       row["cpu"] = cpu; row["mem"] = memory
       rows.append(row)
     }
-    if let load = impact?.load {
+    if let load = impact?.load, ExecutionSnapshot.state(load.t,now:now) == "fresh" {
       #if os(macOS)
         add("Mac",load.machineShare,load.memory,load.t)
       #else
         add("This computer",load.machineShare,load.memory,load.t)
       #endif
     }
-    for m in machines { add(m.id,m.aiCPUPercent,m.aiMemoryBytes,m.timestamp) }
+    // The legacy relay understands observation times, not route pauses.
+    for m in machines where !m.routePaused && m.timestamp <= now+10 { add(m.id,m.aiCPUPercent,m.aiMemoryBytes,m.timestamp) }
     doc["machines"] = rows
     return doc
   }
   // Reads the snapshots the dashboard already saves, so a send adds no provider checks or process sampling.
   static func current(titles: Bool, now: Int = epoch()) throws -> Data {
     guard let data = try? Data(contentsOf:cache), let meter = try? JSONDecoder().decode(Meter.self,from:data),
-          meter.matchesProfiles, (now-90...now+10).contains(meter.updated) else { throw Failure.stale }
+          meter.matchesProfiles, ExecutionSnapshot.state(meter.updated,now:now) == "fresh" else { throw Failure.stale }
     let impact = (try? Data(contentsOf:Impact.file)).flatMap { try? JSONDecoder().decode(Impact.self,from:$0) }
     let db = try? Archive(resolveSessions:false)
     let doc = document(meter,impact:impact,savings:Savings.indices.isEmpty ? nil : db.flatMap { try? Savings.load($0,now) },

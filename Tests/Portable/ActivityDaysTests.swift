@@ -171,7 +171,7 @@ final class ActivityDaysTests:XCTestCase {
       XCTAssertEqual(fleet["columns"] as? [String],["Fleet","This computer","builder"])
       XCTAssertEqual(try day(fleet)["total"] as? Int,50)
       XCTAssertEqual(try day(fleet)["reporting"] as? Int,2)
-      for key in ["BuIlDeR",primary] {
+      for key in ["BuIlDeR","first",primary] {
         let selected = try activityReport(["--machine",key])
         XCTAssertEqual(try day(selected)["total"] as? Int,41)
         XCTAssertEqual((selected["hosts"] as? [Row])?.count,1)
@@ -183,6 +183,44 @@ final class ActivityDaysTests:XCTestCase {
       XCTAssertEqual(try day(activityReport(["--machine",primary]))["total"] as? Int,13)
       XCTAssertEqual(try day(activityReport(["--fleet"]))["total"] as? Int,87)
     }
+  }
+
+  func testRemoteCalendarUsesTheSameViewerZoneForSnapshotsMinutesAndLabels() throws {
+    var viewer = Calendar(identifier:.gregorian)
+    viewer.timeZone = try XCTUnwrap(TimeZone(identifier:"America/Santiago"))
+    let start = try XCTUnwrap(parseTime("2024-09-08T04:00:00Z"))
+    let next = try XCTUnwrap(parseTime("2024-09-09T03:00:00Z"))
+    let at = next+120
+    let dates = ActivityDays.intervals(now:at,days:7,calendar:viewer)
+    XCTAssertEqual(dates[1].start,start)
+    XCTAssertEqual(dates[1].until,next)
+    XCTAssertEqual(dates[1].until-dates[1].start,23*3600)
+    let host = FleetTimeline.Host(id:"station",machineID:primary,timestamp:at,state:"fresh")
+    let minutes = [next-60,next,next+120].enumerated().map { i,time in
+      Usage(minute:time,provider:"Local AI",account:nil,fresh:(i+1)*10,cached:0,output:0,records:1,partial:false)
+    }
+    var snapshot = report(host.id,at,88)
+    snapshot.usageDayStart = next
+    func read() -> ActivityDays.Host {
+      ActivityDays.remote(host,dates:dates,reports:MachineReport.Inventory(items:[snapshot]),now:at,minutes:minutes)
+    }
+    let selected = read()
+    XCTAssertEqual(selected.days[start]?.total,10)
+    XCTAssertEqual(selected.days[next]?.total,88)
+    XCTAssertEqual(selected.days[next]?.source,"snapshot")
+    let document = ActivityDays.document(dates:dates,hosts:[selected],fleet:false,now:at)
+    XCTAssertEqual(document["timezone"] as? String,"America/Santiago")
+    XCTAssertEqual(try day(document)["total"] as? Int,88)
+    snapshot.usageDayStart = next+60
+    XCTAssertEqual(read().days[next]?.total,20)
+    snapshot = report(host.id,at+2,88)
+    snapshot.usageDayStart = next
+    XCTAssertEqual(read().days[next]?.total,20)
+    let retained = ActivityDays.intervals(now:at,days:84,calendar:viewer)
+    let cutoff = at-FleetTimeline.retention
+    let earliest = Usage(minute:cutoff,provider:"Codex",account:"CX",fresh:1,cached:0,output:0,records:1,partial:false)
+    let boundary = ActivityDays.remote(host,dates:retained,reports:MachineReport.Inventory(),now:at,minutes:[earliest])
+    XCTAssertEqual(boundary.days[midnight(cutoff,using:viewer)]?.partial,true)
   }
 
   func testDirectReceiptKeepsOnlyLastSameDayCorrectionAndMatchingBoundaries() throws {

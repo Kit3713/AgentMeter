@@ -1,6 +1,62 @@
 import AppKit
 import SwiftUI
 
+/// Real native events stay inside this fixture window. The adjacent action
+/// only increments a counter and has no connection to an update controller.
+@MainActor private final class DisclosureProbe:ObservableObject {
+  @Published var expanded = false
+  var toggles = 0
+  var starts = 0
+
+  func verify() throws {
+    let window = NSWindow(contentRect:NSRect(x:-16000,y:-16000,width:460,height:44),
+                          styleMask:[.borderless],backing:.buffered,defer:false)
+    let host = NSHostingView(rootView:DisclosureProbeView(state:self))
+    window.contentView = host
+    window.orderBack(nil)
+    defer { window.orderOut(nil); window.contentView = nil }
+    func settle() {
+      RunLoop.main.run(until:Date(timeIntervalSinceNow:0.08))
+      host.layoutSubtreeIfNeeded()
+    }
+    settle()
+    func click(_ x:CGFloat,_ y:CGFloat) throws {
+      for down in [true,false] {
+        guard let event = NSEvent.mouseEvent(with:down ? .leftMouseDown:.leftMouseUp,
+          location:NSPoint(x:x,y:y),modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
+          windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:down ? 1:0)
+          else { throw PanelPreviews.Failure.bitmap("disclosure event") }
+        window.sendEvent(event)
+      }
+      settle()
+    }
+    for (index,point) in [(18,22),(170,22),(299,22),(1,1),(319,43)].enumerated() {
+      try click(CGFloat(point.0),CGFloat(point.1))
+      guard toggles == index+1, expanded == index.isMultiple(of:2), starts == 0 else {
+        throw PanelPreviews.Failure.bitmap("disclosure heading")
+      }
+    }
+    try click(325,22)
+    guard toggles == 5,expanded,starts == 0 else { throw PanelPreviews.Failure.bitmap("disclosure gap") }
+    try click(395,22)
+    guard toggles == 5,expanded,starts == 1 else { throw PanelPreviews.Failure.bitmap("adjacent update button") }
+    print("PASS • 44 pt disclosure text, center, chevron, edges and independent update button")
+  }
+}
+
+private struct DisclosureProbeView:View {
+  @ObservedObject var state:DisclosureProbe
+  var body:some View {
+    HStack(spacing:10) {
+      DiagnosticDisclosureHeader(expanded:state.expanded,toggle:{
+        state.expanded.toggle()
+        state.toggles += 1
+      }) { Text("Details & options") }.frame(width:320)
+      Button("Push update…") { state.starts += 1 }.controlSize(.large).frame(width:130)
+    }.frame(width:460,height:44)
+  }
+}
+
 /// Snapshot only views backed by a disposable index. This target never starts
 /// the app, a collector, an SSH watcher or a provider check.
 @main struct PanelPreviews {
@@ -191,6 +247,7 @@ import SwiftUI
     let managed = managedPage(example,active:false)
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    try DisclosureProbe().verify()
     let icon = URL(fileURLWithPath:args[0]).deletingLastPathComponent().appendingPathComponent("AgentMeter.icns")
     if let image = NSImage(contentsOf:icon) { app.applicationIconImage = image }
     for (name, page) in [
@@ -260,6 +317,7 @@ extension MachineDashboardPanels {
 
   @MainActor static func capture(_ remote:ObjectMap,destination:URL) throws {
     let fixture = MachineDashboardPanels()
+    fixture.simulateToolStart = true
     for host in ["local","msi"] {
       let selected = fixture.dashboard(.diagnostics,machine:host == "local" ? nil:host)
       for (name,section) in [("diagnostics",DiagnosticsDestination.overview),("updates",.updates),("system",.system)] {
@@ -284,6 +342,18 @@ extension MachineDashboardPanels {
     let review = DiagnosticApproval(.package(report.update!),target:localTarget,at:fixture.now,expiry:nil)
     try PanelPreviews.capture("update",AnyView(DiagnosticReviewView(checks:checks,review:review)),
                               destination:destination,padding:0,sizes:[("review",562,350)])
+    let software = fixture.dashboard(.diagnostics,machine:"msi")
+    software.openDiagnostics(.updates)
+    let host = DeveloperCheckTarget(software)!
+    let inventory = DeveloperCheckReport(fixture.checks(remote:true),target:host,at:fixture.now)!
+    guard let item = inventory.center?.tools.first(where:{ $0.id == "claude" }),
+          let handoff = ToolUpdateReview(fixture.toolReview(remote:true),target:host,report:inventory,
+                                         item:item,at:fixture.now) else { throw PanelPreviews.Failure.records }
+    let selectedTool = DiagnosticApproval(.start(handoff),target:host,at:fixture.now,expiry:handoff.expiresAt)
+    let prepared = DiagnosticsModel(store:software,target:host)
+    try PanelPreviews.capture("update-tool",AnyView(DiagnosticReviewView(checks:prepared,review:selectedTool)),
+                              destination:destination,padding:0,sizes:[("review",562,310)])
+    fixture.simulateToolStart = false
     try watchdogPreviews(destination)
     let loads = Self.powerLoads(fixture.now)
     guard let energy = PowerPresentation.history(loads,from:fixture.now+1-3600,until:fixture.now+1) else {
@@ -292,6 +362,10 @@ extension MachineDashboardPanels {
     try PanelPreviews.capture("power-history",AnyView(ScrollView {
       MachinePowerSummary(power:energy,historical:true)
     }),destination:destination,sizes:[("narrow",580,560),("wide",1010,380)])
+    let selectedPower = Self.powerPin(fixture.now)
+    try PanelPreviews.capture("power-selection",AnyView(ScrollView {
+      MachinePowerSummary(power:selectedPower.panel,pinnedTime:selectedPower.time)
+    }),destination:destination,sizes:[("pinned",790,360)])
     let powerFixture = MachineDashboardPanels()
     powerFixture.includePower = true
     for (name,host) in [("local",""),("shared","builder"),("managed","msi")] {

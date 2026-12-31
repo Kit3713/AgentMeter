@@ -44,6 +44,9 @@ int main(void) {
         am_engine_v1_timed_rate(0, 1) != 0 ||
         am_engine_v1_timed_rate(1, 0) != -1 ||
         am_engine_v1_timed_rate(INT64_MAX, INT64_MAX) != 1000 ||
+        am_engine_v1_timed_rate_precise(1, 0, 400000) != 2500 ||
+        am_engine_v1_timed_rate_precise(2, 1, -400000) != 3333 ||
+        am_engine_v1_timed_rate_precise(40, 2, -875000) != 35556 ||
         am_engine_v1_reported_rate(23750, 1) != 24 ||
         am_engine_v1_milli_units(0.125) != 125 ||
         am_engine_v1_duration_ms(500000) != 1 ||

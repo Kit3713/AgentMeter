@@ -310,25 +310,29 @@ struct Report {
       return cal.dateInterval(of: .month, for: day).map { Int($0.start.timeIntervalSince1970) }
     }
     if s == "today" || s == "yesterday" || s == "7d" {
-      return Int(
-        cal.date(byAdding: .day, value: s == "today" ? 0 : s == "7d" ? -6 : -1, to: day)!
-          .timeIntervalSince1970)
+      return midnight(now,s == "today" ? 0 : s == "7d" ? -6 : -1,using:cal)
     }
     if let last = s.last, let unit = ["h": 3600, "m": 60, "d": 86400][String(last)],
       let n = Int(s.dropLast()), (1...10080).contains(n)
     {
       return now + 1 - n * unit
     }
+    // Date-only input selects a civil day. In a midnight clock gap an
+    // exact 00:00 can be invalid even when the date itself is valid.
+    if s.utf8.count == 10 {
+      let parts = s.split(separator:"-",omittingEmptySubsequences:false)
+      guard parts.count == 3, let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
+            (1...9999).contains(year), (1...12).contains(month), (1...31).contains(day),
+            String(format:"%04d-%02d-%02d",year,month,day) == s,
+            let date = cal.date(from:DateComponents(year:year,month:month,day:day)) else { return nil }
+      let actual = cal.dateComponents([.year,.month,.day],from:date)
+      guard actual.year == year, actual.month == month, actual.day == day else { return nil }
+      return stamp(cal.startOfDay(for:date))
+    }
     let iso = ISO8601DateFormatter()
     if let date = iso.date(from: s) { return Int(date.timeIntervalSince1970) }
     iso.formatOptions.insert(.withFractionalSeconds)
     if let date = iso.date(from: s) { return Int(date.timeIntervalSince1970) }
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.timeZone = timeZone
-    f.dateFormat = "yyyy-MM-dd"
-    f.isLenient = false
-    if let d = f.date(from: s), f.string(from: d) == s { return Int(d.timeIntervalSince1970) }
     return nil
   }
   static func family(_ i: Int) -> String {
@@ -506,6 +510,7 @@ struct Report {
           let key = prefill ? "prefill-tps" : "decode-tps"
           sums[key,default:0] += timed.count
           sums[key+"-duration",default:0] += timed.milliseconds
+          if timed.adjustmentNS != 0 { sums[key+"-ns-adjustment",default:0] += timed.adjustmentNS }
           samples[key,default:0] += 1
           if profile { am_observe(&shape[0], prefill ? 10 : 11, Int64(timed.rate)) }
         }
@@ -572,20 +577,21 @@ struct Report {
       default:
         if Report.extras.contains(metric) {
           guard let n = sums[metric] else { return nil }
-          return Self.detail(metric,sum:n,samples:known(metric),duration:sums[metric+"-duration"] ?? 0)
+          return Self.detail(metric,sum:n,samples:known(metric),duration:sums[metric+"-duration"] ?? 0,
+                             adjustmentNS:sums[metric+"-ns-adjustment"] ?? 0)
         }
         return counts.total
       }
     }
 
-    static func detail(_ key:String, sum:Int, samples:Int, duration:Int) -> Int? {
+    static func detail(_ key:String, sum:Int, samples:Int, duration:Int, adjustmentNS:Int = 0) -> Int? {
       guard samples > 0, sum >= 0 else { return nil }
       switch key {
       case "reported-tps":
         let rate = reportedRate(Int64(sum),Int64(samples))
         return rate < 0 ? nil : Int(rate)
       case "decode-tps", "prefill-tps":
-        let rate = timedRate(Int64(sum),Int64(duration))
+        let rate = preciseTimedRate(Int64(sum),Int64(duration),Int64(adjustmentNS))
         return rate < 0 ? nil : Int(rate)
       default:
         return key.hasSuffix("-ms") ? average(sum,samples) : sum
@@ -651,6 +657,12 @@ struct Report {
     formatter.locale = Locale(identifier: "en_US_POSIX")
     // The two local 01:00 hours at the end of DST are different buckets.
     formatter.dateFormat = group == "day" ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm Z"
+    let zone = TimeZone.current
+    formatter.timeZone = zone
+    var civil = Calendar(identifier:.gregorian)
+    civil.timeZone = zone
+    let step = ["minute":60,"5m":300,"15m":900,"hour":3600][group]
+    var lastSlot:(range:Range<Int>,label:String)?
     var helperModels=[String:Set<String>]()
     if splitHelpers { allowed=allowed.filter { sources[$0].kind == 1 } }
     var bucketStarts = [String: Int]()
@@ -684,12 +696,18 @@ struct Report {
         case "provider-model": key = provider() + " · " + f.model
         case "account-model": key = keys[f.source] + " · " + f.model
         default:
-          let span = ["minute": 60, "5m": 300, "15m": 900, "hour": 3600][group] ?? 60
           let time = f.time + (f.time < start ? end - start : 0)
-          let offset = formatter.timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: Double(time)))
-          let bucket = time - (time + offset) % span
-          key = formatter.string(from: Date(timeIntervalSince1970: Double(bucket)))
-          bucketStarts[key] = bucket
+          if let lastSlot, lastSlot.range.contains(time) { key = lastSlot.label }
+          else {
+            let slot:Range<Int>
+            if let step { slot = AnalyticsClock.intraday(containing:time,in:zone,step:step) }
+            else if let day = civil.dateInterval(of:.day,for:dateAt(time)) {
+              slot = stamp(day.start)..<stamp(day.end)
+            } else { throw EngineFailure("Calendar day unavailable.") }
+            key = formatter.string(from:dateAt(slot.lowerBound))
+            lastSlot = (slot,key)
+            bucketStarts[key] = slot.lowerBound
+          }
         }
         if pair {
           key = try selectionKey?(group,key) ?? key

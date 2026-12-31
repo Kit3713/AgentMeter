@@ -3,6 +3,7 @@
 #include "dashboardtheme.h"
 #include <QtWidgets>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 // Local and Fleet use the same renderer. Captions and units are supplied by
@@ -15,6 +16,58 @@ struct Point {
     double value;
     QString label;
     double linked=-1;
+    bool breakBefore=false;
+};
+
+// The presenter knows the sampling grid. An absent minute may separate
+// endpoints only 61 s apart, while adjacent minutes can be 119 s apart.
+struct TimeBuckets {
+    qint64 origin=0,seconds=0;
+    double typical=40;
+    static TimeBuckets fromChart(const QJsonObject &chart) {
+        const auto origin=chart["bucketOrigin"].toInteger(-1);
+        const auto step=chart["bucketSeconds"].toInteger();
+        if (origin<0 || origin>4'102'444'800 || step<=0 || step>4'102'444'800) return {};
+        return {origin,step};
+    }
+    // Raw polls have no fixed sampling grid. Use the lower median of
+    // the first 64 adjacent intervals, matching the native desktop.
+    template<class At> void observe(int count,At at) {
+        if (seconds>0) { typical=double(seconds); return; }
+        std::array<qint64,64> intervals{};
+        int n=0;
+        for (int i=1;i<count && i<=64;++i) {
+            const auto delta=at(i)-at(i-1);
+            if (delta>0) intervals[n++]=delta;
+        }
+        std::sort(intervals.begin(),intervals.begin()+n);
+        typical=n ? double(intervals[(n-1)/2]) : 1.;
+    }
+    double gap() const { return qMin(100.,2.5*typical); }
+    bool adjacent(qint64 before,qint64 after) const {
+        if (before<0 || after<=before) return false;
+        if (seconds<=0) return after-before<=gap();
+        return before>=origin && (after-origin)/seconds-(before-origin)/seconds<=1;
+    }
+    // Inside a skipped bucket there is no value to inspect. The closest
+    // actual endpoint remains selectable on its own side of the gap.
+    template<class At> int nearest(int count,double fraction,At at,bool bars=false) const {
+        if (count<=0 || !std::isfinite(fraction)) return -1;
+        const auto t=at(0)+qBound(0.,fraction,1.)*double(at(count-1)-at(0));
+        int hi=0;
+        while (hi<count-1 && at(hi)<t) ++hi;
+        if (!hi || qAbs(t-at(hi))<1e-6) return hi;
+        const int lo=hi-1;
+        if (qAbs(t-at(lo))<1e-6) return lo;
+        if (seconds>0 && !adjacent(at(lo),at(hi))) {
+            const auto cell=(qint64(t)-origin)/seconds;
+            if ((at(lo)-origin)/seconds==cell) return lo;
+            return (at(hi)-origin)/seconds==cell ? hi:-1;
+        }
+        const int best=t-at(lo)<=at(hi)-t ? lo:hi;
+        if (seconds<=0 && qAbs(t-at(best))>(bars ? typical:gap())/2.) return -1;
+        return best;
+    }
 };
 
 inline int metricIndex(const QString &title)
@@ -68,26 +121,47 @@ inline int axisWidth(int width,Scope scope,bool percent)
     return typeSize(percent ? 45 : scope==Scope::Power ? 53 : 73);
 }
 
-inline int nearest(const QList<Point> &points,double x,int width,Scope scope,bool percent)
+// Qt events and painting both use widget-local logical pixels. Use the
+// exact same timestamp scale for sample centers, the cursor and hit tests.
+struct PlotAxis {
+    int pad,axis,span;
+    PlotAxis(int width,Scope scope,bool percent)
+        : pad(typeSize(13)),axis(axisWidth(width,scope,percent)),span(qMax(1,width-2*pad-axis)) {}
+    double x(const QList<Point> &points,int i) const {
+        return pad+axis+position(points,i)*span;
+    }
+};
+
+inline int nearest(const QList<Point> &points,double x,int width,Scope scope,bool percent,
+                   const TimeBuckets &buckets,bool bars=false)
 {
     if (points.isEmpty()) return -1;
-    const int inset=typeSize(13);
-    const int axis=axisWidth(width,scope,percent);
-    const auto wanted=qBound(0.,(x-inset-axis)/qMax(1,width-2*inset-axis),1.);
-    int best=0;
-    for (int i=1;i<points.size();++i)
-        if (qAbs(position(points,i)-wanted)<qAbs(position(points,best)-wanted)) best=i;
-    return best;
+    const PlotAxis geometry(width,scope,percent);
+    return buckets.nearest(int(points.size()),(x-geometry.pad-geometry.axis)/geometry.span,
+                           [&](int i){return points[i].at;},bars);
+}
+
+inline double barWidth(const QList<Point> &points,int i,double pixels,double cap,double ratio,
+                       const TimeBuckets &buckets)
+{
+    const auto span=points.last().at-points.first().at;
+    if (span<=0) return qMin(cap,ratio*pixels);
+    double step=buckets.seconds>0 ? double(buckets.seconds) : buckets.typical;
+    if (i>0) step=qMin(step,double(points[i].at-points[i-1].at));
+    if (i+1<points.size()) step=qMin(step,double(points[i+1].at-points[i].at));
+    return qMin(cap,ratio*step*pixels/double(span));
 }
 
 inline void drawPlot(QWidget *surface,const QList<Point> &points,const QString &title,Scope scope,
-                     bool percent,bool bars,int inspected,bool framed=true)
+                     bool percent,bool bars,int inspected,bool framed=true,const QString &aiLabel={},
+                     TimeBuckets buckets={})
 {
     const bool contrast=accessibility.increaseContrast, power=scope==Scope::Power;
     const int index=metricIndex(title);
     const auto tone=power ? systemColor() : index>=0 ? performanceColor(index) :
                     scope==Scope::AI ? aiColor() : systemColor();
-    const int pad=typeSize(13), w=surface->width()-2*pad;
+    const PlotAxis geometry(surface->width(),scope,percent);
+    const int pad=geometry.pad, w=surface->width()-2*pad;
     if (w<15) return;
     QPainter p(surface);
     p.setRenderHint(QPainter::Antialiasing);
@@ -110,10 +184,10 @@ inline void drawPlot(QWidget *surface,const QList<Point> &points,const QString &
     };
     const auto heading=type(base,14,QFont::DemiBold), small=type(base,12);
     const int line=QFontMetrics(small).height(), top=typeSize(9);
-    const int secondary=top+QFontMetrics(heading).height()+typeSize(2);
+    int secondary=top+QFontMetrics(heading).height()+typeSize(2);
     const auto hasLinked=[](const Point &v) { return v.linked>=0 && std::isfinite(v.linked); };
     const bool overlay=power && std::any_of(points.cbegin(),points.cend(),hasLinked);
-    const auto key=QObject::tr("Linked to AI");
+    const auto key=aiLabel.isEmpty() ? QObject::tr("Linked to AI") : aiLabel;
     const int keyWidth=overlay ? typeSize(23)+QFontMetrics(small).horizontalAdvance(key) : 0;
     const int marker=typeSize(power ? 20:13);
     const auto headingText=power && title=="System power" ? QObject::tr("System") : title;
@@ -127,12 +201,15 @@ inline void drawPlot(QWidget *surface,const QList<Point> &points,const QString &
         p.setBrush(Qt::NoBrush);
     }
     const int headingWidth=QFontMetrics(heading).horizontalAdvance(headingText);
-    caption(pad+marker,top,w-keyWidth-marker,headingText,heading,labelColor());
+    const bool stacked=overlay && marker+headingWidth+typeSize(14)+keyWidth>w;
+    caption(pad+marker,top,w-(stacked ? 0:keyWidth)-marker,headingText,heading,labelColor());
     if (overlay) {
-        const int x=pad+qMin(w-keyWidth,marker+headingWidth+typeSize(14)), y=top+line/2+2;
+        const int x=stacked ? pad : pad+marker+headingWidth+typeSize(14);
+        const int labelY=stacked ? secondary : top+1, y=labelY+line/2+1;
         p.setPen(QPen(aiColor(),2,Qt::DashLine));
         p.drawLine(x,y,x+typeSize(14),y);
-        caption(x+typeSize(19),top+1,keyWidth-typeSize(19),key,small,aiColor());
+        caption(x+typeSize(19),labelY,keyWidth-typeSize(19),key,small,aiColor());
+        if (stacked) secondary+=line;
     }
     const auto peak=std::max_element(points.cbegin(),points.cend(),[](const auto &a,const auto &b){
         return a.value<b.value;
@@ -175,11 +252,10 @@ inline void drawPlot(QWidget *surface,const QList<Point> &points,const QString &
     const int bottom=foot-typeSize(7);
     const int graphTop=y+line+typeSize(8);
     if (bottom<=graphTop) return;
-    const double scale=qMax(percent ? 100. : 0.000001,peak->value);
+    const double scale=percent ? qMax(100.,peak->value) : peak->value>0 ? peak->value : 1.;
     const double graphHeight=bottom-graphTop;
-    const int axis=axisWidth(surface->width(),scope,percent);
-    const double barWidth=qBound(1.,double(w-axis)/points.size()*.68,double(typeSize(11)));
-    const auto x=[&](int i) { return pad+axis+position(points,i)*(w-axis); };
+    const int axis=geometry.axis;
+    const auto x=[&](int i) { return geometry.x(points,i); };
     const auto loc=[&](int i,double n) { return QPointF(x(i),bottom-graphHeight*qMin(1.,n/scale)); };
     for (int i=0;i<=4;++i) {
         const int lineY=graphTop+(bottom-graphTop)*i/4;
@@ -236,10 +312,11 @@ inline void drawPlot(QWidget *surface,const QList<Point> &points,const QString &
             if (bars && !linked) {
                 p.setBrush(contrast ? QBrush(color) : QBrush(wash));
                 p.setPen(Qt::NoPen);
-                p.drawRoundedRect(QRectF(point.x()-barWidth/2,point.y(),barWidth,
-                    qMax(1.,bottom-point.y())),1.25,1.25);
+                const auto width=barWidth(points,i,geometry.span,typeSize(11),.68,buckets);
+                p.drawRoundedRect(QRectF(point.x()-width/2,point.y(),width,
+                    qMax(1.,bottom-point.y())),qMin(width*.25,1.25),1.25);
             } else {
-                if (i>0 && entry.at-points[i-1].at>100) flush();
+                if (entry.breakBefore || (i>0 && !buckets.adjacent(points[i-1].at,entry.at))) flush();
                 path<<point;
             }
         }
@@ -261,15 +338,18 @@ inline void drawPlot(QWidget *surface,const QList<Point> &points,const QString &
     }
     draw(false);
     if (overlay) draw(true);
+    const int start=pad+axis, extent=geometry.span;
     const auto left=stamp(points.first().at,false), right=stamp(points.last().at,false);
-    if (left==right || QFontMetrics(small).horizontalAdvance(left+right)+8>w) {
-        caption(pad,foot,w,right,small,detailColor(),Qt::AlignRight);
+    const auto widthOf=[&](const QString &s){ return QFontMetrics(small).horizontalAdvance(s); };
+    const int maximumEdge=qMax(widthOf(left),widthOf(right));
+    if (left==right || maximumEdge*2+8>extent) {
+        caption(start,foot,extent,right,small,detailColor(),Qt::AlignRight);
     } else {
-        caption(pad,foot,w/2,left,small,detailColor());
-        caption(pad+w/2,foot,w-w/2,right,small,detailColor(),Qt::AlignRight);
+        caption(start,foot,extent/2,left,small,detailColor());
+        caption(start+extent/2,foot,extent-extent/2,right,small,detailColor(),Qt::AlignRight);
         const auto center=stamp(points.first().at+(points.last().at-points.first().at)/2,false);
-        if (center!=left && center!=right && QFontMetrics(small).horizontalAdvance(left+center+right)+48<w)
-            caption(pad,foot,w,center,small,detailColor(),Qt::AlignHCenter);
+        if (center!=left && center!=right && maximumEdge*2+widthOf(center)+48<extent)
+            caption(start,foot,extent,center,small,detailColor(),Qt::AlignHCenter);
     }
 }
 

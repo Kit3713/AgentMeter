@@ -39,7 +39,10 @@ extension PriceBook {
       let rev = try revision(saved)
       if payload["action"] as? String == "read" {
         guard payload.count == 1 else { throw EngineFailure("Invalid price editor request.") }
-        let rates = defaults.merging(saved) { _, updated in updated }
+        var rates = saved
+        for model in defaults.keys where rates[model] == nil {
+          rates[model] = builtIn(model,at:now)
+        }
         return ["fields":fields, "rates":rates, "revision":rev, "asOf":now, "newRate":newRate]
       }
       guard let action = payload["action"] as? String, ["save", "reset"].contains(action),

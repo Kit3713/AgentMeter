@@ -1,5 +1,17 @@
 import Foundation
 
+extension ResourceSeries {
+  // Adjacency only. Short archives can have 30-second reduction buckets
+  // and still only one saved observation per UTC minute. A line between
+  // those observations does not add seconds to the coverage calculation.
+  static func annotateChart(_ chart:inout ObjectMap,from:Int,until:Int) {
+    guard from >= 0, until > from, until <= 4_102_444_801 else { return }
+    let step = ResourceSeries(from..<until).step
+    chart["bucketOrigin"] = step <= 60 ? 0 : from
+    chart["bucketSeconds"] = max(60,step)
+  }
+}
+
 /// Both dashboards receive these display rows only after the controller has
 /// verified a scoped read or sanitized a shared report. Never consult local
 /// collectors, profiles or PID tables to fill a gap on another machine.
@@ -8,6 +20,7 @@ struct FleetActivityPresentation {
   typealias Name = FleetToolQuery.Name
   private let transfer:Bool
   private let estimatedMemory:Bool
+  private let memoryBasis:ResourceMemoryBasis
   private var memoryTitle:String { estimatedMemory ? "Available memory (est.)" : "Available memory" }
   private var metrics = [Row]()
   private var notes = [String]()
@@ -27,6 +40,7 @@ struct FleetActivityPresentation {
   private init(platform:String) {
     transfer = platform == "Windows"
     estimatedMemory = platform == "macOS"
+    memoryBasis = ResourceMemoryBasis(platform:platform)
   }
 
   /// The simple report table and richer dashboard use the same measurements.
@@ -113,7 +127,7 @@ struct FleetActivityPresentation {
     doc["power"] = power
     if !services.isEmpty {
       doc["services"] = services
-      doc["serviceNote"] = "Each service includes its child processes. It can overlap linked processes. Read each service separately."
+      doc["serviceNote"] = "Service totals include child groups and may overlap linked processes. Memory includes cache charged to the group."
     }
     return doc
   }
@@ -183,7 +197,8 @@ struct FleetActivityPresentation {
         readings.append(["time":t,"value":v,"text":text])
       }
       if !readings.isEmpty {
-        charts.append(["title":title,"style":unit,"points":readings,"scope":host ? "host" : "ai"])
+        charts.append(["title":title,"style":unit,"points":readings,"scope":host ? "host" : "ai",
+                       "bucketOrigin":0,"bucketSeconds":60])
       }
     }
   }
@@ -363,10 +378,13 @@ struct FleetActivityPresentation {
       func host(_ title:String, _ value:String, _ note:String) -> Row {
         ["title":title,"value":value,"note":note,"scope":"host"]
       }
-      let installed = data.physical.map { amount($0) + " installed" } ?? "Total unknown"
-      let basis = estimatedMemory && data.available != nil ? "Free + inactive pages · " : ""
+      let installed = data.physical.map {
+        let gib = $0 / 1_073_741_824
+        return (gib < 0.01 ? "<0.01" : number(gib)) + (estimatedMemory ? " GiB installed" : " GiB total")
+      } ?? "Total unknown"
+      let basis = data.available != nil ? memoryBasis.available + " · " : ""
       let memory = data.available == nil && data.physical != nil
-        ? host("Installed memory",amount(data.physical),"Availability unknown")
+        ? host("Installed memory",amount(data.physical),installed + " · Availability unknown")
         : host(data.available == nil ? "Available memory" : memoryTitle,amount(data.available),basis + installed)
       let load = [host("System CPU",number(data.cpu,"%"),"All workloads"),memory]
       let io = [host("Host disk reads",amount(data.reads,rate:true),"All workloads"),
@@ -391,7 +409,8 @@ struct FleetActivityPresentation {
       stat("AI CPU",number(ai(raw,"aiCPUPercent"),"%"),"Share of machine capacity",scope:"ai")
       let runtime = FleetResourceSample.value(r["runtimeMemoryBytes"])
       stat("AI memory",amount(ai("memoryBytes","aiMemoryBytes")),
-           runtime.map { amount($0) + " in local runtimes" } ?? "Linked processes",scope:"ai")
+           memoryBasis.processes + (runtime.map { " · " + amount($0) + " local" } ?? ""),scope:"ai")
+      if !noAI, ai("memoryBytes","aiMemoryBytes") != nil { notes.append(memoryBasis.explanation) }
     }
     stat(transfer ? "AI incoming" : "AI reads",amount(reads,rate:true),"Linked processes",scope:"ai")
     stat(transfer ? "AI outgoing" : "AI writes",amount(writes,rate:true),"Linked processes",scope:"ai")
@@ -424,7 +443,7 @@ struct FleetActivityPresentation {
       if r["includeChildren"] as? Bool == false { notes.append("Only direct AI clients were included.") }
     }
     if r["systemGPUPercent"] is NSNumber || r["aiGPUMsPerSecond"] is NSNumber {
-      notes.append("System GPU \(number(r["systemGPUPercent"],"%")) · Linked GPU \(number(r["aiGPUMsPerSecond"]," ms/s")) · Runtime \(number(r["runtimeGPUMsPerSecond"]," ms/s"))")
+      notes.append("Sampled GPU \(number(r["systemGPUPercent"],"%")) · Linked GPU \(number(r["aiGPUMsPerSecond"]," ms/s")) · Workers \(number(r["runtimeGPUMsPerSecond"]," ms/s"))")
     }
     if r["sampleSkew"] as? Bool == true { notes.append("Counters were sampled at different instants. CPU can exceed the observed host load.") }
     let readings = report["readings"] as? Row ?? [:]
@@ -474,7 +493,11 @@ struct FleetActivityPresentation {
         points.append(["time":t,"value":v,"text":text])
       }
       if !points.isEmpty {
-        charts.append(["title":title,"style":unit,"points":points,"bars":points.count > 6])
+        var chart:Row = ["title":title,"style":unit,"points":points,"bars":points.count > 6]
+        if let start = r["from"] as? Int, let end = r["until"] as? Int {
+          ResourceSeries.annotateChart(&chart,from:start,until:end)
+        }
+        charts.append(chart)
       }
     }
     chartSource = "Archive · \(data.count) nonempty time buckets · Latest sample time shown for each bucket"
@@ -483,6 +506,7 @@ struct FleetActivityPresentation {
   private mutating func archive(_ r:Row,disk:Bool) {
     let c = r["coverage"] as? Row ?? [:]
     let sample = r["sampleEnd"] as? Int
+    if !disk { notes.append(memoryBasis.explanation) }
     if !disk, let from = r["from"] as? Int, let until = r["until"] as? Int,
        let energy = PowerEnergy.checked(r["powerEnergy"],from:from,until:until) {
       power = PowerPresentation.history(energy,series:r["series"] as? [Row] ?? [])

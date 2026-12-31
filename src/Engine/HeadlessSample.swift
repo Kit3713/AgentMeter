@@ -11,6 +11,9 @@ struct HeadlessSample: Codable {
   let waiting:FleetWaiting?
   private let profiles:[String]
   private let decisions:[Agent]?
+  // The reporter can verify overlapping waits without reopening the
+  // archive. Individual times and identities never enter Fleet summaries.
+  var timerWaitStarts:[Int]? { decisions?.map(\.last) }
 
   static var file:URL { support.appendingPathComponent("headless-sample.json") }
   private static let maxBytes = 2 * 1024 * 1024

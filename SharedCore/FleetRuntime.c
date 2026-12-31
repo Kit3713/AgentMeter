@@ -193,7 +193,20 @@ static bool release_url(const char *url, int fd) {
         "https://registry.npmjs.org/@google%2fgemini-cli/latest",
         "https://lmstudio.ai/download",
         "https://pypi.org/pypi/vllm/json",
-        "https://pypi.org/pypi/mlx-lm/json"
+        "https://pypi.org/pypi/mlx-lm/json",
+        "https://formulae.brew.sh/api/cask/antigravity.json",
+        "https://formulae.brew.sh/api/cask/antigravity-ide.json",
+        "https://formulae.brew.sh/api/cask/antigravity-cli.json",
+        "https://formulae.brew.sh/api/cask/grok-build.json",
+        "https://formulae.brew.sh/api/cask/claude.json",
+        "https://formulae.brew.sh/api/cask/chatgpt.json",
+        "https://formulae.brew.sh/api/cask/google-gemini.json",
+        "https://update.code.visualstudio.com/api/releases/stable",
+        "https://registry.npmjs.org/@opencode%2fcli/latest",
+        "https://api.github.com/repos/zed-industries/zed/releases/latest",
+        "https://api.github.com/repos/github/copilot-cli/releases/latest",
+        "https://api.github.com/repos/nomic-ai/gpt4all/releases/latest",
+        "https://cursor.com/api/download?platform=darwin-arm64&releaseTrack=stable"
     };
     for (size_t i = 0; i < sizeof feeds / sizeof *feeds; ++i)
         if (strcmp(feeds[i], url) == 0) return true;

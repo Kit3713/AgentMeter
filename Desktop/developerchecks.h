@@ -119,13 +119,11 @@ private:
         const auto health=actions.display().value("health").toObject();
         const auto center=actions.center();
         QJsonArray warnings,other;
-        QSet<QString> seen;
+        // Managed reports remove account and window labels. Two distinct
+        // findings can legitimately have identical remaining text.
         for (const QJsonValue finding : readings.findings) {
             const auto item=finding.toObject();
             if (item.value("check").toString().isEmpty()) continue;
-            const auto key=item.value("check").toString()+"\n"+item.value("reading").toString()+"\n"+item.value("hint").toString();
-            if (seen.contains(key)) continue;
-            seen.insert(key);
             (item.value("severity")=="warning" ? warnings : other).append(item);
         }
         for (const QJsonValue reading : actions.display().value("rows").toArray()) {
@@ -255,6 +253,9 @@ private:
         const auto detail=item.value("detail").toString(), guidance=item.value("guidance").toString();
         if (!detail.isEmpty()) layout->addWidget(label(detail,"toolDetail"));
         if (!guidance.isEmpty() && detail!=guidance) layout->addWidget(label(guidance));
+        const auto hint=item.value("startHint").toString();
+        if (!hint.isEmpty() && !actions.historical() && hint!=guidance && hint!=detail)
+            layout->addWidget(label(hint,"toolStartHint"));
         const auto check=item.value("checkedAt").toInteger(), failed=item.value("failedAt").toInteger();
         QStringList evidence;
         if (check>0) evidence<<tr("Checked %1").arg(Diagnostics::time(check));
@@ -290,19 +291,42 @@ private:
         const auto installed=item.value("installed").toString(), latest=item.value("latest").toString();
         const auto state=item.value("state").toString();
         QStringList versions;
-        if (!installed.isEmpty()) versions<<tr("Installed %1").arg(installed);
+        if (item.value("installedUnknown").toBool()) versions<<tr("Version unknown");
+        else if (!installed.isEmpty()) versions<<tr("Installed %1").arg(installed);
         if (!latest.isEmpty() && state!="current") versions<<tr("Latest %1").arg(latest);
-        const auto id="tool-"+item.value("id").toString();
-        auto *body=Diagnostics::disclosure(layout,expanded,id,item.value("name").toString(),versions.join(" · "),
-              actions.historical() ? tr("At capture") : item.value("status").toString(),actions.historical() ? "historical":state);
+        const auto id=item.value("id").toString(),name=item.value("name").toString();
+        const auto result=actions.historical() ? QJsonObject{}:actions.toolOutcomes.value(id);
+        QPushButton *action=nullptr;
+        if (!result.isEmpty()) {
+            action=button("recheck-"+id,tr("Recheck version"),[this]{actions.inspect();});
+        } else if (actions.canStart(item)) {
+            action=button("start-"+id,item.value("startLabel").toString(),[this,item]{actions.startTool(item);},true);
+            const auto hint=item.value("startHint").toString();
+            action->setAccessibleDescription(hint);
+            action->setToolTip(Qt::convertFromPlainText(hint));
+        }
+        if (action) {
+            action->setAccessibleName(tr("%1 · %2 · %3").arg(action->text(),name,actions.name));
+            action->setMinimumHeight(typeSize(40));
+        }
+        auto *body=Diagnostics::disclosure(layout,expanded,"tool-"+id,name,versions.join(" · "),
+              actions.historical() ? tr("At capture") : item.value("status").toString(),
+              actions.historical() ? "historical":state,action);
         toolActions(body,item);
+        if (!result.isEmpty()) {
+            auto *note=Diagnostics::label(result.value("title").toString()+" · "+result.value("detail").toString(),
+                                          "toolOutcome-"+id);
+            note->setContentsMargins(11,1,11,8);
+            if (result.value("state")!="started") note->setStyleSheet("color:"+warning.name()+";");
+            layout->addWidget(note);
+        }
     }
     void history(QVBoxLayout *layout) {
         using namespace Diagnostics;
         if (actions.remote) return;
         const auto records=actions.center().value("history").toArray();
         if (records.isEmpty()) return;
-        auto *items=disclosure(layout,expanded,"updateHistory",tr("Update history"),{},QString::number(records.size()));
+        auto *items=disclosure(layout,expanded,"updateHistory",tr("Download history"),{},QString::number(records.size()));
         for (const QJsonValue raw : records) {
             const auto record=raw.toObject();
             const auto id=record.value("id").toString();
@@ -375,7 +399,9 @@ private:
             auto *rows=group(layout,tr("AI tools"));
             for (const QJsonValue item : detected) tool(rows,item.toObject());
         }
-        if (!later.isEmpty() || !missing.isEmpty() || (!actions.remote && !center.value("history").toArray().isEmpty())) {
+        const auto recent=actions.toolHistory();
+        if (!later.isEmpty() || !missing.isEmpty() || !recent.isEmpty() ||
+            (!actions.remote && !center.value("history").toArray().isEmpty())) {
             auto *quiet=group(layout);
             if (!later.isEmpty()) {
                 auto *tools=disclosure(quiet,expanded,"deferredTools",tr("Deferred"),{},QString::number(later.size()));
@@ -384,6 +410,18 @@ private:
             if (!missing.isEmpty()) {
                 auto *tools=disclosure(quiet,expanded,"unverifiedTools",tr("Unverified tools"),{},QString::number(missing.size()));
                 for (const QJsonValue item : missing) tool(tools,item.toObject());
+            }
+            if (!recent.isEmpty()) {
+                auto *items=disclosure(quiet,expanded,"toolUpdateHistory",tr("Tool update history"),{},
+                                       QString::number(recent.size()));
+                for (const auto &row:recent) {
+                    auto *event=label(row.value("title").toString(),"toolUpdateEvent");
+                    if (row.value("state")!="started") event->setStyleSheet("color:"+warning.name()+";");
+                    items->addWidget(event);
+                    items->addWidget(label(tr("%1 · Version at review %2").arg(
+                        Diagnostics::time(row.value("at").toInteger()),row.value("installed").toString())));
+                    items->addWidget(label(row.value("detail").toString()));
+                }
             }
             history(quiet);
         }
@@ -494,6 +532,7 @@ public:
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
     }
     void setView(int value) {
+        if (view!=value) actions.cancelToolReview();
         if (privacy) actions.leavePrivacy();
         privacy=false;
         view=qBound(0,value,2);

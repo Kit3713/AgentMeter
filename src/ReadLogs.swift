@@ -9,6 +9,21 @@ private func reportedCount(_ value: Any?) -> Int? {
 }
 func number(_ d: ObjectMap, _ k: String) -> Int { reportedCount(d[k]) ?? 0 }
 
+private func subset(_ value:Any?,of total:Int) -> Int? {
+  reportedCount(value).flatMap { $0 <= total ? $0 : nil }
+}
+
+// Some exporters include both a provider counter and its API-compatible
+// alias. A disagreement must follow the invalid-counter path. This value
+// is rejected by reportedCount and never stored as a measurement.
+private let conflictingCounter = -1
+private func matchingCounter(_ first:Any?,_ second:Any?) -> Any? {
+  guard let first, !(first is NSNull) else { return second }
+  guard let second, !(second is NSNull) else { return first }
+  guard let value = reportedCount(first), reportedCount(second) == value else { return conflictingCounter }
+  return first
+}
+
 extension Counts {
   /// Individual records only. Historical nonzero reads are affirmative evidence.
   /// Legacy zeros may be missing fields. Preserve that distinction for diagnostics.
@@ -16,21 +31,37 @@ extension Counts {
 
   fileprivate func notingCache(_ raw: Any?, input: Any?) -> Counts {
     let valid = reportedCount(raw) == cached && reportedCount(input) != nil
-    guard valid != cacheObserved else { return self }
+    // A supplied but impossible reading must not become a cache hit in
+    // mixed-coverage sums, or receive a full fresh-input price. An omitted
+    // field is different from a conflicting numeric observation.
+    let invalid = raw != nil && !(raw is NSNull) && !valid
+    guard valid != cacheObserved || invalid else { return self }
     var result = self, fields = telemetry ?? [:]
     fields["cache-observed"] = valid ? 1 : 0
     result.telemetry = fields
     return result
   }
+
+  fileprivate mutating func markInvalidWrite() {
+    var fields = telemetry ?? [:]
+    fields["cache-write-invalid"] = 1
+    telemetry = fields
+  }
 }
 func dateAt(_ t: Int) -> Date { Date(timeIntervalSince1970: Double(t)) }
 func stamp(_ d: Date) -> Int { Int(d.timeIntervalSince1970) }
 let calendar = Calendar.autoupdatingCurrent
-func midnight(_ time: Int, _ offset: Int = 0) -> Int {
-  stamp(calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: dateAt(time)))!)
+func midnight(_ time: Int, _ offset: Int = 0, using cal: Calendar = .autoupdatingCurrent) -> Int {
+  let start = cal.startOfDay(for:dateAt(time))
+  guard offset != 0, let target = cal.date(byAdding:.day,value:offset,to:start) else { return stamp(start) }
+  // Some civil days begin at 01:00. Adding days preserves the hour, so
+  // resolve the destination's own first instant before using it as a cutoff.
+  return stamp(cal.startOfDay(for:target))
 }
 func dayKey(_ seconds: Int) -> String {
-  let d = calendar.dateComponents([.year, .month, .day], from: dateAt(seconds))
+  var civil = Calendar(identifier:.gregorian)
+  civil.timeZone = calendar.timeZone
+  let d = civil.dateComponents([.year, .month, .day], from: dateAt(seconds))
   return String(format: "%04d-%02d-%02d", d.year!, d.month!, d.day!)
 }
 func parseTime(_ value: String) -> Int? {
@@ -72,22 +103,74 @@ final class LogReader {
     }
     return result.isEmpty ? nil : result
   }
+
+  // Count model-emitted invocations. Result blocks and declarations of
+  // available tools describe other things. A missing array is not zero.
+  private static func invocation(_ item:ObjectMap) -> Bool {
+    switch item["type"] as? String {
+    case "tool_use","server_tool_use","mcp_tool_use","tool_call","function_call","custom_tool_call",
+         "file_search_call","web_search_call","computer_call","code_interpreter_call","image_generation_call",
+         "mcp_call","local_shell_call","shell_call","apply_patch_call","tool_search_call": return true
+    default: return false
+    }
+  }
+
+  private static func toolCount(_ row:ObjectMap) -> Int? {
+    var observed = false, anonymous = 0
+    var ids = Set<Int>()
+    func add(_ item:ObjectMap) {
+      if let id = (item["call_id"] ?? item["id"] ?? item["toolUseId"]) as? String, !id.isEmpty {
+        ids.insert(fingerprint(id.utf8))
+      } else { anonymous += 1 }
+    }
+    func message(_ object:ObjectMap) {
+      if let tools = object["tool_calls"] as? [ObjectMap] {
+        observed = true
+        for tool in tools { add(tool) }
+      } else if let call = object["function_call"] as? ObjectMap {
+        observed = true
+        add(call)
+      }
+    }
+    if let choices = row["choices"] as? [ObjectMap] {
+      for choice in choices {
+        if let object = choice["message"] as? ObjectMap { message(object) }
+      }
+    } else if let candidates = row["candidates"] as? [ObjectMap] {
+      for candidate in candidates {
+        guard let parts = (candidate["content"] as? ObjectMap)?["parts"] as? [ObjectMap] else { continue }
+        observed = true
+        for part in parts {
+          if let function = part["functionCall"] as? ObjectMap { add(function) }
+        }
+      }
+    } else if let blocks = (row["content"] ?? row["output"]) as? [ObjectMap] {
+      observed = true
+      for block in blocks where invocation(block) { add(block) }
+    } else if let output = row["output"] as? ObjectMap, let message = output["message"] as? ObjectMap,
+              let parts = message["content"] as? [ObjectMap] {
+      observed = true
+      for part in parts {
+        if let call = part["toolUse"] as? ObjectMap { add(call) }
+      }
+    } else if let object = row["message"] as? ObjectMap {
+      message(object)
+    }
+    return observed ? anonymous + ids.count : nil
+  }
+
   // Only aggregate numeric metadata. No free-form tool names, arguments or content.
-  private func enrich(_ row:ObjectMap, _ c:inout Counts) {
+  private func enrich(_ row:ObjectMap, _ c:inout Counts, fragments:Bool = false) {
     let choice = (row["choices"] as? [ObjectMap])?.first
     let candidate = (row["candidates"] as? [ObjectMap])?.first
     let incomplete = row["incomplete_details"] as? ObjectMap
-    let stop = (row["stop_reason"] ?? row["finish_reason"] ?? choice?["finish_reason"]) as? String
+    let stop = (row["stop_reason"] ?? row["finish_reason"] ?? row["stopReason"] ?? choice?["finish_reason"]) as? String
     let fallback = (candidate?["finishReason"] ?? row["done_reason"] ?? incomplete?["reason"]) as? String
     var extra = c.telemetry ?? [:]
     if let reason = stop ?? fallback ?? row["status"] as? String, !reason.isEmpty {
       extra["finish-code"] = Int(am_finish(reason.lowercased()))
     }
-    if let tools = (choice?["message"] as? ObjectMap)?["tool_calls"] as? [Any] {
-      extra["tool-calls"] = tools.count
-    } else if let content = (row["content"] ?? row["output"]) as? [ObjectMap] {
-      extra["tool-calls"] = content.filter { ["tool_use","server_tool_use","function_call"].contains($0["type"] as? String ?? "") }.count
-    }
+    if !fragments { extra["tool-calls"] = Self.toolCount(row) }
     let t = fields([("ttft-ms",row["time_to_first_token_ms"]), ("total-ms",row["duration_ms"])])
     extra.merge(t ?? [:]) { old,_ in old }
     c.telemetry = extra.isEmpty ? nil : extra
@@ -99,11 +182,44 @@ final class LogReader {
                         ("cache-1h",creation?["ephemeral_1h_input_tokens"]),
                         ("searches",server?["web_search_requests"]),("fetches",server?["web_fetch_requests"])])
     let details = usage["output_tokens_details"] as? ObjectMap
-    let data = fields([("write",usage["cache_creation_input_tokens"]),("think",details?["thinking_tokens"])])
-    return Counts(fresh:number(usage,"input_tokens") + (data?["write"] ?? 0),
-                  cached:number(usage,"cache_read_input_tokens"),output:number(usage,"output_tokens"),
-                  write:data?["write"],reasoning:data?["think"],telemetry:extra)
-      .notingCache(usage["cache_read_input_tokens"], input: usage["input_tokens"])
+    let output = number(usage,"output_tokens")
+    let declared = usage["cache_creation_input_tokens"]
+    let short = extra?["cache-5m"], long = extra?["cache-1h"]
+    let split = short.flatMap { a in long.map { a + $0 } }
+    let written = reportedCount(declared) ?? (declared == nil ? reportedCount(split) : nil)
+    var counts = Counts(fresh:number(usage,"input_tokens") + (written ?? 0),
+                        cached:number(usage,"cache_read_input_tokens"),output:output,write:written,
+                        reasoning:subset(details?["thinking_tokens"],of:output),telemetry:extra)
+      .notingCache(usage["cache_read_input_tokens"],input:usage["input_tokens"])
+    if (declared != nil && !(declared is NSNull) && written == nil) ||
+       (short ?? 0) + (long ?? 0) > (written ?? 0) || (split != nil && split != written) {
+      counts.markInvalidWrite()
+    }
+    return counts
+  }
+
+  // OpenAI's two TTL buckets are disjoint subsets of the prompt. Keep
+  // writes inside fresh input, then let pricing partition that input once.
+  private func cacheWrites(_ usage:ObjectMap, details:ObjectMap?, counts:inout Counts) {
+    let raw = matchingCounter(usage["cache_write_input_tokens"],details?["cache_write_tokens"])
+    let lifetimes = details?["cache_write_tokens_details"] as? ObjectMap
+    guard raw != nil || lifetimes != nil else { return }
+    let short = reportedCount(lifetimes?["ttl_30m_tokens"])
+    let long = reportedCount(lifetimes?["ttl_12h_tokens"])
+    let split = short.flatMap { a in long.map { a + $0 } }
+    counts.write = subset(raw ?? split,of:counts.fresh)
+    if let lifetimes, !lifetimes.isEmpty {
+      guard let short, let long, let split, split == counts.write else {
+        counts.markInvalidWrite()
+        return
+      }
+      var extra = counts.telemetry ?? [:]
+      extra["cache-30m"] = short
+      extra["cache-12h"] = long
+      counts.telemetry = extra
+    } else if counts.write == nil, raw != nil, !(raw is NSNull) {
+      counts.markInvalidWrite()
+    }
   }
   // Stable local fingerprints for deduplication only. Do not persist tool arguments or raw IDs.
   static func fingerprint<S: Sequence>(_ bytes:S) -> Int where S.Element == UInt8 {
@@ -334,14 +450,16 @@ final class LogReader {
       else { return }
       if let childID { h.child(s,childID,t,m["model"] as? String ?? "Claude") }
       var counts = anthropic(usage)
-      enrich(m,&counts)
+      enrich(m,&counts,fragments:true)
       if let content = m["content"] as? [ObjectMap], !id.isEmpty, t <= h.now+120, t>0 {
         var calls = Set<Int>(), anonymous = 0
-        for item in content where ["tool_use","server_tool_use","function_call"].contains(item["type"] as? String ?? "") {
+        for item in content where Self.invocation(item) {
           if let key = item["id"] as? String, !key.isEmpty { calls.insert(Self.fingerprint(key.utf8)) }
           else { anonymous += 1 }
         }
-        counts.telemetry?["tool-calls"] = calls.count + anonymous
+        var fields = counts.telemetry ?? [:]
+        fields["tool-calls"] = calls.count + anonymous
+        counts.telemetry = fields
         if !calls.isEmpty { h.toolCalls.append((index,id,calls)) }
       }
       if let childID, !childID.isEmpty, !id.isEmpty, counts.total > 0, t > 0, t <= h.now+120,
@@ -357,13 +475,13 @@ final class LogReader {
         let id = p["response_id"] as? String ?? s + ts
         guard !id.isEmpty, !id.utf8.contains(0) else { return }
         let input = number(u,"input_tokens"), output = number(u,"output_tokens")
-        let cachedValue = u["cached_input_tokens"] ?? (u["input_tokens_details"] as? ObjectMap)?["cached_tokens"]
-        let cached = min(input,reportedCount(cachedValue) ?? 0)
+        let details = u["input_tokens_details"] as? ObjectMap
+        let cachedValue = matchingCounter(u["cached_input_tokens"],details?["cached_tokens"])
+        let cached = subset(cachedValue,of:input) ?? 0
         let thoughts = u["reasoning_output_tokens"] ?? (u["output_tokens_details"] as? ObjectMap)?["reasoning_tokens"]
-        let counts = Counts(fresh:input-cached,cached:cached,output:output,
-                            write:reportedCount(u["cache_write_input_tokens"]),
-                            reasoning:reportedCount(thoughts).flatMap { $0 <= output ? $0 : nil })
+        var counts = Counts(fresh:input-cached,cached:cached,output:output,reasoning:subset(thoughts,of:output))
           .notingCache(cachedValue,input:u["input_tokens"])
+        cacheWrites(u,details:details,counts:&counts)
         let before = h.pending.count
         h.record(id,index,p["model"] as? String ?? "Codex",s,t,counts,turnKey:turnKey)
         // Duplicates, rejected timestamps and empty records must not steal the
@@ -401,7 +519,10 @@ final class LogReader {
 extension LogReader {
   func other(_ line: Data, _ s: String, _ index: Int) {
     guard let json = try? JSONSerialization.jsonObject(with: line) as? ObjectMap else { return }
-    if sources[index].kind == 6 || (sources[index].kind == 5 && (json["usage"] != nil || json["usageMetadata"] != nil || json["stats"] != nil || json["eval_count"] != nil || json["timings"] != nil || json["agentmeter"] != nil)) {
+    let wrapped = (json["type"] as? String).map { $0.hasPrefix("response.") || $0 == "chat.end" } ?? false
+    if sources[index].kind == 6 || (sources[index].kind == 5 && (wrapped || json["usage"] != nil ||
+      json["usageMetadata"] != nil || json["stats"] != nil || json["eval_count"] != nil ||
+      json["timings"] != nil || json["agentmeter"] != nil)) {
       local(json, index)
       return
     }
@@ -416,13 +537,16 @@ extension LogReader {
       let models = usage["modelUsage"] as? [String: ObjectMap] ?? [:]
       for (model, u) in models.isEmpty ? ["Grok": usage] : models {
         let input = number(u, "inputTokens")
-        let cached = min(input, number(u, "cachedReadTokens"))
-        h.record(
-          s + id + model, index, model, s, at > 10_000_000_000 ? at / 1000 : at,
-          Counts(
-            fresh: input - cached, cached: cached, output: number(u, "outputTokens"),
-            write: u["cacheCreationTokens"] as? Int, reasoning: u["reasoningTokens"] as? Int)
-            .notingCache(u["cachedReadTokens"], input: u["inputTokens"]))
+        let cached = subset(u["cachedReadTokens"],of:input) ?? 0
+        let output = number(u,"outputTokens")
+        var counts = Counts(fresh:input-cached,cached:cached,output:output,
+                            write:subset(u["cacheCreationTokens"],of:input-cached),
+                            reasoning:subset(u["reasoningTokens"],of:output))
+          .notingCache(u["cachedReadTokens"],input:u["inputTokens"])
+        if let raw = u["cacheCreationTokens"], !(raw is NSNull), counts.write == nil {
+          counts.markInvalidWrite()
+        }
+        h.record(s + id + model,index,model,s,at > 10_000_000_000 ? at / 1000 : at,counts)
       }
     } else {
       guard let id = json["id"] as? String, !id.isEmpty, let t = json["timestamp"] as? String,
@@ -449,7 +573,7 @@ extension LogReader {
   // Dedicated local usage folders only. Never save response text or prompt fields.
   func local(_ original: ObjectMap, _ index: Int) {
     let dedicated = sources[index].kind == 6
-    guard let json = dedicated ? LabResponse.terminal(original) : original else { return }
+    guard let json = LabResponse.terminal(original) else { return }
     var lab = dedicated ? LabEvidence.parse(json) : nil
     let model = (json["model"] ?? json["modelVersion"] ?? json["model_instance_id"]) as? String ?? ""
     guard (model.isEmpty && lab != nil && lab?.kind != .request) ||
@@ -510,12 +634,21 @@ extension LogReader {
       else { return }
       counts = Counts(fresh:input,output:output)
     } else if let u = json["usageMetadata"] as? ObjectMap {
-      guard let input = valid(u["promptTokenCount"]), let output = valid(u["candidatesTokenCount"]) else { return }
-      let reads = valid(u["cachedContentTokenCount"]) ?? 0
-      let thoughts = valid(u["thoughtsTokenCount"])
-      guard reads <= input else { return }
-      counts = Counts(fresh:input-reads,cached:reads,output:output+(thoughts ?? 0),reasoning:thoughts,
-                      telemetry:fields([("tool-prompt",u["toolUsePromptTokenCount"])]))
+      // GenerateContent defines total = prompt + tool prompts + candidates
+      // + thoughts. Cached content is already part of promptTokenCount.
+      guard let input = valid(u["promptTokenCount"]) else { return }
+      let reads = subset(u["cachedContentTokenCount"],of:input) ?? 0
+      let thoughts = valid(u["thoughtsTokenCount"]), tools = valid(u["toolUsePromptTokenCount"])
+      let stated = valid(u["totalTokenCount"])
+      let accounted = input + (tools ?? 0) + (thoughts ?? 0)
+      // A prompt-only terminal response can omit the zero candidate field.
+      guard let output = valid(u["candidatesTokenCount"]) ??
+              (u["candidatesTokenCount"] == nil && stated == accounted ? 0:nil),
+            stated == nil || stated == accounted + output else { return }
+      var extra = ["tool-prompt-included":1]
+      extra["tool-prompt"] = tools
+      counts = Counts(fresh:input-reads+(tools ?? 0),cached:reads,output:output+(thoughts ?? 0),
+                      reasoning:thoughts,telemetry:extra)
         .notingCache(u["cachedContentTokenCount"], input: input)
     } else if let u=json["usage"] as? ObjectMap, let tokens=u["tokens"] as? ObjectMap {
       // Cohere reports measured tokens separately from billed units.
@@ -535,20 +668,36 @@ extension LogReader {
       guard let input = valid(usage["prompt_tokens"] ?? usage["input_tokens"]),
         let out = valid(usage["completion_tokens"] ?? usage["output_tokens"]) else { return }
       if usage["input_tokens"] != nil && (usage["cache_creation_input_tokens"] != nil ||
-        usage["cache_read_input_tokens"] != nil || usage["server_tool_use"] != nil) {
+        usage["cache_creation"] != nil || usage["cache_read_input_tokens"] != nil || usage["server_tool_use"] != nil) {
         counts = anthropic(usage)
       } else {
         let details = (usage["prompt_tokens_details"] ?? usage["input_tokens_details"]) as? ObjectMap
-        let rawCache = details?["cached_tokens"] ?? usage["prompt_cache_hit_tokens"] ?? usage["cached_tokens"]
-        let cached = valid(rawCache) ?? 0
-        guard cached <= input else { return }
+        var rawCache = matchingCounter(details?["cached_tokens"],
+                                       matchingCounter(usage["prompt_cache_hit_tokens"],usage["cached_tokens"]))
+        // DeepSeek's hit and miss counters partition the inclusive prompt.
+        if let misses = usage["prompt_cache_miss_tokens"], !(misses is NSNull),
+           let hits = reportedCount(rawCache), reportedCount(misses) != input-hits {
+          rawCache = conflictingCounter
+        }
+        let cached = subset(rawCache,of:input) ?? 0
         let detailsOut = (usage["completion_tokens_details"] ?? usage["output_tokens_details"]) as? ObjectMap
         let extra = fields([("audio-input",details?["audio_tokens"]),("audio-output",detailsOut?["audio_tokens"]),
                             ("accepted-prediction",detailsOut?["accepted_prediction_tokens"]),
                             ("rejected-prediction",detailsOut?["rejected_prediction_tokens"])])
-        counts = Counts(fresh:input-cached,cached:cached,output:out,write:valid(usage["cache_write_input_tokens"]),
-                        reasoning:valid(detailsOut?["reasoning_tokens"]),telemetry:extra)
+        // Grok Chat can report final text and reasoning separately. Require
+        // independent reconciliation before adding reasoning to the output.
+        // Responses and ordinary OpenAI completions already include it.
+        let thoughts = valid(detailsOut?["reasoning_tokens"])
+        var output = out
+        if let thoughts, thoughts > 0, usage["completion_tokens"] != nil,
+           valid(usage["total_tokens"]) == input + out + thoughts,
+           model.lowercased().split(separator:"/").last?.hasPrefix("grok-") == true {
+          output += thoughts
+        }
+        counts = Counts(fresh:input-cached,cached:cached,output:output,
+                        reasoning:thoughts.flatMap { $0 <= output ? $0:nil },telemetry:extra)
           .notingCache(rawCache, input: input)
+        cacheWrites(usage,details:details,counts:&counts)
       }
     } else {
       guard let input = valid(json["input"]),let out = valid(json["output"]) else { return }
@@ -620,7 +769,7 @@ extension LogReader {
     }
     if lab?.kind == .request && counts.telemetry?["finish-code"] == 5 { lab?.kind = .failed }
     counts.lab = lab
-    lab?.apply(to: &counts)
+    lab?.apply(to:&counts,native:json)
     withUsage = counts.total > 0
     let session = (json["session"] as? String).flatMap {
       $0.range(of:#"\A[A-Za-z0-9_-]+\z"#,options:.regularExpression) == nil ? nil : String($0.suffix(10))

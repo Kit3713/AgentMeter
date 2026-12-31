@@ -653,7 +653,9 @@ import SwiftUI
     let client = ImpactRow(id:10,parent:1,root:10,name:"codex",provider:"Codex",child:false,written:written.direct)
     let tool = ImpactRow(id:11,parent:10,root:10,name:"swift",provider:"Codex",child:true)
     countsFixture.impact=Impact(load:written,rows:[client,tool],notes:[])
-    precondition(Glance.reading(18,countsFixture)=="1")
+    precondition(Glance.reading(18,countsFixture)=="2")
+    countsFixture.impact?.load.linked = 4
+    precondition(Glance.reading(18,countsFixture)=="4")
     precondition(Glance.reading(18,view)=="0")
     countsFixture.impact=nil
     precondition(Glance.reading(18,countsFixture)=="—")
@@ -831,6 +833,23 @@ private extension DashboardTests {
         precondition(malformed.waiting == nil && malformed.busyCount == 0)
         precondition(checked.count == 11 && checked.filter { $0 == "focus" }.count == 1)
 
+        // A temporary write problem must not discard the pending quota
+        // snapshot or cause a full JSON retry on every short poll.
+        let blocked = collector.qfile
+        precondition(blocked.deletingLastPathComponent().path == context.support.path)
+        try fm.createDirectory(at:blocked,withIntermediateDirectories:false)
+        history.needsSave = true
+        collector.persistQuotaSnapshot()
+        precondition(history.needsSave && history.issues.contains("Cannot save quota history"))
+        try fm.removeItem(at:blocked)
+        history.tick(start+59)
+        collector.persistQuotaSnapshot()
+        precondition(history.needsSave && !fm.fileExists(atPath:blocked.path))
+        history.tick(start+60)
+        collector.persistQuotaSnapshot()
+        precondition(!history.needsSave && fm.fileExists(atPath:blocked.path))
+        precondition(!history.issues.contains("Cannot save quota history"))
+        history.tick(start)
         func publish(_ offset:Int,_ dt:Double,_ low:Bool = true,failEncoding:Bool = false) -> Bool {
           history.tick(start+offset)
           var data = history.snapshot()

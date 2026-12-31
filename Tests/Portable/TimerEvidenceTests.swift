@@ -270,6 +270,53 @@ final class TimerEvidenceTests:XCTestCase {
     }
   }
 
+  func testHeadlessWaitingThresholdRestartsWhenTheRequiredWaitIsReplaced() throws {
+    try isolated {
+      // The oldest session stays open. The second one changes while the
+      // number waiting remains two. A saved count alone cannot prove overlap.
+      func pair(_ t:Int,second:Int,began:Int) throws -> (Meter,Impact) {
+        let identifiers = [second,11]
+        var impact = load(t)
+        impact.rows = identifiers.map { id in
+          ImpactRow(born:UInt64(id+100),id:id,parent:1,root:id,name:"claude",provider:"Claude",child:false)
+        }
+        impact.load.linked = 2
+        impact.load.visible = 7
+        var view = meter(t)
+        view.waiting = identifiers.map { id in
+          Agent(processBorn:UInt64(id+100),signal:"Waiting for input",processID:id,
+                id:"CC-private-\(id)",provider:1,model:"private",last:id == 11 ? now-240:began)
+        }
+        try HeadlessSample(impact,meter:view,partial:false).save(now:t)
+        return (view,impact)
+      }
+      var rules = [timer("waiting",1,seconds:60,started:now-60),
+                   timer("waiting",2,seconds:60,started:now-60,inclusive:true)]
+      func headless(_ impact:Impact,other:Meter? = nil) throws -> [TimerObservation] {
+        let all = try TimerEvidence.withReadings(meter:other,impact:impact,source:"archive") {
+          try TimerEvidence.evaluate(rules,now:impact.load.t)
+        }
+        return try rules.map { try XCTUnwrap(all[$0.id]) }
+      }
+      let first = try pair(now-60,second:12,began:now-200)
+      let prior = try headless(first.1)
+      XCTAssertEqual(prior.map(\.since),[now-60,now-60])
+      for i in rules.indices { rules[i].observation = prior[i] }
+      let changed = try pair(now,second:13,began:now-1)
+      let next = try headless(changed.1)
+      XCTAssertEqual(next.map(\.since),[now-1,now-1])
+      XCTAssertEqual(next.map(\.state),["observing","observing"])
+      XCTAssertEqual(try headless(changed.1,other:first.0),next)
+      XCTAssertEqual(try observed(rules[0],meter:changed.0,impact:changed.1),next[0])
+      for i in rules.indices { rules[i].observation = next[i] }
+      let steady = try pair(now+59,second:13,began:now-1)
+      let completed = try headless(steady.1)
+      XCTAssertEqual(completed.map(\.triggeredAt),[now+59,now+59])
+      let payload = String(decoding:try JSONEncoder().encode(completed),as:UTF8.self)
+      XCTAssertFalse(payload.contains("private"))
+    }
+  }
+
   func testTimerObservationHasAClosedVocabularyAndNoOverflow() throws {
     XCTAssertFalse(TimerObservation(state:"observing",since:1,through:3,value:2,source:"private/path").valid)
     XCTAssertFalse(TimerObservation(state:"triggered",since:5,through:1,value:2,triggeredAt:1,source:"archive").valid)

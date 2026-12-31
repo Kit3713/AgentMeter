@@ -342,20 +342,20 @@ final class History {
   func snapshot(reuseTimeline: Bool = false, activityOnly: Bool = false) -> ViewData {
     let dates = (-6...0).map { midnight(now, $0) }
     var daily = dates.map { Bar(id: $0) }
-    let hour = stamp(calendar.dateInterval(of: .hour, for: dateAt(now))!.start)
-    var hourly = (-23...0).map { Bar(id: hour + $0 * 3600) }
+    let hours = AnalyticsClock.recentHours(through:now,in:calendar.timeZone)
+    var hourly = hours.map { Bar(id:$0) }
     var week = blank(), fiveHours = blank()
     var pace = 0
     var forecast = 0
     let end = now - now % 60
     for (t, rows) in buckets {
       guard let i = dates.lastIndex(where: { $0 <= t }) else { continue }
-      let j = (t - hourly[0].id) / 3600
+      let j = t >= hours[0] ? hours.lastIndex(where:{ $0 <= t }) : nil
       for (p, c) in rows {
         daily[i].rows[p] += c
         week[p] += c
         if t >= end-18000 && t < end { fiveHours[p] += c }
-        if t >= hourly[0].id && j < 24 { hourly[j].rows[p] += c }
+        if let j { hourly[j].rows[p] += c }
         if t >= end - 900 && t < end { pace += c.total }
         if t >= end - 3600 && t < end { forecast += c.total }
       }

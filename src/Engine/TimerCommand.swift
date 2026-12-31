@@ -55,6 +55,10 @@ enum TimerCommand {
       guard above.utf8.count <= 23,
             above.range(of:#"\A(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,6})?\z"#,options:.regularExpression) != nil,
             let value = Double(above), value.isFinite else { return nil }
+      // At large magnitudes a nonzero fractional part can round to an
+      // integer, even back down to the metric's exact maximum.
+      if value.rounded() == value, let dot = above.firstIndex(of:"."),
+         above[above.index(after:dot)...].contains(where:{ $0 != "0" }) { return nil }
       number = value
     }
     let aliases = ["claude":"CC","claude-code":"CC","codex":"CX","grok":"GR",

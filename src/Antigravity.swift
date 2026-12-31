@@ -9,12 +9,16 @@ import CSQLite
 // Read only the numeric fields used by agy 1.6.3. Skip unknown fields and malformed rows.
 struct Wire {
   var nums = [Int: Int](), blobs = [Int: Data]()
+  private(set) var complete = false
   static func next(_ data: Data, _ pos: inout Int) -> Int? {
     var n = 0
     for i in 0..<10 {
       guard pos < data.endIndex else { return nil }
       let b = data[pos]
       pos += 1
+      // Only nonnegative counters and lengths fit this reader. A tenth
+      // nonzero byte would overflow Int and can wrap into a small count.
+      guard i < 9 || b == 0 else { return nil }
       n |= Int(b & 127) << (i * 7)
       if b < 128 { return n }
     }
@@ -24,19 +28,26 @@ struct Wire {
     guard let d = d else { return }
     var pos = d.startIndex
     while pos < d.endIndex {
-      guard let tag = Self.next(d, &pos), tag > 0 else { return }
+      guard let tag = Self.next(d, &pos), tag >= 8 else { return }
       let field = tag >> 3
       switch tag & 7 {
-      case 0: nums[field] = Self.next(d, &pos)
-      case 1: pos += 8
+      case 0:
+        guard let value = Self.next(d,&pos) else { return }
+        nums[field] = value
+      case 1:
+        guard d.endIndex-pos >= 8 else { return }
+        pos += 8
       case 2:
         guard let n = Self.next(d, &pos), n >= 0, n <= d.endIndex - pos else { return }
         blobs[field] = d[pos..<pos + n]
         pos += n
-      case 5: pos += 4
+      case 5:
+        guard d.endIndex-pos >= 4 else { return }
+        pos += 4
       default: return
       }
     }
+    complete = true
   }
   func string(_ i: Int) -> String? {
     guard let d = blobs[i], d.count < 90, let s = String(data: d, encoding: .utf8),
@@ -105,7 +116,10 @@ final class AGReader {
       defer { if rowLimit != nil && !readFailed { offsets[id] = n } }
       let row = Wire(blob(st))
       let meta = Wire(row.blobs[1])
-      let usage = Wire(meta.blobs[4]).nums
+      let counters = Wire(meta.blobs[4])
+      // A truncated trailing cache field is not evidence of zero reads.
+      guard counters.complete else { return }
+      let usage = counters.nums
       guard let i = usage[2], let o = usage[3], (0...100_000_000).contains(i),
         (0...100_000_000).contains(o)
       else { return }
@@ -127,11 +141,16 @@ final class AGReader {
       guard let t = times[first] else { return }
       let cache = usage[5] ?? 0
       guard (0...100_000_000).contains(cache) else { return }
+      var extra = [String:Int]()
+      if usage[5] == 0 { extra["cache-observed"] = 1 }
+      let write = usage[4].flatMap { (0...i).contains($0) ? $0:nil }
+      if usage[4] != nil && write == nil { extra["cache-write-invalid"] = 1 }
+      let reasoning = usage[9].flatMap { (0...o).contains($0) ? $0:nil }
       // Event uniqueness is already scoped by source. The legacy prefix 2
       // keeps initial imports idempotent even if the active reader changes.
       h.record(
         "2" + uid + "-\(n)", p, model, s, t,
-        Counts(fresh: i, cached: cache, output: o, write: usage[4], reasoning: usage[9]))
+        Counts(fresh:i,cached:cache,output:o,write:write,reasoning:reasoning,telemetry:extra.isEmpty ? nil:extra))
       offsets[id] = n
     }
     if !ok || readFailed { failures.insert(id) } else { failures.remove(id) }

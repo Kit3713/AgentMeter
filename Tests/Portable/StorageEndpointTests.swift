@@ -28,6 +28,56 @@ final class StorageEndpointTests:XCTestCase {
     return result.json
   }
 
+  func testPartialSurveyDoesNotProveExitsOrAnEmptyWriteShare() throws {
+    var tracker = StorageWorkTracker()
+    func tick(_ stamp:Int,complete:Bool,bytes:Int,child:ImpactRow? = nil) -> Load {
+      var item = sample(stamp,direct:bytes,child:child)
+      item.load.processScopeComplete = complete
+      return item.storageReading(batch:tracker.observe(item,matchFolders:false))
+    }
+    _ = tick(-40,complete:true,bytes:0,child:tool(1))
+    let gap = tick(-30,complete:false,bytes:50)
+    let recovery = tick(-20,complete:true,bytes:4)
+    let idle = tick(-10,complete:true,bytes:0)
+    let active = tick(0,complete:true,bytes:25)
+    for item in [gap,recovery] {
+      XCTAssertNil(item.storage?.lostProcessEndpoints)
+      XCTAssertEqual(item.storage?.missing,0)
+      XCTAssertEqual(item.storage?.endpointCoveragePartial,true)
+      XCTAssertEqual(item.storage?.matched,0)
+    }
+    XCTAssertEqual(idle.storage?.lostProcessEndpoints,0)
+    let unverified = try totals([gap,recovery,idle],seconds:40)
+    XCTAssertEqual(unverified["hostWriteBytes"] as? Int,300)
+    XCTAssertEqual(unverified["aiWriteBytes"] as? Int,54)
+    XCTAssertEqual(unverified["missingProcessSamples"] as? Int,0)
+    XCTAssertTrue(unverified["aiSharePct"] is NSNull)
+    XCTAssertTrue(unverified["otherWriteBytes"] is NSNull)
+    let merged = Load.rollup([gap,recovery,idle,active])
+    let restored = try JSONDecoder().decode(Load.self,from:JSONEncoder().encode(merged))
+    for result in [try totals([gap,recovery,idle,active],seconds:40),try totals([restored],seconds:40)] {
+      XCTAssertEqual(result["partial"] as? Bool,true)
+      XCTAssertEqual(result["endpointCoveragePartial"] as? Bool,true)
+      XCTAssertEqual(result["aiWriteBytes"] as? Int,79)
+      XCTAssertEqual(result["measuredSeconds"] as? Int,40)
+      XCTAssertEqual(result["observerSeconds"] as? Int,40)
+      #if os(Windows)
+      XCTAssertTrue(result["aiSharePct"] is NSNull)
+      #else
+      XCTAssertEqual(result["matchedSeconds"] as? Int,20)
+      XCTAssertEqual(result["matchedHostWriteBytes"] as? Int,200)
+      XCTAssertEqual(result["matchedAIWriteBytes"] as? Int,25)
+      XCTAssertEqual(result["aiSharePct"] as? Double,12.5)
+      #endif
+    }
+    var old = idle
+    old.processScopeComplete = false
+    old.storage?.endpointCoveragePartial = nil
+    let historical = try totals([old])
+    XCTAssertEqual(historical["matchedSeconds"] as? Int,0)
+    XCTAssertTrue(historical["aiSharePct"] is NSNull)
+  }
+
   func testBirthlessBaselineLossAppearsOnceOnDesktopAndWatch() throws {
     let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
     let context = EngineContext(home:root,support:root,sources:Source.defaults,quotasOnly:true)

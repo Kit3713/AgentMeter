@@ -34,6 +34,11 @@ struct Load: Codable {
   var direct: Int?, children: Int?, other: Int?, visible: Int, sampled: Int
   var directCPU: Double?, childCPU: Double?, peakCPUPercent: Double?, peakMemoryBytes: Int?
   var measuredCPU: Int?, linked: Int?
+  // A rollup may contain valid system ticks during a gap in process CPU,
+  // or vice versa. Older archives only carried the total sample duration.
+  // Emit these overrides solely for a partially observed average.
+  var cpuObservedSeconds: Double? = nil
+  var systemCPUObservedSeconds: Double? = nil
   var runtimeObservedSeconds: Double?
   var runtimeCPU: Double?, runtimeMemory: Int?, runtimeRead: Int?, runtimeWritten: Int?
   var monitorCPU: Double?, monitorMemory: Int?, monitorWrites: Int?
@@ -137,6 +142,9 @@ struct ProcessTracker {
   }
   var last = [Int: Counter]()
   private var priorOwners = [Int:Owner]()
+  // Used by the separate driver sampler only. A GPU queue can outlive a
+  // change of attributed owner even while the PID and birth stay fixed.
+  private(set) var pairedPIDs = Set<Int>()
 
   static func brand(_ name: String) -> String? {
     guard !name.utf8.contains(0), let provider = am_client(name).provider else { return nil }
@@ -145,8 +153,10 @@ struct ProcessTracker {
 
   mutating func update(
     _ records: [Int: Counter], load: Load, monitor: Int, children: Bool, extra: Set<String> = [],
+    trackGPUPairs: Bool = false,
     pairedIO: ((Counter, Bool) -> IntervalIO)? = nil
   ) -> Impact {
+    pairedPIDs.removeAll(keepingCapacity:trackGPUPairs)
     var l = load
     var rows = [ImpactRow]()
     var notes = [String]()
@@ -211,6 +221,7 @@ struct ProcessTracker {
           others.append(writes)
           continue
         }
+        if trackGPUPairs && paired { pairedPIDs.insert(r.pid) }
         let brand = owner?.provider ?? graph[i].provider.map { String(cString:$0) } ?? r.name
         let launcher = route.nested ? graph[Int(route.ancestor)].provider.map { String(cString:$0) } : nil
         rows.append(ImpactRow(
@@ -270,6 +281,13 @@ func perSecond(_ value: Int?, _ seconds: Double) -> Int? {
   return Int(exactly: (Double(value) / seconds).rounded(.towardZero))
 }
 extension Load {
+  private func duration(_ observed: Double?, for value: Double?) -> Double? {
+    guard let value, value.isFinite, value >= 0, seconds.isFinite, seconds > 0 else { return nil }
+    guard let observed else { return seconds }
+    return observed > 0 && observed <= seconds ? observed : nil
+  }
+  var processCPUDuration: Double? { duration(cpuObservedSeconds,for:cpu) }
+  var hostCPUDuration: Double? { duration(systemCPUObservedSeconds,for:systemCPU) }
   mutating func checkSampleSkew(_ notes: inout [String]) {
     sampleSkew = machineShare.map { am_process_skew($0, systemCPU ?? -1) }
     if sampleSkew == true {
@@ -294,8 +312,8 @@ extension Load {
   var coreDetail: String { coreLabel(cpu) + " of " + String(cores) + " cores" }
   static func averageCPU(_ items: [Load]) -> Double? {
     var seconds = 0.0, used = 0.0
-    for l in items where l.seconds > 0 {
-      if let x = l.machineShare { seconds += l.seconds; used += x * l.seconds }
+    for l in items {
+      if let x = l.machineShare, let dt = l.processCPUDuration { seconds += dt; used += x * dt }
     }
     return seconds > 0 ? used / seconds : nil
   }

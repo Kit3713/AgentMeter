@@ -175,12 +175,104 @@ final class LabRuntimeTests: IndexFixture {
       let group = try first(query(["--model","demo"]))
       XCTAssertEqual(group["contextTokens"] as? Int,8192)
       XCTAssertEqual(try metric("prefill-ms",group)["samples"] as? Int,2)
-      XCTAssertEqual(try metric("prefill-ms",group)["p50"] as? Double,0)
+      XCTAssertEqual(try metric("prefill-ms",group)["p50"] as? Double,0.2)
       XCTAssertEqual(try metric("eval-ms",group)["samples"] as? Int,2)
       XCTAssertEqual(try metric("decode-tps",group)["samples"] as? Int,1)
-      XCTAssertEqual(try metric("prefill-tps",group)["timedTokens"] as? Int,20)
+      XCTAssertEqual(try metric("prefill-tps",group)["timedTokens"] as? Int,40)
+      XCTAssertEqual(try metric("prefill-tps",group)["durationMS"] as? Double,100.2)
+      XCTAssertEqual(group["weightedPrefillTPS"] as? Int,399)
       XCTAssertEqual(try metric("decode-tps",group)["timedTokens"] as? Int,10)
       XCTAssertEqual(group["weightedDecodeTPS"] as? Int,50)
+    }
+  }
+
+  func testFractionalPhaseTimesSurviveReplayTimelineAndManagedProjection() throws {
+    try isolated { _ in
+      var a = ollama("a",ago:5), b = ollama("b",ago:4)
+      a["eval_count"] = 1
+      a["eval_duration"] = 400_000
+      b["eval_count"] = 2
+      b["eval_duration"] = 600_000
+      a["prompt_eval_duration"] = 500_000
+      b["prompt_eval_duration"] = 625_000
+      let saved = try ingest([a,b,a],expected:2)
+      let one = try XCTUnwrap(saved.first?.counts)
+      let two = try XCTUnwrap(saved.last?.counts)
+      XCTAssertEqual(one.telemetry?["eval-ms"],0)
+      XCTAssertEqual(two.telemetry?["eval-ms"],1)
+      XCTAssertEqual(one.telemetry?["eval-nanos"],400_000)
+      XCTAssertEqual(two.telemetry?["eval-nanos"],600_000)
+      XCTAssertEqual(LabEvidence.decodeTPS(one),2_500)
+      XCTAssertEqual(try XCTUnwrap(LabEvidence.decodeTPS(two)),10_000.0/3,accuracy:1e-9)
+      XCTAssertEqual(TimedTokens(prefill:false,counts:two)?.rate,3_333)
+      var summary = Report.Values()
+      summary.add(one,profile:true)
+      summary.add(two,profile:true)
+      XCTAssertEqual(summary.value("decode-tps"),3_000)
+      XCTAssertEqual(summary.known("decode-tps"),2)
+      XCTAssertEqual(summary.value("prefill-tps"),35_556)
+      let q = FleetToolQuery(name:.lab)
+      let range = try XCTUnwrap(q.interval(at:now))
+      func date(_ time:Int) -> String { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970:Double(time))) }
+      let report = try query(["--since",date(range.lowerBound),"--until",date(range.upperBound)])
+      let rendered = LabCommand.table(report)
+      XCTAssertTrue(rendered.contains("40 timed tok / 1.125 ms"))
+      let local = try first(report)
+      let timeline = try XCTUnwrap((local["timeline"] as? [Row])?.first)
+      XCTAssertEqual(timeline["prefill-tps"] as? Int,35_556)
+      XCTAssertEqual(timeline["decode-tpsKnown"] as? Int,2)
+      let exported = try FleetProjection(query:q,key:[UInt8](repeating:42,count:32)).project(report)
+      let managed = try first(FleetToolReports.checked(q,exported,at:now))
+      for row in [local,managed] {
+        XCTAssertEqual(row["requests"] as? Int,2)
+        XCTAssertEqual(row["weightedDecodeTPS"] as? Int,3_000)
+        XCTAssertEqual(row["weightedPrefillTPS"] as? Int,35_556)
+        let speeds = try metric("prefill-tps",row)
+        XCTAssertEqual(speeds["durationMS"] as? Double,1.125)
+        XCTAssertEqual(speeds["timedTokens"] as? Int,40)
+        XCTAssertEqual(speeds["weightedTPS"] as? Int,35_556)
+        XCTAssertEqual(try metric("eval-ms",row)["p50"] as? Double,0.4)
+        XCTAssertEqual(try metric("eval-ms",row)["p95"] as? Double,0.6)
+      }
+    }
+  }
+
+  func testOnlyMatchingPreciseDurationsSupplyRates() throws {
+    XCTAssertEqual(preciseTimedRate(2,1,-400_000),3_333)
+    XCTAssertEqual(preciseTimedRate(1,0,400_000),2_500)
+    XCTAssertEqual(preciseTimedRate(1,1,-500_000),2_000)
+    XCTAssertEqual(preciseTimedRate(1,0,1),1_000_000_000)
+    XCTAssertEqual(preciseTimedRate(1,0,0),-1)
+    XCTAssertEqual(preciseTimedRate(1,0,-1),-1)
+    XCTAssertEqual(preciseTimedRate(1,1,-1_000_000),-1)
+    XCTAssertEqual(preciseTimedRate(1,Int64.max,1),-1)
+    XCTAssertEqual(preciseTimedRate(.max,.max,0),1_000)
+    XCTAssertEqual(preciseTimedRate(1,400,0),3)
+    let legacy = Counts(output:10,telemetry:["eval-ms":125])
+    XCTAssertEqual(LabEvidence.decodeTPS(legacy),80)
+    for pair in [(0,0),(0,500_000),(1,-1),(1,1_000_000),(86_400_000,1)] {
+      let malformed = Counts(output:1,telemetry:["eval-ms":pair.0,"eval-nanos":pair.1])
+      XCTAssertNil(LabEvidence.decodeTPS(malformed))
+    }
+    try isolated { _ in
+      let metrics:Row = ["queue_time_ms":0,"time_to_first_token_ms":2.0,
+                         "generation_time_ms":0.375,"mean_itl_ms":0.125]
+      let completed:Row = ["id":"v","created":now-3,"model":"test",
+                           "usage":["prompt_tokens":10,"completion_tokens":4],"metrics":metrics]
+      var failed = completed, batch = completed, single = completed
+      failed["id"] = "f"
+      failed["status"] = "failed"
+      batch["id"] = "b"
+      batch["n"] = 2
+      single["id"] = "s"
+      single["usage"] = ["prompt_tokens":10,"completion_tokens":1]
+      let saved = try ingest([completed,batch,failed,single],expected:4)
+      XCTAssertEqual(saved.compactMap { $0.counts.telemetry?["eval-nanos"] },[375_000])
+      XCTAssertEqual(saved.compactMap { LabEvidence.decodeTPS($0.counts) },[8_000])
+      let row = try first(query())
+      XCTAssertEqual(row["weightedDecodeTPS"] as? Int,8_000)
+      XCTAssertEqual(try metric("decode-tps",row)["timedTokens"] as? Int,3)
+      XCTAssertEqual(try metric("decode-tps",row)["durationMS"] as? Double,0.375)
     }
   }
 

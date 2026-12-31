@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import AgentMeterCore
 
@@ -15,6 +16,8 @@ final class MachineDashboardPanels {
   var includeTimers = false
   var supportsTimers = true
   var simulateDownloads = false
+  var simulateToolStart = false
+  var handoffState = "started"
   var quotaRefilled = false
   var quotaRevision:String { quotaRefilled ? "34b5" : "6e27" }
   var replaced = false
@@ -138,6 +141,15 @@ final class MachineDashboardPanels {
     lock.lock()
     log.append(args)
     lock.unlock()
+    if simulateToolStart,args.starts(with:["update","--start"]) {
+      let remote = args.contains("--machine")
+      let expected = ["update","--start","claude","--json"] + (remote ? ["--machine",id]:[])
+      if args == expected { return toolReview(remote:remote) }
+      guard args == expected + ["--review",String(repeating:"3",count:32),"--apply"] else {
+        throw EngineFailure("Unexpected fixture handoff.")
+      }
+      return toolReview(remote:remote,state:handoffState)
+    }
     if simulateDownloads,args.first == "update" {
       // Exercise the review controller without opening files or dispatching
       // any real package, handoff or removal request.
@@ -388,6 +400,160 @@ final class MachineDashboardPanels {
 }
 
 extension MachineDashboardPanels {
+  /// The selected instant lies 73 / 250 = 29.2% across the chart.
+  /// Its readings land at one quarter and three quarters of the height.
+  static func powerPin(_ now:Int) -> (panel:ObjectMap,time:Int) {
+    var history = [[Int]]()
+    var latest:PowerSample?
+    let end = now-now%60
+    for i in 0...25 where !(13...15).contains(i) {
+      let at = end-1500+(i == 7 ? 438:i*60)
+      let system = i == 0 ? 100 : i == 7 ? 75 : 48 + (i*17)%36
+      let ai = i == 7 ? 25 : i == 25 ? 0 : 8 + (i*7)%24
+      let sample = PowerSample(systemW:Double(system),source:.device,localW:Double(ai),clientW:0,
+                               localChildW:0,clientChildW:0,systemSensor:.appleSMC)
+      history.append(MachineReport.powerPoint(sample,at:at)!)
+      latest = sample
+    }
+    return (PowerPresentation.current(latest!,at:end,seconds:10,history:history)!,end-1500+438)
+  }
+
+  @MainActor static func verifyPowerSelection(at now:Int) {
+    let fixture = powerPin(now)
+    let points = PerformancePoint.readings(fixture.panel["chart"] as? ObjectMap)
+    let bucket = PlotBucket(fixture.panel["chart"] as? ObjectMap)
+    precondition(bucket?.seconds == 60 && bucket?.origin == 0)
+    let trace = PerformanceTrace(samples:points,color:palette[0],paired:true,selection:fixture.time,bucket:bucket)
+    precondition(abs(trace.axis.fraction(7)-0.292) < 1e-9)
+    precondition(trace.nearest(at:95.52,width:320) == fixture.time)
+    precondition(trace.nearest(at:0,width:320) == points.first?.time && trace.nearest(at:320,width:320) == points.last?.time)
+    precondition(trace.nearest(at:5+310*0.56,width:320) == nil)
+
+    func render<V:View>(_ view:V,width:CGFloat = 320) -> NSBitmapImageRep {
+      let renderer = ImageRenderer(content:view.frame(width:width,height:110).background(Color.black))
+      renderer.scale = 2
+      guard let image = renderer.cgImage else { preconditionFailure("Unable to draw the selected power sample") }
+      return NSBitmapImageRep(cgImage:image)
+    }
+    func pixel(_ image:NSBitmapImageRep,_ x:Int,_ y:Int) -> NSColor {
+      image.colorAt(x:x,y:y)!.usingColorSpace(.sRGB)!
+    }
+    // 5 pt margins leave a 620 px plot at 2x. The line and both marker
+    // centers must be on pixel 10 + 620*0.292, never 310 pixels farther on.
+    let image = render(trace)
+    precondition(image.pixelsWide == 640 && image.pixelsHigh == 220)
+    for y in [22,95,179] {
+      precondition(pixel(image,191,y).redComponent > 0.5 && pixel(image,501,y).redComponent < 0.4)
+    }
+    let dots = [60,160].map { pixel(image,191,$0) }
+    precondition(dots.contains { $0.blueComponent > 0.9 && $0.redComponent < 0.4 })
+    precondition(dots.contains { $0.greenComponent > $0.blueComponent && $0.redComponent < 0.4 })
+    for y in [60,160] {
+      for x in [184,197] { precondition(pixel(image,x,y).redComponent > 0.6) }
+    }
+    let end = render(PerformanceTrace(samples:points,color:palette[0],paired:true,selection:points.last?.time))
+    precondition([10,210].contains { pixel(end,636,$0).redComponent > 0.55 })
+    let series = PlotSeries(points.map { ($0.time,$0.value) },bars:false,percent:false)
+    let overlay = render(PlotSelection(series:series,pinned:7,cursor:7),width:315)
+    precondition(pixel(overlay,186,100).redComponent > 0.5 && pixel(overlay,496,100).redComponent < 0.2)
+    precondition(pixel(overlay,180,100).greenComponent > 0.1 && pixel(overlay,193,100).greenComponent > 0.1)
+    precondition(pixel(overlay,174,100).greenComponent < 0.1 && pixel(overlay,198,100).greenComponent < 0.1)
+    let bars = PerformanceTrace(samples:points,color:palette[0],paired:true,bars:true)
+    for i in points.indices {
+      let center = bars.axis.fraction(i), half = bars.axis.width(i)/2
+      precondition(center-half >= -1e-9 && center+half <= 1+1e-9)
+      precondition(bars.nearest(at:5+center*310,width:320) == points[i].time)
+      if i > 0 { precondition(center-half >= bars.axis.fraction(i-1)+bars.axis.width(i-1)/2-1e-9) }
+    }
+    print("PASS • 2× power pin and markers at 29.2%, full edge dot, plot band, missed intervals and bar centers")
+  }
+
+  @MainActor static func verifyChartReadings() {
+    let buckets = PlotBucket(["bucketOrigin":17,"bucketSeconds":60])
+    let consecutive = PlotTimeAxis([17,136],bars:false,bucket:buckets) { $0 }
+    precondition(consecutive.connected(0,1) && consecutive.nearest(0.5) != nil)
+    let missed = PlotTimeAxis([76,137],bars:false,bucket:buckets) { $0 }
+    precondition(!missed.connected(0,1) && missed.nearest(0.5) == nil)
+    precondition(missed.nearest(0) == 0 && missed.nearest(1) == 1)
+    let sparseBars = PlotTimeAxis([76,137],bars:true,bucket:buckets) { $0 }
+    precondition(sparseBars.nearest(0.5) == nil)
+    precondition(ChartGeometry.height(nil,peak:10,extent:50) == nil)
+    precondition(ChartGeometry.height(-1,peak:10,extent:50) == nil)
+    precondition(ChartGeometry.height(0,peak:0,extent:50) == 0)
+    precondition(ChartGeometry.height(0.125,peak:10,extent:50) == 0.625)
+    precondition(ChartGeometry.height(50,peak:100,extent:50) == 25)
+    precondition(ChartGeometry.heat(nil,peak:1) == nil && ChartGeometry.heat(0,peak:0) == 0.18)
+    precondition(ChartGeometry.heat(0.25,peak:0.25) == 1)
+    precondition(abs(ChartGeometry.heat(0.25,peak:1)!-0.59) < 1e-9)
+    for i in 0..<24 {
+      precondition(ChartGeometry.slot(CGFloat(i*10+5),width:240,count:24) == i)
+    }
+    precondition(ChartGeometry.slot(240,width:240,count:24) == 23)
+    precondition(ChartGeometry.slot(0,width:0,count:24) == nil)
+    precondition(ChartGeometry.slot(.nan,width:240,count:24) == nil)
+    precondition(PlotBucket(["bucketOrigin":17,"bucketSeconds":0]) == nil)
+    let uneven = PlotTimeAxis([1,11,21,31,41,51,101],bars:false) { $0 }
+    precondition(uneven.labels == [0,6,5])
+    let sparse = PlotTimeAxis([1,11,21,81,91,101],bars:false) { $0 }
+    precondition(sparse.labels == [0,5] && sparse.nearest(0.5) == nil)
+    let single = PlotTimeAxis([100],bars:false) { $0 }
+    precondition(single.fraction(0) == 0.5 && single.labels == [0])
+    let lab = Plot("Queue · ms",accent,[],"number")
+    precondition(PlotSeries([(1,0.625)],bars:true,percent:false).high == 0.625)
+    precondition(PlotSeries([(1,0)],bars:true,percent:false).high == 1)
+    precondition(PlotSeries([(1,100.6)],bars:false,percent:true).high == 100.6)
+    precondition(lab.label(0.625) == LabFormat.number(0.625) && lab.label(0.625) != "0")
+    precondition(lab.label(0.001).hasPrefix("<") && lab.label(-1) == "Unknown")
+    precondition(Plot("IO",accent,[],"B/s").label(0.5) == LabFormat.number(0.5,suffix:" B/s"))
+    precondition(Plot("Wh",accent,[],"Wh").label(1500) == PowerPresentation.energy(1500))
+    let store = Store()
+    var period = Period()
+    period.step = 60
+    for time in [1_800_000_000,1_800_000_120] {
+      period.add(Fact(time:time,source:0,model:"fixture",session:"CX-fixture",counts:Counts(fresh:10,output:2)))
+    }
+    let history = HistoryView(store:store)
+    store.value = "Mean turn (ms)"
+    precondition(history.plot(period).map(\.1) == [-1,-1,-1])
+    store.value = "Total"
+    precondition(history.plot(period).map(\.1) == [12,0,12])
+    print("PASS • Mac elapsed labels, occupied buckets, optional metrics, fractional lab values and rates")
+  }
+
+  @MainActor static func verifyPowerLabels(live:ObjectMap,period:ObjectMap,gap:ObjectMap) {
+    // The live reading and the timestamped energy supplement have independent
+    // evidence. A new sensor reading must not relabel the entire prior hour.
+    var sample = PowerSample(systemW:41,source:.device,localW:8,clientW:2,
+                             localChildW:1,clientChildW:2,systemSensor:.appleSMC)
+    let sensor = PowerPresentation.current(sample,at:1_800_000_000,seconds:10)!
+    var hour:ObjectMap = ["energyLabel":"Last hour · mixed","energy":"12.6 Wh"]
+    let combined = MachinePowerSummary(power:sensor,sharedPower:hour).figures
+    precondition(combined.count == 3 && combined[0].label == "System sensor" && combined[0].value == "41 W")
+    precondition(combined[1].label.hasPrefix("AI estimate · ") && combined[1].value == "13 W")
+    precondition(combined[2].label == "Shared · Last hour · mixed" && combined[2].value == "12.6 Wh")
+    precondition(MachinePowerSummary(power:gap,sharedPower:hour).figures.isEmpty)
+    sample.systemSensor = nil
+    sample.source = .battery
+    var battery = PowerPresentation.current(sample,at:1_800_000_000,seconds:10)!
+    battery["energy"] = "4 Wh"
+    battery["energyLabel"] = "Last hour · sensor"
+    let current = MachinePowerSummary(power:battery,sharedPower:hour).figures
+    precondition(current.first?.label == "Battery draw" && current.last?.label == "Last hour · sensor")
+    precondition(current.last?.value == "4 Wh")
+    var history = period
+    history["systemLabel"] = "Mixed sources"
+    history["aiLabel"] = "AI estimate"
+    let archive = MachinePowerSummary(power:history,historical:true).figures
+    precondition(archive[0].label == "Mixed sources" && archive[0].value == period["energy"] as? String)
+    precondition(archive[1].label.hasPrefix("AI estimate") && archive[1].value.hasSuffix(" Wh"))
+    precondition(archive[2].label == "Power" && archive[2].value == period["watts"] as? String)
+    let legacy = live.filter { !["systemLabel","aiLabel","energyLabel"].contains($0.key) }
+    hour["energyLabel"] = nil
+    let old = MachinePowerSummary(power:legacy,sharedPower:hour).figures
+    precondition(old[0].label == "System" && old[1].label.hasPrefix("AI share") && old[2].label == "Shared energy")
+    print("PASS • Mac system sensor, estimated AI, battery, mixed history, older reports and unpaired readings")
+  }
+
   @MainActor static func verify() throws {
     func settle(_ model:FleetToolModel) {
       let end = Date().addingTimeInterval(5)
@@ -408,6 +574,7 @@ extension MachineDashboardPanels {
     try verifyWatchdogs()
     verifyDeveloperChecks()
     verifyUpdateCenter()
+    verifyToolStart()
     try verifyUpdatePreferences(demo)
     let account = String(repeating:"1",count:32)
     let quotaDemo = MachineDashboardPanels()
@@ -528,6 +695,9 @@ extension MachineDashboardPanels {
     precondition((gap["source"] as? String)?.contains(PowerPresentation.pairingNote) == true)
     precondition(gap["watts"] == nil && gap["energy"] == nil && gap["chart"] == nil)
     precondition(gap["local"] as? String == "—")
+    verifyPowerLabels(live:instantaneous,period:energy,gap:gap)
+    verifyPowerSelection(at:demo.now)
+    verifyChartReadings()
     precondition(Plot("Power",accent,[],"W").label(41) == "41 W")
     let powered = MachineDashboardPanels()
     powered.includePower = true
@@ -542,6 +712,8 @@ extension MachineDashboardPanels {
       let reading = panel?["power"] as? ObjectMap
       precondition(reading?["watts"] as? String == "41 W")
       precondition((reading?["rows"] as? [ObjectMap])?.contains { $0["value"] as? String == "28 W" } == true)
+      let figures = MachinePowerSummary(power:reading!).figures
+      precondition(figures[0].label == "System estimate" && figures[1].label.hasPrefix("AI estimate"))
     }
     for panel in [localPanel,sharedPanel] {
       let reading = panel?["power"] as? ObjectMap
@@ -783,6 +955,13 @@ extension MachineDashboardPanels {
 }
 
 extension MachineDashboardPanels {
+  func toolReview(remote:Bool,state:String = "preview") -> ObjectMap {
+    let receipt = ToolUpdateCommand.Receipt(id:String(repeating:"3",count:32),tool:"claude",installed:"2.1.12",
+      method:"claude-update",revision:"",issued:now,state:.init(rawValue:state)!)
+    return ToolUpdateCommand.render(receipt,host:remote ? "msi":"This computer",
+                                    machine:remote ? id:nil,expires:now+60)
+  }
+
   func checks(remote:Bool) -> ObjectMap {
     var next = ReleaseVersion.components(String(AM_VERSION)) ?? [0,9,0]
     next[next.count-1] += 1
@@ -796,7 +975,7 @@ extension MachineDashboardPanels {
       "tools":["claude":"2.1.12","codex":"0.89.0","ollama":"0.12.1"],
       "counters":["observed":now-18,"diskCapacity":1_000_000_000_000,"diskAvailable":87_000_000_000,
                   "physicalBytes":32_000_000_000,"availableBytes":19_600_000_000]]
-    let versions = ["agentmeter":version,"claude":"2.1.12","codex":"0.90.0","ollama":"0.12.1"]
+    let versions = ["agentmeter":version,"claude":simulateToolStart ? "2.1.13":"2.1.12","codex":"0.90.0","ollama":"0.12.1"]
     let release = ReleaseCatalog(asOf:now-180,versions:versions,assets:[asset:String(repeating:"7",count:64)])
     let scope = remote ? "cached":"local"
     var result:ObjectMap = ["doctor":payload,"asOf":now-12,"source":scope]
@@ -807,7 +986,14 @@ extension MachineDashboardPanels {
       result["freshUntil"] = now+120
     }
     let context = UpdateCenter.Context(result,catalog:release,now:now)
-    var center = context.render(now:now)
+    var center = StorageDevices.$offline.withValue(true) { context.render(now:now) }
+    if simulateToolStart,var entries = center["items"] as? [ObjectMap],
+       let i = entries.firstIndex(where:{ $0["id"] as? String == "claude" }) {
+      entries[i]["canStart"] = true
+      entries[i]["startLabel"] = remote ? "Push update…":"Update…"
+      entries[i]["startHint"] = "Review the built-in updater for Claude Code."
+      center["items"] = entries
+    }
     var display = DeveloperDiagnostics.render(payload,now:now,catalog:versions)
     DeveloperDiagnostics.decorate(&display,center:&center,raw:payload,scope:scope,historical:false,at:now)
     result["display"] = display
@@ -815,7 +1001,12 @@ extension MachineDashboardPanels {
     let saved:ObjectMap = ["id":"00112233-4455-6677-8899-AABBCCDDEEFF","title":"AgentMeter \(version)",
       "detail":"Verified download. Review the file before continuing.","version":version,"asset":asset,
       "sha256":String(repeating:"7",count:64),"at":now-150,"state":"verified","canResume":true,"canDiscard":true]
-    if !remote { center["history"] = [saved] }
+    if !remote {
+      center["history"] = [saved]
+      var older = toolReview(remote:false,state:"started")
+      older["id"] = String(repeating:"5",count:32)
+      center["toolHistory"] = [older]
+    }
     result["updateCenter"] = center
     result["privacy"] = Self.privacyReport(managed:remote,detailed:false,at:now)
     return result
@@ -869,6 +1060,88 @@ extension MachineDashboardPanels {
     print("PASS • Developer checks bind the host, reject expired or revoked access and keep updates local")
   }
 
+  @MainActor static func verifyToolStart() {
+    for remote in [false,true] {
+      let fixture = MachineDashboardPanels()
+      fixture.simulateToolStart = true
+      fixture.handoffState = remote ? "uncertain":"started"
+      let store = fixture.dashboard(.diagnostics,machine:remote ? "msi":nil)
+      store.openDiagnostics(.updates)
+      let target = DeveloperCheckTarget(store)!
+      let checks = DiagnosticsModel(store:store,target:target)
+      func settle() {
+        let end = Date().addingTimeInterval(4)
+        while checks.busy && Date() < end { RunLoop.main.run(until:Date(timeIntervalSinceNow:0.01)) }
+        precondition(!checks.busy && checks.error.isEmpty)
+      }
+      checks.start()
+      settle()
+      let report = checks.report!
+      let tool = report.center!.tools.first { $0.id == "claude" }!
+      precondition(checks.canStart(tool) && !checks.canStart(report.center!.app!))
+      let args = ["update","--start","claude","--json"] + (remote ? ["--machine",fixture.id]:[])
+      precondition(target.updateTool(tool) == args)
+      let parsed = try! ToolUpdateCommand.Options(Array(args.dropFirst()))
+      precondition(parsed.tool == "claude" && parsed.machine == target.machine?.installation && parsed.review == nil)
+      for (key,version) in [("grok","Unknown"),("agy","Unknown"),("codex","123456.210.403")] {
+        let additional = UpdateSource(["id":key,"name":key,"state":"unchecked","status":"Review",
+          "detected":true,"installed":version,"canStart":true,"startLabel":"Update…"])!
+        precondition(target.updateTool(additional)?[2] == key)
+      }
+      let blocked = UpdateSource(["id":"claude","name":"Claude Code","state":"unknown","status":"Review",
+        "detected":false,"installed":"2.1.12","canStart":true,"startLabel":"Update…"])!
+      precondition(target.updateTool(blocked) == nil)
+      var installer:ObjectMap = ["id":"ollama","name":"Ollama","state":"available","status":"Review",
+        "detected":true,"guideLabel":"Get installer…","guideURL":UpdateCenter.guideURL("ollama")!]
+      precondition(UpdateSource(installer)?.guideOnRow == true)
+      installer["state"] = "current"
+      precondition(UpdateSource(installer)?.guideOnRow == false)
+      let data = fixture.toolReview(remote:remote)
+      for (key,value) in ["host":"other","machineID":fixture.replacement,"tool":"codex","method":"other",
+                          "installed":"1.2.3","expiresAt":fixture.now,"id":"invalid","state":"started"] as ObjectMap {
+        var invalid = data
+        invalid[key] = value
+        precondition(ToolUpdateReview(invalid,target:target,report:report,item:tool,at:fixture.now) == nil)
+      }
+      checks.prepareStart(tool)
+      settle()
+      let expired = checks.review!
+      precondition(fixture.requests.last == args && expired.expires == fixture.now+60)
+      checks.tick(at:expired.expires)
+      precondition(checks.review == nil && !fixture.requests.contains(where:{ $0.contains("--apply") }))
+      checks.prepareStart(tool)
+      settle()
+      let review = checks.review!
+      guard case .start(let start) = review.action else { preconditionFailure("Expected a tool review") }
+      precondition(start.arguments(on:target,report:report,at:expired.expires) == nil)
+      var altered = fixture.toolReview(remote:remote,state:"started")
+      altered["method"] = "other"
+      precondition(!start.matches(altered))
+      checks.confirm(review)
+      settle()
+      let applied = args + ["--review",start.id,"--apply"]
+      precondition((try! ToolUpdateCommand.Options(Array(applied.dropFirst()))).review == start.id)
+      precondition(fixture.requests.contains(applied) && !checks.canStart(tool))
+      precondition(checks.toolResult?.uncertain == remote)
+      checks.confirm(review)
+      precondition(fixture.requests.filter { $0 == applied }.count == 1)
+      checks.recheck()
+      if remote { checks.confirm(checks.review!) }
+      settle()
+      precondition(checks.toolResult == nil && checks.canStart(tool))
+      if remote {
+        checks.prepareStart(tool)
+        settle()
+        let changed = checks.review!
+        store.chooseMachine(nil)
+        checks.confirm(changed)
+        precondition(fixture.requests.filter { $0 == applied }.count == 1)
+      }
+      checks.stop()
+    }
+    print("PASS • local and selected update starts, changed identity, timeout, one-use approval and uncertain result")
+  }
+
   @MainActor static func verifyUpdateCenter() {
     let demo = MachineDashboardPanels()
     let screen = demo.dashboard(.diagnostics,machine:nil)
@@ -884,6 +1157,10 @@ extension MachineDashboardPanels {
     let raw = demo.checks(remote:false)
     let report = DeveloperCheckReport(raw,target:target,at:demo.now)!
     let center = report.center!
+    precondition(center.toolHistory.count == 1 && center.toolHistory.first?.state == .started)
+    precondition(ToolUpdateHistoryEntry(demo.toolReview(remote:true,state:"started")) == nil)
+    precondition(ToolUpdateHistoryEntry(demo.toolReview(remote:false)) == nil)
+    precondition(ToolUpdateHistoryEntry(demo.toolReview(remote:false,state:"blocked"))?.state == .blocked)
     precondition(center.tools.map(\.id) == ["codex","claude","ollama"] && center.other.contains { $0.id == "gemini" })
     precondition(center.items.first?.app == true && center.support.contains("System checks"))
     let codex = center.tools[0]
@@ -917,7 +1194,7 @@ extension MachineDashboardPanels {
     response["updateCenter"] = raw["updateCenter"]
     response["update"] = raw["update"]
     let received = DeveloperCheckReport(response,target:host,at:demo.now)!
-    precondition(received.center?.history.isEmpty == true && received.update == nil)
+    precondition(received.center?.history.isEmpty == true && received.center?.toolHistory.isEmpty == true && received.update == nil)
     response["source"] = "shared"
     response["expiresAt"] = nil
     let shared = DeveloperCheckReport(response,target:host,at:demo.now)!
@@ -934,11 +1211,12 @@ extension MachineDashboardPanels {
     let previousSummary = controller.summary
     precondition(!previousSummary.isEmpty && previousSummary != center.support)
     precondition(inventory == [host.arguments(refresh:false)])
-    controller.request(.check(codex))
+    let remoteCodex = controller.report!.center!.tools.first { $0.id == "codex" }!
+    controller.request(.check(remoteCodex))
     let expired = controller.review!
     controller.tick(at:expired.expires)
     precondition(controller.review == nil && inventory.count == 1)
-    controller.request(.check(codex))
+    controller.request(.check(remoteCodex))
     controller.confirm(controller.review!)
     settle()
     precondition(inventory.last == host.arguments(refresh:true,tool:"codex"))

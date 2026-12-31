@@ -80,7 +80,12 @@ struct EngineDiagnostics {
     forecasts = meter.exhaust
     problems = meter.problems
     self.partial = partial || problems.contains("Indexing local history") || problems.contains("Usage index is incomplete.")
-    attention = (meter.recent + (meter.quietReview ?? [])).filter { $0.review?.flagged == true }.count
+    let waiting = Set((meter.waiting ?? []).map(\.id))
+    attention = Set((meter.recent + (meter.quietReview ?? [])).compactMap { agent -> String? in
+      guard sources.indices.contains(agent.provider),sources[agent.provider].enabled,
+            !waiting.contains(agent.id),agent.visible("attention",now:meter.updated) else { return nil }
+      return agent.id
+    }).count
     quiet = meter.recent.filter {
       $0.running && $0.last > 0 && meter.updated > 300 && max($0.last, $0.busySince ?? 0) <= meter.updated - 300
     }
@@ -141,13 +146,18 @@ struct EngineDiagnostics {
         values.append(ResourceFinding(check: "Host disk", reading: "Unavailable",
           hint: "Check storage counter access. Virtual hosts can hide devices.", target: "disk"))
       }
-      let total = impact.rows.count
-      let read = impact.rows.filter { $0.read != nil }.count
-      let written = impact.rows.filter { $0.written != nil }.count
+      let total = max(impact.rows.count,load.linked ?? 0)
+      let read = impact.rows.filter { $0.read != nil && $0.taskIOPartial != true }.count
+      let written = impact.rows.filter { $0.written != nil && $0.taskIOPartial != true }.count
       let cpu = impact.rows.filter { $0.cpu != nil }.count
+      let memory = impact.rows.filter { $0.memory != nil }.count
       if read < total || written < total {
-        values.append(ResourceFinding(check: "Process I/O", reading: "\(read)/\(total) readers · \(written)/\(total) writers",
-          hint: "New or restricted processes may be missing. Recheck after the next refresh.", target: "disk", severity: "info"))
+        values.append(ResourceFinding(check: "Process I/O", reading: "\(read)/\(total) read counters · \(written)/\(total) write counters",
+          hint: "Only complete pairs are counted here. Totals may include partial readings.", target: "disk", severity: "info"))
+      }
+      if memory < total {
+        values.append(ResourceFinding(check:"Sampling",reading:"Process memory · \(memory)/\(total) measured",
+          hint:"The sum includes only processes reporting memory.",target:"ram",severity:"info"))
       }
       if cpu < total {
         values.append(ResourceFinding(check: "Process CPU", reading: "\(cpu)/\(total) measured",

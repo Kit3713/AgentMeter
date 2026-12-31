@@ -11,8 +11,8 @@ private struct AnalyticsSnapshot {
   var total: AnalyticsRow
   var rows: [AnalyticsRow]
   var cells = [Int: AnalyticsRow]()
-  var peak = 1.0
-  var cellPeak = 1.0
+  var peak = 0.0
+  var cellPeak = 0.0
   var prior: Bool { workspace["baseline"] != nil }
   var detailExpiry: Int? { workspace["detailExpiresAt"] as? Int }
   var saved: [String] { workspace["saved"] as? [String] ?? [] }
@@ -307,7 +307,8 @@ struct AnalyticsView: View {
   }
   private func metricRow(_ row: AnalyticsRow) -> some View {
     let target = row["destination"] as? AnalyticsOptions
-    let ratio = ((row["value"] as? NSNumber)?.doubleValue ?? 0) / snapshot.peak
+    let ratio = ChartGeometry.height(QuotaPolicy.number(row["value"])?.doubleValue,
+                                     peak:snapshot.peak,extent:1) ?? 0
     let title = row["key"] as? String ?? ""
     return Button { if let target { model.navigate(target) } } label: {
       HStack {
@@ -445,7 +446,7 @@ private struct AnalyticsHeatmap: View {
     let target = point?["destination"] as? AnalyticsOptions
     return Button { if let target { choose(target) } } label: {
       RoundedRectangle(cornerRadius: 3)
-        .fill(value.map { accent.opacity(0.18 + 0.82 * sqrt($0 / snapshot.cellPeak)) } ??
+        .fill(ChartGeometry.heat(value,peak:snapshot.cellPeak).map { accent.opacity($0) } ??
           (empty ? Color.white.opacity(0.055) : Color.orange.opacity(0.42)))
         .overlay { if value == 0 { Circle().fill(accent).frame(width: 4, height: 4) } }
         .frame(maxWidth: .infinity, minHeight: 16)

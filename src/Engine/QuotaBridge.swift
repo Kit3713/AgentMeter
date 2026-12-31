@@ -5,6 +5,27 @@ import AgentMeterCore
 /// or replace a more recent observation. Old Qt receipt keys stay readable.
 enum QuotaPolicy {
   static let windows = [300, 10080]
+  static let lastTimestamp = 253_402_300_799
+
+  /// Preserve the exact decimal boundary in provider percentages. For
+  /// example, plain binary subtraction makes 8.2 − 7.2 fall just below
+  /// the one-point gate and 100 − 90.9 satisfy a strict "below 9.1" wait.
+  /// Use exact integer units only when both inputs round-trip. A provider
+  /// with finer precision keeps its original values.
+  static func amounts(from start:Double,to end:Double) -> (spent:Double,left:Double,scale:Double) {
+    let scale = 100_000_000.0
+    let a = (start*scale).rounded(), b = (end*scale).rounded()
+    guard a/scale == start,b/scale == end else { return (end-start,100-end,1) }
+    return (b-a,100*scale-b,scale)
+  }
+  static func points(from start:Double,to end:Double) -> Double {
+    let change = amounts(from:start,to:end)
+    return change.spent/change.scale
+  }
+
+  static func validReset(_ reset:Int,after time:Int) -> Bool {
+    time > 0 && reset > time && reset <= lastTimestamp
+  }
 
   static func index(_ value: String) -> Int? {
     ProfileSettings.resolve(value,in:sources)
@@ -22,7 +43,7 @@ enum QuotaPolicy {
 
   static func valid(_ row: Sample) -> Bool {
     supported(row.provider) && (row.profileKey == nil || row.profileKey == keys[row.provider]) &&
-      windows.contains(row.minutes) && (0...100).contains(row.used) && row.time > 0 && row.reset > row.time
+      windows.contains(row.minutes) && (0...100).contains(row.used) && validReset(row.reset,after:row.time)
   }
 
   static func latest(_ values: [Sample], now: Int, allowStale: Bool = false) -> [String: Sample] {

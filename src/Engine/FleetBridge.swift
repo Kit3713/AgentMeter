@@ -110,7 +110,8 @@ enum FleetBridge {
       if let p = payload["direct"] as? String, !p.isEmpty, !p.utf8.contains(0) {
         direct = MachineReport.scan(URL(fileURLWithPath: p, isDirectory: true))
       }
-      return try summary(MachineReport.merge(direct, shared, now: now, policy: try FleetPolicy.load()), now: now,
+      return try summary(MachineReport.merge(direct, shared, now: now, policy: try FleetPolicy.load(),
+                                              pauses:FleetHub.Pauses()), now: now,
                          decorated: payload["decorated"] as? Bool == true)
     case "report":
       return try object(capture(payload,now:now))
@@ -157,7 +158,7 @@ enum FleetBridge {
       return ["saved": true]
     case "phone":
       guard let role = HubRole.load(), role.phone else { throw unavailable }
-      let result = Aggregator.phone(role.inventory(linked: true), now: now)
+      let result = Aggregator.phone(role.inventory(linked:true,now:now),now:now)
       guard HubRole.load() == role,
             let body = try JSONSerialization.jsonObject(with: result) as? [String: Any] else { throw unavailable }
       return body
@@ -173,11 +174,14 @@ enum FleetBridge {
     let models = payload["models"] as? Bool == true
     let snapshot = payload["snapshot"] as? Bool == true
     let hasCounters = payload["impact"] != nil
-    var impact: Impact
+    let impact: Impact
     if hasCounters {
       impact = try decode(Impact.self, payload["impact"])
-      guard impact.load.t == at else { throw unavailable }
-      impact.load.seconds = seconds
+      // A top-level report duration cannot turn a baseline into an interval
+      // or change the denominator of an already paired process reading.
+      guard impact.load.t == at, impact.load.cores == cores,
+            (0.1...95).contains(impact.load.seconds),
+            abs(impact.load.seconds - seconds) < 0.000001 else { throw unavailable }
     } else {
       // Resource-only adapters can legitimately lack a second sample. The
       // v1 transport requires row counts, but no counter is treated as zero.
@@ -223,9 +227,10 @@ enum FleetBridge {
       var fields = try object(copy)
       fields["connection"] = inventory.connections[r.id.lowercased()]
       fields["fresh"] = r.fresh(now)
-      fields["ageSeconds"] = now - r.timestamp
+      if r.routePaused { fields["paused"] = true }
+      fields["ageSeconds"] = max(0,now - r.timestamp)
       if decorated {
-        fields["freshUntil"] = r.timestamp + 151
+        fields["freshUntil"] = r.routePaused ? min(now,r.timestamp+151) : r.timestamp+151
         if r.fresh(now), let usage = r.savings { fields["localComparison"] = usage.comparison(display: true) }
         fields["diagnostics"] = r.diagnostics(at: now).map { diagnostic -> [String:Any] in
           var row = diagnostic.fields(true)

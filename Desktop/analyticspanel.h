@@ -610,8 +610,9 @@ class AnalyticsPanel final : public QWidget, public Dashboard::AccessibilityView
         const QSignalBlocker quiet(heatmap);
         heatmap->clearContents();
         const auto cells = report.value("heatmap").toArray();
-        double peak = 1;
+        double peak = 0;
         for (const QJsonValue entry : cells) peak = (std::max)(peak, entry["value"].toDouble());
+        if (peak<=0) peak=1;
         for (const QJsonValue entry : cells) {
             const int day = entry["weekday"].toInt() - 1;
             const int hour = entry["hour"].toInt(-1);
@@ -673,8 +674,9 @@ class AnalyticsPanel final : public QWidget, public Dashboard::AccessibilityView
         rank->setRowCount(int(rows.size()));
         rank->setColumnHidden(2, !paired);
         rank->setColumnHidden(3, !paired);
-        double peak = 1;
+        double peak = 0;
         for (const QJsonValue entry : rows) peak = (std::max)(peak, entry["value"].toDouble());
+        if (peak<=0) peak=1;
         bool hasDetails = false;
         for (int row = 0; row < rows.size(); ++row) {
             const auto entry = rows.at(row).toObject();

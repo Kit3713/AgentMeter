@@ -12,8 +12,12 @@ extension DeveloperDiagnostics {
     if query.refresh {
       // The selected computer only supplies fixed inventory fields, never
       // publisher URLs. Check all fixed sources unless one was named.
-      do { _ = try ReleaseCatalog.check(now:observedTime(),only:query.tool) }
-      catch { notes.append("Could not refresh public versions. Check the connection and try again.") }
+      if let id = query.tool,!ReleaseCatalog.comparable(id,platform:(report.data["doctor"] as? ObjectMap)?["platform"] as? String) {
+        notes.append("This version is checked through its publisher on the selected computer.")
+      } else {
+        do { _ = try ReleaseCatalog.check(now:observedTime(),only:query.tool) }
+        catch { notes.append("Could not refresh public versions. Check the connection and try again.") }
+      }
       if let machine = query.machine {
         // Access or identity can change while a public response is pending.
         let checked = try observe(machine:machine,refresh:false,now:observedTime())
@@ -46,7 +50,8 @@ extension DeveloperDiagnostics {
     if let stamp = center["checkedAt"] as? Int { result["checkedAt"] = stamp }
     else { notes.append("Check public releases to compare versions. Opening Diagnostics is offline.") }
     var versions = catalog?.versions ?? [:]
-    for key in UpdateCenter.sources where catalog?.failedAt(key) != nil { versions[key] = nil }
+    for key in UpdateCenter.sources where catalog?.failedAt(key) != nil ||
+        !ReleaseCatalog.comparable(key,platform:raw["platform"] as? String) { versions[key] = nil }
     var panel = render(raw,now:at,catalog:context.historical ? [:]:versions)
     if let host = result["host"] as? String {
       panel["source"] = host + " · " + (panel["source"] as? String ?? "Unknown")

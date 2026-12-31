@@ -76,6 +76,11 @@ struct StorageRange {
 }
 
 struct StorageSpan {
+  static let tolerance = 1.05
+  static func follows(_ prior:Int?,end:Int,seconds:Double) -> Bool {
+    guard let prior else { return true }
+    return end > prior && Double(end-prior) + tolerance >= seconds
+  }
   private var seconds = 0.0
   private var end = 0
   var count: Int { Int(seconds.rounded()) }
@@ -87,7 +92,7 @@ struct StorageSpan {
     // timestamp boundary would report artificial holes. Bound the running
     // total by the actual extent of this window.
     let span = Double(max(0,stop - max(end,range.lowerBound)))
-    let aligned = end > 0 && abs(span - duration) <= 1.05 ? duration : min(duration,span)
+    let aligned = end > 0 && abs(span - duration) <= Self.tolerance ? duration : min(duration,span)
     seconds = min(Double(range.count),seconds + aligned)
     end = max(end,stop)
   }
@@ -99,6 +104,7 @@ struct StorageTotals {
   var samples = 0, incomplete = 0, legacy = 0, mismatches = 0, missing = 0
   var lostProcessEndpoints:Int?, lostChildEndpoints:Int?
   var endpointCoveragePartial = false
+  private(set) var surveyGap = false
   var directOnly = false, trimmed = false, capacityChanged = false
   var linuxInclusive = false
   var hostWrite: Int?, hostRead: Int?, written: Int?, read: Int?
@@ -130,7 +136,7 @@ struct StorageTotals {
     // An overlapping capture can come from another collector or a backwards
     // clock adjustment. Do not count an ambiguous byte delta twice. Integer
     // sample times can round a measured interval by up to one second.
-    guard lastEnd == nil || Double(l.t - lastEnd!) + 1.05 >= l.seconds else {
+    guard StorageSpan.follows(lastEnd,end:l.t,seconds:l.seconds) else {
       incomplete += 1
       return false
     }
@@ -148,6 +154,10 @@ struct StorageTotals {
           (l.diskWrite ?? 0) <= 0 || diskTime > 0,
           (l.written ?? 0) <= 0 || processTime > 0 else { incomplete += 1; return false }
     lastEnd = l.t
+    if l.processScopeComplete == false || extra?.endpointCoveragePartial == true {
+      surveyGap = true
+      endpointCoveragePartial = true
+    }
     if ArchiveProcessIO.inclusive(l) { linuxInclusive = true }
     samples += 1
     if first == nil { first = l.t }
@@ -199,6 +209,7 @@ struct StorageTotals {
     // coarser alignment separately. New rows carry coincident subtotals.
     let both = extra?.matched ?? min(processTime,diskTime)
     if StorageEvidence.kind == "storage", both > 0, extra?.usableMatch != false,
+       l.processScopeComplete != false || extra?.matchedExcludesGaps == true,
        both <= min(processTime,diskTime) + 0.001,
        let numerator = extra == nil ? l.written : extra?.matchedProcess,
        let denominator = extra == nil ? l.diskWrite : extra?.matchedHost,
@@ -212,7 +223,7 @@ struct StorageTotals {
   }
 
   var partial: Bool {
-    incomplete > 0 || missing > 0 || directOnly || mismatches > 0 || linuxInclusive ||
+    incomplete > 0 || missing > 0 || surveyGap || directOnly || mismatches > 0 || linuxInclusive ||
       host.count < range.count || app.count < range.count
   }
   var comparison: String {
@@ -221,12 +232,12 @@ struct StorageTotals {
     guard mismatches == 0, matched.count > 0, let disk = pairedHost, let process = pairedWrites else { return "unavailable" }
     if process > disk { return "different-scopes" }
     if disk == 0 { return "no-host-writes" }
-    if process == 0 && missing > 0 { return "unavailable" }
+    if process == 0 && (missing > 0 || surveyGap) { return "unavailable" }
     return legacy > 0 ? "legacy-window" : "matched-intervals"
   }
   var ratio:Double? {
     guard !linuxInclusive, let bytes = pairedWrites, let disk = pairedHost, disk > 0, bytes <= disk, mismatches == 0,
-          matched.count > 0, bytes > 0 || missing == 0 else { return nil }
+          matched.count > 0, bytes > 0 || (missing == 0 && !surveyGap) else { return nil }
     return 100 * Double(bytes) / Double(disk)
   }
   var spaceChange: Int? {
@@ -235,7 +246,7 @@ struct StorageTotals {
   }
   var indirect:Double? {
     guard !directOnly, !linuxInclusive, mismatches == 0, let n = written, n > 0, let d = direct,
-          let c = children, d <= n, c == n - d, c > 0 || missing == 0 else { return nil }
+          let c = children, d <= n, c == n - d, c > 0 || (missing == 0 && !surveyGap) else { return nil }
     return 100 * Double(c) / Double(n)
   }
 
@@ -416,7 +427,11 @@ enum StorageReport {
               if bucket < parts.count { _ = try series[bucket].append(load) }
               guard details else { return }
               if let evidence = load.storage {
-                for item in evidence.writers.prefix(StorageEvidence.maximumWriters) { ranking.add(item) }
+                if evidence.consistentWriters(load) {
+                  for item in evidence.writers { ranking.add(item) }
+                } else {
+                  ranking.truncated = true
+                }
               }
               if let rows = StorageWork.checked(load) {
                 for item in rows { insights.add(item) }
@@ -454,7 +469,7 @@ enum StorageReport {
       notes.append("Process writes exceed host writes in the matched windows. Their scopes differ, so the percentage is unavailable.")
     default:
       notes.append("The ratio compares process and host bytes over matched intervals. Cached, deferred and other-volume writes can differ. SSD wear is drive-wide.")
-      if totals.missing > 0 {
+      if totals.missing > 0 || totals.surveyGap {
         notes.append("The ratio excludes polls with known process gaps and older windows that combine them with complete polls. Measured bytes still count toward totals. Gaps can hide activity, so a zero share is withheld.")
       }
     }
@@ -467,7 +482,7 @@ enum StorageReport {
     notes.append("Linux charges writes when pages are dirtied. Cancellations and delayed writeback can change what reaches a disk.")
     #endif
     if totals.trimmed || ranking.truncated {
-      notes.append("Only the top process groups were retained for some samples. Overall byte counts include all measured processes.")
+      notes.append("Some process groups were omitted by the ranking limit or a consistency check. Overall byte counts include all measured processes.")
     }
     func percent(_ value:Int?) -> Any {
       guard let budget, budget > 0, let value else { return NSNull() }

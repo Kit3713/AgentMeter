@@ -23,6 +23,12 @@ struct DeveloperCheckTarget:Hashable {
   func privacy(inspect:Bool) -> [String] {
     ["doctor","--privacy"] + (inspect ? ["--inspect"]:[]) + ["--json"] + scope
   }
+  func updateTool(_ item:UpdateSource) -> [String]? {
+    guard item.canStart,!item.app,item.detected,item.state != "historical",
+          let installed = item.installed,DeveloperDiagnostics.validInstallation(item.id,installed),
+          machine == nil || machine?.installation.map(FleetID.valid) == true else { return nil }
+    return ["update","--start",item.id,"--json"] + scope
+  }
   func preference(_ item:UpdateSource) -> [String]? {
     guard let version = item.latest,item.canDefer || item.deferredUntil != nil else { return nil }
     let flag = item.deferredUntil == nil ? "--defer":"--restore"
@@ -40,9 +46,14 @@ struct DeveloperCheckTarget:Hashable {
 struct UpdateSource:Identifiable,Equatable {
   let id:String,name:String,state:String,status:String,detail:String,guidance:String
   let installed:String?,latest:String?,checkedAt:Int?,failedAt:Int?,deferredUntil:Int?
-  let canCheck:Bool,canDefer:Bool,detected:Bool
+  let canCheck:Bool,canDefer:Bool,canStart:Bool,detected:Bool
+  let startLabel:String,startHint:String
   let guideURL:URL?,guideLabel:String
   var app:Bool { id == "agentmeter" }
+  var guideOnRow:Bool {
+    !app && detected && !canStart && guideURL != nil && !["ahead","current","historical"].contains(state) &&
+      (!canCheck || state == "available" || guideLabel == "Get installer…")
+  }
 
   init?(_ item:ObjectMap) {
     guard let id = item["id"] as? String,id == "agentmeter" || DeveloperDiagnostics.tools.contains(id),
@@ -62,11 +73,95 @@ struct UpdateSource:Identifiable,Equatable {
     canCheck = item["canCheck"] as? Bool == true
     canDefer = item["canDefer"] as? Bool == true
     detected = item["detected"] as? Bool == true
+    startLabel = item["startLabel"] as? String ?? ""
+    startHint = item["startHint"] as? String ?? ""
+    canStart = item["canStart"] as? Bool == true && !startLabel.isEmpty
     guideLabel = item["guideLabel"] as? String ?? "Official guide"
     if let value = item["guideURL"] as? String, value == UpdateCenter.guideURL(id),
        let address = URL(string:value),address.scheme == "https",address.host != nil,
        address.user == nil,address.password == nil { guideURL = address }
     else { guideURL = nil }
+  }
+}
+
+/// A one-use review prepared by the shared engine. Only the selected tool
+/// key and review ID return to it. No installer command, path or URL does.
+struct ToolUpdateReview {
+  let target:DeveloperCheckTarget
+  let item:UpdateSource
+  let id:String,host:String,installed:String,method:String,title:String,detail:String,confirm:String
+  let expiresAt:Int
+
+  init?(_ raw:ObjectMap,target:DeveloperCheckTarget,report:DeveloperCheckReport,item:UpdateSource,at now:Int) {
+    guard target.updateTool(item) != nil,!report.shared,!report.historical(at:now),
+          report.center?.items.contains(item) == true,
+          QuotaPolicy.number(raw["schema"]) as? Int == 1,raw["state"] as? String == "preview",
+          let id = raw["id"] as? String,FleetID.valid(id),raw["tool"] as? String == item.id,
+          let host = raw["host"] as? String,host == report.host,
+          raw["machineID"] as? String == target.machine?.installation,
+          target.machine != nil || raw["machineID"] == nil,
+          let installed = raw["installed"] as? String,installed == item.installed,
+          let method = raw["method"] as? String,
+          target.machine == nil ? ToolUpdate.validMethod(method,tool:item.id) : ToolUpdate.canPush(method,tool:item.id),
+          let title = raw["title"] as? String,!title.isEmpty,
+          let detail = raw["detail"] as? String,!detail.isEmpty,
+          let confirm = raw["confirm"] as? String,!confirm.isEmpty,
+          let expires = QuotaPolicy.number(raw["expiresAt"]) as? Int,expires > now else { return nil }
+    self.target = target
+    self.item = item
+    self.id = id
+    self.host = host
+    self.installed = installed
+    self.method = method
+    self.title = title
+    self.detail = detail
+    self.confirm = confirm
+    expiresAt = expires
+  }
+
+  func arguments(on target:DeveloperCheckTarget,report:DeveloperCheckReport,at now:Int) -> [String]? {
+    guard target == self.target,now < expiresAt,!report.shared,!report.historical(at:now),
+          host == report.host,report.center?.items.contains(item) == true,
+          let preview = target.updateTool(item) else { return nil }
+    return preview + ["--review",id,"--apply"]
+  }
+
+  func matches(_ response:ObjectMap) -> Bool {
+    guard QuotaPolicy.number(response["schema"]) as? Int == 1,
+          ["started","uncertain"].contains(response["state"] as? String ?? ""),
+          response["id"] as? String == id,response["method"] as? String == method,
+          response["host"] as? String == host,response["machineID"] as? String == target.machine?.installation,
+          target.machine != nil || response["machineID"] == nil,
+          response["tool"] as? String == item.id,response["installed"] as? String == installed,
+          response["confirm"] as? String == confirm,QuotaPolicy.number(response["expiresAt"]) as? Int == expiresAt
+      else { return false }
+    return true
+  }
+}
+
+/// Completed requests are evidence only. There is no second launch path
+/// or actionable review token in a history row.
+struct ToolUpdateHistoryEntry:Identifiable {
+  let id:String,title:String,detail:String,version:String
+  let at:Int
+  let state:ToolUpdateCommand.Receipt.State
+  init?(_ row:ObjectMap) {
+    guard row["host"] as? String == "This computer",row["machineID"] == nil,
+          let id = row["id"] as? String,let tool = row["tool"] as? String,
+          let version = row["installed"] as? String,let method = row["method"] as? String,
+          let at = QuotaPolicy.number(row["at"]) as? Int,let code = row["state"] as? String,
+          let state = ToolUpdateCommand.Receipt.State(rawValue:code),state != .preview else { return nil }
+    let record = ToolUpdateCommand.Receipt(id:id,tool:tool,installed:version,method:method,
+                                           revision:"",issued:at,state:state)
+    guard record.valid else { return nil }
+    let display = ToolUpdateCommand.render(record)
+    guard let title = display["title"] as? String,let detail = display["detail"] as? String else { return nil }
+    self.id = id
+    self.title = title
+    self.detail = detail
+    self.version = version
+    self.at = at
+    self.state = state
   }
 }
 
@@ -147,6 +242,7 @@ struct UpdateCenterReport {
   let checkedAt:Int?,available:Int
   let historical:Bool,canCheck:Bool,canInspect:Bool
   let items:[UpdateSource],history:[UpdateRecord]
+  let toolHistory:[ToolUpdateHistoryEntry]
   var app:UpdateSource? { items.first { $0.app } }
   var tools:[UpdateSource] { items.filter { !$0.app && $0.detected && $0.deferredUntil == nil } }
   var other:[UpdateSource] { items.filter { !$0.app && !$0.detected && $0.deferredUntil == nil } }
@@ -167,6 +263,8 @@ struct UpdateCenterReport {
     items = rows.compactMap(UpdateSource.init).filter { (!shared || $0.app) && seen.insert($0.id).inserted }
     let entries = map["history"] as? [ObjectMap] ?? []
     history = target.machine == nil ? entries.prefix(10).compactMap(UpdateRecord.init):[]
+    let recent = map["toolHistory"] as? [ObjectMap] ?? []
+    toolHistory = target.machine == nil ? recent.prefix(12).compactMap(ToolUpdateHistoryEntry.init):[]
   }
 }
 
@@ -197,7 +295,7 @@ struct DeveloperCheckReport {
       target = item["target"] as? String
     }
   }
-  let title:String,summary:String,source:String
+  let title:String,summary:String,source:String,host:String
   let rows:[Row],sections:[String],notes:[String]
   let expiresAt:Int?,freshUntil:Int?
   let requirement:String?
@@ -220,6 +318,7 @@ struct DeveloperCheckReport {
     } else {
       guard raw["source"] as? String == "local",raw["machineID"] == nil else { return nil }
     }
+    host = target.machine == nil ? target.label : raw["host"] as? String ?? target.label
     let expiry = raw["expiresAt"] as? Int
     guard raw["expiresAt"] == nil || (expiry ?? 0) > now,
           expiry == nil || target.machine?.installation != nil,
@@ -256,7 +355,7 @@ struct DeveloperCheckReport {
 
 struct DiagnosticApproval:Identifiable {
   enum Action {
-    case inspect, check(UpdateSource?), package(DeveloperUpdate)
+    case inspect, check(UpdateSource?), package(DeveloperUpdate), start(ToolUpdateReview)
   }
   let id = UUID()
   let action:Action
@@ -276,6 +375,8 @@ struct DiagnosticApproval:Identifiable {
   @Published private(set) var progress = ""
   @Published private(set) var error = ""
   @Published private(set) var outcome = ""
+  @Published private(set) var toolResult:(title:String,detail:String,uncertain:Bool)?
+  private var pendingTools = Set<String>()
   @Published private(set) var historical = false
   @Published private(set) var copied = false
   @Published private(set) var privacyVisible = false
@@ -316,6 +417,8 @@ struct DiagnosticApproval:Identifiable {
     copied = false
     privacyVisible = false
     outcome = ""
+    toolResult = nil
+    pendingTools.removeAll()
     error = ""
   }
 
@@ -366,6 +469,10 @@ struct DiagnosticApproval:Identifiable {
     }
     report = next
     historical = next.historical(at:now)
+    if !historical,!next.shared,args.contains("--inspect"),!privacyVisible {
+      toolResult = nil
+      pendingTools.removeAll()
+    }
     // Once a deferral or a publisher receipt ages out, ask the same
     // offline renderer to reconsider it. Never replay a detailed app read.
     var deadlines = [Int]()
@@ -451,6 +558,12 @@ struct DiagnosticApproval:Identifiable {
     guard current,let report,report.valid(at:now) else { return nil }
     return report
   }
+  func canStart(_ item:UpdateSource,at now:Int = epoch()) -> Bool {
+    guard let report = active(at:now),!privacyVisible,store?.diagnosticsSection == .updates,
+          !historical,!report.shared,!report.historical(at:now),!pendingTools.contains(item.id),
+          report.center?.items.contains(item) == true else { return false }
+    return target.updateTool(item) != nil
+  }
   private func allowed(_ action:DiagnosticApproval.Action,at now:Int) -> Bool {
     guard let report = active(at:now) else { return false }
     switch action {
@@ -459,6 +572,8 @@ struct DiagnosticApproval:Identifiable {
       guard !report.historical(at:now) else { return false }
       if let item { return item.canCheck && report.center?.items.contains(item) == true }
       return report.center?.canCheck == true
+    case .start(let start):
+      return canStart(start.item,at:now) && start.arguments(on:target,report:report,at:now) != nil
     case .package(let update):
       guard target.machine == nil,!report.historical(at:now) else { return false }
       if let record = update.record { return report.center?.history.contains(record) == true }
@@ -467,9 +582,16 @@ struct DiagnosticApproval:Identifiable {
       return report.update == update
     }
   }
+  private func showReview(_ action:DiagnosticApproval.Action,at now:Int) {
+    var expiry = report?.expiresAt
+    if case .start(let start) = action {
+      expiry = min(start.expiresAt,report?.freshUntil ?? Int.max,expiry ?? Int.max)
+    }
+    review = DiagnosticApproval(action,target:target,at:now,expiry:expiry)
+  }
   func request(_ action:DiagnosticApproval.Action,at now:Int = epoch()) {
     guard !busy,allowed(action,at:now) else { return }
-    review = DiagnosticApproval(action,target:target,at:now,expiry:report?.expiresAt)
+    showReview(action,at:now)
   }
   func recheck() {
     if target.machine != nil && canInspect { request(.inspect); return }
@@ -499,6 +621,28 @@ struct DiagnosticApproval:Identifiable {
     case .check(let source):
       let args = target.arguments(refresh:true,tool:source?.id)
       launch(source.map { "Checking " + $0.name + "…" } ?? "Checking official releases…") { try await self.load(args) }
+    case .start(let start):
+      launch("Starting the " + start.item.name + " update…") {
+        let time = epoch()
+        guard self.allowed(.start(start),at:time),let report = self.report,
+              let args = start.arguments(on:self.target,report:report,at:time) else { throw self.changed }
+        self.pendingTools.insert(start.item.id)
+        let context = start.item.name + " · " + start.host
+        let response = try? await self.query(args)
+        if self.target.machine == nil { try? await self.load(self.target.arguments(refresh:false)) }
+        guard !Task.isCancelled,self.current else { return }
+        guard let response,start.matches(response),let title = response["title"] as? String,!title.isEmpty,
+              let detail = response["detail"] as? String,!detail.isEmpty else {
+          if let saved = self.report?.center?.toolHistory.first(where:{ $0.id == start.id }) {
+            self.toolResult = (saved.title,saved.detail,saved.state != .started)
+            return
+          }
+          self.toolResult = (context + " · Start unconfirmed",
+            "The request may have reached the computer. Check the installed version before trying again.",true)
+          return
+        }
+        self.toolResult = (title,detail,response["state"] as? String == "uncertain")
+      }
     case .package(let update):
       guard let args = update.arguments(on:target) else { return }
       launch(update.operation == .discard ? "Removing saved download…" : "Checking the release and verifying the package…") {
@@ -511,6 +655,16 @@ struct DiagnosticApproval:Identifiable {
         self.outcome = [result["title"] as? String,detail,result["path"] as? String].compactMap { $0 }.joined(separator:"\n")
         try await self.load(self.target.arguments(refresh:false))
       }
+    }
+  }
+  func prepareStart(_ item:UpdateSource) {
+    guard canStart(item),let args = target.updateTool(item) else { return }
+    launch("Preparing the " + item.name + " update…") {
+      let raw = try await self.query(args)
+      let now = epoch()
+      guard self.canStart(item,at:now),let report = self.report,
+            let start = ToolUpdateReview(raw,target:self.target,report:report,item:item,at:now) else { throw self.changed }
+      self.showReview(.start(start),at:now)
     }
   }
   func prepare(_ operation:UpdateRecord.Operation,record:UpdateRecord) {
@@ -588,6 +742,7 @@ struct DiagnosticReviewView:View {
     case .inspect: return checks.privacyVisible ? "Review access":"Read inventory"
     case .check(let source): return source == nil ? "Check all":"Check release"
     case .package(let update): return update.action
+    case .start(let start): return start.confirm
     }
   }
   @ViewBuilder private var explanation:some View {
@@ -610,6 +765,13 @@ struct DiagnosticReviewView:View {
       if review.target.machine != nil && checks.report?.center?.canInspect == true {
         Text("Request the current software inventory from \(review.target.label) using Insights access.")
       }
+    case .start(let start):
+      Text(verbatim:start.title).font(.title2.bold())
+      VStack(alignment:.leading,spacing:6) {
+        Label(start.host,systemImage:"desktopcomputer").fontWeight(.semibold)
+        Text(verbatim:start.item.name + " · Installed " + start.installed).monospacedDigit()
+        Text(verbatim:start.detail).fixedSize(horizontal:false,vertical:true)
+      }.frame(maxWidth:.infinity,alignment:.leading).modifier(Panel())
     case .package(let update):
       Text(verbatim:update.title).font(.title2.bold())
       Text(verbatim:update.detail)
@@ -668,6 +830,20 @@ private extension UpdateSource {
   }
 }
 
+private struct UpdateGuideButton:View {
+  @ObservedObject var checks:DiagnosticsModel
+  let item:UpdateSource
+  var body:some View {
+    if let address = item.guideURL {
+      Button(item.guideLabel,systemImage:"arrow.up.right.square") { checks.guide(item) }
+        .buttonStyle(.bordered).disabled(checks.busy)
+        .help("Open " + address.absoluteString + " on this Mac.")
+        .accessibilityLabel(Text(verbatim:item.guideLabel + " for " + item.name))
+        .accessibilityHint("Opens the official site on this Mac.")
+    }
+  }
+}
+
 private struct UpdateOptions:View {
   @ObservedObject var checks:DiagnosticsModel
   let item:UpdateSource
@@ -677,11 +853,7 @@ private struct UpdateOptions:View {
       Button("Check " + item.name + "…") { checks.request(.check(item)) }
         .help("Check only this release source.")
     }
-    if let address = item.guideURL {
-      Button(item.guideLabel,systemImage:"arrow.up.right.square") { checks.guide(item) }
-        .help("Open " + address.absoluteString + " on this Mac.")
-        .accessibilityHint("Opens the official site on this Mac.")
-    }
+    if !item.guideOnRow { UpdateGuideButton(checks:checks,item:item) }
     if !checks.historical,item.latest != nil,item.canDefer || item.deferredUntil != nil {
       Button(item.deferredUntil == nil ? "Set aside for 24 hours":"Restore update") { checks.setAside(item) }
         .help("Change how this version is shown on this Mac for " + checks.target.label + ".")
@@ -703,6 +875,9 @@ private struct UpdateOptions:View {
       if !item.guidance.isEmpty && item.guidance != item.detail {
         Text(verbatim:item.guidance).foregroundStyle(soft)
       }
+      if !item.startHint.isEmpty,item.startHint != item.guidance,item.startHint != item.detail {
+        Text(verbatim:item.startHint).foregroundStyle(soft)
+      }
       if !item.timeLabel.isEmpty { Text(verbatim:item.timeLabel).font(.caption).foregroundStyle(soft) }
       ViewThatFits(in:.horizontal) {
         HStack(spacing:9) { buttons }.fixedSize()
@@ -717,7 +892,6 @@ private struct UpdateTool:View {
   @ObservedObject var checks:DiagnosticsModel
   let item:UpdateSource
   @Binding var expanded:String?
-  @State private var hovered = false
   private var selected:Bool { expanded == item.id }
   private var label:String {
     [item.name,item.versions,item.status].compactMap { $0 }.joined(separator:", ")
@@ -725,19 +899,28 @@ private struct UpdateTool:View {
 
   var body:some View {
     VStack(alignment:.leading,spacing:0) {
-      Button { expanded = selected ? nil:item.id } label: {
-        HStack(spacing:12) {
-          AIAppMark(id:item.id,size:28)
-          Text(verbatim:item.name).fontWeight(.medium)
-          if let version = item.versions { Text(verbatim:version).monospacedDigit().foregroundStyle(soft) }
-          Spacer(minLength:8)
-          Label(item.status,systemImage:item.statusSymbol).font(.callout.weight(.medium)).foregroundStyle(item.color)
-          Image(systemName:selected ? "chevron.up":"chevron.down").font(.caption.weight(.semibold)).foregroundStyle(soft)
-        }.padding(.vertical,8).padding(.horizontal,8).contentShape(Rectangle())
-          .background(hovered || selected ? Color.primary.opacity(0.05):Color.clear,in:RoundedRectangle(cornerRadius:8))
-      }.buttonStyle(.plain).onHover { hovered = $0 }
-        .accessibilityLabel(Text(verbatim:label)).accessibilityValue(selected ? "Expanded":"Collapsed")
-        .accessibilityHint("Show update guidance and actions.")
+      HStack(spacing:10) {
+        DiagnosticDisclosureHeader(expanded:selected,toggle:{ expanded = selected ? nil:item.id }) {
+          HStack(spacing:12) {
+            AIAppMark(id:item.id,size:28)
+            Text(verbatim:item.name).fontWeight(.medium)
+            if let version = item.versions { Text(verbatim:version).monospacedDigit().foregroundStyle(soft) }
+            Spacer(minLength:8)
+            Label(item.status,systemImage:item.statusSymbol).font(.callout.weight(.medium)).foregroundStyle(item.color)
+          }
+        }.accessibilityLabel(Text(verbatim:label))
+          .accessibilityHint(selected ? "Hide update guidance and actions.":"Show update guidance and actions.")
+          .accessibilityIdentifier("diagnostics.details." + item.id)
+        if checks.canStart(item) {
+          Button(item.startLabel) { checks.prepareStart(item) }
+            .buttonStyle(.bordered).fixedSize().controlSize(.large).disabled(checks.busy)
+            .help(item.startHint)
+            .accessibilityLabel(Text(verbatim:item.startLabel + " " + item.name + " on " + checks.target.label))
+            .accessibilityIdentifier("diagnostics.start." + item.id)
+        } else if item.guideOnRow {
+          UpdateGuideButton(checks:checks,item:item).controlSize(.large).fixedSize()
+        }
+      }
       if selected {
         UpdateOptions(checks:checks,item:item).padding(.vertical,12).padding(.leading,47).padding(.trailing,8)
       }
@@ -784,6 +967,21 @@ struct UpdateCenterView:View {
   @State private var other = false
   @State private var deferred = false
   @State private var appDetails = false
+  @State private var showToolHistory = false
+
+  private func history(_ records:[ToolUpdateHistoryEntry]) -> some View {
+    DisclosureGroup("Tool update history",isExpanded:$showToolHistory) {
+      VStack(alignment:.leading,spacing:10) {
+        ForEach(records) { record in
+          Divider()
+          Text(verbatim:record.title).fontWeight(.semibold)
+          Text(verbatim:dateAt(record.at).formatted(date:.abbreviated,time:.shortened) + " · Before request " + record.version)
+            .font(.caption).foregroundStyle(soft)
+          Text(verbatim:record.detail).font(.callout).fixedSize(horizontal:false,vertical:true)
+        }
+      }.textSelection(.enabled)
+    }
+  }
 
   @ViewBuilder private func app(_ source:UpdateSource,report:DeveloperCheckReport) -> some View {
     VStack(alignment:.leading,spacing:12) {
@@ -860,6 +1058,17 @@ struct UpdateCenterView:View {
         if !checks.outcome.isEmpty {
           Text(verbatim:checks.outcome).textSelection(.enabled).fixedSize(horizontal:false,vertical:true).modifier(Panel())
         }
+        if let result = checks.toolResult {
+          HStack(spacing:12) {
+            VStack(alignment:.leading,spacing:4) {
+              Label(result.title,systemImage:result.uncertain ? "questionmark.circle":"arrow.up.circle")
+                .foregroundStyle(result.uncertain ? Color.orange:accent).fontWeight(.semibold)
+              Text(verbatim:result.detail).font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            }
+            Spacer()
+            Button("Recheck version",systemImage:"arrow.clockwise") { checks.recheck() }.disabled(checks.busy)
+          }.modifier(Panel())
+        }
         if let note = value.note.isEmpty ? report.requirement:value.note {
           Text(verbatim:note).font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
         }
@@ -871,8 +1080,8 @@ struct UpdateCenterView:View {
           }.modifier(Panel())
         }
         let postponed = value.deferred.filter { !$0.app }
-        if !postponed.isEmpty || !value.other.isEmpty || !value.history.isEmpty {
-          VStack(alignment:.leading,spacing:10) {
+        if !postponed.isEmpty || !value.other.isEmpty || !value.history.isEmpty || !value.toolHistory.isEmpty {
+          VStack(alignment:.leading,spacing:2) {
             if !postponed.isEmpty {
               DisclosureGroup("Set aside · \(postponed.count)",isExpanded:$deferred) { list(postponed) }
             }
@@ -884,6 +1093,7 @@ struct UpdateCenterView:View {
               }
             }
             if !value.history.isEmpty { UpdateHistory(checks:checks,records:value.history) }
+            if !value.toolHistory.isEmpty { history(value.toolHistory) }
           }.modifier(Panel())
         }
       }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,4)
@@ -922,17 +1132,14 @@ private struct DiagnosticReadingView:View {
   }
   var body:some View {
     VStack(alignment:.leading,spacing:6) {
-      Button { expanded = selected ? nil:row.id } label: {
+      DiagnosticDisclosureHeader(expanded:selected,toggle:{ expanded = selected ? nil:row.id }) {
         HStack(alignment:.firstTextBaseline,spacing:10) {
           Image(systemName:symbol).foregroundStyle(tone).frame(width:18)
           Text(verbatim:row.title).fontWeight(.medium)
           Spacer(minLength:8)
           Text(verbatim:row.value).monospacedDigit().multilineTextAlignment(.trailing).foregroundStyle(tone)
-          Image(systemName:selected ? "chevron.up":"chevron.down").font(.caption).foregroundStyle(soft)
-        }.padding(.vertical,6).contentShape(Rectangle())
-      }.buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim:[row.title,row.value,row.state].joined(separator:", ")))
-        .accessibilityValue(selected ? "Expanded":"Collapsed")
+        }
+      }.accessibilityLabel(Text(verbatim:[row.title,row.value,row.state].joined(separator:", ")))
       if selected {
         let issue = DiagnosticNotice(row)
         VStack(alignment:.leading,spacing:6) {
@@ -941,7 +1148,7 @@ private struct DiagnosticReadingView:View {
           if let label = issue.actionTitle,issue.target != "system" {
             Button(label) { issue.inspect(on:store) }.controlSize(.small)
           }
-        }.font(.callout).fixedSize(horizontal:false,vertical:true).padding(.leading,28).padding(.bottom,8)
+        }.font(.callout).fixedSize(horizontal:false,vertical:true).padding(.leading,36).padding(.bottom,8)
       }
     }
   }

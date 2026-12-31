@@ -13,6 +13,7 @@ enum ActivityDays {
   struct Window {
     let start:Int, until:Int, weekday:Int
     let date:String
+    let zone:TimeZone
   }
   struct Reading {
     var input = 0, cached = 0, output = 0, local = 0
@@ -38,17 +39,19 @@ enum ActivityDays {
   static let names = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]
 
   static func intervals(now:Int,days:Int,calendar:Calendar = .autoupdatingCurrent) -> [Window] {
-    let today = calendar.startOfDay(for:dateAt(now))
+    // Snapshot the viewer's zone once for labels, local SQL, synchronized
+    // minute assignment and the check against a reporter's day boundary.
+    var civil = Calendar(identifier:.gregorian)
+    civil.timeZone = calendar.timeZone
     var end = now+1
-    return (0..<days).compactMap { distance in
-      guard let d = calendar.date(byAdding:.day,value:-distance,to:today),
-            let range = calendar.dateInterval(of:.day,for:d) else { return nil }
-      let c = calendar.dateComponents([.year,.month,.day,.weekday],from:range.start)
+    return (0..<days).compactMap { _ in
+      let instant = civil.startOfDay(for:dateAt(end-1))
+      let c = civil.dateComponents([.year,.month,.day,.weekday],from:instant)
       guard let year = c.year, let month = c.month, let day = c.day, let weekday = c.weekday else { return nil }
-      let start = stamp(range.start)
+      let start = stamp(instant)
       defer { end = start }
       return Window(start:start,until:end,weekday:(weekday+5)%7,
-                    date:String(format:"%04d-%02d-%02d",year,month,day))
+                    date:String(format:"%04d-%02d-%02d",year,month,day),zone:civil.timeZone)
     }
   }
 
@@ -83,15 +86,18 @@ enum ActivityDays {
                      now:Int,minutes:[FleetTimeline.Usage]) -> Host {
     var result = Host(name:host.id,status:host.state,at:host.timestamp)
     guard !["revoked","clock-skew"].contains(host.state), let first = dates.last else { return result }
-    let requested = Set(dates.map(\.start))
+    let bounds = Dictionary(uniqueKeysWithValues:dates.map { ($0.start,$0.until) })
+    var civil = Calendar(identifier:.gregorian)
+    civil.timeZone = first.zone
     var priorMinute = -1, priorDay = 0
     for item in minutes where item.valid && item.minute >= first.start && item.minute+60 <= now+1 {
       if item.minute != priorMinute {
-        priorDay = midnight(item.minute)
+        priorDay = midnight(item.minute,using:civil)
         priorMinute = item.minute
       }
-      guard requested.contains(priorDay) else { continue }
-      var day = result.days[priorDay] ?? Reading(observed:item.minute+59,source:"sync",partial:false)
+      guard let until = bounds[priorDay], item.minute+60 <= until else { continue }
+      var day = result.days[priorDay] ?? Reading(observed:item.minute+59,source:"sync",
+                                                partial:priorDay < now-FleetTimeline.retention)
       day.input += item.fresh
       day.cached += item.cached
       day.output += item.output
@@ -106,7 +112,8 @@ enum ActivityDays {
     var observed = [ActivityReceipt]()
     if reports.connections[r.id.lowercased()] == "ssh" { observed = ActivityReceipts.read(r,now:now) }
     if let current = ActivityReceipt.current(r) { observed.append(current) }
-    for item in observed where requested.contains(item.start) && item.start == midnight(item.observed) {
+    for item in observed {
+      guard let until = bounds[item.start], item.observed < until else { continue }
       // Never add a cumulative counter to the minutes for that same date.
       // Prefer a later snapshot if it extends past the last complete minute.
       if let day = result.days[item.start], day.observed >= item.observed { continue }
@@ -155,9 +162,14 @@ enum ActivityDays {
             (host.machineID == nil || host.machineID != policy?.machineID)
         }
       let exact = selection.map { key in entries.contains { $0.key == key } } ?? false
+      // Fleet already selected one eligible report per installation. A
+      // second authorized direct name may still select that same row.
+      let alternate = selection.flatMap { reports.directAliases[$0] }
       let requested = entries.filter { host in
         guard let selection else { return true }
-        return exact ? host.key == selection : host.id.lowercased() == selection
+        if exact { return host.key == selection }
+        if let alternate { return host.machineID == alternate }
+        return host.id.lowercased() == selection
       }
       guard selection == nil || requested.count == 1 else {
         throw EngineFailure("No unique matching machine in the permitted Fleet history.",2)

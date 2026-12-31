@@ -28,6 +28,8 @@ uint8_t *am_engine_v1_project(void *reader, const uint8_t *input, int64_t size,
 
 // Scalar functions use -1 for unavailable values and allocate no buffers.
 int64_t am_engine_v1_timed_rate(int64_t tokens, int64_t milliseconds);
+// adjustment_ns is the signed total of native durations minus rounded ms.
+int64_t am_engine_v1_timed_rate_precise(int64_t tokens, int64_t milliseconds, int64_t adjustment_ns);
 int64_t am_engine_v1_reported_rate(int64_t milli_tokens_per_second, int64_t samples);
 int64_t am_engine_v1_duration_ms(int64_t nanoseconds);
 int64_t am_engine_v1_milli_units(double value);

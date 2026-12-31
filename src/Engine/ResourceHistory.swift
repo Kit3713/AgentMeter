@@ -50,16 +50,21 @@ struct ResourceSeries {
     var memory:Int?
     var cpu = Mean(), system = Mean(), reads = Mean(), writes = Mean(), direct = Mean(), children = Mean()
     var systemPower = Mean(), aiPower = Mean()
+    var fullAttribution = true
     mutating func append(_ l:Load) {
       samples += 1
       latest = max(latest,l.t)
       if let n = l.peakMemoryBytes ?? l.memory, n >= 0 { memory = max(memory ?? 0,n) }
-      cpu.observe(l.machineShare.map { $0*l.seconds },seconds:l.seconds)
-      system.observe(l.systemCPU.map { $0*l.seconds },seconds:l.seconds)
+      if let dt = l.processCPUDuration { cpu.observe(l.machineShare.map { $0*dt },seconds:dt) }
+      if let dt = l.hostCPUDuration { system.observe(l.systemCPU.map { $0*dt },seconds:dt) }
       if let power = l.power, power.valid {
         let dt = l.seconds*power.coverage
         systemPower.observe(power.systemW*dt,seconds:dt)
-        aiPower.observe(power.aiW.map { $0*dt },seconds:dt)
+        // A point compares two averages over the same host seconds. Do not
+        // draw the AI line across an attribution gap, even in a minute that
+        // has already been averaged. PowerEnergy keeps the observed Wh.
+        if power.attributed == 1, let ai = power.aiW { aiPower.observe(ai*dt,seconds:dt) }
+        else { fullAttribution = false }
       }
       reads.observe(l.read.map(Double.init),seconds:l.seconds)
       writes.observe(l.written.map(Double.init),seconds:l.seconds)
@@ -71,7 +76,7 @@ struct ResourceSeries {
       point["cpuPercent"] = cpu.value
       point["systemCPUPercent"] = system.value
       point["systemW"] = systemPower.value
-      point["aiW"] = aiPower.value
+      if fullAttribution { point["aiW"] = aiPower.value }
       point["peakMemoryBytes"] = memory
       point["readBps"] = reads.value
       point["writeBps"] = writes.value
@@ -152,10 +157,10 @@ private struct ResourceHistory {
     coveredSeconds += max(0, load.t + 1 - max(start, (last ?? -1) + 1))
     first = min(first ?? start, start)
     last = load.t
-    if let value = load.machineShare, value >= 0, let cpu = load.cpu {
-      cpuSeconds += load.seconds
-      machineSeconds += value * load.seconds
-      coreSeconds += (cpu / 100) * load.seconds
+    if let value = load.machineShare, let cpu = load.cpu, let dt = load.processCPUDuration {
+      cpuSeconds += dt
+      machineSeconds += value * dt
+      coreSeconds += (cpu / 100) * dt
     }
     if let peak = load.peakCPUPercent ?? load.machineShare, peak > (peakCPU ?? -1) {
       peakCPU = peak
@@ -193,6 +198,7 @@ private struct ResourceHistory {
       "runtimeObservedSeconds": runtimeSeconds,
       "runtimeCoreSeconds": runtimeSeconds > 0 ? runtimeCoreSeconds as Any : NSNull(),
       "ioSource": ResourceSource.io, "diskSource": ResourceSource.disk,
+      "memoryBasis":ResourceMemoryBasis.current.rawValue,
       "coverage": ["first": first as Any? ?? NSNull(), "last": last as Any? ?? NSNull(),
                    "measuredSeconds": coveredSeconds, "invalidSamples": invalid, "skewedSamples": skewed,
                    "gapSeconds": gaps as Any? ?? NSNull()] as ObjectMap,
@@ -225,6 +231,7 @@ extension ProcessReport {
             "diskRead": l.diskRead as Any? ?? NSNull(), "diskWrite": l.diskWrite as Any? ?? NSNull(),
             "tokens": traffic.tokens, "records": traffic.records, "attribution": "time overlap only",
             "ioSource": ResourceSource.io, "diskSource": ResourceSource.disk,
+            "memoryBasis":ResourceMemoryBasis.current.rawValue,
           ]
           if ArchiveProcessIO.inclusive(l) { ArchiveProcessIO.markInclusive(&result) }
           if options.topic != "disk", let power = l.power, power.valid {

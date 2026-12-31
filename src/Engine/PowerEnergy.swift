@@ -22,6 +22,8 @@ struct PowerEnergy: Codable, Equatable {
   private(set) var limited = false
   private(set) var serviceIncluded = false
   private(set) var gpuLinked = false
+  private(set) var systemSensor: PowerSample.SystemSensor?
+  private(set) var sensorSeconds: Double?
 
   init(from: Int, until: Int) { self.from = from; self.until = until }
 
@@ -49,11 +51,25 @@ struct PowerEnergy: Codable, Equatable {
           (1...4_102_444_800).contains(t), (0.1...160).contains(duration),
           t >= from, power.valid else { return }
     let end = min(until,t+1)
-    let start = max(Double(from),Double(t+1)-duration,Double((lastAt ?? -1)+1))
-    let dt = (Double(end)-start)*power.coverage
+    // Intersect in seconds relative to this sample. Subtracting fractional
+    // seconds from a large Unix timestamp first loses subsecond precision.
+    let lower = max(from,(lastAt ?? -1)+1)
+    let span = min(duration,Double(t+1-lower))
+    let dt = (span-Double(t+1-end))*power.coverage
     guard dt > 0 else { return }
-    firstAt = firstAt ?? Int(start.rounded(.down))
+    firstAt = firstAt ?? (t+1-Int(span.rounded(.up)))
     lastAt = end-1
+    if samples == 0 { systemSensor = power.systemSensor }
+    else if power.systemSensor != systemSensor { systemSensor = nil }
+    // A legacy mixed sample has no recoverable per-source coverage. Keep
+    // it unknown for the entire period. Fractions here weight already
+    // covered seconds. Never multiply the energy itself by this fraction.
+    if let fraction = power.measuredFraction,
+       sensorSeconds != nil || !sources.contains(.mixed) {
+      if sensorSeconds != nil || fraction > 0 || power.source == .mixed {
+        sensorSeconds = (sensorSeconds ?? 0) + dt * fraction
+      }
+    } else { sensorSeconds = nil }
     samples += 1
     if !sources.contains(power.source) { sources.append(power.source) }
     seconds += dt
@@ -96,7 +112,23 @@ struct PowerEnergy: Codable, Equatable {
           let system = value.systemWh, system > 0,
           system <= PowerSample.maximum*value.seconds/3600 + 0.000001,
           (value.aiWh ?? 0) <= system+0.000001, value.validAttribution(first...last) else { return nil }
+    guard value.validEvidence else { return nil }
     return value
+  }
+
+  var validEvidence:Bool {
+    if let sensorSeconds {
+      guard (0...seconds).contains(sensorSeconds) else { return false }
+      if sensorSeconds > 0 && !sources.contains(where:{ [.battery,.device,.mixed].contains($0) }) { return false }
+      if sources == [.battery] && abs(seconds-sensorSeconds) > 0.000001 { return false }
+    }
+    if let systemSensor {
+      guard sources == [.device], let sensorSeconds, abs(seconds-sensorSeconds) <= 0.000001 else { return false }
+      if systemSensor == .appleSMC {
+        guard let watts = meanW, watts >= Double(Float(0.01))-1e-10,watts <= 1000.000001 else { return false }
+      }
+    }
+    return true
   }
 
   @inline(never) private func validAttribution(_ interval:ClosedRange<Int>) -> Bool {

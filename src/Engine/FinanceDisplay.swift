@@ -204,6 +204,15 @@ struct FinanceDisplay {
     }
   }
 
+  /// A subscription covers the whole month. Its API comparison can cover
+  /// only a subset of the requests seen on that plan.
+  func planEstimate(_ row:ObjectMap) -> String {
+    let cost = dollars(row["estimatedUSD"])
+    guard let count = row["records"] as? Int, count > 0,
+          let priced = row["pricedRecords"] as? Int, (0...count).contains(priced) else { return cost }
+    return cost + " · " + priced.formatted() + " of " + count.formatted() + " priced"
+  }
+
   private func planRows(_ plans: [ObjectMap],at now:Int) -> [ObjectMap] {
     plans.map { row in
       let windows = row["windows"] as? [ObjectMap] ?? []
@@ -217,7 +226,7 @@ struct FinanceDisplay {
       let info = quantity(row, "records", "record") + "   ·   " + readings.joined(separator: "   ·   ")
       let detail = dollars(row["usdPerRecord"]) + " per record   ·   " + dollars(row["usdPerMillionTokens"]) +
         " per million tokens\n" + count(row,"availableAccounts") + " of " + count(row,"accounts") +
-        " accounts enabled   ·   API equivalent " + dollars(row["estimatedUSD"])
+        " accounts enabled   ·   API equivalent " + planEstimate(row)
       let title = row["id"] as? String ?? "Plan"
       var entry = item(title,dollars(row["monthlyUSD"]),info,detail)
       entry["records"] = row["records"]

@@ -5,7 +5,7 @@ extension QuotaPace {
   /// Leave this anchored to the reading even while displaying a countdown.
   var sustainablePointsPerHour:Double {
     guard reset > asOf, asOf > 0, (0...100).contains(usedPct) else { return 0 }
-    return (100-usedPct)*3600/Double(reset-asOf)
+    return QuotaPolicy.points(from:usedPct,to:100)*3600/Double(reset-asOf)
   }
 
   static func budget(_ rate:Double) -> String {
@@ -102,7 +102,7 @@ enum QuotaGuidance {
     var result:ObjectMap = ["state":first.state,"coverage":full ? "full":"partial","minutes":first.minutes,
                             "basis":first.pace?.pattern == nil ? "recent":"pattern",
                             "asOf":first.asOf,"reset":first.reset,"validUntil":active.map(\.validUntil).min() ?? first.validUntil,
-                            "sustainablePointsPerHour":(100-first.used)*3600/Double(first.reset-first.asOf)]
+                            "sustainablePointsPerHour":QuotaPolicy.points(from:first.used,to:100)*3600/Double(first.reset-first.asOf)]
     if let expiry = first.expiry { result["remainingSeconds"] = expiry-first.asOf }
     // A familiar quiet period may not happen during a deadline push. Compare
     // absolute times because the two windows can be sampled independently.

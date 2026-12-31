@@ -28,7 +28,10 @@ final class ReportTests: XCTestCase {
     """#.utf8)
     let hosts = try XCTUnwrap(SpeedReport.parse(data)).hosts
     XCTAssertEqual(hosts.map(\.busy), [true, false, false])
-    XCTAssertEqual(hosts.map(\.speed), [9.5, nil, 31])
+    XCTAssertEqual(hosts.map(\.speed), [9.5, nil, 20])
+    XCTAssertEqual(hosts.map(\.liveSpeed), [nil,nil,nil])
+    XCTAssertTrue(hosts[0].rateLabel.hasPrefix("Last "))
+    XCTAssertTrue(hosts[2].rateLabel.hasPrefix("Last "))
     XCTAssertEqual(hosts.map(\.hotNow), [true, false, false])
     XCTAssertEqual(hosts.map(\.idleAllWeek), [false, true, false])
     XCTAssertNil(SpeedReport.parse(Data("bad".utf8)))
@@ -36,6 +39,55 @@ final class ReportTests: XCTestCase {
     XCTAssertEqual(SpeedReport.address("http://host:1/api/state")?.absoluteString, "http://host:1/api/state")
     for bad in [nil, "", "file:///etc/hosts", "host:80", "http://"] { XCTAssertNil(SpeedReport.address(bad)) }
   }
+  func testSpeedMonitorAgesWhileWaitingAndKeepsOnlyNamedHistoricalEvidence() throws {
+    let requested = Date(timeIntervalSince1970:1_800_000_000)
+    let data = Data(#"""
+    {"requestedAt":123,"hosts":[
+      {"name":"live","seen_ago":57,"live_write":12,"last_write":7,"mem":{"gpu_temp":80}},
+      {"name":"unknown","live_write":44,"phase":"writing","mem":{"gpu_temp":93}},
+      {"name":"negative","seen_ago":-1,"live_write":18,"recent_n":4,"mem":{"gpu_temp":87}},
+      {"name":"stale","seen_ago":60,"live_write":26,"phase":"writing","mem":{"gpu_temp":99}}
+    ]}
+    """#.utf8)
+    let value = try XCTUnwrap(SpeedReport.parse(data,requestedAt:requested))
+    let early = value.visible(at:requested.addingTimeInterval(2))
+    XCTAssertEqual(early.map(\.fresh),[true,false,false,false])
+    XCTAssertEqual(early.map(\.busy),[true,false,false,false])
+    XCTAssertEqual(early.map(\.temperatureC),[80,nil,nil,nil])
+    XCTAssertEqual(early.map(\.speed),[12,nil,nil,nil])
+    XCTAssertTrue(early[0].hotNow)
+    XCTAssertTrue(early[0].rateLabel.hasPrefix("Live "))
+    XCTAssertEqual(early[3].rateLabel,"Stale")
+    let late = try XCTUnwrap(value.visible(at:requested.addingTimeInterval(3)).first)
+    XCTAssertFalse(late.busy)
+    XCTAssertNil(late.liveSpeed)
+    XCTAssertNil(late.temperatureC)
+    XCTAssertFalse(late.hotNow)
+    XCTAssertEqual(late.speed,7)
+    XCTAssertTrue(late.rateLabel.hasPrefix("Last "))
+    XCTAssertFalse(value.visible(at:requested.addingTimeInterval(-1)).contains(where:\.fresh))
+  }
+
+  func testIdleAndMissingSpeedEvidenceAreDifferent() throws {
+    let now = Date(timeIntervalSince1970:1_800_000_000)
+    let data = Data(#"""
+    {"hosts":[
+      {"name":"idle","phase":"idle","seen_ago":3,"live_write":888,"last_write":4,"periods":{"week":[]}},
+      {"name":"quiet","phase":"idle","seen_ago":2,"periods":{"week":[0,0]}},
+      {"name":"slow","seen_ago":0,"live_write":0.002,"mem":{"gpu_temp":351}},
+      {"name":"cool","seen_ago":8,"recent_n":1,"mem":{"gpu_temp":81},"hot":82}
+    ]}
+    """#.utf8)
+    let report = try XCTUnwrap(SpeedReport.parse(data,requestedAt:now))
+    let shown = report.visible(at:now)
+    XCTAssertEqual(shown.map(\.name),["idle","slow","cool"])
+    XCTAssertEqual(shown.map(\.speed),[4,0.002,nil])
+    XCTAssertEqual(shown.map(\.busy),[false,true,true])
+    XCTAssertEqual(shown.map(\.temperatureC),[nil,nil,81])
+    XCTAssertFalse(shown.contains(where:\.hotNow))
+    XCTAssertEqual(shown[1].rateLabel,"Live <0.01")
+  }
+
   func testRoundTripAndFreshness() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true)

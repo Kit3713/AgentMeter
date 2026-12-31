@@ -51,7 +51,7 @@ static void observe(io_object_t client, AMGPUProcess *processes, size_t count,
     if (pid<=0) return;
     size_t i=0;
     while (i<count && processes[i].pid!=pid) i++;
-    if (i==count) return;
+    if (i==count || !processes[i].born) return;
     AMGPUProcess *p = &processes[i];
     Observation obs = {.pid=pid,.born=p->born};
     if (IORegistryEntryGetRegistryEntryID(client,&obs.client)!=KERN_SUCCESS) return;

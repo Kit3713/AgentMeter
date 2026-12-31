@@ -120,17 +120,22 @@ struct HubRole: Codable, Equatable {
       }
     }
   }
-  func inventory(linked:Bool, folder: URL? = MachineReport.folder) -> [MachineReport] {
-    var rows=MachineReport.combined(folder,linked:linked).items.filter{$0.id.lowercased() != name}
+  func inventory(linked:Bool, folder:URL? = MachineReport.folder, now:Int = epoch()) -> [MachineReport] {
+    // Older readers cannot represent a paused route. A timestamp outside
+    // the allowed clock lead would also invalidate the entire linked bundle.
+    var rows=MachineReport.combined(folder,linked:linked,now:now).items.filter {
+      !$0.routePaused && $0.timestamp <= now+10 && $0.id.lowercased() != name
+    }
     if let bytes=Self.limited(Self.local,524288),let m=try? JSONDecoder().decode(MachineReport.self,from:bytes),
-       m.valid,m.id==name,m.timestamp<=epoch()+10 { rows.insert(m,at:0) }
+       m.valid,m.id==name,m.timestamp<=now+10 { rows.insert(m,at:0) }
     return Array(rows.prefix(64))
   }
   static func response(_ args:[String], folder: URL?) throws -> [String:Any] {
     if args==["export"] {
       guard let role=load(),role.share else { throw EngineFailure("Fleet sharing is off.",2) }
-      let rows=role.inventory(linked:false, folder:folder).map { item in var row=item; row.hideModels(); return row }
-      let bundle=FleetBundle(generated:epoch(),machines:rows)
+      let now = epoch()
+      let rows=role.inventory(linked:false,folder:folder,now:now).map { item in var row=item; row.hideModels(); return row }
+      let bundle=FleetBundle(generated:now,machines:rows)
       guard let bytes=try? JSONEncoder().encode(bundle),bytes.count<FleetBundle.limit,load()==role else { throw EngineFailure("Fleet export unavailable.",2) }
       guard let object = try JSONSerialization.jsonObject(with: bytes) as? [String:Any] else {
         throw EngineFailure("Fleet export unavailable.",2)
@@ -261,23 +266,37 @@ final class Aggregator {
 }
 
 extension Aggregator {
-  static func phone(_ reports:[MachineReport],now:Int) -> Data {
+  static func phone(_ input:[MachineReport],now:Int) -> Data {
+    let reports = input.filter { !$0.routePaused && $0.timestamp <= now+10 }
     let total=FleetSummary(reports,now:now)
     var agents=[[String:Any]](), limits=[[String:Any]](), machines=[[String:Any]]()
+    var latestUsage:Int?, latestLimit:Int?
+    var tokensKnown = false, agentCountKnown = false
     for r in reports {
       var machine:[String:Any]=["name":r.id,"seen":r.timestamp]
       machine["cpu"]=r.aiCPUPercent; machine["mem"]=r.aiMemoryBytes
       if r.fresh(now) {
         let summary=FleetSummary([r],now:now)
-        if r.tokens != nil || r.tools != nil { machine["tokensToday"]=summary.tokens }
-        if r.tools != nil { machine["activeAgents"]=summary.estimatedAgents }
+        if r.tokens != nil || r.tools != nil {
+          tokensKnown = true
+          latestUsage = max(latestUsage ?? 0,r.timestamp)
+          machine["tokensToday"]=summary.tokens
+        }
+        if r.tools != nil {
+          agentCountKnown = true
+          machine["activeAgents"]=summary.estimatedAgents
+        }
         machine["writeBps"]=r.writeBytesPerSecond
         machine["partial"]=summary.partialHosts>0
       }
       machines.append(machine)
       guard r.fresh(now) else { continue }
       for a in r.readings?["agents"] ?? [] where agents.count<96 {
+        latestUsage = max(latestUsage ?? 0,r.timestamp)
         agents.append(["title":r.id+" · "+a.tool,"busy":a.values["running"]==1])
+      }
+      if r.readings?["quotas"]?.contains(where:{ $0.current(now) }) == true {
+        latestLimit = max(latestLimit ?? 0,r.timestamp)
       }
       for i in 0..<4 {
         let windows=(r.readings?["quotas"] ?? []).filter{$0.account==nil && $0.values["sourceIndex"]==Double(i) && $0.current(now)}
@@ -303,17 +322,24 @@ extension Aggregator {
       if row.windows[300]?["uncapped"]==1 { item["plan"]="5h unlimited" }
       limits.append(item)
     }
-    let seen=reports.map(\.timestamp).max() ?? 0
     var doc:[String:Any]=["v":1,"now":now,"machines":machines,"limits":limits,
       "fleet":["fresh":total.hosts,"stale":total.stale,"partial":total.partialHosts]]
-    if total.hosts>0 {
-      doc["mac"]=["seen":seen,"tokensToday":total.tokens,"activeAgents":total.estimatedAgents,"agents":agents] as [String:Any]
-    }
     let (s,coverage,_)=MachineReport.comparison(reports,now)
-    if coverage>0 {
-      doc["savings"]=["seen":seen,"periods":["Today","7 days","All"],"tokens":s.periods.map{$0.counts.total},
+    // Mobile v1 also uses this clock for limits and the comparison table.
+    // A resources-only host has its own timestamp in machines, but supplies
+    // neither the time nor a measured zero for these optional counters.
+    var fallback = limits.isEmpty ? nil : latestLimit
+    if coverage>0, let latest = reports.lazy.filter({ $0.fresh(now) && $0.savings != nil }).map(\.timestamp).max() {
+      fallback = max(fallback ?? 0,latest)
+      doc["savings"]=["seen":latest,"periods":["Today","7 days","All"],"tokens":s.periods.map{$0.counts.total},
         "rows":ClaudePrice.list.map { p in ["name":p.name.replacingOccurrences(of:"Claude ",with:""),
           "usd":s.periods.map{(p.estimate($0)*100).rounded()/100}] as [String:Any] }] as [String:Any]
+    }
+    if let seen = latestUsage ?? fallback {
+      var usage:[String:Any] = ["seen":seen,"agents":agents]
+      if tokensKnown { usage["tokensToday"] = total.tokens }
+      if agentCountKnown { usage["activeAgents"] = total.estimatedAgents }
+      doc["mac"] = usage
     }
     return (try? JSONSerialization.data(withJSONObject:doc)) ?? Data()
   }

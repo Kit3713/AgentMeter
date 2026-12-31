@@ -64,7 +64,7 @@ struct FleetDashboardPreview {
       row["measured"] = report.measured
       // Use the same single-source preference as FleetSummary, retaining
       // missing totals for hosts that only shared process counters.
-      let summary = FleetSummary([report],now:report.timestamp)
+      let summary = report.observedSummary
       if report.tokens != nil || report.tools != nil {
         row["totalTokens"] = summary.tokens
         row["estimatedUSD"] = summary.estimatedUSD
@@ -96,7 +96,7 @@ struct FleetDashboardPreview {
     guard let captured, captured > 0, captured <= now+10 else { return [:] }
     var row = metrics
     row["fresh"] = fresh
-    row["freshUntil"] = captured+151
+    row["freshUntil"] = report?.routePaused == true ? min(now,captured+151) : captured+151
     row["timestamp"] = captured
     row["ageSeconds"] = max(0,now-captured)
     row["history"] = history

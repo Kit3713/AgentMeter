@@ -9,8 +9,10 @@ enum PowerCommand {
     agentmeter power --at UNIX [--json]
     agentmeter power [--fleet | --machine HOST] [--json]
     Show watts for this machine and the portion estimated for local runtimes, other AI clients and children.
-    Historical watt-hours include covered intervals only. Battery discharge is a system reading.
-    Generic models have low confidence. Power on a provider's servers is outside this estimate.
+    A system sensor or battery discharge supplies the total where available. Check systemMeasured,
+    power.systemSensor and the source label. A component meter alone cannot measure the whole host.
+    Historical watt-hours integrate covered intervals only. AI shares are always estimates.
+    Generic models have low confidence. Power on a provider's servers is excluded.
     Fleet reads cached snapshots and excludes stale readings from live totals. Use manage inspect
     with impact or impact live for scoped historical or current readings on an enrolled reporter.
     """
@@ -19,6 +21,8 @@ enum PowerCommand {
     var row:ObjectMap = ["host":host,"source":source,"asOf":t,"ageSeconds":max(0,now-t),
                          "sampleSeconds":duration,"fresh":fresh,"scope":"on-device","estimatedAI":true,
                          "power":p.json,"partial":p.partial,"systemW":p.systemW]
+    row["systemMeasured"] = p.systemMeasured
+    row["powerBasis"] = PowerPresentation.basis(p)
     row["aiW"] = p.aiW
     row["otherW"] = p.otherW
     row["localTotalW"] = p.localTotalW
@@ -73,8 +77,8 @@ enum PowerCommand {
       return missing(PowerPresentation.pairingNote)
     }
     guard let power = load.power else {
-      return missing(load.systemCPU == nil ? "No paired system CPU or battery power reading." :
-        "The resource snapshot contains no power estimate.")
+      return missing(load.systemCPU == nil ? "No paired system CPU or usable power sensor reading." :
+        "The resource snapshot contains no power reading.")
     }
     guard power.valid else { return missing("The saved power reading failed validation.") }
     var row = sample(power,host:host,at:load.t,duration:load.seconds,now:now,
@@ -105,6 +109,12 @@ enum PowerCommand {
     let current = rows.filter { $0["fresh"] as? Bool == true }
     var result:ObjectMap = ["schema":1,"asOf":now,"scope":"fleet","hosts":rows,
       "reporting":current.count,"partial":current.count < rows.count || current.contains { $0["partial"] as? Bool == true }]
+    let sensorHosts = current.filter { $0["systemMeasured"] as? Bool == true }
+    result["systemMeasuredHosts"] = sensorHosts.count
+    result["estimatedAI"] = true
+    if !sensorHosts.isEmpty {
+      result["measuredSystemW"] = sensorHosts.compactMap { $0["systemW"] as? Double }.reduce(0,+)
+    }
     for key in ["systemW","aiW","localTotalW","childrenW","otherW"] {
       let measured = current.compactMap { $0[key] as? Double }
       result[key+"Hosts"] = measured.count
@@ -151,7 +161,7 @@ enum PowerCommand {
     }
     guard let from = data["from"] as? Int, let until = data["until"] as? Int,
           let total = PowerEnergy.checked(data["powerEnergy"],from:from,until:until) else {
-      throw EngineFailure("No power samples cover that period. Earlier archives contain no estimated energy.",2)
+      throw EngineFailure("No power samples cover that period. Earlier archives may lack energy estimates.",2)
     }
     let series:[ObjectMap] = (data["series"] as? [ObjectMap] ?? []).compactMap { item in
       guard item["systemW"] != nil else { return nil }
@@ -160,6 +170,7 @@ enum PowerCommand {
     var row:ObjectMap = ["schema":1,"host":"This computer","from":from,"until":until,"scope":"on-device",
       "source":"archive","powerEnergy":total.json,"estimatedAI":true,"partial":total.partial,
       "display":PowerPresentation.history(total,series:series)]
+    row["powerBasis"] = PowerPresentation.basis(total)
     row["systemWh"] = total.systemWh
     row["aiWh"] = total.aiWh
     row["childrenWh"] = total.childrenWh
@@ -180,7 +191,8 @@ enum PowerCommand {
     if let hosts = result["hosts"] as? [ObjectMap] {
       var lines = ["Fleet · \(result["reporting"] as? Int ?? 0)/\(hosts.count) current · " +
         PowerPresentation.watts(result["systemW"] as? Double) + " system · " +
-        PowerPresentation.watts(result["aiW"] as? Double) + " estimated AI"]
+        PowerPresentation.watts(result["aiW"] as? Double) + " estimated AI",
+        "Whole-system sensors or battery · \(result["systemMeasuredHosts"] as? Int ?? 0) of \(result["reporting"] as? Int ?? 0) current"]
       for host in hosts {
         let name = host["host"] as? String ?? "Host"
         let status = host["source"] as? String == "unavailable" ? "unavailable" :
@@ -189,7 +201,8 @@ enum PowerCommand {
         if status == "unavailable" {
           lines.append(missing(name,host))
         } else {
-          lines.append("\(name) · \(status)\(age) · \(PowerPresentation.watts(host["systemW"] as? Double)) system · \(PowerPresentation.watts(host["aiW"] as? Double)) estimated AI")
+          let basis = host["powerBasis"] as? String ?? "Source unavailable"
+          lines.append("\(name) · \(status)\(age) · \(PowerPresentation.watts(host["systemW"] as? Double)) system · \(PowerPresentation.watts(host["aiW"] as? Double)) estimated AI · \(basis)")
         }
       }
       return lines.joined(separator:"\n")

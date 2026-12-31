@@ -208,19 +208,44 @@ struct Savings {
 }
 
 extension Savings {
-  /// The phone and desktop receive aggregate counts only. Every long-prompt
-  /// counter is a subset and each period contains the previous period.
+  static let promptFields = ["input","cached","output","records","longInput","longCached","longOutput","longPrompts"]
+
+  /// Each nested period adds a disjoint group of requests. Its long-prompt
+  /// subset must be possible on its own. Test the input bound by division
+  /// because multiplying a reported record count by 100,000 could overflow.
+  static func validPeriods(_ rows:[[String:Int]],calendar:Bool = false) -> Bool {
+    guard (1...(calendar ? 4 : 3)).contains(rows.count),
+          rows.allSatisfy({ row in
+            row.count == promptFields.count && promptFields.allSatisfy {
+              (0...1_000_000_000_000_000).contains(row[$0] ?? -1)
+            }
+          }) else { return false }
+    func contains(_ larger:[String:Int],_ smaller:[String:Int]) -> Bool {
+      func delta(_ key:String) -> Int { larger[key,default:0] - smaller[key,default:0] }
+      let long = delta("longPrompts"), regular = delta("records") - long
+      let fresh = delta("longInput"), cached = delta("longCached"), output = delta("longOutput")
+      guard long >= 0, regular >= 0, fresh >= 0, cached >= 0, output >= 0,
+            fresh <= delta("input"), cached <= delta("cached"), output <= delta("output") else { return false }
+      let largeInput = fresh + cached
+      let smallInput = delta("input") + delta("cached") - largeInput
+      let threshold = ClaudePrice.threshold
+      return (long > 0 || (largeInput == 0 && output == 0)) &&
+        (regular > 0 || (smallInput == 0 && output == delta("output"))) &&
+        long <= largeInput/(threshold+1) && regular >= (smallInput+threshold-1)/threshold
+    }
+    guard contains(rows[0],[:]) else { return false }
+    var ordered = rows
+    // Both calendar windows end at the observation. Depending on the date,
+    // Monday can precede or follow the first day of the month.
+    if calendar, ordered.count >= 3, !contains(ordered[2],ordered[1]) { ordered.swapAt(1,2) }
+    return zip(ordered.dropFirst(),ordered).allSatisfy { contains($0.0,$0.1) }
+  }
+
+  /// The phone and desktop receive aggregate counts only.
   init?(reported: [[String:Int]]) {
     self.init()
-    guard reported.count == periods.count else { return nil }
-    let fields = ["input","cached","output","records","longInput","longCached","longOutput","longPrompts"]
+    guard reported.count == periods.count, Self.validPeriods(reported) else { return nil }
     for (i, row) in reported.enumerated() {
-      guard row.count == fields.count else { return nil }
-      for (j, key) in fields.enumerated() {
-        guard let n = row[key], (0...1_000_000_000_000_000).contains(n),
-              j < 4 || n <= row[fields[j-4], default:0],
-              i == 0 || n >= reported[i-1][key, default:0] else { return nil }
-      }
       periods[i].counts = Counts(fresh:row["input"]!, cached:row["cached"]!, output:row["output"]!)
       periods[i].longCounts = Counts(fresh:row["longInput"]!, cached:row["longCached"]!, output:row["longOutput"]!)
       periods[i].records = row["records"]!

@@ -192,6 +192,8 @@ struct ResourceCapture {
     result["workerProcesses"] = l.workerProcesses as Any? ?? NSNull()
     result["physicalBytes"] = l.physical > 0 ? l.physical as Any : NSNull()
     result["availableBytes"] = l.availableMemory as Any? ?? NSNull()
+    result["memoryBasis"] = ResourceMemoryBasis.current.rawValue
+    result["availableBasis"] = ResourceMemoryBasis.current.available
     result["directWriteBps"] = rate(l.direct)
     result["childWriteBps"] = rate(l.children)
     result["diskReadBps"] = rate(l.diskRead)
@@ -300,6 +302,56 @@ struct ResourceCapture {
       }
     }
     return result
+  }
+}
+
+/// A process figure and an OS estimate of available memory have different
+/// scopes. A controller must use the selected machine's platform here.
+enum ResourceMemoryBasis:String {
+  case footprint, rss, workingSet, unknown
+
+  init(platform:String) {
+    switch platform {
+    case "macOS": self = .footprint
+    case "Linux": self = .rss
+    case "Windows": self = .workingSet
+    default: self = .unknown
+    }
+  }
+  static var current:Self {
+    #if os(macOS)
+    .footprint
+    #elseif os(Linux)
+    .rss
+    #elseif os(Windows)
+    .workingSet
+    #else
+    .unknown
+    #endif
+  }
+  var processes:String {
+    switch self {
+    case .footprint: return "Process footprints"
+    case .rss: return "Process RSS"
+    case .workingSet: return "Working sets"
+    case .unknown: return "Process sum"
+    }
+  }
+  var available:String {
+    switch self {
+    case .footprint: return "Free + inactive pages"
+    case .rss: return "MemAvailable estimate"
+    case .workingSet: return "Available physical RAM"
+    case .unknown: return "Reported available"
+    }
+  }
+  var explanation:String {
+    switch self {
+    case .footprint: return "AI memory sums process footprints, which can include compressed memory."
+    case .rss: return "AI memory sums resident process pages. Shared pages can count more than once."
+    case .workingSet: return "AI memory sums process working sets. Shared pages can count more than once."
+    case .unknown: return "AI memory adds the reported process values. Shared memory can overlap."
+    }
   }
 }
 

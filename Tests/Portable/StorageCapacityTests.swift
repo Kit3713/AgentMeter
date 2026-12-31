@@ -79,12 +79,24 @@ final class StorageCapacityTests:XCTestCase {
       record.allocated = 120
       record.capacity = capacity
       record.used = 600
+      // Older files could retain an endpoint comparison despite a known
+      // scope change separated from the last reading by missing metadata.
+      record.comparedAt = now-60
+      record.growth = 5
+      record.rows = [.init(label:"Codex sessions",category:"Session history",state:"reported",files:1,
+                           logical:120,allocated:120,growth:5,skippedLinks:0,shared:0,placeholders:0)]
       let local = record.render(now:now)
       for doc in [local,try managed(local)] {
         let history = try XCTUnwrap(doc["history"] as? [ObjectMap])
         XCTAssertNil(history[1]["sameScope"])
         XCTAssertNil(history[2]["sameScope"])
         XCTAssertEqual(history[3]["sameScope"] as? Bool,false)
+        XCTAssertTrue(doc["baselineAt"] is NSNull)
+        XCTAssertTrue(doc["growthBytes"] is NSNull)
+        XCTAssertNil(doc["largestIncrease"])
+        let row = try XCTUnwrap((doc["rows"] as? [ObjectMap])?.first)
+        XCTAssertEqual(row["allocatedBytes"] as? Int,120)
+        XCTAssertTrue(row["growthBytes"] is NSNull)
         let balance = try XCTUnwrap(doc["balance"] as? ObjectMap)
         XCTAssertEqual(balance["state"] as? String,"unavailable")
         XCTAssertNil(balance["peak"])

@@ -33,7 +33,7 @@ inline QJsonObject report(const Snapshot &s, const QString &name, double elapsed
 #endif
     QJsonObject payload{{"fleetAction","report"},{"name",name},{"platform",platform},
                          {"timestamp",s.now},{"sampleSeconds",elapsed},
-                         {"cores",qMax(1,QThread::idealThreadCount())},
+                         {"cores",sampledCores(s.impact)},
                          {"partial",s.partial || s.unreadable>0},
                          {"models",shareModels},{"snapshot",snapshot},{"desktop",desktop}};
     if (!s.engineMeter.isEmpty()) payload["meter"]=s.engineMeter;

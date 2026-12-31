@@ -37,6 +37,37 @@ enum PowerPresentation {
     case .mixed: return "System estimate · Mixed sources"
     }
   }
+  private static func meter(_ key:PowerSample.SystemSensor) -> String {
+    switch key {
+    case .appleSMC: return "System sensor · Apple SMC (PSTR)"
+    case .linuxACPI: return "ACPI system meter"
+    case .windowsPMI: return "Windows system input meter"
+    }
+  }
+  static func basis(_ p:PowerSample) -> String {
+    guard let sensor = p.systemSensor else { return source(p.source) }
+    let interval = p.averagingMilliseconds.map { " · " + quantity(Double($0)/1000,"s") + " average" } ?? ""
+    return meter(sensor) + interval
+  }
+  static func basis(_ e:PowerEnergy) -> String {
+    if let sensor = e.systemSensor { return meter(sensor) }
+    if e.sources == [.device], (e.sensorSeconds ?? 0) > 0 { return source(.mixed) }
+    return e.sources.count == 1 ? source(e.sources[0]) : source(.mixed)
+  }
+  static func systemLabel(_ p:PowerSample) -> String {
+    if p.systemSensor != nil { return "System sensor" }
+    if p.source == .battery { return "Battery draw" }
+    return p.source == .mixed ? "Mixed sources" : "System estimate"
+  }
+  static func hourLabel(_ e:PowerEnergy) -> String {
+    if e.systemSensor != nil || e.sources == [.battery] { return "Last hour · sensor" }
+    if e.sources.count != 1 || e.sources == [.mixed] || (e.sensorSeconds ?? 0) > 0 { return "Last hour · mixed" }
+    return "Last hour · model"
+  }
+  static func coverageNote(_ e:PowerEnergy) -> String? {
+    guard let sensor = e.sensorSeconds, sensor > 0 else { return nil }
+    return elapsed(sensor) + " of " + elapsed(e.seconds) + " covered by system sensors. Wh integrates sampled power."
+  }
   private static func row(_ title:String,_ value:String,_ note:String) -> ObjectMap {
     ["title":title,"value":value,"note":note]
   }
@@ -47,10 +78,13 @@ enum PowerPresentation {
             let n = QuotaPolicy.number(entry["systemW"]), (0...PowerSample.maximum).contains(n.doubleValue) else { continue }
       var point:ObjectMap = ["time":time,"value":n.doubleValue]
       var label = watts(n.doubleValue) + " system"
-      if let ai = QuotaPolicy.number(entry["aiW"]), (0...PowerSample.maximum).contains(ai.doubleValue) {
-        label += " · " + watts(ai.doubleValue) + " linked to AI"
-        // Reporter history rounds each power component to milliwatts.
-        if ai.doubleValue <= n.doubleValue + 0.002 { point["linked"] = min(ai.doubleValue,n.doubleValue) }
+      // The compact point rounds three AI terms and the host to mW.
+      // Four rounding errors of at most 0.5 mW give the 2 mW bound.
+      if let ai = QuotaPolicy.number(entry["aiW"]), (0...PowerSample.maximum).contains(ai.doubleValue),
+         ai.doubleValue <= n.doubleValue + 0.002 {
+        let amount = min(ai.doubleValue,n.doubleValue)
+        point["linked"] = amount
+        label += " · " + watts(amount) + " AI estimate"
       }
       point["text"] = label
       points.append(point)
@@ -85,12 +119,17 @@ enum PowerPresentation {
                       p.deviceType == "AMD" ? "Sensor · May include CPU" : "Sensor · Includes idle draw"))
     }
     var notes = [String]()
+    if p.systemSensor == .appleSMC { notes.append("Mac system load. Charger input and battery charging are separate.") }
+    if p.source == .device && p.systemSensor == nil {
+      notes.append("Component sensors cover part of this computer. The system total is modeled.")
+    }
     if p.gpuLinked { notes.append("Estimated from CPU and GPU time. GPU work can overlap.") }
     else if p.gpuActive { notes.append("GPU activity lacks a matching process counter. Its power stays unassigned.") }
     if p.partial { notes.append("Limited attribution. Some work could not be separated or observed.") }
     if p.source == .modeled { notes.append("For a better estimate, enter idle and full CPU watts in Usage → Costs.") }
     var panel:ObjectMap = [
-      "title":"System power","watts":watts(p.systemW),"source":source(p.source) + " · " + time(t),
+      "title":"System power","watts":watts(p.systemW),"source":basis(p) + " · " + time(t),
+      "systemLabel":systemLabel(p),"aiLabel":"AI estimate",
       "scope":"AI shares are estimates. Cloud servers are excluded.",
       "coverage":elapsed(seconds*p.coverage) + " sample","local":watts(p.localTotalW),
       "localNote":p.serviceOnly ? "From the visible runtime service" : "Local runtimes and their linked children",
@@ -99,6 +138,8 @@ enum PowerPresentation {
     if let ai = p.aiW { panel["aiShare"] = min(1,ai / p.systemW) }
     if let hour, hour.until == t+1, hour.systemWh != nil {
       panel["energy"] = energy(hour.systemWh)
+      panel["energyLabel"] = hourLabel(hour)
+      if let note = coverageNote(hour) { panel["notes"] = notes + [note] }
       panel["coverage"] = "Last hour · " + elapsed(hour.seconds) + " covered · " + energy(hour.aiWh) + " linked to AI"
     }
     let series = history.compactMap { point -> ObjectMap? in
@@ -109,7 +150,11 @@ enum PowerPresentation {
       }
       return entry
     }
-    panel["chart"] = chart(series)
+    if var plot = chart(series) {
+      plot["bucketOrigin"] = 0
+      plot["bucketSeconds"] = 60
+      panel["chart"] = plot
+    }
     return panel
   }
 
@@ -130,20 +175,24 @@ enum PowerPresentation {
           energy(e.localChildWh) + " from local AI"),
       row("Other system",energy(e.otherWh),"Idle and unassigned work")
     ]
-    let evidence = e.sources.count == 1 ? source(e.sources[0]) : source(.mixed)
+    let evidence = basis(e)
+    var notes = e.partial ? ["Partial coverage. Gaps are excluded and may hide additional work."] : []
+    if let note = coverageNote(e) { notes.append(note) }
     var panel:ObjectMap = [
       "title":"System energy","watts":watts(e.meanW) + " avg","energy":energy(e.systemWh),
+      "systemLabel":"System energy","aiLabel":"AI estimate",
       "local":energy(e.localWh),"localNote":"Local AI including linked children",
       "source":evidence + " · " + time(e.from == 0 ? e.firstAt ?? 0 : e.from) + " – " + time(e.until),
       "scope":"Observed intervals only. AI shares are estimates.",
       "coverage":elapsed(e.seconds) + " of " + elapsed(e.elapsed) + " covered · " + elapsed(e.localSeconds) + " with attribution",
-      "rows":rows,"notes":e.partial ? ["Partial coverage. Gaps are excluded and may hide additional work."] : []
+      "rows":rows,"notes":notes
     ]
     if let ai = e.aiWh, let system = e.systemWh, system > 0 {
       panel["aiShare"] = min(1,ai / system)
     }
     if var plot = chart(series) {
       if e.elapsed > 3600 { plot["bars"] = true }
+      ResourceSeries.annotateChart(&plot,from:e.from,until:e.until)
       panel["chart"] = plot
     }
     return panel

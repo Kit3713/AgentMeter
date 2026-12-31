@@ -77,6 +77,8 @@ qint64 Bucket::metric(int index) const
         const auto &key=detailNames().at(index-12);
         const auto count=samples.value(key);
         if (!count) return -1;
+        if (const auto ns = sums.value(key+"-ns-adjustment"))
+            return am_engine_v1_timed_rate_precise(sums.value(key),sums.value(key+"-duration"),ns);
         return am_engine_v1_bucket_metric(&row,index,0,sums.value(key),count,sums.value(key+"-duration"));
     }
     row.fresh=fresh; row.cached=cached; row.output=output; row.records=records;
@@ -612,14 +614,16 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         ? (std::min)(result.now+1,until.addDays(1).startOfDay().toSecsSinceEpoch())
         : result.now+1;
     result.sampleSeconds = elapsed;
-    result.impact = rates(previous,current,elapsed,QThread::idealThreadCount());
+    const auto coreCount=host.logicalCores>0 ? host.logicalCores : sampledCores({});
+    result.impact = rates(previous,current,elapsed,coreCount);
+    result.impact["cores"]=coreCount;
     attachHost(result.impact,previousHost,host,elapsed);
     if (sampleHost) {
         result.impact["processScopeComplete"] = self.processScopeComplete;
         result.impact["visibleProcesses"] = self.visibleProcesses;
     }
     previousHost=host;
-    auto own=rates({{1,previousSelf}},{{1,self}},elapsed,QThread::idealThreadCount());
+    auto own=rates({{1,previousSelf}},{{1,self}},elapsed,coreCount);
     previousSelf=self;
     result.impact["monitor"]=QJsonObject{{"cpuPct",own["cpuPct"]},{"cpuPctRaw",own["cpuPctRaw"]},
         {"memoryBytes",own["memoryBytes"]},{"writeBps",own["writeBps"]}};
@@ -642,7 +646,7 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         const auto pid = ids[i];
         const auto p = current.value(pid);
         const auto client = am_client(p.name.toUtf8().constData());
-        QJsonObject row = rates(previous,Processes{{pid,p}},elapsed,QThread::idealThreadCount());
+        QJsonObject row = rates(previous,Processes{{pid,p}},elapsed,coreCount);
         if (p.parentAI>0) row["parentAI"]=p.parentAI;
         if (!p.launchedBy.isEmpty()) row["launchedBy"]=p.launchedBy;
         row["pid"] = pid;
@@ -658,9 +662,12 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
         row["gpuScope"] = p.inherited.isEmpty() ? QString::fromUtf8(client.role) : QString("child");
         double rate = -1;
 #ifdef Q_OS_MACOS
-        rate = gpuRows[i].rate;
+        // Keep the baseline for a new owner. Only a matching process and
+        // owner lifetime may receive the driver's interval delta.
+        const auto prior = previous.constFind(pid);
+        if (prior!=previous.cend() && pairedProcess(*prior,p,elapsed)) rate = gpuRows[i].rate;
 #endif
-        am_gpu_add(&stats,client.role,rate);
+        am_gpu_add(&stats,p.inherited.isEmpty() ? client.role : "child",rate);
         if (rate>=0) row["gpuMsPerSecond"] = rate;
         clients.append(row);
     }
@@ -671,7 +678,6 @@ Snapshot Reader::scan(const QString &requestedHome, const QString &requestedLoca
     result.impact["processes"] = clients;
     previous = current;
     result.engineContext=TestProfile::active() ? QJsonObject{} : Engine::context(home,local);
-    const auto coreCount=(std::max)(1,QThread::idealThreadCount());
     QJsonObject payload = {{"now",result.now},{"from",result.periodStart},{"until",result.periodEnd},
         {"live",!since.isValid()},{"cores",coreCount},{"impact",result.impact},{"localOnly",localOnly},
         {"resourcesOnly",resourcesOnly},{"collect",collect},{"unlimited",unlimited},{"archiveOnly",archiveOnly}};
@@ -808,7 +814,7 @@ int Snapshot::nextPollSeconds(bool hidden, int interval) const
 QJsonArray Snapshot::diagnostics() const
 {
     if (preparedFindings.isArray()) return preparedFindings.toArray();
-    const QJsonObject fields = {{"impact",impact},{"asOf",now},{"cores",(std::max)(1,QThread::idealThreadCount())},
+    const QJsonObject fields = {{"impact",impact},{"asOf",now},{"cores",sampledCores(impact)},
         {"attention",agents("attention").size()},{"readErrors",unreadable},{"partial",partial},
         {"detected",QJsonArray::fromStringList(detected)},{"reported",QJsonArray::fromStringList(providers.keys())},
         {"usageIncrease",engineMeter.value("usageIncrease")},{"quotas",quotas},

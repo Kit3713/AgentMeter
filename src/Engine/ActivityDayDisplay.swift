@@ -21,6 +21,10 @@ extension ActivityDays {
   }
 
   static func document(dates:[Window],hosts:[Host],fleet:Bool,now:Int) -> ObjectMap {
+    let zone = dates.first?.zone ?? calendar.timeZone
+    let clock = DateFormatter()
+    clock.timeZone = zone
+    clock.timeStyle = .short
     let title = fleet ? "Fleet" : (hosts.first?.name ?? "This computer")
     let columns = fleet ? ["Fleet"] + hosts.map(\.name) : ["Total","Excl. cache","Cached","Output","Local AI"]
     var observations = [ObjectMap](), lines = [Line](), patterns = [Line]()
@@ -44,7 +48,7 @@ extension ActivityDays {
       } else if let n = records.first ?? nil {
         cells = n.fields.map { Optional($0) }
         let source = ["archive":"Archive","sync":"Synced","snapshot":"Snapshot"][n.source] ?? "Report"
-        note = source + " · " + dateAt(n.observed).formatted(date:.omitted,time:.shortened)
+        note = source + " · " + clock.string(from:dateAt(n.observed))
         if hosts.first?.current == false { note += " · Historical" }
         if n.partial { note += " · Partial" }
       } else {
@@ -84,11 +88,13 @@ extension ActivityDays {
     if fleet {
       notes.append("Today excludes offline machines. Earlier totals use the machines that reported that day. The same work logged on two computers can appear twice.")
     }
-    let summary = "\(cumulative.formatted()) recorded tokens · \(known) of \(dates.count) dates"
+    let amount = known > 0 ? "\(cumulative.formatted()) recorded tokens" : "No readings in the total"
+    let summary = "\(amount) · \(known) of \(dates.count) dates"
+    clock.dateStyle = .medium
     let display:ObjectMap = ["title":title + " · Day history","summary":summary,"columns":columns,
-      "subtitle":calendar.timeZone.identifier + " · " + dateAt(now).formatted(date:.abbreviated,time:.shortened),
+      "subtitle":zone.identifier + " · " + clock.string(from:dateAt(now)),
       "dates":Line.display(lines,fleet:fleet),"weekdays":Line.display(patterns,fleet:fleet),"notes":notes]
-    return ["schema":1,"asOf":now,"scope":fleet ? "fleet":"machine","timezone":calendar.timeZone.identifier,
+    return ["schema":1,"asOf":now,"scope":fleet ? "fleet":"machine","timezone":zone.identifier,
       "hosts":hosts.map(\.json),"dates":observations,"columns":columns,"weekdays":weekdayRows,"display":display]
   }
 

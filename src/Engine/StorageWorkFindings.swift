@@ -6,8 +6,13 @@ extension StorageWork {
   static func checked(_ load:Load) -> [StorageWork]? {
     guard let entries = load.storage?.work, entries.count <= limit else { return nil }
     var combined = load.written ?? 0, children = load.children ?? 0, direct = load.direct ?? 0
+    var paths = Set<Identity>(), reads = load.read
     for item in entries {
-      guard item.write <= combined, item.valid(at:load.t) else { return nil }
+      guard item.write <= combined, item.valid(at:load.t), paths.insert(item.id).inserted else { return nil }
+      if let remaining = reads, let n = item.read {
+        guard n <= remaining else { return nil }
+        reads = remaining-n
+      }
       if item.id.child {
         guard load.storage?.directOnly != true, item.write <= children else { return nil }
         children -= item.write

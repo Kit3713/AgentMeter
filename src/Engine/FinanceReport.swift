@@ -50,6 +50,15 @@ private func amount(_ value: Double?) -> Any {
   return (value * 1e9).rounded() / 1e9
 }
 
+// A decimal warning boundary such as 80% of 0.10 kWh can land just
+// above the reported 0.08 kWh in binary arithmetic. Allow for rounding
+// in the two operations while preserving a genuine below-limit reading.
+private func atWarning(_ value:Double,limit:Double,percent:Double) -> Bool {
+  guard value > 0 else { return false }
+  let threshold = limit * percent / 100
+  return value >= threshold || threshold-value <= 2 * threshold.ulp
+}
+
 private func priced(_ value: AMCost) -> APICost {
   APICost(input: value.input, cached: value.read, output: value.output, writes: value.write,
           priced: Int(value.priced), records: 1, assumed: Int(value.assumed))
@@ -154,7 +163,7 @@ private struct FinanceEnergyBudget {
         let value = (n*1e9).rounded()/1e9
         if value >= limit { state = "reached" }
         else if let projected, projected >= limit { state = "projected" }
-        else if value >= limit*0.8 { state = "near" }
+        else if atWarning(value,limit:limit,percent:80) { state = "near" }
         else { state = used == nil ? "partial" : "below" }
       } else { state = source == "partial-runtime" ? "partial" : "unknown" }
       result["state"] = state
@@ -320,7 +329,7 @@ private struct FinanceForecast {
     let seconds = period.days[today] - period.days[beginning]
     var projected: Double?
     let status: String
-    if !period.current { status = "closed-month" }
+    if period.until == period.end { status = "closed-month" }
     else if incomplete { status = "incomplete-history" }
     else if totals.unpriced > 0 { status = "incomplete-pricing" }
     else if today - beginning < 3 || seconds <= 0 { status = "insufficient-history" }
@@ -432,11 +441,7 @@ struct FinanceReport {
       versions[price.version, default: 0] += 1
       row.cost = priced(price.cost)
       if let estimate = row.estimate {
-        if c.cached > 0 || (c.write ?? 0) > 0 {
-          let fresh = Counts(fresh: c.fresh + c.cached, output: c.output)
-          let comparison = priced(catalog.quote(fact.model, at: fact.time, counts: fresh).cost)
-          row.cacheEffect = comparison.total - estimate
-        }
+        row.cacheEffect = price.cost.cacheEffect
         forecast.add(estimate, day: dayIndex)
       }
     }
@@ -583,7 +588,7 @@ extension FinanceReport {
         let value = (raw * 1e9).rounded() / 1e9
         if value >= limit { state = "reached" }
         else if let prediction, prediction >= limit { state = "projected" }
-        else if value >= limit * warn / 100 { state = "near" }
+        else if atWarning(value,limit:limit,percent:warn) { state = "near" }
         else { state = minimum != nil || unpriced > 0 || (incomplete && budget.basis == "api") ? "partial" : "below" }
       } else { state = "unknown" }
       var row: ObjectMap = ["basis": budget.basis, "limitUSD": limit, "warnPct": warn, "state": state,

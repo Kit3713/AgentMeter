@@ -158,8 +158,9 @@ enum ProcessReport {
         "\(result["tokens"] as? Int ?? 0) tokens in \(result["records"] as? Int ?? 0) records · time overlap only",
       ]
       let amounts = result["tokensByModel"] as? [String: Int] ?? [:]
+      if topic == "impact" { lines.append(ResourceMemoryBasis.current.explanation) }
       if let power = PowerSample.checked(result["power"]) {
-        lines.append("Power · \(PowerPresentation.watts(power.systemW)) system · \(PowerPresentation.watts(power.aiW)) estimated AI")
+        lines.append("Power · \(PowerPresentation.watts(power.systemW)) system · \(PowerPresentation.watts(power.aiW)) estimated AI · \(PowerPresentation.basis(power))")
       }
       for key in amounts.keys.sorted(by: {
         amounts[$0] == amounts[$1] ? $0 < $1 : amounts[$0, default: 0] > amounts[$1, default: 0]
@@ -174,9 +175,10 @@ enum ProcessReport {
                    "\(incoming) \(bytes(result["read"] as? Int)) · \(outgoing) \(bytes(result["written"] as? Int)) · Direct \(bytes(result["direct"] as? Int)) · Children \(bytes(result["children"] as? Int))",
                    "Host disk reads \(bytes(result["diskRead"] as? Int)) · Writes \(bytes(result["diskWrite"] as? Int))"]
       if transfers { lines.append("Process transfers include file, network and device I/O.") }
+      if topic == "impact" { lines.append(ResourceMemoryBasis.current.explanation) }
       if let start = result["from"] as? Int, let end = result["until"] as? Int,
          let e = PowerEnergy.checked(result["powerEnergy"],from:start,until:end) {
-        lines.append("Energy · \(PowerPresentation.energy(e.systemWh)) system · \(PowerPresentation.energy(e.aiWh)) estimated AI · \(duration(Int(e.seconds))) covered")
+        lines.append("Energy · \(PowerPresentation.energy(e.systemWh)) system · \(PowerPresentation.energy(e.aiWh)) estimated AI · \(duration(Int(e.seconds))) covered · \(PowerPresentation.basis(e))")
       }
       if let elapsed = result["runtimeObservedSeconds"] as? Double, elapsed > 0,
          let used = result["runtimeCoreSeconds"] as? Double {
@@ -213,9 +215,13 @@ enum ProcessReport {
       "Host disk reads \(rate("diskReadBps", in:impact)) · Writes \(rate("diskWriteBps", in:impact))",
       impact["ioSource"] as? String ?? "",
     ]
-    if let host = impact["systemCPUPercent"] as? Double {
-      lines.insert("Host CPU \(pct(host)) · Available \(bytes(impact["availableBytes"] as? Int)) of \(bytes(impact["physicalBytes"] as? Int)) RAM",at:0)
+    let host = impact["systemCPUPercent"] as? Double
+    let available = impact["availableBytes"] as? Int, total = impact["physicalBytes"] as? Int
+    if host != nil || available != nil || total != nil {
+      let source = available == nil ? "" : " · " + ResourceMemoryBasis.current.available
+      lines.insert("Host CPU \(pct(host)) · Available \(bytes(available)) of \(bytes(total)) RAM" + source,at:0)
     }
+    if topic == "impact", impact["memoryBytes"] is NSNumber { lines.append(ResourceMemoryBasis.current.explanation) }
     if impact["noAIDetected"] as? Bool == true {
       lines.insert("No AI detected in checked processes.",at:0)
     }
@@ -224,7 +230,7 @@ enum ProcessReport {
       lines.append("\(name) service · \(pct(service["cpuPercent"] as? Double)) CPU · \(bytes(service["memoryBytes"] as? Int)) RAM · separate scope")
     }
     if topic == "impact", let p = PowerSample.checked(impact["power"]) {
-      lines.append("Power · \(PowerPresentation.watts(p.systemW)) system · \(PowerPresentation.watts(p.aiW)) estimated AI · \(PowerPresentation.watts(p.childrenW)) children")
+      lines.append("Power · \(PowerPresentation.watts(p.systemW)) system · \(PowerPresentation.watts(p.aiW)) estimated AI · \(PowerPresentation.watts(p.childrenW)) children · \(PowerPresentation.basis(p))")
     }
     if result["sampleSkew"] as? Bool == true {
       lines.append("CPU totals reflect different observation times. Check adjacent samples.")

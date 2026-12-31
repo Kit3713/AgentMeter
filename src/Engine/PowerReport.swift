@@ -1,5 +1,16 @@
 import Foundation
 
+extension PowerSample.SystemSensor {
+  /// Match the reporter's platform even when a different OS renders it.
+  func matches(platform:String) -> Bool {
+    switch self {
+    case .appleSMC: return platform == "macOS"
+    case .linuxACPI: return platform == "Linux"
+    case .windowsPMI: return platform == "Windows"
+    }
+  }
+}
+
 extension MachineReport {
   /// The compact trend is a set of spot readings. Watt-hours must come
   /// from the collector's covered intervals, never from this downsampling.
@@ -31,10 +42,12 @@ extension MachineReport {
   }
   var validPower:Bool {
     if let power {
-      guard power.valid, noAIDetected != true || (power.aiW ?? 0) == 0 else { return false }
+      guard power.valid, power.systemSensor?.matches(platform:platform) != false,
+            noAIDetected != true || (power.aiW ?? 0) == 0 else { return false }
     }
     if let hour = powerEnergy {
-      guard power != nil, hour.from == max(0,timestamp+1-3600), hour.until == timestamp+1,
+      guard power != nil, hour.systemSensor?.matches(platform:platform) != false,
+            hour.from == max(0,timestamp+1-3600), hour.until == timestamp+1,
             PowerEnergy.checked(hour.json,from:hour.from,until:hour.until) != nil else { return false }
     }
     if let points = powerHistory {

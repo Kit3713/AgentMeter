@@ -50,38 +50,154 @@ struct Stat: View {
       .help([title,value,detail].filter { !$0.isEmpty }.joined(separator:" · "))
   }
 }
-// Samples arrive in time order. Keep the original values for precise inspection.
-private final class PlotSeries {
-  let points: [(Int, Double)]
-  let start: Double, span: Double, step: Double, peak: Double, high: Double
+/// Category charts reserve a separate baseline for measured values.
+/// A zero has no height above it. Missing evidence has no value at all.
+enum ChartGeometry {
+  static func height(_ value:Double?,peak:Double,extent:CGFloat) -> CGFloat? {
+    guard let value,value.isFinite,value >= 0,peak.isFinite,peak >= value,extent > 0 else { return nil }
+    return value == 0 ? 0 : extent*CGFloat(value/peak)
+  }
+  static func slot(_ x:CGFloat,width:CGFloat,count:Int) -> Int? {
+    guard width > 0,x >= 0,x <= width,count > 0 else { return nil }
+    return min(count-1,Int(x/width*CGFloat(count)))
+  }
+  static func heat(_ value:Double?,peak:Double) -> Double? {
+    guard let ratio = height(value,peak:peak,extent:1) else { return nil }
+    return 0.18 + 0.82*sqrt(Double(ratio))
+  }
+}
+
+/// The reporter keeps the final observed timestamp within each bucket.
+/// Adjacent occupied minutes can be anywhere from 1 to 119 seconds apart.
+struct PlotBucket {
+  let seconds:Double,origin:Double
+  init?(_ chart:ObjectMap?) {
+    guard let step = QuotaPolicy.number(chart?["bucketSeconds"]) as? Int,(1...4_102_444_800).contains(step),
+          let start = QuotaPolicy.number(chart?["bucketOrigin"]) as? Int,(0...4_102_444_800).contains(start) else { return nil }
+    seconds = Double(step)
+    origin = Double(start)
+  }
+  func index(_ time:Double) -> Double { floor((time-origin)/seconds) }
+}
+
+/// Drawing, hit testing and keyboard navigation use the same elapsed time.
+/// Pad bars by half an interval and keep lone observations in the center.
+struct PlotTimeAxis<Point> {
+  let points:[Point]
+  private let timestamp:(Point) -> Int
+  let start:Double, span:Double, step:Double
   let bars: Bool
-  init(_ points: [(Int, Double)], bars: Bool, percent: Bool) {
+  let bucket:PlotBucket?
+  private var gap:Double { min(100,step*2.5) }
+
+  init(_ points:[Point],bars:Bool,bucket:PlotBucket? = nil,timestamp:@escaping (Point) -> Int) {
     self.points = points
     self.bars = bars
-    let first = Double(points.first?.0 ?? 0)
-    let last = Double(points.last?.0 ?? 0)
+    self.bucket = bucket
+    self.timestamp = timestamp
+    let first = Double(points.first.map(timestamp) ?? 0)
+    let last = Double(points.last.map(timestamp) ?? 0)
     let intervals = zip(points, points.dropFirst()).prefix(64).compactMap { a, b -> Double? in
-      b.0 > a.0 ? Double(b.0 - a.0) : nil
+      let dt = Double(timestamp(b))-Double(timestamp(a))
+      return dt > 0 ? dt:nil
     }.sorted()
-    step = intervals.isEmpty ? 1 : intervals[(intervals.count - 1) / 2]
+    step = bucket?.seconds ?? (intervals.isEmpty ? 1 : intervals[(intervals.count - 1) / 2])
     let padding = bars || first == last ? step : 0
     start = first - padding / 2
     span = max(1, last - first + padding)
-    peak = points.lazy.map { $0.1 }.max() ?? 0
-    high = percent ? 100 : max(1, peak)
   }
-  func fraction(_ i: Int) -> Double { (Double(points[i].0) - start) / span }
+  private func time(_ i:Int) -> Double { Double(timestamp(points[i])) }
+  func fraction(_ i:Int) -> Double { (time(i)-start)/span }
+  func connected(_ i:Int,_ j:Int) -> Bool {
+    if let bucket { return bucket.index(time(j))-bucket.index(time(i)) <= 1 }
+    return time(j)-time(i) <= gap
+  }
+
+  /// A short last bucket should stay distinct even when it is much
+  /// narrower than the usual sampling interval.
+  func width(_ i:Int) -> Double {
+    var seconds = step
+    if i > 0 { seconds = min(seconds,time(i)-time(i-1)) }
+    if i+1 < points.count { seconds = min(seconds,time(i+1)-time(i)) }
+    return max(0,seconds)/span
+  }
+
   func nearest(_ x: Double) -> Int? {
-    guard !points.isEmpty else { return nil }
-    let t = start + x * span
+    guard !points.isEmpty,x.isFinite else { return nil }
+    let t = start + min(1,max(0,x)) * span
     var lo = 0, hi = points.count - 1
     while lo < hi {
       let mid = (lo + hi) / 2
-      if Double(points[mid].0) < t { lo = mid + 1 } else { hi = mid }
+      if time(mid) < t { lo = mid + 1 } else { hi = mid }
     }
-    if lo > 0 && t - Double(points[lo - 1].0) <= Double(points[lo].0) - t { return lo - 1 }
-    return lo
+    if let bucket {
+      let instant = min(time(points.count-1),max(time(0),t))
+      if abs(time(lo)-instant) < 1e-6 { return lo }
+      if lo > 0,abs(time(lo-1)-instant) < 1e-6 { return lo-1 }
+      let cell = bucket.index(instant)
+      if lo > 0,!connected(lo-1,lo) {
+        if bucket.index(time(lo-1)) == cell { return lo-1 }
+        return bucket.index(time(lo)) == cell ? lo:nil
+      }
+      return lo > 0 && t-time(lo-1) <= time(lo)-t ? lo-1:lo
+    }
+    if lo > 0 && t-time(lo-1) <= time(lo)-t { lo -= 1 }
+    // Keep missed intervals empty during hover and click as well as drawing.
+    let radius = (bars ? step:gap)/2
+    return abs(time(lo)-t) <= radius ? lo:nil
   }
+  var labels:[Int] {
+    guard points.count > 1 else { return points.isEmpty ? []:[0] }
+    var slots = [0,points.count-1]
+    if points.count > 5,let middle = nearest(0.5),!slots.contains(middle) { slots.append(middle) }
+    return slots
+  }
+}
+
+/// Endpoints take priority. Draw the middle label only at a real sample
+/// near the elapsed midpoint, never halfway across a missing interval.
+struct PlotTimeLabels<Point>:View {
+  let axis:PlotTimeAxis<Point>
+  let inset:CGFloat
+  let label:(Point) -> String
+  var body:some View {
+    let labels = axis.labels.map { (axis.fraction($0),label(axis.points[$0])) }
+    return Canvas { context,size in
+      let w = size.width - 2*inset
+      guard w > 0 else { return }
+      var occupied = [CGRect]()
+      for (fraction,stamp) in labels {
+        let text = context.resolve(Text(verbatim:stamp).font(.caption2.monospacedDigit()).foregroundColor(soft))
+        let width = text.measure(in:CGSize(width:1000,height:100)).width
+        let x = max(width/2,min(size.width-width/2,inset+w*fraction))
+        let bounds = CGRect(x:x-width/2,y:0,width:width,height:size.height)
+        if width > size.width || occupied.contains(where:{ $0.intersects(bounds) }) { continue }
+        context.draw(text,at:CGPoint(x:x,y:size.height/2))
+        occupied.append(bounds.insetBy(dx:-6,dy:0))
+      }
+    }.frame(height:14).accessibilityHidden(true)
+  }
+}
+
+// Samples arrive in time order. Keep the original values for precise inspection.
+final class PlotSeries {
+  let axis:PlotTimeAxis<(Int,Double)>
+  let peak:Double,high:Double
+  var points:[(Int,Double)] { axis.points }
+  var bars:Bool { axis.bars }
+  var step:Double { axis.step }
+  var span:Double { axis.span }
+  init(_ points: [(Int, Double)], bars: Bool, percent: Bool,bucket:PlotBucket? = nil) {
+    axis = PlotTimeAxis(points,bars:bars,bucket:bucket) { $0.0 }
+    peak = points.lazy.map { $0.1 }.max() ?? 0
+    high = percent ? max(100,peak) : (peak > 0 ? peak:1)
+  }
+  var inset:CGFloat { bars ? 0 : 2.5 }
+  func fraction(_ i:Int) -> Double { axis.fraction(i) }
+  func fraction(at x:CGFloat,width:CGFloat) -> Double {
+    (x-inset)/max(1,width-2*inset)
+  }
+  func nearest(_ x:Double) -> Int? { axis.nearest(x) }
 }
 
 // Hover moves the overlay independently of the chart, even with months of history.
@@ -90,8 +206,9 @@ private struct PlotSurface: View, Equatable {
   static func == (a: Self, b: Self) -> Bool { a.series === b.series && a.color == b.color }
   var body: some View {
     Canvas { ctx, size in
-      let w = size.width, h = size.height
+      let w = size.width-2*series.inset, h = size.height-2*series.inset
       guard w > 0 && h > 0 else { return }
+      ctx.translateBy(x:series.inset,y:series.inset)
       var grid = Path()
       for n in 0...4 {
         let y = CGFloat(n) * h / 4
@@ -104,14 +221,15 @@ private struct PlotSurface: View, Equatable {
         CGPoint(x: w * series.fraction(i), y: h * (1 - min(1, max(0, points[i].1 / series.high))))
       }
       if series.bars {
-        let width = w * series.step / series.span * 0.82
         var bars = Path()
         for i in points.indices where points[i].1 < 0 {
           let p = point(i)
+          let width = w * series.axis.width(i) * 0.82
           ctx.fill(Path(CGRect(x:p.x-width/2,y:h-3,width:width,height:3)),with:.color(.orange))
         }
         for i in points.indices where points[i].1 > 0 {
           let p = point(i)
+          let width = w * series.axis.width(i) * 0.82
           let rect = CGRect(x: p.x - width / 2, y: p.y, width: width, height: h - p.y)
           bars.addRoundedRect(in: rect, cornerSize: CGSize(width: min(3, width / 4), height: min(3, width / 4)))
         }
@@ -121,7 +239,6 @@ private struct PlotSurface: View, Equatable {
       }
       // Preserve extrema in each horizontal pixel. Never connect across unsampled periods.
       var line = Path(), area = Path(), dots = Path()
-      let gap = min(100, series.step * 2.5)
       var i = 0
       while i < points.count {
         let start = i
@@ -134,7 +251,7 @@ private struct PlotSurface: View, Equatable {
           var low = i, high = i
           i += 1
           while i < points.count && Int(series.fraction(i) * w) == column
-            && Double(points[i].0 - points[i-1].0) <= gap {
+            && series.axis.connected(i-1,i) {
             if points[i].1 < points[low].1 { low = i }
             if points[i].1 > points[high].1 { high = i }
             i += 1
@@ -147,7 +264,7 @@ private struct PlotSurface: View, Equatable {
             line.addLine(to: b)
             area.addLine(to: b)
           }
-        } while i < points.count && Double(points[i].0 - points[i-1].0) <= gap
+        } while i < points.count && series.axis.connected(i-1,i)
         if i == start + 1 {
           dots.addEllipse(in: CGRect(x: first.x - 2, y: first.y - 2, width: 4, height: 4))
         }
@@ -160,6 +277,33 @@ private struct PlotSurface: View, Equatable {
       ctx.stroke(line, with: .color(color), lineWidth: 1.7)
       ctx.fill(dots, with: .color(color))
     }
+  }
+}
+
+/// Separate from PlotSurface so pointer movement never redraws the history.
+struct PlotSelection:View {
+  let series:PlotSeries
+  let pinned:Int?
+  let cursor:Int?
+  var body:some View {
+    Canvas { context,size in
+      let w = size.width-2*series.inset, h = size.height-2*series.inset
+      guard w > 0,h > 0 else { return }
+      context.translateBy(x:series.inset,y:series.inset)
+      if let pinned {
+        let width = max(3,w*series.axis.width(pinned))
+        let x = w*series.fraction(pinned)
+        let band = CGRect(x:x-width/2,y:0,width:width,height:h)
+        context.fill(Path(band.intersection(CGRect(x:0,y:0,width:w,height:h))),with:.color(accent.opacity(0.28)))
+      }
+      if let cursor {
+        let x = w*series.fraction(cursor)
+        var line = Path()
+        line.move(to:CGPoint(x:x,y:0))
+        line.addLine(to:CGPoint(x:x,y:h))
+        context.stroke(line,with:.color(.white.opacity(0.7)),lineWidth:1)
+      }
+    }.accessibilityHidden(true)
   }
 }
 
@@ -176,7 +320,8 @@ struct Plot: View {
   @Environment(\.agentMeterReducedMotion) private var reduced
   init(
     _ name: String, _ color: Color, _ points: [(Int, Double)], _ style: String, bars: Bool = false,
-    selected: Int? = nil, partial: Set<Int> = [], compactHeight:Bool = false, select: ((Int) -> Void)? = nil
+    selected: Int? = nil, partial: Set<Int> = [], compactHeight:Bool = false, bucket:PlotBucket? = nil,
+    select: ((Int) -> Void)? = nil
   ) {
     self.compactHeight = compactHeight
     self.name = name
@@ -185,28 +330,31 @@ struct Plot: View {
     self.select = select
     self.selected = selected
     self.partial = partial
-    series = PlotSeries(points, bars: bars, percent: style == "%")
+    series = PlotSeries(points,bars:bars,percent:style == "%",bucket:bucket)
   }
   func label(_ n: Double) -> String {
-    if n < 0 { return "Unknown" }
+    if n < 0 || !n.isFinite { return "Unknown" }
+    if style == "number" { return LabFormat.number(n) }
     if style == "usd" { return APICost.usd(n / 1e6) }
     if style == "gpu" { return gpuText(n) + " ms/s" }
-    if style == "W" || style == "Wh" {
-      let value = n > 0 && n < 0.01 ? "<0.01" : n.formatted(.number.precision(.fractionLength(0...2)))
-      return value + " " + style
-    }
+    if style == "W" { return PowerPresentation.watts(n) }
+    if style == "Wh" { return PowerPresentation.energy(n) }
     if style == "%" { return pct(n) }
-    if style == "B" || style == "B/s" { return bytes(Int(n)) + (style == "B/s" ? "/s" : "") }
-    return Int(n).formatted()
+    if style == "B/s",n < 1000 { return LabFormat.number(n,suffix:" B/s") }
+    if style == "B" || style == "B/s" {
+      guard n < Double(Int.max) else { return "Unknown" }
+      return bytes(Int(n)) + (style == "B/s" ? "/s" : "")
+    }
+    return n.formatted(.number.precision(.fractionLength(0)))
   }
   func stampLabel(_ t: Int) -> String {
-    dateAt(t).formatted(date:.abbreviated,time:series.step < 60 ? .standard:.shortened)
+    dateAt(t).formatted(date:.abbreviated,time:series.step < 60 || t%60 != 0 ? .standard:.shortened)
   }
   private func axisLabel(_ t: Int) -> String {
     let date = dateAt(t)
     if series.step >= 80_000 { return date.formatted(.dateTime.month(.abbreviated).day()) }
     if series.span >= 86_400 { return date.formatted(.dateTime.weekday(.abbreviated).hour()) }
-    return date.formatted(date:.omitted,time:.shortened)
+    return date.formatted(date:.omitted,time:series.step < 60 ? .standard:.shortened)
   }
   func pointLabel(_ point: (Int, Double)) -> String {
     label(point.1) + (partial.contains(point.0) ? " · partial" : "")
@@ -227,18 +375,19 @@ struct Plot: View {
     if let i = nextIndex(from:index,forward:forward) { cursorX = series.fraction(i) }
   }
   private func tick(_ value:Double) -> String {
-    if style == "%" { return String(Int(value)) + "%" }
-    if style == "n" { return compact(Int(value.rounded())) }
+    if style == "%" { return value.formatted(.number.precision(.fractionLength(0...1))) + "%" }
+    if style == "n",value < Double(Int.max) { return compact(Int(value.rounded())) }
     if value == 0 { return "0" }
     return label(value)
   }
   var body: some View {
     let points = series.points
     let pinned = selected.flatMap { stamp in points.firstIndex { $0.0 == stamp } }
-    let index = cursorX.flatMap { series.nearest($0) } ?? (showValues || quiet || reduced ? pinned : nil)
+    let index = cursorX.flatMap { series.nearest($0) } ?? pinned
     let reading = index.map { stampLabel(points[$0].0) + "  ·  " + pointLabel(points[$0]) }
     let latest = showValues ? points.last.map { "Latest " + pointLabel($0) + " · " } ?? "" : ""
     let summary = latest + (name.hasSuffix("· mean") ? "Peak mean  " : "Peak  ") + peakLabel
+    let labelHeight:CGFloat = compactHeight ? 17:21
     VStack(alignment: .leading, spacing: compactHeight ? 3:7) {
       HStack {
         Circle().fill(color).frame(width:7,height:7).accessibilityHidden(true)
@@ -260,43 +409,28 @@ struct Plot: View {
             Text(tick(0))
           }.font(.caption2.monospacedDigit()).foregroundStyle(soft)
             .lineLimit(1).minimumScaleFactor(0.75).frame(maxWidth:56,alignment:.trailing)
+            .padding(.bottom,labelHeight)
         }
         GeometryReader { proxy in
           PlotSurface(series: series, color: color).equatable()
-            .overlay(alignment: .leading) {
-              if let selected, let i = points.firstIndex(where: { $0.0 == selected }) {
-                Rectangle().fill(accent.opacity(0.28)).frame(width: max(3,proxy.size.width * series.step / series.span))
-                  .offset(x:series.fraction(i) * proxy.size.width - max(3,proxy.size.width * series.step / series.span)/2)
-              }
-              if let i = index {
-                Rectangle().fill(.white.opacity(0.7)).frame(width: 1)
-                  .offset(x: series.fraction(i) * proxy.size.width)
-              }
-            }.overlay {
+            .overlay { PlotSelection(series:series,pinned:pinned,cursor:index) }
+            .overlay {
               if points.isEmpty { Text("Waiting for samples").font(.caption).foregroundStyle(soft) }
             }.contentShape(Rectangle()).onTapGesture { point in
-              if let select, let i = series.nearest(point.x / max(1,proxy.size.width)) { select(points[i].0) }
+              if let select,let i = series.nearest(series.fraction(at:point.x,width:proxy.size.width)) {
+                select(points[i].0)
+              }
             }.onContinuousHover { phase in
               guard !quiet, !reduced else { return }
               switch phase {
-              case .active(let p): cursorX = p.x / max(1, proxy.size.width)
+              case .active(let p): cursorX = series.fraction(at:p.x,width:proxy.size.width)
               case .ended: cursorX = nil
               }
             }
+        }.padding(.bottom,labelHeight).overlay(alignment:.bottom) {
+          PlotTimeLabels(axis:series.axis,inset:series.inset) { axisLabel($0.0) }
         }
-      }.frame(minHeight:compactHeight ? 27:55)
-      HStack {
-        if let a = points.first, let b = points.last {
-          Text(axisLabel(a.0))
-          if points.count > 5 {
-            Spacer()
-            Text(axisLabel(points[points.count/2].0))
-          }
-          Spacer()
-          if a.0 != b.0 { Text(axisLabel(b.0)) }
-        }
-      }.font(.caption2.monospacedDigit()).foregroundStyle(soft).lineLimit(1)
-        .padding(.leading,series.peak > 0 || style == "%" ? 36:0)
+      }.frame(minHeight:labelHeight+(compactHeight ? 27:55))
     }.modifier(Panel())
       .focusable(!points.isEmpty)
       .onKeyPress(.leftArrow) { move(from:index,forward:false); return .handled }
@@ -350,7 +484,7 @@ struct SessionView: View {
         " · \(m.childCount) " + (m.childCount == 1 ? "subagent" : "subagents")
     case 0: return compact(sum(m.today).uncached) + " excluding reads"
     case 3: return d.impact?.load.coreDetail ?? "Share of CPU capacity"
-    case 4: return Glance.reading(18,d) + " direct processes"
+    case 4: return Glance.reading(18,d) + " linked processes"
     case 1: return "15 complete minutes"
     case 7,27:
       let reading = m.cacheReads()
@@ -687,7 +821,9 @@ struct CPUContext: View {
     let direct = load.share(load.directCPU)
     let children = load.share(load.childCPU)
     let system = load.systemCPU
-    let residual = system.flatMap { busy in load.machineShare.map { max(0, busy - $0) } }
+    let residual = system.flatMap { busy in
+      load.machineShare.flatMap { used in used <= busy && load.sampleSkew != true ? busy - used : nil }
+    }
     VStack(spacing:6) {
       HStack(spacing:14) {
         Text("CPU · whole Mac").bold()
@@ -697,14 +833,16 @@ struct CPUContext: View {
         Spacer()
         Text("System busy " + pct(system)).foregroundStyle(soft)
       }.lineLimit(1).minimumScaleFactor(0.76).font(.caption).monospacedDigit()
-      GeometryReader { g in
-        HStack(spacing:0) {
-          ForEach(Array([direct, children, residual].enumerated()),id: \.offset) { i, value in
-            Rectangle().fill([accent,palette[3],palette[0]][i])
-              .frame(width:g.size.width * min(1,max(0,(value ?? 0)/100)))
-          }
-        }.frame(width:g.size.width,alignment:.leading).background(Color.white.opacity(0.10)).clipShape(Capsule())
-      }.frame(height:7)
+      if residual != nil {
+        GeometryReader { g in
+          HStack(spacing:0) {
+            ForEach(Array([direct, children, residual].enumerated()),id: \.offset) { i, value in
+              Rectangle().fill([accent,palette[3],palette[0]][i])
+                .frame(width:g.size.width * min(1,max(0,(value ?? 0)/100)))
+            }
+          }.frame(width:g.size.width,alignment:.leading).background(Color.white.opacity(0.10)).clipShape(Capsule())
+        }.frame(height:7)
+      }
     }.help("Named clients and their descendants as shares of total CPU time. Other is system busy minus measured AI work and includes unclassified activity. Gray is idle.")
   }
 }
@@ -725,7 +863,7 @@ private struct GPUContext: View {
           Button { expanded.toggle() } label: {
             Label("GPU",systemImage:expanded ? "chevron.down":"chevron.right").bold()
           }.buttonStyle(.plain).help(expanded ? "Hide GPU charts" : "Show GPU charts")
-          Text("Whole Mac  " + pct(load.systemGPUPercent)).foregroundStyle(palette[0])
+          Text("Sampled GPU  " + pct(load.systemGPUPercent)).foregroundStyle(palette[0])
           Text("Linked apps & tools  " + gpuText(load.aiGPUMsPerSecond) + " ms/s").foregroundStyle(palette[3])
           Spacer()
           Button("Show GPU processes") {
@@ -738,10 +876,10 @@ private struct GPUContext: View {
         }.monospacedDigit()
         if expanded && (!device.isEmpty || !linked.isEmpty) {
           HStack {
-            if !device.isEmpty { Plot("Whole Mac · GPU busy",palette[0],device,"%",selected:store.selectedLoad?.t,select:pick) }
+            if !device.isEmpty { Plot("Sampled GPU · Busy",palette[0],device,"%",selected:store.selectedLoad?.t,select:pick) }
             if !linked.isEmpty { Plot("Linked processes · GPU time",palette[3],linked,"gpu",selected:store.selectedLoad?.t,select:pick) }
           }.frame(height:141)
-          Text("Linked time includes app rendering and can overlap. See Local AI for named model workers.")
+          Text("The chart covers one accelerator. Linked time includes rendering and can overlap. See Local AI for named workers.")
             .font(.caption).foregroundStyle(soft)
         }
       }
@@ -1091,7 +1229,7 @@ private struct ModelInspector: View {
       ZStack(alignment:.bottom) {
         RoundedRectangle(cornerRadius:4).fill(.white.opacity(0.05)).frame(height:52)
         RoundedRectangle(cornerRadius:4).fill(color.gradient)
-          .frame(height:n == 0 ? 0 : max(2,52*Double(n)/Double(peak)))
+          .frame(height:52*Double(n)/Double(peak))
       }
       Text(v.dimension == 0 ? (i == v.bounds.count ? ">1M" : "≤" + compact(v.bounds[i])) : v.label(i)).lineLimit(1).minimumScaleFactor(0.65)
     }.frame(maxWidth:.infinity).contentShape(Rectangle())
@@ -1307,9 +1445,10 @@ struct HistoryView: View {
     let values = hourly ? p.hours : p.days
     guard let a = values.keys.min(), let b = values.keys.max() else { return [] }
     var result = [(Int, Double)]()
+    let unknown = metricKey != nil || store.value == "Avg output"
     var t = a
     while t <= b && result.count < 10000 {
-      result.append((t, Double(values[t].map(score) ?? (cacheMetric ? -1 : 0))))
+      result.append((t, Double(values[t].map(score) ?? (unknown ? -1 : 0))))
       t = hourly ? t + p.step : midnight(t, 1)
     }
     return result
@@ -1721,7 +1860,7 @@ final class PriceEditor: ObservableObject {
   }
   private func loadPrice() {
     let key = modelID
-    values = (saved[key] ?? PriceBook.defaults[key] ?? PriceBook.newRate).map { String($0) }
+    values = (saved[key] ?? PriceBook.builtIn(key,at:epoch()) ?? PriceBook.newRate).map { String($0) }
     note = ""
   }
   func update(remove:Bool) {

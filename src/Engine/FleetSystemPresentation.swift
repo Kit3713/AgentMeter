@@ -296,6 +296,7 @@ struct FleetSystemPresentation {
           [Self.value(device["busyPct"],"%"),Self.value(device["vramUsedBytes"],"bytes"),
            Self.value(device["vramTotalBytes"],"bytes"),Self.value(device["temperatureC"]," °C"),Self.value(device["powerW"]," W")]
         ])
+        if let scope = device["powerScope"] as? String { notes.append(label + " · " + scope) }
         if let worker = device["workerMemory"] as? Row {
           table(label + " · Worker VRAM",["Measured","Eligible","Memory"],[
             [Self.value(worker["measured"]),Self.value(worker["eligible"]),Self.value(worker["bytes"],"bytes")]

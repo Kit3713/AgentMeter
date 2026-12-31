@@ -64,6 +64,7 @@ struct StorageWork: Codable {
     var departedChildren:Int?
     var endpointsChecked = false
     var incompleteInventory = false
+    var priorIncomplete = false
 
     mutating func add(_ next:StorageWork) {
       if var old = paths[next.id] {
@@ -177,6 +178,7 @@ struct StorageWorkTracker {
   }
   private var prior = [Int:State]()
   private var endpoints:[Endpoint]?
+  private var incompleteSurvey = false
   private var includedChildren = false
   private var last = 0
   private var sessions = [String:String]()
@@ -213,6 +215,7 @@ struct StorageWorkTracker {
     let validPair = last > 0 && advanced && am_process_seconds(seconds) && abs(Double(t-last)-seconds) <= 2
     if !validPair { prior.removeAll(keepingCapacity:true); sessions.removeAll(); jobs.removeAll() }
     var batch = StorageWork.Batch()
+    batch.priorIncomplete = validPair && incompleteSurvey
     guard t > 0, impact.rows.count <= Self.processLimit else {
       batch.incompleteInventory = true
       last = 0
@@ -225,8 +228,10 @@ struct StorageWorkTracker {
     let children = impact.includeChildren != false
     // Discard an ambiguous inventory at both boundaries. A dropped row
     // already counts as missing and cannot also establish a disappearance.
-    batch.incompleteInventory = snapshot.processes.count != impact.rows.count ||
+    batch.incompleteInventory = impact.load.processScopeComplete == false ||
+      snapshot.processes.count != impact.rows.count ||
       (impact.load.linked ?? 0) > impact.rows.count
+    incompleteSurvey = batch.incompleteInventory
     if validPair, !batch.incompleteInventory, let endpoints {
       batch.endpointsChecked = true
       if includedChildren && children { batch.departedChildren = 0 }

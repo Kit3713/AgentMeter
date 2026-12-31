@@ -104,7 +104,32 @@ struct ReleaseCatalog:Codable,Equatable,Sendable {
     merge(stored(),nil,at:now)
   }
 
-  static let packages = ["codex":"@openai/codex","claude":"@anthropic-ai/claude-code","gemini":"@google/gemini-cli"]
+  static let packages = ["codex":"@openai/codex","claude":"@anthropic-ai/claude-code","gemini":"@google/gemini-cli",
+                         "opencode":"@opencode/cli"]
+  static let macCasks:[String:(String,String)] = [
+    "antigravity":("antigravity","antigravity.google"),
+    "antigravity-ide":("antigravity-ide","antigravity.google"),
+    "agy":("antigravity-cli","antigravity.google"),
+    "grok":("grok-build","grok.com"),
+    "claude-desktop":("claude","claude.com"),
+    "chatgpt":("chatgpt","chatgpt.com"),
+    "gemini-desktop":("google-gemini","gemini.google")
+  ]
+  static func comparable(_ id:String,platform:String?) -> Bool {
+    guard ReleaseHTTP.catalogs[id] != nil else { return false }
+    return (macCasks[id] == nil && id != "cursor") || platform == "macOS"
+  }
+
+  static func source(_ id:String) -> String {
+    if macCasks[id] != nil { return "Homebrew cask · macOS" }
+    if packages[id] != nil { return "npm · stable" }
+    if id == "vllm" || id == "mlx-lm" { return "PyPI" }
+    if id == "lmstudio" { return "LM Studio" }
+    if id == "vscode" { return "Microsoft · stable" }
+    if id == "cursor" { return "Cursor · macOS arm64" }
+    return "GitHub Releases"
+  }
+
   /// Parse only the fields needed for an update comparison. Publisher text,
   /// links and message bodies never enter the interface.
   mutating func accept(_ key:String,data:Data) {
@@ -117,7 +142,40 @@ struct ReleaseCatalog:Codable,Equatable,Sendable {
       if ReleaseVersion.components(result) != nil { versions[key] = result }
       return
     }
+    if key == "vscode" {
+      guard let list = try? JSONSerialization.jsonObject(with:data) as? [String], list.count <= 4096,
+            let value = list.first,ReleaseVersion.components(value)?.count == 3,
+            list.allSatisfy({ entry in
+              if let order = ReleaseVersion.compare(entry,value) { return order <= 0 }
+              // Legacy 0.x entries have suffixes even in the stable feed.
+              // They cannot supply the first (current) publication.
+              return entry.utf8.count <= 36 && entry.range(of:#"\A0\.[0-9]{1,6}\.[0-9]{1,6}-(?:preview|release)\z"#,options:.regularExpression) != nil
+            }) else { return }
+      versions[key] = value
+      return
+    }
     guard let json = try? JSONSerialization.jsonObject(with:data) as? ObjectMap else { return }
+    if let (token,publisher) = Self.macCasks[key] {
+      guard json["token"] as? String == token, json["tap"] as? String == "homebrew/cask",
+            let disabled = json["disabled"] as? NSNumber,isBoolean(disabled),!disabled.boolValue,
+            let retired = json["deprecated"] as? NSNumber,isBoolean(retired),!retired.boolValue,
+            let site = json["homepage"] as? String,let url = URL(string:site),
+            url.scheme == "https",url.host == publisher,url.user == nil,url.password == nil,url.port == nil,
+            let raw = json["version"] as? String, raw.utf8.count <= 90,
+            raw.range(of:#"\A[0-9]+(?:\.[0-9]+){1,3}(?:,[0-9a-f]{1,64})?\z"#,options:.regularExpression) != nil,
+            let value = raw.split(separator:",").first, let version = DeveloperTools.version(String(value)) else { return }
+      versions[key] = version
+      return
+    }
+    if key == "cursor" {
+      guard let text = json["downloadUrl"] as? String, let url = URL(string:text),
+            url.scheme == "https",url.host == "downloads.cursor.com",url.user == nil,url.password == nil,url.port == nil,
+            let hash = json["commitSha"] as? String, hash.utf8.count == 40,
+            hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+            let raw = json["version"] as? String,ReleaseVersion.components(raw)?.count == 3 else { return }
+      versions[key] = raw
+      return
+    }
     if let expected = Self.packages[key] {
       guard json["name"] as? String == expected, let v = json["version"] as? String,
             ReleaseVersion.components(v)?.count == 3 else { return }

@@ -171,7 +171,7 @@ enum FleetDisplay {
         "id":alias,"machineID":host["machineID"] ?? NSNull(),"role":host["role"] ?? "observer",
         "cells":[alias,state.replacingOccurrences(of:"-",with:" ").capitalized,route,installed,
                          (host["role"] as? String ?? "observer").capitalized],
-        "detail":origin + "\n" + identity + "  ·  " + access, "actions":hostActions(host, policy:policy)
+        "detail":origin + "\n" + identity + "  ·  " + access, "actions":hostActions(host, policy:policy,now:now)
       ])
     }
     var grants = [Fields]()
@@ -197,7 +197,7 @@ enum FleetDisplay {
         actions.append(form("Check request status",["status",name,request],
                             "Read the current state of this request from " + name + "."))
         if outcome == "verified", !FleetStorageAction.oneShot(kind), kind.scope != .archiveControl, kind != .restoreFinance,
-           ![.updateIndex,.backupIndex,.pollIncidents,.incidentUnack,.incidentClear,.clearHealth].contains(kind) {
+           ![.updateIndex,.backupIndex,.pollIncidents,.incidentUnack,.incidentClear,.clearHealth,.updateTool].contains(kind) {
           actions.append(form("Review recovery",["recover",name,request],
                               "Request a new preview to reverse this verified operation on " + name + "."))
         }
@@ -242,6 +242,9 @@ enum FleetDisplay {
                        field("Maximum role","--role",default:"observer",choices:roles),
                        field("Permissions","--allow",default:"history"),
                        field("Hours","--hours",default:"24",choices:["1","4","24","72","168","720"])]))
+    forms.append(form("Grant reviewed tool updates",["grant","--role","administrator","--allow","insights,tool-updates"],
+                      "Replace this controller’s permissions. Allow Insights and reviewed launches of supported tool updaters. They may download and install software.",
+                      [field("Controller ID"),field("Hours","--hours",default:"1",choices:["1","4","24"])]))
     forms.append(form("Grant read-only history",["grant","--role","observer"],
                       "Replace one controller’s permissions with read-only history access. Use a dedicated restricted SSH key. " + privacy,
                       [field("Controller ID"),
@@ -293,7 +296,7 @@ enum FleetDisplay {
     return forms
   }
 
-  private static func hostActions(_ host: Fields, policy: FleetPolicy?) -> [Fields] {
+  private static func hostActions(_ host: Fields, policy: FleetPolicy?,now:Int) -> [Fields] {
     guard let alias = host["host"] as? String else { return [] }
     let device = policy?.devices[alias.lowercased()]
     var forms = [Fields]()
@@ -306,6 +309,16 @@ enum FleetDisplay {
         var pinned = value
         if (value["arguments"] as? [String])?.first == "preview" { pinned["expectedTarget"] = device.machineID }
         return pinned
+      }
+      if device.role == .administrator {
+        let tools = FleetToolUpgrade.availableTools(machine:device.machineID,now:now)
+        if let first = tools.first {
+          var review = form("Review a tool update",["preview",alias,"update-tool"],
+                            FleetChange(operation:.updateTool).description,
+                            [field("Installed tool",default:first,choices:tools,labels:DeveloperDiagnostics.names)])
+          review["expectedTarget"] = device.machineID
+          forms.append(review)
+        }
       }
       let permitted = device.synchronization.permitsDetails
       forms.append(form("Synchronize history",["sync",alias,"--expected-id",device.machineID],
@@ -382,7 +395,11 @@ enum FleetDisplay {
         }
       }
       if let before = value["before"] as? String, let after = value["after"] as? String {
-        if value["operation"] as? String == "hardware-cost" {
+        if value["operation"] as? String == "update-tool", let tool = value["value"] as? String {
+          lines.append((DeveloperDiagnostics.names[tool] ?? tool) + "  ·  Installed " + before)
+          lines.append("Updater  " + after + "  ·  " + phase)
+          if let note = value["note"] as? String { lines.append(note) }
+        } else if value["operation"] as? String == "hardware-cost" {
           lines.append(FleetFinanceAction.hardwareLabel(before) + "  →  " +
                        FleetFinanceAction.hardwareLabel(after) + "  ·  " + phase)
         } else if value["operation"] as? String == "power-calibration" {

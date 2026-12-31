@@ -84,6 +84,48 @@ final class StorageTests: XCTestCase {
     }
   }
 
+  func testDuplicateOrContradictoryWriterGroupsNeverReplaceMeasuredBytes() throws {
+    try isolated { _ in
+      var value = sample(now).storageReading()
+      let valid = try XCTUnwrap(value.storage)
+      XCTAssertTrue(valid.consistentWriters(value))
+      let client = try XCTUnwrap(valid.writers.first { !$0.child })
+      value.storage?.writers = [client,client]
+      XCTAssertEqual(value.storage?.consistentWriters(value),false)
+      var excess = client
+      excess.read = 100
+      value.storage?.writers = [excess]
+      XCTAssertEqual(value.storage?.consistentWriters(value),false)
+      try saved([value])
+      let report = try storageRequest(["--since","1h"])
+      XCTAssertEqual(try summary(report)["aiWriteBytes"] as? Int,36)
+      XCTAssertEqual(report["writersLimited"] as? Bool,true)
+      XCTAssertEqual((report["writers"] as? [ObjectMap])?.count,0)
+    }
+  }
+
+  func testOverlapIsRejectedBeforeRollupAndAcrossCommits() throws {
+    try isolated { root in
+      var window = StorageWindow()
+      window.observe(sample(now-40),profile:root,capacity:false)
+      window.observe(sample(now-32,disk:999),profile:root,capacity:false)
+      window.observe(sample(now-22),profile:root,capacity:false)
+      window.flush(capacity:false)
+      XCTAssertEqual(window.pending.map(\.diskWrite),[100,100])
+      window.committed()
+      window.observe(sample(now-14,disk:999),profile:root,capacity:false)
+      window.observe(sample(now-4,seconds:10.5),profile:root,capacity:false)
+      window.flush(capacity:false)
+      XCTAssertEqual(window.pending.map(\.diskWrite),[100])
+      var totals = StorageTotals(now-60..<now+1)
+      let short = sample(now,seconds:0.8).storageReading()
+      XCTAssertTrue(try totals.append(short))
+      XCTAssertFalse(try totals.append(short))
+      XCTAssertEqual(totals.hostWrite,100)
+      XCTAssertTrue(totals.partial)
+    }
+  }
+
   func testSleepDiscontinuityBusyWriterAndProfileIsolation() throws {
     try isolated { root in
       var window = StorageWindow()

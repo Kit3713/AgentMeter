@@ -20,15 +20,26 @@ enum DeveloperDiagnostics {
     See the update command for Update Center and release IDs. Set aside a version
     for 24 hours with --defer or bring it back with --restore.
     """
-  static let tools = ["claude","codex","gemini","ollama","llama.cpp","lmstudio","vllm","mlx-lm"]
+  static let legacyTools = ["claude","codex","gemini","ollama","llama.cpp","lmstudio","vllm","mlx-lm"]
+  static let tools = legacyTools + ["agy","grok","antigravity","antigravity-ide","chatgpt","codex-desktop",
+                                   "claude-desktop","gemini-desktop","cursor","windsurf","zed","vscode",
+                                   "gpt4all","opencode","copilot"]
   static let names = ["claude":"Claude Code","codex":"Codex CLI","gemini":"Gemini CLI","ollama":"Ollama",
-                      "llama.cpp":"llama.cpp","lmstudio":"LM Studio","vllm":"vLLM","mlx-lm":"MLX LM"]
+                      "llama.cpp":"llama.cpp","lmstudio":"LM Studio","vllm":"vLLM","mlx-lm":"MLX LM",
+                      "agy":"Antigravity CLI","grok":"Grok CLI","antigravity":"Antigravity",
+                      "antigravity-ide":"Antigravity IDE","chatgpt":"ChatGPT","codex-desktop":"Codex Desktop",
+                      "claude-desktop":"Claude Desktop","gemini-desktop":"Gemini Desktop","cursor":"Cursor",
+                      "windsurf":"Windsurf","zed":"Zed","vscode":"Visual Studio Code",
+                      "gpt4all":"GPT4All","opencode":"OpenCode","copilot":"GitHub Copilot CLI"]
   static let fields:Set<String> = ["schema","asOf","platform","version","tools","system","counters"]
   static let sizes:Set<String> = ["physicalBytes","availableBytes","swapBytes","diskAvailable","diskCapacity"]
   static let metrics:Set<String> = ["systemCPUPercent","systemGPUPercent"]
   static func safeVersion(_ s:String) -> Bool {
     s.utf8.count <= 44 && s.range(of:#"\A[bv]?[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}(?:-(?:rc|alpha|beta|dev|preview)\.?[0-9]{0,6})?\z"#,
                               options:.regularExpression) != nil
+  }
+  static func validInstallation(_ id:String,_ value:String) -> Bool {
+    tools.contains(id) && (safeVersion(value) || (["agy","grok"].contains(id) && value == "Unknown"))
   }
   static func capture(now:Int) -> ObjectMap {
     var row:ObjectMap = ["schema":1,"asOf":now,"platform":FleetInspection.platformName,"version":AM_VERSION]
@@ -50,7 +61,7 @@ enum DeveloperDiagnostics {
       observed["systemCPUPercent"] = MachineReport.cpu(load.systemCPU)
       observed["systemGPUPercent"] = MachineReport.cpu(load.systemGPUPercent)
     }
-    row["tools"] = versions.filter { tools.contains($0.key) && safeVersion($0.value) }
+    row["tools"] = versions.filter { validInstallation($0.key,$0.value) }
     row["counters"] = observed
     return row
   }
@@ -62,7 +73,7 @@ enum DeveloperDiagnostics {
           let platform = doc["platform"] as? String, ["macOS","Linux","Windows"].contains(platform),
           let version = doc["version"] as? String, FleetID.validVersion(version),
           let versions = doc["tools"] as? [String:String],
-          versions.allSatisfy({ tools.contains($0.key) && safeVersion($0.value) }),
+          versions.allSatisfy({ validInstallation($0.key,$0.value) }),
           let info = doc["counters"] as? ObjectMap else { return nil }
     for (key,value) in info {
       guard let n = QuotaPolicy.number(value) else { return nil }
@@ -117,8 +128,11 @@ enum DeveloperDiagnostics {
     if let system = DeveloperSystem.checked(value["system"]) {
       rows += system.rows
     }
-    if let t = counters["observed"] as? Int {
-      add("Collector","Resource sample",duration(max(0,now-t)) + " old","At the time of this check",now-t > 90 ? "unknown":"ok")
+    let observed = counters["observed"] as? Int
+    let current = ExecutionSnapshot.state(observed,now:now) == "fresh"
+    if let t = observed {
+      let label = t > now+5 ? "Clock mismatch" : duration(max(0,now-t)) + " old"
+      add("Collector","Resource sample",label,"At the time of this check",current ? "ok":"unknown")
     } else {
       add("Collector","Resource sample","Unavailable","Open the dashboard or start fleet watch with history.","unknown")
     }
@@ -130,15 +144,23 @@ enum DeveloperDiagnostics {
     if let available = counters["availableBytes"] as? Int {
       let physical = counters["physicalBytes"] as? Int
       let low = physical.map { $0 > 0 && Double(available)/Double($0) < 0.05 } ?? false
-      let kind = value["platform"] as? String == "macOS" ? "Free + inactive estimate" : "Reported available"
-      add("System","Available memory",bytes(available),kind + (physical == nil ? "" : " · \(bytes(physical)) installed"),low ? "warning":"info")
+      let kind = ResourceMemoryBasis(platform:value["platform"] as? String ?? "").available
+      let capacity = physical.flatMap { $0 > 0 ? Double($0)/1_073_741_824 : nil }
+      let total = capacity.map { " · " + $0.formatted(.number.precision(.fractionLength(0...2))) + " GiB total" } ?? ""
+      let status = current && capacity != nil ? (low ? "warning":"info") : "unknown"
+      add("System","Available memory",bytes(available),kind + total + (current ? "" : " · No current sample"),status)
     }
-    if let n = counters["swapBytes"] as? Int { add("System","Swap in use",bytes(n),"Check memory pressure before starting another build.") }
+    if let n = counters["swapBytes"] as? Int {
+      add("System","Swap in use",bytes(n),"Check memory pressure before starting another build.",current ? "info":"unknown")
+    }
     let hints = ["Version checks use public release catalogs. Managed channels can lag behind a public release.",
                  "Missing metadata does not prove a tool is absent. Only the selected machine supplies installed versions."]
     let availability = catalog.isEmpty ? "Releases unchecked" :
       (updates == 1 ? "1 update found" : "\(updates) updates found")
-    return ["title":"Developer checks","summary":"\(installed.count) AI tools verified · " + availability,
+    let verified = installed.values.filter(safeVersion).count
+    let inventory = "\(installed.count) AI " + (installed.count == 1 ? "tool":"tools") + " detected"
+    let versions = verified == installed.count ? "" : " · \(verified) with a known version"
+    return ["title":"Developer checks","summary":inventory + versions + " · " + availability,
             "source":(value["platform"] as? String ?? "Reporter") + " · " + dateAt(at).formatted(date:.abbreviated,time:.shortened),
             "rows":rows,"notes":hints]
   }

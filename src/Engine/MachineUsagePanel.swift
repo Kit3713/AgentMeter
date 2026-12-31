@@ -539,11 +539,12 @@ private extension MachineUsagePanel {
     }
     table("Forecast and local costs",["Measurement","Value","Basis"],estimates)
     let plans = subscriptions["plans"] as? [Row] ?? []
+    let costs = FinanceDisplay()
     table("Subscriptions",["Plan","Monthly fee","Available / accounts","Tokens","API equivalent"],
           plans.map { plan in
             let accounts = Self.value(plan["availableAccounts"]) + " / " + Self.value(plan["accounts"])
             return [Self.masked(plan["id"],"Plan"),Self.price(plan["monthlyUSD"]),accounts,
-                    Self.value(plan["tokens"]),Self.price(plan["estimatedUSD"])]
+                    Self.value(plan["tokens"]),costs.planEstimate(plan)]
           })
     var windows = [[String]]()
     var paceRows = [Row]()

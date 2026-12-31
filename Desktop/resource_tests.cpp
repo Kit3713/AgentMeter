@@ -202,6 +202,51 @@ static int resourceBridge(const QString &directory)
     return 0;
 }
 
+// No system probes, user files or dashboard settings are needed here.
+static int performanceCounterFixtures()
+{
+    const QJsonObject reference{{"cores",16}};
+    CHECK(sampledCores(reference)==16);
+    Processes before{{10,{"codex",1,1,800}},{11,{"tool",2,2,800}}};
+    before[11].parent=10;
+    before=attributeProcesses(before,900,true);
+    auto current=before;
+    current[10].seconds+=1;
+    current[11].seconds+=3;
+    const auto sum=rates(before,current,2,sampledCores(reference));
+    CHECK(sum["cpuPctRaw"]==12.5 && sum["memoryBytes"]==1600);
+    CHECK(pairedProcess(before[11],current[11],2));
+    current[11].ownerBirth++;
+    CHECK(!pairedProcess(before[11],current[11],2));
+    CHECK(rates(before,current,2,16)["cpuPctRaw"]==3.125);
+    current[11].memory=INT64_MAX;
+    CHECK(rates(before,current,2,16)["memoryBytes"].isNull());
+    HostCounters start,end;
+    start.cpuBusy=100;
+    start.cpuTotal=200;
+    start.logicalCores=end.logicalCores=16;
+    end.cpuBusy=125;
+    end.cpuTotal=300;
+    end.physical=1024;
+    end.available=0;
+    auto values=sum;
+    attachHost(values,start,end,2);
+    CHECK(values["systemCPUPercent"]==25 && values["availableBytes"]==0);
+    end.logicalCores=8;
+    attachHost(values,start,end,2);
+    CHECK(!values.contains("systemCPUPercent"));
+    end.logicalCores=16;
+    end.cpuBusy=201;
+    end.available=1025;
+    attachHost(values,start,end,2);
+    CHECK(!values.contains("systemCPUPercent") && !values.contains("availableBytes"));
+    CHECK(am_mac_vm_available(5,3,2,2,16384,16*16384)==8*16384);
+    CHECK(am_mac_vm_available(5,3,2,UINT64_MAX,16384,16*16384)==-1);
+    CHECK(am_mac_vm_available(5,3,UINT64_MAX,2,16384,16*16384)==-1);
+    CHECK(am_process_interval(.7,-1)==0 && am_process_interval(.7,0)==.7);
+    return 0;
+}
+
 static int processAttribution()
 {
 #ifdef Q_OS_WIN
@@ -422,6 +467,8 @@ static int refreshPolicy()
 int main(int argc,char **argv)
 {
     QCoreApplication app(argc,argv);
+    CHECK(performanceCounterFixtures()==0);
+    if (app.arguments().contains("--counter-fixtures")) return 0;
     QTemporaryDir dir;
     CHECK(dir.isValid());
     if (app.arguments().contains("--watch-history")) return storageWatchHistory(dir.path());
@@ -565,6 +612,7 @@ int main(int argc,char **argv)
     CHECK(snapshot.widgetComparison["rows"][2]["labels"][0]=="$0.06");
     CHECK(summary.value("periods")[0]["total"]==202001);
     CHECK(qAbs(summary.value("periods")[0]["cost"]["Claude Haiku 5.5"].toDouble()-.05760005)<1e-10);
+    snapshot.engineImpact={}; // The first scan has no paired resource interval.
     auto report=Fleet::report(snapshot,"lab",1.0);
     report["linked"]=0;report["measured"]=0;
     CHECK(QDir().mkpath(dir.filePath("ssh")) && QDir().mkpath(dir.filePath("share")));

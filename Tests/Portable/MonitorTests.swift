@@ -37,6 +37,11 @@ final class MonitorTests: IndexFixture {
         XCTAssertEqual((value["today"] as? ObjectMap)?["total"] as? Int,40)
         XCTAssertEqual(value["projectedHour"] as? Int,60)
       }
+      for args in [["tokens"],["summary"]] {
+        let output = try EngineRouter.output(args,result:EngineRouter.query(args,now:clock))
+        XCTAssertTrue(output.contains("previous hour 60"))
+        XCTAssertFalse(output.contains("next hour"))
+      }
       let arrived = try project(clock+1)
       let changed = try XCTUnwrap(arrived["meter"] as? ObjectMap)
       XCTAssertEqual((changed["today"] as? [ObjectMap])?.first?["fresh"] as? Int,47)
@@ -48,6 +53,25 @@ final class MonitorTests: IndexFixture {
       XCTAssertEqual(updated["projectedHour"] as? Int,70)
       let latest = try EngineRouter.query(["history","1d","--json"],now:clock+18)
       XCTAssertEqual((latest["rows"] as? [ObjectMap])?.compactMap { $0["total"] as? Int },[47,23,0,0,0,0,200])
+    }
+  }
+
+  func testCrossingMidnightCannotRelabelTodaysCountsWhileSnapshotStillFresh() throws {
+    try isolated { _ in
+      let end = midnight(now)
+      let h = History()
+      h.tick(end-1)
+      h.record("fixture",0,"model","CX-session",end-1,Counts(fresh:105))
+      try JSONEncoder().encode(h.snapshot().meter).write(to:cache)
+      for verb in ["summary","-q"] {
+        let result = try EngineRouter.query([verb,"--json"],now:end+1)
+        XCTAssertTrue(result["totalToday"] is NSNull)
+        XCTAssertTrue(result["busy"] is NSNull)
+        XCTAssertEqual(result["stale"] as? Bool,true)
+      }
+      for verb in ["tokens","agents","brief","history","claude"] {
+        XCTAssertThrowsError(try EngineRouter.query([verb,"--json"],now:end+1))
+      }
     }
   }
 

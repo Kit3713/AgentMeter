@@ -106,12 +106,15 @@ enum DiagnosticsCommand {
           : "Verify the reporter clock, last successful sample and polling route.",
         evidence: ["state": host.state, "freshForSeconds": 150]))
       if reachable, let age, age <= 150 {
-        fresh += 1
         var resources = IncidentResources(period, host: host.id, identity: host.key,
                                           windows: host.platform?.lowercased() == "windows")
         for point in host.history { resources.remote(point) }
         let before = scan.checks.count
         let signals = resources.evaluate(&scan)
+        if signals.values.contains(where: { signal in
+          guard let evidence = signal as? ObjectMap, let last = evidence["lastAt"] as? Int else { return false }
+          return last >= period.at - 150
+        }) { fresh += 1 }
         if scan.checks.count == before { insufficient += 1 }
         if options.details { summary["resources"] = signals }
         if options.host != nil { try IncidentFleetUsage.load(host, into: &scan) }
@@ -119,7 +122,7 @@ enum DiagnosticsCommand {
       summaries.append(summary)
     }
     guard options.host == nil || !summaries.isEmpty else { throw EngineFailure("Unknown fleet host.", 2) }
-    scan.coverage["hosts"] = summaries.count
+    scan.coverage["hosts"] = summaries.filter { $0["state"] as? String != "revoked" }.count
     scan.coverage["freshResources"] = fresh
     if insufficient > 0 {
       scan.gaps.insert("Insufficient resource history on \(insufficient) reporting machine(s).")
@@ -153,11 +156,14 @@ enum DiagnosticsCommand {
         continue
       }
       guard agent.jobsPartial != true, let impact = live.impact, impact.includeChildren != false,
+            impact.load.processScopeComplete != false, impact.load.sampleSkew != true,
+            (impact.load.linked ?? impact.rows.count) <= live.processes.count,
             (0.1...95).contains(impact.load.seconds) else { continue }
       let load = impact.load
       for job in jobs.prefix(256) {
         guard job.start > 0, let row = live.process(for: job, owner: agent),
-              let born = row.born, !parents.contains(row.id), let cpu = row.cpu, cpu.isFinite, cpu >= 0,
+              let born = row.born, !parents.contains(row.id), row.taskIOPartial != true,
+              let cpu = row.cpu, cpu.isFinite, cpu >= 0,
               let read = row.read, let written = row.written, read >= 0, written >= 0 else { continue }
         let age = meter.updated - job.start
         let idle = cpu < 0.5 && read == 0 && written == 0

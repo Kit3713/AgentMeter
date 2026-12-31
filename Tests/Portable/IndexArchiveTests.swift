@@ -67,6 +67,7 @@ final class IndexArchiveTests: IndexFixture {
         BEGIN SELECT raise(ABORT,'fixture'); END;
         """)
       let new = event(now)
+      XCTAssertThrowsError(try writer.save([("new",new)],changes:["file":1],samples:[]))
       XCTAssertThrowsError(try writer.save([("new",new)],changes:["file":2],samples:[]))
       let reader = try Archive()
       XCTAssertEqual(try reader.positions()["file"],1)
@@ -76,6 +77,68 @@ final class IndexArchiveTests: IndexFixture {
       try writer.save([("new",new),("new",new)],changes:["file":2],samples:[])
       XCTAssertEqual(try reader.positions()["file"],2)
       XCTAssertEqual(try facts(reader).count,2)
+    }
+  }
+
+  func testReplaySkipsUnchangedCursorsAndKeepsRealCoverageTime() throws {
+    try isolated { _ in
+      let writer = try Archive(write:true)
+      let positions = Dictionary(uniqueKeysWithValues:(0..<120).map { ("cursor-\($0)",1000+$0) })
+      try writer.save([],changes:positions,samples:[],index:IndexResult(now:now-5))
+      let rowID = try XCTUnwrap(writer.scalar("SELECT rowid FROM cursors WHERE key='cursor-3'"))
+      let generation = try writer.generation()
+      let changes = try writer.scalar("SELECT total_changes()")
+      try writer.save([],changes:positions,samples:[],index:IndexResult(now:now-4))
+      XCTAssertEqual(try writer.scalar("SELECT total_changes()"),changes)
+      XCTAssertEqual(try writer.generation(),generation)
+      XCTAssertEqual(try writer.settings()["lastIndexed"],now-5)
+
+      var moved = positions
+      moved["cursor-3"] = 2003
+      try writer.save([],changes:moved,samples:[],index:IndexResult(now:now-3))
+      XCTAssertEqual(try writer.positions(),moved)
+      XCTAssertEqual(try writer.scalar("SELECT rowid FROM cursors WHERE key='cursor-3'"),rowID)
+      XCTAssertGreaterThan(try writer.generation(),generation)
+      XCTAssertNil(try writer.dirtyStart(since:generation))
+      XCTAssertEqual(try writer.settings()["lastIndexed"],now-3)
+
+      // Rotation may rewind a file. A malformed older NULL position still
+      // needs a real update even if its integer accessor would read zero.
+      try writer.run("INSERT INTO cursors(key,pos) VALUES('old',NULL)")
+      try writer.save([],changes:["cursor-3":0,"old":0],samples:[],index:IndexResult(now:now-2))
+      XCTAssertEqual(try writer.scalar("SELECT pos FROM cursors WHERE key='old'"),0)
+      XCTAssertEqual(try writer.scalar("SELECT pos FROM cursors WHERE rowid=\(rowID)"),0)
+      XCTAssertEqual(try writer.settings()["lastIndexed"],now-2)
+
+      // A new event or a coverage change remains meaningful on a replay.
+      try writer.save([("event",event(now-1))],changes:["cursor-3":0],samples:[],index:IndexResult(now:now-1))
+      XCTAssertEqual(try writer.settings()["lastIndexed"],now-1)
+      var partial = IndexResult(now:now)
+      partial.unreadable = 1
+      try writer.save([],changes:["cursor-3":0],samples:[],index:partial)
+      XCTAssertEqual(try writer.settings()["lastIndexed"],now)
+      XCTAssertEqual(try writer.settings()["partial"],1)
+    }
+  }
+
+  func testRepeatedHelperConflictPreservesAmbiguityWithoutAnotherMutation() throws {
+    try isolated { _ in
+      let writer = try Archive(write:true)
+      let original = (1,"h","CC-room","worker")
+      let other = (1,"h","CC-other","worker")
+      try writer.save([("h",event(now-5,source:1,session:"CC-room"))],changes:[:],samples:[],
+                      helperLinks:[original])
+      let initial = try writer.generation()
+      try writer.save([],changes:[:],samples:[],helperLinks:[other])
+      XCTAssertEqual(try writer.dirtyStart(since:initial),now-5)
+      let generation = try writer.generation()
+      let changes = try writer.scalar("SELECT total_changes()")
+      try writer.save([],changes:[:],samples:[],helperLinks:[original,other])
+      XCTAssertEqual(try writer.scalar("SELECT total_changes()"),changes)
+      XCTAssertEqual(try writer.generation(),generation)
+      let restored = try XCTUnwrap(facts(writer).first)
+      XCTAssertEqual(restored.helperAmbiguous,true)
+      XCTAssertNil(restored.helper)
     }
   }
 
@@ -266,6 +329,50 @@ extension IndexArchiveTests {
       }) { XCTAssertTrue($0 is End) }
       XCTAssertEqual(times,[now-3])
       XCTAssertEqual(try db.loads(now-3,now-1).map(\.t),[now-3,now-2])
+    }
+  }
+
+  func testMachinePayloadMustMatchItsIndexedTimestampForEveryReader() throws {
+    try isolated { _ in
+      let writer = try Archive(write:true)
+      let samples = [now-100,now-2].map {
+        Load(t:$0,seconds:1,cores:8,physical:1024,systemCPU:nil,swap:nil,thermal:"Unknown",
+             diskRead:nil,diskWrite:64,direct:nil,children:nil,other:nil,visible:3,sampled:2)
+      }
+      try writer.save([],changes:[:],samples:samples)
+      try writer.run("""
+        INSERT INTO machine(t,data) SELECT \(now-4),data FROM machine WHERE t=\(now-100);
+        INSERT INTO machine(t,data) SELECT \(now-3),data FROM machine WHERE t=\(now-2);
+        """)
+      let reader = try Archive()
+      XCTAssertEqual(try reader.loads(now-5,now).map(\.t),[now-2])
+      for request in [StorageEvidence.Detail.all,.work,.totals] {
+        var times = [Int]()
+        try reader.visitLoads(now-5,now,storage:request,detailIn:now-3..<now) { times.append($0.t) }
+        XCTAssertEqual(times,[now-2])
+      }
+      XCTAssertEqual(try reader.scalar("SELECT count(*) FROM machine"),4)
+    }
+  }
+
+  func testQuotaPayloadMustMatchBothIndexedTimeAndWindow() throws {
+    try isolated { _ in
+      let writer = try Archive(write:true)
+      let short = Sample(provider:1,minutes:300,used:27,reset:now+3600,time:now-100,profileKey:"CC")
+      let weekly = Sample(provider:1,minutes:10080,used:50,reset:now+7200,time:now-2)
+      try writer.save([],changes:[:],samples:[],quotas:[short,weekly])
+      try writer.run("""
+        INSERT INTO quota_samples(src,minutes,t,data)
+          SELECT src,minutes,\(now-4),data FROM quota_samples WHERE t=\(now-100);
+        INSERT INTO quota_samples(src,minutes,t,data)
+          SELECT src,300,t,data FROM quota_samples WHERE t=\(now-2);
+        """)
+      let reader = try Archive()
+      let recent = try reader.quotaSamples(now-5,now)
+      XCTAssertEqual(recent.map(\.minutes),[10080])
+      XCTAssertEqual(recent.map(\.time),[now-2])
+      XCTAssertEqual(try reader.quotaSamples(now-100,now).map(\.used),[27,50])
+      XCTAssertEqual(try reader.scalar("SELECT count(*) FROM quota_samples"),4)
     }
   }
 }

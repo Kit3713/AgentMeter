@@ -32,11 +32,30 @@ struct FleetRequest: Codable, Equatable {
   // Requested only on an explicit per-app privacy check. Older hosts
   // ignore this field and supply their existing developer report.
   var aiPrivacy:Bool?
+  // Request updater metadata only for an administrator's direct inventory.
+  var toolUpdates:Bool?
+  // Only for a reviewed remote updater. The reporter compares this copy
+  // of the exact prepared operation with its independently stored ticket.
+  var toolApproval:FleetToolUpgrade.Approval?
+  var toolReview:FleetTicket?
   var wantsDetails: Bool { details == true }
 
   var valid: Bool {
     guard schema == 1, (1...4_102_444_800).contains(at),
           [id, actor, target].allSatisfy(FleetID.valid) else { return false }
+    if let toolReview {
+      guard kind == .apply, toolReview.change.operation == .updateTool, toolReview.valid,
+            toolReview.id == id, toolReview.actor == actor, toolReview.target == target,
+            toolReview.phase == .prepared, toolReview.issued <= at+10, toolReview.expires > at,
+            let toolApproval, toolApproval.until >= toolReview.expires,
+            toolApproval.grant == toolReview.grant, toolApproval.installed == toolReview.effect.before,
+            toolApproval.method == toolReview.effect.after else { return false }
+    }
+    if let toolApproval {
+      guard actor != target, let item = change ?? toolReview?.change, item.operation == .updateTool,
+            (kind == .preview || (kind == .apply && toolReview != nil)),
+            let tool = item.value, toolApproval.valid(tool:tool,at:at) else { return false }
+    } else if change?.operation == .updateTool || toolReview != nil { return false }
     if kind == .inspect {
       guard let tool, tool.valid(at:at) else { return false }
       if let quotaPace {
@@ -52,6 +71,9 @@ struct FleetRequest: Codable, Equatable {
       if let aiPrivacy {
         guard aiPrivacy, inspectionFormat == .expanded, tool.name == .doctor else { return false }
       }
+      if let toolUpdates {
+        guard toolUpdates, inspectionFormat == .expanded, tool.name == .doctor else { return false }
+      }
       if let energyBudget {
         guard energyBudget, inspectionFormat == .expanded, tool.supportsEnergyBudget else { return false }
       }
@@ -62,7 +84,7 @@ struct FleetRequest: Codable, Equatable {
         && !usage && details == nil
     }
     guard tool == nil, inspectionFormat == nil, quotaPace == nil, resourceScope == nil,
-          retainedStorage == nil, energyBudget == nil, aiPrivacy == nil else { return false }
+          retainedStorage == nil, energyBudget == nil, aiPrivacy == nil, toolUpdates == nil else { return false }
     if kind == .sync {
       guard let since, let until, since >= 0, until > since,
             until <= at, until - since <= 86_400, since % 60 == 0, until % 60 == 0 else { return false }
@@ -157,6 +179,10 @@ struct FleetResponse: Codable {
     if request.kind == .preview {
       guard item.phase == .prepared, item.issued == at,
             item.expires > now, item.instance == nil else { return false }
+      if let approval = request.toolApproval {
+        guard item.grant == approval.grant, item.effect.before == approval.installed, item.effect.after == approval.method,
+              item.expires <= approval.until else { return false }
+      }
       if let change = request.change { return item.change == change }
       return request.recover != nil
     }
@@ -254,9 +280,11 @@ enum FleetExchange {
   }
 
   static func execute(_ options: FleetControlCommand.Options, now: Int,
-                      transport: Transport = send, runtime: FleetRuntime = .local) throws -> [String:Any] {
+                      transport: Transport = send, runtime: FleetRuntime = .local,
+                      expectedUpgrade:FleetTicket? = nil) throws -> [String:Any] {
     guard let name = options.positional.first else { throw EngineFailure(FleetControlCommand.help) }
     let action = options.action
+    if expectedUpgrade != nil && action != "apply" { throw FleetOperator.changed }
     let destination = try Destination(name, now:now, mutation:action != "status")
     let actor = destination.actor, target = destination.target
     let journal = try FleetJournal()
@@ -289,12 +317,15 @@ enum FleetExchange {
       if let watch = change.timerWatch, let host = destination.report, !watch.supported(on:host.platform) {
         throw EngineFailure("Windows reports process transfers that can include network traffic. Choose host-writes for disk activity.",2)
       }
-      request = FleetRequest(kind:.preview, id:FleetID.make(), actor:actor, target:target, at:now, change:change)
+      let approval = op == .updateTool ? try FleetToolUpgrade.approval(destination,change:change,now:now) : nil
+      request = FleetRequest(kind:.preview, id:FleetID.make(), actor:actor, target:target, at:now,
+                             change:change,toolApproval:approval)
     case "recover", "apply", "status":
       try options.check(2, change:action == "apply")
       let id = options.positional[1]
       guard FleetID.valid(id), action != "apply" || options.apply else { throw EngineFailure(FleetControlCommand.help) }
       let stored = try journal.plan(id, binding:binding)
+      if let expectedUpgrade, expectedUpgrade != stored { throw FleetOperator.changed }
       guard stored.actor == actor, stored.target == target, destination.role.maximum.contains(stored.change.operation.scope)
         else { throw FleetOperator.denied }
       if action == "recover" {
@@ -308,7 +339,11 @@ enum FleetExchange {
           }
         }
         prior = stored
-        request = FleetRequest(kind:action == "apply" ? .apply : .status,id:id,actor:actor,target:target,at:now)
+        let upgrade = action == "apply" && stored.change.operation == .updateTool
+        let approval = upgrade ? try FleetToolUpgrade.approval(destination,change:stored.change,now:now) : nil
+        request = FleetRequest(kind:action == "apply" ? .apply : .status,id:id,actor:actor,target:target,at:now,
+                               toolApproval:approval,toolReview:upgrade ? stored:nil)
+        guard request.valid else { throw FleetOperator.changed }
       }
     default: throw EngineFailure(FleetControlCommand.help)
     }

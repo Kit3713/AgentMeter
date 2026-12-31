@@ -49,6 +49,7 @@ class Disclosure final : public QAbstractButton {
     QBoxLayout *line=new QBoxLayout(QBoxLayout::LeftToRight,this);
     QLabel *badge;
     const bool expandable;
+    bool hitButton(const QPoint &point) const override { return rect().contains(point); }
     void resizeEvent(QResizeEvent *e) override {
         QAbstractButton::resizeEvent(e);
         const bool stack=width()<typeSize(420) || badge->sizeHint().width()>width()/2;
@@ -71,10 +72,13 @@ class Disclosure final : public QAbstractButton {
         fill.setAlpha(isChecked() || isDown() ? 28 : underMouse() ? 16 : 0);
         p.setBrush(fill);
         p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),7,7);
-        p.translate(isRightToLeft() ? 17 : width()-17,height()/2);
+        const int inset=typeSize(20);
+        p.translate(isRightToLeft() ? inset : width()-inset,height()/2);
         p.rotate(expandable && isChecked() ? 90 : isRightToLeft() ? 180 : 0);
-        p.setPen(QPen(hasFocus() ? activeColor() : muted,1.7,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-        p.drawPolyline(QPolygonF{QPointF(-2,-4),QPointF(2,0),QPointF(-2,4)});
+        p.scale(typeSize(16)/16.,typeSize(16)/16.);
+        p.setPen(QPen(hasFocus() || underMouse() ? activeColor() : detailColor(),
+                      2.,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        p.drawPolyline(QPolygonF{QPointF(-3,-6),QPointF(3,0),QPointF(-3,6)});
     }
 public:
     Disclosure(const QString &id,const QString &name,const QString &value,const QString &status,
@@ -83,18 +87,26 @@ public:
         setFocusPolicy(Qt::StrongFocus);
         setCursor(Qt::PointingHandCursor);
         setCheckable(expand);
+        setAttribute(Qt::WA_Hover);
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
         QStringList summary{name,value,status};
         summary.removeAll(QString());
         setAccessibleName(summary.join(" · "));
+        if (expand) setAccessibleDescription(tr("Press Enter or Space to show or hide details."));
         setToolTip(Qt::convertFromPlainText(accessibleName()));
-        line->setContentsMargins(isRightToLeft()?33:11,10,isRightToLeft()?11:33,10);
+        const int trailing=typeSize(40);
+        line->setContentsMargins(isRightToLeft()?trailing:11,10,isRightToLeft()?11:trailing,10);
         line->setSpacing(5);
         auto *text=new QVBoxLayout;
         text->setSpacing(3);
         text->addWidget(title(name,16));
         if (!value.isEmpty()) text->addWidget(label(value));
-        line->addLayout(text,1);
+        // A horizontal strut preserves the 44 px target in both orientations.
+        // A fixed button minimum can override taller wrapped contents.
+        auto *copy=new QHBoxLayout;
+        copy->addStrut(typeSize(44)-20);
+        copy->addLayout(text);
+        line->addLayout(copy,1);
         badge->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
         badge->setWordWrap(true);
         badge->setStyleSheet("color:"+tint(state).name()+";font-weight:500;");
@@ -185,7 +197,8 @@ inline QVBoxLayout *hero(QVBoxLayout *layout,const QString &state,const QString 
 }
 
 inline QVBoxLayout *disclosure(QVBoxLayout *layout,QSet<QString> &expanded,const QString &key,
-                               const QString &name,const QString &value={},const QString &status={},const QString &state={}) {
+                               const QString &name,const QString &value={},const QString &status={},const QString &state={},
+                               QPushButton *action=nullptr) {
     auto *header=new Disclosure(key,name,value,status,state);
     auto *content=new QWidget;
     auto *body=new QVBoxLayout(content);
@@ -196,7 +209,12 @@ inline QVBoxLayout *disclosure(QVBoxLayout *layout,QSet<QString> &expanded,const
         if (open) expanded.insert(key); else expanded.remove(key);
         content->setVisible(open);
     });
-    layout->addWidget(header);
+    if (action) {
+        auto *row=new AdaptiveRow(520);
+        row->row->addWidget(header,1);
+        row->row->addWidget(action,0,Qt::AlignLeading|Qt::AlignVCenter);
+        layout->addWidget(row);
+    } else layout->addWidget(header);
     layout->addWidget(content);
     content->setVisible(header->isChecked());
     return body;

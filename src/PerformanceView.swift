@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The engine provides the units, labels and evidence for this installation.
 /// Only the coordinates used to draw a trend are numeric here.
-private struct PerformancePoint {
+struct PerformancePoint {
   let time:Int
   let value:Double
   let linked:Double?
@@ -27,39 +27,45 @@ private struct PerformancePoint {
 
 /// Split paths at missed minutes and at missing attribution. Never extend a
 /// lone measurement across an unobserved interval.
-private struct PerformanceTrace:View {
-  let samples:[PerformancePoint]
+struct PerformanceTrace:View {
+  let axis:PlotTimeAxis<PerformancePoint>
   let color:Color
-  var paired = false
-  var bars = false
+  let paired:Bool
+  let selection:Int?
   @Environment(\.colorSchemeContrast) private var contrast
 
-  private var step:Double {
-    let spans = zip(samples,samples.dropFirst()).map { $1.time - $0.time }.sorted()
-    return spans.isEmpty ? 1:Double(spans[(spans.count-1)/2])
+  init(samples:[PerformancePoint],color:Color,paired:Bool = false,bars:Bool = false,selection:Int? = nil,
+       bucket:PlotBucket? = nil) {
+    axis = PlotTimeAxis(samples,bars:bars,bucket:bucket) { $0.time }
+    self.color = color
+    self.paired = paired
+    self.selection = selection
   }
   var peak:Double {
-    samples.reduce(0) { max($0,$1.value,paired ? $1.linked ?? 0:0) }
+    axis.points.reduce(0) { max($0,$1.value,paired ? $1.linked ?? 0:0) }
   }
-  private var span:Double {
-    max(1,Double((samples.last?.time ?? 0) - (samples.first?.time ?? 0)) + (bars ? step:0))
+  var ceiling:Double {
+    let value = peak
+    return value > 0 ? value:1
   }
-  func fraction(_ sample:PerformancePoint) -> Double {
-    (Double(sample.time - (samples.first?.time ?? 0)) + (bars ? step/2:0))/span
-  }
-  func nearest(to fraction:Double) -> Int? {
-    let t = Double(samples.first?.time ?? 0) + fraction*span - (bars ? step/2:0)
-    return samples.min { abs(Double($0.time)-t) < abs(Double($1.time)-t) }?.time
+  // Leave room for the entire circle, including the first and last samples,
+  // a peak at the top and a measured zero at the bottom.
+  var inset:CGFloat { paired ? 5:0 }
+  func nearest(at x:CGFloat,width:CGFloat) -> Int? {
+    guard width > 2*inset else { return nil }
+    return axis.nearest((x-inset)/(width-2*inset)).map { axis.points[$0].time }
   }
 
   var body:some View {
-    let high = max(peak,0.01)*(paired ? 1:1.16)
-    let interval = step
-    let width = span
+    let high = ceiling*(paired ? 1:1.16)
     let strong = contrast == .increased
+    let samples = axis.points
     return Canvas { context,size in
-      let w = size.width, h = size.height
-      guard w > 0, h > 0, let first = samples.first else { return }
+      let w = size.width-2*inset, h = size.height-2*inset
+      guard w > 0, h > 0,!samples.isEmpty else { return }
+      context.translateBy(x:inset,y:inset)
+      func x(_ i:Int) -> CGFloat { axis.fraction(i)*w }
+      func y(_ value:Double) -> CGFloat { (1-value/high)*h }
       if paired {
         var grid = Path()
         for i in 0...4 {
@@ -71,7 +77,6 @@ private struct PerformanceTrace:View {
       }
       func draw(_ ink:Color,linked:Bool) {
         let thickness:CGFloat = paired ? (strong ? 2.8:2.1):1.6
-        let separation = min(100,interval*2.5)
         var run = [CGPoint]()
         func flush() {
           guard let a = run.first, let b = run.last else { return }
@@ -91,23 +96,34 @@ private struct PerformanceTrace:View {
           context.fill(path,with:.linearGradient(Gradient(colors:[ink.opacity(linked ? 0.46:0.29),ink.opacity(0.02)]),
                                                 startPoint:CGPoint(x:0,y:min(a.y,h*0.65)),endPoint:CGPoint(x:0,y:h)))
         }
-        var previous = first.time
-        for sample in samples {
-          if Double(sample.time - previous) > separation { flush() }
-          previous = sample.time
+        for (i,sample) in samples.enumerated() {
+          if i > 0,!axis.connected(i-1,i) { flush() }
           guard let value = linked ? sample.linked:sample.value else { flush(); continue }
-          let x = (Double(sample.time-first.time) + (bars ? interval/2:0))*w/width
-          let y = (1-value/high)*h
-          if bars {
-            let bar = max(1,w*interval/width*(linked ? 0.44:0.78))
-            let rect = CGRect(x:x-bar/2,y:y,width:bar,height:h-y)
+          let point = CGPoint(x:x(i),y:y(value))
+          if axis.bars {
+            let bar = w*axis.width(i)*(linked ? 0.44:0.78)
+            let rect = CGRect(x:point.x-bar/2,y:point.y,width:bar,height:h-point.y)
             context.fill(Path(roundedRect:rect,cornerRadius:min(2,bar/4)),with:.color(ink.opacity(linked ? 1:0.78)))
-          } else { run.append(CGPoint(x:x,y:y)) }
+          } else { run.append(point) }
         }
         flush()
       }
       draw(color,linked:false)
       if paired { draw(palette[2],linked:true) }
+      if paired,let selection,let i = samples.firstIndex(where:{ $0.time == selection }) {
+        let column = x(i)
+        var guide = Path()
+        guide.move(to:CGPoint(x:column,y:0))
+        guide.addLine(to:CGPoint(x:column,y:h))
+        context.stroke(guide,with:.color(primaryText.opacity(0.7)),lineWidth:1)
+        func marker(_ value:Double,_ ink:Color) {
+          let dot = Path(ellipseIn:CGRect(x:column-3.5,y:y(value)-3.5,width:7,height:7))
+          context.fill(dot,with:.color(ink))
+          context.stroke(dot,with:.color(primaryText),lineWidth:1.2)
+        }
+        marker(samples[i].value,color)
+        if let ai = samples[i].linked { marker(ai,palette[2]) }
+      }
     }.accessibilityHidden(true)
   }
 }
@@ -139,7 +155,7 @@ private struct PerformanceMetric:View {
       }
       Text(verbatim:metric["note"] as? String ?? "").foregroundStyle(.secondary)
       if !points.isEmpty {
-        Plot(title,color,points.map { ($0.time,$0.value) },data?["style"] as? String ?? "n")
+        Plot(title,color,points.map { ($0.time,$0.value) },data?["style"] as? String ?? "n",bucket:PlotBucket(data))
           .frame(height:130)
       }
     }
@@ -161,7 +177,7 @@ private struct PerformanceMetric:View {
             .font(.system(size:22,weight:.semibold)).tracking(-0.4).monospacedDigit().layoutPriority(1)
           Spacer(minLength:0)
           if points.count > 1 {
-            PerformanceTrace(samples:points,color:color)
+            PerformanceTrace(samples:points,color:color,bucket:PlotBucket(chart(primary)))
               .frame(maxWidth:78).frame(height:21)
           }
         }
@@ -258,9 +274,10 @@ struct PerformanceHistoryHeading:View {
 private struct PerformancePowerTrend:View {
   let chart:ObjectMap
   let shared:Bool
+  let aiLabel:String
   let onSelection:((Int?) -> Void)?
+  @Binding var pin:Int?
   @State private var cursor:Int?
-  @State private var pin:Int?
   @Environment(\.agentMeterChartValues) private var showValues
   @Environment(\.agentMeterQuietUpdates) private var quiet
   @Environment(\.agentMeterReducedMotion) private var reduced
@@ -288,79 +305,74 @@ private struct PerformancePowerTrend:View {
 
   var body:some View {
     let points = PerformancePoint.readings(chart)
-    let trace = PerformanceTrace(samples:points,color:palette[0],paired:true,bars:chart["bars"] as? Bool == true)
     let hasLinked = points.contains { $0.linked != nil }
     let active = points.first { $0.time == (cursor ?? pin) }
+    let trace = PerformanceTrace(samples:points,color:palette[0],paired:true,
+                                 bars:chart["bars"] as? Bool == true,selection:active?.time,bucket:PlotBucket(chart))
     let reference = active ?? (showValues ? points.last:nil)
     let summary = "Peak " + PowerPresentation.watts(trace.peak)
-    let reading = reference.map { dateAt($0.time).formatted(date:.abbreviated,time:.standard) + " · " + $0.text }
+    let status = active == nil ? "Latest" : active?.time == pin ? "Pinned" : "Selected"
+    let stampLabel = reference.map { status + " · " + dateAt($0.time).formatted(date:.abbreviated,time:.standard) }
+    let reading = stampLabel.flatMap { label in reference.map { label + " · " + $0.text } }
+    let labelHeight:CGFloat = reference == nil ? 21:0
     VStack(alignment:.leading,spacing:7) {
       HStack(spacing:14) {
         legend(shared ? "Shared system":"System",color:palette[0],dashed:false)
-        if hasLinked { legend("Linked to AI",color:palette[2],dashed:true) }
+        if hasLinked { legend(aiLabel,color:palette[2],dashed:true) }
         Spacer(minLength:0)
         Text(summary).foregroundStyle(soft)
       }.font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.83)
       HStack(spacing:9) {
         VStack(alignment:.trailing,spacing:0) {
-          Text(PowerPresentation.watts(trace.peak))
+          Text(PowerPresentation.watts(trace.ceiling))
           Spacer()
-          Text(PowerPresentation.watts(trace.peak/2))
+          Text(PowerPresentation.watts(trace.ceiling/2))
           Spacer()
           Text("0")
-        }.font(.caption.monospacedDigit()).foregroundStyle(soft)
+        }.font(.caption.monospacedDigit()).foregroundStyle(soft).padding(.bottom,labelHeight)
         GeometryReader { geometry in
           let width = geometry.size.width
-          trace.overlay(alignment:.leading) {
-            if let active {
-              let x = trace.fraction(active)*width
-              Rectangle().fill(primaryText.opacity(0.7)).frame(width:1).offset(x:x)
-              let y = geometry.size.height
-              let scale = y / max(0.01,trace.peak)
-              Circle().fill(palette[0]).stroke(primaryText,lineWidth:1.2).frame(width:7,height:7)
-                .position(x:x,y:y-active.value*scale)
-              if let ai = active.linked {
-                Circle().fill(palette[2]).stroke(primaryText,lineWidth:1.2).frame(width:7,height:7)
-                  .position(x:x,y:y-ai*scale)
+          trace.contentShape(Rectangle())
+            .onTapGesture { point in hold(trace.nearest(at:point.x,width:width)) }
+            .onContinuousHover { phase in
+              guard !quiet, !reduced, pin == nil else { return }
+              switch phase {
+              case .active(let p): cursor = trace.nearest(at:p.x,width:width)
+              case .ended: cursor = nil
               }
             }
-          }
-          .contentShape(Rectangle())
-          .onTapGesture { point in hold(trace.nearest(to:point.x/max(1,width))) }
-          .onContinuousHover { phase in
-            guard !quiet, !reduced, pin == nil else { return }
-            switch phase {
-            case .active(let p): cursor = trace.nearest(to:p.x/max(1,width))
-            case .ended: cursor = nil
+        }.padding(.bottom,labelHeight).overlay(alignment:.bottom) {
+          if reference == nil {
+            PlotTimeLabels(axis:trace.axis,inset:trace.inset) { sample in
+              dateAt(sample.time).formatted(date:trace.axis.span >= 86_400 ? .abbreviated:.omitted,
+                                            time:trace.axis.step < 60 ? .standard:.shortened)
             }
           }
-        }.padding(.vertical,5)
-      }.frame(minHeight:92,idealHeight:106,maxHeight:145)
-      if let reading {
-        HStack(spacing:4) {
-          if pin == reference?.time { Image(systemName:"pin.fill") }
-          Text(verbatim:reading)
-        }.font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.82)
-      } else if let a = points.first, let b = points.last {
-        let long = b.time-a.time >= 86_400
-        HStack {
-          Text(dateAt(a.time).formatted(date:long ? .abbreviated:.omitted,time:.shortened))
-          Spacer()
-          if points.count > 5, !long {
-            Text(dateAt(points[points.count/2].time).formatted(date:.omitted,time:.shortened))
-            Spacer()
+        }
+      }.frame(minHeight:92+labelHeight,idealHeight:106+labelHeight,maxHeight:145+labelHeight)
+      if let reading,let reference,let stampLabel {
+        HStack(alignment:.firstTextBaseline,spacing:4) {
+          if pin == reference.time { Image(systemName:"pin.fill") }
+          ViewThatFits(in:.horizontal) {
+            Text(verbatim:reading).fixedSize()
+            VStack(alignment:.leading,spacing:3) {
+              Text(verbatim:stampLabel).foregroundStyle(soft)
+              Text(verbatim:reference.text)
+            }
           }
-          Text(dateAt(b.time).formatted(date:long ? .abbreviated:.omitted,time:.shortened))
-        }.font(.caption.monospacedDigit()).foregroundStyle(soft).lineLimit(1).minimumScaleFactor(0.82)
+        }.font(.caption.monospacedDigit()).fixedSize(horizontal:false,vertical:true)
       }
     }
     .focusable(!points.isEmpty)
+    .onChange(of:pin.map { selected in points.contains { $0.time == selected } } ?? true,initial:true) { _,present in
+      if !present { hold(nil) }
+    }
     .onKeyPress(.leftArrow) { move(points,forward:false); return .handled }
     .onKeyPress(.rightArrow) { move(points,forward:true); return .handled }
     .onKeyPress(.return) { hold(active?.time ?? points.last?.time); return .handled }
     .onKeyPress(.escape) { hold(nil); return .handled }
     .accessibilityElement(children:.ignore)
-    .accessibilityLabel(shared ? "Shared system power":"System power")
+    .accessibilityLabel(Text(verbatim:(shared ? "Shared system power":"System power") + (hasLinked ? ", " + aiLabel : "")))
     .accessibilityValue(reading ?? summary)
     .accessibilityAdjustableAction { move(points,forward:$0 == .increment) }
     .accessibilityAction(named:pin == nil ? "Hold reading":"Release reading") {
@@ -378,6 +390,7 @@ struct MachinePowerSummary:View {
   var validUntil:Int?
   var sharedPower:ObjectMap?
   var onSharedSelection:((Int?) -> Void)?
+  @State var pinnedTime:Int? = nil
 
   private var rows:[ObjectMap] { power["rows"] as? [ObjectMap] ?? [] }
   private var fraction:Double? {
@@ -385,33 +398,75 @@ struct MachinePowerSummary:View {
     return value
   }
 
-  private func figure(_ name:String,_ value:String,_ color:Color) -> some View {
-    VStack(alignment:.leading,spacing:3) {
-      Text(verbatim:name).font(.caption.weight(.medium)).foregroundStyle(soft)
-      Text(verbatim:value).font(.system(size:21,weight:.semibold)).monospacedDigit()
-        .tracking(-0.4).foregroundStyle(color)
-    }.lineLimit(1).minimumScaleFactor(0.82).accessibilityElement(children:.combine)
+  struct Figure {
+    let label:String,value:String,color:Color
+    var note:String = ""
   }
-  private var totals:some View {
+
+  private func label(_ key:String,in panel:ObjectMap?) -> String? {
+    guard let text = panel?[key] as? String,!text.isEmpty else { return nil }
+    return text
+  }
+
+  /// The selected reading and the accompanying history may come from
+  /// different sources. Each label travels with its own value.
+  var figures:[Figure] {
+    guard power["watts"] != nil || power["energy"] != nil else { return [] }
     let watts = power["watts"] as? String ?? "—"
-    let energy = power["energy"] as? String ?? sharedPower?["energy"] as? String
+    let energy = power["energy"] as? String
     let period = power["title"] as? String == "System energy"
-    let ai = rows.first { $0["title"] as? String == "AI share" }
-    let suffix = fraction.map {
-      " · " + ($0 > 0 && $0 < 0.001 ? "<0.1%":$0.formatted(.percent.precision(.fractionLength(0...1))))
-    } ?? ""
-    return VStack(alignment:.leading,spacing:9) {
-      HStack(alignment:.firstTextBaseline,spacing:10) {
-        figure("System",period ? energy ?? "—":watts,palette[0])
-        if let ai {
+    var result = [Figure(label:label("systemLabel",in:power) ?? "System",value:period ? energy ?? "—":watts,color:palette[0])]
+    if let ai = rows.first(where:{ $0["title"] as? String == "AI share" }) {
+      let suffix = fraction.map {
+        " · " + ($0 > 0 && $0 < 0.001 ? "<0.1%":$0.formatted(.percent.precision(.fractionLength(0...1))))
+      } ?? ""
+      result.append(Figure(label:(label("aiLabel",in:power) ?? "AI share") + suffix,
+                           value:ai["value"] as? String ?? "—",color:palette[2],note:ai["note"] as? String ?? ""))
+    }
+    if period {
+      if energy != nil { result.append(Figure(label:"Power",value:watts,color:primaryText)) }
+    } else if let energy {
+      result.append(Figure(label:label("energyLabel",in:power) ?? "Last hour",value:energy,color:primaryText))
+    } else if let shared = sharedPower?["energy"] as? String {
+      let title = label("energyLabel",in:sharedPower).map { "Shared · " + $0 } ?? "Shared energy"
+      result.append(Figure(label:title,value:shared,color:primaryText))
+    }
+    return result
+  }
+
+  private func figure(_ item:Figure,inline:Bool) -> some View {
+    let name = Text(verbatim:item.label).font(.caption.weight(.medium)).foregroundStyle(soft)
+    let value = Text(verbatim:item.value).font(.system(size:inline ? 17:21,weight:.semibold)).monospacedDigit()
+      .tracking(-0.4).foregroundStyle(item.color)
+    return Group {
+      if inline {
+        HStack(alignment:.firstTextBaseline,spacing:8) {
+          name.fixedSize(horizontal:false,vertical:true)
           Spacer(minLength:0)
-          figure("AI share" + suffix,ai["value"] as? String ?? "—",palette[2])
-            .help(ai["note"] as? String ?? "")
+          value.fixedSize()
         }
-        if let energy {
-          Spacer(minLength:0)
-          let title = sharedPower == nil ? "Last hour":"Shared energy"
-          figure(period ? "Power":title,period ? watts:energy,primaryText)
+      } else {
+        VStack(alignment:.leading,spacing:3) { name; value }.fixedSize()
+      }
+    }
+    .accessibilityElement(children:.ignore)
+    .accessibilityLabel(Text(verbatim:item.label))
+    .accessibilityValue(Text(verbatim:item.value == "—" ? "Unavailable":item.value))
+    .help(item.note)
+  }
+
+  private var totals:some View {
+    let values = figures
+    return VStack(alignment:.leading,spacing:9) {
+      ViewThatFits(in:.horizontal) {
+        HStack(alignment:.firstTextBaseline,spacing:10) {
+          ForEach(values.indices,id:\.self) { i in
+            if i > 0 { Spacer(minLength:0) }
+            figure(values[i],inline:false)
+          }
+        }
+        VStack(alignment:.leading,spacing:4) {
+          ForEach(values.indices,id:\.self) { i in figure(values[i],inline:true) }
         }
       }.frame(maxWidth:.infinity,alignment:.leading)
       if let fraction {
@@ -443,7 +498,8 @@ struct MachinePowerSummary:View {
     TimelineView(.periodic(from:.now,by:10)) { clock in
       let past = historical || (validUntil ?? Int.max) <= stamp(clock.date)
       let source = power["source"] as? String ?? ""
-      Text(verbatim:(past ? "Historical observation · ":"") + source)
+      let label = past ? "Historical observation · " : pinnedTime == nil ? "" : "Latest reading · "
+      Text(verbatim:label + source)
         .font(.callout).foregroundStyle(soft).fixedSize(horizontal:false,vertical:true)
     }
   }
@@ -457,7 +513,9 @@ struct MachinePowerSummary:View {
   @ViewBuilder private var readings:some View {
     let own = power["chart"] as? ObjectMap
     if let chart = own ?? sharedPower?["chart"] as? ObjectMap, !PerformancePoint.readings(chart).isEmpty {
-      let plot = PerformancePowerTrend(chart:chart,shared:own == nil,onSelection:own == nil ? onSharedSelection:nil)
+      let ai = label("aiLabel",in:own == nil ? sharedPower:power) ?? "Linked to AI"
+      let plot = PerformancePowerTrend(chart:chart,shared:own == nil,aiLabel:ai,
+                                       onSelection:own == nil ? onSharedSelection:nil,pin:$pinnedTime)
       ViewThatFits(in:.horizontal) {
         HStack(alignment:.center,spacing:20) {
           VStack(alignment:.leading,spacing:13) { totals; breakdown }

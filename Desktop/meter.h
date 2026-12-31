@@ -2,6 +2,7 @@
 #include <QtCore>
 #include <AgentMeterCore.h>
 #include <AgentMeterEngine.h>
+#include <algorithm>
 #include <array>
 #include <memory>
 
@@ -113,6 +114,17 @@ struct Sample {
     qint64 visibleProcesses = 0;
 };
 using Processes = QHash<qint64, Sample>;
+inline bool pairedProcess(const Sample &before,const Sample &now,double seconds) {
+    return am_process_pair(seconds,before.born,now.born,before.name==now.name,
+        before.inherited.isEmpty() ? 0 : before.parentAI,now.inherited.isEmpty() ? 0 : now.parentAI,
+        before.ownerBirth,now.ownerBirth,before.inherited==now.inherited);
+}
+// Legacy desktop IPC lacked the count used by its original gauge. Preserve
+// that convention only for old snapshots. Current ones carry the divisor.
+inline int sampledCores(const QJsonObject &impact) {
+    const auto count=impact.value("cores").toInt();
+    return count>0 && count<=65536 ? count : std::clamp(QThread::idealThreadCount(),1,65536);
+}
 QJsonArray processTree(const QJsonArray &rows, const QString &rank = "cpuPct", qint64 root = 0);
 // Direct ChatGPT -> Codex children are also present when the desktop is idle.
 // Their CPU/RAM still counts. Actual sessions and shell launches count separately.
@@ -123,6 +135,7 @@ struct HostCounters {
     qint64 read=-1, written=-1, physical=-1, available=-1;
     QString devices;
     double cpuBusy=-1, cpuTotal=-1;
+    int logicalCores=0;
 #if defined(Q_OS_LINUX)
     QList<AMLinuxIOCounter> disks;
     bool diskSample = false;

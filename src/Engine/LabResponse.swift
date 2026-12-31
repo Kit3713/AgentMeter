@@ -7,10 +7,12 @@ enum LabResponse {
     var result = row
     let event = row["type"] as? String ?? ""
     if event == "chat.end" || ["response.completed", "response.incomplete", "response.failed", "response.cancelled"].contains(event) {
-      var inner = row[event == "chat.end" ? "result" : "response"] as? ObjectMap ?? row
+      let key = event == "chat.end" ? "result" : "response"
+      guard var inner = row[key] as? ObjectMap else { return nil }
       // An exporter may timestamp and annotate the outer event. Prefer the
       // response's own ID over a stream-event identifier for deduplication.
-      for key in ["timestamp", "created", "created_at", "agentmeter", "session"] where inner[key] == nil {
+      for key in ["timestamp", "created", "created_at", "agentmeter", "session", "n", "remote_model", "remote_host"]
+        where inner[key] == nil {
         inner[key] = row[key]
       }
       if inner["id"] == nil && inner["response_id"] == nil { inner["id"] = row["id"] }
@@ -21,6 +23,12 @@ enum LabResponse {
     }
     if let status = result["status"] as? String,
        ["queued","in_progress","pending","running"].contains(status) { return nil }
+    // Streaming responses can include cumulative usage in every delta.
+    // Only a final usage chunk or explicitly finished choice can close it.
+    if result["object"] as? String == "chat.completion.chunk" {
+      guard let choices = result["choices"] as? [ObjectMap],
+            choices.allSatisfy({ !(($0["finish_reason"] as? String) ?? "").isEmpty }) else { return nil }
+    }
     if let done = result["done"] as? NSNumber, isBoolean(done), !done.boolValue { return nil }
     if let reason = result["done_reason"] as? String, ["load","unload"].contains(reason) { return nil }
     if result["tokens_evaluated"] != nil || result["tokens_predicted"] != nil {
@@ -47,7 +55,9 @@ enum LabResponse {
   }
 
   static func remote(_ row: ObjectMap) -> Bool {
-    guard row["eval_count"] != nil else { return false }
+    // A failed remote request can carry no output counts at all.
+    guard row["eval_count"] != nil || (row["agentmeter"] as? ObjectMap)?["runtime"] as? String == "ollama"
+    else { return false }
     return ["remote_model","remote_host"].contains { !((row[$0] as? String) ?? "").isEmpty }
   }
 
@@ -97,6 +107,9 @@ enum LabResponse {
     }
     if let choices = row["choices"] {
       guard let entries = choices as? [Any], entries.count <= 1 else { return true }
+      if let choice = entries.first as? ObjectMap, let index = choice["index"] {
+        guard let n = index as? NSNumber, !isBoolean(n), n.doubleValue == 0 else { return true }
+      }
     }
     // A flat token-ID array can encode a single prompt. A batch of texts
     // or token arrays cannot supply per-stream timing denominators.

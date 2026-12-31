@@ -1,6 +1,6 @@
 #ifndef AGENT_METER_CORE_H
 #define AGENT_METER_CORE_H
-#define AM_VERSION "0.9.2"
+#define AM_VERSION "0.9.3"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -189,8 +189,19 @@ static inline int64_t am_mac_available_memory(uint64_t free_pages, uint64_t inac
     return (int64_t)((free_pages+inactive_pages)*page_size);
 }
 
+// A compressed page count here is the physical compressor footprint. Keep
+// wired and compressor counts independent. Subtracting counters whose scopes
+// may overlap can underflow or manufacture a used-memory percentage.
+static inline int64_t am_mac_vm_available(uint64_t free_pages,uint64_t inactive_pages,
+        uint64_t wired_pages,uint64_t compressor_pages,uint64_t page_size,int64_t physical) {
+    if (physical<=0 || !page_size) return -1;
+    const uint64_t pages=(uint64_t)physical/page_size;
+    if (wired_pages>pages || compressor_pages>pages) return -1;
+    return am_mac_available_memory(free_pages,inactive_pages,page_size,physical);
+}
+
 static inline double am_gpu_rate(uint64_t current, uint64_t previous, double seconds) {
-    return seconds>0 && seconds<=95 && current>=previous ?
+    return am_process_seconds(seconds) && current>=previous ?
         (double)(current-previous) / 1e6 / seconds : -1;
 }
 

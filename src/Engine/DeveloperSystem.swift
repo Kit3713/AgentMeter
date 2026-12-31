@@ -192,7 +192,8 @@ struct DeveloperSystem:Codable,Equatable,Sendable {
     section = "Drivers"
     if platform == "macOS" {
       add("Graphics driver",build.map { "macOS build " + $0 } ?? "Managed by macOS",
-          "Check System Settings → General → Software Update for graphics driver updates.")
+          "Check System Settings → General → Software Update for graphics driver updates.",
+          build == nil ? "unknown" : "info")
       let major = release?.split(separator:".").first.flatMap { Int($0) } ?? 0
       var support = metalPlugin == true ? "Driver plug-in reported" : "Unverified"
       if metalPlugin == true, architecture == "arm64", major >= 13 {

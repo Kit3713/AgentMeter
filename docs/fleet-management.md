@@ -78,7 +78,7 @@ agentmeter manage preview studio interval 120
 |---|---|
 | `observer` | `history`, `usage` and `details` for synchronization. `insights`, `storage`, `timers` and `costs` for individual inspections. The optional `ai-privacy` extension requires `insights` |
 | `operator` | Observer permissions plus `configuration` for polling, `maintenance` for suspension, `runtime` for model residency and separate `storage-control`, `costs-control`, `index-control`, `timer-control` and `incident-control` grants |
-| `administrator` | Operator permissions plus `update` for approved CLI slots, `storage-purge` for imported drive records, `archive-control` for retention and archive recovery, and `finance-restore` for cost or price backups |
+| `administrator` | Operator permissions plus `update` for approved CLI slots, `tool-updates` for supported tool updaters, `storage-purge` for imported drive records, `archive-control` for retention and archive recovery, and `finance-restore` for cost or price backups |
 
 The local enrollment limits the controller. The target grant further narrows permissions and expires after 1–720 hours, default 24. Use `manage label studio --group lab --tags gpu,east --apply` to organize machines. A dash clears a group or tags. Groups can filter the view. They cannot broadcast a command. Each preview addresses exactly one installation.
 
@@ -89,6 +89,70 @@ The remote control request uses a fixed SSH command prefix and a bounded encoded
 On the reporter, grant just the scopes required for the task. A new grant replaces the previous one. For example, `--allow storage` lets an observer inspect existing storage reports. An operator with `--allow storage,storage-control` can also request a check or schedule. The `actions` array in `manage tools HOST --json` lists each operation’s `requiresAll` permissions and any `requiresForCosts` additions. An eligible enrollment can still lack the target’s grant.
 
 [Watchdog changes](watchdog-timers.md) require both `timers` and `timer-control`. Detailed readings and measured rules also require `insights`. A shared count of expired timers grants no control. A [developer check](developer-system.md) can report a version with `insights`. It cannot install a package on the reporter.
+
+### Review a tool update on one managed computer
+
+AgentMeter 0.9.3 or later can ask an installed tool's supported updater to
+start on the selected computer. This can download and install software
+using the reporting account. Each launch needs an administrator enrollment,
+a separate grant on the reporter and a fresh review. Existing Insights and
+AgentMeter CLI activation permissions grant no new rights.
+
+On the **reporter**, preview the grant below. Each grant replaces that
+controller's previous permissions. Preserve any other permissions you
+intend to keep. Add `--apply` only after reviewing the scope and expiry.
+
+```sh
+agentmeter manage grant CONTROLLER_ID --role administrator --allow insights,tool-updates --hours 1
+```
+
+On the **controller**, use the registered direct alias and verified
+installation ID. The following example requests a review of Claude Code.
+The inventory and preview leave the installation unchanged.
+
+```sh
+agentmeter manage inspect studio doctor --source live --expected-id MACHINE_ID --json
+agentmeter manage tools studio --json
+agentmeter manage preview studio update-tool claude --expected-id MACHINE_ID --json
+```
+
+Check the machine, tool, installed version, updater method and expiry.
+The `update-tool` entry under `manage tools` lists candidate `toolIDs`
+from the authorized inventory. The reporter supplies only a fixed method
+name for each candidate. It checks the installation again at preview and
+launch. A detected app with an unknown version stays visible in Diagnostics
+and is excluded from this list.
+
+Only a current installation with a recognized version and supported
+noninteractive update method can proceed. A paused route, partial report,
+linked hub or shared folder cannot authorize a launch. The review expires
+with the inventory or grant, at most 91 seconds after the inventory
+observation. A changed grant, installation or updater requires a new review.
+
+To approve that exact launch, use the returned request ID once.
+
+```sh
+agentmeter manage apply studio REQUEST --apply
+agentmeter manage status studio REQUEST --json
+```
+
+The **Update Center** shortcut uses the same single-use review. Supply
+either the direct alias or the exact installation ID. The first command
+shows the selected updater. Use its review ID in the second command only
+after checking the details.
+
+```sh
+agentmeter update --start claude --machine studio --json
+agentmeter update --start claude --machine MACHINE_ID --review REVIEW_ID --apply
+```
+
+**Verified** means the reporter started the updater. The result includes
+`launched` and leaves `installationVerified` false. After the updater
+finishes, inspect the installed version again. If delivery is uncertain,
+check request status and the reporter's audit before taking further action.
+AgentMeter offers no automatic retry or rollback for an external updater.
+No executable path, package name, command line or custom script can be
+supplied in the request.
 
 ### Read-only AI privacy review
 

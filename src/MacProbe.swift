@@ -125,8 +125,9 @@ final class MacProbe {
       }
     }
     guard result == KERN_SUCCESS, Int(count) == words else { return nil }
-    let value = am_mac_available_memory(UInt64(memory.free_count),UInt64(memory.inactive_count),
-                                        UInt64(pageSize),Int64(physical))
+    let value = am_mac_vm_available(UInt64(memory.free_count),UInt64(memory.inactive_count),
+                                    UInt64(memory.wire_count),UInt64(memory.compressor_page_count),
+                                    UInt64(pageSize),Int64(physical))
     return value >= 0 ? Int(exactly:value) : nil
   }
   private func cpu() -> Double? {
@@ -147,14 +148,16 @@ final class MacProbe {
     let busy = UInt64(v.0) + UInt64(v.1) + UInt64(v.3)
     let total = busy + UInt64(v.2)
     defer { priorCPU = (busy, total) }
-    guard let (b, t) = priorCPU, total > t, busy >= b else { return nil }
-    return min(100, 100 * Double(busy - b) / Double(total - t))
+    guard let (b, t) = priorCPU else { return nil }
+    let used = am_host_cpu_percent(Double(b),Double(t),Double(busy),Double(total))
+    return used >= 0 ? used : nil
   }
   func sample(_ stamp: Int = epoch(), children: Bool, extra: Set<String> = []) -> Impact {
     let (now,dt) = clock.acquire(wall:stamp)
     if dt == 0 { priorIO = nil; priorCPU = nil }
     // Take the whole-machine deltas before the variable-length process walk.
     let system = diskOnly ? nil : cpu()
+    let power = !diskOnly && dt > 0 ? PowerSensor.capture(at:now) : nil
     let io = Drive.counters()
     if io?.identity != priorIO?.identity { priorIO = nil }
     var swap = xsw_usage()
@@ -181,10 +184,10 @@ final class MacProbe {
       availableMemory:available,processScopeComplete:diskOnly ? nil : complete)
     priorIO = io
     var result = tracker.update(
-      records, load: l, monitor: Int(getpid()), children: children, extra: extra)
-    gpu?.sample(&result,records)
+      records, load: l, monitor: Int(getpid()), children: children, extra: extra, trackGPUPairs:gpu != nil)
+    gpu?.sample(&result,records,paired:tracker.pairedPIDs)
     result.includeChildren = children
-    if !diskOnly { PowerEstimator.capture(&result) }
+    if !diskOnly { PowerEstimator.capture(&result,observed:power) }
     return result
   }
 }
@@ -192,7 +195,7 @@ final class MacProbe {
 private final class GPUProbe {
   private let state = am_gpu_create()
   deinit { am_gpu_free(state) }
-  func sample(_ impact: inout Impact, _ records: [Int:Counter]) {
+  func sample(_ impact: inout Impact, _ records: [Int:Counter], paired:Set<Int>) {
     var clients = impact.rows.map {
       AMGPUProcess(pid:Int32($0.id),born:records[$0.id]!.born,rate:-1)
     }
@@ -200,7 +203,10 @@ private final class GPUProbe {
     let busy = am_gpu_sample(state,&clients,count,impact.load.seconds)
     impact.load.systemGPUPercent = busy >= 0 ? busy : nil
     for i in clients.indices {
-      impact.rows[i].gpuMsPerSecond = clients[i].rate >= 0 ? clients[i].rate : nil
+      // Always refresh the queue baseline, but never attribute an interval
+      // that crosses a changed executable or parent AI lifetime.
+      impact.rows[i].gpuMsPerSecond = clients[i].rate >= 0 && paired.contains(Int(clients[i].pid))
+        ? clients[i].rate : nil
     }
     impact.aggregateGPU()
   }

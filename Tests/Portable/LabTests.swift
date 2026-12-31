@@ -493,6 +493,7 @@ final class LabTests: XCTestCase {
       let amd = try XCTUnwrap(LabDevices.amd(root: root).first)
       XCTAssertEqual(amd.temperature, 78.5)
       XCTAssertEqual(amd.power, 100.5)
+      XCTAssertEqual(amd.powerScope,"Average SoC power, includes CPU on APUs")
       XCTAssertEqual(amd.busy, 0)
       XCTAssertEqual(amd.usedBytes, 6144)
       XCTAssertEqual(amd.json["scope"] as? String, "device")
@@ -501,6 +502,25 @@ final class LabTests: XCTestCase {
       let partial = try XCTUnwrap(LabDevices.amd(root: root).first)
       XCTAssertNil(partial.busy)
       XCTAssertNil(partial.usedBytes)
+      try fm.removeItem(at:channel.appendingPathComponent("power1_average"))
+      try set("hwmon/hwmon2/power1_input","98000000")
+      let instant = try XCTUnwrap(LabDevices.amd(root: root).first)
+      XCTAssertEqual(instant.power,98)
+      XCTAssertEqual(instant.powerScope,"Instantaneous SoC power, includes CPU on APUs")
+      try set("hwmon/hwmon2/power1_input","250000000001")
+      XCTAssertNil(LabDevices.amd(root:root).first?.power)
+      try set("hwmon/hwmon2/power1_input","40000000")
+      try fm.createDirectory(at:card.appendingPathComponent("hwmon/hwmon3"),withIntermediateDirectories:true)
+      try set("hwmon/hwmon3/name","amdgpu")
+      let ambiguous = try XCTUnwrap(LabDevices.amd(root:root).first)
+      XCTAssertNil(ambiguous.temperature)
+      XCTAssertNil(ambiguous.power)
+      XCTAssertNil(ambiguous.powerScope)
+      XCTAssertEqual(ambiguous.totalBytes,8_192)
+      for i in 1...LabDevices.limit {
+        try fm.createDirectory(at:root.appendingPathComponent("card\(i)"),withIntermediateDirectories:true)
+      }
+      XCTAssertTrue(LabDevices.amdReadings(root:root).truncated)
       let raw = AMLabDevice(usedBytes: 0, totalBytes: 16_000, index: 0, busyPercent: -1,
                             temperatureC: 84, powerMilliwatts: 92_500, denied: 1)
       let nvml = LabDevices.nvidia(raw)
@@ -508,7 +528,41 @@ final class LabTests: XCTestCase {
       XCTAssertNil(nvml.busy)
       XCTAssertEqual(nvml.usedBytes, 0)
       XCTAssertEqual(nvml.power, 92.5)
+      var denied = raw
+      denied.busyPercent = 0
+      denied.denied = 15
+      let rejected = LabDevices.nvidia(denied)
+      XCTAssertEqual(rejected.json["state"] as? String,"denied")
+      XCTAssertEqual(rejected.json["availableCounters"] as? Int,0)
+      XCTAssertNil(rejected.powerScope)
       XCTAssertEqual(LabDevices.runtime(nil, now: now)["state"] as? String, "missing")
+    }
+  }
+
+  func testTerminalResponsesDoNotIncludeIntermediateUsageOrRemoteFailures() throws {
+    try isolated { _ in
+      let log = reader()
+      var chunk = response("a",at:now)
+      chunk["object"] = "chat.completion.chunk"
+      chunk["choices"] = [["index":0,"finish_reason":NSNull()] as Row]
+      log.local(chunk,local)
+      chunk["choices"] = []
+      log.local(chunk,local)
+      XCTAssertEqual(log.h.pending.count,1)
+      XCTAssertEqual(LabEvidence.decodeTPS(try XCTUnwrap(log.h.pending.first?.1.counts)),40)
+      var malformed = chunk
+      malformed["type"] = "response.completed"
+      malformed["response"] = NSNull()
+      XCTAssertNil(LabResponse.terminal(malformed))
+      chunk["id"] = "b"
+      chunk["choices"] = [["index":1,"finish_reason":"stop"] as Row]
+      log.local(chunk,local)
+      XCTAssertEqual(log.h.pending.count,2)
+      XCTAssertNil(LabEvidence.decodeTPS(try XCTUnwrap(log.h.pending.last?.1.counts)))
+      log.local(["model":"test","created":now,"id":"remote","agentmeter":["runtime":"ollama"],
+                 "status":"error","remote_host":"ignored"],local)
+      XCTAssertTrue(log.h.labEvents.isEmpty)
+      XCTAssertEqual(log.h.pending.count,2)
     }
   }
 
@@ -541,7 +595,26 @@ final class LabTests: XCTestCase {
     XCTAssertEqual(process["runtimeCPUCores"] as? Double, 1.25)
     XCTAssertEqual(process["runtimeCPUPct"] as? Double, 15.625)
     XCTAssertNil(process["inference"])
+    impact.load.workerProcesses = 2
+    impact.load.runtimeGPUProcesses = 1
+    impact.load.runtimeGPUMsPerSecond = 0
+    XCTAssertEqual(LabDevices.runtime(impact,now:now)["workerGPUMsPerSecond"] as? Double,0)
+    impact.load.runtimeGPUProcesses = 3
+    impact.load.runtimeObservedSeconds = 0
+    impact.load.runtimeMemory = 2048
+    let unavailable = LabDevices.runtime(impact,now:now)
+    XCTAssertTrue(unavailable["workerGPUMsPerSecond"] is NSNull)
+    XCTAssertTrue(unavailable["workersWithGPUCounters"] is NSNull)
+    XCTAssertTrue(unavailable["runtimeCPUPct"] is NSNull)
+    XCTAssertEqual(unavailable["runtimeMemoryBytes"] as? Int,2048)
+    impact.load.seconds = 0
+    impact.load.runtimeObservedSeconds = nil
+    XCTAssertTrue(LabDevices.runtime(impact,now:now)["runtimeCPUCores"] is NSNull)
+    impact.load.t = now+6
+    XCTAssertEqual(LabDevices.runtime(impact,now:now)["state"] as? String,"clock-skew")
+    impact.load.t = now
     impact.load.t -= 91
+    XCTAssertNil(LabDevices.runtime(impact,now:now)["runtimeMemoryBytes"])
     let stale = LabDevices.Workers(impact, now: now) { _ in XCTFail("No PID check for stale snapshots"); return true }
     XCTAssertEqual(stale.memory(denied: false, samples: [])["state"] as? String, "stale")
     XCTAssertTrue(stale.rows.isEmpty)

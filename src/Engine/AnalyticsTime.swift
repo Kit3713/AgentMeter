@@ -13,7 +13,7 @@ struct AnalyticsClock {
 
   private let calendar: Calendar
   private let formatter: DateFormatter
-  private let firstDay: Date
+  private let firstDay: Int
   private let firstHour: Int
   private let period: Range<Int>
   private var cached: Slot?
@@ -23,8 +23,8 @@ struct AnalyticsClock {
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = query.zone
     calendar = cal
-    firstDay = cal.startOfDay(for: dateAt(period.lowerBound))
-    firstHour = Self.hour(containing: period.lowerBound, in: query.zone).lowerBound
+    firstDay = Self.dayNumber(period.lowerBound,in:query.zone)
+    firstHour = Self.intraday(containing: period.lowerBound, in: query.zone).lowerBound
     let formatter = DateFormatter()
     formatter.calendar = cal
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -33,9 +33,22 @@ struct AnalyticsClock {
     self.formatter = formatter
   }
 
+  // Label the local date on a UTC calendar before subtracting dates. This
+  // prevents short days sharing an ordinal, including offset changes that
+  // cross UTC midnight. Real elapsed intervals still use the reporter zone.
+  private static func dayNumber(_ time:Int,in zone:TimeZone) -> Int {
+    let wall = time + zone.secondsFromGMT(for:dateAt(time))
+    return wall < 0 ? (wall-86_399)/86_400 : wall/86_400
+  }
+  private static let utc:Calendar = {
+    var result = Calendar(identifier:.gregorian)
+    result.timeZone = TimeZone(secondsFromGMT:0)!
+    return result
+  }()
+
   // A half-hour DST change can split an hour. Clip to the actual transition
   // so a row's drill range selects exactly the same events as its total.
-  private static func hour(containing time: Int, in zone: TimeZone) -> Range<Int> {
+  static func intraday(containing time: Int, in zone: TimeZone, step: Int = 3600) -> Range<Int> {
     func offset(_ t: Int) -> Int { zone.secondsFromGMT(for: dateAt(t)) }
     func transition(_ a: Int, _ b: Int) -> Int {
       var lo = a, hi = b
@@ -47,11 +60,22 @@ struct AnalyticsClock {
       return hi
     }
     let utc = offset(time)
-    let start = time - ((time + utc) % 3600 + 3600) % 3600
-    let end = start + 3600
+    let start = time - ((time + utc) % step + step) % step
+    let end = start + step
     let first = offset(start) == utc ? start : transition(start, time)
     let last = offset(end) == utc ? end : transition(time, end)
     return first..<last
+  }
+
+  static func recentHours(through now:Int,in zone:TimeZone) -> [Int] {
+    var cursor = now
+    var starts = [Int]()
+    for _ in 0..<24 {
+      let start = intraday(containing:cursor,in:zone).lowerBound
+      starts.append(start)
+      cursor = start-1
+    }
+    return starts.reversed()
   }
 
   mutating func slot(_ time: Int) -> Slot {
@@ -59,7 +83,7 @@ struct AnalyticsClock {
     let date = dateAt(time)
     let slot = Slot(hour: calendar.component(.hour, from: date),
                     weekday: (calendar.component(.weekday, from: date) + 5) % 7 + 1,
-                    interval: Self.hour(containing: time, in: calendar.timeZone))
+                    interval: Self.intraday(containing: time, in: calendar.timeZone))
     cached = slot
     return slot
   }
@@ -68,8 +92,10 @@ struct AnalyticsClock {
   // calendar boundary so a drill still compares like positions across DST.
   func matching(_ ordinal: Int, group: String) -> AnalyticsKey? {
     let start: Int
-    if group == "day", let day = calendar.date(byAdding: .day, value: ordinal, to: firstDay) {
-      start = stamp(day)
+    if group == "day" {
+      let civil = Self.utc.dateComponents([.year,.month,.day],from:dateAt((firstDay+ordinal)*86_400))
+      guard let day = calendar.date(from:civil) else { return nil }
+      start = stamp(calendar.startOfDay(for:day))
     } else if group == "hour" {
       start = firstHour + ordinal
     } else { return nil }
@@ -94,7 +120,9 @@ struct AnalyticsClock {
       var ordinal = interval.lowerBound - firstHour
       if group == "day", let day = calendar.dateInterval(of: .day, for: dateAt(interval.lowerBound)) {
         interval = stamp(day.start)..<stamp(day.end)
-        ordinal = calendar.dateComponents([.day], from: firstDay, to: day.start).day ?? interval.lowerBound
+        // A first day beginning at 01:00 and the next at 00:00 are
+        // different dates even when fewer than 24 hours have elapsed.
+        ordinal = Self.dayNumber(interval.lowerBound,in:calendar.timeZone) - firstDay
       }
       let range = interval.clamped(to: period)
       return AnalyticsKey(id: String(ordinal), label: formatter.string(from: dateAt(interval.lowerBound)),

@@ -127,6 +127,51 @@ final class StorageBuildEvidenceTests:XCTestCase {
     XCTAssertEqual(StorageBuildEvidence.Kind.build.descend(".build").descend("Products"),.products)
   }
 
+  func testSeparateFilesCannotProveAPairedObservation() throws {
+    var x = StorageBuildEvidence(window:.init(from:100,until:200,basis:.footprint),now:now)
+    XCTAssertTrue(x.observe(item(created:50,modified:0),kind:.other))
+    XCTAssertTrue(x.observe(item(created:0,modified:110,exclusive:420),kind:.other))
+    let fields = ["unchangedBytes","changedBytes","createdPrivateBytes"]
+    for key in fields { XCTAssertTrue(x.render()[key] is NSNull,key) }
+    XCTAssertEqual(x.render()["createdBytes"] as? Int,0)
+    XCTAssertEqual(x.render()["privateBytes"] as? Int,420)
+    XCTAssertTrue(x.observe(item(created:0,modified:0),kind:.other))
+    XCTAssertTrue(x.observe(item(created:12,modified:20,exclusive:0),kind:.other))
+    let data = try JSONEncoder().encode(x.total)
+    let paired = try JSONDecoder().decode(StorageBuildEvidence.Amount.self,from:data)
+    XCTAssertTrue(paired.valid)
+    for key in fields { XCTAssertEqual(paired.render()[key] as? Int,0,key) }
+    var old = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? ObjectMap)
+    old["pairedTimes"] = nil
+    old["pairedPrivate"] = nil
+    old["newFileTime"] = nil
+    old["olderFileTime"] = nil
+    var legacy = try JSONDecoder().decode(StorageBuildEvidence.Amount.self,
+      from:JSONSerialization.data(withJSONObject:old))
+    for key in fields { XCTAssertTrue(legacy.render()[key] is NSNull,key) }
+    XCTAssertTrue(legacy.add(item(created:150,modified:151,exclusive:125),window:x.window))
+    XCTAssertEqual(legacy.render()["unchangedBytes"] as? Int,8192)
+    XCTAssertEqual(legacy.render()["createdPrivateBytes"] as? Int,125)
+  }
+
+  func testModificationAndCloneEvidenceUseTheirOwnEligibleFiles() {
+    var x = StorageBuildEvidence(window:.init(from:100,until:200,basis:.footprint),now:now)
+    XCTAssertTrue(x.observe(item(created:150,modified:0,exclusive:50),kind:.other))
+    XCTAssertTrue(x.observe(item(created:50,modified:70),kind:.other))
+    XCTAssertTrue(x.render()["unchangedBytes"] is NSNull)
+    XCTAssertEqual(x.render()["changedBytes"] as? Int,0)
+    XCTAssertTrue(x.render()["fullCloneBytes"] is NSNull)
+    var clone = item(created:150,modified:250)
+    clone.cloneReferences = 2
+    XCTAssertTrue(x.observe(clone,kind:.rustDeps))
+    XCTAssertEqual(x.render()["unchangedBytes"] as? Int,0)
+    let deps = x.groups[.rustDeps]?.render()
+    XCTAssertTrue(deps?["privateBytes"] is NSNull)
+    XCTAssertEqual(deps?["fullCloneBytes"] as? Int,8192)
+    XCTAssertTrue(x.observe(item(created:50,modified:0),kind:.rustDeps))
+    XCTAssertTrue(x.groups[.rustDeps]?.render()["changedBytes"] is NSNull)
+  }
+
   func testResumeCursorPinsIdentityAndPreviouslyVisitedPrefix() throws {
     let root = item(id:1,parent:true,depth:0,created:10)
     let first = item(id:2,created:20)

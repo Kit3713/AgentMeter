@@ -299,6 +299,47 @@ extension AnalyticsTests {
     XCTAssertEqual(second.interval.lowerBound, t)
     XCTAssertEqual(second.interval.count, 1800)
     XCTAssertEqual(second.hour, 2)
+    let starts = AnalyticsClock.recentHours(through:t+3_600,in:query.zone)
+    XCTAssertEqual(starts.count,24)
+    XCTAssertEqual(Array(starts.suffix(3)),[t-3600,t,t+1800])
+    XCTAssertEqual(AnalyticsClock.intraday(containing:t+120,in:query.zone),t..<(t+1800))
+    let autumn = try XCTUnwrap(parseTime("2026-04-04T15:00:00Z"))
+    XCTAssertEqual(AnalyticsClock.intraday(containing:autumn-1,in:query.zone),(autumn-3600)..<autumn)
+    XCTAssertEqual(AnalyticsClock.intraday(containing:autumn,in:query.zone),autumn..<(autumn+1800))
+  }
+
+  func testMidnightGapKeepsEachCalendarDayAndExactDrillRange() throws {
+    let zone = try XCTUnwrap(TimeZone(identifier:"America/Santiago"))
+    var civil = Calendar(identifier:.gregorian)
+    civil.timeZone = zone
+    let first = try XCTUnwrap(parseTime("2024-09-08T04:00:00Z"))
+    let next = try XCTUnwrap(parseTime("2024-09-09T03:00:00Z"))
+    let prior = try XCTUnwrap(parseTime("2024-09-07T04:00:00Z"))
+    XCTAssertEqual(Report.moment("2024-09-08",end,timeZone:zone),first)
+    XCTAssertEqual(Report.moment("yesterday",first+3600,timeZone:zone),prior)
+    XCTAssertEqual(Report.moment("7d",first+3600,timeZone:zone),prior-5*86_400)
+    XCTAssertEqual(midnight(first,1,using:civil),next)
+    XCTAssertEqual(midnight(first,-1,using:civil),prior)
+    XCTAssertNil(Report.moment("2024-02-30",end,timeZone:zone))
+    XCTAssertNil(Report.moment("2011-12-30",end,timeZone:try XCTUnwrap(TimeZone(identifier:"Pacific/Apia"))))
+    try EngineContext.$active.withValue(context) {
+      let facts = [("before",record(first-1,100,"CX-day")),("first",record(first,1,"CX-day")),
+                   ("last",record(next-1,2,"CX-day")),("second",record(next,4,"CX-day"))]
+      try Archive(write:true,url:archive).save(facts,changes:[:],samples:[])
+    }
+    let flags = ["--since","2024-09-08","--until",String(next+300),"--timezone",zone.identifier]
+    let result = try run(flags + ["--by","day","--heatmap"])
+    let days = try rows(result)
+    XCTAssertEqual(days.compactMap { $0["key"] as? String },["2024-09-08","2024-09-09"])
+    XCTAssertEqual(days.compactMap { $0["total"] as? Int },[13,9])
+    XCTAssertEqual(try rows(result,"heatmap").compactMap { $0["total"] as? Int }.reduce(0,+),22)
+    for day in days {
+      let drill = try XCTUnwrap(day["drill"] as? [String])
+      XCTAssertEqual(try overall(run(drill))["total"] as? Int,day["total"] as? Int)
+    }
+    let query = try AnalyticsQuery(flags+["--by","day"],now:end)
+    let clock = AnalyticsClock(query,period:query.period)
+    XCTAssertEqual(clock.matching(1,group:"day")?.interval,next..<(next+300))
   }
 }
 

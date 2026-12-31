@@ -30,7 +30,9 @@ enum QuotaWait {
     return sample
   }
 
-  static func run(_ args:[String], now:Int) throws -> ObjectMap {
+  static func run(_ args:[String], now:Int,
+                  uptime:() -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                  pause:(TimeInterval) -> Void = { Thread.sleep(forTimeInterval:$0) }) throws -> ObjectMap {
     let values = args.first == "--account" ? args.dropFirst() : args[...]
     let invalid = EngineFailure(Report.waitGuide)
     guard let name = values.first, !name.hasPrefix("--"), let index = QuotaPolicy.index(name),
@@ -45,19 +47,21 @@ enum QuotaWait {
     }
     if options["--timeout"] == nil { options["--timeout"] = "86400" }
     guard let threshold = Threshold(options) else { throw invalid }
-    let deadline = ProcessInfo.processInfo.systemUptime + Double(threshold.timeout)
+    let deadline = uptime() + Double(threshold.timeout)
     let key = QuotaBridge.key(index,threshold.minutes)
     var date = now
     while true {
       if let sample = current(index,minutes:threshold.minutes,now:date), threshold.satisfied(sample.used),
          var row = QuotaBridge.windows([sample],now:date)[key] as? ObjectMap {
+        guard threshold.timeout == 0 || uptime() < deadline else { throw timedOut }
         row["account"] = keys[index]
         row["schema"] = 1
         return row
       }
-      let remaining = deadline - ProcessInfo.processInfo.systemUptime
+      let remaining = deadline - uptime()
       guard remaining > 0 else { throw timedOut }
-      Thread.sleep(forTimeInterval:min(interval,remaining))
+      pause(min(interval,remaining))
+      guard uptime() < deadline else { throw timedOut }
       date = epoch()
     }
   }

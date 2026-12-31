@@ -150,8 +150,10 @@ def seed(root):
         at = start + 421
         gemini = {"id": f"{side}-tool", "model": "matrix-tool", "created": at,
                   "usageMetadata": {"promptTokenCount": 40, "cachedContentTokenCount": 4,
-                                    "candidatesTokenCount": 8, "thoughtsTokenCount": 2, "toolUsePromptTokenCount": 9}}
-        add(local_file, gemini, at, gemini["model"], 36, 4, 10, thinking=2, **{"tool-prompt": 9})
+                                    "candidatesTokenCount": 8, "thoughtsTokenCount": 2,
+                                    "toolUsePromptTokenCount": 9, "totalTokenCount": 59}}
+        # 40 prompt (4 read) + 9 tool input + 8 candidate + 2 thoughts = 59.
+        add(local_file, gemini, at, gemini["model"], 45, 4, 10, thinking=2, **{"tool-prompt": 9})
     # Deliberately inside the time window but outside the selected model filter.
     add(local_file, {"id": "noise", "model": "distractor", "created": START + 100, "input": 99, "output": 88},
         START + 100, "distractor", 99, None, 88)
@@ -692,7 +694,16 @@ def verify(binary):
         batch = call("index", "update", "--budget-ms", "30000", "--json")
         assert batch["testProfile"] and not batch["partial"] and batch["events"] == len(ledger) == 60
         assert call("index", "update", "--json")["events"] == 0
-        assert measurement(window(ledger), "total") == (254_513, 28)
+        # Independent strict totals, derived by hand in docs/audit-usage.md.
+        # Assert the two periods before relying on the per-metric calculator.
+        for records, expected in [(window(ledger), (28, 254_005, 139, 378, 23, 254_522)),
+                                  (window(ledger, PREVIOUS, START), (21, 3_380, 27_089, 238, 16, 30_707))]:
+            fresh = sum(row["input"] for row in records)
+            hits = sum(row["cached"] or 0 for row in records)
+            output = sum(row["output"] for row in records)
+            observed = sum(row["cached"] is not None for row in records)
+            assert (len(records), fresh, hits, output, observed, fresh + hits + output) == expected
+            assert measurement(records, "total") == (expected[-1], expected[0])
         result = {"metrics": matrix(call, ledger), "profiles": model_reports(call, ledger),
                   "lab": laboratory(call, ledger), "finance": finance(call, ledger),
                   "incidents": incidents(call, ledger)}

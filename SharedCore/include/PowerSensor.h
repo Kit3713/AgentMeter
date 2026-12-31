@@ -12,6 +12,16 @@ extern "C" {
 // unavailability, including when external power is connected.
 double am_system_battery_watts(void);
 
+// System load only, never the adapter rating or one component.
+#if defined(_WIN32)
+double am_windows_system_watts(uint32_t *averaging_ms);
+#elif defined(__APPLE__)
+double am_mac_system_watts(void);
+#endif
+
+// Apple Silicon's float system-power channel, including strict length/type checks.
+double am_power_mac_system_value(uint32_t format, uint32_t bytes, float value);
+
 // Unit and direction checks are independent of each platform's device API.
 double am_power_windows_watts(uint32_t rate, bool present, bool external,
                               bool charging, bool discharging);

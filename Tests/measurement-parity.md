@@ -17,17 +17,17 @@ On Windows, pass the console executable with its installed runtime files alongsi
 python Tests/measurement_parity.py build-desktop/Release/agentmeter.exe
 ```
 
-The last line gives a `measurement-sha256` digest. To compare runners on different operating systems, pass the same expected digest to each invocation. The reference below was produced by the native Swift and Qt console clients on macOS.
+The last line gives a `measurement-sha256` digest. To compare runners on different operating systems, pass the same expected digest to each invocation. The reference below was produced by the native Swift CLI on macOS.
 
 ```sh
-python3 Tests/measurement_parity.py --expect-digest f6d2862a5218a4cb2126beaf4668ba9546230a7c82626c6c814fb1d6840e7a34 build-desktop/agentmeter
+python3 Tests/measurement_parity.py --expect-digest e948d45b766f4bd0869f1f4846492f224f89a2e1927b7568597780a655d964c6 build-desktop/agentmeter
 ```
 
 The digest includes selected values, reporting counts, coverage states, prior values, changes, heatmap cells, minute series, histogram bins, lab measurements, incident evidence and cost totals. It sorts keys and normalizes whole-number JSON values. Import clocks, temporary paths, human-readable dates, localized formatting and process IDs stay out of the digest. Each run checks the display values and exported files separately. Investigate an unexpected change against the fixture and [measurement definitions](../METRICS.md) before updating the reference.
 
 ## What the fixture proves
 
-The fixture supplies 60 unique records and a duplicate helper response across Claude Code, Codex and local usage formats. It includes an explicitly free model, a custom price schedule, unknown pricing, reported zeros, missing counters, a mixed-model session and two prompts on opposite sides of the long-input threshold. The selected period begins at 12:47:11 UTC on January 14, 2025 and ends just before 13:02:11. A record at the lower bound counts. A record at the upper bound and an in-range model outside the filter do not. The eight matching models contribute **28 records and 254,513 tokens**. The preceding 15 minutes contribute **30,698 tokens**.
+The fixture supplies 60 unique records and a duplicate helper response across Claude Code, Codex and local usage formats. It includes an explicitly free model, a custom price schedule, unknown pricing, reported zeros, missing counters, a mixed-model session and two prompts on opposite sides of the long-input threshold. The selected period begins at 12:47:11 UTC on January 14, 2025 and ends just before 13:02:11. A record at the lower bound counts. A record at the upper bound and an in-range model outside the filter do not. The eight matching models contribute **28 records and 254,522 tokens**. The preceding 15 minutes contribute **30,707 tokens**. Each interval includes one Gemini response with nine additional tool-result input tokens.
 
 | Surface | Checks |
 |---|---|

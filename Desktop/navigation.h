@@ -2,6 +2,7 @@
 
 #include "dashboardtheme.h"
 #include "limits.h"
+#include "performance.h"
 #include <QtWidgets>
 #include <algorithm>
 #include <cmath>
@@ -321,6 +322,7 @@ class SummaryReading final : public QWidget {
     bool dense = false, tight = false, separator = false;
     bool performance = false, linked = false, standalone = false;
     QList<QPair<qint64,double>> trend;
+    Dashboard::Performance::TimeBuckets trendBuckets;
 
     void sizeReading()
     {
@@ -350,11 +352,11 @@ class SummaryReading final : public QWidget {
             else if (!line.isEmpty()) p.drawPoint(line.first());
             line.clear();
         };
-        double previous = first;
+        qint64 previous = trend.first().first;
         for (const auto &[stamp,value] : trend) {
             const auto now = double(stamp);
-            if (now-previous > 2*duration/(trend.size()-1) || now < previous) flush();
-            previous = now;
+            if (!trendBuckets.adjacent(previous,stamp)) flush();
+            previous = stamp;
             if (!std::isfinite(value) || value < 0) { flush(); continue; }
             line.append(QPointF(rect.left()+rect.width()*(now-first)/duration,
                                  rect.bottom()-rect.height()*value/peak));
@@ -370,10 +372,13 @@ public:
     }
     QString value() const { return number; }
     QString text() const { return title + " · " + number + " · " + note; }
-    void setTrend(const QList<QPair<qint64,double>> &samples)
+    void setTrend(const QList<QPair<qint64,double>> &samples,Dashboard::Performance::TimeBuckets buckets={})
     {
-        if (performance && !linked && title!="Installed memory" && trend != samples) {
+        if (performance && !linked && title!="Installed memory" &&
+            (trend!=samples || buckets.seconds!=trendBuckets.seconds || buckets.origin!=trendBuckets.origin)) {
             trend = samples;
+            trendBuckets = buckets;
+            trendBuckets.observe(int(trend.size()),[this](int i){return trend.at(i).first;});
             update();
         }
     }

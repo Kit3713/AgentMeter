@@ -14,6 +14,15 @@ struct FleetInspection:Codable {
   var retainedStorage:Bool?
   var energyBudget:Bool?
   var aiPrivacy:Bool?
+  // Older clients accept additional optional envelope fields but validate
+  // every key of the embedded report. Keep its power document compatible.
+  var powerEvidence:PowerEvidence?
+  var devicePowerScopes:[DevicePowerScope?]?
+  // Older doctor readers enforce the original inventory IDs. New
+  // installations and the separate action opt-in live beside that payload.
+  var additionalTools:[String:String]?
+  var toolUpdates:Bool?
+  var toolMethods:[String:String]?
   static let privacyScopes = [FleetCapability.insights.rawValue,FleetCapability.aiPrivacy.rawValue]
 
   /// The controller owns all explanatory text. Raw reporter exceptions can
@@ -84,6 +93,27 @@ struct FleetInspection:Codable {
   #endif
 
   func valid(at now:Int) -> Bool {
+    if let toolMethods {
+      guard toolUpdates == true, !toolMethods.isEmpty, toolMethods.count <= DeveloperDiagnostics.tools.count,
+            toolMethods.allSatisfy({ FleetToolUpgrade.supported(method:$0.value,tool:$0.key,platform:platform) }) else { return false }
+    }
+    if additionalTools != nil || toolUpdates != nil {
+      guard query.name == .doctor, unavailable == nil, toolUpdates != false,
+            FleetToolUpgrade.supports(version) else { return false }
+      if let additionalTools {
+        guard !additionalTools.isEmpty, additionalTools.count <= DeveloperDiagnostics.tools.count,
+              additionalTools.allSatisfy({ !DeveloperDiagnostics.legacyTools.contains($0.key) &&
+                DeveloperDiagnostics.validInstallation($0.key,$0.value) }) else { return false }
+      }
+    }
+    if let devicePowerScopes {
+      guard query.name == .devices, unavailable == nil, devicePowerScopes.count <= query.limit,
+            devicePowerScopes.contains(where:{ $0 != nil }),
+            devicePowerScopes.allSatisfy({ $0?.supported(on:platform) != false }) else { return false }
+    }
+    if let powerEvidence {
+      guard resourceScope == true, unavailable == nil, powerEvidence.matches(query,platform:platform) else { return false }
+    }
     if let aiPrivacy { guard aiPrivacy,query.name == .doctor,FleetTools.supportsPrivacy(version),
                              (1...4_102_444_800).contains(sampledAt),expiresAt <= sampledAt+900 else { return false } }
     if let quotaPace { guard quotaPace, query.supportsQuotaPace else { return false } }
@@ -106,6 +136,7 @@ struct FleetInspection:Codable {
       (retainedStorage == nil || retainedStorage == request.retainedStorage) &&
       (energyBudget == nil || energyBudget == request.energyBudget) &&
       (aiPrivacy == nil || aiPrivacy == request.aiPrivacy) &&
+      (toolUpdates == nil || toolUpdates == request.toolUpdates) &&
       at == sampledAt && valid(at:now)
   }
 
@@ -115,13 +146,24 @@ struct FleetInspection:Codable {
     let owner = try FleetPrivacy(actor:request.actor,target:request.target)
     let key = try owner.reportKey(grant:grant.revision)
     let include = request.aiPrivacy == true && grant.permits(.aiPrivacy,now:now)
-    var data = Data(), issue:Issue?
+    let updates = request.toolUpdates == true && grant.permits(.toolUpdates,now:now)
+    var data = Data(), issue:Issue?, power:PowerEvidence?
+    var scopes:[DevicePowerScope?]?
+    var additional:[String:String]?
+    var methods:[String:String]?
     var expiry = min(grant.expires,now + (query.liveOnly ? 150 : include ? 900 : FleetToolCache.maximumAge))
     do {
       var payload = try FleetToolReports.export(query,now:now,key:key,inspectionFormat:request.inspectionFormat,
                                                 quotaPace:request.quotaPace == true,resourceScope:request.resourceScope == true,
                                                 retainedStorage:request.retainedStorage == true,
-                                                energyBudget:request.energyBudget == true)
+                                                energyBudget:request.energyBudget == true,
+                                                deviceScopes:{ scopes = $0 })
+      if query.name == .doctor {
+        if updates, let versions = (payload["doctor"] as? ObjectMap)?["tools"] as? [String:String] {
+          methods = FleetToolUpgrade.methods(versions,platform:platformName)
+        }
+        additional = try Self.extractTools(from:&payload)
+      }
       if include {
         // Personal configuration files stay on the reporting computer.
         // Limit even an authorized, typed receipt to a short review.
@@ -131,6 +173,9 @@ struct FleetInspection:Codable {
       }
       if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(payload) {
         expiry = min(expiry,cutoff)
+      }
+      if request.resourceScope == true {
+        power = try PowerEvidence.extract(from:&payload,query:query,platform:platformName)
       }
       let bytes = try JSONSerialization.data(withJSONObject:payload,options:[.sortedKeys])
       if bytes.count > maximum { issue = .tooLarge }
@@ -142,7 +187,9 @@ struct FleetInspection:Codable {
                 sampledAt:now,expiresAt:expiry,platform:platformName,version:AM_VERSION,
                 data:data,unavailable:issue,permissions:include ? Self.privacyScopes : query.combinedScopes,quotaPace:request.quotaPace,
                 resourceScope:request.resourceScope,retainedStorage:request.retainedStorage,
-                energyBudget:request.energyBudget,aiPrivacy:include ? true:nil)
+                energyBudget:request.energyBudget,aiPrivacy:include ? true:nil,powerEvidence:issue == nil ? power:nil,
+                devicePowerScopes:issue == nil ? scopes:nil,additionalTools:issue == nil ? additional:nil,
+                toolUpdates:issue == nil && updates ? true:nil,toolMethods:issue == nil ? methods:nil)
   }
 
   func result(binding:FleetTools.Binding,source:String,now:Int,includePrivacy:Bool = false) throws -> ObjectMap {
@@ -157,12 +204,28 @@ struct FleetInspection:Codable {
     var result = try FleetToolReports.checked(query,object,at:sampledAt,quotaPace:quotaPace == true,
                                                resourceScope:resourceScope == true,retainedStorage:retainedStorage == true,
                                                energyBudget:energyBudget == true)
+    try PowerEvidence.restore(powerEvidence,in:&result,query:query)
+    if query.name == .devices {
+      try DevicePowerScope.restore(devicePowerScopes,in:&result,platform:platform,at:sampledAt)
+    }
     if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(result), expiresAt > cutoff {
       throw FleetTools.corrupt
     }
     if query.name == .doctor {
-      guard let info = result["doctor"] as? ObjectMap, info["platform"] as? String == platform,
-            info["version"] as? String == version else { throw FleetTools.corrupt }
+      guard var info = result["doctor"] as? ObjectMap, info["platform"] as? String == platform,
+            info["version"] as? String == version, var tools = info["tools"] as? [String:String],
+            tools.keys.allSatisfy(DeveloperDiagnostics.legacyTools.contains) else { throw FleetTools.corrupt }
+      if let additionalTools {
+        for (key,value) in additionalTools { tools[key] = value }
+        info["tools"] = tools
+        guard let complete = DeveloperDiagnostics.checked(info,at:sampledAt) else { throw FleetTools.corrupt }
+        result["doctor"] = complete
+      }
+      if let toolMethods {
+        guard binding.device.role == .administrator, toolMethods.keys.allSatisfy({
+          tools[$0].map(DeveloperDiagnostics.safeVersion) == true
+        }) else { throw FleetTools.corrupt }
+      }
     }
     let age = max(0,now-sampledAt)
     // Delivery and observation use different clocks. A fresh direct link
@@ -171,6 +234,8 @@ struct FleetInspection:Codable {
     switch query.name {
     case .summary,.agents,.brief,.alerts,.claude,.resets,.tokens,.history,.impactLive,.diskLive,.diagnose,.timers,.doctor:
       observed = result["asOf"] as? Int
+    case .devices:
+      observed = result["sampledAt"] as? Int
     case .tree:
       observed = (result["coverage"] as? ObjectMap)?["sampleAt"] as? Int
     case .quotas,.accounts:
@@ -184,7 +249,7 @@ struct FleetInspection:Codable {
     default: observed = nil
     }
     if let observed, !(1...4_102_444_800).contains(observed) { throw FleetTools.corrupt }
-    let observationLimit = [.quotas,.accounts].contains(query.name) ? nil : observed.map { $0+91 }
+    let observationLimit = [.quotas,.accounts,.devices].contains(query.name) ? nil : observed.map { $0+91 }
     // Installation metadata is collected at inspection. An older saved
     // resource sample has its own timestamp and may expire sooner.
     let counters = (result["doctor"] as? ObjectMap)?["counters"] as? ObjectMap
@@ -236,5 +301,165 @@ struct FleetInspection:Codable {
     result["fleet"] = metadata
     result["tool"] = query.name.rawValue
     return result
+  }
+}
+
+extension FleetInspection {
+  static func extractTools(from report:inout ObjectMap) throws -> [String:String]? {
+    guard var doctor = report["doctor"] as? ObjectMap, let tools = doctor["tools"] as? [String:String],
+          tools.count <= DeveloperDiagnostics.tools.count,
+          tools.allSatisfy({ DeveloperDiagnostics.validInstallation($0.key,$0.value) }) else { throw FleetTools.corrupt }
+    let additional = tools.filter { !DeveloperDiagnostics.legacyTools.contains($0.key) }
+    guard !additional.isEmpty else { return nil }
+    doctor["tools"] = tools.filter { DeveloperDiagnostics.legacyTools.contains($0.key) }
+    report["doctor"] = doctor
+    return additional
+  }
+
+  /// Lab power is a device observation. Preserve its scope in row order,
+  /// without publishing any device IDs or changing the older report schema.
+  enum DevicePowerScope:String,Codable {
+    case gpu, averageSoC, instantaneousSoC
+
+    var label:String {
+      switch self {
+      case .gpu: return "GPU and associated circuitry"
+      case .averageSoC: return "Average SoC power, includes CPU on APUs"
+      case .instantaneousSoC: return "Instantaneous SoC power, includes CPU on APUs"
+      }
+    }
+    var adapter:String { self == .gpu ? "NVML" : "amdgpu sysfs" }
+    func supported(on platform:String) -> Bool {
+      platform == "Linux" || (self == .gpu && platform == "Windows")
+    }
+    static func extract(from report:ObjectMap,limit:Int) -> [Self?]? {
+      guard let rows = report["devices"] as? [ObjectMap] else { return nil }
+      let scopes = rows.prefix(limit).map { row -> Self? in
+        guard let source = row["source"] as? String, let label = row["powerScope"] as? String,
+              let n = row["powerW"] as? NSNumber, !isBoolean(n), (0...PowerSample.maximum).contains(n.doubleValue)
+        else { return nil }
+        return [Self.gpu,.averageSoC,.instantaneousSoC].first { $0.adapter == source && $0.label == label }
+      }
+      return scopes.contains(where:{ $0 != nil }) ? scopes:nil
+    }
+    static func restore(_ scopes:[Self?]?,in report:inout ObjectMap,platform:String,at stamp:Int) throws {
+      guard var rows = report["devices"] as? [ObjectMap],
+            scopes == nil || (scopes?.count == rows.count && report["sampledAt"] as? Int == stamp)
+      else { throw FleetTools.corrupt }
+      for i in rows.indices {
+        let scope = scopes?[i]
+        let source = rows[i]["source"] as? String
+        guard let n = rows[i]["powerW"] as? NSNumber else {
+          if scope != nil { throw FleetTools.corrupt }
+          continue
+        }
+        guard !isBoolean(n), (0...PowerSample.maximum).contains(n.doubleValue) else { throw FleetTools.corrupt }
+        if let scope {
+          guard scope.adapter == source, scope.supported(on:platform) else { throw FleetTools.corrupt }
+          rows[i]["powerScope"] = scope.label
+        } else if source == "NVML" {
+          rows[i]["powerScope"] = "GPU and associated circuitry · averaging unknown"
+        } else if source == "amdgpu sysfs" {
+          rows[i]["powerScope"] = "AMD SoC, includes CPU on APUs · averaging unknown"
+        }
+      }
+      report["devices"] = rows
+    }
+  }
+
+  /// Provenance accompanies an existing Insights reading. The numeric
+  /// measurement, time interval and grant remain in the original receipt.
+  /// This extension cannot independently supply watts or confer access.
+  struct PowerEvidence:Codable {
+    let systemSensor:PowerSample.SystemSensor?
+    let averagingMilliseconds:Int?
+    let sensorFraction:Double?
+    let sensorSeconds:Double?
+
+    private static let allowed:Set<String> = ["systemSensor","averagingMilliseconds","sensorFraction","sensorSeconds"]
+    private struct Key:CodingKey {
+      let stringValue:String
+      init(stringValue:String) { self.stringValue = stringValue }
+      var intValue:Int? { nil }
+      init?(intValue:Int) { return nil }
+    }
+    init(from decoder:Decoder) throws {
+      let fields = try decoder.container(keyedBy:Key.self)
+      guard (1...Self.allowed.count).contains(fields.allKeys.count) else { throw FleetTools.corrupt }
+      for key in fields.allKeys {
+        guard Self.allowed.contains(key.stringValue), try !fields.decodeNil(forKey:key) else { throw FleetTools.corrupt }
+      }
+      func field<T:Decodable>(_ key:String) throws -> T? {
+        try fields.decodeIfPresent(T.self,forKey:Key(stringValue:key))
+      }
+      systemSensor = try field("systemSensor")
+      averagingMilliseconds = try field("averagingMilliseconds")
+      sensorFraction = try field("sensorFraction")
+      sensorSeconds = try field("sensorSeconds")
+      if let ms = averagingMilliseconds {
+        guard (1...86_400_000).contains(ms), systemSensor == .linuxACPI || systemSensor == .windowsPMI else {
+          throw FleetTools.corrupt
+        }
+      }
+      if let share = sensorFraction {
+        guard (0...1).contains(share), systemSensor == nil, sensorSeconds == nil else { throw FleetTools.corrupt }
+      }
+      if let seconds = sensorSeconds {
+        guard seconds.isFinite, seconds >= 0, averagingMilliseconds == nil else { throw FleetTools.corrupt }
+      }
+    }
+
+    private static func slot(_ query:FleetToolQuery) -> String? {
+      switch query.name {
+      case .impactLive: return "power"
+      case .impact: return query.selections?["--at"] == nil ? "powerEnergy":"power"
+      default: return nil
+      }
+    }
+    func matches(_ query:FleetToolQuery,platform:String) -> Bool {
+      guard let key = Self.slot(query), (key == "powerEnergy") == (sensorSeconds != nil) else { return false }
+      return systemSensor?.matches(platform:platform) ?? (sensorFraction != nil || sensorSeconds != nil)
+    }
+
+    /// Called after the reporter's normal allowlist and numeric validation.
+    /// A controller without the extension still gets the complete interval.
+    static func extract(from report:inout ObjectMap,query:FleetToolQuery,platform:String) throws -> Self? {
+      guard let key = slot(query), var measurement = report[key] as? ObjectMap else { return nil }
+      let fields = measurement.filter { allowed.contains($0.key) }
+      guard !fields.isEmpty else { return nil }
+      guard let evidence:Self = PowerWire.decode(fields), evidence.matches(query,platform:platform) else {
+        throw FleetTools.corrupt
+      }
+      for name in fields.keys { measurement.removeValue(forKey:name) }
+      report[key] = measurement
+      return evidence
+    }
+
+    /// Every live and cached read checks the legacy projection first, then
+    /// binds the extension to its exact measurement before rendering.
+    static func restore(_ evidence:Self?,in report:inout ObjectMap,query:FleetToolQuery) throws {
+      guard let key = slot(query), var measurement = report[key] as? ObjectMap else {
+        if evidence != nil { throw FleetTools.corrupt }
+        return
+      }
+      guard allowed.isDisjoint(with:measurement.keys) else { throw FleetTools.corrupt }
+      guard let evidence else { return }
+      let fields = PowerWire.object(evidence)
+      guard !fields.isEmpty else { throw FleetTools.corrupt }
+      for (name,value) in fields { measurement[name] = value }
+      if key == "power" {
+        guard let sample = PowerSample.checked(measurement),
+              evidence.systemSensor == nil || sample.source == .device,
+              evidence.sensorFraction == nil || sample.source == .mixed else { throw FleetTools.corrupt }
+        report[key] = sample.json
+      } else {
+        guard let from = report["from"] as? Int, let until = report["until"] as? Int,
+              let energy = PowerEnergy.checked(measurement,from:from,until:until),
+              let seconds = evidence.sensorSeconds, seconds <= energy.seconds+0.000001,
+              evidence.systemSensor == nil || (energy.sources == [.device] && abs(seconds-energy.seconds) <= 0.000001)
+        else { throw FleetTools.corrupt }
+        report[key] = energy.json
+      }
+    }
   }
 }

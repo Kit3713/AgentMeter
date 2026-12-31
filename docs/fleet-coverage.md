@@ -111,6 +111,7 @@ A read grant cannot change the monitoring schedule, start a disk audit, run a fo
 | API, energy and electricity budgets, power calibration or hardware cost assumptions | Operator with `costs` and `costs-control` |
 | Restore a selected finance or price history backup | Administrator with `costs`, `costs-control` and `finance-restore` |
 | Bounded index update or a backup on the reporter | Operator with `insights` and `index-control` |
+| [Reviewed tool updater](fleet-management.md#review-a-tool-update-on-one-managed-computer) | Administrator with `insights` and `tool-updates` on a fresh direct 0.9.3 or newer reporter. A verified launch still needs a version recheck. |
 | Archive retention or restore of a selected backup | Administrator with `insights`, `index-control` and `archive-control` |
 | Poll incidents, acknowledge, undo acknowledgement or clear a selected incident | Operator with `insights` and `incident-control`. Cost incidents also require `costs` and `costs-control` |
 | Polling interval, pause or resume, eligible runtime changes and staged Linux updates | Existing configuration, maintenance, runtime or administrator update procedure |

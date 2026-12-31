@@ -117,6 +117,31 @@ struct StorageEvidence: Codable {
   var available: Int?
   var capacity: Int?
 
+  /// A rollup emits one entry per process group. An inconsistent breakdown
+  /// must not rewrite, exceed or duplicate the independent whole counters.
+  func consistentWriters(_ load:Load) -> Bool {
+    guard writers.count <= Self.maximumWriters else { return false }
+    var seen = Set<Key>()
+    var writes = load.written, reads = load.read, roots = load.direct, children = load.children
+    func consume(_ n:Int?,from remaining:inout Int?) -> Bool {
+      guard let n else { return true }
+      guard n >= 0 else { return false }
+      guard let limit = remaining else { return true }
+      guard n <= limit else { return false }
+      remaining = limit-n
+      return true
+    }
+    for row in writers {
+      guard seen.insert(row.key).inserted, row.samples > 0,
+            (row.write ?? 0) > 0 || (row.read ?? 0) > 0,
+            consume(row.write,from:&writes), consume(row.read,from:&reads) else { return false }
+      if row.child {
+        guard consume(row.write,from:&children) else { return false }
+      } else if !consume(row.write,from:&roots) { return false }
+    }
+    return true
+  }
+
   init() {}
 
   /// Ranking and launch detail occupy most of an active minute. Decode them
@@ -159,6 +184,11 @@ struct StorageEvidence: Codable {
     let l = sample.load
     guard am_process_seconds(l.seconds) else { return }
     directOnly = sample.includeChildren == false
+    // An incomplete process survey does not say how many candidates were
+    // omitted. Preserve measured deltas without inventing a loss count.
+    let surveyGap = l.processScopeComplete == false ||
+      batch?.incompleteInventory == true || batch?.priorIncomplete == true
+    if surveyGap { endpointCoveragePartial = true }
     #if os(Linux)
     linuxTaskIO = sample.ioSource == "Linux paired task storage counters"
     #endif
@@ -197,7 +227,7 @@ struct StorageEvidence: Codable {
       peakAt = l.t
       // Keep every measured delta, including verified Linux thread starts.
       // Compare with host bytes only when the poll has no known gaps.
-      if host > 0 && basis == "storage" && missing == 0 && batch?.incompleteInventory != true {
+      if host > 0 && basis == "storage" && missing == 0 && !surveyGap {
         matched = l.seconds
         matchedHost = l.diskWrite
         matchedProcess = bytes
@@ -232,7 +262,7 @@ struct StorageEvidence: Codable {
     }
     matchedHost = measuredSum(items.map { $0.usableMatch ? $0.matchedHost : nil })
     matchedProcess = measuredSum(items.map { $0.usableMatch ? $0.matchedProcess : nil })
-    if missing > 0 && matched > 0 { matchedExcludesGaps = true }
+    if (missing > 0 || endpointCoveragePartial == true) && matched > 0 { matchedExcludesGaps = true }
     writers = ranking.top(Self.maximumWriters)
     truncated = truncated || ranking.truncated || ranking.entries.count > writers.count
     if items.contains(where:{ $0.work != nil }) { work = batch.leading }
@@ -265,6 +295,7 @@ struct StorageWindow {
   private var duration = 0.0
   private var profile: URL?
   private var lastScheduleCheck: Int?
+  private var lastAccepted: Int?
   private(set) var pending: [Load] = []
 
   mutating func observe(_ impact: Impact, profile: URL, capacity: Bool = true, meter:Meter? = nil) {
@@ -277,11 +308,14 @@ struct StorageWindow {
     }
     let valid = am_process_seconds(l.seconds) && l.t > 0
     if let last = items.last,
-       !valid || l.t <= last.t || abs(Double(l.t) - Double(last.t) - l.seconds) > 2 {
+       !valid || l.t <= last.t || abs(Double(l.t) - Double(last.t) - l.seconds) > StorageSpan.tolerance {
       flush(capacity:false)
     }
     let batch = tracker.observe(impact,meter:meter,matchFolders:capacity)
-    guard valid, l.t > (pending.last?.t ?? 0) else { return }
+    // Once two polls have been merged the archive cannot detect their
+    // overlap. Retain the previous end across both flush and commit.
+    guard valid, StorageSpan.follows(lastAccepted,end:l.t,seconds:l.seconds) else { return }
+    lastAccepted = l.t
     let reading = impact.storageReading(batch:batch)
     items.append(reading)
     duration += l.seconds
@@ -320,7 +354,19 @@ extension Load {
     }
     result.seconds = items.reduce(0) { $0 + $1.seconds }
     result.power = PowerSample.rollup(items)
-    result.cpu = mean(\.cpu)
+    // Weight a second rollup by the actual observation time as well. A
+    // missing CPU measurement cannot extend the preceding reading.
+    func cpuMean(_ value:KeyPath<Load,Double?>,_ duration:KeyPath<Load,Double?>) -> (Double?,Double?) {
+      var dt = 0.0, sum = 0.0
+      for item in items {
+        guard let rate = item[keyPath:value], let seconds = item[keyPath:duration] else { continue }
+        dt += seconds
+        sum += rate * seconds
+      }
+      guard dt > 0, sum.isFinite else { return (nil,nil) }
+      return (sum/dt,dt < result.seconds ? dt : nil)
+    }
+    (result.cpu,result.cpuObservedSeconds) = cpuMean(\.cpu,\.processCPUDuration)
     result.sampleSkew = items.contains { $0.sampleSkew == true } ? true : result.cpu.map { _ in false }
     result.systemGPUPercent = mean(\.systemGPUPercent)
     result.runtimeGPUMsPerSecond = mean(\.runtimeGPUMsPerSecond)
@@ -328,17 +374,22 @@ extension Load {
     result.runtimeGPUProcesses = nil
     result.workerProcesses = nil
     // Integrate only measured intervals. A measured zero is different from a gap.
-    let observed = items.reduce(0.0) { $0 + ($1.runtimeObservedSeconds ?? 0) }
-    let cpuTime = items.reduce(0.0) { $0 + ($1.runtimeCPU ?? 0) * ($1.runtimeObservedSeconds ?? 0) }
+    var observed = 0.0, cpuTime = 0.0
+    for item in items {
+      guard let value = item.runtimeCPU, value >= 0, value.isFinite,
+            let seconds = item.runtimeObservedSeconds, seconds > 0, seconds <= item.seconds else { continue }
+      observed += seconds
+      cpuTime += value * seconds
+    }
     result.runtimeObservedSeconds = observed
     result.runtimeCPU = observed > 0 ? cpuTime / observed : nil
     result.runtimeRead = total(\.runtimeRead)
     result.runtimeWritten = total(\.runtimeWritten)
     result.directCPU = mean(\.directCPU)
     result.childCPU = mean(\.childCPU)
-    result.peakCPUPercent = items.compactMap { $0.machineShare }.max()
-    result.peakMemoryBytes = items.compactMap { $0.memory }.max()
-    result.systemCPU = mean(\.systemCPU)
+    result.peakCPUPercent = items.compactMap { $0.peakCPUPercent ?? $0.machineShare }.max()
+    result.peakMemoryBytes = items.compactMap { $0.peakMemoryBytes ?? $0.memory }.max()
+    (result.systemCPU,result.systemCPUObservedSeconds) = cpuMean(\.systemCPU,\.hostCPUDuration)
     result.read = total(\.read)
     result.written = total(\.written)
     result.direct = total(\.direct)

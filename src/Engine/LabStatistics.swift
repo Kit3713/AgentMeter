@@ -155,7 +155,13 @@ final class LabStatistics {
     observe("first-content-ms", evidence?.firstContentMS)
     if c.output > 1 { observe("inter-token-ms", evidence?.meanInterTokenMS) }
     for key in Self.timingKeys {
-      if let n = c.telemetry?[key] { observe(key, Double(n)) }
+      guard let n = c.telemetry?[key] else { continue }
+      if key == "eval-ms" || key == "prefill-ms",
+         let timed = TimedTokens(prefill:key == "prefill-ms",counts:c) {
+        observe(key,timed.durationMS)
+      } else {
+        observe(key,Double(n))
+      }
     }
     observe("decode-tps", LabEvidence.decodeTPS(c))
     observe("prefill-tps", LabEvidence.prefillTPS(c))
@@ -165,9 +171,11 @@ final class LabStatistics {
   func metric(_ key: String, _ ranks: LabQuantiles, details: Bool) -> [String: Any] {
     var fields = ranks.json(details:details)
     if key == "decode-tps" || key == "prefill-tps",
-       let tokens = usage.sums[key], let duration = usage.sums[key + "-duration"], duration > 0 {
+       let tokens = usage.sums[key], let duration = usage.sums[key + "-duration"] {
+      let ns = usage.sums[key+"-ns-adjustment"] ?? 0
       fields["timedTokens"] = tokens
-      fields["durationMS"] = duration
+      if ns == 0 { fields["durationMS"] = duration }
+      else { fields["durationMS"] = Double(duration)+Double(ns)/1_000_000 }
       fields["weightedTPS"] = usage.value(key)
     }
     return fields

@@ -2,6 +2,8 @@
 #include "../Desktop/fleettools.h"
 #include "../Desktop/meter.h"
 #include "../Desktop/insights.h"
+#include "PowerPresentationPanels.h"
+#include "ChartAuditPanels.h"
 #include <atomic>
 
 namespace MachineReportPanels {
@@ -26,6 +28,7 @@ inline QJsonObject powerExample(qint64 now,bool archive=false) {
 
 template<class Preview> bool resourcePanels(Preview preview) {
     const auto now=QDateTime::currentSecsSinceEpoch();
+    if (!ChartAuditPanels::run() || !PowerPresentationPanels::run(now,preview)) return false;
     {
         // Use the controller's projection with a synthetic hour. The chart
         // has a real gap between the two bursts and a host-only reading.
@@ -75,7 +78,9 @@ template<class Preview> bool resourcePanels(Preview preview) {
             charts[i]=chart;
         }
         panel["charts"]=charts;
-        const auto points=panel.value("power")["chart"]["points"].toArray();
+        const auto powerChart=panel.value("power")["chart"].toObject();
+        if (powerChart["bucketOrigin"]!=0 || powerChart["bucketSeconds"]!=60) return false;
+        const auto points=powerChart["points"].toArray();
         if (points.size()!=58 || points.last()["value"]!=46 || points.last()["linked"]!=18 ||
             !points[points.size()-11]["linked"].isUndefined()) return false;
         QScrollArea window;
@@ -86,6 +91,9 @@ template<class Preview> bool resourcePanels(Preview preview) {
         auto *plot=view->findChild<QWidget *>("machinePowerPlot");
         if (!plot || !view->findChild<QWidget *>("performanceShare") || !preview(window,"performance-comparison"))
             return false;
+        if (!PowerPresentationPanels::caption(view,"watts","System estimate","46 W") ||
+            !PowerPresentationPanels::caption(view,"ai","AI estimate","18 W") ||
+            !plot->accessibleName().contains("AI estimate")) return false;
         if (view->findChildren<QWidget *>("resourceAI").size()!=4) return false;
         QKeyEvent end(QEvent::KeyPress,Qt::Key_End,Qt::NoModifier);
         QApplication::sendEvent(plot,&end);
@@ -106,6 +114,8 @@ template<class Preview> bool resourcePanels(Preview preview) {
         window.show();
         auto *graph=power->findChild<QWidget *>("machinePowerPlot");
         if (!graph || !preview(window,historic ? "power-history":"power-live")) return false;
+        if (!PowerPresentationPanels::caption(power,"watts","System",historic ? "41 W mean":"41 W") ||
+            !PowerPresentationPanels::caption(power,"energy","Energy","7.4 Wh")) return false;
         QKeyEvent next(QEvent::KeyPress,Qt::Key_End,Qt::NoModifier);
         QApplication::sendEvent(graph,&next);
         if (!graph->accessibleDescription().contains("41 W")) return false;
@@ -163,6 +173,11 @@ template<class Preview> bool resourcePanels(Preview preview) {
         }
         shared["charts"]=series;
         shared["chartSource"]="Synthetic host · Latest measurement each minute";
+        if (!disk && complete) {
+            auto hour=shared.value("power").toObject();
+            hour["energyLabel"]="Last hour · mixed";
+            shared["power"]=hour;
+        }
         for (bool readOnly:{true,false}) {
             auto managed=panel;
             managed["charts"]=QJsonArray{};
@@ -192,7 +207,7 @@ template<class Preview> bool resourcePanels(Preview preview) {
                 const auto hasSharedEnergy=[&] {
                     for (auto *label:activity->findChildren<QLabel *>())
                         if (label->property("sharedEnergy").toBool() && label->isVisible() &&
-                            label->text().contains("Shared energy")) return true;
+                            label->text().contains("Shared energy") && label->text().contains("Last hour · mixed")) return true;
                     return false;
                 };
                 if (hasSharedEnergy()!=(!disk && complete)) return false;
@@ -255,8 +270,10 @@ template<class Wait,class Preview> bool run(Wait wait, Preview preview) {
                     if (end==t-70 && row["systemW"]==35 && row["systemCPUPercent"]==31) earlier=true;
                     if (end==t-5 && row["systemW"]==41 && row["aiW"]==13 && row["systemCPUPercent"]==42) latest=true;
                 }
-                const auto plot=reply.value("powerPanel")["chart"]["points"].toArray();
-                verified->store(earlier && latest && plot.size()>=2 && plot.last()["value"]==41);
+                const auto chart=reply.value("powerPanel")["chart"].toObject();
+                const auto plot=chart["points"].toArray();
+                verified->store(earlier && latest && plot.size()>=2 && plot.last()["value"]==41 &&
+                                chart["bucketOrigin"]==0 && chart["bucketSeconds"]==60);
             }
             return reply;
         };

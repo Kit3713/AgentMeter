@@ -1,4 +1,5 @@
 import Foundation
+import AgentMeterCore
 
 /// Each node has at most one parent. Usage IDs are local to a source and
 /// session. Process IDs include the OS birth counter, which can be boot-relative.
@@ -211,7 +212,9 @@ final class ExecutionTree {
       else if agent.processID != nil { unboundSessions += 1 }
       let codex = sources[agent.provider].kind == 0
       if agent.last >= query.from { owner.observe(agent.last) }
-      if waits.contains(agent.id), process != nil {
+      if waits.contains(agent.id), process != nil, !agent.running,
+         agent.last <= (snapshot.meter?.updated ?? 0), sources[agent.provider].kind == 1,
+         ["Waiting","Waiting for input","Waiting for permission"].contains(agent.signal ?? "") {
         owner.state = "waiting"
         owner.evidence = "provider-wait"
         owner.idleSince = agent.last
@@ -269,7 +272,7 @@ final class ExecutionTree {
       let proc = node(id, .process, "\(basename) · \(row.id)", source: nil, evidence: "unbound-process")
       proc.pid = row.id
       proc.provider = ProcessTracker.brand(row.name) ?? (Self.safeKey(row.provider) ? row.provider : nil)
-      proc.direct.add(row, validInterval: load.seconds > 0 && load.seconds <= 95)
+      proc.direct.add(row, validInterval: am_process_seconds(load.seconds))
       var parent: String?
       if let p = snapshot.processes[row.parent] {
         if let pBorn = p.born, let born = row.born, pBorn > 0, born >= pBorn, p.id != row.id {

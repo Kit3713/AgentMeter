@@ -120,6 +120,7 @@ struct FleetDashboard {
   private func machine(_ host:Host, name:String, report:MachineReport?, binding:FleetTools.Binding?,
                        selected:Bool) -> ObjectMap {
     let route = Self.route(host.route)
+    let paused = report?.routePaused == true
     let platform = [report?.platform,host.platform,binding?.report?.platform].compactMap { $0 }
       .first(where:{ ["Linux","Windows","macOS"].contains($0) })
     let version = (report?.agentMeterVersion ?? host.version).flatMap { FleetID.validVersion($0) ? $0 : nil }
@@ -141,6 +142,7 @@ struct FleetDashboard {
     if binding == nil { detail.append("Read only") }
     else if binding?.needsUpdate == true { detail.append("Reporter update needed") }
     else if !active { detail.append("Cached reads only") }
+    if paused { detail.append("Collection paused") }
     let selectionKey = binding.map { "managed:\($0.target):\($0.revision)" }
       ?? host.machineID.map { "machine:" + $0 } ?? "legacy:\(name.lowercased()):\(route):\(platform ?? "unknown")"
     let preview = FleetDashboardPreview(host:host,report:skew ? nil : report,now:now,fresh:fresh)
@@ -154,10 +156,11 @@ struct FleetDashboard {
       "connection":route,"state":state,"timestamp":stamp as Any? ?? NSNull(),"ageSeconds":age as Any? ?? NSNull(),
       "fresh":fresh,"partial":partial,"enrolled":binding != nil,"controlRoute":controllable,
       "readRoute":active,"canPreview":controllable && binding?.device.role != .observer,
-      "freshUntil":stamp.map { $0+151 } as Any? ?? NSNull(),
+      "freshUntil":stamp.map { paused ? min(now,$0+151) : $0+151 } as Any? ?? NSNull(),
       "role":binding?.device.role.rawValue ?? "observer","mode":mode,"detail":detail.joined(separator:" · "),
       "overview":preview.overview(metrics)
     ]
+    if paused { row["paused"] = true }
     if fresh, let timers = report?.timers, timers.asOf <= now+10, now-timers.asOf <= 150,
        timers.nextDeadline.map({ $0 > now }) != false {
       row["timers"] = timers.json

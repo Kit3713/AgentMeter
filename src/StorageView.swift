@@ -576,14 +576,13 @@ struct DiskBars: View {
   }
   private func draw(_ context: inout GraphicsContext, at x: CGFloat, height: CGFloat, width: CGFloat,
                     amount: Double?, peak: Double, color: Color, index: Int) {
-    guard let amount else {
+    guard let barHeight = ChartGeometry.height(amount,peak:peak,extent:height) else {
       let r = min(2, width / 2)
       context.fill(Path(ellipseIn: CGRect(x: x - r, y: height - 4, width: 2 * r, height: 4)),
                    with: .color(DiskFormat.faint))
       return
     }
-    let barHeight = max(2, height * CGFloat(amount / max(peak, 1)))
-    let frame = CGRect(x: x - width / 2, y: height - barHeight, width: width, height: barHeight)
+    let frame = CGRect(x: x - width / 2, y: height - barHeight, width: width, height: barHeight + 1)
     let opacity = active == nil || active == index ? 0.96 : 0.42
     context.fill(Path(roundedRect: frame, cornerRadius: min(4, width / 3)), with: .color(color.opacity(opacity)))
   }
@@ -596,7 +595,7 @@ struct DiskBars: View {
         GeometryReader { proxy in
           let step = proxy.size.width / CGFloat(data.count)
           let height = max(0, proxy.size.height - 19)
-          let hit: (CGFloat) -> Int = { min(data.count - 1, max(0, Int($0 / max(step, 0.01)))) }
+          let hit: (CGFloat) -> Int? = { ChartGeometry.slot($0,width:proxy.size.width,count:data.count) }
           Canvas { context, size in
             for fraction in [0.0, 0.5, 1.0] {
               let y = height * fraction
@@ -608,7 +607,7 @@ struct DiskBars: View {
             let stride = max(1, Int(ceil((hourly || data.count > 8 ? 60 : 32) / max(step, 1))))
             for i in data.indices {
               let center = step * (CGFloat(i) + 0.5)
-              let width = max(0.25, min(30, step * 0.34))
+              let width = min(30, step * 0.34)
               let offset = (width + min(3, step * 0.08)) / 2
               draw(&context, at: center - offset, height: height, width: width, amount: data[i],
                    peak: peak, color: accent, index: i)
@@ -627,7 +626,8 @@ struct DiskBars: View {
             if case let .active(point) = phase { hover = hit(point.x) } else { hover = nil }
           }
           .onTapGesture { point in
-            choose(hit(point.x))
+            guard let index = hit(point.x) else { return }
+            choose(index)
             keyboard = true
           }
         }

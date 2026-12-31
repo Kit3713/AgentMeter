@@ -7,7 +7,7 @@ enum FleetToolReports {
   static func export(_ query:FleetToolQuery,now:Int,key:[UInt8],
                      inspectionFormat:FleetRequest.InspectionFormat? = .expanded,
                      quotaPace:Bool = true,resourceScope:Bool = true,retainedStorage:Bool = true,
-                     energyBudget:Bool = true) throws -> ObjectMap {
+                     energyBudget:Bool = true,deviceScopes:([FleetInspection.DevicePowerScope?]?) -> Void = { _ in }) throws -> ObjectMap {
     guard query.valid(at:now), key.count == 32,
           !query.explainQuota || (quotaPace && inspectionFormat == .expanded) else { throw FleetTools.invalid }
     let selection = FleetToolFilters(query,key:key)
@@ -121,7 +121,9 @@ enum FleetToolReports {
         ? ["--rule",IncidentObservation.Rule.cost.rawValue] : []
       raw = try DiagnosticsCommand.run(["--json"] + flags + costRule + limit,now:now,
                                        excludingCosts:query.name == .incidents)
-    case .devices: raw = try LabCommand.run(["devices","--json"],now:now)
+    case .devices:
+      raw = try LabCommand.run(["devices","--json"],now:now)
+      deviceScopes(FleetInspection.DevicePowerScope.extract(from:raw,limit:query.limit))
     case .lab, .compare:
       let flags = query.name == .compare ?
         ["compare","--before",query.before ?? "","--after",query.after ?? ""] : []
@@ -765,9 +767,20 @@ struct FleetProjection {
         return row
       }
     case .savings:
-      rows("periods") { raw in
+      let calendar = query.selections?["--calendar"] != nil
+      let names = calendar ? ["Today","Week","Month","All"] : ["Today","7 days","All recorded"]
+      var counts = [[String:Int]]()
+      try rows("periods") { raw in
         var row = fields(raw,Self.token + " longPrompts longInput longCached longOutput")
-        row["period"] = allowed(raw["period"],["Today","7 days","All recorded","Week","Month","All"])
+        guard counts.count < names.count, raw["period"] as? String == names[counts.count] else { throw FleetTools.corrupt }
+        row["period"] = names[counts.count]
+        var values = [String:Int]()
+        for key in Savings.promptFields {
+          guard let value = row[key] as? Int, (0...1_000_000_000_000_000).contains(value) else { throw FleetTools.corrupt }
+          values[key] = value
+        }
+        guard row["total"] as? Int == values["input"]! + values["cached"]! + values["output"]! else { throw FleetTools.corrupt }
+        counts.append(values)
         if let prices = raw["cost"] as? ObjectMap { row["cost"] = prices.filter { price,value in
           guard ClaudePrice.list.contains(where:{ $0.name == price }), let n = value as? NSNumber,
                 !isBoolean(n), n.doubleValue.isFinite, n.doubleValue >= 0 else { return false }
@@ -775,6 +788,7 @@ struct FleetProjection {
         } }
         return row
       }
+      guard Savings.validPeriods(counts,calendar:calendar) else { throw FleetTools.corrupt }
     case .prices:
       add("perTokens catalogAt")
       if let priceRows = input["rates"] as? [String:[Double]], key != nil {

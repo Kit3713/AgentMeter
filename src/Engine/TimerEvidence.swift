@@ -174,10 +174,11 @@ enum TimerEvidence {
                   interrupted:sample.beginsPaceInterval == true)
   }
 
-  private static func waiting(_ watch:TimerWatch,meter:Meter?,impact:Impact?,headless:HeadlessSample?,now:Int) -> Signal {
+  private static func waiting(_ watch:TimerWatch,meter:Meter?,impact:Impact?,headless:HeadlessSample?,now:Int,
+                              orderedStarts:inout [Int]?) -> Signal {
     let info:FleetWaiting?
-    if let meter, let impact { info = FleetWaiting.capture(meter,impact) }
-    else if let headless, !headless.partial { info = headless.waiting }
+    if let headless { info = headless.partial ? nil : headless.waiting }
+    else if let meter, let impact { info = FleetWaiting.capture(meter,impact) }
     else { info = nil }
     guard let info, info.observed <= now, info.valid(at:info.observed) else {
       return Signal(source:"waiting",absent:meter == nil && headless == nil && impact == nil)
@@ -187,8 +188,19 @@ enum TimerEvidence {
     let required = Int(watch.above ?? 0) + (watch.atLeast ? 0:1)
     var began:Int?
     if required > 0, count >= required {
-      if let waits = meter?.waiting, waits.count == count { began = waits.map(\.last).sorted()[required-1] }
-      else if required == 1 { began = info.tools.first?.oldestWaitSince }
+      // The first k currently waiting sessions have overlapped only since
+      // the kth oldest began. Equal counts across polls can hide replacements.
+      if required == 1 { began = info.tools.first?.oldestWaitSince }
+      else {
+        if orderedStarts == nil {
+          let starts = headless == nil ? meter?.waiting?.map(\.last) : headless?.timerWaitStarts
+          orderedStarts = starts?.sorted()
+        }
+        guard let starts = orderedStarts, starts.count == count,
+              starts.first == info.tools.first?.oldestWaitSince,
+              let newest = starts.last, newest <= info.observed else { return Signal(source:"waiting") }
+        began = starts[required-1]
+      }
     }
     return Signal(source:"waiting",through:info.observed,value:Double(count),start:began,interrupted:began != nil)
   }
@@ -268,6 +280,7 @@ enum TimerEvidence {
     let first = quiet.map(\.checkedAt).min()
     var observations = [String:TimerObservation]()
     var signals = [String:Signal]()
+    var waitStarts:[Int]?
     func collect(_ archive:Archive?,settings:[String:Int]) {
       let stamp = meter?.updated ?? max(settings["lastIndexed"] ?? 0,settings["lastSampledIndex"] ?? 0)
       let recover = quiet.filter { timer in
@@ -283,7 +296,7 @@ enum TimerEvidence {
         let key = name + "/" + (watch.provider ?? "")
         let signal:Signal
         if name == "waiting" {
-          signal = waiting(watch,meter:meter,impact:impact,headless:headless,now:now)
+          signal = waiting(watch,meter:meter,impact:impact,headless:headless,now:now,orderedStarts:&waitStarts)
         } else if let known = signals[key] { signal = known }
         else {
           if tokenNames.contains(name) {

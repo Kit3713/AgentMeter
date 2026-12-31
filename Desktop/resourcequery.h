@@ -18,11 +18,10 @@ inline int resourceQuery(const QStringList &args)
     if (status) return Engine::printResult(plan,status);
     if (plan.value("historical").toBool()) return Engine::command(args);
 
-    const auto cores = qMax(1,QThread::idealThreadCount());
     if (!plan.value("sample").toBool()) {
         const auto live = liveQuery("providers",{},0);
         if (live.value("liveDashboard").toBool()) {
-            QJsonObject payload{{"cores",cores}};
+            QJsonObject payload{{"cores",sampledCores(live.value("impact").toObject())}};
             for (const auto *key : {"impact","asOf","liveDashboard","detected","quotas","partial","readErrors","forecasts","problems","usageIncrease"})
                 payload[key] = live.value(key);
             payload["attention"] = live.value("attentionCount");
@@ -40,7 +39,8 @@ inline int resourceQuery(const QStringList &args)
     reader.warmUp();
     QThread::msleep(700);
     const auto snapshot = reader.scan(QDir::homePath(),{},false,true);
-    const QJsonObject payload{{"impact",snapshot.impact},{"asOf",snapshot.now},{"liveDashboard",false},{"cores",cores}};
+    const QJsonObject payload{{"impact",snapshot.impact},{"asOf",snapshot.now},{"liveDashboard",false},
+                              {"cores",sampledCores(snapshot.impact)}};
     const auto answer = request("command",payload);
     return Engine::printResult(answer,status);
 }

@@ -4,11 +4,17 @@ import AgentMeterCore
 /// Installation evidence only. No process launch, shell search, user
 /// preferences, model files, server requests or executable output.
 enum DeveloperTools {
-  private static let packages = [
-    ("claude","@anthropic-ai/claude-code","cli.js"),
-    ("codex","@openai/codex","bin/codex.js"),
-    ("gemini","@google/gemini-cli","dist/index.js")
+  static let npmPackages:[(String,String,[String])] = [
+    ("claude","@anthropic-ai/claude-code",["bin/claude.exe","cli.js"]),
+    ("codex","@openai/codex",["bin/codex.js"]),
+    ("gemini","@google/gemini-cli",["bundle/gemini.js","dist/index.js"]),
+    ("opencode","opencode-ai",["bin/opencode.exe","bin/opencode"]),
+    ("opencode","@opencode/cli",["bin/opencode","bin/opencode.exe"]),
+    ("copilot","@github/copilot",["npm-loader.js"])
   ]
+  private static let packages = npmPackages.flatMap { tool,name,paths in
+    paths.map { (tool,name,$0) }
+  }
 
   static func installed() -> [String:String] {
     let user = home.standardizedFileURL
@@ -49,7 +55,7 @@ enum DeveloperTools {
         candidates.append(nodes.appendingPathComponent("v"+release))
       }
       for root in roots {
-        for (tool,_,_) in packages {
+        for (tool,_,_) in npmPackages {
           guard let target = link(root.appendingPathComponent("bin/"+tool),under:root),
                 target.pathComponents.starts(with:nodes.pathComponents),
                 let component = target.pathComponents.dropFirst(nodes.pathComponents.count).first else { continue }
@@ -63,10 +69,20 @@ enum DeveloperTools {
     }
     use("claude",nativeClaude(home))
     use("codex",nativeCodex(home))
+    #if os(Windows)
+    for (id,v) in WindowsToolInventory.versions(home:home,roots:windows) { use(id,v) }
+    #elseif os(macOS)
+    for (id,v) in AppleToolInventory.versions(home:home,applications:applications) { use(id,v) }
+    for (id,v) in AppleToolInventory.standalone(home:home) { use(id,v) }
+    #elseif os(Linux)
+    for (id,v) in LinuxToolInventory.versions(home:home,roots:roots) { use(id,v) }
+    #endif
+    #if !os(macOS)
     for root in Array(applications.prefix(4)) + [home.appendingPathComponent("Applications",isDirectory:true)] where isRoot(root) {
       use("ollama",bundle(root,"Ollama",identifiers:["com.electron.ollama","com.ollama.ollama"]))
       use("lmstudio",bundle(root,"LM Studio",identifiers:["ai.elementlabs.lmstudio"]))
     }
+    #endif
     #if os(Windows)
     let userApps = home.appendingPathComponent("AppData/Local/Programs",isDirectory:true)
     for root in [userApps] + Array(windows.prefix(4)) where isRoot(root) {
@@ -80,12 +96,13 @@ enum DeveloperTools {
     #endif
     for root in roots {
       for (tool,binary) in [("claude","claude"),("codex","codex"),("gemini","gemini"),("ollama","ollama"),
+                            ("copilot","copilot"),("opencode","opencode"),
                             ("llama.cpp","llama-cli"),("llama.cpp","llama-server"),("llama.cpp","llama-completion")] {
         guard found[tool] == nil else { continue }
         let command = root.appendingPathComponent("bin/"+binary)
         if let target = link(command,under:root) {
           use(tool,brew(target,tool:tool,binary:binary,roots:roots))
-          if let package = packages.first(where:{ $0.0 == tool }) {
+          for package in packages where package.0 == tool {
             for base in roots where found[tool] == nil {
               let folder = base.appendingPathComponent("lib/node_modules/"+package.1)
               if target.path == folder.appendingPathComponent(package.2).path {
@@ -132,7 +149,7 @@ enum DeveloperTools {
     return String(text)
   }
 
-  private static func isRoot(_ root:URL) -> Bool {
+  static func isRoot(_ root:URL) -> Bool {
     guard root.isFileURL, root.path.utf8.count <= 4096, !root.path.utf8.contains(0) else { return false }
     #if os(Windows)
     guard localWindowsPath(root) else { return false }
@@ -143,7 +160,7 @@ enum DeveloperTools {
   // Reject redirects inside a package, including a redirected manifest.
   // Launcher and package-manager links are resolved separately and must
   // match an exact, known installation layout before reading their targets.
-  private static func directory(_ url:URL,under root:URL) -> Bool {
+  static func directory(_ url:URL,under root:URL) -> Bool {
     let base = root.pathComponents, parts = url.pathComponents
     guard parts.starts(with:base), parts.count <= base.count+16, isRoot(root) else { return false }
     var dir = root
@@ -155,7 +172,7 @@ enum DeveloperTools {
     return true
   }
 
-  private static func file(_ url:URL,under root:URL) -> IndexMetadata? {
+  static func file(_ url:URL,under root:URL) -> IndexMetadata? {
     guard directory(url.deletingLastPathComponent(),under:root) else { return nil }
     #if os(Windows)
     guard localWindowsPath(url) else { return nil }
@@ -164,7 +181,7 @@ enum DeveloperTools {
     return info
   }
 
-  private static func executable(_ url:URL,under root:URL) -> Bool {
+  static func executable(_ url:URL,under root:URL) -> Bool {
     guard file(url,under:root) != nil else { return false }
     #if os(Windows)
     return url.pathExtension.lowercased() == "exe"
@@ -173,7 +190,7 @@ enum DeveloperTools {
     #endif
   }
 
-  private static func read(_ file:URL,under root:URL,limit:Int = 131072,whole:Bool = true) -> Data? {
+  static func read(_ file:URL,under root:URL,limit:Int = 131072,whole:Bool = true) -> Data? {
     guard let info = self.file(file,under:root), !whole || info.length <= limit,
           let handle = try? FileHandle(forReadingFrom:file) else { return nil }
     defer { try? handle.close() }
@@ -182,7 +199,7 @@ enum DeveloperTools {
     return data.prefix(limit)
   }
 
-  private static func link(_ file:URL,under root:URL) -> URL? {
+  static func link(_ file:URL,under root:URL) -> URL? {
     let parent = file.deletingLastPathComponent()
     guard directory(parent,under:root), let destination = try? fm.destinationOfSymbolicLink(atPath:file.path),
           !destination.isEmpty, destination.utf8.count < 4096, !destination.utf8.contains(0) else { return nil }
@@ -192,7 +209,7 @@ enum DeveloperTools {
     return URL(fileURLWithPath:destination,isDirectory:false,relativeTo:parent).standardizedFileURL
   }
 
-  private static func nativeClaude(_ home:URL) -> String? {
+  static func nativeClaude(_ home:URL) -> String? {
     let versions = home.appendingPathComponent(".local/share/claude/versions")
     guard let target = link(home.appendingPathComponent(".local/bin/claude"),under:home),
           target.deletingLastPathComponent().path == versions.path, let release = version(target.lastPathComponent),
@@ -213,7 +230,7 @@ enum DeveloperTools {
     return value
   }
 
-  private static func brew(_ target:URL,tool:String,binary:String,roots:[URL]) -> String? {
+  static func brew(_ target:URL,tool:String,binary:String,roots:[URL]) -> String? {
     let names = ["claude":["claude-code","claude-code@latest"],"codex":["codex"],"gemini":["gemini-cli"],
                  "llama.cpp":["llama.cpp"],"ollama":["ollama","ollama-binary"]]
     for root in roots where target.pathComponents.starts(with:root.pathComponents) {
@@ -234,6 +251,7 @@ enum DeveloperTools {
           let row = try? JSONSerialization.jsonObject(with:data) as? ObjectMap,
           row["name"] as? String == package.1, let raw = row["version"] as? String,
           let release = version(raw), file(folder.appendingPathComponent(package.2),under:root) != nil else { return nil }
+    guard row["bin"] != nil || ["codex","gemini","claude"].contains(package.0) else { return nil }
     if let bin = row["bin"] {
       let declared = (bin as? ObjectMap)?[package.0] as? String ?? bin as? String
       guard declared == package.2 || declared == "./"+package.2 else { return nil }
@@ -241,7 +259,7 @@ enum DeveloperTools {
     return release
   }
 
-  private static func bundle(_ root:URL,_ name:String,identifiers:Set<String>) -> String? {
+  static func bundle(_ root:URL,_ name:String,identifiers:Set<String>) -> String? {
     let contents = root.appendingPathComponent(name+".app/Contents")
     guard let data = read(contents.appendingPathComponent("Info.plist"),under:root),
           let info = try? PropertyListSerialization.propertyList(from:data,format:nil) as? ObjectMap,
@@ -339,6 +357,15 @@ enum DeveloperTools {
   // Go build settings carry the release. The version command can contact a
   // server, so read only the bounded ELF section table and build metadata.
   static func ollamaBuild(_ file:URL) -> String? {
+    guard let body = goBuildInfo(file), body.contains("path\tgithub.com/ollama/ollama\n"),
+          let setting = body.range(of:"github.com/ollama/ollama/version.Version=") else { return nil }
+    let token = body[setting.upperBound...].prefix { !$0.isWhitespace && !"\\\"'".contains($0) }
+    return version(String(token))
+  }
+
+  /// Bounded, local-only Go build data. Callers must identify the main
+  /// program before interpreting its release and never export this text.
+  static func goBuildInfo(_ file:URL) -> String? {
     guard let info = IndexMetadata(file.path), info.kind == .file, info.length >= 64,
           let handle = try? FileHandle(forReadingFrom:file) else { return nil }
     defer { try? handle.close() }
@@ -370,11 +397,7 @@ enum DeveloperTools {
       guard let contents = section(i,262144), contents.count >= 32,
             contents.first == 255, contents.dropFirst().starts(with:" Go buildinf:".utf8),
             contents[15] & 2 != 0 else { return nil }
-      let body = String(decoding:contents.dropFirst(32),as:UTF8.self)
-      guard body.contains("path\tgithub.com/ollama/ollama\n"),
-            let setting = body.range(of:"github.com/ollama/ollama/version.Version=") else { return nil }
-      let token = body[setting.upperBound...].prefix { !$0.isWhitespace && !"\\\"'".contains($0) }
-      return version(String(token))
+      return String(decoding:contents.dropFirst(32),as:UTF8.self)
     }
     return nil
   }

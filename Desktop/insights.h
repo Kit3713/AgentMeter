@@ -13,6 +13,7 @@ class ResourceTrend final : public QWidget {
     QList<QPair<qint64,double>> samples;
     QList<Dashboard::Performance::Point> plotSamples;
     Dashboard::Performance::Scope presentation=Dashboard::Performance::Scope::Standard;
+    Dashboard::Performance::TimeBuckets buckets;
     int hovered=-1;
     QString unit, caption;
     QString hostTitle;
@@ -21,12 +22,24 @@ class ResourceTrend final : public QWidget {
     qint64 inspectedAt = 0;
 
     int leftEdge() const { return unit == "%" && width() >= 285 ? Dashboard::typeSize(46) : 0; }
+    // Keep a half-cell margin at both ends, but preserve elapsed time
+    // between them. The same centers drive pointer and selection geometry.
+    double center(int i) const
+    {
+        const auto duration=samples.last().first-samples.first().first;
+        const auto span=double(width()-leftEdge());
+        if (duration<=0) return leftEdge()+span*.5;
+        const auto cell=span/samples.size();
+        return leftEdge()+cell*.5+(span-cell)*double(samples[i].first-samples.first().first)/duration;
+    }
     int hit(double x) const
     {
         if (presentation!=Dashboard::Performance::Scope::Standard)
-            return Dashboard::Performance::nearest(plotSamples,x,width(),presentation,unit=="%");
-        if (samples.isEmpty() || width() <= leftEdge() || x < leftEdge()) return -1;
-        return std::clamp(int((x - leftEdge()) * samples.size() / (width()-leftEdge())), 0, int(samples.size())-1);
+            return Dashboard::Performance::nearest(plotSamples,x,width(),presentation,unit=="%",buckets);
+        if (samples.isEmpty() || width() <= leftEdge() || x < leftEdge() || x>=width()) return -1;
+        const auto span=center(int(samples.size())-1)-center(0);
+        return buckets.nearest(int(samples.size()),span>0 ? (x-center(0))/span : .5,
+                               [this](int i){return samples[i].first;},unit!="%");
     }
     QString timeAt(int i) const
     {
@@ -34,7 +47,9 @@ class ResourceTrend final : public QWidget {
     }
     QString amount(double value) const
     {
-        return value < 0 ? QString("—") : QLocale().toString(value, 'f', 2) + unit;
+        if (value<0) return QString("—");
+        if (value>0 && value<.01) return "<"+QLocale().toString(.01,'f',2)+unit;
+        return QLocale().toString(value, 'f', 2) + unit;
     }
     QString reading() const {
         if (samples.isEmpty()) return tr("No measured samples yet");
@@ -78,10 +93,15 @@ public:
         setMinimumHeight(Dashboard::typeSize(height));
     }
     void set(const QList<QPair<qint64,double>> &points, const QString &suffix,
-             const QString &title = "Latest 60 samples")
+             const QString &title = "Latest 60 samples",Dashboard::Performance::TimeBuckets cadence={})
     {
+        if (samples!=points || suffix!=unit || title!=caption) hovered=-1;
+        if (inspectedAt && std::none_of(points.cbegin(),points.cend(),
+                [this](const auto &point){ return point.first==inspectedAt; })) inspectedAt=0;
+        buckets=cadence;
         caption = title;
         samples = points;
+        buckets.observe(int(samples.size()),[this](int i){return samples.at(i).first;});
         unit = suffix;
         peak = -1;
         plotSamples.clear();
@@ -97,10 +117,11 @@ protected:
     void mousePressEvent(QMouseEvent *event) override
     {
         const auto i = hit(event->position().x());
-        if (inspect && i >= 0 && event->button() == Qt::LeftButton) {
+        if (i >= 0 && event->button() == Qt::LeftButton) {
             hovered=-1;
             const auto time = samples.at(i).first;
-            inspect(time == selected ? 0 : time);
+            if (inspect) inspect(time == selected ? 0 : time);
+            else { inspectedAt=time==inspectedAt ? 0 : time; describe(); }
         } else QWidget::mousePressEvent(event);
     }
     void keyPressEvent(QKeyEvent *event) override
@@ -137,6 +158,7 @@ protected:
         if (i >= 0) QToolTip::showText(event->globalPosition().toPoint(),
                                       timeAt(i) + "   " + (samples.at(i).second<0 ? tr("No reading") :
                                       amount(samples.at(i).second)), this);
+        else QToolTip::hideText();
     }
     void leaveEvent(QEvent *event) override {
         if (hovered>=0) { hovered=-1; update(); }
@@ -146,11 +168,12 @@ protected:
     {
         if (presentation!=Dashboard::Performance::Scope::Standard) {
             int index=Dashboard::accessibility.quietLiveUpdates ? -1:hovered;
-            if (index<0 && selected>0) {
-                for (int i=0;i<plotSamples.size();++i) if (plotSamples[i].at==selected) { index=i; break; }
+            const auto pinned=inspect ? selected:inspectedAt;
+            if (index<0 && pinned>0) {
+                for (int i=0;i<plotSamples.size();++i) if (plotSamples[i].at==pinned) { index=i; break; }
             }
             Dashboard::Performance::drawPlot(this,plotSamples,hostTitle.isEmpty() ? caption:hostTitle,
-                presentation,unit=="%",false,index,!hostTitle.isEmpty());
+                presentation,unit=="%",false,index,!hostTitle.isEmpty(),{},buckets);
             return;
         }
         QPainter p(this);
@@ -173,7 +196,7 @@ protected:
         const int bottom = height() - p.fontMetrics().height() - 9;
         if (top>=bottom) return;
         const int edge = leftEdge(), plotWidth = width() - edge;
-        const auto scale = (std::max)(unit == "%" ? 100. : .001, peak);
+        const auto scale = unit == "%" ? qMax(100.,peak) : peak>0 ? peak : 1.;
         for (int j = 0; peak>=0 && j <= 4; ++j) {
             const int y = top+j*(bottom-top)/4;
             p.fillRect(edge,y,plotWidth,1,Dashboard::plotGrid());
@@ -183,7 +206,6 @@ protected:
         if (samples.isEmpty() || peak < 0) {
             p.drawText(rect(),Qt::AlignCenter, tr("No measured samples yet"));
         } else {
-            const double step = double(plotWidth) / samples.size();
             const auto color = unit == "%" ? QColor("#54aeff") : Dashboard::activeColor();
             QPolygonF line;
             const auto flush = [&] {
@@ -211,14 +233,17 @@ protected:
             for (int i = 0; i < samples.size(); ++i) {
                 const auto &point = samples.at(i);
                 const bool chosen = point.first == (inspect ? selected : inspectedAt);
-                if (chosen) p.fillRect(QRectF(edge+i*step,top,step,bottom-top),QColor("#354557"));
+                const double x=center(i);
+                const double left=i ? (x+center(i-1))*.5 : edge;
+                const double right=i+1<samples.size() ? (x+center(i+1))*.5 : width();
+                if (chosen) p.fillRect(QRectF(left,top,right-left,bottom-top),QColor("#354557"));
                 if (point.second < 0) { flush(); continue; }
-                const double x = edge + (i + .5) * step;
                 const double h = (bottom-top) * point.second / scale;
                 if (unit == "%") {
+                    if (i && !buckets.adjacent(samples[i-1].first,point.first)) flush();
                     line << QPointF(x,bottom-h);
                 } else {
-                    const double w = std::clamp(step*.72,1.,36.);
+                    const double w = std::clamp(1.44*qMin(x-left,right-x),1.,36.);
                     p.fillRect(QRectF(x-w/2,bottom-(std::max)(2.,h),w,(std::max)(2.,h)),
                                chosen ? Dashboard::warning : color);
                 }
@@ -229,8 +254,16 @@ protected:
                 p.drawText(rect().adjusted(0,0,0,-2), Qt::AlignHCenter | Qt::AlignBottom, timeAt(0));
             } else {
                 p.drawText(rect().adjusted(edge,0,0,-2), Qt::AlignLeft | Qt::AlignBottom, timeAt(0));
-                if (samples.size() >= 3 && plotWidth > 270)
-                    p.drawText(rect().adjusted(edge,0,0,-2),Qt::AlignHCenter | Qt::AlignBottom,timeAt(int(samples.size()/2)));
+                if (samples.size() >= 3 && plotWidth > 270) {
+                    const int mid=hit(edge+plotWidth*.5);
+                    if (mid>=0) {
+                        const auto stamp=timeAt(mid);
+                        const int w=p.fontMetrics().horizontalAdvance(stamp)+4;
+                        const int start=qRound(center(mid))-w/2;
+                        if (start>edge+w && start+2*w<width())
+                            p.drawText(QRect(start,0,w,height()-2),Qt::AlignHCenter | Qt::AlignBottom,stamp);
+                    }
+                }
                 p.drawText(rect().adjusted(0,0,0,-2), Qt::AlignRight | Qt::AlignBottom, timeAt(int(samples.size()-1)));
             }
         }
@@ -440,7 +473,7 @@ class Insights final : public QWidget {
             // account and provider configuration out of the request.
             const QJsonObject profile{{"home",QDir::homePath()},{"accounts",QJsonArray{}}};
             currentPanel=at>0 && !impact.isEmpty() ? Engine::query({"manage"},{{"fleetAction","localPresentation"},
-                {"impact",impact},{"timestamp",at},{"cores",qMax(1,QThread::idealThreadCount())},
+                {"impact",impact},{"timestamp",at},{"cores",sampledCores(impact)},
                 {"disk",page==2},{"platform",platform},{"powerSamples",powerSamples}},profile) : QJsonObject{};
             if (powerPanel) {
                 powerPanel->hide();
@@ -583,21 +616,23 @@ class Insights final : public QWidget {
                 series.append({point.first,point.second[keys[field]].toDouble(confirmed ? 0:-1)});
                 continue;
             }
-            if (field==4) {
+            if (field==4 && filter.isEmpty() && scope->currentIndex()==0) {
                 const auto value = point.second[local ? "runtimeGPUMsPerSecond" : "aiGPUMsPerSecond"];
                 series.append({point.first,value.toDouble(-1)});
                 continue;
             }
             double total = 0;
-            bool known = !local && filter.isEmpty() && scope->currentIndex()==0 &&
+            bool known = field!=4 && !local && filter.isEmpty() && scope->currentIndex()==0 &&
                          point.second["noAIDetected"].toBool() && point.second["linkedProcesses"].toInt(-1)==0 &&
                          point.second.value("services").toArray().isEmpty() &&
                          point.second.value("serviceMetrics").toArray().isEmpty();
             for (QJsonValue p : point.second["processes"].toArray()) {
                 if (!matches(p)) continue;
-                if (!p[keys[field]].isDouble()) continue;
+                if (field==4 && local && p["gpuScope"].toString()!="worker") continue;
+                const auto value=field==0 && p["cpuPctRaw"].isDouble() ? p["cpuPctRaw"] : p[keys[field]];
+                if (!value.isDouble()) continue;
                 known = true;
-                total += p[keys[field]].toDouble();
+                total += value.toDouble();
             }
             series.append({point.first,known ? total/(field==1 ? 1e6 : 1.0) : -1});
         }
@@ -636,7 +671,7 @@ class Insights final : public QWidget {
             const auto name=p["name"].toString();
             const auto depth=p["depth"].toInt();
             const auto prefix=depth ? QString(qMin(6,depth)*2,' ')+"↳ " : QString();
-            QVariantList cells{prefix+name,p["pid"].toInteger(),display(p["cpuPct"],0),
+            QVariantList cells{prefix+name,p["pid"].toInteger(),display(p["cpuPctRaw"].isDouble() ? p["cpuPctRaw"] : p["cpuPct"],0),
                 display(p["memoryBytes"],1),display(p["readBps"],2),display(p["writeBps"],3)};
             const auto role = p["gpuScope"].toString("other");
 #ifdef Q_OS_MACOS
@@ -676,9 +711,9 @@ class Insights final : public QWidget {
                             : "   ·   No recognized local worker";
             hint += ". Worker GPU time excludes app graphics and cannot confirm inference.";
         } else if (field==4) {
-            hint = "Linked GPU time includes app rendering. Overlapping queues may exceed 1,000 ms/s.";
+            hint += "   ·   Linked GPU time includes rendering. Queues can overlap.";
             const auto busy = impact["systemGPUPercent"];
-            if (busy.isDouble()) hint += QString("   ·   Whole Mac %1% busy").arg(busy.toDouble(),0,'f',1);
+            if (busy.isDouble()) hint += QString("   ·   Sampled GPU %1% busy").arg(busy.toDouble(),0,'f',1);
         }
 #endif
         info->setText(hint);

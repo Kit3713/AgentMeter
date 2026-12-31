@@ -97,7 +97,7 @@ struct LabEvidence: Codable, Equatable {
     return evidence
   }
 
-  func apply(to counts: inout Counts) {
+  func apply(to counts: inout Counts, native row:ObjectMap = [:]) {
     var fields = counts.telemetry ?? [:]
     if kind == .failed || kind == .oom { fields["finish-code"] = 5 }
     if let firstMS { fields["ttft-ms"] = firstMS }
@@ -111,8 +111,31 @@ struct LabEvidence: Codable, Equatable {
     // Partial token usage is still chargeable. Failed or multi-stream work
     // cannot supply a successful request's normalized throughput.
     if kind != .request || multipleStreams == true {
-      for key in ["eval-ms","decode-count","prefill-ms","prefill-count","reported-tps","ttft-ms"] {
+      for key in ["eval-ms","eval-nanos","decode-count","prefill-ms","prefill-nanos","prefill-count","reported-tps","ttft-ms"] {
         fields[key] = nil
+      }
+    } else {
+      // Retain sub-ms precision only for phases accepted by the native
+      // counter reconciliation above. Older records remain whole ms.
+      func keep(_ key:String, _ ns:Int64) {
+        guard ns > 0, let rounded = fields[key+"-ms"], durationMilliseconds(ns) == Int64(rounded) else { return }
+        let remainder = Int(ns % 1_000_000)
+        if remainder > 0 { fields[key+"-nanos"] = remainder }
+      }
+      func milliseconds(_ key:String, _ value:Any?) {
+        if let ms = Self.numeric(value,upper:86_400_000) {
+          keep(key,Int64((ms*1_000_000).rounded()))
+        }
+      }
+      if runtime == "ollama" {
+        for (key,field) in [("eval","eval_duration"),("prefill","prompt_eval_duration")] {
+          if let n = row[field] as? NSNumber, !isBoolean(n), let ns = row[field] as? Int { keep(key,Int64(ns)) }
+        }
+      } else if runtime == "llama.cpp", let timings = row["timings"] as? ObjectMap {
+        milliseconds("eval",timings["predicted_ms"])
+        milliseconds("prefill",timings["prompt_ms"])
+      } else if runtime == "vllm", let metrics = row["metrics"] as? ObjectMap {
+        milliseconds("eval",metrics["generation_time_ms"])
       }
     }
     counts.telemetry = fields.isEmpty ? nil : fields
@@ -120,12 +143,12 @@ struct LabEvidence: Codable, Equatable {
 
   static func decodeTPS(_ counts: Counts) -> Double? {
     guard let t = TimedTokens(prefill: false, counts: counts) else { return nil }
-    return Double(t.count) * 1_000 / Double(t.milliseconds)
+    return Double(t.count) * 1_000 / t.durationMS
   }
 
   static func prefillTPS(_ counts: Counts) -> Double? {
     guard let t = TimedTokens(prefill: true, counts: counts) else { return nil }
-    return Double(t.count) * 1_000 / Double(t.milliseconds)
+    return Double(t.count) * 1_000 / t.durationMS
   }
 }
 

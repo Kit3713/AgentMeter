@@ -611,7 +611,8 @@ struct FleetToolDisplay {
       for (index,item) in records("devices").enumerated() {
         let title = text(item["source"]) + " · " + String(index+1)
         show(title,number(item["busyPct"],"% busy"),"\(size(item["vramUsedBytes"])) of \(size(item["vramTotalBytes"])) VRAM")
-        show("Temperature",number(item["temperatureC"]," °C"),"\(number(item["powerW"]," W")) · \(text(item["state"]))")
+        show("Temperature",number(item["temperatureC"]," °C"),text(item["state"]))
+        show("Device power",number(item["powerW"]," W"),item["powerScope"] as? String ?? "Scope unavailable")
         if let workers = item["workerMemory"] as? Row {
           show("Worker memory",size(workers["bytes"]),"\(number(workers["measured"]))/\(number(workers["eligible"])) eligible processes measured")
         }
@@ -748,6 +749,7 @@ struct FleetToolDisplay {
       }
       for plan in plans {
         var note = "\(number(plan["availableAccounts"]))/\(number(plan["accounts"])) accounts available · \(number(plan["tokens"])) tokens"
+        note += " · API equivalent " + FinanceDisplay().planEstimate(plan)
         if query.planWindows, !stale, let guidance = plan["planGuidance"] as? Row,
            let summary = QuotaGuidance.current(guidance,at:now), let title = summary["title"] as? String {
           note += " · " + title

@@ -358,6 +358,7 @@ QJsonObject rates(const Processes &before, const Processes &now, double seconds,
 {
     double cpu = 0;
     qint64 ram = 0, read = 0, write = 0;
+    bool memoryOverflow=false;
     int nCpu = 0, nRam = 0, nRead = 0, nWrite = 0, children=0;
     qint64 directWrite=0, childWrite=0;
     int directSamples=0, childSamples=0;
@@ -365,11 +366,13 @@ QJsonObject rates(const Processes &before, const Processes &now, double seconds,
     for (auto [pid,p] : now.asKeyValueRange()) {
         const bool child=!p.inherited.isEmpty();
         if (child) ++children;
-        if (p.memory >= 0) { ram += p.memory; ++nRam; }
+        if (p.memory >= 0) {
+            if (ram>INT64_MAX-p.memory) memoryOverflow=true;
+            else ram+=p.memory;
+            ++nRam;
+        }
         const auto it = before.constFind(pid);
-        if (it == before.cend() || !am_process_pair(seconds, it->born, p.born, it->name == p.name,
-            it->inherited.isEmpty() ? 0 : it->parentAI, child ? p.parentAI : 0,
-            it->ownerBirth, p.ownerBirth, it->inherited == p.inherited)) {
+        if (it == before.cend() || !pairedProcess(*it,p,seconds)) {
 #if defined(Q_OS_LINUX)
             if (p.taskSample) taskIOPartial = true;
 #endif
@@ -404,7 +407,7 @@ QJsonObject rates(const Processes &before, const Processes &now, double seconds,
             {"cpuPctRaw",nCpu ? QJsonValue(cpu) : QJsonValue::Null},
             {"cpuPct",nCpu ? QJsonValue(qMin(100.0,cpu)) : QJsonValue::Null},
             {"sampleSkew",nCpu ? QJsonValue(am_process_skew(cpu,-1)) : QJsonValue::Null},
-            {"memoryBytes",nRam ? QJsonValue(ram) : QJsonValue::Null},
+            {"memoryBytes",nRam && !memoryOverflow ? QJsonValue(ram) : QJsonValue::Null},
             {"readBps",nRead ? QJsonValue(read / seconds) : QJsonValue::Null},
             {"writeBps",nWrite ? QJsonValue(write / seconds) : QJsonValue::Null}};
     if (taskIOPartial) result["taskIOPartial"] = true;
@@ -457,9 +460,20 @@ QJsonArray processTree(const QJsonArray &rows,const QString &rank,qint64 root)
 HostCounters hostCounters()
 {
     HostCounters h;
+    // Match the native machine denominator. Thread affinity can limit
+    // QThread::idealThreadCount() to only the calling worker's CPUs.
+#if defined(Q_OS_WIN)
+    const auto online=GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+#elif defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
+    const auto online=sysconf(_SC_NPROCESSORS_ONLN);
+#else
+    const int online=0;
+#endif
+    if (online>0 && online<=65536) h.logicalCores=int(online);
 #ifdef Q_OS_WIN
     FILETIME idle{},kernel{},user{};
-    if (GetSystemTimes(&idle,&kernel,&user)) {
+    // On larger systems this API reports just one processor group.
+    if (h.logicalCores>0 && h.logicalCores<=64 && GetSystemTimes(&idle,&kernel,&user)) {
         auto ticks=[](FILETIME t) { return double(t.dwHighDateTime)*4294967296.0+t.dwLowDateTime; };
         h.cpuTotal=ticks(kernel)+ticks(user);
         h.cpuBusy=h.cpuTotal-ticks(idle);
@@ -505,9 +519,16 @@ HostCounters hostCounters()
         }
     }
     QFile mem("/proc/meminfo");
+    const auto kilobytes=[](const QByteArray &line) -> qint64 {
+        const auto fields=line.simplified().split(' ');
+        if (fields.size()!=3 || fields.at(2)!="kB") return -1;
+        bool valid=false;
+        const auto value=fields.at(1).toLongLong(&valid);
+        return valid && value>=0 && value<=INT64_MAX/1024 ? value*1024 : -1;
+    };
     if (mem.open(QIODevice::ReadOnly)) for (auto line : mem.read(16384).split('\n')) {
-        if (line.startsWith("MemTotal:")) h.physical=line.simplified().split(' ').value(1).toLongLong()*1024;
-        if (line.startsWith("MemAvailable:")) h.available=line.simplified().split(' ').value(1).toLongLong()*1024;
+        if (line.startsWith("MemTotal:")) h.physical=kilobytes(line);
+        if (line.startsWith("MemAvailable:")) h.available=kilobytes(line);
     }
     std::array<AMLinuxIOCounter, AM_LINUX_IO_DISKS> scratch;
     const auto sample = am_linux_io_disks(scratch.data(),int32_t(scratch.size()));
@@ -539,7 +560,8 @@ HostCounters hostCounters()
     if (host_page_size(host,&pageSize)==KERN_SUCCESS &&
         host_statistics64(host,HOST_VM_INFO64,reinterpret_cast<host_info64_t>(&memory),&count)==KERN_SUCCESS &&
         count==HOST_VM_INFO64_COUNT)
-        h.available=am_mac_available_memory(memory.free_count,memory.inactive_count,pageSize,h.physical);
+        h.available=am_mac_vm_available(memory.free_count,memory.inactive_count,memory.wire_count,
+                                       memory.compressor_page_count,pageSize,h.physical);
     mach_port_deallocate(mach_task_self(),host);
     io_service_t disk=IOServiceGetMatchingService(kIOMainPortDefault,IOBSDNameMatching(kIOMainPortDefault,0,"disk0"));
     if (disk) {
@@ -576,8 +598,9 @@ void attachHost(QJsonObject &out,const HostCounters &old,const HostCounters &h,d
         return (b-a)/seconds;
     };
     out["sampleSeconds"]=seconds;
-    if (am_process_seconds(seconds) && old.cpuBusy>=0 && h.cpuBusy>=old.cpuBusy && h.cpuTotal>old.cpuTotal)
-        out["systemCPUPercent"]=qMin(100.,100*(h.cpuBusy-old.cpuBusy)/(h.cpuTotal-old.cpuTotal));
+    const auto system=am_host_cpu_percent(old.cpuBusy,old.cpuTotal,h.cpuBusy,h.cpuTotal);
+    if (am_process_seconds(seconds) && old.logicalCores==h.logicalCores && system>=0)
+        out["systemCPUPercent"]=system;
     else out.remove("systemCPUPercent");
     if (out.value("cpuPctRaw").isDouble())
         out["sampleSkew"]=am_process_skew(out.value("cpuPctRaw").toDouble(),out.value("systemCPUPercent").toDouble(-1));

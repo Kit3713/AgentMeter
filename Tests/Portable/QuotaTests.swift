@@ -23,6 +23,42 @@ final class QuotaTests: XCTestCase {
     Sample(provider:p,minutes:minutes,used:pct,reset:now+3600,time:at,weeklyOnlyPlan:plan)
   }
 
+  func testDecimalRemainingCannotUnlockAnEqualThresholdOrCreateUnsupportedWindows() throws {
+    try isolated { _ in
+      let threshold = try XCTUnwrap(QuotaWait.Threshold(["--window":"5h","--below":"9.1","--timeout":"0"]))
+      let end = now+1200
+      let date = ISO8601DateFormatter().string(from:dateAt(end))
+      let text = ["5h limit remaining","15h limit remaining","5 hours unused","Biweekly limit used"]
+        .map { "Gemini\t\($0)\t90.9%\t\(date)" }.joined(separator:"\n")
+      let readings = PlanParser.antigravity(text,now:now)
+      XCTAssertEqual(readings.map(\.minutes),[300])
+      let ag = try XCTUnwrap(readings.first)
+      XCTAssertEqual(ag.used,9.1)
+      XCTAssertFalse(threshold.satisfied(ag.used))
+      XCTAssertTrue(threshold.satisfied(9.09999999))
+      let clock = "Current session\n90.9% left\nResets 8pm (UTC)"
+      let at = stamp(try XCTUnwrap(ISO8601DateFormatter().date(from:"2026-12-25T19:00:00Z")))
+      let claude = try XCTUnwrap(PlanParser.claude(clock,now:at).first)
+      XCTAssertEqual(claude.used,9.1)
+      XCTAssertFalse(threshold.satisfied(claude.used))
+    }
+  }
+
+  func testMillisecondResetCannotMasqueradeAsUnixSeconds() throws {
+    try isolated { _ in
+      let wrong = (now+600)*1000
+      let row = Sample(provider:1,minutes:300,used:3,reset:wrong,time:now)
+      XCTAssertFalse(row.valid(now))
+      XCTAssertNil(row.quotaDeadline)
+      XCTAssertTrue(ClaudeFeed.merged([row],[],now:now).isEmpty)
+      let rates:ObjectMap = ["five_hour":["used_percentage":3,"resets_at":wrong],
+                             "seven_day":["used_percentage":1,"resets_at":now+1000]]
+      XCTAssertEqual(ClaudeFeed.parseRates(rates,now:now).map(\.minutes),[10080])
+      let plan:ObjectMap = ["primary":["window_minutes":300,"used_percent":3,"resets_at":wrong]]
+      XCTAssertTrue(PlanParser.codexWindows(plan,account:false,index:0,at:now).isEmpty)
+    }
+  }
+
   func testBothCodexFormatsRequireIndependentValidWindows() throws {
     try isolated { _ in
       let weekly: ObjectMap = ["windowDurationMins":10080,"usedPercent":0,"resetsAt":now+320]
@@ -483,6 +519,30 @@ extension QuotaTests {
       XCTAssertThrowsError(try wait())
       try db.save([],changes:[:],samples:[],index:IndexResult(now:now))
       XCTAssertEqual(try wait()["usedPct"] as? Double,23)
+    }
+  }
+
+  func testPositiveWaitStopsBeforeAnotherReadAtTheDeadline() throws {
+    try isolated { _ in
+      let args = ["CX","--window","5h","--below","50","--timeout","1"]
+      var clock = 0.0
+      var pauses = [Double]()
+      XCTAssertThrowsError(try QuotaWait.run(args,now:now,uptime:{ clock },pause:{ delay in
+        pauses.append(delay)
+        clock += delay
+      })) { XCTAssertEqual(($0 as? EngineFailure)?.code,3) }
+      XCTAssertEqual(pauses,[1])
+      var meter = History().snapshot().meter
+      meter.updated = now
+      meter.limits = [sample(0,300,10,now)]
+      try JSONEncoder().encode(meter).write(to:cache)
+      // Even a qualifying response is late if the read consumed the budget.
+      var checks = 0
+      XCTAssertThrowsError(try QuotaWait.run(args,now:now,uptime:{
+        defer { checks += 1 }
+        return Double(checks)
+      })) { XCTAssertEqual(($0 as? EngineFailure)?.code,3) }
+      XCTAssertEqual(checks,2)
     }
   }
 }

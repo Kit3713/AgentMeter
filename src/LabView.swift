@@ -8,7 +8,7 @@ private enum LabScreen: String, CaseIterable {
   case devices = "Devices"
 }
 
-private enum LabFormat {
+enum LabFormat {
   static func number(_ raw: Any?, suffix: String = "", digits: Int = 2) -> String {
     guard let value = (raw as? NSNumber)?.doubleValue else { return "—" }
     let unit = pow(10.0, -Double(digits))
@@ -402,7 +402,9 @@ struct LabComparison: View {
   private func bar(_ values: LabRow, _ version: String, _ maximum: Double, _ color: Color) -> some View {
     HStack(spacing: 12) {
       Text(version).frame(width: 95, alignment: .leading).lineLimit(1).truncationMode(.middle).help(version)
-      ProgressView(value: values["p50"] as? Double ?? 0, total: maximum).tint(color)
+      if let fraction = ChartGeometry.height(QuotaPolicy.number(values["p50"])?.doubleValue,peak:maximum,extent:1) {
+        ProgressView(value:fraction).tint(color).accessibilityHidden(true)
+      } else { Spacer() }
       Text("P50 " + LabFormat.number(values["p50"]) + "   P95 " + LabFormat.number(values["p95"]) +
            "   n " + LabFormat.number(values["samples"])).monospacedDigit()
     }.font(.callout)
@@ -427,7 +429,8 @@ struct LabComparison: View {
         let values = metrics[definition["key"] ?? ""] ?? [:]
         let old = values["before"] as? LabRow ?? [:]
         let new = values["after"] as? LabRow ?? [:]
-        let maximum = max(1, old["p50"] as? Double ?? 0, new["p50"] as? Double ?? 0)
+        let maximum = max(QuotaPolicy.number(old["p50"])?.doubleValue ?? 0,
+                          QuotaPolicy.number(new["p50"])?.doubleValue ?? 0)
         VStack(spacing: 8) {
           HStack {
             Text(LabFormat.metric(definition)).bold().help(definition["reason"] ?? "")

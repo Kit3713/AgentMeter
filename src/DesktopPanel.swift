@@ -61,10 +61,7 @@ enum Glance {
     case 15: return String(m.jobCount)
     case 16: return String(m.childCount)
     case 17: return String(max(0,m.recent.count-m.busyCount))
-    case 18:
-      // Load.direct is a byte delta. Count only the direct entries in this sample.
-      guard let impact = d.impact else { return "—" }
-      return String(impact.rows.lazy.filter { !$0.child }.count)
+    case 18: return d.impact.map { String($0.linkedProcessCount) } ?? "—"
     case 19...22:
       guard m.today.indices.contains(i-19), let sample = m.tightest(i-19) else { return "—" }
       return "\(sample.remaining)% " + sample.window
@@ -94,7 +91,8 @@ struct MetricTiles: View {
             else { name; Spacer(); value }
           }.lineLimit(1).minimumScaleFactor(0.72).padding(layout == 2 ? 4 : 8)
             .background(accent.opacity(0.08),in:RoundedRectangle(cornerRadius:8))
-            .help(i == 7 || i == 27 ? d.meter.cacheReads().coverageLabel : "")
+            .help(i == 18 ? "Linked AI processes, including tracked children." :
+                  i == 7 || i == 27 ? d.meter.cacheReads().coverageLabel : "")
         }
       }
     }
@@ -231,32 +229,44 @@ struct DesktopPanelView: View {
     if list.count > 5 { Text("\(list.count - 5) more").foregroundStyle(soft).padding(.leading, 13) }
   }
   @ViewBuilder private func speedRows() -> some View {
-    section("Local models · tokens per second")
+    section("Speed monitor · tokens per second")
     if state.speedFailed || state.speeds == nil {
       Text(state.speedFailed ? "No answer from the speed monitor" : "Waiting for the speed monitor…")
         .foregroundStyle(state.speedFailed ? .orange : soft)
-    }
-    if !state.speedFailed, let list = state.speeds?.hosts.filter({ !$0.idleAllWeek }).prefix(8) {
-      ForEach(list) { h in
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-          Circle().fill(h.busy ? Color.green : .white.opacity(0.3)).frame(width: 7, height: 7)
-          VStack(alignment: .leading, spacing: 1) {
-            Text(h.name)
-            if let model = h.model {
-              Text(model).font(.system(size: 10)).foregroundStyle(soft).truncationMode(.tail).help(model)
-            }
-          }
-          Spacer(minLength: 6)
-          if let t = h.mem?.gpu_temp {
-            Text(String(format: "%.0f °C", t)).foregroundStyle(h.hotNow ? .orange : soft).fixedSize()
-          }
-          Text(h.speed.map { String(format: "%.0f", $0) } ?? "—")
-            .font(.system(size: 14, weight: .bold, design: .rounded))
-            .foregroundStyle(h.busy ? .white : soft).frame(width: 34, alignment: .trailing)
-            .help(h.busy ? "Writing speed now or in the latest reply" : "Idle. Speed of the last reply.")
+    } else if let report = state.speeds {
+      TimelineView(.periodic(from:.now,by:1)) { clock in
+        let hosts = report.visible(at:clock.date)
+        VStack(alignment:.leading,spacing:7) {
+          if hosts.isEmpty { Text("No activity reported").foregroundStyle(soft) }
+          ForEach(hosts) { speedRow($0) }
         }
       }
     }
+  }
+  private func speedRow(_ h:SpeedReport.Host) -> some View {
+    let status = h.fresh ? "Monitor update within the past minute." :
+      h.age == nil ? "Unknown monitor age." : "Monitor update at least one minute old."
+    let basis = h.liveSpeed != nil ? "Live output rate." :
+      h.speed != nil ? "Last reply rate. Reply time unknown." : "No confirmed output rate."
+    return HStack(alignment:.firstTextBaseline,spacing:6) {
+      Circle().fill(h.busy ? Color.green : .white.opacity(0.3)).frame(width:7,height:7)
+        .accessibilityHidden(true)
+      VStack(alignment:.leading,spacing:1) {
+        Text(verbatim:h.name)
+        if let model = h.model {
+          Text(verbatim:model).font(.system(size:10)).foregroundStyle(soft).truncationMode(.tail).help(model)
+        }
+      }
+      Spacer(minLength:4)
+      if let t = h.temperatureC {
+        Text(String(format:"%.1f °C",t)).foregroundStyle(h.hotNow ? .orange : soft).fixedSize()
+      }
+      Text(verbatim:h.rateLabel).font(.system(size:12,weight:.semibold,design:.rounded))
+        .foregroundStyle(h.liveSpeed != nil ? .white : soft).minimumScaleFactor(0.8).layoutPriority(1)
+    }
+    .accessibilityElement(children:.combine)
+    .accessibilityHint(Text(status + " " + basis))
+    .help(status + " " + basis)
   }
   @ViewBuilder private func savingsRows(_ s: Savings,title:String="Local usage at Claude API prices") -> some View {
     section(title)
@@ -541,7 +551,7 @@ final class DesktopPanel {
       return
     }
     guard timer == nil else { return }
-    let next = Timer(timeInterval: 4, repeats: true) { [weak self] _ in self?.askSpeeds() }
+    let next = Timer(timeInterval: SpeedReport.pollSeconds, repeats: true) { [weak self] _ in self?.askSpeeds() }
     next.tolerance = 1
     RunLoop.main.add(next, forMode: .common)
     timer = next
@@ -551,13 +561,14 @@ final class DesktopPanel {
     let text = asked
     guard !asking, window?.occlusionState.contains(.visible) == true, let url = SpeedReport.address(text) else { return }
     asking = true
+    let requested = Date()
     web.dataTask(with: url) { [weak self] data, response, _ in
       let ok = (response as? HTTPURLResponse)?.statusCode == 200
-      let report = ok ? data.flatMap(SpeedReport.parse) : nil
+      let report = ok ? data.flatMap { SpeedReport.parse($0,requestedAt:requested) } : nil
       DispatchQueue.main.async {
         guard let self else { return }
         self.asking = false
-        guard text == self.asked else { return }
+        guard text == self.asked, self.timer != nil else { return }
         self.state.speedFailed = report == nil
         if let report { self.state.speeds = report }
         DispatchQueue.main.async { self.fit() }

@@ -20,7 +20,7 @@ struct QuotaPace: Codable, Sendable, Equatable {
 
   static let lookback = 86_400
   static let sampleLimit = 2500
-  private static let lastTime = 253_402_300_799
+  private static let lastTime = QuotaPolicy.lastTimestamp
   private static let minimumSpan = 900
   private static func span(_ minutes:Int) -> Int { minutes == 300 ? 10_800 : lookback }
   private static func gap(_ minutes:Int) -> Int { minutes == 300 ? 3600 : 21_600 }
@@ -34,7 +34,7 @@ struct QuotaPace: Codable, Sendable, Equatable {
   /// The two endpoints determine the reported rate. The intervening samples
   /// establish continuity and rule out a decrease or a reset in between.
   private static func make(minutes:Int, from:Int, asOf:Int, reset:Int, lifetime:Int,
-                           samples:Int, start:Double, used:Double) -> Self? {
+                           samples:Int, start:Double, used:Double,legacy:Bool = false) -> Self? {
     guard QuotaPolicy.windows.contains(minutes), (1...lastTime).contains(from),
           from <= asOf, asOf < reset, reset <= lastTime, asOf-from <= span(minutes),
           samples == 1 || reset-from <= minutes*60+90,
@@ -42,7 +42,8 @@ struct QuotaPace: Codable, Sendable, Equatable {
           (1...sampleLimit).contains(samples), samples <= asOf-from+1,
           (samples == 1) == (asOf == from), samples != 1 || start == used,
           asOf-from <= (samples-1)*gap(minutes) else { return nil }
-    let delta = used-start, seconds = asOf-from
+    let amount = legacy ? (spent:used-start,left:100-used,scale:1.0) : QuotaPolicy.amounts(from:start,to:used)
+    let delta = amount.spent/amount.scale, seconds = asOf-from
     let state:String
     var rate:Double?, remaining:Int?
     var deadline = min(reset,asOf+lifetime)
@@ -53,11 +54,13 @@ struct QuotaPace: Codable, Sendable, Equatable {
     } else if measurable(delta,seconds:seconds,minutes:minutes) {
       // Derive the duration before rounding the display rate. The bounded
       // interval and minimum change also keep the integer conversion safe.
-      let estimate = (100-used)*Double(seconds)/delta
+      // The largest scaled product is 100 × 10^8 × 86,400, below 2^53.
+      // Divide last so an exact half second rounds to the correct second.
+      let estimate = amount.left*Double(seconds)/amount.spent
       guard let whole = Int(exactly:estimate.rounded()), whole >= 0 else { return nil }
       let duration = max(1,whole)
       remaining = duration
-      rate = delta*3600/Double(seconds)
+      rate = amount.spent*3600/(amount.scale*Double(seconds))
       state = duration < reset-asOf ? "projected" : "reset-first"
       deadline = min(deadline,asOf+duration)
     } else {
@@ -103,23 +106,29 @@ struct QuotaPace: Codable, Sendable, Equatable {
       guard let left = QuotaPolicy.number(window["remainingPct"])?.doubleValue,
             same(left,((100-used)*10000).rounded()/10000) || same(left,100-used) else { return nil }
     }
-    for kind:Int32 in [0,2] {
-      guard var p = make(minutes:minutes,from:first,asOf:end,reset:reset,lifetime:Int(am_quota_lifetime(kind)),
-                         samples:samples,start:start,used:used),
-            p.state == state else { continue }
-      if let value = raw["pattern"] {
-        guard let data = value as? ObjectMap, let forecast = QuotaPattern.checked(data,for:p),
-              let enriched = p.withPattern(forecast) else { return nil }
-        p = enriched
+    func validate(legacy:Bool) -> Self? {
+      for kind:Int32 in [0,2] {
+        guard var p = make(minutes:minutes,from:first,asOf:end,reset:reset,lifetime:Int(am_quota_lifetime(kind)),
+                           samples:samples,start:start,used:used,legacy:legacy),
+              p.state == state else { continue }
+        if let value = raw["pattern"] {
+          guard let data = value as? ObjectMap, let forecast = QuotaPattern.checked(data,for:p),
+                let enriched = p.withPattern(forecast) else { return nil }
+          p = enriched
+        }
+        guard p.validUntil == deadline, Set(raw.keys) == Set(p.json.keys) else { continue }
+        if let rate = p.pointsPerHour {
+          guard let supplied = QuotaPolicy.number(raw["pointsPerHour"])?.doubleValue,
+                same(rate,supplied), integer(raw,"remainingSeconds") == p.remainingSeconds else { return nil }
+        }
+        return p
       }
-      guard p.validUntil == deadline, Set(raw.keys) == Set(p.json.keys) else { continue }
-      if let rate = p.pointsPerHour {
-        guard let supplied = QuotaPolicy.number(raw["pointsPerHour"])?.doubleValue,
-              same(rate,supplied), integer(raw,"remainingSeconds") == p.remainingSeconds else { return nil }
-      }
-      return p
+      return nil
     }
-    return nil
+    // Through 0.9.2, reporters used binary subtraction directly. Accept a
+    // receipt only if its complete old calculation reproduces, including
+    // the original expiry. Never grant a blanket one-second tolerance.
+    return validate(legacy:false) ?? validate(legacy:true)
   }
 
   func presentation(at now:Int) -> (title:String,detail:String)? {
@@ -238,7 +247,8 @@ struct QuotaPace: Codable, Sendable, Equatable {
     let points = Self.run(history,through:sample,since:day)
     guard let first = points.last, first.time <= day+900, first.time < from,
           points.contains(where:{ $0.time == from && $0.used == startUsedPct }) else { return nil }
-    return ["midnight":day,"from":first.time,"startUsedPct":first.used,"changePoints":usedPct-first.used]
+    return ["midnight":day,"from":first.time,"startUsedPct":first.used,
+            "changePoints":QuotaPolicy.points(from:first.used,to:usedPct)]
   }
 
   static func recent(_ samples:[Sample], through sample:Sample, at now:Int) -> Self? {
@@ -258,7 +268,8 @@ struct QuotaPace: Codable, Sendable, Equatable {
     } else if let first = flat.last, sample.time-first.time >= pause {
       count = flat.count
     } else if near.count >= 3, let first = near.last,
-              measurable(sample.used-first.used,seconds:sample.time-first.time,minutes:sample.minutes) {
+              measurable(QuotaPolicy.points(from:first.used,to:sample.used),
+                         seconds:sample.time-first.time,minutes:sample.minutes) {
       count = near.count
     } else {
       count = tail.count

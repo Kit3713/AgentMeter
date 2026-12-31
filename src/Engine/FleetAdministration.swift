@@ -111,6 +111,9 @@ extension FleetControlCommand {
           if scopes.contains(.aiPrivacy) && !scopes.contains(.insights) {
             throw EngineFailure("AI privacy reports require insights and ai-privacy access.")
           }
+          if scopes.contains(.toolUpdates) && (actor == policy.machineID || role != .administrator || !scopes.contains(.insights)) {
+            throw EngineFailure("Reviewed tool updates require a separate administrator controller with insights and tool-updates access.")
+          }
           if scopes.contains(.usage) && !scopes.contains(.history) {
             throw EngineFailure("Usage sync also requires history. Use --allow history,usage.")
           }
@@ -124,6 +127,9 @@ extension FleetControlCommand {
           policy.grants[actor] = grant
           preview = ["role":role.rawValue, "allow":scopes.map(\.rawValue).sorted(), "expires":grant.expires,
                      "binding": actor == policy.machineID ? "local profile" : "restricted SSH key on this host"]
+          if scopes.contains(.toolUpdates) {
+            preview["effect"] = "A reviewed request can start an installed tool's supported updater on this machine. It may download and install software."
+          }
         } else {
           try options.check(1, change:true)
           guard policy.grants.removeValue(forKey: actor) != nil else {

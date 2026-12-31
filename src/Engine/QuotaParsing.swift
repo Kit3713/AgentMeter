@@ -151,7 +151,8 @@ enum ClaudeFeed {
     for (name, minutes) in [("five_hour",300),("seven_day",10080)] {
       guard let window = rates[name] as? [String:Any],
         let n = QuotaPolicy.number(window["used_percentage"]), (0...100).contains(n.doubleValue),
-        let reset = QuotaPolicy.number(window["resets_at"]) as? Int, reset > now else { continue }
+        let reset = QuotaPolicy.number(window["resets_at"]) as? Int,
+        QuotaPolicy.validReset(reset,after:now) else { continue }
       out.append(Sample(provider:1,minutes:minutes,used:n.doubleValue,reset:reset,time:now))
     }
     return out
@@ -159,7 +160,7 @@ enum ClaudeFeed {
   // A partial status update must never refresh the other window's timestamp.
   static func merged(_ previous: [Sample], _ incoming: [Sample], now: Int) -> [Sample] {
     var windows = [Int: Sample]()
-    for value in previous + incoming where value.provider == 1 &&
+    for value in previous + incoming where value.provider == 1 && QuotaPolicy.validReset(value.reset,after:value.time) &&
       am_quota_fresh(1,Int32(clamping:value.minutes),value.used,Int64(value.reset),Int64(value.time),Int64(now)) {
       if let old = windows[value.minutes], old.time > value.time { continue }
       windows[value.minutes] = value
@@ -327,7 +328,7 @@ enum PlanParser {
             let pct = QuotaPolicy.number(obj[account ? "usedPercent" : "used_percent"]),
             (0...100).contains(pct.doubleValue),
             let reset = QuotaPolicy.number(obj[account ? "resetsAt" : "resets_at"]) as? Int,
-            reset > at else { return nil }
+            QuotaPolicy.validReset(reset,after:at) else { return nil }
       let only = m == 10080 && key == "primary" && plan["secondary"] is NSNull
       return Sample(provider:index, minutes:m, used:pct.doubleValue, reset:reset, time:at,
                     feed:account ? "Codex account" : nil,
@@ -343,17 +344,25 @@ enum PlanParser {
       guard parts.count >= 4 else { return nil }
       let name = parts[0].lowercased(), label = parts[1].lowercased()
       let gemini = name.contains("gemini"), other = name.contains("claude") || name.contains("gpt")
-      let week = label.contains("week")
-      let session = label.contains("five hour") || label.contains("5 hour") || label.contains("5h")
+      let words = label.split { !$0.isLetter && !$0.isNumber }
+      let week = words.contains("weekly") || words.contains("week")
+      let session = words.contains("5h") || zip(words,words.dropFirst()).contains {
+        ($0.0 == "5" || $0.0 == "five") && ($0.1 == "hour" || $0.1 == "hours")
+      }
       let i = gemini ? 2 : 3
       guard gemini != other, week != session, QuotaPolicy.supported(i),
-            label.contains("remaining") != label.contains("used"), !parts[2].utf8.contains(0),
-            let reset = parseTime(parts[3].trimmingCharacters(in:.whitespacesAndNewlines)), reset > now else {
+            words.contains("remaining") != words.contains("used"), !parts[2].utf8.contains(0),
+            let reset = parseTime(parts[3].trimmingCharacters(in:.whitespacesAndNewlines)),
+            QuotaPolicy.validReset(reset,after:now) else {
         return nil
       }
-      let pct = am_usage_percentage(parts[2])
-      guard pct >= 0 else { return nil }
-      return Sample(provider:i, minutes:week ? 10080 : 300, used:label.contains("remaining") ? 100-pct : pct,
+      // The shared validator rejects counts and signs. Parse the accepted
+      // decimal once instead of accumulating binary tenths digit by digit.
+      guard am_usage_percentage(parts[2]) >= 0,
+            let pct = Double(parts[2].trimmingCharacters(in:CharacterSet(charactersIn:" %"))),
+            (0...100).contains(pct) else { return nil }
+      let used = words.contains("remaining") ? QuotaPolicy.points(from:pct,to:100) : pct
+      return Sample(provider:i, minutes:week ? 10080 : 300, used:used,
                     reset:reset, time:now, profileKey:keys[i])
     }
   }
@@ -399,7 +408,7 @@ enum PlanParser {
     func finish() {
       guard minutes > 0, let parts = match(#"(?<![\d.\-])(\d{1,3}(?:\.\d+)?)\s*%\s*(used|left|remaining|consumed)\b"#,section),
         let pct = Double(parts[0]), pct <= 100, let reset = reset(section,minutes:minutes,now:now) else { return }
-      let used = ["left","remaining"].contains(parts[1].lowercased()) ? 100-pct : pct
+      let used = ["left","remaining"].contains(parts[1].lowercased()) ? QuotaPolicy.points(from:pct,to:100) : pct
       result.append(Sample(provider:1,minutes:minutes,used:used,reset:reset,time:now,feed:"Claude /usage"))
     }
     for line in screen.split(separator:"\n") {

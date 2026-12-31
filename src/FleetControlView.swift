@@ -45,7 +45,8 @@ private final class FleetPanelModel: ObservableObject {
 private struct FleetMinuteChart: View {
   let series: ObjectMap
   var body: some View {
-    let values = series["values"] as? [Any] ?? []
+    let values = (series["values"] as? [Any] ?? []).map { QuotaPolicy.number($0)?.doubleValue }
+    let ceiling = max(100,values.compactMap { $0 }.max() ?? 0)
     let label = series["label"] as? String ?? ""
     let start = series["from"] as? Int ?? 0
     VStack(alignment:.leading,spacing:6) {
@@ -53,12 +54,13 @@ private struct FleetMinuteChart: View {
         .help(series["tooltip"] as? String ?? "")
       HStack(alignment:.bottom,spacing:2) {
         ForEach(values.indices,id:\.self) { i in
-          let value = values[i] as? Double
+          let value = values[i]
+          let height = ChartGeometry.height(value,peak:ceiling,extent:57)
           let text = value.map { String(format:"%.1f%%",$0) } ?? "No reading"
           let time = dateAt(start+i*60).formatted(date:.omitted,time:.shortened)
           Rectangle()
-            .fill(value == nil ? Color.secondary : accent)
-            .frame(height:value.map { max(3,min(58,$0*0.58)) } ?? 1)
+            .fill(height == nil ? Color.secondary : accent)
+            .frame(height:1+(height ?? 0))
             .frame(maxHeight:.infinity,alignment:.bottom)
             .contentShape(Rectangle())
             .help(time + "  ·  " + text)

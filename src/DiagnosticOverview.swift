@@ -1,6 +1,56 @@
 #if os(macOS) && !SWIFT_PACKAGE
 import SwiftUI
 
+/// Only the heading owns the hit area. Detail buttons stay separate even
+/// when the pointer is at the bottom of an expanded heading.
+struct DiagnosticDisclosureHeader<Content:View>:View {
+  let expanded:Bool
+  let toggle:() -> Void
+  @ViewBuilder let content:() -> Content
+
+  var body:some View {
+    Button(action:toggle) {
+      HStack(spacing:10) {
+        content().frame(maxWidth:.infinity,alignment:.leading)
+        Image(systemName:expanded ? "chevron.down":"chevron.right")
+          .font(.system(size:13,weight:.semibold))
+          .foregroundStyle(expanded ? accent:primaryText)
+          .frame(width:28,height:28)
+          .background(Color.primary.opacity(0.07),in:Circle())
+          .accessibilityHidden(true)
+      }
+      .padding(.horizontal,8).padding(.vertical,6)
+      .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(DiagnosticHeadingStyle(selected:expanded))
+    .accessibilityValue(expanded ? "Expanded":"Collapsed")
+    .onKeyPress(keys:[.leftArrow,.rightArrow,.return]) { key in
+      guard key.modifiers.isDisjoint(with:[.command,.option,.control,.shift]) else { return .ignored }
+      if key.key == .return || (key.key == .rightArrow) != expanded { toggle() }
+      return .handled
+    }
+  }
+}
+
+struct DiagnosticHeadingStyle:ButtonStyle {
+  var selected = false
+  func makeBody(configuration:Configuration) -> some View {
+    configuration.label.modifier(DashboardControlSurface(selected:selected,pressed:configuration.isPressed))
+  }
+}
+
+struct DiagnosticDisclosureStyle:DisclosureGroupStyle {
+  func makeBody(configuration:Configuration) -> some View {
+    VStack(alignment:.leading,spacing:4) {
+      DiagnosticDisclosureHeader(expanded:configuration.isExpanded,toggle:{ configuration.isExpanded.toggle() }) {
+        configuration.label.fontWeight(.medium)
+      }
+      if configuration.isExpanded { configuration.content }
+    }
+  }
+}
+
 /// Overview, Update Center and System all belong to Diagnostics on the wire.
 /// Incidents retains its own route, replay window and permissions.
 enum DiagnosticsDestination:String,CaseIterable,Identifiable {
@@ -67,7 +117,7 @@ struct DiagnosticsWorkspace:View {
           Button("Read again") { checks.read() }.disabled(checks.busy)
         }
       }
-      content.environmentObject(checks)
+      content.environmentObject(checks).disclosureGroupStyle(DiagnosticDisclosureStyle())
     }
     .onAppear { checks.start() }
     .onDisappear { checks.stop() }
@@ -313,8 +363,7 @@ struct DiagnosticOverview<Details:View,Tools:View>:View {
               DiagnosticNoticeView(item:item,store:store)
             }
           } label: {
-            let count = max(0,issues.count-2)
-            Text(count > 0 ? "\(count) more warnings and observations" : "Other observations · \(additional.count)")
+            Text(issues.count > 2 ? "More warnings and observations · \(additional.count)" : "Other observations · \(additional.count)")
               .fontWeight(.medium)
           }
         }

@@ -45,7 +45,7 @@ class Timeline final : public QWidget {
     Q_DECLARE_TR_FUNCTIONS(LabDisplay::Timeline)
     QPointer<QLabel> caption;
     QList<QJsonObject> bins;
-    QString key;
+    QString key, unit;
     double maximum = 1;
     int selected = 0;
     QRectF plot() const { return QRectF(rect()).adjusted(3, 4, -3, -fontMetrics().height() - 9); }
@@ -56,7 +56,7 @@ class Timeline final : public QWidget {
         const auto point = bins.value(selected);
         QStringList parts = {time(point.value("from"))};
         if (point.value(key).isDouble()) {
-            parts << number(point.value(key));
+            parts << number(point.value(key),unit);
             if (key != "completed") parts << tr("%1 reporting").arg(number(point.value(key + "Known")));
         } else {
             parts << tr("No measurement");
@@ -118,8 +118,10 @@ protected:
         }
         p.setPen(QColor("#c7d6e5"));
         const auto labels = QRectF(area.left(), area.bottom() + 4, area.width(), fontMetrics().height());
-        p.drawText(labels, Qt::AlignLeft, time(bins.first().value("from")));
-        p.drawText(labels, Qt::AlignRight, time(bins.last().value("from")));
+        const auto first=time(bins.first().value("from")), last=time(bins.last().value("from"));
+        p.drawText(labels, Qt::AlignLeft, fontMetrics().elidedText(first,Qt::ElideRight,int(labels.width())));
+        if (first!=last && fontMetrics().horizontalAdvance(first+last)+8<labels.width())
+            p.drawText(labels, Qt::AlignRight, last);
         if (hasFocus()) {
             p.setPen(Qt::white);
             p.drawRect(rect().adjusted(0, 0, -1, -1));
@@ -139,28 +141,40 @@ public:
     void display(const QJsonObject &reply, const QJsonObject &row, const QString &field)
     {
         bins.clear();
-        maximum = 1;
+        maximum = 0;
         key = field;
+        unit = key=="completed" ? tr(" completed") : QString();
+        for (const QJsonValue item:reply.value("guide").toArray()) {
+            const auto text=item["unit"].toString();
+            if (item["key"]==key && !text.isEmpty()) { unit=" "+text; break; }
+        }
         const auto from = reply.value("from").toInteger();
         const auto until = reply.value("until").toInteger();
         const auto width = reply.value("binSeconds").toInteger();
-        if (width <= 0 || from < 0 || until <= from) return;
-        for (auto t = from; t < until && bins.size() < 48; t += width)
-            bins.append(QJsonObject{{"from",t}});
+        if (width <= 0 || from < 0 || until <= from || (until-from-1)/width>=48) {
+            const auto empty=tr("No measured intervals");
+            if (caption) caption->setText(empty);
+            setAccessibleDescription(empty);
+            update();
+            return;
+        }
+        for (qint64 i=0;i<=(until-from-1)/width;++i)
+            bins.append(QJsonObject{{"from",from+i*width}});
         int latest = 0;
         const auto entries = row.value("timeline").toArray();
         for (const auto &value : entries) {
             const auto entry = value.toObject();
             const auto stamp = entry.value("from").toInteger();
-            if (stamp < from || stamp >= until) continue;
+            if (stamp < from || stamp >= until || (stamp-from)%width) continue;
             const auto index = (stamp - from) / width;
             if (index >= bins.size()) continue;
             bins[index] = entry;
             if (entry.value(key).isDouble()) {
                 maximum = (std::max)(maximum, entry.value(key).toDouble());
-                latest = int(index);
+                latest = qMax(latest,int(index));
             }
         }
+        if (maximum<=0) maximum=1;
         inspect(latest);
     }
 };

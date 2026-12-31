@@ -81,10 +81,22 @@ struct StorageBuildEvidence:Codable {
     var created = 0, createdPrivate = 0, unknownCreatedPrivate = 0, unknownBirth = 0
     var unchanged = 0, changed = 0, unknownModified = 0, cloned = 0
     var knownPrivateFiles = 0, knownBirthFiles = 0, knownModifiedFiles = 0
+    // A birth date on one file and an mtime or private size on another
+    // cannot establish even a measured zero. Older scans lack these flags.
+    var pairedTimes:Bool?
+    var pairedPrivate:Bool?
+    var cloneCountKnown:Bool?
+    // Nil means there were no candidates in the category or the scan
+    // predates the distinction. False means every candidate lacked mtime.
+    var newFileTime:Bool?
+    var olderFileTime:Bool?
 
     var valid:Bool {
       guard (0...100_000_000).contains(files),
             [unknownAllocation,knownPrivateFiles,knownBirthFiles,knownModifiedFiles].allSatisfy({ (0...files).contains($0) }),
+            max(knownPrivateFiles,knownBirthFiles,knownModifiedFiles) <= files-unknownAllocation,
+            pairedTimes != true || min(knownBirthFiles,knownModifiedFiles) > 0,
+            pairedPrivate != true || min(knownBirthFiles,knownPrivateFiles) > 0,
             allocated >= 0, [privateSize,unknownPrivate,created,unknownBirth,changed,unknownModified,cloned].allSatisfy({
               $0 >= 0 && $0 <= allocated
             }) else { return false }
@@ -102,17 +114,22 @@ struct StorageBuildEvidence:Codable {
       let privateBytes = Int(exactly:entry.privateBytes).flatMap { (0...bytes).contains($0) ? $0 : nil }
       if let n = privateBytes { privateSize += n; knownPrivateFiles += 1 }
       else { unknownPrivate += bytes }
+      if entry.cloneReferences > 0 { cloneCountKnown = true }
       if entry.cloneReferences > 1 { cloned += bytes }
       let born = Int(clamping:entry.createdAt), modified = Int(clamping:entry.modifiedAt)
       if modified > 0 { knownModifiedFiles += 1 } else { unknownModified += bytes }
       guard born > 0 else { unknownBirth += bytes; return true }
       knownBirthFiles += 1
+      if modified > 0 { pairedTimes = true }
+      if privateBytes != nil { pairedPrivate = true }
       if born >= window.from && born < window.until {
         created += bytes
+        newFileTime = newFileTime == true || modified > 0
         if let n = privateBytes { createdPrivate += n } else { unknownCreatedPrivate += bytes }
         if modified > 0, modified < window.until { unchanged += bytes }
-      } else if born < window.from && modified >= window.from && modified < window.until {
-        changed += bytes
+      } else if born < window.from {
+        olderFileTime = olderFileTime == true || modified > 0
+        if modified >= window.from && modified < window.until { changed += bytes }
       }
       return true
     }
@@ -120,18 +137,24 @@ struct StorageBuildEvidence:Codable {
     var completeAllocation:Int? { unknownAllocation == 0 ? allocated : nil }
     func render() -> ObjectMap {
       func optional(_ ok:Bool,_ value:Int) -> Any { ok ? value as Any : NSNull() }
+      // With old archives, infer a pair only if the counts force an
+      // intersection or a recorded subtotal proves one.
+      let noBirth = files-unknownAllocation-knownBirthFiles
+      let times = files == 0 || pairedTimes == true || knownModifiedFiles > noBirth ||
+        changed > 0 || unchanged > 0
+      let privateBirth = pairedPrivate == true || knownPrivateFiles > noBirth ||
+        created > unknownCreatedPrivate
       var data:ObjectMap = ["files":files,"unknownAllocationFiles":unknownAllocation,
         "allocatedBytes":optional(files == 0 || files > unknownAllocation,allocated),
         "privateBytes":optional(knownPrivateFiles > 0,privateSize),
-        "fullCloneBytes":optional(knownPrivateFiles > 0,cloned),
+        "fullCloneBytes":optional(cloneCountKnown == true || cloned > 0,cloned),
         "createdBytes":optional(knownBirthFiles > 0 || files == 0,created),
-        "createdPrivateBytes":optional(knownPrivateFiles > 0 && knownBirthFiles > 0 &&
+        "createdPrivateBytes":optional(privateBirth &&
             (created == 0 || unknownCreatedPrivate < created),createdPrivate),
         "unknownCreatedBytes":optional(files == 0 || files > unknownAllocation,unknownBirth),
         "unknownModifiedBytes":optional(files == 0 || files > unknownAllocation,unknownModified)]
-      let times = (knownBirthFiles > 0 && knownModifiedFiles > 0) || files == 0
-      data["unchangedBytes"] = optional(times,unchanged)
-      data["changedBytes"] = optional(times,changed)
+      data["unchangedBytes"] = optional(unchanged > 0 || (times && newFileTime != false),unchanged)
+      data["changedBytes"] = optional(changed > 0 || (times && olderFileTime != false),changed)
       if allocated > 0 {
         data["coveragePct"] = 100 * Double(allocated-unknownBirth) / Double(allocated)
         data["privateCoveragePct"] = 100 * Double(allocated-unknownPrivate) / Double(allocated)

@@ -87,7 +87,7 @@ public:
 class Chart final : public QWidget {
     QJsonArray points, cells, columns, series;
     QJsonArray hours, days;
-    int selected = -1;
+    int selected = -1, selectedSlot = -1;
     double maximum = 1;
     QLabel *detail;
     QString caption(int row) const {
@@ -98,6 +98,18 @@ class Chart final : public QWidget {
         return texts.join("  ·  ");
     }
     bool calendar() const { return days.size()==7 && hours.size()==168; }
+    void focusSlot(int slot) {
+        const int row=hours.at(slot).toInt(-1);
+        if (row>=0 && row<cells.size()) { focusRow(row); return; }
+        if (selectedSlot==slot) return;
+        selected=-1;
+        selectedSlot=slot;
+        const auto caption=QObject::tr("%1 %2:00  ·  No reading on this page")
+            .arg(days.at(slot/24).toString()).arg(slot%24,2,10,QChar('0'));
+        detail->setText(caption);
+        setAccessibleDescription(caption);
+        update();
+    }
     void drawHours(QPainter &painter) const {
         const int left=typeSize(42),top=typeSize(22);
         const double w=(width()-left)/24., h=(height()-top)/7.;
@@ -115,11 +127,16 @@ class Chart final : public QWidget {
             QColor tone=grid;
             if (figure.isDouble() && figure.toDouble()>=0) {
                 tone=activeColor();
-                tone.setAlphaF(float(0.18+0.82*qMin(1.,figure.toDouble()/maximum)));
+                tone.setAlphaF(float(0.18+0.82*std::sqrt(qMin(1.,figure.toDouble()/maximum))));
             }
-            painter.setPen(index==selected ? QPen(Qt::white,1.5) : QPen(Qt::NoPen));
+            painter.setPen(slot==selectedSlot ? QPen(labelColor(),1.5) : QPen(Qt::NoPen));
             painter.setBrush(tone);
             painter.drawRoundedRect(QRectF(left+slot%24*w,top+slot/24*h,w-2,h-2),2,2);
+            if (figure.isDouble() && figure.toDouble()==0) {
+                painter.setBrush(activeColor());
+                painter.setPen(Qt::NoPen);
+                painter.drawEllipse(QPointF(left+(slot%24+.5)*w-1,top+(slot/24+.5)*h-1),2.,2.);
+            }
         }
     }
 protected:
@@ -134,16 +151,11 @@ protected:
     void keyPressEvent(QKeyEvent *event) override {
         if (cells.isEmpty()) return QWidget::keyPressEvent(event);
         const auto last=int(cells.size())-1;
-        int position=selected;
-        if (calendar()) {
-            for (int i=0;i<hours.size();++i) {
-                if (hours.at(i).toInt(-1)==selected) { position=i; break; }
-            }
-        }
+        int position=calendar() ? selectedSlot : selected;
         int next=position;
         switch (event->key()) {
-        case Qt::Key_Home: focusRow(0); return;
-        case Qt::Key_End: focusRow(last); return;
+        case Qt::Key_Home: position=-1; next=0; break;
+        case Qt::Key_End: position=calendar() ? int(hours.size()) : last+1; next=position-1; break;
         case Qt::Key_Left: --next; break;
         case Qt::Key_Right: ++next; break;
         case Qt::Key_Up: next-=calendar() ? 24 : 1; break;
@@ -162,7 +174,7 @@ protected:
             if (width()<=left || height()<=top || p.x()<left || p.y()<top) return;
             const int hour=int((p.x()-left)*24/(width()-left));
             const int day=int((p.y()-top)*7/(height()-top));
-            if (day<7 && hour<24) focusRow(hours.at(day*24+hour).toInt(-1));
+            if (day<7 && hour<24) focusSlot(day*24+hour);
             return;
         }
         if (width()>0) focusRow(int(p.x()*cells.size()/width()));
@@ -230,6 +242,11 @@ public:
     void focusRow(int index) {
         if (index==selected || index<0 || index>=cells.size()) return;
         selected=index;
+        if (calendar()) {
+            selectedSlot=-1;
+            for (int i=0;i<hours.size();++i)
+                if (hours.at(i).toInt(-1)==selected) { selectedSlot=i; break; }
+        }
         const auto reading=caption(index);
         detail->setText(reading);
         setAccessibleDescription(reading);

@@ -109,11 +109,30 @@ static const AMRate am_rates[] = {
 typedef struct {
     double input, read, output, write;
     int priced, assumed;
+    double cacheEffect;
 } AMCost;
 static inline int am_rate_count(void) { return (int)(sizeof am_rates/sizeof am_rates[0]); }
 static inline AMRate am_rate_at(int i) {
     AMRate empty={NULL,0,0,0,0,0,0,0,0};
     return i>=0 && i<am_rate_count() ? am_rates[i] : empty;
+}
+// Only a complete Gregorian date can inherit a snapshot family's rate.
+// Inputs have exactly 8 (Claude) or 10 (GPT) characters after the dash.
+static inline int am_snapshot_date(const char *p,int separated) {
+    int date=0;
+    for (int i=0;i<(separated ? 10:8);i++) {
+        if (separated && (i==4 || i==7)) {
+            if (p[i]!='-') return 0;
+        } else {
+            if (p[i]<'0' || p[i]>'9') return 0;
+            date=date*10+(p[i]-'0');
+        }
+    }
+    const int year=date/10000,month=(date/100)%100,day=date%100;
+    if (!year || !month || month>12 || !day) return 0;
+    const int days[]={0,31,28,31,30,31,30,31,31,30,31,30,31};
+    const int leap=year%4==0 && (year%100!=0 || year%400==0);
+    return day<=days[month]+(month==2 && leap);
 }
 static inline AMRate am_find_rate(const char *model) {
     char key[96];
@@ -125,10 +144,9 @@ static inline AMRate am_find_rate(const char *model) {
     }
     if (!strncmp(key,"claude-",7)) {
         for(size_t i=0;i<n;i++) if (key[i]=='.') key[i]='-';
-        if (n>9 && key[n-9]=='-' && strspn(key+n-8,"0123456789")==8) key[n-9]=0;
+        if (n>9 && key[n-9]=='-' && am_snapshot_date(key+n-8,0)) key[n-9]=0;
     }
-    if (!strncmp(key,"gpt-",4) && n>11 && key[n-11]=='-' && key[n-6]=='-' && key[n-3]=='-' &&
-        strspn(key+n-10,"0123456789-")==10) key[n-11]=0;
+    if (!strncmp(key,"gpt-",4) && n>11 && key[n-11]=='-' && am_snapshot_date(key+n-10,1)) key[n-11]=0;
     if (!strncmp(key,"grok-",5) && n>7 && !strcmp(key+n-7,"-latest")) key[n-7]=0;
     const char *lookup=!strncmp(key,"models/gemini-",14) ? key+7 : key;
     for (int i=0;i<am_rate_count();i++)
@@ -136,10 +154,10 @@ static inline AMRate am_find_rate(const char *model) {
     return am_rate_at(-1);
 }
 static inline AMCost am_quote(AMRate rate, int64_t at, int64_t fresh, int64_t cached,
-                                 int64_t output, int64_t writes, int64_t shortWrites, int64_t hourWrites) {
-    AMCost missing = {0,0,0,0,0,0};
+                                 int64_t output, int64_t writes, int64_t shortWrites, int64_t extendedWrites) {
+    AMCost missing = {0};
     if (at<0 || fresh<0 || cached<0 || output<0 || writes<0 || writes>fresh ||
-        shortWrites<0 || hourWrites<0 || hourWrites>writes || shortWrites>writes-hourWrites) return missing;
+        shortWrites<0 || extendedWrites<0 || extendedWrites>writes || shortWrites>writes-extendedWrites) return missing;
     const AMRate *r=&rate;
     int higher = r->threshold>0 && fresh>r->threshold-cached;
     if (r->threshold<0) {
@@ -150,11 +168,16 @@ static inline AMCost am_quote(AMRate rate, int64_t at, int64_t fresh, int64_t ca
     double outRate = (higher ? r->longOutput : 1)/1e6;
     // Writes are a subset of fresh input. Only replace their rate when
     // the vendor prices writes separately. Thinking is already in output.
-    if (!r->write) writes = shortWrites = hourWrites = 0;
+    if (!r->write) writes = shortWrites = extendedWrites = 0;
+    const int64_t shortBilled = writes-extendedWrites;
+    // Ordinary input and output cancel in the all-fresh comparison. Price
+    // just the changed tokens so a large output cannot erase a small saving.
+    const double effect = cached*(r->input-r->read) + shortBilled*(r->input-r->write)
+                        + extendedWrites*(r->input-r->extended);
     AMCost cost = {
         (fresh-writes)*r->input*inRate, cached*r->read*inRate, output*r->output*outRate,
-        ((writes-hourWrites)*r->write + hourWrites*r->extended)*inRate,
-        1, writes-hourWrites>shortWrites || r->threshold<0
+        (shortBilled*r->write + extendedWrites*r->extended)*inRate,
+        1, shortBilled>shortWrites || r->threshold<0, effect*inRate
     };
     return cost;
 }
@@ -168,10 +191,10 @@ static inline AMRate am_rate_for_time(const char *model, int64_t at) {
     return rate;
 }
 static inline AMCost am_estimate(const char *model, int64_t at, int64_t fresh, int64_t cached,
-                                 int64_t output, int64_t writes, int64_t shortWrites, int64_t hourWrites) {
+                                 int64_t output, int64_t writes, int64_t shortWrites, int64_t extendedWrites) {
     AMRate rate=am_rate_for_time(model,at);
-    AMCost missing={0,0,0,0,0,0};
+    AMCost missing={0};
     if (!rate.model) return missing;
-    return am_quote(rate,at,fresh,cached,output,writes,shortWrites,hourWrites);
+    return am_quote(rate,at,fresh,cached,output,writes,shortWrites,extendedWrites);
 }
 #endif

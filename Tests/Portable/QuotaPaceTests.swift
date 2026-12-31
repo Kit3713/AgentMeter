@@ -23,6 +23,60 @@ final class QuotaPaceTests:XCTestCase {
     Sample(provider:p,minutes:m,used:used,reset:now+reset,time:now-age,feed:feed,profileKey:keys[p])
   }
 
+  func testExactDecimalThresholdsSurvivePaceSelectionAndWireValidation() throws {
+    try isolated { _ in
+      let latest = q(8.2)
+      let short = try XCTUnwrap(QuotaPace.estimate([q(7.2,900)],through:latest,at:now))
+      XCTAssertEqual(short.pointsPerHour,4)
+      XCTAssertEqual(short.remainingSeconds,82_620)
+      XCTAssertEqual(short.state,"reset-first")
+      let row:ObjectMap = ["minutes":300,"observed":now,"reset":latest.reset,"usedPct":8.2,"remainingPct":91.8]
+      XCTAssertEqual(QuotaPace.checked(short.json,window:row,at:now),short)
+      // The latest observed hour qualifies on its own. Do not let binary
+      // rounding reach farther back to the earlier surge.
+      let recent = try XCTUnwrap(QuotaPace.recent([q(1,5400),q(7.2,3600),q(7.8,1200)],through:latest,at:now))
+      XCTAssertEqual(recent.from,now-3600)
+      XCTAssertEqual(recent.pointsPerHour,1)
+      let week = try XCTUnwrap(QuotaPace.estimate([q(7.78,10800,m:10080)],through:q(8.03,m:10080),at:now))
+      XCTAssertEqual(week.pointsPerHour,1.0/12)
+      XCTAssertEqual(week.remainingSeconds,3_973_104)
+      // 33.3 points left × 900 seconds / 64.8 points spent = 462.5 seconds.
+      let halfway = try XCTUnwrap(QuotaPace.recent([q(1.9,900)],through:q(66.7),at:now))
+      XCTAssertEqual(halfway.remainingSeconds,463)
+      XCTAssertEqual(halfway.validUntil,now+463)
+      // Reproduce the pre-0.9.3 value, including its exact original deadline.
+      let window:ObjectMap = ["minutes":300,"observed":now,"reset":now+9000,"usedPct":66.7,"state":"fresh"]
+      var legacy = halfway.json
+      legacy["remainingSeconds"] = 462
+      legacy["validUntil"] = now+462
+      legacy["pointsPerHour"] = (66.7-1.9)*3600.0/900.0
+      XCTAssertEqual(try FleetQuotaPace.project(legacy,window:window,at:now)?["remainingSeconds"] as? Int,462)
+      XCTAssertNil(QuotaPace.checked(legacy,window:window,at:now+462))
+      legacy["remainingSeconds"] = 461
+      legacy["validUntil"] = now+461
+      XCTAssertThrowsError(try FleetQuotaPace.project(legacy,window:window,at:now))
+      var learning = short.json
+      learning["state"] = "insufficient"
+      learning["remainingSeconds"] = nil
+      learning["pointsPerHour"] = nil
+      XCTAssertEqual(QuotaPace.checked(learning,window:row,at:now)?.state,"insufficient")
+      XCTAssertNil(QuotaPace.recent([q(7.20000001,900)],through:latest,at:now)?.pointsPerHour)
+      XCTAssertNil(QuotaPace.recent([q(7.2000000001,900)],through:latest,at:now)?.pointsPerHour)
+      let intervals = QuotaPattern.intervals([q(7.2,900)],through:latest,splitHours:false)
+      XCTAssertEqual(intervals.map(\.points),[1])
+      // Independent integer oracle for every 1-point rise on a 0.1-point
+      // grid short of exhaustion. One remaining tenth buys 90 seconds.
+      for first in 0..<990 {
+        let lower = q(Double(first)/10,900)
+        let upper = q(Double(first+10)/10)
+        let pace = try XCTUnwrap(QuotaPace.recent([lower],through:upper,at:now))
+        XCTAssertEqual(pace.pointsPerHour,4)
+        XCTAssertEqual(pace.remainingSeconds,(990-first)*90)
+        XCTAssertEqual(pace.state,first > 890 ? "projected":"reset-first")
+      }
+    }
+  }
+
   func testSeparateProfilesAndWindowsPreserveRiskAndExpiry() throws {
     try isolated { _ in
       let history = History()

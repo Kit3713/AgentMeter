@@ -571,10 +571,28 @@ final class Collector {
       h.issues.remove("Cannot save CLI snapshot")
     } catch { h.issues.insert("Cannot save CLI snapshot") }
     if h.now / 60 != lastMinute {
-      try? JSONEncoder().encode(data.time).write(to:Timeline.file,options:.atomic)
-      lastMinute = h.now / 60
+      do {
+        try HubRole.write(JSONEncoder().encode(data.time),Timeline.file)
+        lastMinute = h.now / 60
+        h.issues.remove("Cannot save timeline")
+      } catch { h.issues.insert("Cannot save timeline") }
     }
     return scheduled
+  }
+
+  /// Clear the dirty flag only after a successful commit pass and quota
+  /// snapshot. A failed replacement is retried on the next
+  /// scheduled commit after a minute, never on each process poll.
+  func persistQuotaSnapshot() {
+    let message = "Cannot save quota history"
+    let delay = h.issues.contains(message) ? 60 : 300
+    guard h.needsSave,h.now < lastQuotas || h.now-lastQuotas >= delay else { return }
+    lastQuotas = h.now
+    do {
+      try HubRole.write(JSONEncoder().encode(h.quotas),qfile)
+      h.needsSave = false
+      h.issues.remove(message)
+    } catch { h.issues.insert(message) }
   }
 
   // Time spent projecting and saving this observation is part of the
@@ -664,12 +682,7 @@ final class Collector {
         if samples.count > 60 { samples.removeFirst(samples.count-60) }
         storageWindow.committed()
       }
-      if scheduled { commit() }
-      if h.needsSave && h.now - lastQuotas >= 300 {
-        try? JSONEncoder().encode(h.quotas).write(to: qfile, options: .atomic)
-        lastQuotas = h.now
-        h.needsSave = false
-      }
+      if scheduled && commit() { persistQuotaSnapshot() }
       let timers = TimerEvidence.withReadings(meter:data.meter,impact:data.impact) {
         TimerStore.observe(now:h.now,deliver:WatchdogNotices.available && defaults.bool(forKey:"notifyTimers"))
       }

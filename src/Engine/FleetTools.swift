@@ -253,7 +253,7 @@ enum FleetTools {
       row("Live provider check","Usage","Quotas","Credentials, provider sign-in and terminal checks stay on the reporting machine."),
       row("Version catalog refresh","Diagnostics","Overview","Use Update Center or update --all --refresh on this viewer to check public versions. The selected reporter supplies installed versions only."),
       row("Update display preferences","Diagnostics","Overview","Set aside a release for one computer and version on this viewer. Restore it in Update Center. This does not change the reporter."),
-      row("Software installation","Diagnostics","Overview","Run update on the machine that owns the installation. On Linux, managed activation requires a previously staged and approved version."),
+      row("Software installation","Diagnostics","Overview","AgentMeter installation needs local review or an approved Linux CLI slot. A separate administrator can review supported tool updaters with insights and tool-updates on 0.9.3 or later."),
       row("Display accessibility","Settings","Settings","Your display and accessibility settings apply to both local and selected-machine views. They stay on your computer and are never sent to other machines."),
       row("Diagnostic sample","Diagnostics","Overview",sampleRequirement),
       row("Private labels","Activity","Agents","Raw labels, free-text searches, account names and model substrings stay on the reporter. Select exact opaque IDs to narrow a managed report."),
@@ -358,6 +358,21 @@ enum FleetTools {
        "description":FleetChange(operation:op).description,
        "eligibleRole":binding?.device.role.maximum.contains(op.scope) ?? false,"requiresPreview":true]
       if op.scope == .timerControl { row["requiresForConditions"] = ["insights"] }
+      if op == .updateTool {
+        row["requiresInventory"] = "doctor"
+        row["minimumVersion"] = "0.9.3"
+        row["automaticRecovery"] = false
+        let ids:[String]
+        if let binding, binding.device.role == .administrator, route, seen[.insights]?.state == "authorized" {
+          ids = FleetToolUpgrade.availableTools(machine:binding.target,now:now)
+        } else { ids = [] }
+        row["available"] = !ids.isEmpty
+        row["toolIDs"] = ids
+        if let binding, !FleetToolUpgrade.supports(binding.report?.agentMeterVersion) {
+          row["eligibleRole"] = false
+          row["unsupportedReason"] = FleetToolUpgrade.requirement
+        }
+      }
       if binding != nil, !supportsCurrent,
          op.scope == .timerControl || [.kWhBudget,.electricityBudget,.localBudget,.powerCalibration].contains(op) {
         let reason = "This operation requires AgentMeter 0.9.0 or later on the selected machine."
@@ -440,7 +455,9 @@ enum FleetTools {
                               resourceScope:query.supportsResourceScope ? true : nil,
                               retainedStorage:query.supportsRetainedStorage ? true : nil,
                               energyBudget:query.supportsEnergyBudget ? true : nil,
-                              aiPrivacy:includePrivacy && supportsPrivacy(binding.report?.agentMeterVersion) ? true:nil)
+                              aiPrivacy:includePrivacy && supportsPrivacy(binding.report?.agentMeterVersion) ? true:nil,
+                              toolUpdates:query.name == .doctor && binding.device.role == .administrator &&
+                                FleetToolUpgrade.supports(binding.report?.agentMeterVersion) ? true:nil)
     let journal = try FleetJournal()
     let start = ProcessInfo.processInfo.systemUptime
     let operation = packet.aiPrivacy == true ? "ai-privacy" : query.permission.rawValue

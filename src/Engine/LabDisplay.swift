@@ -77,8 +77,8 @@ extension LabCommand {
             func ranks(_ values: Row) -> String {
               let fields = ["p50","p90","p95","p99"].map { number(values[$0]) }
               var evidence = "n " + number(values["samples"])
-              if let tokens = values["timedTokens"] as? Int, let ms = values["durationMS"] as? Int {
-                evidence += ", \(tokens) timed tok / \(ms) ms"
+              if let tokens = values["timedTokens"] as? Int, let ms = values["durationMS"] as? NSNumber {
+                evidence += ", \(tokens) timed tok / \(ms.stringValue) ms"
               }
               return fields.joined(separator:"/") + " (" + evidence + ")"
             }
