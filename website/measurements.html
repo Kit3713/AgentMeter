@@ -113,7 +113,13 @@
   <section id="charts" class="measure-full measure-rule">
     <p class="kicker">{{icon:terminal}} Charts and Fleet</p>
     <h2>Which machine and time am I seeing?</h2>
-    <p>The sidebar selects one machine. A plotted point can represent one sample or a time bucket. Use its timestamp, duration and labels. A pinned power marker and its two series share one time coordinate. The displayed value can be rounded even when a threshold uses the original reading.</p>
+    <p>The sidebar selects one machine. A point can represent a single sample or a time bucket. In this example, AgentMeter samples power once a minute. Select a time to compare both readings, or inspect the striped gap where three samples are missing.</p>
+    <div class="power-trace" role="group" aria-labelledby="trace-title">
+      <div class="lab-head"><h3 id="trace-title">{{icon:bolt}} System power</h3><span>Example · 30 min</span></div>
+      {{powerTrace}}
+    </div>
+    <p>Both markers share a timestamp. At 10:21 the system reports 75 W and the app attributes an estimated 18 W to AI. Dividing 18 by 75 gives a 24% share. At 10:13 there is no reading. AgentMeter leaves a gap and excludes missing time from the energy calculation.</p>
+    <p>Chart labels can round values for display. Thresholds use the underlying readings.</p>
     <p>Fleet aggregates fresh, eligible reports. If two of three computers report watts, their sum describes those two machines. An offline computer can still supply dated history if permitted. Each machine uses its own OS counters and clock. Check the number reporting each field.</p>
     <p class="measure-cmd"><code>agentmeter power --fleet --json</code></p>
     <div class="guide-links"><a href="{{docs}}/docs/audit-fleet.md">Fleet rules</a><a href="{{docs}}/docs/audit-charts-mac.md">Mac charts</a><a href="{{docs}}/docs/audit-charts-qt.md">Windows and Linux charts</a></div>

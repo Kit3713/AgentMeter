@@ -14,7 +14,7 @@ test('Pages HTML, CSS and 404 resolve every local resource under the project',()
     for(const [,link] of links){
       if(link.startsWith('https://') || link.startsWith('#')) continue
       assert.ok(link.startsWith(here),file+' '+link)
-      let name=link.split('#')[0].slice(here.length)
+      let name=new URL(link,'https://kit3713.github.io').pathname.slice(here.length)
       if(!name || name.endsWith('/')) name+='index.html'
       assert.ok(existsSync(new URL(name,root)),file+' '+name)
     }

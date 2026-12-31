@@ -1,4 +1,5 @@
 import {test, before, after} from 'node:test'
+import {createHash} from 'node:crypto'
 import {once} from 'node:events'
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
@@ -364,6 +365,20 @@ test('the AI privacy guide distinguishes saved access, observations and private 
   assert.ok(privacy.includes('id="ai-review"') && privacy.includes('15 minutes'))
   for(const command of ['update --all','update --history','update --tool codex --refresh'])
     assert.ok(help.includes('<code>agentmeter '+command+'</code>'))
+})
+
+test('every page requests the styles and scripts from this build',async()=>{
+  for (const file of ['style.css','site.js']) {
+    const bytes=readFileSync(new URL('./dist/'+file,import.meta.url))
+    const version=createHash('sha256').update(bytes).digest('hex').slice(0,16)
+    const ref='/'+file+'?v='+version
+    for (const page of pages) {
+      const html=await (await get(page.route)).text()
+      assert.ok(html.includes('"'+ref+'"'),page.route+' '+file)
+      assert.ok(!html.includes('"/'+file+'"'))
+    }
+    assert.deepEqual(Buffer.from(await (await get(ref)).arrayBuffer()),bytes)
+  }
 })
 
 test('measurement guide, release methods and package managers are discoverable',async()=>{

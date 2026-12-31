@@ -1,9 +1,11 @@
 import {readFileSync, writeFileSync, mkdirSync, rmSync, copyFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
+import {createHash} from 'node:crypto'
 import {version, repo, release, docs, download, mobile, betaLinks, testFlight, testFlightApproved, playTest} from './release.mjs'
 import {headers} from './headers.mjs'
 import {pages, searchHead, breadcrumbs, sitemap, robots, textIndex, pluginCatalog} from './search.mjs'
 import {guideList, related} from './guides.mjs'
+import {powerTrace} from './trace.mjs'
 
 process.chdir(fileURLToPath(new URL('.', import.meta.url)))
 const base = process.env.SITE_BASE || ''
@@ -30,8 +32,16 @@ for (const [file, name] of [
   ...['claude','codex','antigravity','gemini','grok'].map(n => ['Logos/'+n+'.svg',n+'.svg'])
 ]) copyFileSync('../'+file,'dist/'+name)
 copyFileSync('icons.svg','dist/icons.svg')
+// Pages caches assets across deployments. A returning browser must fetch
+// the CSS and behavior that belong to the new HTML, even within one release.
+writeFileSync('dist/style.css',read('static/style.css').replace(/url\(\/(?!\/)/g,'url('+base+'/'))
+function asset(file) {
+  const hash=createHash('sha256').update(readFileSync('dist/'+file)).digest('hex').slice(0,16)
+  return '/'+file+'?v='+hash
+}
 if (screenshot('share')!=='width="1200" height="630"') throw Error('Expected 1200 × 630 sharing card')
 const params = {
+  styleURL:asset('style.css'),scriptURL:asset('site.js'),powerTrace:powerTrace(),
   agentsSize:screenshot('agents'), storageSize:screenshot('storage'),
   chainSize:screenshot('storage-chain'), fleetSize:screenshot('storage-fleet'),
   v:version, repo, release, docs, ...mobile, ...betaLinks(testFlight,playTest,testFlightApproved)
@@ -67,7 +77,6 @@ for (const page of pages) {
   const current=page.file==='measurements' ? html.replace('href="'+base+'/measurements/">How we measure','href="'+base+'/measurements/" aria-current="page">How we measure') : html
   writeFileSync('dist/'+path,current)
 }
-writeFileSync('dist/style.css',read('static/style.css').replace(/url\(\/(?!\/)/g,'url('+base+'/'))
 writeFileSync('dist/sitemap.xml',sitemap())
 writeFileSync('dist/llms.txt',textIndex())
 writeFileSync('dist/ai-catalog.json',pluginCatalog())

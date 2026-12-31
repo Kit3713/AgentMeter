@@ -206,6 +206,46 @@ try {
       await page.screenshot({path:'previews/measurement-'+width+'.png'})
       await page.locator('.energy-lab').screenshot({path:'previews/lab-'+width+'.png'})
     }
+    const trace=page.locator('#trace-minute')
+    assert.equal(await page.textContent('#trace-time'),'10:21')
+    assert.equal(await page.textContent('#trace-share'),'24%')
+    await page.locator('.trace-gap').click()
+    assert.equal(await page.textContent('#trace-time'),'10:13')
+    assert.equal(await page.textContent('#trace-system'),'—')
+    assert.equal(await page.textContent('#trace-ai'),'—')
+    assert.equal(await page.getAttribute('#trace-ai-dot','visibility'),'hidden')
+    await page.locator('.trace-gap').click()
+    assert.equal(await page.textContent('#trace-ai'),'18 W')
+    await trace.press('Home')
+    for (let i=0;i<=30;i++) {
+      assert.equal(await trace.inputValue(),String(i))
+      const values=await page.evaluate(()=>{
+        const field=document.querySelector('.trace-field').getBoundingClientRect()
+        const cursor=document.querySelector('#trace-cursor').getBoundingClientRect()
+        const system=document.querySelector('#trace-system-dot').getBoundingClientRect()
+        const ai=document.querySelector('#trace-ai-dot').getBoundingClientRect()
+        return [(cursor.left-field.left)/field.width,system.left+system.width/2-cursor.left,
+          ai.left+ai.width/2-cursor.left,100*(field.bottom-system.top-system.height/2)/field.height,
+          100*(field.bottom-ai.top-ai.height/2)/field.height]
+      })
+      const [cursor,host,ai,watts,part]=values
+      assert.ok(Math.abs(cursor-i/30)<0.001,'selected minute at '+width)
+      if (i>=12 && i<=14) {
+        assert.equal(await page.getAttribute('#trace-system-dot','visibility'),'hidden')
+        assert.equal(await page.textContent('#trace-share'),'—')
+      } else {
+        assert.ok(Math.max(Math.abs(host),Math.abs(ai))<0.1,'aligned markers at '+width)
+        assert.equal(await page.textContent('#trace-system'),Math.round(watts)+' W')
+        assert.equal(await page.textContent('#trace-ai'),Math.round(part)+' W')
+        assert.equal(await page.textContent('#trace-share'),Math.round(1000*Math.round(part)/Math.round(watts))/10+'%')
+      }
+      if(i<30) await trace.press('ArrowRight')
+    }
+    const box=await trace.boundingBox()
+    await page.mouse.click(box.x+box.width*0.7,box.y+box.height/2)
+    assert.equal(await trace.inputValue(),'21')
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'chart overflow at '+width)
+    if([390,1440].includes(width)) await page.locator('.power-trace').screenshot({path:'previews/trace-'+width+'.png'})
     await page.goto(url+'/#packages')
     await page.locator('#packages details:last-child summary').press('Enter')
     assert.ok(await page.locator('#codex-plugin').isVisible())

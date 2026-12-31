@@ -218,6 +218,44 @@ if(one('.schedules')){
   })
 }
 
+// One minute selector drives both markers. Missing samples keep their
+// position on the time axis and never acquire interpolated values.
+if (one('#trace-minute')) {
+  const control = one('#trace-minute')
+  const points = JSON.parse(one('.trace-plot').dataset.readings)
+  const gap = one('.trace-gap')
+  const initial = control.value
+  const cursor = one('#trace-cursor')
+  function inspectMinute() {
+    const point = points[control.valueAsNumber]
+    const x = point.x + '%'
+    const missing = point.system == null
+    for (const side of ['x1', 'x2']) cursor.setAttribute(side, x)
+    for (const key of ['system', 'ai']) {
+      const dot = one('#trace-' + key + '-dot')
+      dot.setAttribute('visibility', missing ? 'hidden' : 'visible')
+      dot.setAttribute('cx', x)
+      if (!missing) dot.setAttribute('cy', (100 - point[key]) + '%')
+      one('#trace-' + key).textContent = missing ? '—' : point[key] + ' W'
+    }
+    one('#trace-time').textContent = point.time
+    one('#trace-share').textContent = missing ? '—' : point.share + '%'
+    const note = missing ? 'No sample. Both readings are unknown.' :
+      'The estimated AI share is included in system power.'
+    one('#trace-note').textContent = note
+    control.setAttribute('aria-valuetext', point.time + ', ' + (missing ? note :
+      point.system + ' watts system, ' + point.ai + ' watts estimated for AI, ' + point.share + '%'))
+    gap.textContent = missing ? 'Back to ' + points[initial].time : 'Inspect gap'
+  }
+  control.addEventListener('input', inspectMinute)
+  gap.addEventListener('click', () => {
+    control.value = points[control.valueAsNumber].system == null ? initial : gap.dataset.gap
+    inspectMinute()
+  })
+  gap.hidden = false
+  inspectMinute()
+}
+
 if (one('#lab-minutes')) {
   const control = one('#lab-minutes')
   function drawEnergy() {

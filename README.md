@@ -10,12 +10,19 @@
 
 **[Download for macOS, Windows or Linux](docs/installation.md)** · [Try the interactive demo](https://kit3713.github.io/AgentMeter/) · [How we measure](https://kit3713.github.io/AgentMeter/measurements/) · [Full audit](docs/measurement-audit.md)
 
+**macOS 14+ on Apple silicon** · App and CLI
+
 ```sh
-# Apple silicon Mac
 brew install --cask kit3713/tap/agentmeter
 ```
 
-[Linux CLI via Homebrew](https://github.com/Kit3713/homebrew-tap#linux-cli) · [Windows CLI via Scoop](bucket/README.md) · [Already installed?](docs/installation.md#package-managers)
+**Linux x86-64** · Headless CLI
+
+```sh
+brew install --formula kit3713/tap/agentmeter-cli
+```
+
+[Homebrew tap and requirements](https://github.com/Kit3713/homebrew-tap) · [Windows CLI via Scoop](bucket/README.md) · [Already installed?](docs/installation.md#package-managers)
 
 ## Before the next build
 
