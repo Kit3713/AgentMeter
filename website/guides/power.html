@@ -30,4 +30,10 @@ agentmeter power --since 1h --details --json</code></pre>
   <p>Choose its <a href="/guides/fleet/">Fleet report</a> or read the latest saved observation. Replace <code>studio</code> with the server’s name.</p>
   <pre class="guide-query"><code>agentmeter power --machine studio --json</code></pre>
   <p>Check the timestamp. Stale readings stay out of live totals. Managed history requires Insights access. See <a href="{{docs}}/docs/power.md">how power is estimated</a> or set an <a href="{{docs}}/docs/finance.md#budget-local-ai-energy">energy budget</a> under <strong>Usage → Costs</strong>.</p>
+
+  <h2 id="fleet-totals">Which machines count toward Fleet power?</h2>
+  <pre class="guide-query"><code>agentmeter power --fleet --json</code></pre>
+  <p>Suppose your laptop reports 24 W and a model server reports 56 W. A build PC last reported 70 W before going offline. Fleet shows <strong>80 W across two current computers</strong>. The old 70 W stays out of that sum. When the PC wakes up, the collector needs another pair of readings before it can estimate power again.</p>
+  <p>Compare <code>systemWHosts</code> with <code>aiWHosts</code>. A machine can report system power while its AI share is unknown. Each total includes only machines with a current value for that metric.</p>
+  <p>For past work, check <code>powerEnergy.seconds</code> on the machine you measured. If the collector saw 16 minutes of a one-hour job, its watt-hours cover only those 16 minutes. See <a href="/support/#power-gaps">how to check for a gap</a> and the <a href="{{repo}}/blob/main/docs/verification-{{v}}.md">release checks across three platforms</a>.</p>
 </article>

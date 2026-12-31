@@ -1,6 +1,6 @@
 # AgentMeter Desktop with Qt
 
-AgentMeter 0.8.1 builds the Qt front end and console client against the shared [Swift engine](../Package.swift) through its [versioned C interface](../SharedCore/include/AgentMeterEngine.h). See the [engine guide](../docs/engine.md) for shared commands and [platform coverage](parity.md) for measurement differences.
+AgentMeter builds the Qt front end and console client against the shared [Swift engine](../Package.swift) through its [versioned C interface](../SharedCore/include/AgentMeterEngine.h). See the [engine guide](../docs/engine.md) for shared commands and [platform coverage](parity.md) for measurement differences.
 
 Use the open-source shared Qt build with Core, Network, Widgets and Concurrent. The charts use QPainter. The Swift engine reads SQLite directly for usage history and Antigravity. AgentMeter code remains under the repository MIT license. Qt and its plugins retain their own licenses. Before distributing binaries, check [Qt’s licensing terms](https://doc.qt.io/qt-6/licensing.html) and [LGPL obligations](https://www.qt.io/development/open-source-lgpl-obligations) for the exact modules, include required notices, license texts and corresponding library source access, and allow users to replace the libraries. No Qt runtime is vendored in the source tree.
 
@@ -68,17 +68,17 @@ Download from [GitHub Releases](https://github.com/Kit3713/AgentMeter/releases/l
 **Linux x86-64** — Target Ubuntu 24.04 or compatible, with X11 or XWayland, standard desktop graphics libraries and libxcb-cursor0. In the download directory run
 
 ~~~sh
-chmod +x AgentMeter-0.8.1-Linux-x86_64.AppImage
-./AgentMeter-0.8.1-Linux-x86_64.AppImage
+chmod +x AgentMeter-0.9.1-Linux-x86_64.AppImage
+./AgentMeter-0.9.1-Linux-x86_64.AppImage
 ~~~
 
-If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. For a headless CLI check use `./AgentMeter-0.8.1-Linux-x86_64.AppImage --appimage-extract-and-run --help`. Desktop libraries are still required. The AppImage targets glibc systems. For older distributions build locally.
+If FUSE is unavailable, use `--appimage-extract-and-run` before any app arguments. The AppImage requires desktop libraries. On a headless server, extract the [Linux CLI archive](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.1/AgentMeter-0.9.1-Linux-x86_64-CLI.tar.gz) and keep its files together. Run `./AgentMeter-CLI/agentmeter power --sample --json` for one local check. See the [Fleet guide](../docs/fleet-dashboard.md) for continuous collection. The AppImage targets glibc systems. For older distributions build locally.
 
 The Qt application is written in [C++](main.cpp) and shares native code in [SharedCore](../SharedCore). See [packaging scripts](../Packaging/Qt) and the [CI workflow](../.github/workflows/check.yml). Packaged builds include shared Qt libraries, notices and licenses. The matching Qt Base source archive is a separate release download for developers.
 
 ### Release checks
 
-The [release workflow](../.github/workflows/check.yml) installs the Windows x64 setup executable on Windows Server 2022, runs the Linux AppImage under a virtual X display and compares native and Qt results on macOS. It also exercises the standalone clients without a desktop, checks migration from 0.6.1 and tests approved operations in an isolated SSH environment.
+The [release workflow](../.github/workflows/check.yml) installs the Windows x64 setup executable on Windows Server 2022, runs the Linux AppImage under a virtual X display and compares native and Qt results on macOS. It also exercises the standalone clients without a desktop, checks upgrades from 0.6.1, 0.7.0, 0.8.1 and 0.9.0 and tests approved operations in an isolated SSH environment.
 
 We verified the installed Windows Claude status line with synthetic percentages from PowerShell and Git Bash, and captured native Qt previews at 100%, 125% and 150% scaling. Earlier hardware checks included the v0.4.4 installer and the v0.4.5 dashboard on Windows 11. Hardware counters, desktop tray behavior and live provider accounts still need per-machine validation.
 
@@ -93,8 +93,8 @@ Select a provider, switch to Models and select a row. Compare records and token 
 To repeat a headless check in a disposable user profile, run this from the folder with the executable AppImage.
 
 ~~~sh
-QT_QPA_PLATFORM=offscreen ./AgentMeter-0.8.1-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
-./AgentMeter-0.8.1-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
+QT_QPA_PLATFORM=offscreen ./AgentMeter-0.9.1-Linux-x86_64.AppImage --appimage-extract-and-run --self-test
+./AgentMeter-0.9.1-Linux-x86_64.AppImage --appimage-extract-and-run --ipc-test
 ~~~
 
 Qt’s offscreen plugin can print `This plugin does not support propagateSizeHints()`. Check for the final PASS messages and a zero exit status. These tests cannot verify physical displays, window placement or desktop-specific tray integration.
@@ -129,7 +129,7 @@ The [distribution scripts](../Packaging/Qt) stage the Swift engine and its runti
 
 The hosted Windows check installs into an empty path, exercises the client with the SDKs removed from PATH and repeats setup in place. CI runs the same [synthetic workload](../Tests/engine.py), [Antigravity SQLite import](../Tests/packaged_sqlite.py) and [fleet checks](../Tests/fleet_management.py) against the installed Windows CLI, extracted Linux AppImage, both standalone CLI archives and the Mac installer’s extracted helper. On macOS it checks the package digests, verifies the app signature and compares the unpacked installer and ZIP without replacing any installed app.
 
-The [upgrade test](../Tests/package_upgrade.py) checks the [v0.6.1](https://github.com/Kit3713/AgentMeter/releases/tag/v0.6.1) download against a pinned checksum before testing its settings with the new build. It exercises the Windows installers, extracted Linux CLI and Mac app helper with a synthetic account, linked plan, independent quota windows and offline replay. The Mac test also verifies the migration preview and the backup of an older SQLite event that has no surviving log. Live tray behavior and hardware counters require separate verification. See [how to measure overhead](../Tests/benchmark.md) for isolated indexing, launch and query comparisons.
+The [upgrade test](../Tests/package_upgrade.py) checks each previous download against its pinned checksum before running it. It exercises the Windows installers, extracted Linux CLI and Mac app helper with a synthetic account, linked plan, independent quota windows and offline replay. The Mac test also verifies the migration preview and the backup of an older SQLite event that has no surviving log. Live tray behavior and hardware counters require separate verification. See [how to measure overhead](../Tests/benchmark.md) for isolated indexing, launch and query comparisons.
 
 ### Prerelease filenames
 

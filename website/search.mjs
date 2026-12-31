@@ -116,7 +116,8 @@ export function textIndex(){
     '- [Fleet permissions]('+docs+'/docs/fleet-coverage.md)',
     '- [Accessibility]('+docs+'/ACCESSIBILITY.md)',
     '- [Research and feature checks]('+docs+'/docs/usage-research-0.9.md)',
-    '- [Release verification]('+repo+'/blob/main/docs/verification-0.9.0.md)',
+    '- [Power readings and gaps]('+docs+'/docs/power.md#when-watts-are-missing)',
+    '- [Release verification]('+repo+'/blob/main/docs/verification-'+version+'.md)',
     ''
   ].join('\n')
 }

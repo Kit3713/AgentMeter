@@ -89,6 +89,10 @@ agentmeter manage inspect studio storage writers --by chain --since 7d --source 
 <h2 id="power">Read power and energy</h2>
 <p>In <strong>Performance</strong>, check the source and observed time. A 60 W computer running for 20 measured minutes uses 20 Wh. Gaps can hide additional energy. The system figure can come from battery discharge or a model. AI shares are estimates of work on this computer, including linked children. A cloud provider’s servers are outside that scope.</p>
 <p>Use <strong>Local AI</strong> for the runtime share and <strong>Usage → Costs</strong> for monthly energy and electricity goals. Hardware and service readings can overlap the system total. See the <a href="/guides/power/">power guide</a> and <a href="{{docs}}/docs/power.md">estimation methods</a>.</p>
+<h3 id="power-gaps">Why is a computer missing from the power total?</h3>
+<p>Choose that computer and open <strong>Performance</strong>. Power needs two readings taken close together. After startup, sleep or a clock change, leave the collector running for another reading. A gap adds no watt-hours to the history. The computer could still have used energy during that time.</p>
+<p>On the computer that manages Fleet, run <code>agentmeter power --fleet --json</code>. Check <code>reporting</code>, then look for <code>fresh</code> and <code>ageSeconds</code> on each machine. If a reading is unavailable, check <code>reason</code>. If it stays stale, check the connection and the collector on that machine.</p>
+<p>Version 0.9.1 samples the clocks together and publishes the next valid pair sooner after a gap. Update the computer doing the measuring as well as the viewer. See the <a href="/guides/power/#fleet-totals">Fleet power example</a>.</p>
 
 <section id="storage" aria-labelledby="storage-guide">
 <h2 id="storage-guide">Investigate disk writes and growth</h2>

@@ -94,6 +94,16 @@ test('stable dashboard guides keep old bookmarks and link to versioned documenta
     assert.ok(readFileSync(new URL('../'+file,import.meta.url),'utf8').length>0)
   }
 })
+test('the power guide distinguishes missing hosts from zero and links current release evidence',async()=>{
+  const [guide,help,library,index]=await Promise.all(['/guides/power/','/support/','/guides/','/llms.txt'].map(async path=>(await get(path)).text()))
+  const receipt=repo+'/blob/main/docs/verification-'+version+'.md'
+  for (const content of [guide,library,index])assert.ok(content.includes(receipt))
+  for (const content of [guide,help])assert.ok(content.includes('agentmeter power --fleet --json'))
+  assert.ok(guide.includes('id="fleet-totals"') && help.includes('href="/guides/power/#fleet-totals"'))
+  assert.ok(help.includes('id="power-gaps"') && guide.includes('href="/support/#power-gaps"'))
+  for (const field of ['systemWHosts','aiWHosts','powerEnergy.seconds','powerEnergy.localSeconds'])assert.ok(guide.includes('<code>'+field+'</code>'))
+  assert.ok(index.includes(docs+'/docs/power.md#when-watts-are-missing'))
+})
 test('the storage guide and permissions match the published desktop generation',async()=>{
   const [home,support,privacy]=await Promise.all(['/','/support/','/privacy/'].map(async path=>(await get(path)).text()))
   assert.doesNotMatch(home+support,/Workspace/)
