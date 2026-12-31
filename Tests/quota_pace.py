@@ -166,6 +166,12 @@ def pace(row, state, used, observed, reset, *, start=None, span=0, rate=None, se
     display = row["paceDisplay"]
     assert display["title"].strip() and display["detail"].strip(), key
     assert display["asOf"] == observed and display["validUntil"] == deadline, (key, display)
+    assert "secondsBeforeReset" not in data, "the derived display gap must stay off the pace wire"
+    if state == "projected":
+        assert display["secondsBeforeReset"] == reset - observed - seconds, key
+        assert "before reset" in display["detail"], key
+    else:
+        assert "secondsBeforeReset" not in display, key
 
 
 def no_estimate(row, state):
@@ -284,7 +290,13 @@ def check(program):
         assert "pace" in call("quotas", "--help", text=True).lower(), "CLI help omits quota pace"
         t = int(time.time()) - 5
         archive = seed(call, home, t)
-        rows = indexed_windows(call("quotas", "--latest"))
+        snapshot = call("quotas", "--latest")
+        rows = indexed_windows(snapshot)
+        plans = {row["account"]: row for row in snapshot["plans"]}
+        assert plans["CX"]["secondsBeforeReset"] == 5100
+        assert plans["P00"]["secondsBeforeReset"] == 115400
+        assert "secondsBeforeReset" not in plans["CC"]
+        assert "1h 25m before the 5h reset" in call("quotas", "--account", "CX", "--latest", text=True)
         assert set(rows) == {(key, minutes) for key in PROFILES for minutes in (FIVE, WEEK)}
         pace(rows["CX", FIVE], "projected", 50, t, t + 9600, start=30, span=1800, rate=40, seconds=4500)
         pace(rows["CX", WEEK], "reset-first", 10.25, t, t + 7200,

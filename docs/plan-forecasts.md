@@ -11,6 +11,7 @@ AgentMeter compares end times without adding balances. **Partial** means a windo
 | **Recent pace** | Time left if the measured rate continues. |
 | **Usual pattern** | Personal forecast based on matching weekdays and hours. Guides the outlook when available. |
 | **Lasts to reset** | The provider’s scheduled reset should arrive before or at depletion. |
+| **20m before the 5h reset** | If current conditions continue, the five-hour allowance could run out in 30 minutes with 50 minutes until reset. The projected gap is 20 minutes. Actual service restrictions depend on the provider. |
 | **Points/h to reach reset** | With 40% left and four hours until reset, spending 10 percentage points per hour would last four hours. At 20, expect two hours. |
 
 **Working longer than usual?** The outlook also flags an earlier limit if your recent pace could exhaust a window sooner. For example, your usual lunch break might let the five-hour balance reach reset. If you keep working, that balance could run out in 1h 15m even though your usual pattern points to the weekly limit in 2h 30m. Both projections use the actual time of each reading. This comparison appears on the plan and does not send a notification.
@@ -57,6 +58,8 @@ A changed deadline or early refill restarts the forecast at the next provider re
 The CLI reads saved data without contacting providers. `--latest` includes newer indexed readings and receipts. In JSON, `pace.remainingSeconds` and optional `pace.pattern.remainingSeconds` count from `pace.asOf` in Unix seconds. Stop using estimates at `validUntil`.
 
 An earlier recent limit appears in `plans[].recentLimit`. Add its own `remainingSeconds` to its own `asOf` to get the projected time. Its `minutes` identifies the window. The plan's `recentWarning` summarizes the comparison when the displayed times or windows differ.
+
+For a projection before reset, `plans[].secondsBeforeReset` gives the gap in seconds. A separate `recentLimit.secondsBeforeReset` uses the reset of the window named in that warning. A personal estimate can last to reset while recent pace predicts an earlier limit. In that case only the recent estimate has a gap. The gap stays fixed between readings while the countdown changes. At a tie or after expiry, that estimate has no gap.
 
 For a [managed reporter](fleet-management.md) on 0.9.0 or later with the `insights` grant, replace `studio` with its name and `ACCOUNT_ID` with the ID from the first command.
 

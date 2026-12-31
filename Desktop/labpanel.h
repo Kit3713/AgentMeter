@@ -352,6 +352,11 @@ class LabPanel final : public QWidget {
         if (row.value("hostID").isString())
             text << row.value("platform").toString() + "  ·  " + row.value("hostID").toString();
         if (row.value("contextTokens").isDouble()) text << tr("Context %1 tok").arg(number(row.value("contextTokens")));
+        const auto efficiency = row.value("efficiency").toObject();
+        if (!efficiency.isEmpty()) {
+            text << tr("Output tokens/J  %1  ·  %2")
+                    .arg(efficiency.value("value").toString(), efficiency.value("detail").toString());
+        }
         if (comparing()) {
             const auto assessment = row.value("assessment").toString().replace('-', ' ');
             card(0, tr("Before"), number(row.value("beforeRequests")), tr("Matched requests"));

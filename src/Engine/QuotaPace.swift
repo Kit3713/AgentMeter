@@ -152,7 +152,8 @@ struct QuotaPace: Codable, Sendable, Equatable {
       if state == "reset-first" {
         return ("Lasts to reset","\(evidence) · About \(left) of use at this pace")
       }
-      return ("About \(left) left","\(evidence) · \(count) · If this pace continues")
+      guard let gap = secondsBeforeReset else { return nil }
+      return ("About \(left) left","\(evidence) · \(count) · \(duration(gap)) before reset at this pace")
     default: return nil
     }
   }
@@ -161,6 +162,7 @@ struct QuotaPace: Codable, Sendable, Equatable {
     guard let text = presentation(at:now) else { return nil }
     var display:ObjectMap = ["title":text.title,"detail":text.detail,"asOf":asOf,"validUntil":validUntil,
                              "sustainablePointsPerHour":sustainablePointsPerHour,"budget":budget]
+    display["secondsBeforeReset"] = secondsBeforeReset
     display["pattern"] = patternDisplay(at:now)
     return display
   }
@@ -169,11 +171,14 @@ struct QuotaPace: Codable, Sendable, Equatable {
     guard let pattern, (1...Self.lastTime).contains(now), asOf <= now+5, now < validUntil,
           let value = QuotaPattern.checked(pattern.json,for:self) else { return nil }
     let title:String, detail:String, state:String
+    var gap:Int?
     if let seconds = value.remainingSeconds {
       let elapsed = max(0,now-asOf)
-      guard seconds > elapsed else { return nil }
+      guard seconds > elapsed,
+            let separation = Self.secondsBeforeReset(asOf:asOf,reset:reset,remaining:seconds) else { return nil }
+      gap = separation
       title = "Usual pattern · About \(duration(seconds-elapsed)) left"
-      detail = "If your usual activity continues"
+      detail = "\(duration(separation)) before reset if your usual activity continues"
       state = "projected"
     } else {
       let reserve = value.remainingAtResetPct.formatted(.number.precision(.fractionLength(0...2)))
@@ -183,8 +188,10 @@ struct QuotaPace: Codable, Sendable, Equatable {
     }
     let horizon = value.remainingSeconds ?? (reset-asOf)
     let matched = value.matchedSeconds*100/horizon
-    return ["title":title,"detail":detail,"state":state,"asOf":asOf,"validUntil":validUntil,
+    var display:ObjectMap = ["title":title,"detail":detail,"state":state,"asOf":asOf,"validUntil":validUntil,
             "evidence":"\(value.days) observed days · \(value.matchingDays) matching weekdays · \(matched)% of forecast matched"]
+    display["secondsBeforeReset"] = gap
+    return display
   }
 
   static func sameReading(_ a:Sample,_ b:Sample) -> Bool {

@@ -109,6 +109,9 @@ struct Sample: Codable {
   // A refill or correction can replace an observation in the same second.
   // This local marker prevents reuse of the previous interval after restart.
   var beginsPaceInterval:Bool? = nil
+  // The low-balance alert starts at exactly 15% remaining. Both remaining
+  // display values below round, so compare the provider's used share.
+  var lowAllowance:Bool { (85...100).contains(used) }
   var remaining: Int { Int(leftPct.rounded()) }
   var leftPct: Double { (max(0,100-used)*10000).rounded()/10000 }
   var window: String { minutes == 300 ? "5h" : "7d" }
@@ -251,7 +254,7 @@ struct Meter: Codable {
     limits.compactMap { sample in
       guard sample.valid(now), matchesQuotaBinding(sample) else { return nil }
       if let t = risk(sample.provider,sample.minutes), now < t, t < sample.reset { return (sample,t) }
-      return sample.remaining <= 15 ? (sample,nil) : nil
+      return sample.lowAllowance ? (sample,nil) : nil
     }
   }
   func alarms(_ now: Int) -> [String] {

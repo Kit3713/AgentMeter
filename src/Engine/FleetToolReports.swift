@@ -7,7 +7,8 @@ enum FleetToolReports {
   static func export(_ query:FleetToolQuery,now:Int,key:[UInt8],
                      inspectionFormat:FleetRequest.InspectionFormat? = .expanded,
                      quotaPace:Bool = true,resourceScope:Bool = true,retainedStorage:Bool = true,
-                     energyBudget:Bool = true,deviceScopes:([FleetInspection.DevicePowerScope?]?) -> Void = { _ in }) throws -> ObjectMap {
+                     energyBudget:Bool = true,labEnergy:([LabEnergyReceipt]?) -> Void = { _ in },
+                     deviceScopes:([FleetInspection.DevicePowerScope?]?) -> Void = { _ in }) throws -> ObjectMap {
     guard query.valid(at:now), key.count == 32,
           !query.explainQuota || (quotaPace && inspectionFormat == .expanded) else { throw FleetTools.invalid }
     let selection = FleetToolFilters(query,key:key)
@@ -153,9 +154,13 @@ enum FleetToolReports {
       let action = query.name == .indexVerify ? "verify" : query.name == .indexPreview ? "preview" : "status"
       raw = try IndexCommand.run([action,"--json"],now:now)
     }
-    return try FleetProjection(query:query,key:key,inspectionFormat:inspectionFormat,
+    let projected = try FleetProjection(query:query,key:key,inspectionFormat:inspectionFormat,
                                includeQuotaPace:quotaPace,inspectionAt:now,includeResourceScope:resourceScope,
                                includeRetainedStorage:retainedStorage,includeEnergyBudget:energyBudget).project(raw)
+    if query.name == .lab || query.name == .compare {
+      labEnergy(try LabEnergyReceipt.extract(raw,projected:projected,query:query))
+    }
+    return projected
   }
 
   static func checked(_ query:FleetToolQuery,_ object:ObjectMap,at:Int,quotaPace:Bool = true,

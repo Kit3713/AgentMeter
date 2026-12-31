@@ -288,6 +288,23 @@ struct LabView: View {
   }
 }
 
+private struct LabEfficiencyLabel: View {
+  let row:LabRow
+  var body:some View {
+    if let reading = row["efficiency"] as? LabRow {
+      VStack(alignment:.leading,spacing:3) {
+        Text("Output tokens/J  " + (reading["value"] as? String ?? "Unavailable"))
+          .font(.headline.monospacedDigit())
+        Text(verbatim:reading["detail"] as? String ?? "")
+          .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+          .fixedSize(horizontal:false,vertical:true)
+      }
+      .accessibilityElement(children:.combine)
+      .help("Output divided by energy attributed to those same completed requests. No machine or GPU power estimates.")
+    }
+  }
+}
+
 struct LabRequests: View {
   let row: LabRow, reply: LabRow, guide: [[String:String]]
   @State private var metric = "completed"
@@ -356,6 +373,7 @@ struct LabRequests: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
       header
+      LabEfficiencyLabel(row:row)
       if row["energyWh"] is NSNumber {
         let energy = LabFormat.number(row["energyWh"], suffix: " Wh", digits: 5)
         let cost = LabFormat.number(row["electricityUSD"], digits: 7)
@@ -424,6 +442,7 @@ struct LabComparison: View {
       Text("Input " + group("inputBand") + "   ·   Cached " + group("cachedBand") + "   ·   Output " + group("outputBand"))
       Text((row["state"] as? String ?? "").capitalized + "   ·   Concurrent " + LabFormat.number(row["concurrency"]) +
            "   ·   Waiting " + LabFormat.number(row["queueDepth"])).foregroundStyle(.secondary)
+      LabEfficiencyLabel(row:row)
       ForEach(rows.indices, id: \.self) { i in
         let definition = rows[i]
         let values = metrics[definition["key"] ?? ""] ?? [:]

@@ -33,6 +33,39 @@ final class FleetQuotaPaceTests:XCTestCase {
     return try FleetToolReports.checked(query,parsed,at:now,quotaPace:requested)
   }
 
+  func testLowBalanceUsesOriginalPercentInDesktopDiagnosticsLocalAndFleet() throws {
+    try FleetFixtures.isolated {
+      let query = try FleetToolQuery(Options(["inspect","studio","alerts","--details"]),now:now)
+      for (amount,expected) in [(84.51,0),(84.999999,0),(85.0,1),(85.000001,1),(100.0,1)] {
+        let reading = sample(amount)
+        if amount < 85 { XCTAssertEqual(reading.remaining,15) }
+        let h = History()
+        h.tick(now)
+        h.observe(reading)
+        let meter = h.snapshot().meter
+        XCTAssertEqual(meter.quotaAlerts(now).count,expected)
+        XCTAssertTrue(meter.quotaAlerts(now+1800).isEmpty)
+        let desktop = EngineDiagnostics(desktop:["quotas":QuotaBridge.windows([reading],now:now)],now:now)
+        XCTAssertEqual(desktop.evaluate(nil,now:now).filter { $0.target == "quotas" }.count,expected)
+        XCTAssertEqual(EngineDiagnostics(meter).evaluate(nil,now:now).filter { $0.target == "quotas" }.count,expected)
+        try JSONEncoder().encode(meter).write(to:cache)
+        let local = try MonitorCommand.run("alerts",["--json"],now:now,alertDetails:true)
+        let managed = try projected(query,local,requested:false)
+        XCTAssertEqual((local["windows"] as? [Row])?.count,expected)
+        XCTAssertEqual((managed["windows"] as? [Row])?.count,expected)
+        XCTAssertEqual(managed["alertCount"] as? Int,expected)
+      }
+      // A supported early depletion remains an independent warning.
+      let history = History()
+      history.tick(now)
+      history.observe(sample(30,before:1800))
+      history.observe(sample(50))
+      let meter = history.snapshot().meter
+      XCTAssertEqual(meter.quotaAlerts(now).first?.projected,now+4500)
+      XCTAssertEqual(EngineDiagnostics(meter).evaluate(nil,now:now).filter { $0.target == "quotas" }.count,1)
+    }
+  }
+
   func testOptionalRequestLeavesTheOldQueryAndWaitContractIntact() throws {
     var quota = FleetToolQuery(name:.quotas)
     let original = FleetRequest(kind:.inspect,id:FleetID.make(),actor:FleetFixtures.north,
@@ -279,9 +312,11 @@ final class FleetQuotaPaceTests:XCTestCase {
       let plans = try XCTUnwrap(report["plans"] as? [Row])
       XCTAssertEqual(plans.count,2)
       XCTAssertEqual(plans[0]["state"] as? String,"exhausted")
+      XCTAssertNil(plans[0]["secondsBeforeReset"])
       XCTAssertEqual(plans[0]["minutes"] as? Int,10080)
       XCTAssertEqual(plans[0]["validUntil"] as? Int,now+90)
       XCTAssertEqual(plans[1]["state"] as? String,"projected")
+      XCTAssertEqual(plans[1]["secondsBeforeReset"] as? Int,4500)
       XCTAssertEqual(plans[1]["missingWindow"] as? Bool,true)
       let rows = try XCTUnwrap(report["windows"] as? [Row])
       XCTAssertEqual((rows[0]["planGuidance"] as? Row)?["state"] as? String,"exhausted")
@@ -408,15 +443,24 @@ final class FleetQuotaPaceTests:XCTestCase {
       let pace = try XCTUnwrap(try estimate().withPattern(model))
       let local = try XCTUnwrap(QuotaGuidance.plan([window(pace)],at:now+60))
       XCTAssertEqual(local["remainingSeconds"] as? Int,7200)
+      XCTAssertEqual(local["secondsBeforeReset"] as? Int,1800)
+      XCTAssertEqual((local["recentLimit"] as? Row)?["secondsBeforeReset"] as? Int,4500)
       let warning = try XCTUnwrap(local["recentWarning"] as? String)
       XCTAssertEqual(warning,"At recent pace, 5h could run out in 1h 14m")
       let query = FleetToolQuery(name:.quotas)
       var managed = try projected(query,["asOf":now,"windows":[window(pace)]])
       XCTAssertNil(try first(managed)["planGuidance"])
+      XCTAssertNil((try first(managed)["pace"] as? Row)?["secondsBeforeReset"])
       FleetQuotaPace.present(&managed,at:now+60,stale:false,freshUntil:now+151)
       FleetQuotaPace.plans(&managed,at:now+60)
       let guidance = try XCTUnwrap(try first(managed)["planGuidance"] as? Row)
       XCTAssertEqual(guidance["recentWarning"] as? String,warning)
+      XCTAssertEqual(guidance["secondsBeforeReset"] as? Int,1800)
+      XCTAssertEqual(guidance["detail"] as? String,local["detail"] as? String)
+      XCTAssertEqual((guidance["recentLimit"] as? Row)?["secondsBeforeReset"] as? Int,4500)
+      let display = try XCTUnwrap(try first(managed)["paceDisplay"] as? Row)
+      XCTAssertEqual(display["secondsBeforeReset"] as? Int,4500)
+      XCTAssertEqual((display["pattern"] as? Row)?["secondsBeforeReset"] as? Int,1800)
       XCTAssertNil(QuotaGuidance.current(guidance,at:now+151))
       var reading = FleetReading(tool:"Codex",values:["sourceIndex":0,"observed":Double(now),
         "minutes":300,"usedPct":50,"remainingPct":50,"reset":Double(now+9000)],account:"PABCDEF")
@@ -433,6 +477,7 @@ final class FleetQuotaPaceTests:XCTestCase {
       let panel = try XCTUnwrap(MachineUsagePanel.shared(page:"Quotas",report:report,at:now+60))
       let row = try XCTUnwrap(((panel["sections"] as? [Row])?.first?["paceRows"] as? [Row])?.first)
       XCTAssertEqual((row["planGuidance"] as? Row)?["recentWarning"] as? String,warning)
+      XCTAssertEqual((row["planGuidance"] as? Row)?["secondsBeforeReset"] as? Int,1800)
       XCTAssertNil(row["account"])
     }
   }

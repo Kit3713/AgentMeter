@@ -1,30 +1,39 @@
-<img align="right" src="Packaging/AgentMeter.png" width="112" alt="AgentMeter dial and heartbeat icon">
+# AgentMeter · Task manager for AI coding agents
 
-# AgentMeter · Task Manager for AI
+[![AgentMeter demo showing token traffic, CPU and memory for Claude Code, Codex and Antigravity](docs/images/agentmeter.png)](https://kit3713.github.io/AgentMeter/)
+
+**Which agent started the build filling my disk?** Follow the compiler back to the agent that launched it. See how much it wrote, how much space is still occupied and whether your plan is likely to run out before the build finishes.
+
+AgentMeter is a free, MIT-licensed desktop app and CLI for **macOS, Windows and Linux**. It reads local records from tools including Claude Code, Codex and Antigravity. Compare token use, estimated costs, CPU, memory and power across coding agents and local LLMs. [Fleet](FLEET.md) lets you switch computers, including headless servers.
+
+**[Download AgentMeter](#windows-linux-and-macos-downloads)** · [Trace a build](#trace-a-build) · [How we measure](docs/measurement-audit.md) · [Website](https://kit3713.github.io/AgentMeter/) · [Discussions](https://github.com/Kit3713/AgentMeter/discussions)
 
 [![macOS, Windows and Linux checks](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml/badge.svg)](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml)
 [![Latest release](https://img.shields.io/github/v/release/Kit3713/AgentMeter)](https://github.com/Kit3713/AgentMeter/releases/latest)
 [![MIT license](https://img.shields.io/badge/license-MIT-4cd6c2)](LICENSE)
 
-Find the coding session consuming tokens, the compiler driving up CPU use, or the model server holding memory. AgentMeter puts local token records and measured process activity in the native macOS dashboard or the C++/Qt desktop app for Windows and Linux. Agents can query the same data from the terminal without calling a model.
+## Try one reading
 
-Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://github.com/abc3-Mac). We welcome questions, measurements, patches and new integrations.
+With the [CLI on your PATH](#windows-linux-and-macos-downloads), run these on any supported OS. The first command ranks active AI-linked processes by writes. The second identifies the source of the system power reading and estimates the AI share. Neither command starts a background collector or calls a model.
 
-[Roadmap](ROADMAP.md) · [Join Discussions](https://github.com/Kit3713/AgentMeter/discussions) · [Report an issue](https://github.com/Kit3713/AgentMeter/issues/new/choose) · [Get help](SUPPORT.md) · [Accessibility](ACCESSIBILITY.md) · [Community guidelines](CODE_OF_CONDUCT.md) · [Private reports](SECURITY.md)
+```sh
+agentmeter impact --sample --sort write --limit 5
+agentmeter power --sample
+```
 
-[Website](https://kit3713.github.io/AgentMeter/) · [Download the latest release](https://github.com/Kit3713/AgentMeter/releases/latest) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE) · [Website and hosting](website/README.md)
+To try the CLI from source on macOS or Linux, install a [Swift toolchain](https://www.swift.org/install/) and the SQLite development headers, then run the following.
 
-**On your phone** · [Check limits, machines, agents and savings from an iPhone or Android phone](#phone-apps). Read-only, private and without an account.
+```sh
+git clone --depth 1 https://github.com/Kit3713/AgentMeter.git
+cd AgentMeter
+swift run agentmeter impact --sample --sort write --limit 5
+```
 
-**Private fleet aggregation** · [Set up a private aggregator, link another fleet or connect your phone](FLEET.md). Use a desktop or the headless CLI on macOS, Windows or Linux.
+**[New in 0.9.3](CHANGELOG.md)** · Read the [two-pass measurement audit](docs/measurement-audit.md), check [system watts and estimated AI shares](docs/power.md), and review supported local or managed tool updates in [Update Center](docs/verified-updates.md). See [what other trackers do well](docs/competitive-research.md) and which comparisons still need evidence.
 
-**Storage** · [Follow writes](docs/storage.md) from AI tools into compilers and other children. Compare them with the space still occupied by [tool data and projects](docs/storage-folders.md), then check [drive health](docs/storage-health.md).
+**Get involved** · [Report an incorrect reading](https://github.com/Kit3713/AgentMeter/issues/new?template=measurement.md) · [Contribute](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Support](SUPPORT.md) · [Accessibility](ACCESSIBILITY.md) · [Community guidelines](CODE_OF_CONDUCT.md) · [Private reports](SECURITY.md)
 
-[Seven desktop sections](#dashboard-and-command-line) group related views. Choose an enrolled machine to use [managed tools](docs/fleet-coverage.md) through the same [Swift engine](docs/engine.md). [Fleet management](docs/fleet-management.md) is opt-in. See the [roadmap checks and limitations](docs/verification-0.8.md).
-
-**[New in 0.9.2](https://github.com/Kit3713/AgentMeter/releases/tag/v0.9.2)** · [Update Center](docs/verified-updates.md) checks nine publishers. [Privacy & permissions](docs/ai-privacy.md) shows observed AI activity, saved preferences and OS declarations side by side. [Read the verification report](docs/verification-0.9.2.md).
-
-**Power in 0.9.1** · AgentMeter keeps valid measurements when a busy build delays the dashboard. Check [missing readings](docs/power.md#when-watts-are-missing) in Performance or run `agentmeter power --fleet --json` to see which computers contribute to each total.
+Maintained by [@Kit3713](https://github.com/Kit3713) and [@abc3-Mac](https://github.com/abc3-Mac). See also [phone apps](#phone-apps), [private Fleet setup](FLEET.md), [platform coverage](Desktop/parity.md) and [website source](website/README.md).
 
 ## What to check before the next build
 
@@ -41,15 +50,15 @@ Read the [community research behind 0.9.0](docs/usage-research-0.9.md), the [0.9
 
 See the [platform checklist](Desktop/parity.md) and [Qt desktop guide](Desktop/README.md) for system requirements and available measurements. The Windows and Linux downloads include the Swift and Qt runtimes. No developer tools are required.
 
-| Platform | v0.9.2 download | Launch |
+| Platform | v0.9.3 download | Launch |
 |---|---|---|
-| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-Windows-x64-Setup.exe) | Choose **Quit** from the AgentMeter tray icon, install for your account and open AgentMeter from Start. The EXE is unsigned. |
-| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-Linux-x86_64.AppImage) | The AppImage is unsigned. Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
-| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
-| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
-| Claude Code and Codex | [Agent plugins ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/AgentMeter-0.9.2-Agent-Plugins.zip) | Install the CLI first. Follow the [plugin setup and removal guide](docs/agent-plugins.md). |
+| Windows x64 | [Setup EXE](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.3/AgentMeter-0.9.3-Windows-x64-Setup.exe) | Choose **Quit** from the AgentMeter tray icon, install for your account and open AgentMeter from Start. The EXE is unsigned. |
+| Linux x86-64 | [AppImage](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.3/AgentMeter-0.9.3-Linux-x86_64.AppImage) | The AppImage is unsigned. Mark executable and launch on X11 or XWayland. See [Linux requirements](Desktop/README.md#run-a-packaged-build). |
+| Apple silicon | [Installer](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.3/AgentMeter-0.9.3-macOS-arm64.pkg) or [app ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.3/AgentMeter-0.9.3-macOS-arm64.zip) | On macOS 14 or later, use the notarized installer or move the notarized app to Applications. |
+| Headless servers | [Windows x64 ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.3/AgentMeter-0.9.3-Windows-x64-CLI.zip) or [Linux x86-64 tarball](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.3/AgentMeter-0.9.3-Linux-x86_64-CLI.tar.gz) | Extract the whole folder and put the launcher directory on your PATH. Run `agentmeter --help`. |
+| Claude Code and Codex | [Agent plugins ZIP](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.3/AgentMeter-0.9.3-Agent-Plugins.zip) | Install the CLI first. Follow the [plugin setup and removal guide](docs/agent-plugins.md). |
 
-Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.2/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
+Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/releases/download/v0.9.3/SHA256SUMS). See [release checks and limitations](Desktop/README.md#release-checks) and [Windows fixes and retest steps](Desktop/windows-verification.md).
 
 ![Windows Agents dashboard showing provider limits, activity charts and sessions](Desktop/screenshots/windows-agents.png)
 
@@ -60,6 +69,8 @@ Verify downloads against [SHA256SUMS](https://github.com/Kit3713/AgentMeter/rele
 Open **Usage → Quotas → Connect usage… → Connect Claude quotas**, then use your signed-in Claude Code terminal normally. AgentMeter preserves existing status lines and shows whether Claude has sent fresh limits. A token count from Claude Desktop alone does not confirm a subscription report. [Setup details](Desktop/README.md)
 
 ## Trace a build
+
+In the [synthetic build test](Tests/storage.py), a coding agent writes 24 GB and its compiler writes 1,176 GB across eight builds. The child accounts for 98% of the observed 1,200 GB. Only 24 minutes were observed that day. This cannot tell you how many files survived, how many bytes reached flash, or what happened during the missing hours.
 
 To investigate a change in space, use **Storage → AI tool folders → Details → Explore writers**. This selects complete samples between the two inventory scans.
 

@@ -637,6 +637,9 @@ struct FleetToolDisplay {
         let p95 = stats["ttft-ms"]?["p95"]
         let runtime = text(item["runtime"]) + ((item["runtimeVersion"] as? String).map { " " + $0 } ?? "")
         let label = runtime + " · " + masked("Model",item["model"])
+        if let energy = item["efficiency"] as? Row {
+          show(label + " · Output tokens/J",text(energy["value"]),text(energy["detail"]))
+        }
         let info = "\(number(item["completed"])) completed · \(number(item["failures"])) failures · P95 first token \(number(p95," ms"))"
         if query.details {
           let names = [("hardwareID","Host"),("backendID","Backend"),("quantizationID","Precision")]

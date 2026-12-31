@@ -620,7 +620,7 @@ struct DiagnosticApproval:Identifiable {
       }
     case .check(let source):
       let args = target.arguments(refresh:true,tool:source?.id)
-      launch(source.map { "Checking " + $0.name + "…" } ?? "Checking official releases…") { try await self.load(args) }
+      launch(source.map { "Checking " + $0.name + "…" } ?? "Checking public releases…") { try await self.load(args) }
     case .start(let start):
       launch("Starting the " + start.item.name + " update…") {
         let time = epoch()
@@ -756,11 +756,11 @@ struct DiagnosticReviewView:View {
         Text("Request the current AI tool inventory, drivers and system readings using Insights access. This check does not contact software publishers.")
       }
     case .check(let source):
-      Text(source.map { "Check the latest release of " + $0.name + "?" } ?? "Check official releases?")
+      Text(source.map { "Check the latest release of " + $0.name + "?" } ?? "Check public releases?")
         .font(.title2.bold())
       Text(source == nil
-        ? "This Mac will contact GitHub, npm, PyPI and LM Studio for public release information."
-        : "This Mac will check the official release source for this application.")
+        ? "This Mac will check public versions on GitHub, npm, PyPI, Homebrew, Microsoft, Cursor and LM Studio."
+        : "This Mac will check " + ReleaseCatalog.source(source?.id ?? "agentmeter") + " for this application.")
       Text("AgentMeter keeps your machine IDs and installed version list private. Checking versions does not install software.")
       if review.target.machine != nil && checks.report?.center?.canInspect == true {
         Text("Request the current software inventory from \(review.target.label) using Insights access.")
@@ -1052,7 +1052,7 @@ struct UpdateCenterView:View {
           } else {
             Button("Check all…",systemImage:"arrow.clockwise") { checks.request(.check(nil)) }
               .buttonStyle(.borderedProminent).disabled(checks.busy)
-              .help("Review a check of the official release sources.")
+              .help("Review a check of the public release sources.")
           }
         }.padding(.vertical,3)
         if !checks.outcome.isEmpty {

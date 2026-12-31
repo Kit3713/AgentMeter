@@ -11,7 +11,8 @@ enum DeveloperDiagnostics {
     agentmeter doctor [--machine HOST] --restore ID --version VERSION [--apply] [--json]
     Review developer tools, GPU support and recent system counters.
     Reads local metadata and existing Fleet receipts. A refresh checks public
-    releases at GitHub, npm, PyPI and LM Studio. It does not install anything.
+    versions on GitHub, npm, PyPI, Homebrew, Microsoft, Cursor and LM Studio.
+    This check does not install software.
     A selected reporter needs an Insights grant to supply its software inventory.
     Public checks run on the controller and never send your version list.
     Use --inspect to recheck the inventory without asking publishers.

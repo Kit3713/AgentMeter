@@ -12,6 +12,10 @@
 
 Keep examples synthetic. Public issues, screenshots and logs can reveal project names, prompts, account details and process names. Never attach raw transcripts, app databases, private snapshots, credentials or customer information. If you find a sensitive issue, contact the maintainer privately before posting details.
 
+## Reproduce a reading
+
+Pick a quantity from the [measurement audit](docs/measurement-audit.md). Write a small example that checks the arithmetic independently, including its units, missing evidence and one boundary case. For example, 1,000 bytes observed over 10 seconds gives 100 bytes per second. A 50-second gap should reduce coverage. Test the same example in a selected machine report and keep stale samples out of live totals. The [cross-platform ledger](Tests/measurement-parity.md) shows how.
+
 ## Build and test
 
 For Windows and Linux dashboard work, start with the [C++/Qt build guide](Desktop/README.md#build-and-launch). The Qt entry point is [Desktop/main.cpp](Desktop/main.cpp), the CLI is [Desktop/cli.cpp](Desktop/cli.cpp), and [SharedCore](SharedCore) contains shared measurement logic. Use the matching compiler kit for Qt 6.8 or newer and run the CTest suite. Do not commit generated installers or build directories.

@@ -4,7 +4,7 @@ Choose **This computer** in the dashboard and open **Diagnostics → Update Cent
 
 ## Check one program or the whole machine
 
-Open the card for AgentMeter or expand a detected tool. **Check all** contacts the nine public release sources from the viewing computer after review. Use an individual check to contact just that publisher. Each source keeps its own last success and failure. An unavailable source remains visible. A successful check for one tool cannot refresh another tool’s age.
+Open the card for AgentMeter or expand a detected tool. **Check all** contacts 22 fixed public release sources from the viewing computer after review. Use an individual check to contact one applicable catalog. Opening the tab does not contact public catalogs. Each source keeps its own last success and failure. An unavailable source remains visible. A successful check for one tool cannot refresh another tool’s age.
 
 ```sh
 agentmeter update --all --json
@@ -15,7 +15,35 @@ agentmeter update --machine studio --tool ollama --refresh --json
 
 `--inspect` requests available inventory without checking publishers. A direct shared report can identify the remote AgentMeter release. The full installed-tool inventory needs an authorized Insights report. Historical versions do not count toward current updates. See [installation evidence and publisher sources](developer-system.md).
 
-Check a third-party tool’s release channel and follow the publisher guide on its machine. The viewer never runs package managers or replaces tools. For a specific available version, set it aside for 24 hours. This only affects the update list in this viewer, for the selected installation and version. A newer version appears normally. The setting does not schedule a notification.
+## Start a tool update
+
+Select **Update…** on this computer or **Push update…** on a managed computer. Read the target, installed version and method, save work and confirm. A launch receipt means the updater was started. The publisher or package manager decides what can be installed and may change dependencies. **Recheck** the installed version after it finishes. An uncertain result needs inspection before another attempt.
+
+If a button says **Get installer…** or **Publisher guide**, it opens the publisher’s page on the viewer. Use the correct channel on the machine that owns the app. A shared-only connection cannot install a tool. The full row next to the button opens details.
+
+| Method | Scope and verification |
+|---|---|
+| [Claude Code](https://code.claude.com/docs/en/setup), [Grok CLI](https://docs.grok.com/build/overview), [Antigravity CLI](https://antigravity.google/docs/cli/reference/) | Supported native, user-owned layouts on macOS and Linux. Check the known installer path, release evidence and executable. Mac additionally requires the expected developer identity and a valid signature. Linux executable checks establish the layout and owner, without a Mac signing identity. An identified but unversioned launcher can be reviewed locally. |
+| [Homebrew](https://docs.brew.sh/Manpage) | Selected Codex and Claude Code CLI casks and supported Gemini CLI, Ollama and llama.cpp formula installations. An active link, matching release and known source receipt are required. A separately updated GUI app does not inherit an old package receipt. |
+| [Windows Package Manager](update-windows-tools.md) | Matching current-user portable installations of Claude Code, Codex CLI, Grok CLI, Antigravity CLI and Copilot CLI. The exact source and installer type are rechecked. No system-wide upgrade or forced closing. |
+| Other channels | Publisher handoff. npm packages may require install scripts or optional platform binaries. Metadata alone cannot guarantee a working replacement. OS and driver updates require the operating system’s own controls. |
+
+A CLI user can review one supported channel without starting it. Use the ID returned by that review to approve it on the same installation. A local review expires in 120 seconds. A remote one can expire sooner when evidence becomes stale.
+
+```sh
+agentmeter update --tool claude --inspect
+agentmeter update --start claude
+agentmeter update --start claude --review REVIEW_ID --apply
+agentmeter update --machine studio --all --inspect
+agentmeter update --machine studio --start codex
+agentmeter update --machine studio --start codex --review REVIEW_ID --apply
+```
+
+The [local ledger](../src/Engine/ToolUpdateReview.swift) consumes each approval once, binds the method and current installed release, records outcomes and limits recent history. The updater rechecks the installation before dispatch. Local and remote requests share a short per-tool duplicate guard. [Managed actions](fleet-management.md) require a direct, current 0.9.3 or newer reporter, administrator role and separate `insights` and `tool-updates` grants. Existing monitoring grants do not acquire this permission. Only the reporting installation selects its fixed updater. Requests cannot supply a shell command, installer URL, file path or credentials. Review [the managed test cases](../Tests/Portable/FleetToolUpgradeTests.swift) for expiry, grant changes, interruption and replay.
+
+## Set aside a release
+
+For a specific available version, set it aside for 24 hours. This only affects the update list in this viewer, for the selected installation and version. A newer version appears normally. The setting does not schedule a notification.
 
 ```sh
 agentmeter update --machine studio --defer ollama --version VERSION

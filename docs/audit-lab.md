@@ -24,6 +24,7 @@ Unidentified runtimes in a dedicated source remain unattributed.
 | Weighted speed | Sum tokens over requests with matching positive phase durations, divide by their total seconds and round to nearest whole tok/s, ties up. A mismatched token count supplies no speed for that phase. Failed or multi-stream requests supply no successful decode rate. |
 | Reported speed | An arithmetic mean of runtime-reported LM Studio generation rates. vLLM’s overall rate includes prefill and stays separate. |
 | Energy | Sum only exporter-provided request Wh, including measured failures. Multiply by USD/kWh and divide by 1,000 for electricity cost. The energy sample count shows coverage. No whole-device readings are assigned to requests. |
+| Output tokens/J | Sum eligible output tokens and divide by 3,600 times the Wh attributed to those same requests. The denominator includes only positive, request-specific measurements. |
 
 New dedicated records preserve sub-millisecond timing for native prefill,
 decode, queue, time to first token, load and total duration. The archive
@@ -182,6 +183,60 @@ inference, measures no real model speed and supports no hardware ranking.
   energies are 0.5 and 0.25 Wh, the covered subtotal is 0.75 Wh. At
   $0.20/kWh its estimated cost is $0.00015. The missing request stays
   outside both subtotals.
+
+## Output per joule
+
+The [shared calculation](../src/Engine/LabEfficiency.swift) uses the
+output counter and energy recorded for each request. One watt-hour is
+3,600 joules. [NIST conversion factors, Appendix B.8](https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8).
+
+| Request | Reported output | Attributed energy | In the ratio |
+|---|---:|---:|---|
+| Completed | 100 | 0.01 Wh | Yes |
+| Completed | 900 | 0.04 Wh | Yes |
+| Failed after partial output | 10 | 0.01 Wh | No |
+| Completed without an energy measurement | 100 | Unknown | No |
+
+The ratio covers **2 of 4 requests**. Its numerator is 100 + 900 = 1,000
+output tokens. Its denominator is (0.01 + 0.04) × 3,600 = 180 J.
+The quotient is 5.555… output tokens/J, shown as **5.56**. The displayed
+rounding error here is about 0.00444 tokens/J. The overall subtotal is
+0.06 Wh across three measured requests, including the failure. Dividing
+by that subtotal would give 4.63 tokens/J and mix two different sets
+of requests.
+
+The [index parser](../src/Engine/LabEvidence.swift) accepts a finite
+exporter measurement of at most 1,000,000 Wh. Positive Wh and an observed
+output count are required. An explicitly reported zero output contributes
+energy with zero output. Legacy zero counters without that evidence
+cannot establish eligibility. A zero Wh reading remains a measured value
+in the subtotal and provides no denominator. Forwarded work, restarts,
+ambiguous streams, conflicting timings, incomplete responses, failed
+requests and explicit non-normal stops cannot supply the ratio.
+An incompatible energy scope suppresses the result. Host power,
+GPU power, modeled power and configured monthly electricity use supply
+no values to this calculation.
+
+Build summaries can contain requests of different sizes. Matched
+comparisons keep the existing size bands. The 100 and 900 token examples
+above belong to different output bands. A matched pair of 100-token
+completions at 0.01 and 0.02 Wh yields **2.78 → 1.39 output tokens/J**.
+Each side reports eligible counts within its matched completions.
+Failures stay in the build summary. Incomplete history, interleaved
+versions, workload shifts or a missing side suppress the comparison.
+The ratio is descriptive and does not trigger a slowdown assessment.
+Neither the meter boundary nor the exporter's allocation method can be
+independently verified here. Compare only like recording setups and
+tokenizers. Output count alone cannot establish usefulness or quality.
+
+The [CLI replay](../Tests/lab_accuracy.py) checks both examples with
+decimal arithmetic. [Portable tests](../Tests/Portable/LabEfficiencyTests.swift)
+exercise the same computation across a synthetic authorized Fleet exchange,
+including a missing grant, expiry, withdrawal, a historical cache and an
+older reporter. Fleet carries only the matched sums, count, scope indicator
+and already masked row identity beside the existing Lab report. The
+controller checks the pairing and computes the rate locally from those
+numbers. A receipt without this evidence displays **Unavailable**.
 
 ## Comparison and coverage
 

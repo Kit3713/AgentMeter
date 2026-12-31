@@ -79,6 +79,27 @@ def records(now):
                        metrics=dict(time_to_first_token_ms=200.008 if older else 250.010,
                                     generation_time_ms=phase, queue_time_ms=0 if older else 60,
                                     mean_itl_ms=phase/10))
+    for i, (output, wh) in enumerate([(100, 0.01), (900, 0.04), (10, 0.01), (100, None)]):
+        meta = dict(runtime="vllm", event="failed" if i == 2 else "request")
+        if wh is not None:
+            meta["request_energy_wh"] = wh
+        yield dict(id=f"request-{i}", created=now-100, model="energy", agentmeter=meta,
+                   usage=dict(prompt_tokens=20, completion_tokens=output))
+    for i, status in enumerate(("completed", "incomplete", "aborted", "completed", "completed")):
+        usage = dict(prompt_tokens=10, completion_tokens=0 if i == 0 else 120)
+        meta = dict(runtime="vllm", request_energy_wh=0.01)
+        if i == 3:
+            del usage["completion_tokens"]  # Rejected at ingestion. No inferred zero.
+        if i == 4:
+            meta = dict(runtime="vllm", device_power_w=100, host_wh=0.5)
+        yield dict(id=f"edge-{i}", created=now-110, model="missing-output", agentmeter=meta,
+                   usage=usage, status=status)
+    for i, (output, wh, age) in enumerate([(100, 0.01, 200), (100, 0.02, 100)]):
+        meta = dict(runtime="vllm", platform="linux", state="warm", concurrency=1,
+                    queue_depth=0, host_id="1234567890abcdef", runtime_version=f"{i+1}.0",
+                    model_revision="stable", context_tokens=4096, quantization="Q4", request_energy_wh=wh)
+        yield dict(id=f"eff-{i}", model="eff-match", created=now-age, agentmeter=meta,
+                   usage=dict(prompt_tokens=20, completion_tokens=output))
 
 
 def audit(binary, costs=False):
@@ -161,13 +182,29 @@ def audit(binary, costs=False):
         def compare(model):
             comparison = query("lab", "compare", "--runtime", "vllm", "--model", model,
                                "--before", "1.0", "--after", "2.0", "--since", "1h")
-            return comparison["rows"][0]["metrics"]
+            return comparison["rows"][0]
 
-        metrics = compare("matched")["ttft-ms"]
-        edge = compare("border")
+        metrics = compare("matched")["metrics"]["ttft-ms"]
+        edge = compare("border")["metrics"]
+        efficiency = groups["energy"].get("efficiency")
+        matched = compare("eff-match").get("efficiency")
+        assert abs(groups["energy"]["energyWh"]-D("0.06")) < D("1e-15")
+        if efficiency:
+            assert efficiency["eligible"] == 2 and efficiency["requests"] == 4
+            assert efficiency["outputTokens"] == 1000 and efficiency["failures"] == 1
+            assert abs(efficiency["eligibleWh"]-D("0.05")) < D("1e-15") and efficiency["joules"] == 180
+            assert abs(efficiency["tokensPerJoule"]-D(1000)/180) < D("1e-14")
+            assert abs(matched["before"]["tokensPerJoule"]-D(100)/36) < D("1e-14")
+            assert abs(matched["after"]["tokensPerJoule"]-D(100)/72) < D("1e-14")
+            output = groups["missing-output"]["efficiency"]
+            assert output["requests"] == 4 and output["failures"] == 1 and output["eligible"] == 1
+            assert output["outputTokens"] == 0 and output["tokensPerJoule"] == 0
+            assert abs(output["eligibleWh"]-D("0.01")) < D("1e-15")
         assert D("250.010") / D("200.008") == D("1.25")
         assert D("33") / D("41.25") == D("0.8")
         return dict(measurements=len(errors), absoluteErrors=sum(e != 0 for e in errors),
+                    outputPerJoule=efficiency["value"] if efficiency else None,
+                    matchedPerJoule=matched["value"] if matched else None,
                     meanAbsoluteMs=float(sum(errors)/len(errors)), maximumAbsoluteMs=float(max(errors)),
                     timedRankSamples=len(values), rankTokens=timed, rankNanos=nanos,
                     rankWeightedTPS=measured["weightedTPS"], maxRelativeRankError=float(max(rank_errors)),
@@ -197,6 +234,7 @@ if __name__ == "__main__":
         assert result["exactLatencyThreshold"] == result["exactRateThreshold"] == "slower"
         assert result["zeroComparison"] == "insufficient"
         assert result["ambiguousSpeedSamples"] == 0
+        assert result["outputPerJoule"] == "5.56" and result["matchedPerJoule"] == "2.78 → 1.39"
         assert result["comparisonTokens"] == result["localFinanceTokens"] == 110
         assert result["comparisonRecords"] == result["localFinanceRecords"] == result["energyObservations"] == 2
         assert result["longPrompts"] == 0 and result["unpricedRecords"] == 1

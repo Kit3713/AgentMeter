@@ -22,6 +22,10 @@ Each row in `windows` describes one account and one duration. The numeric `minut
 - **No 5h cap** requires a current weekly observation with explicit compatible plan evidence and no fresh session limit. Codex must report a supported Pro tier, a primary weekly window and an explicitly empty secondary window. The Claude usage screen must identify Ultra and a weekly limit without a session cap. A weekly status-line callback alone cannot establish this. An actual fresh session limit takes precedence.
 - **Last 300 complete minutes** counts tokens from local logs when the dashboard supplies them. Provider resets can occur anywhere within that period. A token count cannot establish a percentage of a subscription.
 
+The low-balance warning starts at exactly **85% used**. A reading of 84.51% used leaves 15.49%, even if a compact view shows 15%. That reading alone does not trigger the warning. A forecast can still flag an earlier limit when more than 15% remains.
+
+When use could reach the limit before reset, the [plan outlook](plan-forecasts.md) gives the projected gap. In JSON, look for `plans[].secondsBeforeReset`. With `--window`, the recent estimate is in `windows[].paceDisplay.secondsBeforeReset` and a personal estimate can supply `paceDisplay.pattern.secondsBeforeReset`. Each value belongs to its own estimate. A tie reaches reset. Stale readings cannot supply a live gap. An authorized Fleet viewer computes the same values from the selected computer’s readings.
+
 ## Waiting in scripts
 
 `wait` checks immediately, then at most every 15 seconds until the deadline. Use `--timeout 0` for a single check. The default is 86,400 seconds and the maximum is 604,800 seconds. The threshold must be greater than zero and at most 100.

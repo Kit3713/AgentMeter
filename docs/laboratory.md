@@ -22,6 +22,19 @@ The default interval covers today and the preceding six local calendar days. `--
 - **Mean reported generation** averages speeds reported by the runtime. **Overall generation** includes prompt processing when reported by vLLM. **Observed output** in `agentmeter tps` divides output across all overlapping work by a full minute of wall time.
 - **Requests** include failures. Out-of-memory errors form a subset of failures. Restarts add no requests or tokens. `cold`, `warm` and `unknownStart` cover completed requests. `multipleStreams` counts completions with ambiguous timing attribution. Their token usage remains visible and they supply no per-stream speeds. Failed requests supply no throughput samples. The sample count alongside each metric is its denominator.
 - **Energy** sums explicit, request-attributed Wh on measured requests, including failures. `electricityUSD` multiplies this subtotal by the configured local USD per kWh rate divided by 1,000. Check the energy sample count before treating the subtotal as complete. Hardware amortization and monthly alternatives are in `agentmeter finance`.
+- **Output tokens/J** pairs a successful request’s output with its own positive measured energy. Read `rows[].efficiency` for the eligible count, total requests, failures, output tokens, Wh, joules and unrounded `tokensPerJoule`. A missing ratio is unavailable. Machine power, GPU readings and power estimates never substitute for request energy.
+
+### Compare output per joule
+
+In **Local AI → Model lab**, select **Requests** for the build summary or **Compare builds** for matched completions. The same views follow the selected machine. An authorized headless reporter uses the existing insights grant.
+
+```sh
+agentmeter lab --since 7d --details --json
+agentmeter manage inspect HOST lab --since 7d --details --source live --json
+agentmeter manage inspect HOST lab compare --before 1.0 --after 1.1 --details --source live --json
+```
+
+Two completed requests produce 100 and 900 output tokens using 0.01 and 0.04 Wh. Together they yield 1,000 ÷ 180 = **5.56 output tokens/J**. A failure using 0.01 Wh raises the measured subtotal to 0.06 Wh. A fourth request with no energy measurement leaves coverage at two of four. Compare builds keeps the output bands separate and reports `efficiency.before` and `efficiency.after` for each matched group. Older reporters without paired evidence show **Unavailable**. See the [calculation and limits](audit-lab.md#output-per-joule).
 
 ## Supply comparable records
 
@@ -47,6 +60,7 @@ The first example contributes 221 tokens. Its measured decode rate is 40 tok/s b
 | `state`, `queue_ms` | Explicit `cold` or `warm` and measured scheduler wait. A warm start always requires evidence from the exporter. LM Studio v1 also exposes a request-specific cold load, described below. |
 | `server`, `instance` | Optional runtime metadata captured by the exporter when the request ran. Include only the relevant version and the single matching model entry. The examples below show each supported shape. |
 | `request_energy_wh` | A measured, allocated request energy value in Wh. Whole-device power alone cannot supply it. |
+| `request_energy_scope` | Optional confirmation of `request` scope. The existing `request_energy_wh` field already implies that scope. A different explicit scope makes that energy ineligible and suppresses comparisons involving it. |
 
 ### Native responses
 

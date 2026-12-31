@@ -18,6 +18,7 @@ struct FleetInspection:Codable {
   // every key of the embedded report. Keep its power document compatible.
   var powerEvidence:PowerEvidence?
   var devicePowerScopes:[DevicePowerScope?]?
+  var labEnergy:[LabEnergyReceipt]?
   // Older doctor readers enforce the original inventory IDs. New
   // installations and the separate action opt-in live beside that payload.
   var additionalTools:[String:String]?
@@ -111,6 +112,15 @@ struct FleetInspection:Codable {
             devicePowerScopes.contains(where:{ $0 != nil }),
             devicePowerScopes.allSatisfy({ $0?.supported(on:platform) != false }) else { return false }
     }
+    if let labEnergy {
+      guard query.name == .lab || query.name == .compare, unavailable == nil,
+            !labEnergy.isEmpty, labEnergy.count <= query.limit,
+            (ReleaseVersion.compare(version,"0.9.3") ?? -1) >= 0,
+            labEnergy.allSatisfy({ item in
+              item.rowID.map(FleetID.valid) != false && (item.before != nil) == (query.name == .compare) &&
+              item.current.valid(completed:100_000) && item.before?.valid(completed:100_000) != false
+            }) else { return false }
+    }
     if let powerEvidence {
       guard resourceScope == true, unavailable == nil, powerEvidence.matches(query,platform:platform) else { return false }
     }
@@ -149,6 +159,7 @@ struct FleetInspection:Codable {
     let updates = request.toolUpdates == true && grant.permits(.toolUpdates,now:now)
     var data = Data(), issue:Issue?, power:PowerEvidence?
     var scopes:[DevicePowerScope?]?
+    var labEnergy:[LabEnergyReceipt]?
     var additional:[String:String]?
     var methods:[String:String]?
     var expiry = min(grant.expires,now + (query.liveOnly ? 150 : include ? 900 : FleetToolCache.maximumAge))
@@ -157,6 +168,7 @@ struct FleetInspection:Codable {
                                                 quotaPace:request.quotaPace == true,resourceScope:request.resourceScope == true,
                                                 retainedStorage:request.retainedStorage == true,
                                                 energyBudget:request.energyBudget == true,
+                                                labEnergy:{ labEnergy = $0 },
                                                 deviceScopes:{ scopes = $0 })
       if query.name == .doctor {
         if updates, let versions = (payload["doctor"] as? ObjectMap)?["tools"] as? [String:String] {
@@ -188,7 +200,8 @@ struct FleetInspection:Codable {
                 data:data,unavailable:issue,permissions:include ? Self.privacyScopes : query.combinedScopes,quotaPace:request.quotaPace,
                 resourceScope:request.resourceScope,retainedStorage:request.retainedStorage,
                 energyBudget:request.energyBudget,aiPrivacy:include ? true:nil,powerEvidence:issue == nil ? power:nil,
-                devicePowerScopes:issue == nil ? scopes:nil,additionalTools:issue == nil ? additional:nil,
+                devicePowerScopes:issue == nil ? scopes:nil,labEnergy:issue == nil ? labEnergy:nil,
+                additionalTools:issue == nil ? additional:nil,
                 toolUpdates:issue == nil && updates ? true:nil,toolMethods:issue == nil ? methods:nil)
   }
 
@@ -207,6 +220,9 @@ struct FleetInspection:Codable {
     try PowerEvidence.restore(powerEvidence,in:&result,query:query)
     if query.name == .devices {
       try DevicePowerScope.restore(devicePowerScopes,in:&result,platform:platform,at:sampledAt)
+    }
+    if query.name == .lab || query.name == .compare {
+      try LabEnergyReceipt.restore(labEnergy,in:&result,query:query)
     }
     if query.planWindows, let cutoff = FleetPlanWindows.earliestDeadline(result), expiresAt > cutoff {
       throw FleetTools.corrupt

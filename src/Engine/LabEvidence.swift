@@ -19,6 +19,9 @@ struct LabEvidence: Codable, Equatable {
   var context: Int?, concurrent: Int?, queueDepth: Int?, queueMS: Int?
   var state: State?
   var energyWh: Double?
+  var energyScopeConflict: Bool?
+  var reportedZeroOutput: Bool?
+  var incompleteOutput: Bool?
   var firstMS: Int?, decodeMS: Int?, overallTPS: Double?
   var backend: String?, multipleStreams: Bool?
   var firstContentMS: Double?, meanInterTokenMS: Double?
@@ -72,7 +75,23 @@ struct LabEvidence: Codable, Equatable {
     }
     if evidence.kind != .restart {
       // Never turn a device power sample into a bill for a single workload.
-      evidence.energyWh = numeric(metadata["request_energy_wh"], upper: 1_000_000)
+      if let wh = numeric(metadata["request_energy_wh"],upper:1_000_000) {
+        if let scope = metadata["request_energy_scope"], scope as? String != "request" {
+          evidence.energyScopeConflict = true
+        } else {
+          evidence.energyWh = wh
+          let usage = row["usage"] as? ObjectMap
+          let stats = row["stats"] as? ObjectMap
+          let counters = [row["eval_count"],row["tokens_predicted"],stats?["total_output_tokens"],
+                          usage?["output_tokens"],usage?["completion_tokens"],row["output"]]
+          // A positive count is already evidence. Preserve the distinction
+          // between a reported zero and a missing legacy output counter.
+          if counters.contains(where:{ numeric($0,upper:0) == 0 }) { evidence.reportedZeroOutput = true }
+          if row["status"] as? String == "incomplete" || row["incomplete_details"] is ObjectMap {
+            evidence.incompleteOutput = true
+          }
+        }
+      }
     }
     if LabResponse.multipleStreams(row) { evidence.multipleStreams = true }
     if runtime == "vllm", let metrics, evidence.multipleStreams != true {

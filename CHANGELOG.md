@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.3 · Measurement audit and tool updates · December 31, 2026 UTC
+
+- Prefer a [system power reading](docs/power.md) when the OS exposes one. On supported Macs use the same Apple system channel as Stats. Use eligible kernel task energy for the CPU portion of an AI estimate. Keep measured system totals, estimated AI shares and missing time separate.
+- Correct CPU denominators, memory labels, process lifetimes, write coverage, device resets and [energy at interval boundaries](docs/audit-power-errors.md). Align the pinned time, line and values on the power graph. Distinguish retained files, process I/O and device wear.
+- Reconcile imported usage, rates, local inference timing and daily activity. Use exact quota thresholds and show how long before reset a plan may run out. Refine [personal forecast calculations](docs/audit-quotas.md) and report how they behave on unfamiliar schedules.
+- Compare output tokens per joule in [Model lab](docs/laboratory.md) for requests that report both output and energy. See the eligible request count and limits of the comparison. Read the [tracker comparison](docs/competitive-research.md) behind these changes.
+- Keep selected machines and time ranges consistent in Fleet. Exclude stale readings from live totals. See the [two-pass audit](docs/measurement-audit.md) for the formulas, independent checks, platform differences and historical limits.
+- Detect more installed tools, including Antigravity and Grok, and review 22 public sources in [Update Center](docs/verified-updates.md). Expand the full row. Start supported updates locally or with separate managed permission. Use the publisher's installer for other channels. No existing grant changes.
+
 ## 0.9.2 · Diagnostics, app privacy and updates · December 31, 2026 UTC
 
 - Find the most important issues in a shorter [Diagnostics overview](docs/diagnostics.md). Open the related reading, review a driver or copy a redacted summary.

@@ -89,6 +89,7 @@ final class LabStatistics {
   private(set) var first = Int.max, last = 0
   private var cold = 0, warm = 0, multipleStreams = 0, timingConflicts = 0
   private var usage = Report.Values()
+  private(set) var outputEnergy = LabOutputEnergy()
   private var observations = [String: [Double]]()
   private var timeline = [Int: LabPoint]()
   private let compareSizes: Bool
@@ -121,6 +122,7 @@ final class LabStatistics {
   func has(_ key: String) -> Bool { observations[key] != nil }
 
   func add(time: Int, evidence: LabEvidence?, counts: Counts?, bin: Int? = nil) {
+    guard counts?.telemetry?["remote-execution"] != 1 else { return }
     first = min(time, first)
     last = max(time, last)
     let event = evidence?.kind ?? .request
@@ -138,6 +140,7 @@ final class LabStatistics {
       return
     }
     guard let c = counts else { return }
+    outputEnergy.add(c,evidence:evidence)
     if compareSizes {
       input.append(Double(c.fresh + c.cached))
       output.append(Double(c.output))
@@ -189,6 +192,7 @@ final class LabStatistics {
       "restarts": restarts, "cold": cold, "warm": warm, "firstAt": first, "lastAt": last,
       "unknownStart": completed - cold - warm, "multipleStreams": multipleStreams, "timingConflicts": timingConflicts,
       "metrics": metrics, "energyWh": energy as Any? ?? NSNull(), "electricityUSD": usd as Any? ?? NSNull(),
+      "efficiency":outputEnergy.report(requests:requests,failures:failures),
       "weightedDecodeTPS": usage.value("decode-tps") as Any? ?? NSNull(),
       "weightedPrefillTPS": usage.value("prefill-tps") as Any? ?? NSNull(),
       "meanReportedTPS": usage.value("reported-tps") as Any? ?? NSNull()
@@ -323,6 +327,8 @@ struct LabPair {
       "inputBand": cohort.inputBand, "outputBand": cohort.outputBand,
       "cachedBand": cohort.cachedBand < 0 ? NSNull() : cohort.cachedBand as Any,
       "beforeRequests": before.completed, "afterRequests": after.completed,
+      "efficiency":LabOutputEnergy.comparison(before.outputEnergy,after.outputEnergy,
+        counts:(before.completed,after.completed),blocked:partial || !ordered || outputShift || promptShift),
       "beforeLastAt": before.last, "afterFirstAt": after.first,
       "beforeMedianTokens": old.json, "afterMedianTokens": new.json,
       "metrics": metrics, "assessment": assessment, "slower": signals, "assessed": assessed,

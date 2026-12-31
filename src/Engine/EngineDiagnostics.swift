@@ -211,7 +211,7 @@ struct EngineDiagnostics {
         guard let window = fresh[QuotaBridge.key(index, minutes)] else { continue }
         hasWindow = true
         let forecast = forecasts["\(index)-\(minutes)"].flatMap { $0 > now && $0 < window.reset ? $0 : nil }
-        guard window.remaining <= 15 || forecast != nil else { continue }
+        guard window.lowAllowance || forecast != nil else { continue }
         let reset = "Resets in " + duration(window.reset - now) + ". Compare the other windows."
         let hint = forecast.map { "At this pace the allowance may run out in " + duration($0 - now) + ". " } ?? ""
         values.append(ResourceFinding(check: provider + " · " + window.window,

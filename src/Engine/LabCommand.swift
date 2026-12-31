@@ -105,6 +105,7 @@ enum LabCommand {
              --state cold|warm  --limit 1..100
     Local, indexed usage only. The default covers seven local calendar days, up to 20 rows.
     Percentiles rank individual measured requests. --details adds tails and a sparse timeline.
+    Output tokens/J uses positive exporter-attributed Wh paired to successful requests.
     Compare matches hardware identity, configuration and load. A slowdown calls for investigation.
     Only devices reads system GPU sensors. No inference calls or workload changes.
     """

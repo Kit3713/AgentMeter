@@ -21,6 +21,7 @@ enum LabResponse {
       if multipleStreams(row), !multipleStreams(inner) { inner["n"] = NSNull() }
       if inner["id"] == nil && inner["response_id"] == nil { inner["id"] = row["id"] }
       if event == "response.failed" || event == "response.cancelled" { inner["status"] = "failed" }
+      if event == "response.incomplete" { inner["status"] = "incomplete" }
       result = inner
     } else if event.hasPrefix("response.") || event == "chat.start" || event.hasPrefix("model_load.") ||
               event.hasPrefix("prompt_processing.") || event.hasPrefix("reasoning.") ||

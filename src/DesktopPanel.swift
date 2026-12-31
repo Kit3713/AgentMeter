@@ -196,8 +196,8 @@ struct DesktopPanelView: View {
     }
   }
   private func limitRow(_ l: Sample, _ m: Meter) -> some View {
-    let early = m.risk(l.provider, l.minutes).map { $0 < l.reset } ?? false
-    let warn = early || l.leftPct <= 15
+    let early = m.risk(l.provider, l.minutes).map { m.updated < $0 && $0 < l.reset } ?? false
+    let warn = early || l.lowAllowance
     return HStack(spacing: 6) {
       Text(l.minutes == 300 ? "5h" : "7d").foregroundStyle(soft).frame(width: 18, alignment: .leading)
       GeometryReader { g in

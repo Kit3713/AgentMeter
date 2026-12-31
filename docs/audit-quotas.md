@@ -14,6 +14,8 @@ The [window policy](../src/Engine/QuotaBridge.swift) binds readings to enabled p
 
 For observation time `t`, reset `R`, current time `n` and used percentage `u`, the [freshness rule](../SharedCore/include/AgentMeterCore.h) requires `0 ≤ u ≤ 100`, `0 < t < R`, `t ≤ n + 5` and `n < min(R, t + lifetime)`. The lifetime is 1,800 seconds for Codex and Claude and 600 seconds for Antigravity. The reporter must also supply a valid timestamp in seconds. The CLI displays the remaining percentage rounded to at most four fractional digits in the numeric report. Display precision never supplies the pace or wait threshold.
 
+The [low-balance rule](../src/Shared.swift) is `100 − u ≤ 15`, equivalent to `u ≥ 85` for a valid allowance. Comparing the original used percentage avoids both subtraction and display rounding. At 84.51% used, the exact remaining 15.49% previously rounded down to 15% and triggered an early warning. At 84.999999% used, even four displayed decimals can conceal the difference. Neither triggers a low-balance warning. Exactly 85% used does. A supported projection of earlier exhaustion is an independent reason to warn.
+
 ## Recent pace and the first constraint
 
 The [pace calculation](../src/Engine/QuotaPace.swift) walks backward from the current reading over one nondecreasing series with matching account, source, plan, duration and reset. A decrease, changed deadline or corrected observation begins a new interval. An unmarked conflict at the same instant blocks the earlier history. Comparable endpoints must fit within the advertised cycle, allowing 90 seconds of timestamp tolerance.
@@ -29,7 +31,9 @@ Let the two readings be `a` and `u` separated by `s` seconds. The observed rate 
 
 For example, 30% to 50% in 1,800 seconds gives 40 points/hour. The 50 points left last 4,500 seconds, or 75 minutes. After 5 minutes without another reading the display says 70 minutes. With 2.5 hours until reset the sustainable rate is 20 points/hour. If the reset is exactly 75 minutes away, the forecast lasts to reset.
 
-The [plan comparison](../src/Engine/QuotaGuidance.swift) uses absolute depletion times `t + d`, since the windows can have different observation times. A 5h limit measured now with 30 minutes left comes after a 7d limit measured 5 minutes ago with 32 minutes left. The weekly limit has 27 minutes left now. An exhausted window blocks use immediately. When both are exhausted, the later reset matters. Missing balances or rates mark the comparison partial. Summing percentages across durations or billing accounts would count distinct constraints as a single balance.
+The [plan comparison](../src/Engine/QuotaGuidance.swift) uses absolute depletion times `t + d`, since the windows can have different observation times. A 5h limit measured now with 30 minutes left comes after a 7d limit measured 5 minutes ago with 32 minutes left. The weekly limit has 27 minutes left now. The outlook prioritizes reported exhaustion. When both are exhausted, it shows the later reset. Missing balances or rates mark the comparison partial. Summing percentages across durations or billing accounts would count distinct constraints as a single balance.
+
+For a live projection strictly before its own reset, `secondsBeforeReset = R − (t + d)`. The gap stays fixed as the clock advances because `(R − n) − (t + d − n) = R − t − d`. For a projected limit in 30 minutes with reset in 50, the gap is `3,000 − 1,800 = 1,200` seconds. A tie reaches reset. A separate recent-pace warning uses its own observation and deadline, even when it concerns the other window. No gap is attached to an exhausted, reset-first, idle, missing or expired estimate. This calculation cannot establish when a provider might resume or restrict service.
 
 ## Weekday and hour model
 
@@ -111,6 +115,7 @@ Weekday averages divide by observed dates. For three Sundays with 16 points, a m
 | Input units | [Parser and wait tests](../Tests/Portable/QuotaTests.swift) reject a 15h row as a 5h allowance, ambiguous labels and present-day millisecond timestamps passed as seconds. A malformed window leaves its valid sibling intact. |
 | Codex overage | [Provider boundary tests](../Tests/Portable/QuotaTests.swift) compare exactly 100%, over 100%, an earlier positive balance, a strict wait and invalid numbers. Exhaustion never renews a countdown. |
 | Strict waits | A balance of 90.9% remaining cannot qualify for `--below 9.1`. A positive deadline excludes a result arriving at or after it. Zero timeout permits one immediate check. |
+| Warning and reset gap | [Local and Fleet checks](../Tests/Portable/FleetQuotaPaceTests.swift) compare alerts, diagnostics and separate personal and recent estimates. [Plan checks](../Tests/Portable/QuotaExplanationTests.swift) cover a one-second gap, a tie, different observation times and expiry. |
 | Profile and clock boundaries | [Pattern archive](../Tests/Portable/QuotaPatternArchiveTests.swift), [daily changes](../Tests/Portable/QuotaDaysTests.swift) and [forecast tests](../Tests/Portable/QuotaPatternTests.swift) cover missing intervals, reordered accounts, corrections, DST and held-out schedules. |
 | Fleet | [Pace](../Tests/Portable/FleetQuotaPaceTests.swift), [explanations](../Tests/Portable/FleetQuotaExplanationTests.swift) and [waits](../Tests/Portable/FleetQuotaWaitTests.swift) exercise the same measurement rules under the selected reporter’s grant. Cached history cannot satisfy a live wait. |
 

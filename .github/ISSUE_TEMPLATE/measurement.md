@@ -12,6 +12,13 @@ What did you expect, and what did AgentMeter show? For CPU, specify whole-machin
 
 Include the smallest example you can share. For counters, include the comparison tool, interval, time range and whether child tools were included.
 
+## For a measurement or chart
+
+- Which value or point, units and [calculation](https://github.com/Kit3713/AgentMeter/blob/main/docs/measurement-audit.md) are you comparing?
+- Which data source, time zone, filter, sample age and coverage apply to each reading?
+- Was the reading zero, unavailable or stale? Was this the local machine, one selected reporter or the Fleet total?
+- If possible, give a short arithmetic example with invented numbers that reproduces the difference.
+
 ## Environment
 
 - AgentMeter version and installation method

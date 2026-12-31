@@ -126,6 +126,7 @@ target_compile_definitions(storage_process_probe PRIVATE AM_STORAGE_PROCESS_PROB
 target_include_directories(storage_process_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../SharedCore/include")
 target_link_libraries(storage_process_probe PRIVATE Qt6::Core)
 if(APPLE)
+    target_sources(storage_process_probe PRIVATE ../SharedCore/Tasks.c)
     target_link_libraries(storage_process_probe PRIVATE "-framework IOKit" "-framework CoreFoundation")
 elseif(WIN32)
     target_link_libraries(storage_process_probe PRIVATE psapi advapi32 pdh)

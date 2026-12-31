@@ -28,6 +28,36 @@ final class QuotaExplanationTests:XCTestCase {
             "state":"fresh","pace":pace.json,"validUntil":last.quotaDeadline as Any]
   }
 
+  func testProjectedGapIsFixedAtObservationAndOmittedAtATie() throws {
+    try isolated {
+      for (reset,expected) in [(3000,1200),(1801,1),(1800,0),(1799,0)] {
+        // Thirty points left at 60 points/hour means depletion in 1,800s.
+        let row = try window(40,70,300,reset:reset)
+        let plan = try XCTUnwrap(QuotaGuidance.plan([row],at:now))
+        let later = try XCTUnwrap(QuotaGuidance.current(plan,at:now+60))
+        let measured = try XCTUnwrap(QuotaPace.checked(try XCTUnwrap(row["pace"] as? ObjectMap),window:row,at:now))
+        let display = try XCTUnwrap(measured.display(at:now+60))
+        for result in [plan,later,display] {
+          if expected == 0 {
+            XCTAssertNil(result["secondsBeforeReset"])
+          } else {
+            XCTAssertEqual(result["secondsBeforeReset"] as? Int,expected)
+            XCTAssertTrue((result["detail"] as? String)?.contains(duration(expected)+" before") == true)
+          }
+        }
+        XCTAssertEqual(plan["state"] as? String,expected > 0 ? "projected":"reset-first")
+        XCTAssertNil(QuotaGuidance.current(plan,at:now+min(reset,1800)))
+        var altered = plan
+        altered["secondsBeforeReset"] = Int.max
+        let recomputed = try XCTUnwrap(QuotaGuidance.current(altered,at:now+61))
+        XCTAssertEqual(recomputed["secondsBeforeReset"] as? Int,expected == 0 ? nil:expected)
+      }
+      for row in [try window(30,30,300),try window(30,30.1,300),try window(90,100,300)] {
+        XCTAssertNil(QuotaGuidance.plan([row],at:now)?["secondsBeforeReset"])
+      }
+    }
+  }
+
   func testFirstConstraintUsesAbsoluteObservationTimeAndResetsIndependently() throws {
     try isolated {
       let short = try window(30,50,300)
@@ -35,6 +65,7 @@ final class QuotaExplanationTests:XCTestCase {
       let first = try XCTUnwrap(QuotaGuidance.plan([short,week],at:now))
       XCTAssertEqual(first["minutes"] as? Int,10080)
       XCTAssertEqual(first["remainingSeconds"] as? Int,3600)
+      XCTAssertEqual(first["secondsBeforeReset"] as? Int,86400+50-3600)
       XCTAssertEqual(first["asOf"] as? Int,now-50)
       XCTAssertEqual(first["validUntil"] as? Int,now+1750)
       XCTAssertEqual(first["coverage"] as? String,"full")
@@ -45,6 +76,7 @@ final class QuotaExplanationTests:XCTestCase {
       let fastReset = try window(30,50,300,reset:600)
       let answer = try XCTUnwrap(QuotaGuidance.plan([week,fastReset],at:now))
       XCTAssertEqual(answer["minutes"] as? Int,10080)
+      XCTAssertEqual(answer["secondsBeforeReset"] as? Int,86400+50-3600)
       XCTAssertEqual(answer["otherResetsFirst"] as? Bool,true)
       XCTAssertEqual(answer["validUntil"] as? Int,now+600)
       let used = try window(90,100,10080,reset:86400)

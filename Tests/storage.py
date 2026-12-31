@@ -11,16 +11,15 @@ import tempfile
 from contextlib import closing
 
 
-def repeated_builds(root, request, compare):
+def repeated_builds(root, request, compare, build, compiler, start):
     """Follow a headline through the same queries used by the two desktops.
 
     Only JSON counter records are written. This does not execute a compiler
     or generate the simulated terabytes of data.
     """
-    start = 1746748800  # UTC midnight, separate from the boundary fixture.
     end = start + 86400
     gb = 1_000_000_000
-    chain = ["codex", "sh", "cargo", "rustc"]
+    chain = ["codex", "sh", build, compiler]
     with closing(sqlite3.connect(root / "data/activity.sqlite")) as conn, conn:
         for hour in range(24):
             # One minute of coverage per hour. Eight distinct launches each
@@ -50,6 +49,8 @@ def repeated_builds(root, request, compare):
     assert summary["indirectPct"] == 98 and summary["aiSharePct"] == (50 if compare else None)
     assert overview["ioKind"] == ("storage" if compare else "transfer")
     finding = overview["writerFinding"]
+    assert finding["title"] == f"Codex → {compiler}", finding
+    assert finding["detail"].startswith(f"8 observed {build} runs · 98.0%"), finding
     assert finding["by"] == "chain" and finding["writeBytes"] == 1176 * gb
 
     def writers(group, *extra):
@@ -227,7 +228,9 @@ def verify(exe):
         assert request("footprint")["schedule"]["nextAt"] is None
         assert request()["footprint"]["at"] == data["at"]
         assert not request("folders", "list")["folders"]
-        repeated_builds(root, request, compare)
+        # Two disjoint UTC days. The headline and run label must follow the data.
+        repeated_builds(root, request, compare, "cargo", "rustc", 1746748800)
+        repeated_builds(root, request, compare, "cmake", "clang", 1746921600)
         assert call("index", "verify", "--json")["integrity"] == "ok"
         print("PASS", exe.name, "98% from children, eight build runs, eight groupings and chart drill-down")
         print("PASS", exe.name, "storage deltas, attribution, coverage, budget, schedules, footprint, audit consent and privacy")

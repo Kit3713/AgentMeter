@@ -383,8 +383,8 @@ public:
     void check(const QJsonObject &item={}) {
         if (!idle() || !canCheck(item) || (!item.isEmpty() && !sameItem(item))) return;
         const auto tool=item.value("name").toString();
-        QString detail=item.isEmpty() ? tr("Check official releases on GitHub, npm, PyPI and supported publishers’ sites.") :
-            tr("Contact the official release source for %1.").arg(tool);
+        QString detail=item.isEmpty() ? tr("Check public versions on GitHub, npm, PyPI, Homebrew, Microsoft, Cursor and LM Studio.") :
+            tr("Check the public version listed for %1.").arg(tool);
         detail+=" "+tr("No machine identifiers or installed version list are sent to publishers.");
         if (remote) detail+="\n\n"+tr("Request current inventory from %1 when Insights access is available.").arg(name);
         ask(item.isEmpty()?tr("Check all releases?"):tr("Check %1?").arg(tool),detail,

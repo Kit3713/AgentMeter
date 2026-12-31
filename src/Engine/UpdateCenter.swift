@@ -244,7 +244,7 @@ extension UpdateCenter {
     plus --apply can launch it. Check the installation again to confirm the
     result. Fleet pushes require administrator access, insights and tool-updates.
     --inspect rechecks inventory without contacting publishers. --refresh
-    checks publishers from the viewer, with --tool for one source.
+    checks fixed public catalogs from the viewer, with --tool for one source.
     Set a release aside for 24 hours or restore it in this viewer. Review the
     exact version first. Changing this preference never updates a reporter.
     """

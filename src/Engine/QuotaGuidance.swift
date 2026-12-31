@@ -1,6 +1,18 @@
 import Foundation
 
 extension QuotaPace {
+  /// Positive separation between the projected limit and this same
+  /// window's reset. Both instants are fixed at the time of observation.
+  static func secondsBeforeReset(asOf:Int,reset:Int,remaining:Int) -> Int? {
+    guard asOf > 0,reset > asOf,reset <= QuotaPolicy.lastTimestamp,
+          remaining > 0,remaining < reset-asOf else { return nil }
+    return reset-asOf-remaining
+  }
+  var secondsBeforeReset:Int? {
+    guard state == "projected",let remainingSeconds else { return nil }
+    return Self.secondsBeforeReset(asOf:asOf,reset:reset,remaining:remainingSeconds)
+  }
+
   /// The average allowance left per hour from the exact measurement onward.
   /// Leave this anchored to the reading even while displaying a countdown.
   var sustainablePointsPerHour:Double {
@@ -144,13 +156,18 @@ enum QuotaGuidance {
     let span = minutes == 300 ? "5h" : "7d", other = minutes == 300 ? "7d" : "5h"
     let title:String
     var notes = ["\(span) resets in " + duration(reset-now)]
+    var output = guidance
+    output["secondsBeforeReset"] = nil
     switch state {
     case "exhausted":
       title = guidance["bothExhausted"] as? Bool == true ? "Both allowances used" : "\(span) allowance used"
     case "projected":
       guard let remaining = integer(guidance,"remainingSeconds"), remaining > max(0,now-asOf),
-            remaining < reset-asOf, end <= asOf+remaining else { return nil }
+            let gap = QuotaPace.secondsBeforeReset(asOf:asOf,reset:reset,remaining:remaining),
+            end <= asOf+remaining else { return nil }
       title = "About " + duration(remaining-max(0,now-asOf)) + " left · \(span) limit"
+      output["secondsBeforeReset"] = gap
+      notes.insert("Could run out \(duration(gap)) before the \(span) reset",at:0)
       notes.append(guidance["basis"] as? String == "pattern" ? "Usual pattern" : "Recent pace")
     case "reset-first":
       title = guidance["coverage"] as? String == "full" ? "Lasts to reset · \(span) window" : "\(span) lasts to reset"
@@ -164,23 +181,24 @@ enum QuotaGuidance {
     if guidance["missingWindow"] as? Bool == true { notes.append("\(other) balance unknown") }
     if guidance["otherPaceUnknown"] as? Bool == true { notes.append("\(other) pace unknown") }
     if guidance["otherResetsFirst"] as? Bool == true { notes.append("\(other) resets sooner") }
-    var output = guidance
     output["recentWarning"] = nil
-    if let limit = guidance["recentLimit"] as? ObjectMap {
+    if var limit = guidance["recentLimit"] as? ObjectMap {
       guard state == "projected" || state == "reset-first",
             let window = integer(limit,"minutes"), QuotaPolicy.windows.contains(window),
             let start = integer(limit,"asOf"), start > 0, start <= now+5, end <= start+1800,
-            let refill = integer(limit,"reset"), refill <= 253_402_300_799, refill > start,
-            let seconds = integer(limit,"remainingSeconds"), seconds > 0, seconds < refill-start,
+            let refill = integer(limit,"reset"),let seconds = integer(limit,"remainingSeconds"),
+            let gap = QuotaPace.secondsBeforeReset(asOf:start,reset:refill,remaining:seconds),
             end <= start+seconds else { return nil }
       if window == minutes && (start != asOf || refill != reset) { return nil }
       let usual = state == "projected" ? integer(guidance,"remainingSeconds") : nil
       if let usual, start+seconds >= asOf+usual { return nil }
+      limit["secondsBeforeReset"] = gap
+      output["recentLimit"] = limit
       let left = duration(seconds-max(0,now-start))
       if window != minutes || usual.map({ duration($0-max(0,now-asOf)) }) != left {
         let short = window == 300 ? "5h" : "7d"
         let note = "At recent pace, \(short) could run out in \(left)"
-        notes.insert(note,at:0)
+        notes.insert(note+" (\(duration(gap)) before reset)",at:0)
         output["recentWarning"] = note
       }
     }

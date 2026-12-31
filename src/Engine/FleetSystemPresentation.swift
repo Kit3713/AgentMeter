@@ -337,6 +337,11 @@ struct FleetSystemPresentation {
       let metrics = row["metrics"] as? [String:Row] ?? [:]
       var percentiles = [[String]]()
       var selectable = [["key":"completed","label":"Completions"]]
+      if let item = row["efficiency"] as? Row, let value = item["value"] as? String,
+         let detail = item["detail"] as? String {
+        measurements.card("Output tokens/J",value,"Exporter-attributed request energy")
+        measurements.notes.append(detail)
+      }
       for guide in LabStatistics.guide {
         guard let key = guide["key"], let metric = metrics[key] else { continue }
         let unit = guide["unit"] ?? ""

@@ -31,16 +31,28 @@ agentmeter doctor --machine studio --refresh --json
 agentmeter update --refresh
 ```
 
-The first two commands query the same nine public sources from the viewing computer. The selected reporter supplies its own supported version and driver fields if authorized. The catalog request sends no installed-version list or machine report. Like any direct web request, it exposes the requesting connection’s address to the publisher.
+The first two commands query the same 22 fixed public release sources from the viewing computer. The selected reporter supplies its own supported version and driver fields if authorized. The catalog request sends no installed-version list or machine report. Like any direct web request, it exposes the requesting connection’s address to the publisher.
 
 | Software | Public reference |
 | --- | --- |
-| AgentMeter, Ollama and llama.cpp | Latest public GitHub releases |
-| Claude Code, Codex CLI and Gemini CLI | Current npm package listings |
+| AgentMeter, Ollama, llama.cpp, Zed, GPT4All and GitHub Copilot CLI | Latest stable GitHub releases, checked against each repository and tag |
+| Claude Code, Codex CLI, Gemini CLI and OpenCode | Public npm package releases. OpenCode major-version changes require manual review. |
 | vLLM and MLX LM | Current PyPI release metadata |
-| LM Studio | Version in the official download page's changelog link |
+| LM Studio | Version in the official download page’s changelog link |
+| Visual Studio Code | Microsoft’s stable version list |
+| Cursor | Cursor’s stable Apple silicon release for Mac comparisons |
+| Antigravity, Antigravity IDE, Antigravity CLI, Grok CLI, Claude Desktop, Gemini Desktop and ChatGPT | Matching [Homebrew cask metadata](https://formulae.brew.sh/docs/api/) on the Mac comparison channel only. A package listing can lag an app’s internal updater. |
 
-AgentMeter identifies supported installations through local metadata. A missing result can mean the tool is installed in a different location. A newer public version may belong to a different distribution channel. Check the source and installed version before deciding to update. Only AgentMeter has a [package review and download action](verified-updates.md). The final command above checks GitHub for AgentMeter alone.
+AgentMeter identifies supported installations through local metadata. A missing result can mean the tool is installed in a different location. A newer public version may belong to a different distribution channel. Check the source and installed version before deciding to update. The final command above checks GitHub for AgentMeter alone. Supported tool installations have a separate [reviewed update action](verified-updates.md#start-a-tool-update). Codex Desktop and Windsurf have no automatic release comparison in this version. A desktop app, IDE, CLI, and web account can share a brand and still have separate release numbers.
+
+The [fixed ID list](../src/Engine/DeveloperDiagnostics.swift) covers AgentMeter and 23 tools. The list of detected tools depends on installation evidence. A signed launcher without reliable release metadata can appear as **Version unknown**. AgentMeter never assigns it the version of a similarly named app. A version detected at a known path does not establish that every shell uses that copy.
+
+- [Mac](../src/Engine/AppleToolInventory.swift) checks known bundle identifiers, executable names and metadata in system and user Applications folders. Signed native Antigravity and Grok CLI layouts are distinct from desktop apps.
+- [Windows](update-windows-tools.md) checks package families, product metadata, selected installer registrations and launchers.
+- [Linux](../src/Engine/LinuxToolInventory.swift) checks supported installed Debian packages, selected native launchers, recognized editor and application layouts, and bounded package metadata. Arbitrary AppImages, custom prefixes, containers and other users’ environments may be unobserved.
+- [Shared readers](../src/Engine/DeveloperTools.swift) handle known Homebrew, npm and Python layouts. These inspections read bounded records without executing third-party version commands.
+
+The viewer uses numeric stable version components and avoids ranking incompatible release schemes. A newer entry is evidence of a published version. It cannot guarantee a compatible installer or justify a downgrade. [Parser tests](../Tests/Portable/ToolUpdateTests.swift) reject misidentified catalogs, foreign domains, malformed releases and cross-platform substitutions.
 
 ## Read the results
 

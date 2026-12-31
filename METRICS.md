@@ -1,5 +1,7 @@
 # Understanding a reading
 
+[Measurement audit and error tables](docs/measurement-audit.md) · [Platform differences](docs/measurement-audit.md#comparing-the-three-platforms) · [Reproduce the calculations](docs/measurement-audit.md#reproduce-and-challenge-a-result)
+
 AgentMeter sums recorded usage events. A record may represent multiple calls. Coverage varies by client, version and source. No subscription percentage is inferred from token volume.
 
 | Measure | Meaning |
@@ -14,7 +16,7 @@ AgentMeter sums recorded usage events. A record may represent multiple calls. Co
 | Thinking and writes | Provider-reported subsets. Never add them again. A zero is different from an absent field |
 | Thinking share and write share | Reasoning over output, or writes over fresh input, restricted to records reporting that subset |
 | First token and turn ms | Arithmetic mean on matched Codex turn completions. Assigned once to the last observed response of the same turn. A multi-model turn can include time spent on other models |
-| 5m and 1h writes | Tokens written with each Claude cache lifetime. These are unrelated to subscription windows |
+| 5m and 1h writes | Tokens written with each Claude or Bedrock cache lifetime. These are unrelated to subscription windows |
 | Searches and fetches | Server-side requests recorded by Claude, excluding unrelated local tools |
 | Prefill, decode, load and total ms | Ollama timing fields converted from nanoseconds. Durations can overlap |
 | Busy and recent | Busy needs a start signal or confirmed Claude status. Recent means activity within two minutes. No CPU-based inference |
@@ -61,7 +63,7 @@ In a provider’s **Models** view, expand a row on macOS or select a row in Qt. 
 - **Observed output** counts recorded output, including reported reasoning already in output, in complete clock minutes. The last minute, busiest minute and average include quiet time. All-time averages begin at each group’s first recorded minute. Gaps in logging can lower the average. Parallel work and responses recorded on completion can cause spikes. A zero means no recorded output during that interval. No complete minute means no rate.
 - **Decode tok/s** divides timed output tokens by measured evaluation seconds. [vLLM](https://docs.vllm.ai/en/latest/features/per_request_metrics/) reports the span from the first to the last output token. Its numerator is the number of intervals, one fewer than the number of generated tokens. A single token cannot supply that rate. The separate vLLM overall speed includes prompt processing.
 - **Prefill tok/s** uses only the prompt tokens processed during the measured prefill interval. [Ollama](https://docs.ollama.com/api/generate) reports cache reads inside the prompt total. Subtract them once. An older record with cached input and no explicit processed count retains its latency but contributes neither tokens nor time to prefill speed.
-- Both timed speeds divide the sum of paired token counts by the sum of their durations. New dedicated Local AI records preserve fractional milliseconds from Ollama, llama.cpp and vLLM for these rates and Model lab phase timings. Older records retain millisecond precision. A recorded zero with no finer evidence supplies no rate. AgentMeter skips missing or nonpositive durations and rounds the final weighted rate to whole tok/s. Model histograms rank the individual rounded rates. **Mean reported speed** is the arithmetic mean of [LM Studio](https://lmstudio.ai/docs/developer/rest/chat) generation speeds. A runtime may report this rate without an evaluation duration.
+- Both timed speeds divide the sum of paired token counts by the sum of their durations. Newly imported Ollama and llama.cpp timings in API and local feeds, plus dedicated local vLLM timings, preserve fractional milliseconds. The [Model lab checks](docs/audit-lab.md) cover phase timings and stream eligibility. Older records retain millisecond precision. A recorded zero with no finer evidence supplies no rate. AgentMeter skips missing or nonpositive durations and rounds the final weighted rate to whole tok/s. Model histograms rank the individual rounded rates. **Mean reported speed** is the arithmetic mean of [LM Studio](https://lmstudio.ai/docs/developer/rest/chat) generation speeds. A runtime may report this rate without an evaluation duration.
 - **First token**, **turn** and **total** timings can include network waits, tool calls and other delays. AgentMeter does not derive decode speed from them.
 
 Use these from either CLI. The first command reads just one minute of the local index.
@@ -144,6 +146,8 @@ Use final usage records. Omit streaming fragments and cumulative session totals.
 - [Antigravity CLI](https://antigravity.google/docs/cli/commands/usage/) reports grouped quotas. Individual model token counts come from local metadata. A group percentage is not a model percentage. [Gemini API](https://ai.google.dev/api/generate-content) and [Gemini CLI telemetry](https://geminicli.com/docs/cli/telemetry/) are distinct sources.
 - [Ollama](https://docs.ollama.com/api/generate), [DeepSeek](https://api-docs.deepseek.com/guides/kv_cache/), [Qwen](https://www.alibabacloud.com/help/en/model-studio/context-cache/) and [Grok](https://docs.x.ai/developers/rest-api-reference/inference/responses) describe distinct cache and generation fields. Do not infer costs or provider-wide account limits from a local log.
 
+The dashboard and CLI label the previous 60 completed minutes as **Previous hour**. The JSON field keeps its original name `projectedHour` for compatibility. At time `n`, it sums recorded tokens in `[60 × floor(n/60) − 3,600, 60 × floor(n/60))`. It contains no prediction.
+
 ## Estimated active agents
 
 For each tool, take the greater of two counts. One is busy sessions plus other sessions reporting within 60 seconds and subagents reporting within 60 seconds. The other is named AI commands launched by another recognized AI process, including launches through a shell. Add those per-tool estimates. This avoids adding a terminal twice just because it also produced a token log. Two-minute recent counts are shown separately. Stale busy signals, idle terminals, missed short jobs and multiple agents in one process can affect accuracy.
@@ -221,6 +225,6 @@ The [laboratory](docs/laboratory.md) supports exact per-request ranks, version c
 
 ## Power and energy
 
-[Power measurement and coverage](docs/power.md) describes hardware sources, proportional attribution, the fallback curve and calibration. System watts are either a battery discharge reading or an estimate. AI-related watts always use an estimate of on-device work. The AI share includes local runtimes, other AI clients and linked child processes. Power on the provider’s servers is outside that scope. A watt-hour adds one watt for one hour of observed work. Historical energy excludes unobserved time.
+[Power measurement and coverage](docs/power.md) describes hardware sources, proportional attribution, the fallback curve and calibration. The reporting computer uses a qualifying system sensor or battery discharge where available. Otherwise system watts are modeled. Matched Mac CPU task energy replaces the corresponding modeled CPU portion when a direct host reading is available. See the [allocation proof](docs/audit-power.md) and [calculation errors](docs/audit-power-errors.md). AI-related watts always use an estimate of on-device work. The AI share includes local runtimes, other AI clients and linked child processes. Power on the provider’s servers is outside that scope. A watt-hour adds one watt for one hour of observed work. Historical energy excludes unobserved time.
 
 [Plan forecasts](docs/plan-forecasts.md) use percentage changes in an account’s own allowance. [Activity day history](docs/day-history.md) uses recorded token counts. A provider can change an allowance without any token activity on this computer.

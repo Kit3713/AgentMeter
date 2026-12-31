@@ -195,6 +195,7 @@ final class QuotaPatternTests:XCTestCase {
       let combined = try XCTUnwrap(QuotaGuidance.plan([row(personal),row(weekly)],at:now))
       XCTAssertEqual(combined["minutes"] as? Int,10080)
       XCTAssertEqual(combined["remainingSeconds"] as? Int,9000)
+      XCTAssertEqual(combined["secondsBeforeReset"] as? Int,63000)
       XCTAssertEqual(combined["basis"] as? String,"recent")
       XCTAssertEqual(combined["coverage"] as? String,"full")
       XCTAssertEqual(personal.remainingSeconds,4500)
@@ -204,6 +205,7 @@ final class QuotaPatternTests:XCTestCase {
       let risk = try XCTUnwrap(combined["recentLimit"] as? ObjectMap)
       XCTAssertEqual(risk["minutes"] as? Int,300)
       XCTAssertEqual(risk["remainingSeconds"] as? Int,4500)
+      XCTAssertEqual(risk["secondsBeforeReset"] as? Int,9300)
       XCTAssertEqual(combined["recentWarning"] as? String,"At recent pace, 5h could run out in 1h 15m")
       XCTAssertEqual(QuotaGuidance.current(combined,at:now+60)?["recentWarning"] as? String,
                      "At recent pace, 5h could run out in 1h 14m")
@@ -218,6 +220,8 @@ final class QuotaPatternTests:XCTestCase {
       XCTAssertNil(mixed["recentWarning"])
       let alone = try XCTUnwrap(QuotaGuidance.plan([row(personal)],at:now))
       XCTAssertEqual(alone["state"] as? String,"reset-first")
+      XCTAssertNil(alone["secondsBeforeReset"])
+      XCTAssertEqual((alone["recentLimit"] as? ObjectMap)?["secondsBeforeReset"] as? Int,9300)
       XCTAssertNotNil(alone["recentWarning"])
       XCTAssertNil(QuotaGuidance.current(alone,at:try XCTUnwrap(alone["validUntil"] as? Int)))
       for field in ["asOf","remainingSeconds","reset","minutes"] {

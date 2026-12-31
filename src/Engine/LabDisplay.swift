@@ -59,6 +59,12 @@ extension LabCommand {
           fields.append("requests " + number(row["beforeRequests"]) + " → " + number(row["afterRequests"]))
           fields.append(text(row["assessment"]))
           fields.append("confidence " + text(row["confidence"]))
+          for (key,label,unit) in [("decode-tps","decode P50"," tok/s"),("ttft-ms","first token P50"," ms")] {
+            if let values = metrics[key] {
+              let a = values["before"] as? Row, b = values["after"] as? Row
+              fields.append(label + " " + number(a?["p50"]) + " → " + number(b?["p50"],unit))
+            }
+          }
           let slower = row["slower"] as? [String] ?? []
           for key in slower { fields.append(key + " " + number(metrics[key]?["medianChangePct"],"%")) }
         } else {
@@ -69,8 +75,12 @@ extension LabCommand {
             if row[key] is NSNumber { fields.append(label + " " + number(row[key]," tok/s")) }
           }
           if let timing = metrics["ttft-ms"] { fields.append("first token P95 " + number(timing["p95"]," ms")) }
+          if let wh = row["energyWh"] { fields.append("attributed " + number(wh," Wh")) }
         }
         lines.append(fields.joined(separator:" · "))
+        if let efficiency = row["efficiency"] as? Row {
+          lines.append("  Output tokens/J  " + text(efficiency["value"]) + " · " + text(efficiency["detail"]))
+        }
         if result["guide"] != nil {
           for key in metrics.keys.sorted() {
             guard let data = metrics[key] else { continue }
