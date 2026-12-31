@@ -4,6 +4,8 @@
 
 ## Start with a question
 
+For a small first patch, browse [good first issues](https://github.com/Kit3713/AgentMeter/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22). Each includes a suggested starting file and a way to check the change. The [wiki](https://github.com/Kit3713/AgentMeter/wiki) shows how people use these features.
+
 [Discussions](https://github.com/Kit3713/AgentMeter/discussions) is open for questions, early ideas and comparing notes. Read our [community guidelines](CODE_OF_CONDUCT.md) and [private reporting guide](SECURITY.md).
 
 - [Report an incorrect reading or a bug](https://github.com/Kit3713/AgentMeter/issues/new?template=measurement.md). Include the version, sampling interval, expected value and how you measured it.

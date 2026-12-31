@@ -5,6 +5,7 @@
 [![Latest release](https://img.shields.io/github/v/release/Kit3713/AgentMeter)](https://github.com/Kit3713/AgentMeter/releases/latest)
 [![macOS, Windows and Linux checks](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml/badge.svg)](https://github.com/Kit3713/AgentMeter/actions/workflows/check.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-4cd6c2)](LICENSE)
+[![Open good first issues](https://img.shields.io/github/issues/Kit3713/AgentMeter/good%20first%20issue?label=good%20first%20issues&color=59e5c2)](https://github.com/Kit3713/AgentMeter/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22)
 
 [![The AgentMeter desktop showing a busy Codex session, Claude Code usage, plan limits, token traffic and CPU activity with demonstration data](docs/images/dashboard.png)](https://kit3713.github.io/AgentMeter/)
 
@@ -134,7 +135,7 @@ Select **This computer** to switch to a connected computer. Open **Fleet** to co
 
 ## Contribute
 
-[Report a reading](https://github.com/Kit3713/AgentMeter/issues/new?template=measurement.md) · [Discussions](https://github.com/Kit3713/AgentMeter/discussions) · [First issues](https://github.com/Kit3713/AgentMeter/contribute) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Tracker comparison](docs/competitive-research.md) · [Release notes](CHANGELOG.md)
+[Report a reading](https://github.com/Kit3713/AgentMeter/issues/new?template=measurement.md) · [Discussions](https://github.com/Kit3713/AgentMeter/discussions) · [Good first issues](https://github.com/Kit3713/AgentMeter/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) · [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Tracker comparison](docs/competitive-research.md) · [Release notes](CHANGELOG.md)
 
 [Support](SUPPORT.md) · [Accessibility](ACCESSIBILITY.md) · [Community guidelines](CODE_OF_CONDUCT.md) · [Security](SECURITY.md) · [Website source](website/README.md)
 
